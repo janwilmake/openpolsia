@@ -12,7 +12,7 @@
 // become the new company's, the owner's account secrets stay in the
 // account and reach the app there as that company's rules say), the sign-ups saved for it, its analytics,
 // its Durable Objects' data (each object's SQL tables and key-value keys,
-// KV namespaces included, by the wrapper's move operations: app-runtime.ts
+// KV namespaces and D1 databases included, by the wrapper's move operations: app-runtime.ts
 // MOVE_OPS_JS) and its files (R2, also its R2 buckets: files.ts
 // copyAppFilesPage). Crons, vars, the KV/R2 bindings and the email, sign-in
 // and payment settings are part of the versions' files.

@@ -74,7 +74,7 @@ import { IMAGE_EXT_RE } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r20";
+export const RUNTIME_VERSION = "r21";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -962,6 +962,7 @@ const RESERVED_METHODS = ["fetch", "alarm", "webSocketMessage", "webSocketClose"
 const OBJECTS_JS = `const __CLASSES = __CLASS_LIST__;
 const __ALIASES = __ALIAS_LIST__;
 const __KV_LIST = __KV_NAMES__;
+const __D1_LIST = __D1_NAMES__;
 const __R2_MAP = __R2_BUCKETS__;
 const __Q_PRODUCERS = __QUEUE_PRODUCERS__;
 const __RESERVED = ${JSON.stringify(RESERVED_METHODS)};
@@ -1196,6 +1197,8 @@ function __envOf(env) {
     for (const name of Object.keys(__ALIASES)) if (out.OBJECTS[__ALIASES[name]]) out[name] = out.OBJECTS[__ALIASES[name]];
     // KV namespaces: env.CACHE is the namespace's object, by the KV API
     for (const name of __KV_LIST) out[name] = __kvOf(env.__OBJECTS, name);
+    // D1 databases: env.DB is the database's object, by the D1 API
+    for (const name of __D1_LIST) out[name] = __d1Of(env.__OBJECTS, name);
     // Queue producers: env.JOBS sends to the queue's object
     for (const name of Object.keys(__Q_PRODUCERS)) out[name] = __queueOf(env.__OBJECTS, __Q_PRODUCERS[name].queue, __Q_PRODUCERS[name].delay || 0);
     __envs.set(env, out);
@@ -1929,6 +1932,441 @@ function __kvOf(binding, name) {
       return out;
     }
   });
+}
+`;
+
+// ---------- D1 databases (app-config.ts d1) ----------
+
+/** The internal Durable Object class of D1 databases: one object per
+ *  binding (named by it), with its own SQLite database, an AppHost each
+ *  like any object of the app, so its requests, rows, storage (billed per
+ *  MB-day), limits (APP_OBJECT_LIMITS: 10 GB on the paid plan, as D1),
+ *  write guard, import marks and budget stop are the app's. One primary,
+ *  no read replicas (research/d1-replicas.md is the plan for those). */
+export const D1_CLASS = "__D1";
+
+/** What env.<D1 binding> refuses or caps: a query's rows at most
+ *  `resultBytes` (about, as sent back), at most `batchStatements` in one
+ *  batch, the bookmark's key in the object's key-value storage (_cf_KV,
+ *  never in its tables). */
+export const D1_LIMITS = { resultBytes: 30_000_000, batchStatements: 10_000, bookmarkKey: "__d1_bookmark" } as const;
+
+/** The PRAGMAs D1 runs (https://developers.cloudflare.com/d1/sql-api/sql-statements/);
+ *  every other one is refused, as on D1 ("not authorized"). Also as table
+ *  functions (pragma_table_info(...)). */
+export const D1_PRAGMAS = [
+  "table_list",
+  "table_info",
+  "table_xinfo",
+  "index_list",
+  "index_info",
+  "index_xinfo",
+  "quick_check",
+  "foreign_key_check",
+  "foreign_key_list",
+  "case_sensitive_like",
+  "ignore_check_constraints",
+  "legacy_alter_table",
+  "recursive_triggers",
+  "reverse_unordered_selects",
+  "foreign_keys",
+  "defer_foreign_keys",
+  "optimize"
+] as const;
+
+/**
+ * A D1 database's object (inside the app's sandbox, wrapped like the app's
+ * own classes: the write guard, rows and size counted, the import mark).
+ * The app's tables are the object's own tables, nothing of the platform's
+ * among them but the import and served marks (_openpolsia_*, which SQL
+ * here can't name, like D1's _cf_KV).
+ *
+ * - query(list, batch, first): statements [{sql, params}], each on its
+ *   own or (batch) all in one transaction (an error rolls them all back):
+ *   per statement its columns, rows as arrays and D1's meta (changes,
+ *   last_row_id, rows_read, rows_written, size_after, changed_db). first:
+ *   only the first row is read.
+ * - execLines(lines): D1's exec: each non-empty line a statement (or several
+ *   with ;), all lines in one transaction; an error rolls them all back and
+ *   is D1's "Error in line 1: <the first line>: <the error>".
+ * - query: one statement in a transaction of its own too (a string with
+ *   several statements: all or none, the last one's rows, as D1).
+ * - Refused before SQLite sees it (__d1Refuse), as D1 does: transaction
+ *   statements (BEGIN, COMMIT, SAVEPOINT, ...: batch is the transaction),
+ *   ATTACH, DETACH, VACUUM, load_extension, PRAGMAs other than D1's, names
+ *   starting with _cf_ or _openpolsia_. SQLite itself refuses sqlite_
+ *   names for new objects.
+ * - The bookmark: a sequence that grows by one with each call that changed
+ *   the database, kept in the object's key-value storage; with one primary
+ *   every read is current, so any bookmark is met at once.
+ * Errors come back as text with D1's prefix (D1_ERROR, D1_EXEC_ERROR), never
+ * thrown, so the binding throws them as D1 does.
+ */
+const D1_STORE_JS = `const __D1L = ${JSON.stringify(D1_LIMITS)};
+const __D1_PRAGMAS = ${JSON.stringify(D1_PRAGMAS)};
+/** D1's own text (the runtime's): batch([...]) is the transaction */
+const __D1_TXN = "To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.";
+/** A statement's code for the checks: comments and '...' strings blanked,
+ *  quoted names ("...", \`...\`, [...]) kept as they are, skipped whole (a
+ *  quote or "--" inside one is part of the name). A string where SQLite
+ *  takes a name (FROM '_openpolsia_served': __d1NamePos) that is a platform
+ *  name is kept too, so the name check sees it. */
+function __d1Code(s) {
+  let out = "", shape = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'" || c === '"' || c === "\`" || c === "[") {
+      const close = c === "[" ? "]" : c;
+      let j = i + 1;
+      for (; j < s.length; j++) { if (s[j] === close) { if (close !== "]" && s[j + 1] === close) { j++; continue; } break; } }
+      if (c !== "'") { out += s.slice(i, j + 1); shape += " N "; }
+      else {
+        const body = s.slice(i + 1, j);
+        out += /^_openpolsia_[A-Za-z0-9_$]*$/i.test(body) && __d1NamePos(shape) ? " " + body + " " : " ";
+        shape += " S ";
+      }
+      i = j;
+    } else if (c === "-" && s[i + 1] === "-") {
+      const nl = s.indexOf("\\n", i);
+      out += " ";
+      shape += " ";
+      i = nl < 0 ? s.length : nl - 1;
+    } else if (c === "/" && s[i + 1] === "*") {
+      const e = s.indexOf("*/", i + 2);
+      out += " ";
+      shape += " ";
+      i = e < 0 ? s.length : e + 1;
+    } else { out += c; shape += c; }
+  }
+  return out;
+}
+/** Whether a string after this code stands where SQLite reads a name
+ *  (parse.y's nm: a table after FROM, JOIN, INTO, UPDATE, TABLE, ON, ...,
+ *  after a "." or in a FROM list), not a value. shape: the code so far with
+ *  quoted names and strings as N and S. */
+function __d1NamePos(shape) {
+  const t = shape.replace(/\\s+$/, "");
+  const m = /(?:([A-Za-z_]+)|([.,]))$/.exec(t);
+  if (!m) return false;
+  if (m[2] === ".") return true;
+  if (m[1]) return /^(FROM|JOIN|INTO|UPDATE|TABLE|EXISTS|INDEX|VIEW|TRIGGER|ON|REFERENCES|TO|BY|REPLACE|IGNORE|ABORT|FAIL|ROLLBACK|ANALYZE|REINDEX)$/i.test(m[1]);
+  // ",": a name in a FROM list (FROM a, 'b'), a value elsewhere
+  let depth = 0;
+  for (let i = t.length - 1; i >= 0; i--) {
+    const c = t[i];
+    if (c === ")") depth++;
+    else if (c === "(") { if (!depth) return false; depth--; }
+    else if (!depth && /[A-Za-z]/.test(c) && !/[A-Za-z0-9_$]/.test(t[i - 1] || "")) {
+      const w = (/^[A-Za-z]+/.exec(t.slice(i)) || [""])[0].toUpperCase();
+      if (w === "FROM" || w === "JOIN") return true;
+      if (["SELECT", "WHERE", "VALUES", "SET", "GROUP", "ORDER", "HAVING", "LIMIT", "RETURNING", "USING", "ON"].includes(w)) return false;
+    }
+  }
+  return false;
+}
+/** Why D1 wouldn't run this SQL (its error text without the prefix), or null.
+ *  A CREATE TRIGGER's body has statements of its own (split here at their
+ *  ";"): each is checked like any statement, and the END that closes the
+ *  body isn't a transaction's END. */
+function __d1Refuse(q) {
+  const list = __statements(String(q === undefined || q === null ? "" : q));
+  let any = false, trigger = false;
+  for (const st of list) {
+    const code = __d1Code(st).trim();
+    if (!code) continue;
+    any = true;
+    const w = (code.match(/^[A-Za-z]+/) || [""])[0].toUpperCase();
+    if (trigger && w === "END") {
+      trigger = false;
+      if (/^END$/i.test(code)) continue;
+    }
+    if (/^CREATE\\s+(?:TEMP\\s+|TEMPORARY\\s+)?TRIGGER\\b/i.test(code)) trigger = true;
+    if (["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"].includes(w)) return __D1_TXN;
+    if (w === "ATTACH" || w === "DETACH" || w === "VACUUM") return "not authorized: SQLITE_AUTH";
+    if (w === "PRAGMA") {
+      const m = code.match(/^PRAGMA\\s+(?:(?:main|"main")\\s*\\.\\s*)?["\\[]?([A-Za-z_]+)/i);
+      const name = m ? m[1].toLowerCase() : "";
+      if (!__D1_PRAGMAS.includes(name) || (name === "optimize" && /\\(/.test(code))) return "not authorized: SQLITE_AUTH";
+    }
+    for (const m of code.matchAll(/\\bpragma_([A-Za-z_]+)\\s*\\(/gi)) if (!__D1_PRAGMAS.includes(m[1].toLowerCase())) return "not authorized: SQLITE_AUTH";
+    if (/\\bload_extension\\s*\\(/i.test(code)) return "not authorized: SQLITE_AUTH";
+    const own = code.match(/(?:^|[^A-Za-z0-9_$])((?:_cf_|_openpolsia_)[A-Za-z0-9_$]*)/i);
+    if (own) return "access to " + own[1] + " is prohibited: SQLITE_AUTH";
+  }
+  return any ? null : "No SQL statements detected.";
+}
+/** A bound value as SQLite takes it (the binding sends D1's types: null,
+ *  numbers, text, bytes) */
+function __d1Param(v) {
+  if (v instanceof ArrayBuffer) return v;
+  if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice().buffer;
+  return v;
+}
+function __d1Size(row) {
+  let n = 8;
+  for (const v of row) n += typeof v === "string" ? v.length : v instanceof ArrayBuffer || ArrayBuffer.isView(v) ? v.byteLength : 8;
+  return n;
+}
+function __d1Num(sql, q) {
+  try { return Number(__rawExec(sql, q).toArray()[0].n) || 0; } catch (e) { return 0; }
+}
+function __d1Hex(bytes) {
+  return [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function __d1Msg(e) {
+  let t = "Error";
+  try { t = String((e && e.message) || e); } catch (x) {}
+  return t.replace(/^Error: /, "");
+}
+class __D1Store extends __DO {
+  /** The bookmark's state, read once per instance */
+  async __book() {
+    if (this.__b) return this.__b;
+    let v = null;
+    try { v = await __rawCtx(this.ctx).storage.get(__D1L.bookmarkKey); } catch (e) {}
+    this.__b = v && typeof v === "object" && Number.isFinite(v.seq) && typeof v.id === "string" ? { seq: v.seq, id: v.id } : { seq: 0, id: __d1Hex(16) };
+    return this.__b;
+  }
+  __bm() {
+    const b = this.__b;
+    if (!b) return null;
+    const h = (n) => Math.floor(n).toString(16).padStart(8, "0");
+    return h(b.seq / 4294967296) + "-" + h(b.seq % 4294967296) + "-00000000-" + b.id;
+  }
+  __bump() {
+    this.__b.seq++;
+    try { Promise.resolve(__rawCtx(this.ctx).storage.put(__D1L.bookmarkKey, { seq: this.__b.seq, id: this.__b.id })).catch(() => {}); } catch (e) {}
+  }
+  /** One statement: its columns, rows (arrays) and meta */
+  __one(s, onlyFirst, size) {
+    const sql = this.ctx.storage.sql;
+    const t0 = Date.now();
+    const tc0 = __d1Num(sql, "SELECT total_changes() AS n");
+    const lr0 = __d1Num(sql, "SELECT last_insert_rowid() AS n");
+    let size0 = 0;
+    try { size0 = Number(sql.databaseSize) || 0; } catch (e) {}
+    const cur = sql.exec(String(s.sql), ...(Array.isArray(s.params) ? s.params : []).map(__d1Param));
+    const columns = (cur && cur.columnNames) || [];
+    const rows = [];
+    const add = (r) => {
+      size.n += __d1Size(r);
+      if (size.n > __D1L.resultBytes) throw new Error("The query's result is larger than " + Math.round(__D1L.resultBytes / 1e6) + " MB: select fewer rows or columns (LIMIT): SQLITE_TOOBIG");
+      rows.push(r);
+    };
+    if (cur && typeof cur.raw === "function") {
+      for (const r of cur.raw()) { add(r); if (onlyFirst) break; }
+    } else {
+      for (const o of cur && typeof cur.toArray === "function" ? cur.toArray() : []) { add(columns.map((c) => o[c])); if (onlyFirst) break; }
+    }
+    let read = 0, written = 0;
+    try { read = Number(cur.rowsRead) || 0; written = Number(cur.rowsWritten) || 0; } catch (e) {}
+    // As D1: changes counts what triggers changed too (total_changes);
+    // changed_db: rows changed, a new last row id or another size
+    const changes = __d1Num(sql, "SELECT total_changes() AS n") - tc0;
+    const lastRow = __d1Num(sql, "SELECT last_insert_rowid() AS n");
+    let after = 0;
+    try { after = Number(sql.databaseSize) || 0; } catch (e) {}
+    const ms = Date.now() - t0;
+    return {
+      columns,
+      rows,
+      meta: { served_by: "firmkit-d1", served_by_primary: true, timings: { sql_duration_ms: ms }, duration: ms, changes, last_row_id: lastRow, changed_db: changes !== 0 || lastRow !== lr0 || after !== size0, size_after: after, rows_read: read, rows_written: written, total_attempts: 1 }
+    };
+  }
+  /** prepare(...).run/all/first/raw and batch */
+  async query(list, batch, first) {
+    await this.__book();
+    list = Array.isArray(list) ? list : [];
+    if (list.length > __D1L.batchStatements) return { error: "D1_ERROR: A batch has at most " + __D1L.batchStatements + " statements.", bookmark: this.__bm() };
+    for (const s of list) {
+      const why = __d1Refuse(s && s.sql);
+      if (why) return { error: "D1_ERROR: " + why, bookmark: this.__bm() };
+    }
+    const size = { n: 0 };
+    const out = [];
+    try {
+      if (batch) this.ctx.storage.transactionSync(() => { for (const s of list) out.push(this.__one(s, false, size)); });
+      // One statement (or several in one string: all or none, the last one's rows)
+      else for (const s of list) out.push(this.ctx.storage.transactionSync(() => this.__one(s, !!first, size)));
+    } catch (e) {
+      return { error: "D1_ERROR: " + __d1Msg(e), bookmark: this.__bm() };
+    }
+    if (out.some((r) => r.meta.changed_db)) this.__bump();
+    return { results: out, bookmark: this.__bm() };
+  }
+  /** exec(query): each line a statement (or several), all lines in one
+   *  transaction: the first error rolls them all back */
+  async execLines(lines) {
+    await this.__book();
+    lines = Array.isArray(lines) ? lines.map(String) : [];
+    // Lines with only a -- comment are skipped, as on D1
+    const run = lines.filter((l) => l.trim() && !/^\\s*--/.test(l));
+    const fail = (why) => ({ error: "D1_EXEC_ERROR: Error in line 1: " + (lines[0] || "") + ": " + why, bookmark: this.__bm() });
+    if (!run.length) return fail("No SQL statements detected.");
+    for (const line of run) {
+      const why = __d1Refuse(line);
+      if (why) return fail(why);
+    }
+    const size = { n: 0 };
+    let duration = 0, changed = false;
+    try {
+      this.ctx.storage.transactionSync(() => {
+        for (const line of run) {
+          const r = this.__one({ sql: line, params: [] }, false, size);
+          size.n = 0;
+          duration += r.meta.duration;
+          if (r.meta.changed_db) changed = true;
+        }
+      });
+    } catch (e) {
+      return fail(__d1Msg(e));
+    }
+    if (changed) this.__bump();
+    return { count: run.length, duration, bookmark: this.__bm() };
+  }
+}
+`;
+
+/**
+ * env.<D1 binding> in the app's sandbox: D1's Workers API on the database's
+ * object (through env.__OBJECTS, like env.OBJECTS' calls), with D1's
+ * shapes: prepare(sql).bind(...).first(column?) / all() / run() / raw({
+ * columnNames }); batch([...]) as one transaction; exec(text) line by line;
+ * withSession(constraint | bookmark) with getBookmark(). Values in: null,
+ * numbers, strings, booleans as 1 and 0, ArrayBuffer, typed arrays and
+ * arrays of bytes as BLOBs; anything else (undefined, objects, bigint) is
+ * D1's D1_TYPE_ERROR. Values out: BLOBs as arrays of numbers. dump() is
+ * refused, as on D1's current databases.
+ */
+const D1_CLIENT_JS = `function __d1Error(text) {
+  text = String(text);
+  const m = /^[A-Z0-9_]+: ([\\s\\S]*)$/.exec(text);
+  return new Error(text, { cause: new Error(m ? m[1] : text) });
+}
+function __d1In(v) {
+  const t = typeof v;
+  if (t === "number" || t === "string") return v;
+  if (t === "boolean") return v ? 1 : 0;
+  if (t === "object") {
+    if (v === null) return null;
+    if (Array.isArray(v) && v.every((b) => typeof b === "number" && b >= 0 && b < 256)) return new Uint8Array(v).buffer;
+    if (v instanceof ArrayBuffer) return v.slice(0);
+    if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice().buffer;
+  }
+  let shown = "";
+  try { shown = String(v); } catch (e) { shown = t; }
+  throw __d1Error("D1_TYPE_ERROR: Type '" + t + "' not supported for value '" + shown + "'");
+}
+function __d1Out(v) {
+  if (v instanceof ArrayBuffer) return Array.from(new Uint8Array(v));
+  if (ArrayBuffer.isView(v)) return Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+  return v;
+}
+function __d1Rows(r) {
+  const cols = r.columns || [];
+  return (r.rows || []).map((row) => {
+    const o = {};
+    for (let i = 0; i < cols.length; i++) o[cols[i]] = __d1Out(row[i]);
+    return o;
+  });
+}
+function __d1Result(r) {
+  return { success: true, meta: r.meta, results: __d1Rows(r) };
+}
+class D1PreparedStatement {
+  constructor(session, statement, params) {
+    Object.defineProperty(this, "__s", { value: session });
+    this.statement = statement;
+    this.params = params || [];
+  }
+  bind(...values) {
+    return new D1PreparedStatement(this.__s, this.statement, values.map(__d1In));
+  }
+  async first(columnName) {
+    const rows = __d1Rows((await this.__s.__send([this], false, true))[0]);
+    if (columnName !== undefined) {
+      if (rows.length > 0 && rows[0][columnName] === undefined) throw new Error("D1_COLUMN_NOTFOUND: Column not found (" + columnName + ")", { cause: new Error("Column not found") });
+      return rows.length ? (rows[0][columnName] === undefined ? null : rows[0][columnName]) : null;
+    }
+    return rows.length ? rows[0] : null;
+  }
+  async run() {
+    return __d1Result((await this.__s.__send([this], false, false))[0]);
+  }
+  async all() {
+    return __d1Result((await this.__s.__send([this], false, false))[0]);
+  }
+  async raw(options) {
+    const r = (await this.__s.__send([this], false, false))[0];
+    const rows = (r.rows || []).map((row) => row.map(__d1Out));
+    return options && options.columnNames ? [r.columns || [], ...rows] : rows;
+  }
+}
+class D1DatabaseSession {
+  constructor(call, constraint) {
+    Object.defineProperty(this, "__call", { value: call });
+    Object.defineProperty(this, "__seen", { value: null, writable: true });
+    Object.defineProperty(this, "__constraint", { value: constraint });
+  }
+  prepare(query) {
+    return new D1PreparedStatement(this, String(query), []);
+  }
+  async batch(statements) {
+    if (!Array.isArray(statements)) throw new TypeError("D1_ERROR: batch() takes an array of prepared statements.");
+    if (!statements.length) return [];
+    for (const s of statements) if (!(s instanceof D1PreparedStatement)) throw new TypeError("D1_ERROR: batch() takes prepared statements (db.prepare(...)).");
+    return (await this.__send(statements, true, false)).map(__d1Result);
+  }
+  getBookmark() {
+    return this.__seen;
+  }
+  async __send(statements, batch, first) {
+    let r;
+    try {
+      r = await this.__call("query", [statements.map((s) => ({ sql: s.statement, params: s.params })), !!batch, !!first]);
+    } catch (e) {
+      const t = String((e && e.message) || e);
+      throw __d1Error(/^D1_[A-Z_]+: /.test(t) ? t : "D1_ERROR: " + t);
+    }
+    if (r && typeof r.bookmark === "string" && (this.__seen === null || r.bookmark > this.__seen)) this.__seen = r.bookmark;
+    if (!r || r.error) throw __d1Error(r ? r.error : "D1_ERROR: The database didn't answer.");
+    return r.results;
+  }
+}
+class D1Database {
+  constructor(call) {
+    Object.defineProperty(this, "__call", { value: call });
+    Object.defineProperty(this, "__session", { value: new D1DatabaseSession(call, "first-unconstrained") });
+  }
+  prepare(query) {
+    return this.__session.prepare(query);
+  }
+  batch(statements) {
+    return this.__session.batch(statements);
+  }
+  async exec(query) {
+    const lines = String(query === undefined || query === null ? "" : query).trim().split("\\n");
+    let r;
+    try {
+      r = await this.__call("execLines", [lines]);
+    } catch (e) {
+      throw __d1Error("D1_EXEC_ERROR: " + String((e && e.message) || e));
+    }
+    if (!r || r.error) throw __d1Error(r ? r.error : "D1_EXEC_ERROR: The database didn't answer.");
+    return { count: r.count, duration: r.duration };
+  }
+  async dump() {
+    throw __d1Error("D1_DUMP_ERROR: dump() isn't available for this database (as on D1's current databases): read it with queryAppDb, or copy it with the move kit.");
+  }
+  /** withSession("first-primary" | "first-unconstrained" | a bookmark):
+   *  every query goes to the one primary, so each is current */
+  withSession(constraintOrBookmark) {
+    if (constraintOrBookmark !== undefined && constraintOrBookmark !== null && typeof constraintOrBookmark !== "string") throw new TypeError("D1_ERROR: withSession() takes \\"first-primary\\", \\"first-unconstrained\\" or a bookmark (a string).");
+    return new D1DatabaseSession(this.__call, constraintOrBookmark || "first-unconstrained");
+  }
+}
+function __d1Of(binding, name) {
+  return new D1Database((m, a) => binding.call(${JSON.stringify(D1_CLASS)}, name, m, a));
 }
 `;
 
@@ -2828,6 +3266,7 @@ export type WrapperOptions = {
   entry?: string;
   aliases?: Record<string, string>;
   kv?: string[];
+  d1?: string[];
   r2?: Record<string, string>;
   queues?: AppConfig["queues"];
 };
@@ -2840,19 +3279,21 @@ export function wrapperSource(o: WrapperOptions): string {
   for (const [name, cls] of Object.entries(o.aliases || {})) if (classes.includes(cls) && envName(name)) aliases[name] = cls;
   // KV namespaces (their class is OpenPolsia's) and R2 buckets (app-config.ts)
   const kv = classes.includes(KV_CLASS) ? (o.kv || []).filter((n) => envName(n) && !(n in aliases)) : [];
+  const d1 = classes.includes(D1_CLASS) ? (o.d1 || []).filter((n) => envName(n) && !(n in aliases) && !kv.includes(n)) : [];
   const r2: Record<string, string> = {};
   // (an R2 binding named FILES replaces env.FILES, as on Cloudflare)
-  for (const [name, bucket] of Object.entries(o.r2 || {})) if ((envName(name) || name === "FILES") && !(name in aliases) && !kv.includes(name) && /^[a-z0-9-]{3,63}$/.test(bucket)) r2[name] = bucket;
+  for (const [name, bucket] of Object.entries(o.r2 || {})) if ((envName(name) || name === "FILES") && !(name in aliases) && !kv.includes(name) && !d1.includes(name) && /^[a-z0-9-]{3,63}$/.test(bucket)) r2[name] = bucket;
   // Queues (app-config.ts): producers on env, consumers' settings in the queues' objects
   const queues = classes.includes(QUEUE_CLASS) ? o.queues || {} : {};
   const producers: Record<string, { queue: string; delay?: number }> = {};
-  for (const [name, p] of Object.entries(queues.producers || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && !(name in r2)) producers[name] = p;
-  const own = (c: string) => (c === KV_CLASS ? "__KVStore" : c === QUEUE_CLASS ? "__QueueStore" : `user.${c}`);
-  const usesDO = classes.includes(KV_CLASS) || classes.includes(QUEUE_CLASS);
+  for (const [name, p] of Object.entries(queues.producers || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && !d1.includes(name) && !(name in r2)) producers[name] = p;
+  const own = (c: string) => (c === KV_CLASS ? "__KVStore" : c === D1_CLASS ? "__D1Store" : c === QUEUE_CLASS ? "__QueueStore" : `user.${c}`);
+  const usesDO = classes.includes(KV_CLASS) || classes.includes(D1_CLASS) || classes.includes(QUEUE_CLASS);
   return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 ${usesDO ? `import { DurableObject as __DO } from "cloudflare:workers";` : ""}
 ${classes.includes(KV_CLASS) ? `${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}
+${classes.includes(D1_CLASS) ? `${D1_STORE_JS}\n${D1_CLIENT_JS}` : ""}
 ${classes.includes(QUEUE_CLASS) ? `${QUEUE_STORE_JS.replace("__QUEUE_CONSUMERS__", () => JSON.stringify(queues.consumers || {}))}\n${QUEUE_CLIENT_JS}` : ""}
 ${Object.keys(r2).length ? R2_JS : ""}
 ${LOG_CAPTURE_JS}
@@ -2900,6 +3341,7 @@ async function readOnlyQuery(ctx, request) {
 ${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes))
   .replace("__ALIAS_LIST__", () => JSON.stringify(aliases))
   .replace("__KV_NAMES__", () => JSON.stringify(kv))
+  .replace("__D1_NAMES__", () => JSON.stringify(d1))
   .replace("__R2_BUCKETS__", () => JSON.stringify(r2))
   .replace("__QUEUE_PRODUCERS__", () => JSON.stringify(producers))}
 ${o.appClass ? "" : PLAIN_MAIN_JS}
