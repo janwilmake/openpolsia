@@ -1,8 +1,8 @@
 // Tests for domains bought here (src/capabilities/domains/domain-sales.ts,
 // registrar.ts, domain-sales-routes.ts, pages/domain-sales-page.ts and their
-// use in checkDomain, stripe.ts and the crons): names (brands, ours,
-// subdomains, IDN), the price (Cloudflare's + 10%), checkDomain with a
-// name behind DOMAIN_SALES (and unchanged without it), the purchase page and
+// use in checkDomain, stripe.ts and the crons): names (subdomains, IDN;
+// any free name, brands too), the price (Cloudflare's + 10%), checkDomain
+// with a name for every company (once the registrar is set), the purchase page and
 // its form (contact, agreement, caps), Stripe's verified webhook registering
 // once (replays too), 201 and 202 registrations, refunds at once when
 // registration fails or the price went up, the connect step (zone, CNAMEs,
@@ -26,13 +26,10 @@ import { walletRenewal,
   DOMAIN_SALES,
   DRA_URL,
   REGISTRANT_RIGHTS_URL,
-  brandTerm,
   checkNameForAi,
   checkoutParams,
   cleanBuyName,
   cleanContact,
-  checkSalesSetup,
-  domainSalesActive,
   domainSalesTick,
   followRegistration,
   reconcileRegistrations,
@@ -346,7 +343,6 @@ domainStripe.cardLabel = async () => (cardLabels++, "Visa •••• 4242");
 function envOf(d1: D1Database, extra: Record<string, unknown> = {}) {
   return {
     DB: d1,
-    DOMAIN_SALES: "1",
     CF_REGISTRAR_TOKEN: "cf_test_token",
     CF_REGISTRAR_ACCOUNT_ID: REG_ACCOUNT,
     // The platform's own account: never used for registrations
@@ -402,16 +398,15 @@ const registerCalls = () => cf.calls.filter((c) => c.method === "POST" && /\/reg
 
 // ---------- Names and prices ----------
 
-await test("names: the registrable domain itself, plain letters; brands, ours, subdomains, IDN and platform hosts refused", () => {
+await test("names: the registrable domain itself, plain letters; subdomains, IDN and platform hosts refused; any other name may be bought, brand names too", () => {
   assert.deepEqual(cleanBuyName("https://www.MyBakery.com/"), { domain: "mybakery.com" });
   assert.deepEqual(cleanBuyName("bakker-amsterdam.co.uk"), { domain: "bakker-amsterdam.co.uk" });
-  for (const bad of ["shop.mybakery.com", "xn--bcher-kva.com", "google-login.com", "mypaypalhelp.net", "firmkit-shop.com", "openpolsia.org", "polsia.io", "apple-support.com", "claude.dev", "localhost", "acme.openpolsia.app"]) {
+  for (const bad of ["shop.mybakery.com", "xn--bcher-kva.com", "localhost", "acme.openpolsia.app"]) {
     assert.ok("error" in cleanBuyName(bad), bad);
   }
-  // A brand word only as a whole part: pineapple and claudette are fine
-  assert.equal(brandTerm("pineapple-pies"), null);
-  assert.equal(brandTerm("claudette"), null);
-  assert.equal(brandTerm("my-apple-shop"), "apple");
+  for (const good of ["firmkit.ai", "firmkit-shop.com", "openpolsia.org", "polsia.io", "my-apple-shop.com", "claude.dev"]) {
+    assert.deepEqual(cleanBuyName(good), { domain: good }, good);
+  }
 });
 
 await test("price: Cloudflare's (the higher of first year and renewal, every year) + 10% rounded up to the cent, one price a year; a domain bought before keeps + $3 until 1 Feb 2027, + 10% from then", () => {
@@ -443,48 +438,21 @@ await test("contact: name, email, E.164 phone, full address, two-letter country"
   assert.ok("error" in cleanContact({ ...FORM, street: "" }));
 });
 
-// ---------- Flag off: nothing changes ----------
+// ---------- Without the registrar: nothing ----------
 
-await test("flag off: checkDomain keeps its schema and answer, the routes and the webhook do nothing, the tool list is the same", async () => {
+await test("without the registrar (token or account id): no page, no purchase, the webhook passes events on, checkDomain with a name says so; the tool list is the same", async () => {
+  resetCf();
   const { d1 } = freshDb();
-  const off = envOf(d1, { DOMAIN_SALES: undefined, CF_REGISTRAR_TOKEN: undefined });
-  const t = companyInfoTools({ db: d1, env: off, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any).checkDomain as any;
-  assert.deepEqual(Object.keys(t.inputSchema.shape).sort(), ["app", "env"]);
-  assert.doesNotMatch(t.description, /buy/i);
-  assert.equal(await route(off, "GET", "/dashboard/c1/domains"), null);
-  assert.equal(await route(off, "POST", "/api/company/c1/registrations/checkout", FORM), null);
-  assert.equal(await handleDomainSaleEvent(off, { type: "charge.refunded", data: { object: { payment_intent: "pi_x" } } }), false);
+  for (const off of [envOf(d1, { CF_REGISTRAR_TOKEN: undefined }), envOf(d1, { CF_REGISTRAR_ACCOUNT_ID: undefined })]) {
+    assert.equal(await route(off, "GET", "/dashboard/c1/domains?buy=mybakery.com"), null);
+    assert.equal(await route(off, "POST", "/api/company/c1/registrations/checkout", FORM), null);
+    assert.equal(await handleDomainSaleEvent(off, { type: "charge.refunded", data: { object: { payment_intent: "pi_x" } } }), false);
+    const t = companyInfoTools({ db: d1, env: off, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any).checkDomain as any;
+    assert.match((await t.execute({ name: "mybakery.com" })).error, /isn't available yet/);
+  }
+  assert.equal(cf.calls.length, 0, "no Cloudflare call");
   assert.deepEqual(toolNames(), [...MCP_TOOL_NAMES].sort());
   assert.ok(!toolNames().some((n) => /buy/i.test(n)), "no new tool");
-  // The token (and the registrar account) without the flag, nothing bought
-  // (prod right after the merge): nothing at all, the crons don't run
-  const tokenOnly = envOf(d1, { DOMAIN_SALES: undefined });
-  resetCf();
-  assert.equal(await route(tokenOnly, "GET", "/dashboard/c1/domains?buy=mybakery.com"), null);
-  assert.equal(await route(tokenOnly, "POST", "/api/company/c1/registrations/checkout", FORM), null);
-  assert.equal(await domainSalesActive(tokenOnly), false);
-  assert.equal(await handleDomainSaleEvent(tokenOnly, { type: "charge.refunded", data: { object: { payment_intent: "pi_other" } } }), false);
-  assert.equal(cf.calls.length, 0, "no Cloudflare call");
-  const t2 = companyInfoTools({ db: d1, env: tokenOnly, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any).checkDomain as any;
-  assert.deepEqual(Object.keys(t2.inputSchema.shape).sort(), ["app", "env"]);
-  // ... and without the migration applied: still nothing, no error
-  const bare = new DatabaseSync(":memory:");
-  const noTables = envOf(fakeD1(bare), { DOMAIN_SALES: undefined });
-  assert.equal(await domainSalesActive(noTables), false);
-  assert.equal(await handleDomainSaleEvent(noTables, { type: "charge.dispute.created", data: { object: { payment_intent: "pi_other" } } }), false);
-  // Once something was bought, the flag off still shows that company's domains (and sells none)
-  const { db: db2, d1: d2 } = freshDb();
-  cf.prices.set("mybakery.com", { registrable: true });
-  await route(envOf(d2), "POST", "/api/company/c1/registrations/checkout", FORM);
-  await pay(envOf(d2), db2, "mybakery.com");
-  const off2 = envOf(d2, { DOMAIN_SALES: undefined });
-  assert.equal(await domainSalesActive(off2), true);
-  const page = await route(off2, "GET", "/dashboard/c1/domains?buy=other.com");
-  assert.equal(page!.status, 200);
-  const html = await page!.text();
-  assert.match(html, /mybakery\.com/);
-  assert.doesNotMatch(html, /Pay on Stripe/);
-  assert.equal(await route(off2, "GET", "/dashboard/c2/domains", undefined, "u2"), null, "a company that bought nothing: no page");
 });
 
 // ---------- checkDomain with a name ----------
@@ -509,7 +477,12 @@ await test("checkDomain name: free with our price and the purchase link; taken w
   assert.equal(taken.reason, "taken");
   assert.deepEqual(taken.freeAlternatives.map((a: any) => a.domain), ["taken.net"]);
   assert.equal((await tool.execute({ name: "fancy.com" })).available, false);
-  assert.match((await tool.execute({ name: "paypal-help.com" })).error, /brand/);
+  // A brand's name (ours too) is priced like any other
+  cf.prices.set("firmkit.ai", { registrable: true, reg: "70.00", ren: "70.00" });
+  const brand = await tool.execute({ name: "firmkit.ai" });
+  assert.equal(brand.available, true);
+  assert.equal(brand.priceUsd, 77);
+  assert.equal(brand.buyUrl, `${ORIGIN}/dashboard/c1/domains?buy=firmkit.ai&years=1`);
   // Without the Company plan: the price, no link
   const freeCo = await checkNameForAi(env, { companyId: "c2", name: "mybakery.com", origin: ORIGIN });
   assert.equal((freeCo as any).canBuy, false);
@@ -1033,23 +1006,19 @@ await test("DOMAIN_SALES_SANDBOX doesn't pause live rows: each row's calls go to
   assert.ok(boxCalls.length && boxCalls.every((c) => c.path.includes("/registrar-sandbox/")));
 });
 
-await test("registrar account: required, separate from the platform's; without it nothing runs, a domain's Stripe event answers 500 (retried) with an owner alert, and the daily check alerts when DOMAIN_SALES is set", async () => {
+await test("registrar account: required, separate from the platform's; without it nothing runs, a domain's Stripe event answers 500 (retried) with an owner alert", async () => {
   emails.length = 0;
   const { d1 } = freshDb();
   const noAccount = envOf(d1, { CF_REGISTRAR_ACCOUNT_ID: undefined });
   assert.equal(await route(noAccount, "GET", "/dashboard/c1/domains"), null);
   const t = companyInfoTools({ db: d1, env: noAccount, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any).checkDomain as any;
-  assert.deepEqual(Object.keys(t.inputSchema.shape).sort(), ["app", "env"]);
+  assert.match((await t.execute({ name: "mybakery.com" })).error, /isn't available yet/);
   // Someone else's event: passed on as before
   assert.equal(await handleDomainSaleEvent(noAccount, { type: "checkout.session.completed", data: { object: { metadata: { op_kind: "wallet_topup" } } } }), false);
   // A domain's: not acknowledged
   const res = await webhook(noAccount, "checkout.session.completed", { id: "cs_x", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_x", metadata: { op_kind: "domain_purchase", registration_id: "dr_x" } });
   assert.equal(res.status, 500);
   assert.ok(emails.some((m) => m.to === "owner@op.example" && /CF_REGISTRAR_TOKEN or CF_REGISTRAR_ACCOUNT_ID is missing/.test(m.subject)));
-  assert.equal(await checkSalesSetup(noAccount), false);
-  assert.ok(emails.some((m) => m.to === "owner@op.example" && /DOMAIN_SALES is set, but the registrar isn't/.test(m.subject)));
-  assert.equal(await checkSalesSetup(envOf(d1, { CF_REGISTRAR_ACCOUNT_ID: undefined, DOMAIN_SALES: undefined })), true, "off: nothing to say");
-  assert.equal(await checkSalesSetup(envOf(d1)), true);
 });
 
 // ---------- Renewals ----------
@@ -1476,38 +1445,6 @@ await test("transfer out after this year's renewal was charged, before Cloudflar
   assert.equal(refund.length, 1);
   assert.match(refund[0].args.key, /^domain-renew-refund-pi_renew_/);
   assert.ok(emails.some((m) => m.to === "ada@acme.example" && /renewal payment refunded/.test(m.subject) && /moved to another registrar/.test(m.text)));
-});
-
-// ---------- DOMAIN_SALES as a list of companies ----------
-
-await test("DOMAIN_SALES as a list of company ids or slugs: only those see and can buy; every other company is exactly as with it off", async () => {
-  for (const flag of ["acme", " C1 , someone-else", "c1"]) {
-    resetCf();
-    stripeCalls.length = 0;
-    const { db, d1 } = freshDb();
-    const env = envOf(d1, { DOMAIN_SALES: flag });
-    cf.prices.set("mybakery.com", { registrable: true });
-    const tool = (companyId: string, slug: string) => companyInfoTools({ db: d1, env, companyId, companySlug: slug, sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any).checkDomain as any;
-    assert.ok(Object.keys(tool("c1", "acme").inputSchema.shape).includes("name"), flag);
-    assert.deepEqual(Object.keys(tool("c2", "free").inputSchema.shape).sort(), ["app", "env"], flag);
-    assert.equal(((await checkNameForAi(env, { companyId: "c1", name: "mybakery.com", origin: ORIGIN })) as any).available, true);
-    assert.match(((await checkNameForAi(env, { companyId: "c2", name: "mybakery.com", origin: ORIGIN })) as any).error, /isn't available yet/);
-    // The other company: no page, no purchase (the routes don't answer at all)
-    assert.equal(await route(env, "GET", "/dashboard/c2/domains?buy=mybakery.com", undefined, "u2"), null);
-    assert.equal(await route(env, "POST", "/api/company/c2/registrations/checkout", FORM, "u2"), null);
-    // The listed one buys
-    assert.match(await (await route(env, "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.text(), /Pay on Stripe/);
-    assert.equal((await route(env, "POST", "/api/company/c1/registrations/checkout", FORM))!.status, 303, flag);
-    await pay(env, db, "mybakery.com");
-    assert.equal(reg(db, "mybakery.com")!.state, "registered");
-    // The crons run (something sells, and something was bought)
-    assert.equal(await domainSalesActive(env), true);
-  }
-  // A list naming nobody known: as if off for everyone
-  const { d1 } = freshDb();
-  const nobody = envOf(d1, { DOMAIN_SALES: "unknown-co" });
-  assert.match(((await checkNameForAi(nobody, { companyId: "c1", name: "mybakery.com", origin: ORIGIN })) as any).error, /isn't available yet/);
-  assert.equal(await route(nobody, "GET", "/dashboard/c1/domains"), null);
 });
 
 // ---------- Stripe Tax (STRIPE_TAX=1) ----------

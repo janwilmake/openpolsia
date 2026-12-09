@@ -24,36 +24,10 @@ import type { Env } from "../../platform/types";
 
 const API = "https://api.cloudflare.com/client/v4";
 
-/** Domains already bought can be followed (renewals, status): the token and
- *  the registrar account are set. */
+/** Domains are sold to every company, and those bought are followed
+ *  (renewals, status): the token and the registrar account are set. */
 export function registrarConfigured(env: Pick<Env, "CF_REGISTRAR_TOKEN" | "CF_REGISTRAR_ACCOUNT_ID">): boolean {
   return !!env.CF_REGISTRAR_TOKEN && !!env.CF_REGISTRAR_ACCOUNT_ID;
-}
-
-type SalesEnv = Pick<Env, "DOMAIN_SALES" | "CF_REGISTRAR_TOKEN" | "CF_REGISTRAR_ACCOUNT_ID">;
-
-/** DOMAIN_SALES: "1" for every company, or a comma-separated list of
- *  company ids or slugs (only those; the rest exactly as with it off). */
-function salesList(env: SalesEnv): "all" | Set<string> | null {
-  const v = String(env.DOMAIN_SALES || "").trim();
-  if (!v || v === "0") return null;
-  if (v === "1") return "all";
-  const ids = v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-  return ids.length ? new Set(ids) : null;
-}
-
-/** Domains are sold to some company (the crons run for sales). */
-export function salesOn(env: SalesEnv): boolean {
-  return registrarConfigured(env) && salesList(env) !== null;
-}
-
-/** This company may buy domains: DOMAIN_SALES is "1", or names its id or slug. */
-export function salesOnFor(env: SalesEnv, company: { id: string; slug?: string | null }): boolean {
-  if (!registrarConfigured(env)) return false;
-  const list = salesList(env);
-  if (list === "all") return true;
-  if (!list) return false;
-  return list.has(company.id.toLowerCase()) || (!!company.slug && list.has(company.slug.toLowerCase()));
 }
 
 /** New purchases (and the crons) work on the sandbox. */

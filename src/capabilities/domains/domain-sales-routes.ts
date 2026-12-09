@@ -8,9 +8,9 @@
 //   POST /api/company/:id/registrations/:domain/transfer-out
 //   POST /api/company/:id/registrations/:domain/dns       op=add (type, name, content, priority) | op=delete (id)
 //   POST /api/company/:id/registrations/:domain/auto-renew on=1 | on=0 (off: the domain ends on its date)
-// Without CF_REGISTRAR_TOKEN none of this exists (null: the worker goes on
-// as before). Without DOMAIN_SALES the page still shows domains bought
-// earlier, but sells none.
+// Without CF_REGISTRAR_TOKEN and CF_REGISTRAR_ACCOUNT_ID none of this
+// exists (null: the worker goes on as before); with them every company
+// can buy.
 import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import type { createAuth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
@@ -19,7 +19,6 @@ import { noStoreJson as json, type Company, type Env } from "../../platform/type
 import {
   DOMAIN_SALES,
   addRecord,
-  anyRegistrations,
   cleanBuyName,
   companyReg,
   companyRegs,
@@ -44,7 +43,7 @@ import {
   type Quote,
   type RegRow
 } from "./domain-sales";
-import { registrarConfigured, salesOn, salesOnFor, sandboxOn } from "./registrar";
+import { registrarConfigured, sandboxOn } from "./registrar";
 import { setDomainAutoRenew } from "./domain-manage";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
 import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
@@ -74,8 +73,6 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   const page = p.match(PAGE_RE);
   const api = page ? null : p.match(API_RE);
   if (!page && !api) return null;
-  // The token alone (DOMAIN_SALES off, nothing bought): as if none of this existed
-  if (!salesOn(env) && !(await anyRegistrations(env))) return null;
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (page && request.method === "GET") return signInRedirect(request, p + url.search);
@@ -84,8 +81,6 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   const companyId = decodeURIComponent((page || api)![1]);
   const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
   if (!company) return page ? Response.redirect(url.origin + "/dashboard", 302) : json({ error: "Not found" }, 404);
-  // Not selling: only a company that bought domains here sees their page
-  if (!salesOnFor(env, company) && !(await companyRegs(env.DB, company.id)).length) return null;
   const user = { id: session.user.id, email: String(session.user.email || "") };
   const back = (done: string) => Response.redirect(`${url.origin}/dashboard/${encodeURIComponent(company.id)}/domains?done=${done}`, 303);
 
@@ -227,7 +222,7 @@ async function render(
   const savedRaw = await getIdentity(env.DB, company.id);
   const saved = await completeIdentity(env.DB, company.id);
   let buy: BuyView | null = null;
-  if (buyName && salesOnFor(env, company)) {
+  if (buyName) {
     const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
     const c = cleanBuyName(buyName);
     let q: Quote;
@@ -261,9 +256,7 @@ async function render(
   const items = await Promise.all(
     regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3On(env), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null }))
   );
-  const identity = salesOnFor(env, company) || savedRaw
-    ? { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm }
-    : null;
+  const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
   const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items, identity, email: user.email });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }

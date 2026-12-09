@@ -35,7 +35,7 @@ import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
-import { checkSalesSetup, domainSalesActive, domainSalesTick, reconcileRegistrations, refreshRegistrations, runDomainRenewals } from "./capabilities/domains/domain-sales";
+import { domainSalesTick, reconcileRegistrations, refreshRegistrations, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
@@ -363,20 +363,15 @@ const worker = {
       ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
       // Domains bought here (domain-sales.ts): read back from Cloudflare, then
       // renewals charged 35 days before expiry, then the account reconciled
-      // (with DOMAIN_SALES off too, once something was bought; the token
-      // alone runs nothing). DOMAIN_SALES set without the registrar: an alert
-      ctx.waitUntil(checkSalesSetup(env).catch((e) => console.log("domain sales setup check failed", String(e).slice(0, 120))));
+      // (whenever the registrar is set)
       if (registrarConfigured(env)) {
         ctx.waitUntil(
-          domainSalesActive(env)
-            .then(async (on) => {
-              if (!on) return;
-              await refreshRegistrations(env);
-              const r = await runDomainRenewals(env);
-              if (r.charged || r.failed) console.log("domain renewals", r.charged, "charged", r.failed, "failed");
-              await reconcileRegistrations(env);
-            })
-            .catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
+          (async () => {
+            await refreshRegistrations(env);
+            const r = await runDomainRenewals(env);
+            if (r.charged || r.failed) console.log("domain renewals", r.charged, "charged", r.failed, "failed");
+            await reconcileRegistrations(env);
+          })().catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
         );
       }
       // Ads (ads-balance.ts): last month's invoices from the BV, in the first days of a month
@@ -412,7 +407,7 @@ const worker = {
       ctx.waitUntil(dnsMoveTick(env).catch((e) => console.log("dns move tick failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Domains bought here: registrations still running, refunds to retry (domain-sales.ts)
-      if (registrarConfigured(env)) ctx.waitUntil(domainSalesActive(env).then((on) => (on ? domainSalesTick(env) : undefined)).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
+      if (registrarConfigured(env)) ctx.waitUntil(domainSalesTick(env).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)
       ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
