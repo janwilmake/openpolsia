@@ -1115,6 +1115,38 @@ await test("team: removing someone from the team (or changing a role) counts on 
   }
 });
 
+await test("team: a session the app makes itself (signIn, or a signInLink it didn't email) never has a team, not even for the owner's address; allowed() gets team null for it", async () => {
+  const code = APP.replace('import { handleAuth, getUser } from "./__openpolsia.js";', 'import { handleAuth, getUser, signIn, signInLink } from "./__openpolsia.js";')
+    .replace("await handleAuth(request, env)", "await handleAuth(request, env, { allowed: (email, u) => u.team === null })")
+    .replace('if (url.pathname === "/me")', 'if (url.pathname === "/own") return signIn(request, env, { id: "own", email: url.searchParams.get("email"), via: "google" }, "/me");\n    if (url.pathname === "/ownlink") return new Response(await signInLink(request, env, url.searchParams.get("email"), "/me"));\n    if (url.pathname === "/me")');
+  const t = await setup({ code });
+  try {
+    const origin = `https://${t.previewHost}`;
+    // The app's own sign-in, from a typed address: the owner's
+    const own = await serve(t, "preview", `${origin}/own?email=Owner@Acme.example`);
+    assert.equal(own.status, 303);
+    const cookie = "__Host-op_session=" + cookiesOf(own)["__Host-op_session"];
+    apiCalls.length = 0;
+    const me = (await (await serve(t, "preview", `${origin}/me`, { headers: { cookie } })).json()).user;
+    assert.equal(me.email, "owner@acme.example");
+    assert.equal(me.team, null, "signIn() proves nothing to the platform");
+    assert.deepEqual(apiCalls, [], "not even asked");
+    // A link the app handed out itself (not emailed): allowed() gets team null (this app lets only
+    // those in), it signs in, with no team
+    const link = await (await serve(t, "preview", `${origin}/ownlink?email=owner@acme.example`)).text();
+    const signed = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: new URL(link).searchParams.get("t")! }));
+    assert.equal(signed.status, 303);
+    const linkCookie = "__Host-op_session=" + cookiesOf(signed)["__Host-op_session"];
+    assert.equal((await (await serve(t, "preview", `${origin}/me`, { headers: { cookie: linkCookie } })).json()).user.team, null);
+    // The same address asking for an emailed link: allowed() gets team "owner" (so here: no link)
+    resend.length = 0;
+    assert.equal((await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "owner@acme.example" }, { "cf-connecting-ip": "198.51.100.41" }))).status, 200);
+    assert.equal(resend.length, 0);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 await test("team: allowed(email, { team }) gets the role: an internal tool lets only the team in (Google and email); allowed(email) alone still works", async () => {
   const t = await setup({ code: APP.replace("await handleAuth(request, env)", 'await handleAuth(request, env, { name: "Tool", allowed: (email, u) => !!u.team })') });
   try {

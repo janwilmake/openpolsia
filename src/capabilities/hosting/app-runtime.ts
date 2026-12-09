@@ -3570,7 +3570,10 @@ export async function handleSignup(request, sql) {
  * asked live (AUTH_API /team, answered by AppGateway for the app's own
  * company only) once per request object, so a removal counts at once;
  * allowed() gets it as its second argument; teamOf(env, email) asks it for
- * any address (a cron's recipients). Unreachable: null (closed).
+ * any address (a cron's recipients). Unreachable: null (closed). Only for a
+ * session from handleAuth's verified flows (Google, Microsoft, a link
+ * emailed to that address) or the agent proof: a session the app made
+ * (signIn, a signInLink it didn't email) or one from before r24 has team null.
  * Claude for a founder (callApp, app-auth.ts AGENT_HEADER; since r23):
  * handleAuth checks the platform's proof (sealed with AUTH_SECRET, this
  * method, path and body, a minute) and opts.allowed, answers 401 or 403 itself,
@@ -3701,31 +3704,42 @@ export async function getUser(request, env) {
   if (!env || !env.AUTH_SECRET) return null;
   // Claude for a founder: only as handleAuth checked it, never a cookie with it
   if (request.headers.has(AGENT_HEADER)) return agentUsers.get(request) || null;
-  if (!requestUsers.has(request)) requestUsers.set(request, sessionUser(request, env).then(async (u) => (u ? Object.assign({}, u, { team: await askTeam(u.email) }) : null)));
+  if (!requestUsers.has(request)) requestUsers.set(request, sessionUser(request, env).then(async (s) => (s ? Object.assign({}, s.user, { team: s.src === "platform" ? await askTeam(s.user.email) : null }) : null)));
   return requestUsers.get(request);
 }
+/** The session's sealed { user, src }: src "platform" only for the verified flows below. */
 async function sessionUser(request, env) {
   // A WebSocket is a GET another site's page can open with the cookie: only from this app's own origin
   if ((request.headers.get("upgrade") || "").toLowerCase() === "websocket") {
     if (request.headers.get("origin") !== new URL(request.url).origin) return null;
   } else if (request.method !== "GET" && request.method !== "HEAD" && !fromThisSite(request)) return null;
   const s = await unseal(env, "session", readCookie(request, AUTH_COOKIE));
-  return s && s.user && typeof s.user.email === "string" ? s.user : null;
+  return s && s.user && typeof s.user.email === "string" ? s : null;
 }
 
-/** Sign this user in (a session cookie for 30 days), then on to next. Only an
- *  email the app verified: getUser's team is that address's role. */
+/** Sign this user in (a session cookie for 30 days), then on to next. A session
+ *  the app makes itself never has a team (getUser's team is null): the app's own
+ *  way of signing in proves nothing to the platform. */
 export async function signIn(request, env, user, next) {
+  return startSession(request, env, user, next, false);
+}
+/** The session cookie; platform: true only from handleAuth's verified flows (Google, Microsoft, a link it emailed). */
+async function startSession(request, env, user, next, platform) {
   const exp = Date.now() + SESSION_DAYS * 86400000;
-  const value = await seal(env, "session", { user: { id: String(user.id), email: String(user.email).toLowerCase(), name: user.name || null, picture: user.picture || null, via: user.via || null }, exp: exp });
+  const value = await seal(env, "session", { user: { id: String(user.id), email: String(user.email).toLowerCase(), name: user.name || null, picture: user.picture || null, via: user.via || null }, exp: exp, src: platform ? "platform" : "app" });
   return go(localPath(next), 303, [cookieLine(AUTH_COOKIE, value, SESSION_DAYS * 86400), cookieLine(AUTH_STATE_COOKIE, "", 0)]);
 }
 
-/** A link that signs this email address in, once, within 15 minutes: for an email. */
+/** A link that signs this email address in, once, within 15 minutes: for an
+ *  email. Its session has no team: only links sendSignInLink emailed (the
+ *  mailbox proven) do. */
 export async function signInLink(request, env, email, next) {
+  return linkFor(request, env, email, next, false);
+}
+async function linkFor(request, env, email, next, mailed) {
   const e = String(email || "").trim().toLowerCase();
   if (!validEmail(e)) throw new Error("Not an email address.");
-  const t = await seal(env, "link", { email: e, next: localPath(next), jti: b64u(crypto.getRandomValues(new Uint8Array(16))), exp: Date.now() + LINK_MINUTES * 60000 });
+  const t = await seal(env, "link", { email: e, next: localPath(next), jti: b64u(crypto.getRandomValues(new Uint8Array(16))), exp: Date.now() + LINK_MINUTES * 60000, m: mailed ? 1 : 0 });
   return new URL(request.url).origin + AUTH_PREFIX + "/email?t=" + encodeURIComponent(t);
 }
 
@@ -3733,7 +3747,7 @@ export async function signInLink(request, env, email, next) {
 export async function sendSignInLink(request, env, email, next, opts) {
   if (!env.RESEND_KEY) return { error: 'Sending sign-in links needs "auth": true in ' + AUTH_SETTINGS + ' (and no RESEND_KEY of your own in "secrets").' };
   let link;
-  try { link = await signInLink(request, env, email, next); } catch (e) { return { error: "Please enter a valid email address." }; }
+  try { link = await linkFor(request, env, email, next, true); } catch (e) { return { error: "Please enter a valid email address." }; }
   const name = (opts && opts.name) || new URL(request.url).host;
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -3810,7 +3824,7 @@ export async function handleAuth(request, env, opts) {
     const via = answer.provider === "microsoft" ? "microsoft" : "google";
     if (answer.user.emailVerified !== true) return msg(403, (via === "microsoft" ? "Microsoft" : "Google") + " hasn't verified this account's email address, so it can't sign in here.", next);
     if (!(await mayUse(opts, String(answer.user.email).toLowerCase()))) return msg(403, answer.user.email + " has no access here.", again, "Use another account");
-    return signIn(request, env, { id: answer.user.id, email: answer.user.email, name: answer.user.name, picture: answer.user.picture, via: via }, next);
+    return startSession(request, env, { id: answer.user.id, email: answer.user.email, name: answer.user.name, picture: answer.user.picture, via: via }, next, true);
   }
   if (route === "/email" && get) {
     const t = url.searchParams.get("t") || "";
@@ -3833,9 +3847,11 @@ export async function handleAuth(request, env, opts) {
       if (!link || typeof link.jti !== "string") return reply(400, "This sign-in link expired or isn't valid. Please ask for a new one.", false);
       const taken = await authApi("/consume", { jti: link.jti, exp: link.exp, email: link.email });
       if (!taken.ok) return reply(400, taken.status === 503 ? "Sign-in is unavailable right now. Please try again in a minute." : "This sign-in link was already used. Please ask for a new one.", false);
-      if (!(await mayUse(opts, link.email))) return reply(403, link.email + " has no access here.", false);
+      // Only a link sent to that mailbox (sendSignInLink) proves the address: else no team
+      const mailed = link.m === 1;
+      if (!(await mayUse(opts, link.email, mailed ? undefined : null))) return reply(403, link.email + " has no access here.", false);
       // The id: the platform's per-company one (it stays when everyone is signed out)
-      return signIn(request, env, { id: String(taken.id), email: link.email, name: null, picture: null, via: "email" }, link.next);
+      return startSession(request, env, { id: String(taken.id), email: link.email, name: null, picture: null, via: "email" }, link.next, mailed);
     }
     const email = String(fields.email || "").trim().toLowerCase();
     if (!validEmail(email)) return reply(400, "Please enter a valid email address.", false);
