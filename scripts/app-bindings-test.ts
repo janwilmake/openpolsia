@@ -658,9 +658,16 @@ function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type
       const done = start + n >= keys.length;
       return { keys: page.map((name) => ({ name, ...(kv.get(name)!.expiration ? { expiration: kv.get(name)!.expiration } : {}), ...(kv.get(name)!.metadata !== undefined ? { metadata: kv.get(name)!.metadata } : {}) })), list_complete: done, ...(done ? {} : { cursor: String(start + n) }) };
     },
-    getWithMetadata: async (key: string) => {
+    getWithMetadata: async (key: string, opt?: { type?: string }) => {
       const x = kv.get(key);
-      return { value: x ? x.value.buffer.slice(x.value.byteOffset, x.value.byteOffset + x.value.byteLength) : null, metadata: x?.metadata ?? null };
+      const buf = x ? x.value.buffer.slice(x.value.byteOffset, x.value.byteOffset + x.value.byteLength) : null;
+      // As a stream in parts of 64 KB, as KV sends one
+      if (opt?.type === "stream" && buf) {
+        const u = new Uint8Array(buf);
+        let at = 0;
+        return { value: new ReadableStream({ pull(c) { if (at >= u.length) return c.close(); c.enqueue(u.slice(at, at + 65536)); at += 65536; } }), metadata: x?.metadata ?? null };
+      }
+      return { value: buf, metadata: x?.metadata ?? null };
     }
   };
   const env: any = { FIRMKIT_EXPORT_TOKEN: KIT_TOKEN, MEDIA, CACHE };
@@ -831,6 +838,68 @@ await test("importAppData move-kit KV: pages of keys with values (bytes kept), m
   }
 });
 
+await test("importAppData move-kit KV with large values (kit 1.5): each large one streamed by itself into the namespace in parts (never in a page's answer, never whole); one over 25 MiB failed with why, the rest done; a page stopped after a key goes on after it", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const { importKvFromKit } = await import("../src/capabilities/hosting/app-import");
+  const fill = (n: number, seed: number) => { const b = new Uint8Array(n); for (let i = 0; i < n; i++) b[i] = (i + seed) % 251; return b; };
+  const kv: Record<string, { value: Uint8Array | string; metadata?: unknown; expiration?: number }> = {
+    a: { value: "small a" },
+    big1: { value: fill(3 * 1024 * 1024 + 5, 1), metadata: { kind: "big" } },
+    big2: { value: fill(2_500_000, 2) },
+    huge: { value: fill(25 * 1024 * 1024 + 1, 3) },
+    z: { value: "small z" }
+  };
+  const w = oldKitWorker({ kv });
+  const t = await deployed({ "wrangler.toml": KV_TOML, "src/index.js": KV_WORKER });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const start = (await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "CACHE", from: "move-kit", exportUrl: OLD })) as any;
+    assert.equal(start.started, true, JSON.stringify(start));
+    await runJobs(t.c.apps);
+    const job = (await jobs(t))[0];
+    assert.deepEqual([job.status, job.done, job.failed], ["done-with-failures", 4, 1], JSON.stringify(job));
+    assert.equal(job.failures[0].item, "huge");
+    assert.match(job.failures[0].error, /more than 25 MiB, more than a KV value may hold/);
+    for (const [key, seed, n] of [["big1", 1, 3 * 1024 * 1024 + 5], ["big2", 2, 2_500_000]] as const) {
+      const b = (await t.req(`/bytes?key=${key}`)).json;
+      assert.deepEqual([b[1], b[2]], [n, [...fill(4, seed)]], key);
+    }
+    assert.deepEqual((await t.req("/meta?key=big1")).json.metadata, { kind: "big" });
+    assert.equal((await t.req("/get?key=z")).json, "small z");
+    assert.equal((await t.req("/get?key=huge")).json, null);
+    // No staged parts left behind (huge's were dropped when it failed)
+    const partRows = [...t.c.facets.storages.values()].map((s: any) => {
+      try {
+        return Number(s.sql.exec("SELECT COUNT(*) AS n FROM kv_part").toArray()[0].n);
+      } catch {
+        return -1;
+      }
+    });
+    assert.ok(partRows.some((n) => n === 0) && partRows.every((n) => n <= 0), `kv_part rows: ${JSON.stringify(partRows)}`);
+    // Large values only by op value; each get asked with maxValue (none in an answer)
+    assert.deepEqual(w.calls.filter((c) => c.op === "value").map((c) => c.key).sort(), ["big1", "big2", "huge"]);
+    // A page stopped after big1 goes on after it
+    const wrote: string[] = [];
+    const large: string[] = [];
+    const r = await importKvFromKit({
+      base: OLD,
+      token: KIT_TOKEN,
+      binding: "CACHE",
+      after: "big1",
+      write: async (e) => void wrote.push(...e.map((x) => x[0])),
+      writeLarge: async (key, body) => {
+        large.push(key);
+        await body.cancel();
+        return 1;
+      }
+    });
+    assert.deepEqual([wrote, large, r.cursor, r.after], [["z"], ["big2", "huge"], null, undefined]);
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
 await test("importAppData bulk R2 from Cloudflare's API (no kit): paced under its rate limit, a 500 object retried then kept as failed, the total from the bucket's usage; the token never stored", async () => {
   const { saveSecret } = await import("../src/platform/secrets");
   const r2: Record<string, string> = {};
@@ -970,6 +1039,31 @@ await test("move-kit R2 by runners: pages copied by several runners at once, man
     assert.deepEqual([again.status, again.done, again.unchanged, again.failed], ["done", 1, 952, 0], JSON.stringify(again));
     assert.deepEqual(ops(w, "getMany").flatMap((c) => c.keys), ["bad.txt"]);
     assert.equal((await t.req("/bad.txt")).text, "bad");
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("move-kit R2 by runners: a job of many pages runs r2Runners runners at once (status names them), never more", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const { IMPORT_JOB_LIMITS } = await import("../src/capabilities/hosting/import-jobs");
+  const r2: Record<string, { body: string }> = {};
+  const pages = IMPORT_JOB_LIMITS.r2Runners + 4;
+  for (let i = 0; i < pages * IMPORT_JOB_LIMITS.r2Page; i++) r2[`o/${String(i).padStart(5, "0")}.txt`] = { body: `object ${i}` };
+  const w = oldKitWorker({ r2 });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const start = (await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD })) as any;
+    assert.equal(start.started, true, JSON.stringify(start));
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const running = (await jobs(t))[0];
+    assert.equal(running.runners, IMPORT_JOB_LIMITS.r2Runners, JSON.stringify(running));
+    await runJobs(t.c.apps);
+    assert.equal(new Set(t.c.imports.started).size, IMPORT_JOB_LIMITS.r2Runners, "one runner per slot");
+    const job = (await jobs(t))[0];
+    assert.deepEqual([job.status, job.done, job.failed], ["done", pages * IMPORT_JOB_LIMITS.r2Page, 0], JSON.stringify(job));
   } finally {
     w.restore();
     t.cleanup();

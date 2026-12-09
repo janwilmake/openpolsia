@@ -964,7 +964,7 @@ const FRESHLY_BOUGHT_SQL = `EXISTS (SELECT 1 FROM domain_registration g WHERE g.
  *  status and checks DNS now). */
 export async function checkDomainForAi(db: D1Database, companyId: string, app?: string | null, env?: string | null) {
   const appName = cleanAppName(app ?? MAIN_APP);
-  if (!appName) return { error: "Unknown app name." };
+  if (!appName) return { error: `app "${String(app).slice(0, 80)}" isn't an app's name (listApps). A domain to buy or check goes in name.` };
   const domainEnv = cleanEnv(env);
   if (!domainEnv) return { error: "env is production or preview." };
   const row = await getAppDomain(db, companyId, appName, domainEnv);

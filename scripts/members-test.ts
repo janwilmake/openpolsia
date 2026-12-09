@@ -170,7 +170,7 @@ const COMPANY_DO = {
     mcpCall: async (caller: any, name: string, args: any) => {
       if (!(await mcpToolListWithoutCompany()).some((t) => t.name === name)) return { unknownTool: true };
       doCalls.push({ company: id, name, args, caller });
-      if (name === "deployApp" && args?.name === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.", paywall: "server_code" }, null, 1) }], isError: true };
+      if (name === "deployApp" && args?.app === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.", paywall: "server_code" }, null, 1) }], isError: true };
       return { content: [{ type: "text", text: JSON.stringify({ ok: true, tool: name }) }], isError: false };
     },
     mcpAccountNote: async (what: string, actor?: string) => void notes.push({ company: id, text: `MCP${actor ? ` of ${actor}` : ""} ${what}` }),
@@ -294,6 +294,7 @@ await test("before migration 0072: the owner works as before; members says teams
   assert.equal(doCalls.at(-1)!.caller.role, "owner");
   assert.equal(doCalls.at(-1)!.caller.actor, undefined, "the owner's calls name nobody");
   const m = await tool(owner.token, "members", { action: "list", company: "acme" });
+  assert.deepEqual((await tool(owner.token, "members", { company: "acme" })).data, m.data, "no action: list");
   assert.equal(m.data.note, "Teams aren't switched on yet. Try again later.");
   assert.deepEqual(m.data.people.map((p: any) => [p.email, p.role]), [["owner@example.com", "owner"]]);
   const inv = await tool(owner.token, "members", { action: "invite", email: "bob@example.com", company: "acme" });
@@ -309,7 +310,7 @@ await test("before migration 0085: activity says it isn't recorded yet; calls wo
   assert.equal(a.isError, false, JSON.stringify(a.data));
   assert.deepEqual(a.data.activity, []);
   assert.match(a.data.note, /isn't recorded yet/);
-  assert.equal((await tool(owner.token, "deployApp", { name: "site", company: "acme" })).isError, false);
+  assert.equal((await tool(owner.token, "deployApp", { app: "site", company: "acme" })).isError, false);
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
@@ -478,7 +479,7 @@ await test("a member's agent: Acme in listCompanies (with the role) and switchCo
 
 await test("a member's calls: the DO gets the role, the owner and their email; work goes through", async () => {
   doCalls.length = 0;
-  for (const [name, args] of [["whoami", {}], ["deployApp", { name: "site" }], ["sendMail", { to: "a@b.example", subject: "s", text: "t" }], ["stripeWrite", { mode: "test", method: "POST", path: "/v1/products" }]] as [string, any][]) {
+  for (const [name, args] of [["whoami", {}], ["deployApp", { app: "site" }], ["sendMail", { to: "a@b.example", subject: "s", text: "t" }], ["stripeWrite", { mode: "test", method: "POST", path: "/v1/products" }]] as [string, any][]) {
     const r = await tool(bob.token, name, { ...args, company: "acme" });
     assert.equal(r.isError, false, `${name}: ${JSON.stringify(r.data)}`);
   }
@@ -520,7 +521,7 @@ await test("a member: the owner's account tools refuse Acme (plan, deleting, wal
 });
 
 await test("a member hitting the card gate is told to ask the owner, with no card steps for themselves", async () => {
-  const r = await tool(bob.token, "deployApp", { name: "worker", company: "acme" });
+  const r = await tool(bob.token, "deployApp", { app: "worker", company: "acme" });
   assert.equal(r.isError, true);
   assert.match(r.data.paywall.askOwner, /The company's owner pays for it: tell the founder to ask the owner/);
   assert.equal(r.data.paywall.how, undefined);
@@ -548,7 +549,7 @@ await test("activity: each change with who made it and through what; reads aren'
   assert.deepEqual([send.actor_kind, send.actor_label, send.via], ["mcp", "bob@example.com", "Claude"]);
   assert.match(send.detail, /"to":"a@b\.example"/);
   // The owner's own calls are in it too, with their email
-  assert.equal((await tool(owner.token, "deployApp", { name: "site", company: "acme" })).isError, false);
+  assert.equal((await tool(owner.token, "deployApp", { app: "site", company: "acme" })).isError, false);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE actor_id = 'u1' AND action = 'deployApp' AND actor_label = 'owner@example.com'`)[0].n, 1);
   // members' writes, not its reads
   assert.ok(rows.some((r) => r.action === "members" && r.actor_id === "u1" && /"action":"invite"/.test(r.detail)));
@@ -562,7 +563,7 @@ await test("activity: each change with who made it and through what; reads aren'
   assert.equal(n("c1"), a0, "a company that isn't theirs: nowhere");
   // A company argument naming none of the caller's companies: not logged on this one
   const before = q(`SELECT COUNT(*) AS n FROM company_audit`)[0].n;
-  assert.equal((await tool(bob.token, "deployApp", { name: "site", company: "dave-co" })).isError, true);
+  assert.equal((await tool(bob.token, "deployApp", { app: "site", company: "dave-co" })).isError, true);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit`)[0].n, before);
 });
 
@@ -1005,24 +1006,26 @@ await test("after the transfer: the new owner has the owner's rights, the old on
 });
 
 await test("an app the owner allowed to move live money: only the owner changes or runs its live version; preview stays open", async () => {
-  assert.equal(liveCodeApp("deployApp", { name: "shop" }), null);
-  assert.equal(liveCodeApp("deployApp", { name: "shop", goLive: true }), "shop");
+  assert.equal(liveCodeApp("deployApp", { app: "shop" }), null);
+  assert.equal(liveCodeApp("deployApp", { app: "shop", goLive: true }), "shop");
+  assert.equal(liveCodeApp("promoteApp", { name: "shop" }), "shop", "the old argument name");
   assert.equal(liveCodeApp("runAppScript", { app: "shop", env: "preview" }), null);
   assert.equal(liveCodeApp("runAppCron", { app: "shop" }), "shop", "no env: production");
   main.prepare(`INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('r1', 'c1', 'shop', 'refund', ?)`).run(nowIso);
   doCalls.length = 0;
   // owner@ is an admin of Acme now
-  for (const [name, args] of [["promoteApp", { name: "shop" }], ["deployApp", { name: "shop", goLive: true }], ["rollbackApp", { name: "shop" }], ["runAppScript", { app: "shop", script: "s.js", env: "production" }], ["runAppCron", { app: "shop", name: "n", env: "production" }]] as [string, any][]) {
+  // The old argument name (name, before app) too
+  for (const [name, args] of [["promoteApp", { app: "shop" }], ["promoteApp", { name: "shop" }], ["deployApp", { app: "shop", goLive: true }], ["deployApp", { name: "shop", goLive: true }], ["rollbackApp", { app: "shop" }], ["runAppScript", { app: "shop", script: "s.js", env: "production" }], ["runAppCron", { app: "shop", name: "n", env: "production" }]] as [string, any][]) {
     const r = await tool(owner.token, name, { ...args, company: "acme" });
     assert.equal(r.isError, true, name);
     assert.match(r.data.error, /shop may move live money on its own .* only the owner changes or runs its live version/, name);
   }
   assert.equal(doCalls.length, 0);
-  assert.equal((await tool(owner.token, "deployApp", { name: "shop", company: "acme" })).isError, false, "a preview");
-  assert.equal((await tool(owner.token, "promoteApp", { name: "site", company: "acme" })).isError, false, "another app");
-  assert.equal((await tool(bob.token, "promoteApp", { name: "shop", company: "acme" })).isError, false, "the owner");
+  assert.equal((await tool(owner.token, "deployApp", { app: "shop", company: "acme" })).isError, false, "a preview");
+  assert.equal((await tool(owner.token, "promoteApp", { app: "site", company: "acme" })).isError, false, "another app");
+  assert.equal((await tool(bob.token, "promoteApp", { app: "shop", company: "acme" })).isError, false, "the owner");
   main.prepare(`UPDATE stripe_app_rule SET revoked_at = ? WHERE id = 'r1'`).run(nowIso);
-  assert.equal((await tool(owner.token, "promoteApp", { name: "shop", company: "acme" })).isError, false, "rule revoked");
+  assert.equal((await tool(owner.token, "promoteApp", { app: "shop", company: "acme" })).isError, false, "rule revoked");
 });
 
 await test("transfer of an unpaid company moves at once; cancelTransfer withdraws one; an expired link is refused", async () => {

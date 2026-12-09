@@ -457,7 +457,7 @@ await test("importAppData from \"d1\": the steps; the kit's D1 route reads the o
     assert.match(steps.setup.join(" "), /npm i firmkit-move \(1\.3 or later has the D1 route/);
     assert.match(steps.setup.join(" "), /"from": "d1"/);
     assert.match(((await t.c.apps.importAppData({ ...base, binding: "NOPE" })) as any).error, /has no D1 database "NOPE". It has: DB/);
-    assert.match(((await t.c.apps.importAppData({ ...base, objects: ["x"] })) as any).error, /leave out list, objects and ids/);
+    assert.match(((await t.c.apps.importAppData({ ...base, objects: ["x"] })) as any).error, /leave out list, objects, ids and names/);
     assert.match(((await t.c.apps.importAppData(base)) as any).error, /No secret FIRMKIT_EXPORT_TOKEN/);
     const { saveSecret } = await import("../src/platform/secrets");
     await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: TOKEN });

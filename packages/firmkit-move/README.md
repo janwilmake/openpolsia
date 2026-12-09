@@ -48,7 +48,11 @@ The order that works: on Firmkit, `deployApp` the worker's code first (with its 
    }
    ```
 
-   An object reached by id (`idFromString`, `newUniqueId`) is imported under its id, unless the runtime knows its name (`ctx.id.name`) or you pass a way to find it: `firmkitObject(this.ctx, this.env, request, async () => await this.ctx.storage.get("slug"))`.
+   Cloudflare doesn't tell an object its name, so an object imported by id lands under its id, where `idFromName` doesn't find it. Two ways to keep the name:
+   - Pass the names the old code uses to `importAppData` with the ids (or a bulk job that lists them): `"names": ["lobby", "user:ann"]` (1.5). The kit says which id each name makes there (`idFromName(name).toString()`), and those ids are imported under their names.
+   - Or give the class a way to find its own name: `firmkitObject(this.ctx, this.env, request, async () => await this.ctx.storage.get("slug"))`.
+
+   An object reached only by id (`newUniqueId`) stays under its id, which `idFromString(id)` reaches on Firmkit too.
 
    Is the default export a class (`WorkerEntrypoint`)? Then put `const moved = await firmkitRoute(request, env); if (moved) return moved;` first in its `fetch` instead.
 
@@ -88,6 +92,12 @@ A D1 database (`[[d1_databases]]` in the wrangler config) becomes `env.<binding>
 ## Many R2 objects in one answer (1.4)
 
 `POST /__firmkit/r2 {"binding": "MEDIA", "op": "getMany", "keys": [...]}` sends up to 500 objects in one streamed answer, in the order asked, about 8 MB at most (`maxBytes`). Each object is one line of JSON (`key`, `size`, `etag`, `contentType`, `customMetadata`) followed by exactly `size` bytes of its body. A deleted object gets `{"key", "gone": true}`, one larger than 4 MB gets `{"key", "big": true, "size"}` (fetch it with `get`), and one that failed gets `{"key", "error"}`. The last line is `{"end": true, "rest": [...]}`, which lists the keys that didn't fit. An answer without that line was cut off. Firmkit uses this for buckets of many small objects: one request per few hundred objects instead of one per object. With 1.2 or 1.3 Firmkit fetches each object by itself.
+
+## Full-text tables, large KV values, names (1.5)
+
+- **Full-text tables** (`CREATE VIRTUAL TABLE ... USING fts5`): exported by their rows (rowid and columns), after the other tables; their shadow tables (`_data`, `_idx`, ...) stay behind. Firmkit makes the table with the same statement and inserts the rows, which builds the index again. An external content table (`content='notes'`) works the same way. A contentless one (`content=''`) stores no text and is refused by name, as is any other virtual table (rtree). The same goes for D1.
+- **Large KV values**: `{"op": "get", "keys", "maxValue", "maxBytes"}` reads each value as a stream. A value larger than `maxValue` isn't sent; it comes back as `{"key", "big": true}`. `{"op": "value", "key"}` streams that one value, with its metadata in `x-firmkit-kv-value`. A deleted value gets 410. Firmkit writes it in parts of 1 MB, so a 20 MB value is never held whole on either side. A value over 25 MiB (KV's limit, here as on Cloudflare) is listed as failed, with the reason.
+- **Names**: `POST /__firmkit/export {"binding", "op": "ids", "names": [...]}` gives `[[name, id], ...]`, at most 5,000 names per call. No object is reached.
 
 ## Secrets
 

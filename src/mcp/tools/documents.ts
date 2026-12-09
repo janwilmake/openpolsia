@@ -15,13 +15,15 @@ export function documentTools(ctx: ToolContext) {
   const own = () => ownDomainsOf(ctx);
   return {
     readFile: tool({
-      description: "Read a document by its ID",
+      description: "Read a document by its ID or its path (title, e.g. apps/site/index.html)",
       inputSchema: z.object({
-        id: z.string().describe("The document ID to read")
+        id: z.string().describe("The document's ID or path")
       }),
       execute: async ({ id }) => {
-        const doc = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
-        if (!doc) return { error: "Document not found" };
+        // An id, else a path (the newest document there, the one a deploy uses)
+        const doc = ([...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] ??
+          [...sql.exec("SELECT * FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", id)][0]) as any;
+        if (!doc) return { error: `No document with id or path "${oneLine(id, 120)}". listFiles lists them.` };
         // Images: only where to find them, not the base64 content
         if (isImageTitle(doc.title)) return imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx));
         // Saved by the company AI's bash from a download, or written by an

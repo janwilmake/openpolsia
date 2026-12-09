@@ -140,7 +140,7 @@ export const MEMBERS_TOOL: McpToolDef = {
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["list", "activity", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"] },
+      action: { type: "string", enum: ["list", "activity", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"], description: "Default list" },
       email: { type: "string", description: "The person's email (invite, revoke, remove, role, transfer; activity: only theirs)" },
       role: { type: "string", enum: ["member", "admin", "owner"], description: "invite (default member; owner: the handover) and role (member or admin)" },
       did: { type: "string", description: "activity: only this tool or event (e.g. deployApp, card.approve)" },
@@ -148,7 +148,6 @@ export const MEMBERS_TOOL: McpToolDef = {
       before: { type: "number", description: "activity: older than this cursor (the last answer's next)" },
       company: { type: "string", description: "Slug or id" }
     },
-    required: ["action"],
     additionalProperties: false
   }
 };
@@ -236,7 +235,7 @@ async function userOf(db: D1Database, id: string): Promise<{ id: string; email: 
 export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, a: Record<string, any>): Promise<McpCallAnswer> {
   const db = env.DB;
   const userId = state.grant.user_id;
-  const action = a.action;
+  const action = a.action ?? "list";
   if (!["list", "activity", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].includes(action)) return fail('action: "list", "activity", "invite", "revoke", "remove", "role", "transfer" or "cancelTransfer"');
   const c = a.company !== undefined ? await findCompany(db, userId, a.company) : state.company;
   if (!c) return a.company !== undefined ? notFound(a.company) : noCompanyAnswer();
@@ -306,7 +305,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const on = await withMembers(async () => (await db.prepare(`SELECT 1 FROM company_member LIMIT 1`).first(), true), () => false);
   if (!on) return fail(NOT_ON);
   const email = typeof a.email === "string" ? a.email.trim().toLowerCase() : "";
-  const wantRole = a.role === undefined ? undefined : a.role;
+  const wantRole = a.role === undefined || a.role === null || a.role === "" ? undefined : a.role;
   if (wantRole !== undefined && !isInviteRole(wantRole)) return fail('role: "member", "admin" or (invite only) "owner"');
   if (action !== "cancelTransfer" && (!email || email.length > 254 || !EMAIL.test(email))) return fail("email: the person's email address.");
   const person: MemberRow | undefined = people.find((p) => p.email.toLowerCase() === email);

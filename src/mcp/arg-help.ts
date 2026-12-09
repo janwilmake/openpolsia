@@ -31,8 +31,8 @@ export function argsLine(schema: ArgsSchema): string {
   return keys.length ? keys.map((k) => describeArg(k, props[k], required.has(k))).join("; ") : "none";
 }
 
-/** "Invalid arguments for deployApp: name is missing; "app" is not one of
- *  its arguments. deployApp takes: name (required): App name…; folder: …
+/** "Invalid arguments for deployApp: app is missing; "appName" is not one
+ *  of its arguments. deployApp takes: app (required): App name…; folder: …
  *  Call deployApp again with those names." `problems`: other problems
  *  already worded (a wrong type or value). */
 export function argsHelp(tool: string, schema: ArgsSchema, args: Record<string, unknown>, problems: string[] = []): string {
