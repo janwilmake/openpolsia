@@ -347,7 +347,7 @@ await test("YouTube callback: an unticked upload permission stores nothing; then
   const verifier = q("SELECT verifier FROM social_oauth_state WHERE network = 'youtube'").at(-1).verifier;
   const r = await callback("youtube", to.searchParams.get("state")!);
   assert.equal(r.status, 200, await r.clone().text());
-  assert.match(await r.text(), /YouTube is connected as @acmeco\./);
+  assert.match(await r.text(), /Connected <b>@acmeco<\/b> \(YouTube\) to <b>Acme<\/b>\./);
   const ex = form(sent("https://oauth2.googleapis.com/token").at(-1)!);
   assert.deepEqual(ex, {
     code: "the-code",
@@ -645,7 +645,7 @@ await test("Pinterest: the scopes; several boards give a picker (no token in the
   assert.equal((await call(`${ORIGIN}/connect/facebook/pick`, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin" }, body: `choice=${choice}&page=1002` })).status, 400);
   const ok = await pick(`choice=${choice}&page=1002`);
   assert.equal(ok.status, 200);
-  assert.match(await ok.text(), /Pinterest is connected as @acmeshop\./);
+  assert.match(await ok.text(), /Connected <b>@acmeshop<\/b> \(Pinterest\) to <b>Acme<\/b>\./);
   const a = acct("pinterest");
   assert.equal(a.account_id, "1002");
   assert.equal(a.name, "Ideas");
@@ -727,7 +727,7 @@ await test("Telegram: the form (no token in it); a bad token, an unknown channel
   assert.equal(q("SELECT used_at FROM social_connect_link WHERE network = 'telegram'").at(-1).used_at, null, "the link isn't spent by a mistake");
   const ok = await formPost(link.url, `token=${encodeURIComponent(BOT)}&channel=@acmenews`);
   assert.equal(ok.status, 200);
-  assert.match(await ok.text(), /Telegram is connected as @acmenews\./);
+  assert.match(await ok.text(), /Connected <b>@acmenews<\/b> \(Telegram\) to <b>Acme<\/b>\./);
   const a = acct("telegram");
   assert.equal(a.account_id, "-1001234567890");
   assert.equal(a.handle, "acmenews");

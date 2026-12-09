@@ -5,7 +5,9 @@
 // password; Mastodon's: they type their server, and go on to its sign-in;
 // Facebook and a LinkedIn company page, when the founder manages several
 // Pages: after the sign-in, they pick the company's; then one line:
-// connected, or why not.
+// connected, or why not. Each names the company the account goes to:
+// "Connect X to Acme", "Connected @acme_hq (X) to Acme" (or that it was
+// connected to it already).
 // Signed in as someone else: a line saying so, with a sign-in link back
 // here. The secret link pages' look and headers (pages/mcp-secret.ts): no
 // script, nothing from elsewhere, never framed or cached, no referrer; the
@@ -14,10 +16,12 @@
 import { escapeHtml } from "../../../platform/types";
 import { page } from "../../../mcp/pages/mcp-secret";
 
+/** "Connect X to Acme": the network and the company the account goes to */
+export const connectHead = (label: string, companyName: string) => `<h1>Connect ${escapeHtml(label)} to ${escapeHtml(companyName)}</h1>`;
+
 export interface ConnectView {
   label: string;
   companyName: string;
-  ownerEmail: string;
   /** A colleague connecting through an invite (social-team.ts) */
   colleague?: boolean;
   minutesLeft: number;
@@ -30,9 +34,9 @@ export interface ConnectView {
 export function connectFormHTML(v: ConnectView): string {
   const left = Math.max(1, v.minutesLeft);
   return page(
-    `Connect ${v.label}`,
-    `<h1>Connect ${escapeHtml(v.label)}</h1>
-<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
+    `Connect ${v.label} to ${v.companyName}`,
+    `${connectHead(v.label, v.companyName)}
+<p class="muted">Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="text" name="handle" aria-label="Bluesky handle" placeholder="you.bsky.social" value="${escapeHtml(v.handle || "")}" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
@@ -47,9 +51,9 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 export function mastodonFormHTML(v: Omit<ConnectView, "handle"> & { instance?: string }): string {
   const left = Math.max(1, v.minutesLeft);
   return page(
-    `Connect ${v.label}`,
-    `<h1>Connect ${escapeHtml(v.label)}</h1>
-<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
+    `Connect ${v.label} to ${v.companyName}`,
+    `${connectHead(v.label, v.companyName)}
+<p class="muted">Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="text" name="instance" aria-label="Mastodon server" placeholder="mastodon.social" value="${escapeHtml(v.instance || "")}" autocomplete="url" autocapitalize="off" spellcheck="false" required autofocus>
@@ -71,9 +75,9 @@ export function pagePickerHTML(v: { label: string; action: string; companyName: 
     )
     .join("\n");
   return page(
-    `Pick the ${what}`,
-    `<h1>Pick the ${what}</h1>
-<p class="muted">For ${escapeHtml(v.companyName)}. Posts you approve go out on this ${escapeHtml(v.label)} ${what}.</p>
+    `Pick the ${what} for ${v.companyName}`,
+    `<h1>Pick the ${what} for ${escapeHtml(v.companyName)}</h1>
+<p class="muted">Posts you approve go out on this ${escapeHtml(v.label)} ${what}.</p>
 <form method="post" action="${escapeHtml(v.action)}">
 <input type="hidden" name="choice" value="${escapeHtml(v.choice)}">
 ${options}
@@ -87,8 +91,23 @@ ${options}
 export function connectSignInHTML(v: { label: string; companyName: string; signedInAs?: string }): string {
   return page(
     "Sign in",
-    `<h1>Sign in</h1>
+    `${connectHead(v.label, v.companyName)}
 <p class="can">Sign in as the owner of ${escapeHtml(v.companyName)} to connect ${escapeHtml(v.label)}.${v.signedInAs ? ` You're signed in as ${escapeHtml(v.signedInAs)}.` : ""}</p>
 <p class="can"><a href="?signin=1">Sign in</a></p>`
+  );
+}
+
+/** The end of a sign-in: which account went to which company. who:
+ *  "@handle" or the account's name (the network's words: escaped); again:
+ *  it was connected to this company already (its sign-in renewed); then
+ *  the rest of the line. */
+export function connectedHTML(v: { label: string; companyName: string; who: string; again: boolean; rest: string }): string {
+  const account = v.who ? `<b>${escapeHtml(v.who)}</b> (${escapeHtml(v.label)})` : escapeHtml(v.label);
+  const company = `<b>${escapeHtml(v.companyName)}</b>`;
+  const title = v.again ? "Already connected" : "Connected";
+  return page(
+    `${title} to ${v.companyName}`,
+    `<h1>${title}</h1>
+<p class="can">${v.again ? `${account} was connected to ${company} already. Its sign-in is renewed.` : `Connected ${account} to ${company}.`} ${escapeHtml(v.rest)}</p>`
   );
 }

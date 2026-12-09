@@ -6,7 +6,8 @@
 //   app runs at meanwhile (its apps-domain address when it has neither),
 //   the domains it holds without an app (parked: dim, with when they renew
 //   or end), its live apps (each to its live address) and its repos, each
-//   to its page (/repo/<slug>/<repo>); Add to Claude.
+//   to its page (/repo/<slug>/<repo>), and its connected social accounts
+//   (the network's logo and the handle, to the profile); Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
@@ -30,6 +31,7 @@ import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
 import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
+import { SIMPLE_ICONS } from "./brand-icons";
 
 export const ADD_TO_CLAUDE_URL =
   "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp";
@@ -168,6 +170,10 @@ ul.rows{list-style:none}
 .dn{position:relative;display:inline-flex;align-items:center;gap:2px;margin-left:5px;color:var(--muted);font-size:12px;cursor:default;vertical-align:-1px}
 .dn .pop{display:none;position:absolute;left:0;top:100%;z-index:5;gap:2px;padding:6px 10px;background:var(--card);border:1px solid var(--rule);border-radius:10px;white-space:nowrap;font-size:14px;box-shadow:0 4px 14px rgba(0,0,0,.08)}
 .dn:hover .pop,.dn:focus-within .pop{display:grid}
+.soc{flex-basis:100%;display:flex;flex-wrap:wrap;gap:2px 12px;font-size:13.5px}
+.doms .soc a,.soc>span{display:inline-flex;align-items:center;gap:4px;color:var(--muted);text-decoration:none}
+.doms .soc a:hover{color:var(--ink);text-decoration:underline}
+.soc .dim{opacity:.55}
 .rows.adr li{flex-wrap:wrap}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -358,14 +364,43 @@ function companyEntries(c: OverviewCompany): Entry[] {
   return out.sort((a, b) => byText(a.key, b.key));
 }
 
+/** LinkedIn's "in" (Simple Icons doesn't carry LinkedIn): cut out of a rounded square */
+const LINKEDIN_PATH =
+  "M4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm1.5 7.5v9h3v-9zM7 4.8a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4zm3.5 4.7v9h3v-4.6c0-1.3.6-2.1 1.7-2.1 1 0 1.5.7 1.5 2.1v4.6h3v-5.3c0-2.6-1.4-3.9-3.4-3.9-1.3 0-2.2.6-2.8 1.4V9.5z";
+
+/** A network's logo, one colour (the text's): brand-icons.ts, LinkedIn's above */
+function networkIcon(network: string): string {
+  if (network === "linkedin" || network === "linkedin_page") return `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="${LINKEDIN_PATH}"/></svg>`;
+  const si = Object.prototype.hasOwnProperty.call(SIMPLE_ICONS, network) ? SIMPLE_ICONS[network] : null;
+  return si ? `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${si.path}"/></svg>` : "";
+}
+
+/** The company's connected social accounts on one line: the network's
+ *  logo and the handle (else the account's name), each to its profile on
+ *  the network (new tab); one to connect again dim. None: nothing. */
+function socialsHtml(c: OverviewCompany): string {
+  const list = c.socials || [];
+  if (!list.length) return "";
+  return `<span class="soc">${list
+    .map((s) => {
+      const cls = s.stale ? ' class="dim"' : "";
+      const title = escapeHtml(s.stale ? `${s.label}: connect again` : s.label);
+      const inner = `${networkIcon(s.network)}${escapeHtml(s.text)}`;
+      return s.url && /^https:\/\/[^\s"'<>]+$/.test(s.url)
+        ? `<a${cls} href="${escapeHtml(s.url)}" target="_blank" rel="noopener" title="${title}">${inner}</a>`
+        : `<span${cls} title="${title}">${inner}</span>`;
+    })
+    .join("")}</span>`;
+}
+
 /** A company's row on /dashboard: its name, role and people, then its
- *  one list (companyEntries); under another company (depth 1 to 3):
- *  indented one step per level. */
+ *  one list (companyEntries) and its social accounts; under another
+ *  company (depth 1 to 3): indented one step per level. */
 function companyRow(c: OverviewCompany): string {
   const depth = Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
   return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
-    .join("")}</span></li>`;
+    .join("")}${socialsHtml(c)}</span></li>`;
 }
 
 function siteFooter(brand: Brand): string {

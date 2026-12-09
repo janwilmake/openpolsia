@@ -7,10 +7,10 @@
 // token or webhook URL is never put back into the page (the channel is).
 import { escapeHtml } from "../../../platform/types";
 import { page } from "../../../mcp/pages/mcp-secret";
+import { connectHead } from "./social-connect";
 
 export interface MoreFormView {
   companyName: string;
-  ownerEmail: string;
   /** A colleague connecting through an invite (social-team.ts) */
   colleague?: boolean;
   minutesLeft: number;
@@ -32,9 +32,9 @@ export function moreFormHTML(network: "telegram" | "discord", v: MoreFormView): 
       ? "@BotFather → /newbot gives the token. Add the bot to your channel as an admin with Post messages on."
       : "Channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.";
   return page(
-    `Connect ${label}`,
-    `<h1>Connect ${label}</h1>
-<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
+    `Connect ${label} to ${v.companyName}`,
+    `${connectHead(label, v.companyName)}
+<p class="muted">Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 ${fields}
