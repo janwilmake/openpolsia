@@ -15,7 +15,8 @@
 // Never lifted, for anyone: deletes (3 apps a day per connection; a
 // one-time unlock link lifts them for 30 minutes, delete-unlock.ts), other email,
 // phone and SMS, ads, live Stripe, domain purchases, the platform-wide
-// DAILY_CAPS, and the totals per company (apps, repos, secrets).
+// DAILY_CAPS, and the totals per company (apps, secrets). Repos per
+// company: 2 below the card gate, no limit past it (repos.ts repoLimit).
 //
 // Paid: an active subscription past its trial with a paid plan invoice, or
 // a wallet payment (top-up, auto-recharge, monthly top-up) not refunded
