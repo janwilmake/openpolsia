@@ -1793,14 +1793,14 @@ export class CompanyApps {
     if (!Number.isFinite(delta) || delta === 0) return;
     try {
       this.usage.noteStorage("r2", COMPANY_STORAGE_APP, Math.max(0, this.usage.storageBytes("r2", COMPANY_STORAGE_APP) + delta), now);
-      if (delta > 0) this.recheckStorage();
+      this.recheckStorage();
     } catch (e) {
       console.error("apps: files size not noted", String(e).slice(0, 200));
     }
   }
 
-  /** Storage grew: the budget and the storage guard are looked at again
-   *  soon (at most once a second), in the background. */
+  /** Storage grew or shrank (a delete may lift "full"): the budget and
+   *  the storage guard are looked at again soon (at most once a second), in the background. */
   private recheckStorage() {
     const p = this.usageStatus("report").catch((e) => console.error("apps: storage recheck failed", String(e).slice(0, 200)));
     try {
