@@ -4979,7 +4979,8 @@ await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner a
   const list = await s7("listFiles", { folder: "reports" });
   assert.equal(list.isError, false, JSON.stringify(list.json));
   assert.deepEqual(list.json.files.map((f: any) => f.path), ["reports/q3.pdf"]);
-  assert.ok(list.json.quotaBytes > 0);
+  assert.match(String(list.json.storage), /No fixed limit: files are billed per MB per day/, "a paid company: no fixed limit, billed per MB-day");
+  assert.equal(list.json.quotaBytes, undefined);
   assert.equal((await s7("listFiles", { folder: "private/" })).json.files.length, 0, "c2's folder isn't c1's");
   assert.match((await s7("listFiles", { folder: "apps/c2only/production/" })).json.error, /No app named/);
   assert.match((await s7("fileLink", { path: "private/c2.pdf" })).json.error, /No file/);
@@ -5069,7 +5070,8 @@ await test("files by path: listFiles shows a folder's documents (path, id, kind,
   ]);
   assert.deepEqual(list.json.files.map((f: any) => [f.path, f.size]), [["posts/clip.mp4", 6]]);
   assert.deepEqual(list.json.folders, ["posts/sub/"]);
-  assert.ok(list.json.quotaBytes > 0);
+  assert.match(String(list.json.storage), /No fixed limit: files are billed per MB per day/, "a paid company: no fixed limit, billed per MB-day");
+  assert.equal(list.json.quotaBytes, undefined);
   // The top lists folders of both; an app's own folder lists its documents
   const top = await s7("listFiles", { folder: "" });
   assert.ok(top.json.folders.includes("posts/"), JSON.stringify(top.json.folders));

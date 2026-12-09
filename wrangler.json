@@ -69,6 +69,7 @@
         "FEE_TIERS_FROM": "2026-12",
         "FEE_FLAT_FROM": "",
         "USAGE_MARKUP_FROM": "",
+        "STORAGE_BILLING_FROM": "",
         "PRICING_V3_FROM": "2026-12-08T11:00:00Z",
         "PRICING_V3_BILLING_FROM": "",
         "PLAN_PRICE_CENTS": "5000",

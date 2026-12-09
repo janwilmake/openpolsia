@@ -652,6 +652,8 @@ export function fakeCompany(
 ) {
   const db = new DatabaseSync(":memory:");
   const sql = sqlShim(db);
+  // The company DO's own database size (metered as the company's storage)
+  Object.defineProperty(sql, "databaseSize", { get: () => Number((db.prepare("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()").get() as any).n) });
   db.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
   sql.exec(CARD_TABLE_SQL);
   sql.exec(SECRET_TABLE_SQL);

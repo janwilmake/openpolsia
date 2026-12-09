@@ -42,6 +42,7 @@
 // RPC methods (mcpFounderCard, mcpAppData in company-do.ts) that call the
 // functions here and in founder-cards.ts.
 import { emailOf } from "../platform/audit";
+import { usageAppLabel } from "../platform/usage";
 import {
   listCards,
   wrapUntrusted,
@@ -493,7 +494,7 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
           warn: u.warn,
           reached: u.reached,
           resetsAt: u.resetsAt,
-          topApps: u.apps.slice(0, 3).map((x) => ({ app: x.app, usd: Math.round(x.usd * 100) / 100 })),
+          topApps: u.apps.slice(0, 3).map((x) => ({ app: usageAppLabel(x.app), usd: Math.round(x.usd * 100) / 100 })),
           costsMost: u.metrics[0] && u.metrics[0].usd > 0 ? u.metrics[0].label : null
         }
       : null,
