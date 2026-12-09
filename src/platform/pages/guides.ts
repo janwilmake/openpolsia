@@ -435,7 +435,7 @@ export const GUIDE_PAGES: Record<string, string> = {
 
 /** Every page of the brand sites for search engines: the static pages in
  *  public/, the guides and the blog */
-export const SITE_PATHS: string[] = ["/", "/pricing", "/docs", "/terms", "/privacy", "/security", "/dpa", ...Object.keys(GUIDE_PAGES), ...BLOG_PATHS];
+export const SITE_PATHS: string[] = ["/", "/pricing", "/docs", "/docs/google-workspace-mail", "/docs/microsoft-365-mail", "/terms", "/privacy", "/security", "/dpa", ...Object.keys(GUIDE_PAGES), ...BLOG_PATHS];
 
 /** Where security reports go (security.txt, public/security.html): the
  *  support address the terms name for abuse reports, then the owner's.

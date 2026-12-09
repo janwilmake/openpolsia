@@ -109,6 +109,8 @@ import securityPageHTML from "../public/security.html";
 import dpaPageHTML from "../public/dpa.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
+import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
+import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
@@ -943,6 +945,9 @@ const worker = {
       "/pricing": pricingPageHTML,
       // How to connect and what the tools do: the stores ask for a docs URL
       "/docs": docsPageHTML,
+      // Mail stays in Gmail or Outlook: a routing rule copies it to the company inbox
+      "/docs/google-workspace-mail": googleMailDocHTML,
+      "/docs/microsoft-365-mail": microsoftMailDocHTML,
       // One page per AI client (/claude, /chatgpt, ..., /agents) and the
       // comparisons (/vs/polsia, /vs/diy): pages/guides.ts
       ...GUIDE_PAGES

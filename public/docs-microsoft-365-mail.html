@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Microsoft 365 mail — OpenPolsia</title>
+  <meta name="description" content="Give your AI a copy of your Outlook mail with two Exchange mail flow rules, and let it send as you. No access to your mailbox." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: Georgia, 'Times New Roman', serif;
+      color: #111;
+      background: #fff;
+    }
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 40px 24px 60px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 48px;
+    }
+    .header h1 {
+      font-size: 42px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+    .header a {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      color: #111;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    h2 {
+      font-size: 28px;
+      font-weight: 700;
+      margin-bottom: 20px;
+    }
+    h3 {
+      font-size: 20px;
+      font-weight: 700;
+      margin: 32px 0 12px;
+    }
+    p {
+      font-size: 18px;
+      line-height: 1.7;
+      color: #222;
+      margin-bottom: 16px;
+    }
+    ul, ol {
+      font-size: 18px;
+      line-height: 1.7;
+      color: #222;
+      margin: 0 0 16px 24px;
+    }
+    li { margin-bottom: 8px; }
+    p a, li a, td a { color: inherit; text-underline-offset: 2px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82em;
+      background: #f2f2f2;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 15px;
+      background: #f2f2f2;
+      padding: 12px 16px;
+      border-radius: 6px;
+      overflow-x: auto;
+      margin-bottom: 16px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 16px;
+      line-height: 1.6;
+      margin-bottom: 16px;
+    }
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 8px 12px 8px 0;
+      border-bottom: 1px solid #e4e4e4;
+      color: #222;
+    }
+    th { font-weight: 700; white-space: nowrap; }
+    td code { font-size: 0.8em; line-height: 2; }
+    .divider {
+      border: none;
+      border-top: 1px solid #ddd;
+      margin: 60px 0 24px;
+    }
+    .footer {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      color: #555;
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .footer a {
+      color: #111;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      body { background: #1a1a1a; color: #e0e0e0; }
+      .header h1 { color: #e0e0e0; }
+      .header a { color: #e0e0e0; }
+      h2, h3 { color: #e0e0e0; }
+      p, ul, ol, th, td { color: #ccc; }
+      th, td { border-bottom-color: #333; }
+      code, pre { background: #2a2a2a; }
+      .divider { border-top-color: #333; }
+      .footer { color: #999; }
+      .footer a { color: #e0e0e0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1 style="white-space:nowrap"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 100 100" width="0.9em" height="0.9em" style="vertical-align:-0.08em;margin-right:0.3em;font-style:normal" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</h1>
+      <a href="/">Home</a>
+    </div>
+
+        <h2>Microsoft 365 mail</h2>
+    <p>Keep using Outlook. Exchange copies your mail to the company inbox; your AI reads it there and sends as you. No access to your mailbox.</p>
+
+    <h3 id="copy">Copy your mail</h3>
+    <p>An Exchange Administrator or Global Administrator does this once, in the <a href="https://admin.exchange.microsoft.com">Exchange admin center</a>. Every plan with Exchange Online has it (Business Basic, Standard, Premium, E3, E5).</p>
+    <ol>
+      <li>Recipients → Contacts → <strong>Add a mail contact</strong>. Display name and alias <em>companyinbox</em>, email <code>yourcompany@openpolsia.app</code>. Create.</li>
+      <li>Mail flow → Rules → <strong>Add a rule</strong> → <strong>Create a new rule</strong>. Name: <em>Copy mail to you@yourcompany.com</em>.</li>
+      <li>Apply this rule if: <strong>The recipient</strong> → <strong>is this person</strong> → you.</li>
+      <li>Do the following: <strong>Add recipients</strong> → <strong>to the Bcc box</strong> → <em>companyinbox</em>. Next, Next, Finish.</li>
+      <li>Open the rule and switch it on: new rules start disabled.</li>
+      <li>A second rule, <em>Copy mail from you@yourcompany.com</em>, with <strong>The sender</strong> → <strong>is this person</strong> → you. Switch it on.</li>
+    </ol>
+    <ul>
+      <li>Two rules, because all conditions of one rule must match.</li>
+      <li>The whole domain: one rule with <strong>[Apply to all messages]</strong>.</li>
+      <li>Works within 30 minutes. Ask your AI to list your mail (listMail, readMail).</li>
+      <li>Spam is copied too: rules run before Microsoft's spam filter.</li>
+      <li>Copies bounce with 5.7.520: your outbound spam policy blocks forwarding to outside addresses. Microsoft Defender → Email &amp; collaboration → Policies &amp; rules → Threat policies → Anti-spam: in an outbound policy for you only, set <strong>Automatic forwarding rules</strong> to On.</li>
+      <li>Not journal rules: they wrap each message in a report.</li>
+      <li>A copy like journaling: tell the people whose mail is copied, and have our <a href="/dpa">DPA</a> in place.</li>
+    </ul>
+
+    <h3 id="send">Send as you</h3>
+    <p><strong>Through OpenPolsia.</strong> Ask your AI to set up email on <code>yourcompany.com</code> (setupMailDomain). It adds DKIM and SPF records; your MX stays at Microsoft. Then it sends from <code>you@yourcompany.com</code>.</p>
+    <ul>
+      <li>Needs a saved card.</li>
+      <li>The domain itself only, not a subdomain.</li>
+      <li>Not when the domain is in another Resend account: remove it there, or use your own key (below).</li>
+      <li>Replies go to the company inbox. Reply copy (setReplyCopy) also sends them to Outlook.</li>
+      <li>What it sends isn't in Outlook.</li>
+    </ul>
+    <p><strong>Through your own Resend account</strong>, when the domain is verified there already:</p>
+    <ol>
+      <li>In Resend, create an API key with <strong>Sending access</strong>, for <code>yourcompany.com</code> only.</li>
+      <li>Ask your AI for a small mail app with <code>"auth": true</code> and the key as a secret. Paste the key in the secret link (uploadSecretLink).</li>
+      <li>The app sends through Resend's API: from and bcc <code>you@yourcompany.com</code>, so it shows in Outlook, and In-Reply-To and References, so replies stay in the thread.</li>
+    </ol>
+    <p>Gmail instead: <a href="/docs/google-workspace-mail">Google Workspace mail</a>.</p>
+
+    <hr class="divider" />
+    <div class="footer">
+      <a href="/pricing">Pricing</a>
+      <a href="/docs">Docs</a>
+      <a href="/terms">Terms</a>
+      <a href="/privacy">Privacy</a>
+      <span>GitHub: <a href="https://github.com/janwilmake/openpolsia">janwilmake/openpolsia</a></span>
+    </div>
+  </div>
+</body>
+</html>
