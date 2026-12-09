@@ -18,7 +18,8 @@
 //        stays off; never turned on here); renewals at the domain's own
 //        renewal price at Cloudflare (renewalCostOf: the ending's standard
 //        price only when Cloudflare gives none, with a warning; renewalCostUsd
-//        overrides) + 10%, charged to the owner's card RENEW_DAYS before
+//        overrides, and is needed above DOMAIN_SALES.importPriceCheckCents)
+//        + 10%, charged to the owner's card RENEW_DAYS before
 //        the end like any bought domain (no card yet: the owner adds one on
 //        the domains page; until AUTO_RENEW_OFF_DAYS before the end, then
 //        auto-renew goes off, as for a domain handed over). With app, put on
@@ -169,6 +170,14 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
       priceFrom = c.from;
       priceSource = c.source;
     }
+    // A price this high is a premium name's: the admin confirms it (renewalCostUsd)
+    if (renewalCents && renewalCents > DOMAIN_SALES.importPriceCheckCents) {
+      return {
+        ok: false,
+        error: `Cloudflare's renewal price for ${domain} is US$${(renewalCents / 100).toFixed(2)} a year (${priceSource}): above US$${DOMAIN_SALES.importPriceCheckCents / 100}, so not imported. Check it in Domain Registration and give renewalCostUsd to confirm it.`,
+        status: 409
+      };
+    }
   }
   if (!renewalCents) return { ok: false, error: `Cloudflare's renewal price for ${domain} isn't known: give renewalCostUsd (Domain Registration shows it)` };
   console.log("domain import renewal price", domain, (renewalCents / 100).toFixed(2), priceFrom, priceSource);
@@ -223,7 +232,7 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
   const left = row.expires_at ? (Date.parse(row.expires_at) - now) / DAY : null;
   const warnings = [
     ...(zoneError ? [`no DNS zone: ${zoneError}`] : []),
-    ...(autoRenew === null ? ["Cloudflare didn't say whether auto-renew is on: stored off (nothing charged); check it in Domain Registration"] : []),
+    ...(autoRenew === null ? [`Cloudflare didn't say whether auto-renew is on: stored off (nothing charged; the owner is emailed ${DOMAIN_SALES.offReminderDays} days before the end); check it in Domain Registration`] : []),
     ...(priceFrom === "ending" ? [`renewal price: the ending's standard price (US$${(row.renewal_cost_cents / 100).toFixed(2)}): Cloudflare gave none of the domain's own; check it in Domain Registration`] : []),
     ...(left !== null && left <= DOMAIN_SALES.renewDays ? [`ends in ${Math.floor(left)} days: the renewal charge is due now; without a card saved by ${DOMAIN_SALES.autoRenewOffDays} days before the end, auto-renew goes off`] : []),
     ...(!sandbox ? [`no card for renewals yet: the owner adds one on the domains page (one card covers all of the company's domains without one)`] : [])
@@ -257,8 +266,9 @@ type PriceLine = {
  *  Only reads (registration and domain GETs, a domain check): nothing is
  *  charged, stored or changed at Cloudflare. */
 export async function renewalPriceReport(env: Env, o: { limit?: number; offset?: number } = {}) {
-  const limit = Math.min(Math.max(Math.floor(o.limit || 50), 1), 100);
-  const offset = Math.max(Math.floor(o.offset || 0), 0);
+  const num = (v: number | undefined, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.floor(v) : d);
+  const limit = Math.min(Math.max(num(o.limit, 50), 1), 100);
+  const offset = Math.min(Math.max(num(o.offset, 0), 0), 1_000_000);
   const { results } = await env.DB.prepare(`SELECT * FROM domain_registration WHERE imported_at IS NOT NULL AND state = 'registered' ORDER BY domain LIMIT ? OFFSET ?`)
     .bind(limit + 1, offset)
     .all<RegRow>();

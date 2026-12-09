@@ -37,6 +37,7 @@ import { walletRenewal,
   handleDomainSaleEvent,
   priceFor,
   refreshRegistrations,
+  remindAutoRenewOff,
   requestTransferOut,
   runDomainRenewals,
   savedCard,
@@ -2498,6 +2499,99 @@ await test("domainRenewalFee: fees.renewal_fee, then the other names; numbers or
   assert.equal(domainRenewalFee({ fees: { renewal_fee: 0 } }), null);
   assert.equal(domainRenewalFee({ auto_renew: true }), null);
   assert.equal(domainRenewalFee(null), null);
+});
+
+await test("domainRenewalFee never throws on an unexpected shape: arrays, strings, nested objects, negative, NaN, Infinity: null", () => {
+  for (const o of [[], "fees", 42, true, { fees: "lots" }, { fees: [] }, { fees: { renewal_fee: { amount: 5 } } }, { fees: { renewal_fee: -3 } }, { fees: { renewal_fee: "NaN" } }, { fees: { renewal_fee: "Infinity" } }, { fees: { renewal_fee: "10.44 USD" } }, { fees: { renewal_fee: true } }, { fees: null }]) {
+    assert.equal(domainRenewalFee(o), null, JSON.stringify(o));
+  }
+});
+
+await test("import: an odd domain object (fees not an object, a fee that isn't a positive dollar amount) falls back to the ending's price, never throws; a price above US$100 a year (a premium's) isn't imported until renewalCostUsd confirms it", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  for (const [d, shape] of [["odd1.com", { fees: "lots" }], ["odd2.com", { fees: { renewal_fee: { amount: 5 } } }], ["odd3.com", { fees: { renewal_fee: -3 } }], ["odd4.com", { fees: [] }]] as const) {
+    movedIn(d, 200);
+    cf.domains.set(d, shape as any);
+    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1" });
+    assert.equal(r.status, 200, d + " " + JSON.stringify(r.body));
+    assert.equal(reg(db, d)!.renewal_cost_cents, 1044, d);
+  }
+  // A premium's own price: not imported, nothing stored, nothing changed at Cloudflare
+  for (const [d, fee] of [["premium.com", 2000], ["huge.com", "1e9"]] as const) {
+    movedIn(d, 200);
+    cf.domains.set(d, { fees: { renewal_fee: fee } });
+    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1" });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.match(r.body.error, /above US\$100, so not imported.*renewalCostUsd/);
+    assert.equal(reg(db, d), undefined);
+  }
+  assert.ok(!cf.calls.some((c) => c.method === "PATCH"));
+  // The admin confirms it: imported at that price (+ 10% when charged)
+  const ok = await admin(env, "POST", "/admin/api/domains/import", { domain: "premium.com", company: "c1", renewalCostUsd: 2000 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(reg(db, "premium.com")!.renewal_cost_cents, 200000);
+  assert.equal(ok.body.renewalPrice.chargedUsd, 2200);
+  // US$100 itself is still taken
+  movedIn("hundred.com", 200);
+  cf.domains.set("hundred.com", { fees: { renewal_fee: 100 } });
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "hundred.com", company: "c1" })).status, 200);
+  assert.ok(!stripeCalls.length, "the import charges nothing");
+});
+
+await test("renewal-prices: odd paging parameters never break it (Infinity, negative, text)", async () => {
+  resetCf();
+  const { d1 } = freshDb();
+  const env = envOf(d1);
+  movedIn("p1.com", 200);
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "p1.com", company: "c1" });
+  for (const qs of ["limit=Infinity&offset=Infinity", "limit=-4&offset=-9", "limit=abc&offset=x", "offset=1e12"]) {
+    const r = await admin(env, "GET", "/admin/api/domains/renewal-prices?" + qs);
+    assert.equal(r.status, 200, qs + " " + JSON.stringify(r.body));
+  }
+});
+
+await test("auto-renew off without the founder's choice (imported off, Cloudflare silent): the owner is emailed once, within 60 days of the end; not for an off the founder chose, a failed renewal, auto-renew on, or an end further out; nothing charged or changed", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  movedIn("lapsing.com", 50, false);
+  movedIn("late.com", 20, false);
+  movedIn("far.com", 90, false);
+  movedIn("renews.com", 50, true);
+  movedIn("chosen.com", 50, false);
+  movedIn("failedoff.com", 40, false);
+  cf.registrations.set("silent.com", { status: "active", expires_at: new Date(Date.now() + 45 * DAY).toISOString(), created_at: "2019-05-01T00:00:00.000Z" });
+  for (const d of ["lapsing.com", "late.com", "far.com", "renews.com", "chosen.com", "failedoff.com", "silent.com"]) {
+    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1" });
+    assert.equal(r.status, 200, d + " " + JSON.stringify(r.body));
+  }
+  db.prepare(`UPDATE domain_registration SET auto_renew_off_at = ? WHERE domain = 'chosen.com'`).run(new Date().toISOString());
+  db.prepare(`UPDATE domain_registration SET renewal_failed_for = expires_at WHERE domain = 'failedoff.com'`).run();
+  emails.length = 0;
+  const before = JSON.stringify(q(db, `SELECT * FROM domain_registration ORDER BY domain`));
+  const calls = cf.calls.length;
+  assert.equal(await remindAutoRenewOff(env), 3);
+  const told = emails.filter((m) => /auto-renew is off/.test(m.subject));
+  assert.deepEqual(told.map((m) => m.subject.split(" ")[0]).sort(), ["lapsing.com", "late.com", "silent.com"]);
+  assert.ok(told.every((m) => m.to === "ada@acme.example"), told.map((m) => m.to).join(","));
+  const lapsing = told.find((m) => m.subject.startsWith("lapsing.com"))!;
+  assert.match(lapsing.text, /turn auto-renew on on the domains page by \d{4}-\d{2}-\d{2}/);
+  assert.match(lapsing.text, /renews for \$11\.49 a year/);
+  // Past the day auto-renew can still be turned on: pay on the page
+  assert.match(told.find((m) => m.subject.startsWith("late.com"))!.text, /renew it on the domains page \(\$11\.49 for a year\): .*\?renew=late\.com/);
+  // Once per end date
+  assert.equal(await remindAutoRenewOff(env), 0);
+  assert.equal(emails.filter((m) => /auto-renew is off/.test(m.subject)).length, 3);
+  assert.equal(JSON.stringify(q(db, `SELECT * FROM domain_registration ORDER BY domain`)), before, "nothing changed");
+  assert.equal(cf.calls.length, calls, "no Cloudflare call");
+  assert.ok(!stripeCalls.length, "nothing charged");
+  // A new end date (renewed elsewhere, then refreshed): told again for that one
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = 'lapsing.com'`).run(new Date(Date.now() + 55 * DAY).toISOString());
+  assert.equal(await remindAutoRenewOff(env), 1);
 });
 
 await test("copy-dns: a dry run lists the source zone's records against the registrar account's (nothing made); apply makes the zone and adds them (MX, SPF, DKIM kept for the mail); the source token is only read, never answered or logged", async () => {

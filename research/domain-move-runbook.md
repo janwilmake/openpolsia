@@ -50,6 +50,9 @@ the import: Cloudflare's renewal price + 10%, like every domain bought here.
    Without: parked; the founder's AI can put it on an app later. Auto-renew
    stays as Cloudflare has it (off stays off). The renewal is the domain's own
    price at Cloudflare + 10% (`renewalPrice.from` says where it came from).
+   Above US$100 a year (a premium name) it isn't imported until you confirm
+   the price with `renewalCostUsd`. Auto-renew off (or unknown): the owner is
+   emailed 60 days before the end.
    Read the `warnings` (the ending's standard price used; ends within 35 days;
    no card for renewals).
    Later, `scripts/opadmin.sh renewal-prices` lists imported domains whose
