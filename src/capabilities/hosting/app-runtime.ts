@@ -3565,7 +3565,7 @@ export async function handleSignup(request, sql) {
  * the platform's per company (g_ Google, e_ email) and survive signOutUsers.
  * Claude for a founder (callApp, app-auth.ts AGENT_HEADER; since r23):
  * handleAuth checks the platform's proof (sealed with AUTH_SECRET, this
- * method and path, a minute) and opts.allowed, answers 401 or 403 itself,
+ * method, path and body, a minute) and opts.allowed, answers 401 or 403 itself,
  * and getUser then returns { ..., via: "agent" } for that request only,
  * also for a POST (the proof is its CSRF check); no cookie is read or set.
  */
@@ -3726,7 +3726,8 @@ export async function handleAuth(request, env, opts) {
     // Claude for a founder (the platform's callApp): its proof for this request, then allowed()
     const a = await unseal(env, "agent", request.headers.get(AGENT_HEADER));
     const no = (status, error) => Response.json({ error: error }, { status: status, headers: { "cache-control": "no-store" } });
-    if (!a || a.m !== request.method || a.p !== url.pathname + url.search || !validEmail(a.email)) return no(401, "The agent's sign-in expired or isn't for this request.");
+    const bodyHash = async () => b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", await request.clone().arrayBuffer())));
+    if (!a || a.m !== request.method || a.p !== url.pathname + url.search || !validEmail(a.email) || typeof a.b !== "string" || a.b !== (await bodyHash())) return no(401, "The agent's sign-in expired or isn't for this request.");
     if (url.pathname.startsWith(AUTH_PREFIX + "/")) return no(400, "Already signed in as " + a.email + ".");
     if (!(await mayUse(opts, a.email))) return no(403, a.email + " has no access here.");
     agentUsers.set(request, { id: String(a.id), email: a.email, name: a.name || null, picture: null, via: "agent" });

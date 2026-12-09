@@ -344,7 +344,7 @@ import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
 import { appConfigOf, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof } from "./app-auth";
+import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -2166,13 +2166,31 @@ export class CompanyApps {
   }
 
   /** Masks the company's secret values (all of them, in their usual
-   *  encodings, and values replaced or deleted in the last 30 days) and its
-   *  payment keys in text OpenPolsia keeps or shows from an app. Take it
-   *  after the app answered, so a key changed meanwhile is in it. */
+   *  encodings, and values replaced or deleted in the last 30 days), its
+   *  payment keys and the keys the platform derives per app environment
+   *  (AUTH_SECRET, PHONE_SECRET, MEET_WEBHOOK_SECRET: an app that echoes
+   *  its env hands none of them to Claude) in text OpenPolsia keeps or
+   *  shows from an app. Take it after the app answered, so a key changed
+   *  meanwhile is in it. */
   async masker(): Promise<(text: string) => string> {
     let version = "";
+    // The apps' versions and epochs: a deploy, promote or signOutUsers
+    // changes what is derived
+    let appsTag = "";
     try {
-      version = maskVersion(this.sql, await this.accountSecrets().catch(() => null)) + "|" + this.stripe.version() + "|" + (this.phoneKeyCache?.key?.version || "");
+      appsTag = ([...this.sql.exec("SELECT name, preview_version AS p, production_version AS l, auth_epoch_preview AS ep, auth_epoch_production AS el FROM app ORDER BY name")] as Record<string, unknown>[])
+        .map((r) => `${r.name}/${r.p}/${r.l}/${r.ep || 0}/${r.el || 0}`)
+        .join(",");
+    } catch {}
+    try {
+      version =
+        maskVersion(this.sql, await this.accountSecrets().catch(() => null)) +
+        "|" +
+        this.stripe.version() +
+        "|" +
+        (this.phoneKeyCache?.key?.version || "") +
+        "|" +
+        appsTag;
     } catch {}
     if (!version || version === "||") return (t) => t;
     if (this.maskCache?.version === version) return this.maskCache.mask;
@@ -2180,10 +2198,12 @@ export class CompanyApps {
     let values: string[] = [];
     try {
       const phone = await this.phoneKey().catch(() => null);
+      const companyId = await this.o.companyId();
       const all = {
         ...(await this.stripe.maskValues()),
-        ...(await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId(), this.accountCache?.state || null)),
-        ...(phone ? { TWILIO_API_SECRET: phone.keySecret } : {})
+        ...(await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, this.accountCache?.state || null)),
+        ...(phone ? { TWILIO_API_SECRET: phone.keySecret } : {}),
+        ...(await this.derivedKeys(companyId).catch(() => ({})))
       };
       values = Object.values(all);
       mask = makeMasker(all);
@@ -2192,6 +2212,25 @@ export class CompanyApps {
     }
     this.maskCache = { version, mask, values };
     return mask;
+  }
+
+  /** The keys the platform derives for the apps' live and preview
+   *  versions (sign-in, phone, a call's webhook; sandboxCode), named for
+   *  the mask's label. */
+  private async derivedKeys(companyId: string): Promise<Record<string, string>> {
+    const secret = this.o.env.BETTER_AUTH_SECRET;
+    const out: Record<string, string> = {};
+    for (const a of [...this.sql.exec("SELECT name, preview_version, production_version FROM app ORDER BY name")] as { name: string; preview_version: string | null; production_version: string | null }[]) {
+      for (const env of ["production", "preview"] as const) {
+        const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+        if (!v) continue;
+        const of = ` of ${a.name} ${env}`;
+        if (this.authOf(v)) out["AUTH_SECRET" + of] = await appSessionSecret(secret, companyId, a.name, env, this.authEpoch(a.name, env));
+        if (this.phoneOf(v)) out["PHONE_SECRET" + of] = await appPhoneSecret(secret, companyId, a.name, env);
+        if (this.meetOf(v)?.webhook) out["MEET_WEBHOOK_SECRET" + of] = await meetWebhookSecret(secret, companyId, a.name, env);
+      }
+    }
+    return out;
   }
 
   /** Extra bytes to read past a cut, so a key that straddles it is still
@@ -7766,7 +7805,8 @@ export class CompanyApps {
       return { error: `This version of ${a.name} (${env}) runs on runtime ${runtime}, from before callApp: deployApp it again${env === "production" ? ", then promoteApp" : ""}, and call again.` };
     }
     const path = String(input.path || "/");
-    if (!path.startsWith("/") || path.startsWith("//") || path.length > 2000 || /[\s\\\u0000-\u001f\u007f]/.test(path)) return { error: 'path starts with "/", e.g. "/api/leads/7", without spaces.' };
+    if (path.length > CALL_APP_LIMITS.pathChars) return { error: `The path is over ${CALL_APP_LIMITS.pathChars} characters: send the data in the body.` };
+    if (!path.startsWith("/") || path.startsWith("//") || /[\s\\\u0000-\u001f\u007f]/.test(path)) return { error: 'path starts with "/", e.g. "/api/leads/7", without spaces.' };
     const method = String(input.method || "GET").toUpperCase();
     const write = method !== "GET" && method !== "HEAD";
     const body = write ? (input.body ?? "") : undefined;
@@ -7781,8 +7821,7 @@ export class CompanyApps {
         this.o.env.BETTER_AUTH_SECRET,
         { companyId, app: a.name, env, epoch: this.authEpoch(a.name, env) },
         { id: await emailUserId(this.o.env.BETTER_AUTH_SECRET, companyId, email), email, name: who.name },
-        method,
-        target.toString()
+        { method, url: target.toString(), body }
       );
       // No Origin and no cookie: the proof is the sign-in and the CSRF check
       req = new Request(target, { method, headers: { [AGENT_HEADER]: proof, ...(input.contentType ? { "Content-Type": input.contentType } : {}) }, body, redirect: "manual" });
@@ -7795,10 +7834,18 @@ export class CompanyApps {
       return await Promise.race([
         (async () => {
           const { response, error } = await this.serve(a.name, env, req);
-          const type = response.headers.get("content-type") || "";
-          const textual = !type || /^(text\/|application\/([\w.+-]*json|javascript|xml|x-www-form-urlencoded)|image\/svg)/i.test(type);
+          // The app's headers are its text too: only the media type, and the
+          // Location capped (the tool wraps it with the body as untrusted)
+          const type = (response.headers.get("content-type") || "").match(/^[\w.+-]+\/[\w.+-]+/)?.[0].toLowerCase() || "";
+          const textual = !type || /^(text\/|application\/([\w.+-]*json|javascript|xml|x-www-form-urlencoded)|image\/svg)/.test(type);
           const mask = await this.masker();
-          const read = textual ? await readPrefix(response, CALL_APP_LIMITS.answerBytes + this.maskMargin()) : { text: `(binary ${type})`, truncated: false };
+          let read: { text: string; truncated: boolean };
+          try {
+            read = textual ? await readPrefix(response, CALL_APP_LIMITS.answerBytes + this.maskMargin()) : { text: `(binary ${type})`, truncated: false };
+          } catch {
+            // A stream that errors: its message is the app's, never shown
+            return { app: a.name, env, status: response.status, error: "The app's answer could not be read (its body stream failed).", ms: Date.now() - started };
+          }
           if (!textual) response.body?.cancel().catch(() => {});
           const masked = mask(read.text);
           const location = response.headers.get("location");
@@ -7807,7 +7854,7 @@ export class CompanyApps {
             env,
             status: response.status,
             contentType: type,
-            ...(location ? { location: mask(location) } : {}),
+            ...(location ? { location: mask(location).slice(0, 300) } : {}),
             body: masked.slice(0, CALL_APP_LIMITS.answerBytes),
             ...(read.truncated || masked.length > CALL_APP_LIMITS.answerBytes ? { truncated: true } : {}),
             ...(error ? { appError: mask(error) } : {}),
@@ -7815,16 +7862,21 @@ export class CompanyApps {
           };
         })(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`No complete answer within ${TEST_TIMEOUT_MS / 1000} seconds.`)), TEST_TIMEOUT_MS);
+          timer = setTimeout(() => reject(new CallTimeout(`No complete answer within ${TEST_TIMEOUT_MS / 1000} seconds.`)), TEST_TIMEOUT_MS);
         })
       ]);
     } catch (e) {
-      return { error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 500), ms: Date.now() - started };
+      // Ours (the timeout) as it is; anything else may be the app's text
+      if (e instanceof CallTimeout) return { error: e.message, ms: Date.now() - started };
+      return { error: "The app's answer could not be read.", ms: Date.now() - started };
     } finally {
       clearTimeout(timer);
     }
   }
 }
+
+/** callAs's own timeout, told apart from errors with the app's text */
+class CallTimeout extends Error {}
 
 // ---------- Tools for the AI operator ----------
 

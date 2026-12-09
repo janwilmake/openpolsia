@@ -152,7 +152,7 @@ export async function appSessionSecret(secret: string, companyId: string, app: s
 //
 // Claude, for a signed-in founder, sends a request to an app environment
 // with AGENT_HEADER: the founder's id, email and name, the method and the
-// path with its query, valid AGENT_PROOF_MS, sealed as the helper seals
+// path with its query, the body's SHA-256, valid AGENT_PROOF_MS, sealed as the helper seals
 // its own values (HMAC-SHA-256 over "agent|<body>") with that app
 // environment's AUTH_SECRET. So it is bound to the company, the app, the
 // environment and its session epoch by the key, and to one request by its
@@ -166,9 +166,9 @@ export const AGENT_PROOF_MS = 60_000;
 /** The first runtime whose helper takes the proof (app-runtime.ts) */
 export const AGENT_RUNTIME = "r23";
 
-/** callApp's caps: what it sends and reads back, and its calls per company
+/** callApp's caps: what it sends (the path too) and reads back, and its calls per company
  *  (a minute: burstLimit; a day: dailyLimit, lifted when paid) */
-export const CALL_APP_LIMITS = { bodyBytes: 64 * 1024, answerBytes: 32 * 1024, perMinute: 30, perDay: 1000 } as const;
+export const CALL_APP_LIMITS = { bodyBytes: 64 * 1024, answerBytes: 32 * 1024, pathChars: 1000, perMinute: 30, perDay: 1000 } as const;
 
 /** What the proof says (short names: it rides in a header). */
 export interface AgentProof {
@@ -179,6 +179,8 @@ export interface AgentProof {
   m: string;
   /** path and query, as the app sees new URL(request.url) */
   p: string;
+  /** the body's SHA-256 (base64url; of nothing without a body) */
+  b: string;
   exp: number;
 }
 
@@ -195,13 +197,13 @@ export async function signAgentProof(
   secret: string,
   target: { companyId: string; app: string; env: AppEnv; epoch: number },
   who: { id: string; email: string; name: string | null },
-  method: string,
-  url: string,
+  req: { method: string; url: string; body?: string },
   now = Date.now()
 ): Promise<string> {
-  const u = new URL(url);
+  const u = new URL(req.url);
   const appSecret = await appSessionSecret(secret, target.companyId, target.app, target.env, target.epoch);
-  const proof: AgentProof = { id: who.id, email: who.email, name: who.name, m: method.toUpperCase(), p: u.pathname + u.search, exp: now + AGENT_PROOF_MS };
+  const b = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(req.body ?? ""))));
+  const proof: AgentProof = { id: who.id, email: who.email, name: who.name, m: req.method.toUpperCase(), p: u.pathname + u.search, b, exp: now + AGENT_PROOF_MS };
   return sealForApp(appSecret, "agent", proof);
 }
 

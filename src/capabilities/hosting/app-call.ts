@@ -9,15 +9,16 @@
 // Only the calling founder's own verified email, never anyone else's; the
 // company is the one the tool runs in (its DO), so another company's app
 // can't be named. Caps: the body sent and the answer read
-// (CALL_APP_LIMITS), calls per company a minute and a day. The answer is
-// the app's output: wrapped as untrusted. Each call is in the company's
+// (CALL_APP_LIMITS), calls per company a minute and a day (paid as
+// isPaidCompany counts it). The answer is the app's output: its body, error
+// and Location wrapped as untrusted, its content type only the media type. Each call is in the company's
 // activity (mcp.ts, audit.ts), with the method and the path, never the
 // body or the query.
 import { tool } from "ai";
 import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
 import { reserveDailyLimit } from "../../platform/caps";
-import { burstLimit, dailyLimit } from "../../platform/paid-limits";
+import { burstLimit, dailyLimit, isPaidCompany } from "../../platform/paid-limits";
 import { wrapUntrusted } from "../../platform/cards";
 import { CALL_APP_LIMITS } from "./app-auth";
 
@@ -51,7 +52,8 @@ export function callAppTool(ctx: ToolContext) {
       if (!me.emailVerified) return { error: "Your account's email address isn't verified, so apps can't sign you in. Sign in to OpenPolsia with Google or an email link once." };
       const sending = method !== "GET" && body !== undefined;
       if (sending && new TextEncoder().encode(body).byteLength > CALL_APP_LIMITS.bodyBytes) return { error: `The body is over ${CALL_APP_LIMITS.bodyBytes / 1024} KB: send it in parts.` };
-      const paid = !!ctx.paidSubscriber;
+      // Paid as the platform's other limits count it: a trial isn't
+      const paid = await isPaidCompany(ctx.db, ctx.companyId);
       const minute = new Date().toISOString().slice(11, 16);
       const perMinute = burstLimit(CALL_APP_LIMITS.perMinute, paid);
       if (!(await reserveDailyLimit(ctx.db, `call_app_min:${ctx.companyId}:${minute}`, perMinute))) return { error: `Limit: ${perMinute} callApp calls a minute per company. Wait a minute.` };
@@ -63,10 +65,14 @@ export function callAppTool(ctx: ToolContext) {
         { email: me.email, name: me.name || null },
         ctx.companySlug
       );
-      if (typeof out.error === "string") return out;
-      // The app's output, whatever it says
-      const shown: Record<string, unknown> = { ...out, body: wrapUntrusted(`the answer of the app ${app} (${env}) to ${method} ${path.split("?")[0]}`, String(out.body ?? "")) };
+      // The app's output, whatever it says: its body, error and Location
+      // wrapped (callAs keeps only the content type's media type)
+      const shown: Record<string, unknown> = { ...out };
       if (typeof out.appError === "string") shown.appError = wrapUntrusted(`the error of the app ${app} (${env})`, out.appError);
+      if (typeof out.error === "string") return shown;
+      const label = `the answer of the app ${app} (${env}) to ${method} ${path.split("?")[0]}`;
+      shown.body = wrapUntrusted(label, String(out.body ?? ""));
+      if (typeof out.location === "string") shown.location = wrapUntrusted(`the Location header of ${label}`, out.location);
       const status = Number(out.status);
       const toLogin = status >= 300 && status < 400 && /\/auth\/login\b/.test(String(out.location || ""));
       if (status === 401 || status === 403 || toLogin) shown.hint = SIGN_IN_HINT;
