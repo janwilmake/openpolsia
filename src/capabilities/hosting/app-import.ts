@@ -374,13 +374,23 @@ export async function importKvFromKit(o: { base: string; token: string; binding:
     return ok;
   });
   const byName = new Map(live.map((k) => [k.name, k]));
-  const entries: KvEntry[] = [];
+  let imported = 0;
+  // Each answer's values written before the next is asked (a page's
+  // values together could be far more than an object's memory)
+  const write = async (entries: KvEntry[]) => {
+    for (let j = 0; j < entries.length; j += IMPORT_LIMITS.writeBatch) {
+      calls++;
+      await o.write(entries.slice(j, j + IMPORT_LIMITS.writeBatch));
+    }
+    imported += entries.length;
+  };
   for (let i = 0; i < live.length; i += IMPORT_LIMITS.bulkKeys) {
     let ask = live.slice(i, i + IMPORT_LIMITS.bulkKeys).map((k) => k.name);
     // The kit answers a few MB at a time and names the rest
     for (let rounds = 0; ask.length && rounds < 200; rounds++) {
       calls++;
       const j = await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "get", keys: ask });
+      const entries: KvEntry[] = [];
       for (const v of Array.isArray(j.values) ? j.values : []) {
         const k = byName.get(v?.key);
         if (!k) continue;
@@ -394,12 +404,9 @@ export async function importKvFromKit(o: { base: string; token: string; binding:
       }
       const rest: string[] = Array.isArray(j.rest) ? j.rest.filter((x: unknown) => typeof x === "string") : [];
       if (rest.length >= ask.length) throw new RetryLater("The old worker's KV get gave no values.");
+      await write(entries);
       ask = rest;
     }
   }
-  for (let j = 0; j < entries.length; j += IMPORT_LIMITS.writeBatch) {
-    calls++;
-    await o.write(entries.slice(j, j + IMPORT_LIMITS.writeBatch));
-  }
-  return { imported: entries.length, skipped, cursor: typeof page.cursor === "string" && page.cursor ? page.cursor : null, calls };
+  return { imported, skipped, cursor: typeof page.cursor === "string" && page.cursor ? page.cursor : null, calls };
 }
