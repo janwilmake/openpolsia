@@ -108,7 +108,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -214,6 +214,12 @@ const repo = (company: string, name: string) => main.prepare(`INSERT INTO compan
 repo("c1", "site");
 repo("c1", "booking");
 repo("c2", "secret-repo");
+// Live apps (the names the company DO writes to D1: repo-index.ts): c1's
+// pipeline (no own domain) and shop (its own domain still pending); c2 one
+const liveApp = (company: string, name: string) => main.prepare(`INSERT INTO company_app (company_id, name) VALUES (?, ?)`).run(company, name);
+liveApp("c1", "pipeline");
+liveApp("c1", "shop");
+liveApp("c2", "secret-app");
 // Registered domains (domain-sales.ts): c1 holds acme.test (its www is on the
 // website: not parked), old-acme.test (no app: parked, auto-renew on),
 // star.test (a "*" on it: not parked) and a sandbox one; c2 one parked
@@ -272,6 +278,14 @@ await test("/dashboard: every company of the founder's, A to Z, with its live ow
   assert.ok(html.includes('<a href="https://openpolsia.com/repo/acme/booking" target="_blank" rel="noopener">booking</a><a href="https://openpolsia.com/repo/acme/site" target="_blank" rel="noopener">site</a>'));
   assert.ok(!html.includes("secret-repo"), "another founder's repo isn't listed");
   assert.equal((html.match(/class="doms repos"/g) || []).length, 1, "no repos row for a company without repos");
+  // The live apps, A to Z, each to its live address (a pending own domain: the apps-domain address), in a new tab
+  assert.ok(
+    html.includes(
+      '<span class="doms apps"><svg') &&
+      html.includes('</svg><a href="https://pipeline--acme.openpolsia.app" target="_blank" rel="noopener">pipeline</a><a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop</a></span>')
+  );
+  assert.ok(!html.includes("secret-app"), "another founder's app isn't listed");
+  assert.equal((html.match(/class="doms apps"/g) || []).length, 1, "no apps row for a company without apps");
   // Held domains without an app: parked, dim, with their renewal date
   assert.ok(html.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">old-acme.test</a> <span class="to">renews 2027-03-01</span></span>'));
   assert.equal((html.match(/title="Parked"/g) || []).length, 1, "on an app, under a \"*\", the sandbox's, a lapsed one and another founder's: not parked");
@@ -300,6 +314,8 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     for (let j = 0; j < (i < 10 ? 4 : 3); j++) dom(`d${j}.co${i}.test`, `m${i}`, j ? `app${j}` : null, "production", j < 2);
     repo(`m${i}`, "site");
     repo(`m${i}`, `app-${i}`);
+    liveApp(`m${i}`, "app1");
+    liveApp(`m${i}`, "app2");
     reg(`parked-co${i}.test`, `m${i}`);
   }
   const reads: string[] = [];
@@ -322,6 +338,12 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     assert.ok(html.includes(">d1.co29.test</a>") && html.includes('title="Pending">d2.co0.test</a> <span class="to">→ <a href="https://app2--co0.openpolsia.app"'));
     assert.ok(html.includes('<a href="https://openpolsia.com/repo/co29/app-29" target="_blank" rel="noopener">app-29</a>'));
     assert.equal((html.match(/class="doms repos"/g) || []).length, 31);
+    // Apps in the same read: one on a live own domain, one on its apps-domain address (its own still pending)
+    assert.equal((html.match(/class="doms apps"/g) || []).length, 31);
+    assert.ok(html.includes('<a href="https://d1.co29.test" target="_blank" rel="noopener">app1</a><a href="https://app2--co29.openpolsia.app" target="_blank" rel="noopener">app2</a>'));
+    // A member sees the company's apps, on the dashboard and its page
+    assert.ok(html.includes('rel="noopener">pipeline</a>'));
+    assert.ok(member.html.includes('<h2>Apps</h2>') && member.html.includes('<a class="name" href="https://pipeline--acme.openpolsia.app" target="_blank" rel="noopener">pipeline</a>'));
     // People: c1 (its owner and u30) as a stack, each with name and email;
     // u30's own companies (only them) without one; nobody from other companies
     const stack = html.slice(html.indexOf('<span class="ppl">'), html.indexOf('<span class="addr">', html.indexOf('<span class="ppl">')));
@@ -354,6 +376,15 @@ await test("/dashboard/<company>: its addresses (live or pending with where the 
   assert.ok(!html.includes("star.test") && !html.includes("sandbox-acme.test") && !html.includes("other-parked.test"));
   assert.ok(html.includes('<h2>Repos</h2><ul class="rows"><li><span class="name"><a href="https://openpolsia.com/repo/acme/booking" target="_blank" rel="noopener">openpolsia.com/repo/acme/booking</a></span></li>'));
   assert.ok(!html.includes("secret-repo"));
+  // Its live apps: one row each, the name to its live address (new tab), the address to copy
+  assert.ok(
+    html.includes(
+      '<h2>Apps</h2><ul class="rows"><li><a class="name" href="https://pipeline--acme.openpolsia.app" target="_blank" rel="noopener">pipeline</a><span class="end">pipeline--acme.openpolsia.app</span></li><li><a class="name" href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop</a>'
+    )
+  );
+  assert.ok(!html.includes("secret-app"));
+  assert.ok(html.indexOf("<h2>Addresses</h2>") < html.indexOf("<h2>Apps</h2>") && html.indexOf("<h2>Apps</h2>") < html.indexOf("<h2>Repos</h2>"));
+  assert.ok(!(await page("/dashboard/c3")).html.includes("<h2>Apps</h2>"), "no Apps card without a live app");
   assert.ok(html.includes("website, preview"));
   assert.ok(html.includes(">acme.openpolsia.app</a>") && html.includes("acme@openpolsia.app"));
   assert.ok(html.includes('<a href="/dashboard/c1/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/c1/domains">Domains bought here</a><a href="/billing?company=acme">Billing</a>'));
@@ -857,20 +888,30 @@ await test("the company DO: no chat, admin chat turns, support tasks, founder em
   assert.equal(st.kv.get("founderEmailQueue"), undefined, "no queued email");
 });
 
-await test("the company DO: its repo names to D1 after a request when they changed (A to Z), not again when unchanged; none after /destroy", async () => {
+await test("the company DO: its repo names and live apps to D1 after a request when they changed (A to Z), not again when unchanged; none after /destroy", async () => {
   const st = doStorage();
   const { d, waits } = makeDO(st);
   await d.ensureInit();
   await st.put({ companyId: "r1", companySlug: "repos", companyName: "Repos" });
   const now = new Date().toISOString();
   for (const n of ["zeta", "alpha"]) st.sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at) VALUES (?, ?, '', '', ?)", n, "r1--" + n, now);
+  // Apps: live ones only (a live version, not turned off, not the website)
+  const app = (name: string, live: boolean, disabled = false) =>
+    st.sql.exec("INSERT INTO app (name, folder, kind, created_at, production_version, disabled_at) VALUES (?, '', 'static', ?, ?, ?)", name, now, live ? "v1" : null, disabled ? now : null);
+  app("pipeline", true);
+  app("crm", true);
+  app("draft", false);
+  app("off", true, true);
+  app("site", true);
   const rows = () => q(`SELECT name FROM company_repo WHERE company_id = 'r1' ORDER BY name`).map((r) => r.name);
+  const apps = () => q(`SELECT name FROM company_app WHERE company_id = 'r1' ORDER BY name`).map((r) => r.name);
   const settle = async () => {
     while (waits.length) await Promise.all(waits.splice(0));
   };
   await doReq(d, "/nothing-here", "GET");
   await settle();
   assert.deepEqual(rows(), ["alpha", "zeta"]);
+  assert.deepEqual(apps(), ["crm", "pipeline"], "no draft, no turned-off app, not the website");
   // Unchanged: no D1 write
   const batch = DB.batch;
   let batches = 0;
@@ -884,14 +925,20 @@ await test("the company DO: its repo names to D1 after a request when they chang
     await settle();
     assert.equal(batches, 1);
     assert.deepEqual(rows(), ["alpha"]);
+    // An app turned off: gone from D1
+    st.sql.exec("UPDATE app SET disabled_at = ? WHERE name = 'crm'", now);
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 2);
+    assert.deepEqual(apps(), ["pipeline"]);
     // A fresh instance reads what was written last: no write
     const fresh = makeDO(st);
     await doReq(fresh.d, "/nothing-here", "GET");
     while (fresh.waits.length) await Promise.all(fresh.waits.splice(0));
-    assert.equal(batches, 1);
-    // The admin's backfill writes it anyway
-    assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1 });
     assert.equal(batches, 2);
+    // The admin's backfill writes it anyway
+    assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1, apps: 1 });
+    assert.equal(batches, 3);
   } finally {
     (DB as any).batch = batch;
   }
@@ -901,6 +948,7 @@ await test("the company DO: its repo names to D1 after a request when they chang
   await doReq(d, "/destroy", "DELETE");
   await settle();
   assert.deepEqual(rows(), [], "a deleted company's repos go from D1");
+  assert.deepEqual(apps(), [], "and its apps");
 });
 
 await test("the company DO's /init: no setup tasks and no routines; a restart adds none", async () => {

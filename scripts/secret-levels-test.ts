@@ -463,7 +463,7 @@ await test("an app's move: its own secrets stay its own, the company's go to the
 
 await test("the company page's Secrets card: each secret's level and Move to…; the account level and its switch for the owner only; no value", () => {
   const view = { secrets: [{ name: "KEY", level: "account", apps: ["shop"] }, { name: "R", level: "app:shop", apps: [] }], apps: ["shop"], owner: true, accountOn: false, shared: true };
-  const company = { id: "c1", name: "Acme", slug: "acme", role: "owner" as const, appsHost: "acme.openpolsia.app", address: "acme@openpolsia.app", domains: [], parked: [], repos: [], people: [] };
+  const company = { id: "c1", name: "Acme", slug: "acme", role: "owner" as const, appsHost: "acme.openpolsia.app", address: "acme@openpolsia.app", domains: [], parked: [], repos: [], apps: [], people: [] };
   const page = (v: typeof view, role: "owner" | "admin" | "member") => companyPageHTML({ email: "x@example.com", company: { ...company, role }, secrets: v });
   const owner = page(view, "owner");
   assert.match(owner, /<span class="name">KEY<\/span>.*Account<\/span><select aria-label="Move KEY to" data-name="KEY" data-from="account"/);

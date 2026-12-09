@@ -46,7 +46,7 @@ import {
   listRepos,
   type RepoCtx
 } from "../capabilities/git/repos";
-import { repoIndexKey, repoNames, writeRepoIndex } from "../capabilities/git/repo-index";
+import { liveAppNames, repoIndexKey, repoNames, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, moveSecret, parseLevel, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
 import { socialPublisher } from "../capabilities/social/social";
@@ -84,30 +84,33 @@ export class CompanyDO extends DurableObject<Env> {
   private repoIndexWritten?: string | null;
   private repoIndexRun: Promise<unknown> = Promise.resolve();
 
-  /** The company's repo names to D1 when they changed (repo-index.ts);
-   *  force: written even when unchanged (the backfill). */
-  private syncRepoIndex(force = false): Promise<number> {
+  /** The company's repo names and live apps to D1 when they changed
+   *  (repo-index.ts); force: written even when unchanged (the backfill). */
+  private syncRepoIndex(force = false): Promise<{ repos: number; apps: number }> {
     const run = this.repoIndexRun.then(async () => {
-      if (!this.env.DB) return 0;
+      if (!this.env.DB) return { repos: 0, apps: 0 };
       const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
-      if (!companyId) return 0;
+      if (!companyId) return { repos: 0, apps: 0 };
       if (this.repoIndexWritten === undefined) this.repoIndexWritten = ((await this.ctx.storage.get("repoIndex")) as string | undefined) ?? null;
       const names = repoNames(this.ctx.storage.sql);
-      const key = repoIndexKey(names);
-      if (!force && key === this.repoIndexWritten) return names.length;
-      await writeRepoIndex(this.env.DB, companyId, names);
+      const apps = liveAppNames(this.ctx.storage.sql);
+      const key = repoIndexKey(names, apps);
+      const counts = { repos: names.length, apps: apps.length };
+      if (!force && key === this.repoIndexWritten) return counts;
+      await writeRepoIndex(this.env.DB, companyId, names, apps);
       this.repoIndexWritten = key;
       await this.ctx.storage.put("repoIndex", key);
-      return names.length;
+      return counts;
     });
     this.repoIndexRun = run.catch((e) => console.error("repo index not written", String(e).slice(0, 200)));
     return run;
   }
 
-  /** Admin backfill (admin.ts): this company's repo names to D1 now. Before
-   *  ensureInit: a DO that never ran (or was wiped) gets no tables. */
-  async repoIndexBackfill(): Promise<{ repos: number }> {
-    return { repos: await this.syncRepoIndex(true) };
+  /** Admin backfill (admin.ts): this company's repo names and live apps to
+   *  D1 now. Before ensureInit: a DO that never ran (or was wiped) gets no
+   *  tables. */
+  async repoIndexBackfill(): Promise<{ repos: number; apps: number }> {
+    return this.syncRepoIndex(true);
   }
 
   /** The company's apps (see apps.ts). */
