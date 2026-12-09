@@ -6,13 +6,12 @@ The third file of the sales pipeline (pipeline.md has the steps; the pages are v
 
 ```js
 // A sales pipeline: leads (a deal with a company and a contact) by stage,
-// an owner, the next step and its date, fields, notes and a timeline. What
-// happens outside (outreach sent, replies, bookings) comes in as rows of
-// the event table (POST /api/events, api.js): the trigger event_in files each on its
-// lead (by ref, else by email; a new lead when there is none) and moves
-// its stage forward only. A board, a list, Due, a CSV and a weekday email
-// of what is due (views.js has the pages). Only the company's team signs
-// in (user.team); teammate lists who did, the owners to pick.
+// an owner, the next step, fields, notes and a timeline. Outreach, replies
+// and bookings come in as event rows (POST /api/events, api.js): the trigger
+// event_in files each on its lead (by ref, else email; else a new lead) and
+// moves its stage forward only. A board, a list, Due, a CSV and a weekday
+// email (views.js has the pages). Only the company's team signs in
+// (user.team); teammate: who did, the owners to pick.
 import { DurableObject } from "cloudflare:workers";
 import { handleAuth, getUser, teamOf } from "./__openpolsia.js";
 import config from "./config.js";
@@ -40,7 +39,7 @@ CREATE TABLE IF NOT EXISTS stage_order (name TEXT PRIMARY KEY, pos INTEGER NOT N
 CREATE TABLE IF NOT EXISTS event_stage (kind TEXT PRIMARY KEY, stage TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS forgotten (email TEXT PRIMARY KEY, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pipeline_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS teammate (email TEXT PRIMARY KEY, name TEXT, seen_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS teammate (email TEXT PRIMARY KEY, seen_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS lead_by_email ON lead (email);
 CREATE INDEX IF NOT EXISTS activity_by_lead ON activity (lead_id);
 CREATE TRIGGER IF NOT EXISTS event_forgotten BEFORE INSERT ON event WHEN EXISTS (SELECT 1 FROM forgotten WHERE email = lower(trim(NEW.email))) BEGIN SELECT RAISE(IGNORE); END;
@@ -80,7 +79,7 @@ export class App extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec(SCHEMA);
-    // The stages, and the stage each event kind moves a lead to: from config.js on every start
+    // The stages and where each event kind moves a lead: config.js, on every start
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM stage_order");
       STAGES.forEach((s, i) => this.sql.exec("INSERT INTO stage_order (name, pos, closed) VALUES (?, ?, ?)", s, i, CLOSED.has(s) ? 1 : 0));
@@ -95,12 +94,12 @@ export class App extends DurableObject {
     const url = new URL(request.url);
     const post = request.method === "POST";
     if (post && !sameSite(request, url)) return message("Pipeline", "Please use the forms on this site.", 403);
-    // Checked on every request: someone taken off the company's team is out at once
+    // Every request: someone off the team is out at once
     const me = await getUser(request, this.env);
     const user = me?.email;
     if (!me?.team) return url.pathname.startsWith("/api/") ? Response.json({ error: "Sign in as someone on the company's team." }, { status: 401 }) : Response.redirect(`${url.origin}/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`, 303);
     this.sql.exec("INSERT INTO pipeline_meta (key, value) VALUES ('origin', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", url.origin);
-    this.sql.exec("INSERT INTO teammate (email, name, seen_at) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET name = COALESCE(excluded.name, name), seen_at = excluded.seen_at", user, me.name || null, now());
+    this.sql.exec("INSERT OR REPLACE INTO teammate (email, seen_at) VALUES (?, ?)", user, now());
     const ctx = { user, team: this.team(), due: this.sql.exec(`SELECT COUNT(*) AS n FROM lead WHERE next_date <= ? AND ${OPEN}`, today()).toArray()[0].n };
     const p = url.pathname;
     if (p.startsWith("/api/")) return api(this, request, url, me.via === "agent" ? "claude" : user);
@@ -134,7 +133,7 @@ export class App extends DurableObject {
     return message("Not found", "This page doesn't exist.", 404);
   }
 
-  // Who on the team signed in here: the owners to pick
+  // Who of the team signed in here: the owners to pick
   team() {
     return this.sql.exec("SELECT email FROM teammate ORDER BY email").toArray().map((r) => r.email);
   }
@@ -264,20 +263,17 @@ export class App extends DurableObject {
     return new Response(out, { headers: { "content-type": "text/csv;charset=utf-8", "content-disposition": 'attachment; filename="pipeline.csv"', "cache-control": "no-store" } });
   }
 
-  // The "due" cron, weekday mornings: each owner their follow-ups due today; the company's owner
-  // those of no one on the team. Each address asked now (teamOf): someone taken off the team gets nothing
+  // The "due" cron, weekdays: each owner their follow-ups due today, the company's owner
+  // the rest. teamOf asks each now: someone off the team gets nothing
   async scheduled(event) {
     if (event.name !== "due" || !config.digest) return;
     if (!this.env.RESEND_KEY) return console.error('Email is off: "auth": true in openpolsia.json');
     const due = this.sql.exec(`SELECT id, title, owner, next_step, next_date FROM lead WHERE next_date <= ? AND ${OPEN} ORDER BY next_date LIMIT 300`, today()).toArray();
     const origin = this.sql.exec("SELECT value FROM pipeline_meta WHERE key = 'origin'").toArray()[0]?.value || "";
     const team = {};
-    for (const email of this.team()) {
-      const role = await teamOf(this.env, email);
-      if (role) team[email] = role;
-    }
-    const boss = Object.keys(team).find((e) => team[e] === "owner");
-    for (const to of Object.keys(team)) {
+    for (const e of this.team()) team[e] = await teamOf(this.env, e);
+    const boss = this.team().find((e) => team[e] === "owner");
+    for (const to of this.team().filter((e) => team[e])) {
       const mine = due.filter((r) => r.owner === to || (!team[r.owner] && to === boss));
       if (!mine.length) continue;
       const lines = mine.map((r) => `${r.next_date}  ${r.title}: ${r.next_step || "follow up"}${origin ? `  ${origin}/l/${r.id}` : ""}`);

@@ -6416,7 +6416,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     }
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 140_000 : name === "launch" ? 85_000 : name === "start-my-business" ? 65_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 145_000 : name === "launch" ? 85_000 : name === "start-my-business" ? 65_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

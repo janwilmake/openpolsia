@@ -54,7 +54,7 @@ function change(app, r, b, by) {
   if ("stage" in b && !STAGES.includes(b.stage)) return answer(400, { error: "stage is one of: " + STAGES.join(", ") });
   if ("owner" in b) {
     const o = text(b.owner, 200).toLowerCase();
-    if (o && !app.team().includes(o)) return answer(400, { error: "owner: someone on the team who signed in here once." });
+    if (o && !app.team().includes(o)) return answer(400, { error: "owner: a teammate who signed in here." });
     sets.push("owner = ?"), args.push(o || null);
   }
   if ("next_step" in b) sets.push("next_step = ?"), args.push(text(b.next_step, 300) || null);
