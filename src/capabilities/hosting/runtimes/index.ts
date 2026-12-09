@@ -10,8 +10,15 @@
 // edited (check:app-runtimes compares each file with its SHA-256 below).
 // The rules (what is breaking, when to cut, when to retire) are at the top
 // of app-runtime.ts.
+//
+// What the platform builds around a runtime (the wrapper's options, the
+// helper module's files, APP_COMPAT_DATE) is hashed into the loader id
+// (sandboxShapeParts) and recorded per frozen runtime in sandboxes.json:
+// check:app-runtimes fails when it changes. After a freeze:
+// OP_RECORD_SANDBOXES=1 npm run check:app-runtimes.
 
-import { RUNTIME_VERSION, wrapperSource, runtimeModuleSource, type WrapperOptions } from "../app-runtime";
+import { RUNTIME_VERSION, RUNTIME_MODULE, WRAPPER_MODULE, wrapperSource, runtimeModuleSource, type WrapperOptions } from "../app-runtime";
+import type { SandboxCode } from "../app-serve";
 
 /** What a runtime builds for a version: its two modules. */
 export interface RuntimeBuild {
@@ -88,4 +95,18 @@ export function runtimeFor(reg: RuntimeRegistry, stored: string | null | undefin
 export function runtimeOrder(ids: string[]): string[] {
   const n = (id: string) => Number(id.replace(/^\D+/, "")) || 0;
   return [...ids].sort((a, b) => n(a) - n(b) || (a < b ? -1 : 1));
+}
+
+/** What of a sandbox the platform shapes, for the loader id
+ *  (CompanyApps.sandboxShape): the compat date, the main module, every
+ *  module's path and kind, the wrapper and helper module as built, and the
+ *  assets binding. The app's own files are in the version's hash. */
+export function sandboxShapeParts(code: Omit<SandboxCode, "env" | "uses">): string[] {
+  const parts = [code.compatibilityDate, code.mainModule, JSON.stringify(code.assets ?? null)];
+  for (const [path, m] of Object.entries(code.modules)) {
+    const kind = typeof m === "string" ? "js" : Object.keys(m).join(",");
+    const own = path === WRAPPER_MODULE || path === RUNTIME_MODULE;
+    parts.push(path, kind, own ? (typeof m === "string" ? m : String(m.js)) : "");
+  }
+  return parts;
 }

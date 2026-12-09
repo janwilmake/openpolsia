@@ -15,8 +15,8 @@ So "verified" below means: our own company (Firmkit) or an eval did it in produc
 
 | # | Capability | Built | Verified | Evidence (prod, 8 Dec) | Missing to 100% |
 |---|---|---|---|---|---|
-| 1 | Website + apps (hosting, DB, crons, preview/live, rollback) | 95% | Partly | 299 founders had a site live; Dec: 363 companies served requests, 33 ran apps with data; 39 apps at 33 companies; deployApp 60/68 ok, queryAppDb 22/26, deleteApp 6/9; rollbackApp and restoreAppDb: 0 calls | Tool errors that name the fix; rollback and DB restore tried in prod; Google sign-in on a live app; CI for checks; apps.ts split |
-| 2 | Files, docs, repos (git) | 90% | Files yes, repos no | readFile/writeFile/listFiles 98–99% ok at 25–28 companies (mostly evals); upload 27/29; repo tools: 0 calls | Repo flow in prod (create, commit, clone, restore); push from the founder's own git (Later) |
+| 1 | Website + apps (hosting, DB, crons, preview/live, rollback) | 95% | Partly | 299 founders had a site live; Dec: 363 companies served requests, 33 ran apps with data; 39 apps at 33 companies; deployApp 60/68 ok, queryAppDb 22/26, deleteApp 6/9; rollbackApp, restoreAppDb (D1) and a 45 s cron (by hand and scheduled) passed in prod 9 Dec | Tool errors that name the fix; Google sign-in on a live app; CI for checks; apps.ts split |
+| 2 | Files, docs, repos (git) | 90% | Yes | readFile/writeFile/listFiles 98–99% ok at 25–28 companies (mostly evals); upload 27/29; repo flow (create, commit, clone, push, restore) passed in prod 9 Dec | Push from the founder's own git (Later) |
 | 3 | Payments (Stripe Connect, fee, live-money approvals) | 90% | Test yes, live barely | 27 accounts (21 test, 6 live); live: 2 can charge, 4 stuck at onboarding since 1–5 Dec; 4 charges ever (3 live, $4.99, 1 company); 0 live-money approval links ever; 0 monthly fee rows; stripeWrite 8/12 | Live approval end to end; reminder for unfinished onboarding; first monthly fee check (Jan); VAT for founders' sales; agency flow live |
 | 4 | Plan, trial, wallet, billing | 90% | Partly | 92 trials started; subscriptions: 8 active, 6 past_due, 79 cancelled; 1 wallet; no founder top-up ever (ledger: 4 adjustments, 8 ad tests, 1 phone); pricing switch #221 inert | Pricing switch (Jan); why 6 of 14 are past due; a real top-up and auto-recharge; day-1 trial emails |
 | 5 | Own domain (connect + buy) | 90% / 80% | Connect yes, buy no | 8 custom domains, 6 active: 2 founder websites, 4 test subdomains; 2 test subdomains stuck at SSL since 6 Dec; 3 domains bought, all in the Registrar sandbox (2 failed before #223/#228) | One real purchase (Jan); the SSL stuck case; auth code is manual |
@@ -43,15 +43,32 @@ Owner and size (S: hours, M: a day or two, L: more).
 
 **1. Website + apps**
 1. Read the 8 deployApp, 4 queryAppDb and 3 deleteApp failures of 6–8 Dec and make each error say the fix: `app` sent where `name` is meant, the folder `apps/site/.`, a static site asked for a table it lacks. (Claude, S)
-2. In prod on Firmkit: deploy, preview, promote, rollbackApp, restoreAppDb, a cron that fires by itself. (Claude, S)
+2. ~~In prod: deploy, preview, promote, rollbackApp, restoreAppDb, a cron that fires by itself.~~ Done 9 Dec (evidence below).
 3. Sign in with Google for apps (#230): Jan checks both callback URIs on the OAuth client; then Claude signs in on a Firmkit app. (Jan S, Claude S)
 4. Split `src/capabilities/hosting/apps.ts` (5,000+ lines). (Claude, M)
 5. A Cloudflare Worker moved with its data: KV and R2 by `importAppData` (#333); Durable Objects through the move kit on the old worker (the npm package `firmkit-move`, `packages/firmkit-move`: an export route the object reads itself by, a write freeze, `onlyChanged` for the last changes) and the worker's own secrets handed over server to server to one-time links (`uploadSecretLink` names). Try both on one real worker in prod. (Claude, S)
 
+Evidence, 9 Dec 2026, prod, test company `test-ovn-apps` (under Firmkit), founder MCP only. App `dbt`: worker, `openpolsia.json` `{"d1": ["DB"], "crons": [{"name": "slow", ...}]}`; the cron sleeps 9 × 5 s, then inserts a row.
+- `deployApp {name: dbt, goLive}` v1 → live, `DB: D1 database`. `curl /add?label=a|b|c` → `{"version":"v1","items":[a,b,c]}`.
+- `deployApp` v2 live, `curl /add?label=d` → `"version":"v2"`, 4 rows. `rollbackApp {name: dbt}` → "previous live version is back … data isn't rolled back"; `curl /` → `"version":"v1"`, rows a–d kept.
+- `runAppScript {script: drop-bc.sql, className: DB}` preview (after one request: before it, "hasn't used its D1 database DB yet"), then production → `rowsChanged: 2`, `restorePoint: made before the run`. `curl /add?label=e` → a, d, e.
+- `restoreAppDb {app: dbt, run}` → card; `decideCard approve` → "Put back to before scripts/drop-bc.sql ran: 1 tables, 4 rows". `curl /` and `queryAppDb className DB` → a, b, c, d (e gone, as the card says).
+- `runAppCron {name: slow, env: production}` → after 30 s `running: true, run 6ae9047f`; `appLogs search "cron slow"` → ticks 0–8, "slow cron done after 45106 ms", "cron slow: ran in 45232ms (run by hand)"; the cron's row is in D1. While it runs, appLogs has none of its lines (they come with the runner's report).
+- Schedule `* * * * *`, `deployApp goLive`: runs started by themselves at 21:39:00 and 21:40:00; `listApps` lastRun `{status: ok, ms: 45235, manual: false}`; a row per run. A scheduled run that went fine writes no "ran" line in appLogs (by design); listApps lastRun has it.
+- Gap: `deployApp`/`listApps` say `database: false`, `databaseBytes 0` for an app with only D1 (that means class App); `listApps` objects shows `__D1 DB 20480`.
+
 **2. Files, docs, repos**
-1. In prod on Firmkit: createRepo, commitFolder, clone with repoCloneLink on a laptop, repoHistory, restoreFromRepo, a public repo's page. (Claude, S)
+1. ~~In prod: createRepo, commitFolder, clone with repoCloneLink on a laptop, repoHistory, restoreFromRepo, a public repo's page.~~ Done 9 Dec (evidence below).
 2. The 2 upload failures of 6–8 Dec. (Claude, S)
 3. Later: push from the founder's own git (TODO Later, developer workflow).
+
+Evidence, 9 Dec 2026, same test company, founder MCP and local git.
+- `createRepo {name: dbt-repo, folder: apps/dbt}`, `commitFolder` → `971ac3d`, 3 files.
+- `repoCloneLink` (private) → only the repo page (Clone needs a browser; the agent never gets a token link). `setRepoPublic true`, `repoCloneLink` → `git clone https://openpolsia.com/repo/test-ovn-apps/dbt-repo.git` (no token): cloned on this Mac, `971ac3d`, index.js, openpolsia.json, scripts/drop-bc.sql.
+- Changed index.js, added README.md, `git push <repoPushLink url> HEAD:main` → ok; `repoHistory` → `7318f5e` "Push from laptop", author test.
+- `commitFolder` → `005a003`, `fromGit {commit: 7318f5e, written: 2}`: the push landed in the documents (README.md, index.js v3), a document changed meanwhile (openpolsia.json) kept.
+- `restoreFromRepo {commit: 971ac3d}` → "2 files written, 1 removed": index.js v2, the old openpolsia.json, README.md gone; one trash entry undoes it.
+- `setRepoPublic false` → `git ls-remote` "Repository not found". `deleteRepo` → trash.
 
 **3. Payments**
 1. A live-money approval end to end on Firmkit: a live stripeWrite (a $1 price or a refund), its card, the confirm link, it runs once. 0 approval links so far. (Claude, S)
