@@ -47,7 +47,7 @@ import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, 
 import { IMPORT_LIMITS, ImportError, bundleSource, pickDefaultBranch, remoteSource, sourceUrl, type ImportSource } from "./git-import";
 import { isBase64Title } from "../files/images";
 import { FilesError, ScopedFiles } from "../files/files";
-import { strictUtf8 } from "../../platform/doc-store";
+import { MAX_SAVED_DOC_BYTES, strictUtf8 } from "../../platform/doc-store";
 import { companyAddress } from "../../platform/hosts";
 import { DEFAULT_BRAND, companyBrand } from "../../platform/brand";
 import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
@@ -300,6 +300,18 @@ function bytesToBase64(bytes: Uint8Array): string {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
+}
+
+/** The bytes an image, font, PDF or audio file may have to be a document:
+ *  its base64 (4/3 of the bytes) within MAX_SAVED_DOC_BYTES, as uploads
+ *  (planEntry). A larger one would pass the row limit (~2 MB). */
+const MAX_BASE64_DOC_BYTES = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
+
+/** Why a file from git can't be a document, or null: binary (not text, and
+ *  not a kind kept as base64), or a base64 kind too large for one */
+function gitDocProblem(title: string, bytes: Uint8Array): "binary" | "large" | null {
+  if (!isBase64Title(title)) return strictUtf8(bytes) === null ? "binary" : null;
+  return bytes.length > MAX_BASE64_DOC_BYTES ? "large" : null;
 }
 
 function docBytes(title: string, content: string): Uint8Array {
@@ -969,6 +981,7 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
   const remove = new Set<string>();
   const both: string[] = [];
   const binary: string[] = [];
+  const large: string[] = [];
   const invalid: string[] = [];
   let special: string[] = [];
   let baseProblem = "";
@@ -1019,7 +1032,9 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
         const bytes = new Uint8Array(await blob.arrayBuffer());
         total += bytes.length;
         if (total > MAX_COMMIT_BYTES) throw new Error("The changes are too large to bring into the documents.");
-        if (!isBase64Title(titleFor(row.folder, path)) && strictUtf8(bytes) === null) binary.push(path);
+        const why = gitDocProblem(titleFor(row.folder, path), bytes);
+        if (why === "binary") binary.push(path);
+        else if (why === "large") large.push(path);
         contents.set(path, bytes);
       }
     });
@@ -1033,6 +1048,7 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
   if (both.length) return outOfSyncError(row, head, `these files changed both in git and in the documents: ${list(both.sort())}`);
   if (take.size + remove.size > MAX_TRASH_DOCUMENTS) return outOfSyncError(row, head, `it changes ${take.size + remove.size} files, more than one undo step holds (${MAX_TRASH_DOCUMENTS})`, false);
   if (binary.length) return outOfSyncError(row, head, `these files from git can't be documents (binary): ${list(binary)}`, false);
+  if (large.length) return outOfSyncError(row, head, `these files from git are too large to be documents (at most ${Math.round(MAX_BASE64_DOC_BYTES / 1024)} KB each): ${list(large)}`, false);
 
   // No await from this check to the last write: a document edited while
   // the repo was read is never replaced
@@ -1415,6 +1431,8 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
   // Files a document can't hold as they are (binary, not an image): written
   // back as text they would break, and the restore's commit with them
   const binary: string[] = [];
+  // Images, fonts, PDFs, audio larger than a document holds as base64
+  const large: string[] = [];
   try {
     await withRepo(ctx.artifacts, row.artifact_name, async (repo) => {
       const commit = await repo.readCommit(hash);
@@ -1434,7 +1452,9 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
         const bytes = new Uint8Array(await blob.arrayBuffer());
         total += bytes.length;
         if (total > MAX_COMMIT_BYTES) throw new Error("That version is too large to restore.");
-        if (!isBase64Title(titleFor(row.folder, path)) && strictUtf8(bytes) === null) binary.push(path);
+        const why = gitDocProblem(titleFor(row.folder, path), bytes);
+        if (why === "binary") binary.push(path);
+        else if (why === "large") large.push(path);
         contents.set(path, bytes);
       }
     });
@@ -1449,6 +1469,12 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
   if (binary.length) {
     return fail(
       `Didn't restore: ${binary.length} file${binary.length === 1 ? "" : "s"} in that commit can't be documents (binary): ${binary.slice(0, 5).join(", ")}${binary.length > 5 ? ", …" : ""}. ` +
+        "Work on this repo with git instead (repoPushLink)."
+    );
+  }
+  if (large.length) {
+    return fail(
+      `Didn't restore: ${large.length} file${large.length === 1 ? "" : "s"} in that commit ${large.length === 1 ? "is" : "are"} too large to be documents (at most ${Math.round(MAX_BASE64_DOC_BYTES / 1024)} KB each): ${large.slice(0, 5).join(", ")}${large.length > 5 ? ", …" : ""}. ` +
         "Work on this repo with git instead (repoPushLink)."
     );
   }

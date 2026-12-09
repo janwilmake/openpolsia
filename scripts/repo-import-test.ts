@@ -462,6 +462,31 @@ await test("commitFolder won't build on what came in by git after an import into
   assert.match(out(textDir, ["ls-tree", "main", "run.sh"]), /^100755 /, "run.sh stays executable");
 });
 
+await test("restoreFromRepo: a small PDF from git becomes a base64 document; an audio file larger than a document holds is refused before anything is written", async () => {
+  const { ctx, sql } = company();
+  const dir = join(ROOT, "src-media");
+  mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(dir, "index.html"), "<h1>Hi</h1>\n");
+  const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.from([0xe2, 0xe3, 0xcf, 0xd3, 0x0a])]);
+  writeFileSync(join(dir, "guide.pdf"), pdf);
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "Small"]);
+  const small = out(dir, ["rev-parse", "HEAD"]);
+  writeFileSync(join(dir, "song.mp3"), Buffer.concat([Buffer.from("ID3"), Buffer.alloc(1_500_000, 0x55)]));
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "Large"]);
+  SOURCES.set("git.example.com/acme/media", dir);
+  assert.ok(!isErr(await importRepo(ctx, { name: "media", url: "https://git.example.com/acme/media", folder: "apps/media" })));
+  const big = await restoreFromRepo(ctx, { repo: "media", commit: rowOf(sql, "media").last_commit });
+  assert.ok(isErr(big) && /too large/.test(big.error) && /song\.mp3/.test(big.error), JSON.stringify(big));
+  assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/media/%'")].length, 0, "nothing was written");
+  const ok = await restoreFromRepo(ctx, { repo: "media", commit: small });
+  assert.ok(!isErr(ok), JSON.stringify(ok));
+  const doc = [...sql.exec("SELECT content FROM document WHERE title = 'apps/media/guide.pdf'")][0] as { content: string } | undefined;
+  assert.equal(doc?.content, pdf.toString("base64"));
+});
+
 await test("restoreFromRepo refuses a commit with a symlink (documents can't hold one)", async () => {
   const { ctx, sql } = company();
   const dir = join(ROOT, "src-link");
