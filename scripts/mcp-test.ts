@@ -810,6 +810,8 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
   assert.ok(doc, "documents listed for readFile");
   const read = await client.callTool({ name: "readFile", arguments: { id: doc.id } });
   assert.match((read.content as any)[0].text, /Acme sells things/);
+  // Its path (title) as id works too
+  assert.match((await client.callTool({ name: "readFile", arguments: { id: "Business Profile" } }) as any).content[0].text, /Acme sells things/);
   const apps = await client.callTool({ name: "listApps", arguments: {} });
   assert.equal(apps.isError, false);
   const missing = await client.callTool({ name: "readFile", arguments: { id: "nope" } });
@@ -4635,6 +4637,8 @@ await test("domainSteps and removeDomain: c1's addresses with the steps, DNS, \"
       assert.equal(www.bareDomain.added, true);
       assert.equal(r.json.wildcard[0].name, "*.acme-shop.com");
       assert.equal(www.shareLink, undefined, "a share link only when asked");
+      // No domain: the company's only one
+      assert.deepEqual((await s7("domainSteps", {})).json.addresses.map((a: any) => a.hostname).sort(), ["preview.acme-shop.com", "www.acme-shop.com"]);
       const shared = await s7("domainSteps", { domain: "www.acme-shop.com", share: true });
       const link = shared.json.addresses.find((a: any) => a.hostname === "www.acme-shop.com").shareLink;
       assert.match(link, /^https:\/\/openpolsia\.com\/domain-steps\/[A-Za-z0-9_-]{32}$/);

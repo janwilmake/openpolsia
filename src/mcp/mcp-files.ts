@@ -165,7 +165,7 @@ export function mcpFileTools(ctx: ToolContext) {
   return {
     listFiles: tool({
       description:
-        "List what is in a folder: its documents (text, and images uploaded as documents: path, id, kind, size; readFile reads one by id) and its files (larger or binary ones such as PDF, zip, video: path, size, type), with the subfolders; an app's files with apps/<app>/<env>/ (env preview or production); the bytes the company's files use (a limit only without a card; with one, storage is billed per MB per day). " +
+        "List what is in a folder: its documents (text, and images uploaded as documents: path, id, kind, size; readFile reads one by id or path) and its files (larger or binary ones such as PDF, zip, video: path, size, type), with the subfolders; an app's files with apps/<app>/<env>/ (env preview or production); the bytes the company's files use (a limit only without a card; with one, storage is billed per MB per day). " +
         "The paths work in payload.media, copyFile and deleteFile; fileLink downloads a file.",
       inputSchema: z.object({
         folder: z.string().default("").describe('A folder ending in "/", "" for the top, or apps/<app>/production/ for a live app\'s files'),

@@ -29,7 +29,7 @@ export const DOMAINS_TOOL: McpToolDef = {
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: [...ACTIONS] },
+      action: { type: "string", enum: [...ACTIONS], description: "Default list" },
       domain: { type: "string", description: "e.g. example.com" },
       id: { type: "string", description: "updateRecord, deleteRecord: the record's id (dns)" },
       type: { type: "string", enum: ["A", "AAAA", "CNAME", "TXT", "MX", "SRV", "CAA"] },
@@ -41,7 +41,6 @@ export const DOMAINS_TOOL: McpToolDef = {
       company: { type: "string", description: "Slug or id" },
       app: { type: "string", description: "move: the app there that its addresses serve (site is the website)" }
     },
-    required: ["action"],
     additionalProperties: false
   }
 };
@@ -53,7 +52,8 @@ const result = (r: { ok: boolean; error?: string; [k: string]: unknown }) => {
   return answer(rest, !ok);
 };
 
-export async function runDomainsTool(env: Env, state: McpState, a: Record<string, any>): Promise<McpCallAnswer> {
+export async function runDomainsTool(env: Env, state: McpState, args: Record<string, any>): Promise<McpCallAnswer> {
+  const a: Record<string, any> = { ...args, action: args.action ?? "list" };
   const userId = state.grant.user_id;
   if (!ACTIONS.includes(a.action)) return fail(`action: ${ACTIONS.map((x) => `"${x}"`).join(", ")}`);
   if (!registrarConfigured(env)) return answer({ domains: [], note: "No domains are bought or moved here yet. checkDomain with a name checks one to buy." });

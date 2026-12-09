@@ -5306,6 +5306,8 @@ export class CompanyApps {
     try {
       const res = await this.runWorker(a, env, v, req, undefined, undefined, undefined, obj);
       const data = (await res.json().catch(() => ({ error: `The app answered ${res.status} without JSON.` }))) as Record<string, unknown>;
+      // The app's own writes are at the object's limit this second: the read waits
+      if (typeof data.error === "string" && /writes too fast/.test(data.error)) return { error: "The app is writing to this object at its limit right now. Read again in a minute." };
       // Rows the app stored may hold a secret value (also as a number, or
       // cut by the app at 2000 characters): masked like everywhere
       const mask = await this.masker();
@@ -8122,10 +8124,11 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         env: z.enum(["production", "preview"]).default("production").describe("Live (production) or preview"),
         since: z.string().optional().describe("Only lines since: an ISO time, or a span like 15m, 2h, 1d"),
         level: z.enum(["all", "error"]).default("all").describe("error: exceptions, console.error and requests answered 5xx"),
-        limit: z.number().int().min(1).max(200).default(50).describe("Lines, newest first (at most 200)"),
+        limit: z.number().int().min(1).default(50).describe("Lines, newest first (at most 200)"),
         search: z.string().max(200).optional().describe("Only lines containing this text (case-insensitive)")
       }),
-      execute: async (input) => apps.logs(input)
+      // More than the most: the most (not an error)
+      execute: async (input) => apps.logs({ ...input, limit: Math.min(input.limit, 200) })
     }),
     appEmailLog: tool({
       description:
@@ -8134,10 +8137,10 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       inputSchema: z.object({
         app: z.string().describe("App name, e.g. \"site\""),
         env: z.enum(["production", "preview"]).default("production").describe("Live (production) or preview"),
-        limit: z.number().int().min(1).max(100).default(20).describe("Emails, newest first (at most 100)"),
+        limit: z.number().int().min(1).default(20).describe("Emails, newest first (at most 100)"),
         id: z.string().max(100).optional().describe("One email's id (from the list): that email in full, with its body for a preview email")
       }),
-      execute: async (input) => apps.emailLog(input)
+      execute: async (input) => apps.emailLog({ ...input, limit: Math.min(input.limit, 100) })
     }),
     appUsage: tool({
       description:

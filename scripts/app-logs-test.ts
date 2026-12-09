@@ -453,6 +453,7 @@ await test("testApp returns the request's logs wrapped as untrusted; appLogs too
     assert.match(logs.lines, /^<<<UNTRUSTED INPUT id=\w+: log lines of the app booking \(preview\), newest first/);
     assert.match(logs.lines, /<<<END UNTRUSTED INPUT id=\w+>>>$/);
     assert.ok(!/careful/.test(logs.lines), "level error leaves warnings out");
+    assert.equal((await tools.appLogs.execute({ app: "booking", env: "preview", level: "error", limit: 500 }, {} as any)).count, 2, "a limit past 200: 200, not an error");
     const none = await tools.appLogs.execute({ app: "booking", env: "production", level: "all", limit: 50 }, {} as any);
     assert.equal(none.count, 0);
     assert.match(none.note, /no live version/);

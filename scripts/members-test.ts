@@ -294,6 +294,7 @@ await test("before migration 0072: the owner works as before; members says teams
   assert.equal(doCalls.at(-1)!.caller.role, "owner");
   assert.equal(doCalls.at(-1)!.caller.actor, undefined, "the owner's calls name nobody");
   const m = await tool(owner.token, "members", { action: "list", company: "acme" });
+  assert.deepEqual((await tool(owner.token, "members", { company: "acme" })).data, m.data, "no action: list");
   assert.equal(m.data.note, "Teams aren't switched on yet. Try again later.");
   assert.deepEqual(m.data.people.map((p: any) => [p.email, p.role]), [["owner@example.com", "owner"]]);
   const inv = await tool(owner.token, "members", { action: "invite", email: "bob@example.com", company: "acme" });

@@ -2301,9 +2301,9 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
       description: "List a repo's commits, newest first (commit hash, message, time).",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
-        limit: z.number().int().min(1).max(100).optional().describe("How many commits (default 20)")
+        limit: z.number().int().min(1).optional().describe("How many commits (default 20, at most 100)")
       }),
-      execute: async ({ repo, limit }) => repoHistory(ctx, { repo, limit })
+      execute: async ({ repo, limit }) => repoHistory(ctx, { repo, limit: limit === undefined ? undefined : Math.min(limit, 100) })
     }),
 
     restoreFromRepo: tool({
@@ -2370,7 +2370,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
         "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token; setRepoPublic makes a repo public.",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
-        for: z.enum(["founder", "customer"]).describe("Who the link is for"),
+        for: z.enum(["founder", "customer"]).default("founder").describe("Who the link is for"),
         customer: z.string().optional().describe("For a customer: their name or email (shown on the card)"),
         readOnly: z.literal(true).default(true).describe("Always true: links are read-only"),
         expiresInDays: z.number().int().min(1).max(MAX_LINK_DAYS).optional().describe(`Days the link works (default 14, max ${MAX_LINK_DAYS})`)
