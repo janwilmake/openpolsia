@@ -550,11 +550,11 @@ const mb = (n: number) => `${Math.round((n / 1048576) * 10) / 10} MB`;
 // ---------- The old worker's route ----------
 
 /** One request to the kit's export route (or its D1 route, path "d1":
- *  the same format, kit 1.2), its JSON (the old object's error stays in it
+ *  the same format, kit 1.3), its JSON (the old object's error stays in it
  *  as ok: false); the worker's own failures throw. */
 export async function exportRequest(base: string, token: string, body: Record<string, unknown>, path: "export" | "d1" = "export"): Promise<any> {
   const url = `${base}/__firmkit/${path}`;
-  const kit12 = path === "d1" ? ` The D1 route needs firmkit-move ${MOVE_KIT_MAJOR}.${MOVE_KIT_D1_MINOR} or later there (${MOVE_KIT_INSTALL}@latest, or ${MOVE_KIT_COPY}), deployed.` : "";
+  const d1Kit = path === "d1" ? ` The D1 route needs firmkit-move ${MOVE_KIT_MAJOR}.${MOVE_KIT_D1_MINOR} or later there (${MOVE_KIT_INSTALL}@latest, or ${MOVE_KIT_COPY}), deployed.` : "";
   let res: Response;
   try {
     res = await fetch(url, {
@@ -570,7 +570,7 @@ export async function exportRequest(base: string, token: string, body: Record<st
   if (res.status === 404) {
     res.body?.cancel().catch(() => {});
     throw new ImportError(
-      `${url} answered 404: the move kit isn't deployed there, or its FIRMKIT_EXPORT_TOKEN isn't the one here (or it expired). Deploy the kit (importAppData {"from": "${path === "d1" ? "d1" : "durable-object"}"} without exportUrl shows how), set the same token on both sides, and call again.${kit12}`
+      `${url} answered 404: the move kit isn't deployed there, or its FIRMKIT_EXPORT_TOKEN isn't the one here (or it expired). Deploy the kit (importAppData {"from": "${path === "d1" ? "d1" : "durable-object"}"} without exportUrl shows how), set the same token on both sides, and call again.${d1Kit}`
     );
   }
   if (res.status >= 300 && res.status < 400) throw new ImportError(`${url} redirects (${res.status}): give exportUrl the worker's own address.`);
@@ -586,7 +586,7 @@ export async function exportRequest(base: string, token: string, body: Record<st
   try {
     j = JSON.parse(text);
   } catch {}
-  if (!j || typeof j !== "object") throw new ImportError(`${url} answered ${res.status} without the kit's JSON${res.status >= 500 ? " (the worker failed: wrangler tail shows why)" : ""}.${kit12}`);
+  if (!j || typeof j !== "object") throw new ImportError(`${url} answered ${res.status} without the kit's JSON${res.status >= 500 ? " (the worker failed: wrangler tail shows why)" : ""}.${d1Kit}`);
   // 500 and 422: one object's own error (that object fails, the run goes on)
   if (res.status >= 400 && res.status !== 500 && res.status !== 422 && j.ok !== true) throw new ImportError(`The old worker: ${String(j.error || `HTTP ${res.status}`).slice(0, 300)}`);
   return j;
