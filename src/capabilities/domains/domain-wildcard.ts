@@ -457,17 +457,20 @@ export async function checkPendingWildcards(env: Env, now = Date.now()): Promise
 
 // --- The AI's assignDomain tool ---
 
-type Assign = { ok: true; hostname: string; app: string; env: "production" | "preview"; live: boolean } | { ok: false; error: string };
+/** main: the app environment's main address now (hostname itself, or the one it had) */
+type Assign = { ok: true; hostname: string; app: string; env: "production" | "preview"; live: boolean; main: string } | { ok: false; error: string };
 
 /**
  * Put an app environment (never the website's) on a subdomain of a zone
  * with "*" (e.g. shop.example.com): the same connect as the domain page
- * (connectDomain: one domain per app environment, never another company's
- * hostname), only when "*" is live for this company, the name is a CNAME
- * to us now (an own record at that name wins over "*"), and the name needs
- * no TXT proof. `replace` moves only a domain that assignDomain made
- * itself; any other domain is the founder's to change. At most
- * ASSIGN_DAILY_LIMIT a day per company.
+ * (connectDomain: added next to the addresses the app has, never another
+ * company's hostname), only when "*" is live for this company, the name is
+ * a CNAME to us now (an own record at that name wins over "*"), and the
+ * name needs no TXT proof. The app's main address stays (the new one is
+ * main only when it has none); `replace` makes the new one main instead of
+ * a main address assignDomain made itself (released); one the founder set
+ * up is the founder's to change. At most ASSIGN_DAILY_LIMIT a day per
+ * company.
  */
 export async function assignSubdomain(
   env: Env,
@@ -500,11 +503,11 @@ export async function assignSubdomain(
   if (!wildcardLive(live)) {
     return { ok: false, error: `*.${w.zone} isn't set up yet: ${live.verified_at ? "its record doesn't reach us yet" : "the ownership record (TXT) isn't there yet"}. The domain page${page} shows what's needed.` };
   }
+  // Its main address: stays, unless replace (only one assignDomain made)
   const current = await getTargetDomain(env, companyId, { app, env: domainEnv });
-  if (current && current.hostname !== hostname) {
-    const made = (current as { setup_method?: string | null }).setup_method === "wildcard";
-    if (!made) return { ok: false, error: `${app}${domainEnv === "preview" ? " (preview)" : ""} has the domain ${current.hostname}, which the founder set up: only the founder changes it. Propose it in a decision card.` };
-    if (!opts.replace) return { ok: false, error: `${app}${domainEnv === "preview" ? " (preview)" : ""} already has ${current.hostname}. Moving it to ${hostname} needs the founder's yes; then call again with replace: true.` };
+  const replacing = !!opts.replace && !!current && current.hostname !== hostname;
+  if (replacing && (current as { setup_method?: string | null }).setup_method !== "wildcard") {
+    return { ok: false, error: `${app}${domainEnv === "preview" ? " (preview)" : ""} has the main address ${current!.hostname}, which the founder set up: only the founder changes it. Leave replace out to add ${hostname} next to it, or propose the change in a decision card.` };
   }
   const taken = await getDomainByHostname(env, hostname);
   if (taken && taken.company_id !== companyId) return { ok: false, error: `${hostname} is in use by another company.` };
@@ -524,7 +527,7 @@ export async function assignSubdomain(
     return { ok: false, error: `That's ${paidCeiling(ASSIGN_DAILY_LIMIT, paid)} new addresses today, the most a day. Try again tomorrow, or let the founder connect it on the domain page${page}.${paid ? "" : payLifts(null, false, true)}` };
   }
   const giveBack = () => env.DB.prepare(`UPDATE daily_cap SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0`).bind(day, capKey).run();
-  const r = await connectDomain(env, companyId, hostname, { app, env: domainEnv }).catch(async (e) => {
+  const r = await connectDomain(env, companyId, hostname, { app, env: domainEnv }, { replace: replacing }).catch(async (e) => {
     if (counts) await giveBack();
     throw e;
   });
@@ -537,5 +540,6 @@ export async function assignSubdomain(
     .bind(w.zone, provider, hostname, companyId)
     .run();
   const row = r.row;
-  return { ok: true, hostname, app, env: domainEnv, live: !!row && row.status === "active" && row.ssl_status === "active" };
+  const main = (await getTargetDomain(env, companyId, { app, env: domainEnv }))?.hostname || hostname;
+  return { ok: true, hostname, app, env: domainEnv, live: !!row && row.status === "active" && row.ssl_status === "active", main };
 }

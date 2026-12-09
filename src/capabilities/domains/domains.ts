@@ -1,8 +1,14 @@
 // Custom domains: an app of a company (usually the website, the main app
 // "site") on the founder's own hostname (e.g. www.mybusiness.com) through
-// Cloudflare for SaaS. Per app one production domain (the live version) and
-// one preview domain (the latest preview, e.g. preview.mybusiness.com, never
-// indexed). Only for active companies of subscribers (trial or paid).
+// Cloudflare for SaaS. An app environment (production: the live version;
+// preview: the latest preview, e.g. preview.mybusiness.com, never indexed)
+// can have several hostnames, as a Cloudflare Worker has several custom
+// domains: each serves it directly (same response, no redirect), e.g.
+// example.com and api.example.com. One of them is its main address
+// (is_primary, migration 0109): links, the dashboard, emails, the
+// openpolsia.app redirect and the others' canonical. The first hostname
+// is the main one; connectDomain's `primary` makes another one main;
+// removing the main one makes the oldest other one main.
 //
 // 1. Only when the hostname was connected on OpenPolsia before by a
 //    different company (see domain_history), the founder first proves
@@ -63,7 +69,13 @@ export interface CustomDomainRow {
   updated_at: string;
   /** Move without downtime (domain-move.ts): null, 'waiting' or 'done' */
   move?: string | null;
+  /** 1: the app environment's main address (at most one; none marked: the oldest) */
+  is_primary?: number | null;
 }
+
+/** SQL ORDER BY of an app environment's hostnames: the main address first
+ *  (marked, else the oldest), then the others by age. */
+export const PRIMARY_ORDER = "COALESCE(is_primary, 0) DESC, created_at, hostname";
 
 /** move: the address still serves a site elsewhere; hostname and
  *  certificate are made before its record is changed (domain-move.ts) */
@@ -301,11 +313,43 @@ export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): Domain
   return { app: row.app_name, env: row.env === "preview" ? "preview" : "production" };
 }
 
-/** The domain of one app environment of a company. */
+/** The main address of one app environment of a company. */
 export async function getTargetDomain(env: Env, companyId: string, target: DomainTarget): Promise<CustomDomainRow | null> {
-  return env.DB.prepare("SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ?")
+  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY ${PRIMARY_ORDER} LIMIT 1`)
     .bind(companyId, target.app, target.env)
     .first<CustomDomainRow>();
+}
+
+/** Every hostname of one app environment of a company, the main one first. */
+export async function getTargetDomains(env: Env, companyId: string, target: DomainTarget): Promise<CustomDomainRow[]> {
+  const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY ${PRIMARY_ORDER}`)
+    .bind(companyId, target.app, target.env)
+    .all<CustomDomainRow>();
+  return results || [];
+}
+
+/** After a hostname left an app environment: when none of the others is
+ *  marked main, the oldest one becomes the main address. */
+export async function promotePrimary(db: D1Database, companyId: string, target: DomainTarget): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE custom_domain SET is_primary = 1 WHERE hostname = (
+         SELECT hostname FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 AND env = ?3 ORDER BY created_at, hostname LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 AND env = ?3 AND is_primary = 1)`
+    )
+    .bind(companyId, target.app, target.env)
+    .run()
+    .catch((e) => console.log("main address not promoted", String(e).slice(0, 120)));
+}
+
+/** Make this hostname its app environment's main address (the other ones
+ *  stay, as other addresses). One batch: never two main ones. */
+export async function setPrimary(db: D1Database, row: Pick<CustomDomainRow, "hostname" | "company_id" | "app_name" | "env">): Promise<void> {
+  const t = targetOf(row);
+  await db.batch([
+    db.prepare(`UPDATE custom_domain SET is_primary = NULL WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? AND is_primary = 1`).bind(row.company_id, t.app, t.env, row.hostname),
+    db.prepare(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = ? AND company_id = ?`).bind(row.hostname, row.company_id)
+  ]);
 }
 
 /** Every domain of a company (all apps, both environments). */
@@ -474,6 +518,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
     if (isNotFound(r)) {
       await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
       await recordReleased(env, row.hostname);
+      await promotePrimary(env.DB, row.company_id, targetOf(row));
       return null;
     }
     return row;
@@ -495,6 +540,8 @@ export async function releaseDomain(env: Env, row: CustomDomainRow, force: boole
   await releaseBareDomains(env, row.hostname);
   await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
   await recordReleased(env, row.hostname);
+  // The main address went: the oldest other one of the app environment is main now
+  await promotePrimary(env.DB, row.company_id, targetOf(row));
   return { ok: true };
 }
 
@@ -514,10 +561,14 @@ async function releaseBareDomains(env: Env, primaryHostname: string) {
   }
 }
 
-/** Remove the domain of one app environment from Cloudflare and D1. */
+/** Remove every hostname of one app environment from Cloudflare and D1
+ *  (the app is deleted). One hostname: releaseDomain. */
 export async function removeAppDomain(env: Env, companyId: string, target: DomainTarget, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
-  const row = await getTargetDomain(env, companyId, target);
-  return row ? releaseDomain(env, row, force) : { ok: true };
+  for (const row of await getTargetDomains(env, companyId, target)) {
+    const r = await releaseDomain(env, row, force);
+    if (!r.ok) return r;
+  }
+  return { ok: true };
 }
 
 /** Remove every domain of a company (company deleted). */
@@ -544,12 +595,16 @@ export const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?2)`
 const NOT_ELIGIBLE = "No such company.";
 
 /**
- * Connect a hostname to one app environment of the company (replacing the
- * domain that app environment had). A new hostname (or one this company had
- * before) is created at Cloudflare right away; one that a different company
- * connected before is only created once the TXT record proves ownership (now,
- * or on a later "Check again"). There is no count cap: one production and
- * one preview domain per app, and the number of apps is limited already.
+ * Connect a hostname to one app environment of the company, next to the
+ * hostnames it has (each serves it). The first one is its main address;
+ * `primary` makes this one main (the others stay); `replace` also releases
+ * the main address it had (the domain page's "change": one address in, one
+ * out). A new hostname (or one this company had before) is created at
+ * Cloudflare right away; one that a different company connected before is
+ * only created once the TXT record proves ownership (now, or on a later
+ * "Check again"). A hostname of another app of the company stays there:
+ * the move tool moves it (no downtime). No count cap beyond the daily
+ * connects: the number of apps is limited already.
  */
 export async function connectDomain(
   env: Env,
@@ -557,13 +612,16 @@ export async function connectDomain(
   input: unknown,
   target: DomainTarget,
   /** move: the address still serves a site elsewhere: move without downtime
-   *  (domain-move.ts). Only for a new row; an existing one keeps its way. */
-  opts: { move?: boolean } = {}
+   *  (domain-move.ts). Only for a new row; an existing one keeps its way.
+   *  primary: this hostname becomes the main address. replace: and the main
+   *  address it had is released. */
+  opts: { move?: boolean; primary?: boolean; replace?: boolean } = {}
 ): Promise<{ ok: true; row: CustomDomainRow | null } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
   const hostname = n.hostname;
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
+  const primary = !!(opts.primary || opts.replace);
 
   // A bare domain that already sends its visitors on to a www address
   // (domain_alias, see domain-setup.ts)
@@ -592,10 +650,21 @@ export async function connectDomain(
   const taken = await getDomainByHostname(env, hostname);
   if (taken && taken.company_id === companyId) {
     const t = targetOf(taken);
-    if (t.app === target.app && t.env === target.env) return { ok: true, row: await refreshDomain(env, taken, true) };
+    if (t.app === target.app && t.env === target.env) {
+      // Already this app's: made main when asked, and checked again
+      if (primary) {
+        const was = await getTargetDomain(env, companyId, target);
+        await setPrimary(env.DB, taken);
+        if (opts.replace && was && was.hostname !== taken.hostname) {
+          const removed = await releaseDomain(env, was, false);
+          if (!removed.ok) return { ok: false, error: "Couldn't remove your old domain: " + removed.error, status: 502 };
+        }
+      }
+      return { ok: true, row: await refreshDomain(env, (await getDomainByHostname(env, hostname)) || taken, true) };
+    }
     return {
       ok: false,
-      error: `That domain is already connected to ${t.app === MAIN_APP ? "your website" : `the app ${t.app}`}${t.env === "preview" ? " (preview)" : ""}. Remove it there first.`,
+      error: `That domain is already connected to ${t.app === MAIN_APP ? "your website" : `the app ${t.app}`}${t.env === "preview" ? " (preview)" : ""}. Remove it there first, or move it to ${target.app} without downtime (the move tool: kind domain, this company as from and to, app ${target.app}).`,
       status: 409
     };
   }
@@ -607,9 +676,9 @@ export async function connectDomain(
     if (!freed.ok) return { ok: false, error: "That domain is busy, please try again in a minute.", status: 409 };
   }
 
-  // One domain per app environment: replacing deletes the old one first (and
-  // keeps its token, so a TXT record the founder already added stays valid)
-  const old = await getTargetDomain(env, companyId, target);
+  // replace: the main address it had goes first (its token is kept, so a
+  // TXT record the founder already added stays valid)
+  const old = opts.replace ? await getTargetDomain(env, companyId, target) : null;
   if (old) {
     const removed = await releaseDomain(env, old, false);
     if (!removed.ok) return { ok: false, error: "Couldn't remove your old domain: " + removed.error, status: 502 };
@@ -619,16 +688,26 @@ export async function connectDomain(
   // No TXT needed: verified from the start (the CNAME is what makes it work)
   const verifiedAt = (await needsOwnershipProof(env, hostname, companyId)) ? null : now;
   try {
-    // The eligibility again, in the same statement (a plan change meanwhile);
-    // the unique index (company, app, env) stops two connects at once
-    const inserted = await env.DB.prepare(
-      `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at, move)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8
+    // The eligibility again, in the same statement (a plan change meanwhile).
+    // Main when asked (the main one it had stays, as another address) or when
+    // the app environment has none yet; the unique index
+    // custom_domain_primary stops two main ones at once.
+    const insert = env.DB.prepare(
+      `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at, move, is_primary)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8,
+         CASE WHEN EXISTS (SELECT 1 FROM custom_domain WHERE company_id = ?2 AND app_name = ?3 AND env = ?4 AND is_primary = 1) THEN NULL ELSE 1 END
        WHERE ${ELIGIBLE_SQL}`
-    )
-      .bind(hostname, companyId, target.app, target.env, old?.token || newToken(), verifiedAt, now, opts.move ? MOVE_WAITING : null)
-      .run();
-    if (!inserted.meta.changes) return { ok: false, error: NOT_ELIGIBLE, status: 403 };
+    ).bind(hostname, companyId, target.app, target.env, old?.token || newToken(), verifiedAt, now, opts.move ? MOVE_WAITING : null);
+    const results = await env.DB.batch([
+      ...(primary
+        ? [env.DB.prepare(`UPDATE custom_domain SET is_primary = NULL WHERE company_id = ? AND app_name = ? AND env = ? AND is_primary = 1`).bind(companyId, target.app, target.env)]
+        : []),
+      insert
+    ]);
+    if (!results[results.length - 1].meta.changes) {
+      if (primary) await promotePrimary(env.DB, companyId, target);
+      return { ok: false, error: NOT_ELIGIBLE, status: 403 };
+    }
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) {
       return { ok: false, error: "Another domain change is in progress. Please try again.", status: 409 };

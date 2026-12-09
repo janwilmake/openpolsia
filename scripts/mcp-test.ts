@@ -295,7 +295,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
-for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains"]) {
+for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0109_domain_hostnames"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 // The usage wallet, the card gate and pricing v3 (billing, whoami, listCompanies, createCompany read them)
@@ -5658,6 +5658,10 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
       console.log(`  (${m}: ${String(e).slice(0, 120)})`);
     }
   }
+  // 0023 again made the old one-domain-per-app index: 0109's indexes instead
+  // (its column is there already)
+  main.exec("DROP INDEX IF EXISTS custom_domain_app");
+  for (const st of readFileSync(join(ROOT, "migrations", "0109_domain_hostnames.sql"), "utf8").split(";")) if (/CREATE .*INDEX/.test(st)) main.exec(st);
   main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, created_at, updated_at) VALUES ('shop.example.com', 'c1', 't', 'site', ?, ?)`).run(now, now);
   // A worker app with sign-ups next to the website (read as the dashboard reads them)
   const apps = co.apps as any;

@@ -119,7 +119,7 @@ d1db.exec(`
   CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
   INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Ada Founder');
   CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
-  CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, created_at TEXT);
+  CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, created_at TEXT, is_primary INTEGER);
 `);
 d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));

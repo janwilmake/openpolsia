@@ -189,8 +189,11 @@ async function setupOf(env: Env, st: Pick<StateRow, "company_id" | "app_name" | 
     if (!w) return null;
     return { companyId: st.company_id, app: st.app_name, env: st.env, primary: st.hostname, row: null, zone };
   }
-  const row = await getAppDomain(env.DB, st.company_id, st.app_name, st.env);
-  if (!row || row.hostname !== st.hostname) return null;
+  // The address it started from: the app's main one or another of its addresses
+  const row = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ? AND app_name = ? AND env = ?`)
+    .bind(st.hostname, st.company_id, st.app_name, st.env)
+    .first<DomainRow>();
+  if (!row) return null;
   return { companyId: st.company_id, app: st.app_name, env: st.env, primary: row.hostname, row, zone: row.zone || null };
 }
 

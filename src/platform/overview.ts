@@ -31,6 +31,8 @@ export interface OverviewDomain {
    *  domain, app-address.ts platformAppUrl). Null for a preview, whose
    *  address has a secret token kept in the DO. */
   runsAt: string | null;
+  /** Its app environment's main address (an app can have several: domains.ts) */
+  main: boolean;
 }
 
 /** A domain the company holds (domain_registration, registered) with no
@@ -137,6 +139,8 @@ type DomainRow = {
   parked?: number | null;
   ends?: string | null;
   renews?: number | null;
+  /** 1: its app environment's main address */
+  main?: number | null;
 };
 
 const isLive = (d: Pick<DomainRow, "status" | "ssl_status">) => (d.status === "active" || d.status === "active_redeploying") && d.ssl_status === "active";
@@ -158,7 +162,7 @@ function companyOf(c: CompanyRow, rows: DomainRow[], site?: string): OverviewCom
         const app = d.app_name || "site";
         const env = d.env === "preview" ? ("preview" as const) : ("production" as const);
         const live = isLive(d);
-        return { hostname: d.hostname, app, env, live, alias: d.alias || null, runsAt: live || env === "preview" ? null : platformAppUrl(app, c.slug, env, null, brand.appsDomain) };
+        return { hostname: d.hostname, app, env, live, alias: d.alias || null, runsAt: live || env === "preview" ? null : platformAppUrl(app, c.slug, env, null, brand.appsDomain), main: !!d.main };
       })
       // Live first, the website first, then by name
       .sort((a, b) => Number(b.live) - Number(a.live) || Number(b.app === "site") - Number(a.app === "site") || a.hostname.localeCompare(b.hostname)),
@@ -185,7 +189,10 @@ function companyOf(c: CompanyRow, rows: DomainRow[], site?: string): OverviewCom
         const name = mark ? a.slice(0, -1) : a;
         if (mark === "?") return { name, url: appPreviewPath(c.id, name), home: appPreviewPath(c.id, name), live: false, redirect: false };
         const home = platformAppUrl(name, c.slug, "production", null, brand.appsDomain);
-        const own = rows.filter((d) => d.company_id === c.id && !d.parked && d.app_name === name && d.env !== "preview" && isLive(d)).sort((a, b) => a.hostname.localeCompare(b.hostname))[0];
+        // Its main address when live, else another live one
+        const own = rows
+          .filter((d) => d.company_id === c.id && !d.parked && d.app_name === name && d.env !== "preview" && isLive(d))
+          .sort((a, b) => Number(!!b.main) - Number(!!a.main) || a.hostname.localeCompare(b.hostname))[0];
         return { name, url: own ? `https://${own.hostname}` : home, home, live: true, redirect: mark === "!" };
       }),
     site: siteOf(c),
@@ -219,13 +226,13 @@ const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 
 /** Without the members table (members.ts withMembers): the owner */
 const OWNER_ONLY = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', 1)) FROM "user" u WHERE u.id = c.user_id) AS people`;
 
-const DOMAIN_COLUMNS = `d.company_id, d.hostname, d.app_name, d.env, d.status, d.ssl_status, (SELECT a.hostname FROM domain_alias a WHERE a.primary_hostname = d.hostname) AS alias, 0 AS parked, NULL AS ends, NULL AS renews`;
+const DOMAIN_COLUMNS = `d.company_id, d.hostname, d.app_name, d.env, d.status, d.ssl_status, (SELECT a.hostname FROM domain_alias a WHERE a.primary_hostname = d.hostname) AS alias, 0 AS parked, NULL AS ends, NULL AS renews, COALESCE(d.is_primary, 0) AS main`;
 
 /** The held domains without an app, in the same read (UNION ALL): bought
  *  or imported (registered, not the Registrar's sandbox), with no own
  *  domain of the company in its zone (www.x or x) and no "*" on it.
  *  `where` limits the companies (c). */
-const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NULL, NULL, NULL, 1, g.expires_at, (g.auto_renew = 1 AND g.auto_renew_off_at IS NULL)
+const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NULL, NULL, NULL, 1, g.expires_at, (g.auto_renew = 1 AND g.auto_renew_off_at IS NULL), 0
   FROM domain_registration g JOIN "company" c ON c.id = g.company_id
   WHERE ${where} AND g.state = 'registered' AND g.sandbox = 0
     AND NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = g.company_id AND (o.hostname = g.domain OR substr(o.hostname, -length(g.domain) - 1) = '.' || g.domain))
