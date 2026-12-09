@@ -192,9 +192,18 @@ await test("favicon: an app without its own gets OpenPolsia's mark (no 404 in it
     assert.equal(res.headers.get("content-type"), "image/svg+xml");
     assert.match(await res.text(), /^<svg /);
     assert.equal((await t.visit(MAIN_APP, "/favicon.png")).status, 404, "only /favicon.ico");
-    await t.deploy("shop", { "index.html": "shop", "favicon.ico": "MINE" });
+    // An .ico is an image document (base64), served as its bytes
+    const ico = [0, 0, 1, 0, 1, 0, 16, 16, 0, 0];
+    await t.deploy("shop", { "index.html": "shop", "favicon.ico": Buffer.from(ico).toString("base64"), "spin.gif": Buffer.from("GIF89a\x01").toString("base64") });
     res = await t.visit("shop", "/favicon.ico");
-    assert.equal(await res.text(), "MINE", "the app's own favicon wins");
+    assert.equal(res.headers.get("content-type"), "image/x-icon", "the app's own favicon wins, as an image");
+    assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], ico);
+    assert.equal((await t.visit("shop", "/spin.gif")).headers.get("content-type"), "image/gif");
+    // Saved as text before .ico was an image (an SVG named favicon.ico): served as before
+    await t.deploy("old", { "index.html": "old", "favicon.ico": "<svg xmlns='http://www.w3.org/2000/svg'/>" });
+    res = await t.visit("old", "/favicon.ico");
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "<svg xmlns='http://www.w3.org/2000/svg'/>", "a legacy text favicon.ico still serves");
     const paid = await t.deploy("api", { "index.js": "export default { fetch(r) { return new URL(r.url).pathname === '/' ? new Response('hi') : new Response('no', { status: 404 }) } }" });
     assert.equal(paid.plan, undefined, "no plan note on the trial or the plan");
     res = await t.visit("api", "/favicon.ico");

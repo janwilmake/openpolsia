@@ -3,6 +3,7 @@
 // them: limits, image checks, titles that are paths, the revision and
 // source of each document (an outside agent's writes are marked), and the
 // request log table the company AI's bash kept (admins still read it).
+import { IMAGE_EXT_RE, kindFitsPath, kindLabel, sniffImage } from "../capabilities/files/image-types";
 import { bytesToLatin1 } from "./net-guard";
 
 const DOCS_ROOT = "/docs";
@@ -13,8 +14,7 @@ export const MAX_SAVED_DOC_BYTES = 1_900_000;
 const MAX_TITLE = 300;
 const OTHER = "_other";
 
-const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
-export const isImagePath = (p: string) => IMAGE_RE.test(p);
+export { isImagePath } from "../capabilities/files/image-types";
 
 export interface DocMeta {
   id: string;
@@ -60,14 +60,10 @@ export function strictUtf8(b: Uint8Array): string | null {
 /** Does the file start like the image its name says? (No server text in
  *  the reason: what a server answered is untrusted.) */
 export function imageKindError(path: string, b: Uint8Array): string | null {
-  const ext = (path.match(IMAGE_RE)?.[1] || "").toLowerCase();
-  const png = b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a;
-  const jpeg = b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
-  const webp = b.length > 12 && String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WEBP";
-  const ok = ext === "png" ? png : ext === "webp" ? webp : jpeg;
-  if (ok) return null;
-  const actual = png ? "a PNG" : jpeg ? "a JPEG" : webp ? "a WebP" : null;
-  if (actual) return `this is ${actual} image, not .${ext}: give the file the right extension`;
+  const ext = (path.match(IMAGE_EXT_RE)?.[1] || "").toLowerCase();
+  const kind = sniffImage(b);
+  if (kindFitsPath(path, kind)) return null;
+  if (kind) return `this is ${kindLabel(kind)} image, not .${ext}: give the file the right extension`;
   const text = strictUtf8(b.subarray(0, 300)) !== null;
   return `not a valid .${ext} image${text ? " (it is text, probably an error message from the server: run the curl command without -o, or cat the file, to read it)" : ""}`;
 }

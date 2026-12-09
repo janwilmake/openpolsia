@@ -18,7 +18,7 @@
 // archive, a bad path) leaves the link as it was, and one refused after
 // (a daily cap) or that saves nothing gives it back. It is unpacked
 // with the document rules (doc-store.ts): text
-// and .png/.jpg/.jpeg/.webp files become documents (up to
+// and image files (image-types.ts) become documents (up to
 // MAX_SAVED_DOC_BYTES each, decided by size before anything is decoded; an
 // app folder's limits apply); other binary or larger files become company
 // files at the same path (files.ts: its quota and MAX_FILE_BYTES), or,
@@ -39,6 +39,7 @@
 // lists saved and notSaved ({path, reason}) as justBash
 // does, and the company chat gets one note ("An outside agent (MCP)
 // uploaded 12 files to `apps/blog/`.").
+import { IMAGE_EXTS_LABEL } from "../capabilities/files/image-types";
 import { emailOf, recordAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -102,7 +103,7 @@ export function uploadLinkTool(ctx: ToolContext) {
       "Your shell sends the bytes, never the tool call. One file: pass path (where it goes in the folder, e.g. \"video.mp4\"); the answer's command sends it (`curl -sS -T video.mp4 '<url>'`, the URL has ?path= in it). " +
       "A folder: no path; send it as a .tar.gz with `tar czf - -C ./dist . | curl -sS -T - '<url>'`. A file sent without ?path= that isn't a .tar.gz is refused. " +
       `The URL works for one upload, for ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files; a refused upload doesn't use it (fix it and send again). ` +
-      `Text and .png/.jpg/.jpeg/.webp files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply; a larger image is refused there, as no page could show it); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
+      `Text and image (${IMAGE_EXTS_LABEL}) files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply; a larger image is refused there, as no page could show it); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
       "Documents the upload changes keep their earlier version in the trash, and replace: true also moves the folder's documents that aren't in the upload there: one entry, restoreFromTrash undoes the upload. A file already at a path goes to the trash before it is replaced. The answer of curl lists saved and notSaved (with the reason). Documents in an app folder are online after the next deployApp.",
     inputSchema: z.object({
       folder: z.string().describe('Folder of documents, e.g. "apps/blog/" ("" for the top)'),

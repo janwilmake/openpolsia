@@ -2185,6 +2185,16 @@ await test("routing: by size before decoding; tar meta headers count toward the 
   assert.match(big.reason, /an image of an app can be at most \d+ KB, or its pages can't show it/);
   assert.equal((planEntry("bro.png", "apps/x/bro.png", img(1000)) as any).to, "document");
   assert.match((planEntry("i.png", "n/i.png", enc("not a png")) as any).reason, /./);
+  // favicon.ico, GIF and AVIF are images too (base64 documents an app serves); an .ico may hold a PNG
+  const icoBytes = new Uint8Array([0, 0, 1, 0, 1, 0, 16, 16, 0, 0]);
+  assert.equal((planEntry("favicon.ico", "apps/x/favicon.ico", icoBytes) as any).kind, "image");
+  assert.equal((planEntry("favicon.ico", "apps/x/favicon.ico", img(100)) as any).kind, "image", "a PNG in an .ico");
+  assert.equal((planEntry("a.gif", "apps/x/a.gif", enc("GIF89a" + "x".repeat(20))) as any).kind, "image");
+  const avif = new Uint8Array(32);
+  avif.set(enc("\0\0\0\x20ftypavif"));
+  assert.equal((planEntry("a.avif", "apps/x/a.avif", avif) as any).kind, "image");
+  assert.match((planEntry("a.gif", "apps/x/a.gif", img(100)) as any).reason, /this is a PNG image, not \.gif/);
+  assert.match((planEntry("favicon.ico", "apps/x/favicon.ico", enc("<html>error</html>")) as any).reason, /not a valid \.ico image/);
   // 40 pax headers of 60 KB and no file: over a 2 MB limit
   const stream = (b: Uint8Array) => new Response(b).body!;
   const paxes = Array.from({ length: 40 }, () => paxEntry({ comment: "x".repeat(60_000) }));
