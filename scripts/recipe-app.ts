@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany, hostControlOf } from "./app-fakes";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { AppGateway } from "../src/capabilities/hosting/apps";
-import { APP_AUTH_API_HOST } from "../src/capabilities/hosting/app-auth";
+import { APP_AUTH_API_HOST, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import { STRIPE_API_HOST, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 
 let passed = 0;
@@ -160,6 +160,7 @@ export async function setup(
   appFiles: Record<string, string>,
   o: { ai?: (model: string, inputs: any) => any; browser?: Record<string, (...a: any[]) => any>; files?: boolean; stripe?: boolean; auth?: boolean; team?: Record<string, TeamRole> } = {}
 ) {
+  resetAppAuthOnCache();
   const c = fakeCompany();
   if (o.ai) c.hosts.exports.AppAI = () => ({ run: async (model: string, inputs: any) => o.ai!(model, inputs) });
   if (o.browser) (c.hosts.exports as any).AppBrowser = () => o.browser;
@@ -175,7 +176,7 @@ export async function setup(
   }
   if (o.auth) {
     // The company DO's door for the sign-in API (single-use ids)
-    c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp) }) };
+    c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp), appAuthInfo: async (app: string, env: any, token: string | null) => JSON.parse(JSON.stringify(c.apps.authInfo(app, env, token))) }) };
     gateway = Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app, tier: "paid", env: "preview" }, waitUntil() {} } }) as AppGateway;
   }
   for (const [p, content] of Object.entries(appFiles)) c.write(`apps/${app}/${p}`, content);

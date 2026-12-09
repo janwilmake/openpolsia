@@ -20,7 +20,7 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
-import { AGENT_HEADER, AGENT_PROOF_MS, AGENT_RUNTIME, APP_AUTH_API_HOST, CALL_APP_LIMITS, appSessionSecret, emailUserId, sealForApp, signAgentProof } from "../src/capabilities/hosting/app-auth";
+import { AGENT_HEADER, AGENT_PROOF_MS, AGENT_RUNTIME, APP_AUTH_API_HOST, CALL_APP_LIMITS, appSessionSecret, emailUserId, sealForApp, signAgentProof, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import { AppGateway } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
@@ -73,7 +73,9 @@ db.prepare(`INSERT INTO "user" VALUES ('u1', ?, 'Fay', 1), ('u2', 'new@acme.exam
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const req = new Request(input as any, init);
   if (new URL(req.url).hostname === APP_AUTH_API_HOST) {
-    const gw = Object.assign(Object.create(AppGateway.prototype), { env: { DB: d1(db) }, ctx: { props: { companyId: "c1", app: "portal", tier: "paid", env: "production" }, waitUntil() {} } }) as AppGateway;
+    // The company DO's authInfo: the test's company (c, below)
+    const COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ appAuthInfo: async (app: string, env: "preview" | "production") => c.apps.authInfo(app, env, null) }) };
+    const gw = Object.assign(Object.create(AppGateway.prototype), { env: { DB: d1(db), COMPANY_DO }, ctx: { props: { companyId: "c1", app: "portal", tier: "paid", env: "production" }, waitUntil() {} } }) as AppGateway;
     return gw.fetch(req);
   }
   throw new Error("no internet in tests: " + String(req.url));
@@ -116,6 +118,7 @@ export default { async fetch(request, env) { return Response.json({ user: await 
 `;
 
 async function setup() {
+  resetAppAuthOnCache();
   const c = fakeCompany({ paid: true });
   c.write("apps/portal/index.js", PORTAL);
   c.write("apps/portal/openpolsia.json", `{"auth": true, "meet": {"webhook": "/meet/events"}}`);

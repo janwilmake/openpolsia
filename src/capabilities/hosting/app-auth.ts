@@ -233,9 +233,12 @@ export async function appAuthEnv(
   companyId: string,
   app: string,
   appEnv: AppEnv,
-  epoch = 0
+  epoch = 0,
+  social = true
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = { AUTH_SECRET: await appSessionSecret(env.BETTER_AUTH_SECRET, companyId, app, appEnv, epoch) };
+  // An older version's {"google": false} or {}: email links only, no broker
+  if (!social) return out;
   const brand = await companyBrand(env.DB, companyId);
   const origin = brand.id === DEFAULT_BRAND.id ? String(env.BETTER_AUTH_URL || `https://${brand.siteDomain}`).replace(/\/+$/, "") : `https://${brand.siteDomain}`;
   return { ...out, AUTH_URL: origin + APP_AUTH_START_PATH };
@@ -305,9 +308,12 @@ export async function verifyAppAuthToken(secret: string, token: string | null | 
 /** How a return address resolves: the worker's own host resolution. */
 export type ResolveAppHost = (to: URL) => Promise<AppTarget | Response | null>;
 
+/** Whether an app environment signs in; only: the providers an older version's {"google": ...} allows (none: all). */
+export type AppAuthInfo = { on: boolean; only?: AppAuthProvider[] };
+
 /** The company DO's part (CompanyDO.appAuthInfo, appAuthConsume). */
 export interface AppAuthDoor {
-  appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<{ on: boolean } | { error: string }>;
+  appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<AppAuthInfo | { error: string }>;
   appAuthConsume(jti: string, exp: number): Promise<boolean>;
 }
 export function appAuthDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): AppAuthDoor {
@@ -356,7 +362,7 @@ interface ResolvedReturn {
 }
 
 /** A return address of an app environment that signs in ("auth"), or why not. */
-async function resolveReturn(env: Env, raw: string | null, resolve: ResolveAppHost): Promise<ResolvedReturn | { error: string }> {
+async function resolveReturn(env: Env, raw: string | null, resolve: ResolveAppHost, provider: AppAuthProvider): Promise<ResolvedReturn | { error: string }> {
   const to = parseReturnAddress(raw, env);
   if (!to) return { error: "This sign-in link isn't valid." };
   let t: AppTarget | Response | null = null;
@@ -367,7 +373,7 @@ async function resolveReturn(env: Env, raw: string | null, resolve: ResolveAppHo
   }
   if (!t || t instanceof Response || t.trial) return { error: "This address isn't an app that signs in here." };
   const token = t.via === "app-host" && t.env === "preview" ? String(t.token || "") : null;
-  let info: { on: boolean } | { error: string };
+  let info: AppAuthInfo | { error: string };
   try {
     info = await appAuthDoor(env, t.companyId).appAuthInfo(t.app, t.env, token);
   } catch {
@@ -375,6 +381,7 @@ async function resolveReturn(env: Env, raw: string | null, resolve: ResolveAppHo
   }
   if ("error" in info) return { error: "This address isn't an app that signs in here." };
   if (info.on !== true) return { error: "This app hasn't turned on sign-in." };
+  if (info.only && !info.only.includes(provider)) return { error: `This app doesn't sign in with ${provider === "microsoft" ? "Microsoft" : "Google"}. Go back to the app and use another way.` };
   return { to, companyId: t.companyId, app: t.app, env: t.env };
 }
 
@@ -414,7 +421,7 @@ export async function handleAppAuthStart(request: Request, env: Env, url: URL, r
   const rawTo = url.searchParams.get("to") || "";
   const state = url.searchParams.get("state") || "";
   if (!STATE_RE.test(state)) return messagePage(400, brand, "This sign-in link isn't valid. Go back to the app and try again.");
-  const r = await resolveReturn(env, rawTo, resolve);
+  const r = await resolveReturn(env, rawTo, resolve, provider);
   if ("error" in r) return messagePage(400, brand, r.error);
   if (provider === "google" && (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET)) return messagePage(503, brand, "Sign-in with Google is unavailable right now.");
   if (provider === "microsoft" && !microsoftOn(env)) return messagePage(503, brand, "Sign-in with Microsoft is unavailable right now. Go back to the app and use Google or an email link.");
@@ -552,7 +559,7 @@ export async function handleAppAuthCallback(request: Request, env: Env, url: URL
   }
   // On to the app (its callback, our parameters added); the address
   // resolves to the same app environment again
-  const r = await resolveReturn(env, st.to, resolve);
+  const r = await resolveReturn(env, st.to, resolve, provider);
   if ("error" in r) return fail(400, r.error);
   if (r.companyId !== st.c || r.app !== st.a || r.env !== st.e) return fail(400, "This address isn't an app that signs in here.");
   const back = (params: Record<string, string>) => {
@@ -628,8 +635,10 @@ export function isAppAuthApiRequest(request: Request): boolean {
  *    user id of that address (emailUserId);
  *  - POST /team {email}: that address's role in this app's own company
  *    ("owner", "admin", "member" or null), asked live on each request
- *    (members.ts roleByEmail: a verified account of that email). */
-export async function handleAppAuthApi(request: Request, env: Env, p: { companyId: string; app: string; env: AppEnv; tier?: Tier }): Promise<Response> {
+ *    (members.ts roleByEmail: a verified account of that email); only for
+ *    an app environment with "auth" on, each call counted (p.count: as one
+ *    of the app's outgoing requests). */
+export async function handleAppAuthApi(request: Request, env: Env, p: { companyId: string; app: string; env: AppEnv; tier?: Tier; count?: () => void }): Promise<Response> {
   const u = new URL(request.url);
   const routes = ["/verify", "/link", "/consume", "/team"];
   if (request.method !== "POST" || !routes.includes(u.pathname)) return Response.json({ error: "Only POST /verify, /link, /consume and /team (the helper's handleAuth and getUser do it)." }, { status: 404 });
@@ -664,6 +673,15 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
   }
 
   if (u.pathname === "/team") {
+    let on: boolean;
+    try {
+      on = await authOnCached(env, p.companyId, p.app, p.env);
+    } catch (e) {
+      console.log(JSON.stringify({ app_auth: "team_failed", error: String((e as Error)?.message || e).slice(0, 120), company: p.companyId, app: p.app }));
+      return Response.json({ error: "unavailable" }, { status: 503 });
+    }
+    if (!on) return Response.json({ error: 'This app environment has no sign-in ("auth": true).' }, { status: 403 });
+    p.count?.();
     const email = typeof j.email === "string" ? j.email.trim().toLowerCase() : "";
     if (!email || email.length > 254 || !email.includes("@")) return Response.json({ team: null });
     try {
@@ -691,6 +709,26 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
   return Response.json({ user: { id: c.sub, email: c.email, emailVerified: c.ev, name: c.name, picture: c.pic }, provider: c.pv === "microsoft" ? "microsoft" : "google", state: c.st });
 }
 
+/** Whether an app environment signs in (the company DO's authInfo), kept
+ *  in this isolate for APP_AUTH_ON_CACHE_MS: getUser asks /team on every
+ *  request, a deploy that turns "auth" off counts within that time. */
+const APP_AUTH_ON_CACHE_MS = 30_000;
+const authOnCache = new Map<string, { on: boolean; at: number }>();
+/** Tests: forget what was kept (a company of the same id deployed again). */
+export function resetAppAuthOnCache(): void {
+  authOnCache.clear();
+}
+async function authOnCached(env: Env, companyId: string, app: string, appEnv: AppEnv): Promise<boolean> {
+  const key = `${companyId}|${app}|${appEnv}`;
+  const hit = authOnCache.get(key);
+  if (hit && Date.now() - hit.at < APP_AUTH_ON_CACHE_MS) return hit.on;
+  const info = await appAuthDoor(env, companyId).appAuthInfo(app, appEnv, null);
+  const on = !("error" in info) && info.on === true;
+  if (authOnCache.size > 1000) authOnCache.clear();
+  authOnCache.set(key, { on, at: Date.now() });
+  return on;
+}
+
 // ---------- Single use (the company DO) ----------
 
 export const APP_AUTH_USED_SQL = `CREATE TABLE IF NOT EXISTS app_auth_used (jti TEXT PRIMARY KEY, exp INTEGER NOT NULL)`;
@@ -711,8 +749,15 @@ export function parseAuthSetting(v: unknown, file: string): boolean | { error: s
   return { error: `"auth" in ${file} is now one switch: write "auth": true (Google, Microsoft and email links are always on; who may do what is decided in the app's code).` };
 }
 
+/** What a deployed version's "auth" turns on. */
+export type AuthMethods = { google: boolean; microsoft: boolean; links: boolean };
+
 /** The same, read leniently from a deployed version (never an error):
- *  any truthy value is on, so versions deployed with {"google": true} or {} keep signing in. */
-export function lenientAuthSetting(v: unknown): boolean {
-  return !!v;
+ *  true: Google, Microsoft and email links (the links' email placeholder too).
+ *  An older version's object, as it was deployed: {"google": true} Google,
+ *  {"google": false} or {} neither; email links only with its own "email": true. */
+export function lenientAuthSetting(v: unknown): AuthMethods | null {
+  if (v === true) return { google: true, microsoft: true, links: true };
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  return { google: (v as { google?: unknown }).google === true, microsoft: false, links: false };
 }

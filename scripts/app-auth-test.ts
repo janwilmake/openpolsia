@@ -16,10 +16,16 @@
 // token endpoints and Resend are a fake fetch.
 // Run: node scripts/check.mjs app-auth
 import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
 import assert from "node:assert/strict";
 import { AppGateway, parseAppSettings } from "../src/capabilities/hosting/apps";
 import {
   APP_AUTH_API_HOST,
+  handleAppAuthApi,
   APP_AUTH_COOKIE,
   APP_AUTH_LIMITS,
   APP_AUTH_PARAM,
@@ -40,8 +46,7 @@ import {
   signAppAuthToken,
   verifyAppAuthToken,
   type AppAuthClaims,
-  type ResolveAppHost
-} from "../src/capabilities/hosting/app-auth";
+  type ResolveAppHost, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import type { AppTarget } from "../src/capabilities/hosting/app-serve";
 import { b64url, sha256 } from "../src/platform/encode";
 import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
@@ -152,7 +157,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/me") return Response.json({ user: await getUser(request, env) });
     if (url.pathname === "/me2") { const a = await getUser(request, env); const b = await getUser(request, env); return Response.json({ same: a === b, user: a }); }
-    if (url.pathname === "/env") return Response.json({ secret: typeof env.AUTH_SECRET === "string" && env.AUTH_SECRET.length >= 40, url: env.AUTH_URL || null });
+    if (url.pathname === "/env") return Response.json({ secret: typeof env.AUTH_SECRET === "string" && env.AUTH_SECRET.length >= 40, url: env.AUTH_URL || null, email: !!env.RESEND_KEY });
     return new Response("home");
   }
 };
@@ -169,6 +174,7 @@ function d1(db: DatabaseSync) {
 }
 
 async function setup(opts: { settings?: string; brand?: string; name?: string; code?: string } = {}) {
+  resetAppAuthOnCache();
   const c = fakeCompany({ brand: opts.brand });
   c.workerEnv.BETTER_AUTH_URL = "https://openpolsia.com";
   const door = {
@@ -331,7 +337,7 @@ await test("deploy: a static app can't ask for \"auth\"; a worker app gets the n
     assert.ok(note.routes.some((r: string) => r.includes("/auth/microsoft")));
     assert.match(note.recipe, /customer-login\.md/);
     const env = await (await serve(t, "preview", `https://${t.previewHost}/env`)).json();
-    assert.deepEqual(env, { secret: true, url: "https://openpolsia.com/app-auth/google" });
+    assert.deepEqual(env, { secret: true, url: "https://openpolsia.com/app-auth/google", email: true });
   } finally {
     t.c.cleanup();
   }
@@ -1022,15 +1028,27 @@ await test("end to end: Sign in with Microsoft from the app's ready login page (
   }
 });
 
-await test("deployed versions keep working: an older version's {\"google\": true} or {} is on (Google, Microsoft and email links); false or no \"auth\" is off", async () => {
-  for (const [old, on] of [[`{"auth": {"google": true}}`, true], [`{"auth": {}}`, true], [`{"auth": {"google": false}}`, true], [`{"auth": false}`, false], [`{}`, false]] as const) {
+await test("deployed versions keep what they had: an older version's {\"google\": true} is Google, {} or {\"google\": false} neither; email links only with its own \"email\": true; false or no \"auth\" is off", async () => {
+  const G = "https://openpolsia.com/app-auth/google";
+  const cases: [string, unknown, { secret: boolean; url: string | null; email: boolean }, { google: number; microsoft: number } | null][] = [
+    [`{"auth": true}`, { on: true }, { secret: true, url: G, email: true }, { google: 303, microsoft: 303 }],
+    [`{"auth": {"google": true}}`, { on: true, only: ["google"] }, { secret: true, url: G, email: false }, { google: 303, microsoft: 400 }],
+    [`{"auth": {"google": true}, "email": true}`, { on: true, only: ["google"] }, { secret: true, url: G, email: true }, { google: 303, microsoft: 400 }],
+    [`{"auth": {}}`, { on: true, only: [] }, { secret: true, url: null, email: false }, { google: 400, microsoft: 400 }],
+    [`{"auth": {"google": false}, "email": true}`, { on: true, only: [] }, { secret: true, url: null, email: true }, { google: 400, microsoft: 400 }],
+    [`{"auth": false}`, { on: false }, { secret: false, url: null, email: false }, null],
+    [`{}`, { on: false }, { secret: false, url: null, email: false }, null]
+  ];
+  for (const [old, info, want, broker] of cases) {
     const t = await setup();
     try {
       t.c.sql.exec(`UPDATE app_file SET content = ? WHERE path = 'openpolsia.json'`, old);
-      assert.deepEqual(t.c.apps.authInfo("portal", "preview", null), { on }, old);
-      const env = await (await serve(t, "preview", `https://${t.previewHost}/env`)).json();
-      assert.deepEqual(env, on ? { secret: true, url: "https://openpolsia.com/app-auth/google" } : { secret: false, url: null }, old);
-      if (on) assert.equal((await startMs(t, CB(t.previewHost))).status, 303, old);
+      assert.deepEqual(t.c.apps.authInfo("portal", "preview", null), info, old);
+      assert.deepEqual(await (await serve(t, "preview", `https://${t.previewHost}/env`)).json(), want, old);
+      if (broker) {
+        assert.equal((await start(t, CB(t.previewHost))).status, broker.google, old + " google");
+        assert.equal((await startMs(t, CB(t.previewHost))).status, broker.microsoft, old + " microsoft");
+      }
     } finally {
       t.c.cleanup();
     }
@@ -1112,6 +1130,74 @@ await test("team: removing someone from the team (or changing a role) counts on 
     assert.equal(await team(), "admin");
   } finally {
     t.c.cleanup();
+  }
+});
+
+await test("team: /team only for an app environment with \"auth\" on; each call counted as one of the app's outgoing requests", async () => {
+  const t = await setup();
+  try {
+    const gw = t.gateway("portal", "preview");
+    let counted = 0;
+    const team = (email: string) =>
+      handleAppAuthApi(new Request(`https://${APP_AUTH_API_HOST}/team`, { method: "POST", body: JSON.stringify({ email }) }), gw.env as any, { companyId: "c1", app: "portal", env: "preview", tier: "paid", count: () => counted++ });
+    const on = await team("owner@acme.example");
+    assert.deepEqual(await on.json(), { team: "owner" });
+    assert.equal(counted, 1);
+    // The same app environment without "auth" (a deploy that turned it off): refused, not counted
+    t.c.sql.exec(`UPDATE app_file SET content = '{}' WHERE path = 'openpolsia.json'`);
+    resetAppAuthOnCache();
+    const off = await team("owner@acme.example");
+    assert.equal(off.status, 403);
+    assert.equal(counted, 1);
+    // Through the gateway too
+    assert.equal((await api(gw, "/team", { email: "owner@acme.example" })).status, 403);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("email links: the link is sent after the answer (ctx.waitUntil): an address with access answers before Resend does, with the same text as one without", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "op-auth-"));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  writeFileSync(join(dir, "helper.js"), runtimeModuleSource({}));
+  const helper = await import(pathToFileURL(join(dir, "helper.js")).href);
+  const real = globalThis.fetch;
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const sent: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input as any, init);
+    const u = new URL(req.url);
+    if (u.hostname === APP_AUTH_API_HOST) return Response.json(u.pathname === "/team" ? { team: null } : { ok: true });
+    if (u.hostname === "api.resend.com") {
+      await held;
+      sent.push(JSON.parse(await req.text()).to);
+      return Response.json({ id: "re_1" });
+    }
+    throw new Error("no internet: " + u.hostname);
+  }) as typeof fetch;
+  try {
+    const env = { AUTH_SECRET: "x".repeat(48), RESEND_KEY: "re_openpolsia" };
+    const opts = { name: "Tool", allowed: (email: string) => email === "in@acme.example" };
+    const ask = async (email: string) => {
+      const request = new Request("https://tool--acme.openpolsia.app/auth/email", { method: "POST", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, body: JSON.stringify({ email }) });
+      const later: Promise<unknown>[] = [];
+      ((globalThis as any)[Symbol.for("openpolsia.ctx")] ||= new WeakMap()).set(request, { waitUntil: (p: Promise<unknown>) => void later.push(p) });
+      const res: Response = await Promise.race([helper.handleAuth(request, env, opts), new Promise<never>((_, no) => setTimeout(() => no(new Error("the answer waited for Resend")), 2000))]);
+      return { status: res.status, body: (await res.json()).message.replace(email, "<email>"), later };
+    };
+    const yes = await ask("in@acme.example");
+    const no = await ask("out@acme.example");
+    assert.deepEqual([yes.status, yes.body], [no.status, no.body], "the same answer");
+    assert.equal(yes.later.length, 1, "the send handed to waitUntil");
+    assert.equal(no.later.length, 0);
+    assert.deepEqual(sent, [], "not sent yet: the answer came first");
+    release();
+    await Promise.all(yes.later);
+    assert.deepEqual(sent, ["in@acme.example"]);
+  } finally {
+    globalThis.fetch = real;
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

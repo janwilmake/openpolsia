@@ -346,7 +346,7 @@ import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
 import { appConfigOf, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof } from "./app-auth";
+import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -699,7 +699,15 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isAppAuthApiRequest(request)) {
       log("auth");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
-      return handleAppAuthApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview", tier: props.tier === "paid" ? "paid" : "free" });
+      const companyId = props.companyId;
+      return handleAppAuthApi(request, this.env, {
+        companyId,
+        app: String(props.app),
+        env: props.env === "production" ? "production" : "preview",
+        tier: props.tier === "paid" ? "paid" : "free",
+        // getUser's team, once per request: metered like an outgoing request (batched, no D1 write each)
+        count: () => usageBuffer.add(companySink(this.env), companyId, String(props.app || ""), "fetches", 1, (w) => this.ctx?.waitUntil?.(w))
+      });
     }
     // The OpenPolsia images API, answered here for the app's company (its
     // own daily cap, see image-transform.ts)
@@ -1210,21 +1218,22 @@ function authDeployNote(brand: string): Record<string, unknown> {
  *  is used, what isn't is left out, never an error. deployApp checked it
  *  strictly, but a rule can become stricter later: a cron entry that no
  *  longer passes must never take the app's secrets with it. */
-function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: boolean; sitemap: string[]; meet: MeetAppSettings | null; phone: PhoneAppSettings | null } {
+function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: AuthMethods | null; sitemap: string[]; meet: MeetAppSettings | null; phone: PhoneAppSettings | null } {
   let j: any;
   try {
     j = JSON.parse(content);
   } catch {
-    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: false, sitemap: [], meet: null, phone: null };
+    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], meet: null, phone: null };
   }
-  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: false, sitemap: [], meet: null, phone: null };
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], meet: null, phone: null };
   const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
   const meet = lenientMeetSettings(j.meet);
   const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}), ...(meet ? { meet: true } : {}) };
-  // "auth" sends its sign-in links with the email placeholder, unless the version lists a key of its own
+  // "auth": true sends its sign-in links with the email placeholder, unless the version lists a key
+  // of its own; an older version's {"google": ...} only with its own "email": true, as deployed
   const auth = lenientAuthSetting(j.auth);
-  const email = j.email === true || (auth && !secrets.includes(MAIL_ENV_NAME));
+  const email = j.email === true || (!!auth?.links && !secrets.includes(MAIL_ENV_NAME));
   return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email, uses, auth, sitemap: lenientSitemap(j.sitemap), meet, phone: lenientPhoneSetting(j.phone) };
 }
 
@@ -2303,24 +2312,32 @@ export class CompanyApps {
   }
 
   /** Whether a version asks for sign-in (worker apps only; app-auth.ts;
-   *  any truthy "auth", so older versions' {"google": true} too). */
+   *  "auth": true, or an older version's {"google": ...}). */
   private authOn(v: VersionRow): boolean {
-    if (v.kind !== "worker") return false;
+    return !!this.authMethods(v);
+  }
+
+  /** What its "auth" turns on (lenientAuthSetting): an older version keeps what it had. */
+  private authMethods(v: VersionRow): AuthMethods | null {
+    if (v.kind !== "worker") return null;
     const f = this.settingsFile(v);
-    return f ? runtimeSettings(f.content).auth : false;
+    return f ? runtimeSettings(f.content).auth : null;
   }
 
   /** The login broker's check (app-auth.ts): does this app environment
    *  sign in ("auth")? A preview reached on its app host must bring
    *  its token. Turned-off apps and missing versions don't. */
-  authInfo(name: string, env: AppEnv, previewToken: string | null): { on: boolean } | { error: string } {
+  authInfo(name: string, env: AppEnv, previewToken: string | null): AppAuthInfo | { error: string } {
     const a = this.app(String(name || ""));
     if (!a) return { error: "no such app" };
     if (a.disabled_at) return { error: "turned off" };
     if (env === "preview" && previewToken !== null && !(a.preview_token && previewToken === a.preview_token)) return { error: "no such app" };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: "not deployed" };
-    return { on: this.authOn(v) };
+    const m = this.authMethods(v);
+    if (!m) return { on: false };
+    const only = (["google", "microsoft"] as const).filter((p) => m[p]);
+    return only.length === 2 ? { on: true } : { on: true, only };
   }
 
   /** The session epoch of an app environment (0 until raised). */
@@ -4146,7 +4163,8 @@ export class CompanyApps {
     const mailEnv: Record<string, string> = this.emailOf(v) ? { [MAIL_ENV_NAME]: APP_MAIL_KEY } : {};
     // Sign-in: the app environment's session key and the broker's address
     // (app-auth.ts; derived, so the sandbox id needs nothing of it)
-    const authEnv = this.authOn(v) ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env)) : {};
+    const methods = this.authMethods(v);
+    const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), methods.google || methods.microsoft) : {};
     // Calls with a webhook: the key its events are signed with (meet.ts;
     // derived, so the sandbox id needs nothing of it)
     const meet = this.meetOf(v);

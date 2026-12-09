@@ -1,5 +1,5 @@
 // Frozen app runtime r24: wrapperSource and runtimeModuleSource of
-// app-runtime.ts as released (on top of 16450b65), written by scripts/runtime-freeze.mjs.
+// app-runtime.ts as released (on top of 711f6527), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r24 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -1250,6 +1250,7 @@ function __wrapObject(Base, cls) {
         h.delete("${OBJECT_MODE_HEADER}");
         request = new Request(request, { headers: h });
       }
+      try { (globalThis[Symbol.for("openpolsia.ctx")] ||= new WeakMap()).set(request, this.ctx); } catch (e) {}
       let size = __sizeOf(this.ctx);
       const op = request.headers.get("${OP_HEADER}");
       const moving = op === "${MOVE_EXPORT_OP}" || op === "${MOVE_IMPORT_OP}" || op === "${MOVE_COUNTS_OP}";
@@ -2703,13 +2704,18 @@ var R2_JS = `function __r2Of(files, bucket) {
   });
 }
 `;
+var BIND_CTX_JS = `function __bindCtx(request, ctx) {
+  try { (globalThis[Symbol.for("openpolsia.ctx")] ||= new WeakMap()).set(request, ctx); } catch (e) {}
+}`;
 var PLAIN_MAIN_JS = `const target = user.default;
+${BIND_CTX_JS}
 let Main;
 if (typeof target === "function") {
   Main = class extends target {
     // A WorkerEntrypoint is made per request: env.FILES counted per request
     constructor(ctx, env) { super(ctx, __envFor(env)); }
     async fetch(request) {
+      __bindCtx(request, this.ctx);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
       let res;
       try { res = await super.fetch(request); } catch (e) { return __crash(e); }
@@ -2724,6 +2730,7 @@ if (typeof target === "function") {
       let res;
       try {
         if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");
+        __bindCtx(request, ctx);
         res = await target.fetch(request, e, ctx);
       } catch (err) { return __crash(err); }
       return __withLogs(res);
@@ -3051,6 +3058,12 @@ export async function teamOf(env, email) {
   const e = String(email || "").trim().toLowerCase();
   return validEmail(e) ? askTeam(e) : null;
 }
+/** Work after the answer: the request's ctx.waitUntil (the wrapper's), else
+ *  left running (a Durable Object stays). A failure is logged. */
+function authLater(request, p) {
+  const q = Promise.resolve(p).catch((e) => console.error("auth:", String(e && e.message || e)));
+  try { const m = globalThis[Symbol.for("openpolsia.ctx")]; const c = m && m.get(request); if (c && typeof c.waitUntil === "function") c.waitUntil(q); } catch (e) {}
+}
 /** opts.allowed(email, { team }) said yes (team: asked here unless given). */
 async function mayUse(opts, email, team) {
   if (!opts || typeof opts.allowed !== "function") return true;
@@ -3220,10 +3233,8 @@ export async function handleAuth(request, env, opts) {
     if (typeof fields.website_url === "string" && fields.website_url.trim()) return reply(200, done, true);
     const room = await authApi("/link", { ip: request.headers.get("cf-connecting-ip") || "" });
     if (!room.ok) return reply(room.status === 429 ? 429 : 503, room.status === 429 ? "Too many sign-in links asked for. Please try again tomorrow." : "Sign-in is unavailable right now. Please try again in a minute.", false);
-    if (await mayUse(opts, email)) {
-      const out = await sendSignInLink(request, env, email, fields.next || next, opts);
-      if (out.error) return reply(503, out.error, false);
-    }
+    // Sent after the answer: an address with access answers like one without
+    if (await mayUse(opts, email)) authLater(request, sendSignInLink(request, env, email, fields.next || next, opts).then((out) => { if (out.error) console.error("auth: the sign-in link wasn't sent:", out.error); }));
     return reply(200, done, true);
   }
   if (route === "/logout" && get) return page(200, "Sign out", '<form method="post" action="' + AUTH_PREFIX + "/logout?next=" + esc(encodeURIComponent(next)) + '"><button type="submit">Sign out</button></form>');

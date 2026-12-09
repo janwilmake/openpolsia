@@ -24,7 +24,7 @@ import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { STRIPE_API_HOST } from "../src/capabilities/payments/stripe-connect";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { AppGateway } from "../src/capabilities/hosting/apps";
-import { APP_AUTH_API_HOST, APP_AUTH_LIMITS } from "../src/capabilities/hosting/app-auth";
+import { APP_AUTH_API_HOST, APP_AUTH_LIMITS, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import { hostControlOf } from "./app-fakes";
 
 let passed = 0;
@@ -148,12 +148,13 @@ const PREVIEW_HOST = (app: string) => `${app}--preview-abcd1234--acme.openpolsia
 const LIVE_HOST = (app: string) => `${app}--acme.openpolsia.app`;
 
 async function setup(app: string, appFiles: Record<string, string>, o: { stripe?: boolean; filesBucket?: boolean } = {}) {
+  resetAppAuthOnCache();
   const c = fakeCompany();
   if (o.filesBucket) c.workerEnv.FILES = memoryR2();
   // daily_cap on SQLite: the sign-in API's limits
   c.workerEnv.DB = filesD1(c.workerEnv.DB);
   // The company DO's door for the sign-in API (single-use ids)
-  c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp) }) };
+  c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp), appAuthInfo: async (app: string, env: any, token: string | null) => JSON.parse(JSON.stringify(c.apps.authInfo(app, env, token))) }) };
   gateway = Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app, tier: "paid", env: "preview" }, waitUntil() {} } }) as AppGateway;
   if (o.stripe) {
     const s = c.apps.stripe as any;
