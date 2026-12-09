@@ -697,6 +697,24 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 
+/** Mail a routing rule forwarded or dropped never reaches the inbox; what
+ *  outreach needs of it still reaches the company (outreach.ts
+ *  outreachHeard): that this address wrote, whether a person did (not
+ *  automated, not the company's team), and its text once, for a plain "no".
+ *  So follow-ups stop and a "no" blocks, wherever the answer went. Never
+ *  throws. */
+async function heardOutside(env: Pick<Env, "DB" | "COMPANY_DO">, company: Pick<Company, "id" | "slug" | "user_id">, mail: InboundMail): Promise<void> {
+  try {
+    const from = addressIn(mail.from) || mail.envelopeFrom || "";
+    if (!from) return;
+    const automated = isAutomatedEmail(mail.headers, mail.envelopeFrom ?? addressIn(mail.from), await ownAddresses(env.DB, company), mail.subject);
+    const person = !automated && !(await teamSender(env.DB, company, mail));
+    await outreachDoor(env, company.id).outreachHeard({ from_addr: from, subject: mail.subject, body: mail.text || "", person });
+  } catch (e) {
+    console.log("outreach heard not recorded", String(e).slice(0, 120));
+  }
+}
+
 /** POST /webhooks/resend-inbound (no session: the signature is the proof). */
 export async function handleResendInbound(request: Request, env: Env, waitUntil?: (p: Promise<unknown>) => void): Promise<Response> {
   const json = (data: unknown, status = 200) => Response.json(data, { status });
@@ -760,7 +778,10 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
         console.log("mail route lookup failed, to the inbox", String(e).slice(0, 120));
         return null;
       });
-      if (route?.action === "drop") continue;
+      if (route?.action === "drop") {
+        await heardOutside(env, company, mail);
+        continue;
+      }
       if (route?.action === "forward" && route.forwardTo && route.confirmed) {
         const fw = await forwardInbound(env, company, mail, route.forwardTo, id);
         if (fw.forwarded) {
@@ -769,6 +790,7 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
           const who = fromAuthenticated(mail);
           const team = !!who && (await teamSender(env.DB, company, mail));
           if (who && !team) await outreachDoor(env, company.id).outreachContact(who, "forward").catch((e) => console.log("forward contact not recorded", String(e).slice(0, 120)));
+          await heardOutside(env, company, mail);
           continue;
         }
         console.log("mail forward skipped, to the inbox:", fw.why);

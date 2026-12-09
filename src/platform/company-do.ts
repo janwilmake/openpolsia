@@ -67,7 +67,7 @@ import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
-import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
+import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertOwner } from "./owner-alert";
 import { writeMeetNotes } from "../capabilities/meet/meet-notes";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
@@ -542,6 +542,20 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     if (source === "stripe") recordStripeContact(this.ctx.storage.sql, String(address), String(ref || ""));
     else recordContact(this.ctx.storage.sql, String(address), "forward");
+    return { ok: true };
+  }
+
+  /** Mail from an outreach correspondent that a routing rule forwarded or
+   *  dropped (inbound-mail.ts): heard, and a plain "no" blocks them. */
+  async outreachHeard(mail: { from_addr: string; subject: string; body: string; person: boolean }): Promise<{ ok: true }> {
+    await this.ensureInit();
+    const out = outreachHeard(this.ctx.storage.sql, {
+      from_addr: String(mail?.from_addr || ""),
+      subject: String(mail?.subject || "").slice(0, 1000),
+      body: String(mail?.body || "").slice(0, 20_000),
+      person: mail?.person === true
+    });
+    if (out.block) await this.blockForFounder(out.block.address, out.block.reason);
     return { ok: true };
   }
 

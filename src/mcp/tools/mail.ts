@@ -3,7 +3,7 @@
 // markers (cards.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains } from "../../capabilities/email/mail";
+import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains, withFollowUp } from "../../capabilities/email/mail";
 import { companyBrand } from "../../platform/brand";
 
 /** sendMail: the same email to the same address this soon is a retry */
@@ -24,15 +24,20 @@ export function mailTools(ctx: ToolContext) {
     sendMail: tool({
       description:
         "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address. " +
-        "A first email to someone who never wrote to the company (outreach) has its own limits: business contacts only, one personal email each, at most 20 a day, one per address in 30 days, never to anyone who said no; OpenPolsia adds an opt-out line and finds such mail by itself.",
+        "A first email to someone who never wrote to the company (outreach) has its own limits: business contacts only, one personal email each, at most 20 a day, one per address in 30 days, never to anyone who said no; OpenPolsia adds an opt-out line and finds such mail by itself. " +
+        "A follow-up to someone who hasn't answered a first email: followUpOf with that email's email_id (or the last follow-up's); to and from come from it and the subject is always Re: <the first email's subject>, so give only body. It goes in the same thread from the same address, without the 30-day wait. From the company's own verified email domain: no limit per thread, and for a paying company no daily limit either (a free company's follow-ups count in its daily limits). From the shared address (whoami's, on firmkit.cloud or openpolsia.app): at most 3 per thread, 24 hours apart, within the daily limits. Refused once they answered (answer their email instead), said no, bounced or complained.",
       inputSchema: z.object({
-        to: z.string().describe("Recipient email address"),
-        subject: z.string().describe("Email subject"),
+        to: z.string().optional().describe("Recipient email address (with followUpOf: leave out)"),
+        subject: z.string().optional().describe("Email subject (with followUpOf: leave out; it is always Re: <the first email's subject>)"),
         body: z.string().describe("Email body (plain text)"),
         from: z.string().optional().describe("Address to send from, on a verified own email domain of the company; leave out for the default address"),
-        outreach: z.boolean().optional().describe("true for cold outreach (a first email to a prospect). OpenPolsia also detects it by itself")
+        outreach: z.boolean().optional().describe("true for cold outreach (a first email to a prospect). OpenPolsia also detects it by itself"),
+        followUpOf: z.string().optional().describe("A follow-up: the email_id of the earlier outreach email to the same person (sendMail answered with it)")
       }),
-      execute: async ({ to, subject, body, from, outreach }) => {
+      execute: async (args) => {
+        const filled = withFollowUp(sql, args);
+        if ("error" in filled) return filled;
+        const { to, subject, body, from, outreach, followUpOf } = filled.mail;
         // The same email again within 10 minutes: said so, not sent again
         // (a retry after a timeout); one Resend may have sent without us
         // seeing the answer goes once too (the idempotency key, same window)
@@ -54,8 +59,8 @@ export function mailTools(ctx: ToolContext) {
             )][0] as { id: string; created_at: string } | undefined)
           : undefined;
         if (dup) return { duplicate: true, email_id: dup.id, note: `The same email went to ${recipient} at ${dup.created_at}; not sent again. Change the text to send another.` };
-        const idempotencyKey = `mail-${ctx.companyId}-${bucket}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
-        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}), ...(outreach ? { outreach: true } : {}) }, { idempotencyKey });
+        const idempotencyKey = `mail-${ctx.companyId}-${bucket}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}${followUpOf ? `\n${followUpOf}` : ""}`)}`;
+        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}), ...(outreach ? { outreach: true } : {}), ...(followUpOf ? { followUpOf } : {}) }, { idempotencyKey });
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder
         // this way: it counts as set up too (weekly-review.ts)

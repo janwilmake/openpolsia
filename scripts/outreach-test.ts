@@ -12,7 +12,14 @@
 // back on a failed send; two sends at once; the opt-out line, link and
 // headers; tags on all company mail; replies (only the first is read for a
 // "no", it stays waiting; markNoReply saidNo); the webhook (pair blocks,
-// the guard, the breaker's numbers).
+// the guard, the breaker's numbers); follow-ups from an own domain (the
+// thread's headers, past the caps and the 30 days, any number; from the
+// brand address 3 a thread, 24 hours apart; refused after a no, a bounce,
+// a complaint or an answer, also one forwarded or dropped; a free
+// company's counted; the thread's subject; one Resend GET each; the
+// re-check right before the send); the guard over first contacts in 14
+// days; replies to both places (setReplyCopy); the paid warm-up (warm
+// rows, suppressed is dirty, a fixed ceiling); the platform cap alert.
 // Resend is a fake fetch; Node's SQLite stands in for D1 and the companies'
 // SQLite. Run: node scripts/check.mjs outreach (also in app-mail).
 import assert from "node:assert/strict";
@@ -47,6 +54,10 @@ import {
   type OutreachEvent
 } from "../src/capabilities/email/outreach";
 import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
+import { replyCopyOn, setReplyCopy, verifiedMailDomains } from "../src/capabilities/email/mail";
+import { OUTREACH_WARMUP, ensureOutreach, outreachHeard, warmupLimit } from "../src/capabilities/email/outreach";
+import { forgetPaidAccounts } from "../src/platform/paid-limits";
+import { companyAddress } from "../src/platform/hosts";
 import { fromAuthenticated, handleInboundMail, htmlToText, type InboundMail } from "../src/capabilities/email/inbound-mail";
 
 let passed = 0;
@@ -96,10 +107,23 @@ function fakeSql(db: DatabaseSync) {
 }
 
 // --- Resend ---
-const resend: { calls: any[]; status: number; idem: (string | null)[] } = { calls: [], status: 200, idem: [] };
+const resend: { calls: any[]; status: number; idem: (string | null)[]; gets: string[]; noMessageId: Set<string>; onGet?: (id: string) => void } = {
+  calls: [],
+  status: 200,
+  idem: [],
+  gets: [],
+  noMessageId: new Set()
+};
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const req = new Request(input as any, init);
+  // GET /emails/:id: the Message-ID Resend gave a sent email (follow-ups thread on it)
+  if (new URL(req.url).hostname === "api.resend.com" && req.method === "GET") {
+    const id = new URL(req.url).pathname.split("/").pop() || "";
+    resend.gets.push(id);
+    resend.onGet?.(id);
+    return Response.json(resend.noMessageId.has(id) ? { id } : { id, message_id: `<${id}@mail.resend.example>` });
+  }
   if (new URL(req.url).hostname === "api.resend.com") {
     resend.calls.push(JSON.parse(await req.text()));
     resend.idem.push(req.headers.get("idempotency-key"));
@@ -116,7 +140,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 function setup(env: Record<string, string> = {}) {
   resend.calls = [];
   resend.idem = [];
+  resend.gets = [];
+  resend.noMessageId = new Set();
+  resend.onGet = undefined;
   resend.status = 200;
+  forgetPaidAccounts();
   const main = new DatabaseSync(":memory:");
   main.exec(`
     CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
@@ -541,7 +569,7 @@ await test("webhook: the platform list (hashed; bounces expire, complaints stay;
   assert.equal(outreachPaused(t.c.sql), null);
   await bounce(2);
   assert.equal(t.paused.length, 1);
-  assert.match(t.paused[0], /3 of the company's last 50 first emails bounced/);
+  assert.match(t.paused[0], /3 of the company's 50 first emails of the last 14 days bounced/);
   assert.match(String(r(await t.send("new@business.example")).error), /outreach is paused: 3 of/);
   t.wrote("customer@shop.example");
   assert.equal(r(await t.send("customer@shop.example")).sent, true);
@@ -674,6 +702,449 @@ await test("final check: Stripe-known buyers (a refund or dispute takes them bac
   assert.equal(r(await b.send("before@x.example")).outreach, undefined);
   assert.equal(r(await b.send("after@x.example")).outreach?.firstContact, true);
   assert.equal(r(await b.send("planted@x.example")).outreach?.firstContact, true);
+});
+
+// ---------- Follow-ups from an own domain, replies to both places, the warm-up ----------
+
+/** c1 sends from its own verified domain acme.com (its MX elsewhere: not receiving here) */
+function ownDomain(t: ReturnType<typeof setup>, receiving = 0) {
+  t.main.prepare(`INSERT INTO mail_domain (domain, company_id, local_part, is_default, status, receiving, created_at, verified_at) VALUES ('acme.com', 'c1', 'hello', 1, 'verified', ?, '2026-11-01', '2026-11-01')`).run(receiving);
+}
+/** u1 paid (a wallet top-up): c1 and c3 are paying companies */
+function paid(t: ReturnType<typeof setup>) {
+  t.main.exec(`CREATE TABLE IF NOT EXISTS wallet_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micros INTEGER NOT NULL, company_id TEXT, day TEXT, ref TEXT NOT NULL UNIQUE, stripe_id TEXT, note TEXT, actor TEXT, created_at TEXT NOT NULL)`);
+  t.main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 10000000, 'topup:1', 'pi_w1', '2026-12-01')`).run();
+  forgetPaidAccounts();
+}
+const followUp = (t: ReturnType<typeof setup>, emailId: string, extra: Record<string, unknown> = {}) =>
+  sendCompanyEmail(t.c.sender, { body: "Just checking in on my note below.", followUpOf: emailId, ...extra } as any);
+const later = () => new Promise((res) => setTimeout(res, 5));
+
+await test("follow-ups from a paying company's own domain: in the thread (Re:, In-Reply-To, References), past the daily cap and the 30 days, opt-out again, no place of the daily email limit; from the same address to the same person, with the thread's subject", async () => {
+  const t = setup({ OUTREACH_DAILY_LIMIT: "1" });
+  ownDomain(t);
+  paid(t);
+  const first = r(await t.send("pat@prospect.example", { from: "lisa@acme.com" }));
+  assert.equal(first.outreach?.firstContact, true);
+  assert.match(first.outreach.note, /followUpOf/);
+  // The day's one first contact is used, and the 30 days hold for pat
+  assert.match(String(r(await t.send("quinn@prospect.example", { from: "lisa@acme.com" })).error), /already sent 1 first emails today/);
+  const again = r(await t.send("pat@prospect.example", { from: "lisa@acme.com", subject: "Hello again" }));
+  assert.match(String(again.error), /hasn't answered.*followUpOf/);
+
+  const one = r(await followUp(t, first.email_id));
+  assert.equal(one.sent, true, String(one.error));
+  assert.equal(one.outreach?.followUp, true);
+  assert.equal(one.outreach?.firstContact, false);
+  const call = resend.calls.at(-1);
+  assert.equal(call.from, "Acme <lisa@acme.com>");
+  assert.deepEqual(call.to, ["pat@prospect.example"]);
+  assert.equal(call.subject, "Re: Hello");
+  assert.match(call.text, /^Just checking in on my note below\.\n\n--\nNot interested\? Reply "no"/);
+  assert.match(call.headers["List-Unsubscribe"], /\/outreach\/no\?/);
+  assert.equal(call.headers["In-Reply-To"], `<${first.resend_id}@mail.resend.example>`);
+  assert.equal(call.headers.References, `<${first.resend_id}@mail.resend.example>`);
+  assert.deepEqual(call.tags, [{ name: "op_company", value: "c1" }, { name: "op_kind", value: "outreach" }]);
+  // A second follow-up of the first: References has the whole thread; Message-IDs read once
+  const two = r(await followUp(t, one.email_id, { body: "One last note." }));
+  assert.equal(two.sent, true, String(two.error));
+  assert.equal(resend.calls.at(-1).subject, "Re: Hello");
+  assert.equal(resend.calls.at(-1).headers["In-Reply-To"], `<${one.resend_id}@mail.resend.example>`);
+  assert.equal(resend.calls.at(-1).headers.References, `<${first.resend_id}@mail.resend.example> <${one.resend_id}@mail.resend.example>`);
+  assert.deepEqual(resend.gets, [first.resend_id, one.resend_id]);
+  // Follow-ups (and a paying company's first contacts from its own domain) take no place of the daily email limit
+  assert.equal(Number((t.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = 'mail'`).get() as any)?.n) || 0, 0);
+  // The breaker's numbers: only the first contact counts as sent
+  assert.equal((t.main.prepare(`SELECT sent FROM app_mail_stat WHERE scope = 'apps'`).get() as any).sent, 1);
+  // A follow-up keeps the thread's subject: another one is refused, the same one goes
+  assert.match(String(r(await followUp(t, two.email_id, { subject: "A new offer!" })).error), /keeps the thread's subject \(Re: Hello\): leave subject out/);
+  assert.equal(r(await followUp(t, two.email_id, { subject: "Re: Hello" })).sent, true);
+  assert.equal(resend.calls.at(-1).subject, "Re: Hello");
+  // At most one Resend GET a follow-up: a follow-up of the first again reads nothing
+  const gets = resend.gets.length;
+  assert.equal(r(await followUp(t, first.email_id, { body: "Again." })).sent, true);
+  assert.equal(resend.gets.length, gets);
+  assert.equal(resend.calls.at(-1).headers["In-Reply-To"], `<${first.resend_id}@mail.resend.example>`);
+  // Resend has no Message-ID for one: kept as none, never asked again; the follow-up goes without the headers
+  t.c.co.exec(`DELETE FROM mail_quota WHERE kind = 'outreach'`);
+  const sam = r(await t.send("sam@prospect.example", { from: "lisa@acme.com", subject: "Hi Sam" }));
+  assert.equal(sam.sent, true, String(sam.error));
+  resend.noMessageId.add(sam.resend_id);
+  const samOne = r(await followUp(t, sam.email_id));
+  assert.equal(samOne.sent, true, String(samOne.error));
+  assert.equal(resend.calls.at(-1).headers["In-Reply-To"], undefined);
+  assert.equal(resend.calls.at(-1).subject, "Re: Hi Sam");
+  const before = resend.gets.length;
+  assert.equal(r(await followUp(t, sam.email_id, { body: "Once more." })).sent, true);
+  assert.equal(resend.gets.length, before, "a missing Message-ID is not asked again");
+  // A 30-day-old first contact (the founder's D1 record gone): follow-ups still go
+  t.c.co.prepare(`UPDATE outreach_sent SET at = at - ? WHERE root IS NULL`).run(31 * 86400_000);
+  assert.equal(r(await followUp(t, first.email_id, { body: "Back from the holidays." })).sent, true);
+
+  // Same address and person only; ids that aren't outreach
+  assert.match(String(r(await followUp(t, first.email_id, { from: "tom@acme.com" })).error), /from the address of the earlier email \(lisa@acme\.com\)/);
+  assert.match(String(r(await followUp(t, first.email_id, { to: "other@prospect.example" })).error), /to the person of the earlier email/);
+  assert.match(String(r(await followUp(t, "no-such-id")).error), /email_id of an email the company sent/);
+  t.wrote("customer@shop.example");
+  const known = r(await t.send("customer@shop.example", { from: "lisa@acme.com" }));
+  assert.match(String(r(await followUp(t, known.email_id)).error), /must be an outreach email/);
+});
+
+await test("follow-ups from the brand address: at most 3 a thread, 24 hours after the thread's last email, each a place of the company's daily outreach and email limits; the 30-day rule for a new first email stays", async () => {
+  const b = setup();
+  const brandFirst = r(await b.send("pat@prospect.example"));
+  assert.equal(brandFirst.outreach?.firstContact, true);
+  assert.match(brandFirst.outreach.note, /from this shared address at most 3, a day apart/);
+  assert.match(String(r(await b.send("pat@prospect.example", { subject: "Again" })).error), /hasn't answered.*followUpOf/);
+  // Under 24 hours after the first email: refused
+  assert.match(String(r(await followUp(b, brandFirst.email_id)).error), /at least 24 hours apart; the next one in this thread from /);
+  const dayLater = () => b.c.co.exec(`UPDATE outreach_sent SET at = at - ${25 * 3600_000}`);
+  const count = (kind: string) => Number((b.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = ?`).get(kind) as any)?.n) || 0;
+  dayLater();
+  const one = r(await followUp(b, brandFirst.email_id));
+  assert.equal(one.sent, true, String(one.error));
+  assert.equal(one.outreach?.followUp, true);
+  assert.equal(resend.calls.at(-1).subject, "Re: Hello");
+  assert.equal(resend.calls.at(-1).headers["In-Reply-To"], `<${brandFirst.resend_id}@mail.resend.example>`);
+  assert.match(resend.calls.at(-1).text, /Not interested\? Reply "no"/);
+  // Counted as today: the company's outreach limit and its daily email limit
+  assert.equal(count("outreach"), 2);
+  assert.equal(count("mail"), 2);
+  // 24 hours after the thread's last email (the follow-up), not the first
+  assert.match(String(r(await followUp(b, one.email_id)).error), /at least 24 hours apart/);
+  dayLater();
+  assert.equal(r(await followUp(b, one.email_id)).sent, true);
+  dayLater();
+  const three = r(await followUp(b, brandFirst.email_id));
+  assert.equal(three.sent, true, String(three.error));
+  dayLater();
+  // The 4th follow-up of the thread: refused, whichever email it follows up
+  assert.match(String(r(await followUp(b, three.email_id)).error), /at most 3 follow-ups, and this one had them.*own email domain/);
+  assert.match(String(r(await followUp(b, brandFirst.email_id)).error), /at most 3 follow-ups/);
+  // The company's daily outreach limit holds for them: refused, and nothing taken
+  const q = r(await b.send("quinn@prospect.example"));
+  dayLater();
+  b.c.co.exec(`UPDATE mail_quota SET n = 20 WHERE kind = 'outreach'`);
+  assert.match(String(r(await followUp(b, q.email_id)).error), /already sent 20 outreach emails today \(the outreach limit: first emails and follow-ups count\)/);
+  assert.equal(count("outreach"), 20);
+  // A failed send gives the place back
+  b.c.co.exec(`UPDATE mail_quota SET n = 5 WHERE kind = 'outreach'`);
+  resend.status = 500;
+  assert.equal(r(await followUp(b, q.email_id)).error, "Failed to send email");
+  resend.status = 200;
+  assert.equal(count("outreach"), 5);
+  assert.equal(b.c.co.prepare(`SELECT COUNT(*) AS n FROM outreach_sent WHERE status = 'sending'`).get()!.n, 0);
+  // An own domain can't follow up a brand address's first email (same address only)
+  ownDomain(b);
+  assert.match(String(r(await followUp(b, q.email_id, { from: "lisa@acme.com" })).error), /from the address of the earlier email/);
+});
+
+await test("follow-ups from an own domain: no limit per thread and no gap (5 and more in a row); a paying company's take no place of any daily limit, a free company's count in its limits", async () => {
+  const t = setup();
+  ownDomain(t);
+  paid(t);
+  const first = r(await t.send("pat@prospect.example", { from: "lisa@acme.com" }));
+  let last = first.email_id;
+  for (let i = 0; i < 6; i++) {
+    const out = r(await followUp(t, last, { body: `Note ${i}.` }));
+    assert.equal(out.sent, true, `${i}: ${out.error}`);
+    last = out.email_id;
+  }
+  assert.equal(t.c.co.prepare(`SELECT COUNT(*) AS n FROM outreach_sent WHERE root IS NOT NULL`).get()!.n, 6);
+  assert.equal((t.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = 'outreach'`).get() as any).n, 1);
+  assert.equal(Number((t.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = 'mail'`).get() as any)?.n) || 0, 0);
+  // References: the thread's Message-IDs up to the one answered
+  assert.equal(resend.calls.at(-1).headers.References.split(" ").length, 6);
+
+  // A free company: no per-thread limit or gap either, but each follow-up is a place of its daily limits (paying lifts them)
+  const f = setup({ OUTREACH_DAILY_LIMIT: "4" });
+  ownDomain(f);
+  const ff = r(await f.send("pat@prospect.example", { from: "lisa@acme.com" }));
+  let prev = ff.email_id;
+  for (let i = 0; i < 3; i++) {
+    const out = r(await followUp(f, prev, { body: `Free note ${i}.` }));
+    assert.equal(out.sent, true, `${i}: ${out.error}`);
+    prev = out.email_id;
+  }
+  assert.equal((f.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = 'outreach'`).get() as any).n, 4);
+  assert.equal((f.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = 'mail'`).get() as any).n, 4);
+  assert.match(String(r(await followUp(f, prev)).error), /already sent 4 outreach emails today.*Paying \(a wallet top-up or the plan\) lifts this limit/);
+});
+
+await test("follow-ups: refused after a no, a bounce, a complaint or an answer; the outreach off switch, the breaker and the platform list hold", async () => {
+
+  const t = setup();
+  ownDomain(t);
+  const to = (n: string) => `${n}@prospect.example`;
+  const firsts: Record<string, any> = {};
+  for (const n of ["no", "bounce", "spam", "answer", "listed", "fine"]) {
+    firsts[n] = r(await t.send(to(n), { from: "lisa@acme.com" }));
+    assert.equal(firsts[n].sent, true, String(firsts[n].error));
+  }
+  const ev = (id: string, type: string, data: Record<string, unknown>) => handleOutboundEvent(t.workerEnv, { type, created_at: new Date().toISOString(), data }, id);
+  // A plain "no"
+  await later();
+  const no = { id: "in-no", from_addr: to("no"), subject: "Re: Hello", body: "No thanks", needs_reply: true };
+  t.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, ?, ?, ?, 'acme@openpolsia.app', 'external', 1, ?)`).run(no.id, no.subject, no.body, no.from_addr, new Date().toISOString());
+  assert.equal(outreachInbound(t.c.sql, no).tag, "said_no");
+  assert.match(String(r(await followUp(t, firsts.no.email_id)).error), /asked not to get email.*they said no/);
+  // A hard bounce of the first email
+  await ev("evt_fb", "email.bounced", { email_id: firsts.bounce.resend_id, to: [to("bounce")], tags: { op_company: "c1", op_kind: "outreach" }, bounce: { type: "Permanent", subType: "General" } });
+  assert.match(String(r(await followUp(t, firsts.bounce.email_id)).error), /an earlier email to it bounced/);
+  // An answer (even one the server couldn't authenticate): follow-ups stop, the answer is answered
+  await later();
+  t.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('in-ans', 'Re: Hello', 'Tell me more', ?, 'acme@openpolsia.app', 'external', 1, ?)`).run(to("answer"), new Date().toISOString());
+  assert.match(String(r(await followUp(t, firsts.answer.email_id)).error), /answered on .*follow-ups stop/);
+  // The platform's list
+  t.main.prepare(`INSERT INTO mail_suppression (address_hash, reason, at) VALUES (?, 'complained', '2026-01-01')`).run(await addressHash(HASH_KEY, to("listed")));
+  assert.match(String(r(await followUp(t, firsts.listed.email_id)).error), /doesn't send email to listed@/);
+  // The breaker
+  t.main.prepare(`INSERT INTO app_mail_breaker (id, tripped_at, reason) VALUES (1, 'now', 'test')`).run();
+  assert.match(String(r(await followUp(t, firsts.fine.email_id)).error), /paused outreach for all companies/);
+  t.main.exec(`DELETE FROM app_mail_breaker`);
+  // A complaint about a follow-up: the address is blocked, and the guard pauses the company's outreach
+  const fu = r(await followUp(t, firsts.spam.email_id));
+  assert.equal(fu.sent, true, String(fu.error));
+  await ev("evt_fs", "email.complained", { email_id: fu.resend_id, to: [to("spam")], tags: { op_company: "c1", op_kind: "outreach" } });
+  assert.match(String(t.paused[0]), /marked the company's outreach email as spam/);
+  assert.match(String(r(await followUp(t, firsts.spam.email_id)).error), /marked an earlier email as spam/);
+  assert.match(String(r(await followUp(t, firsts.fine.email_id)).error), /outreach is paused/);
+  unpauseOutreach(t.c.sql);
+  assert.equal(r(await followUp(t, firsts.fine.email_id)).sent, true);
+  // OUTREACH_DAILY_LIMIT "0": outreach is off, follow-ups too
+  t.workerEnv.OUTREACH_DAILY_LIMIT = "0";
+  assert.match(String(r(await followUp(t, firsts.fine.email_id)).error), /outreach\) are off/);
+});
+
+await test("the guard: over first contacts in 14 days, follow-ups don't thin it out: 1 first contact, 50 follow-ups and a complaint about the first: paused; 3 bounces and 48 follow-ups: paused; the owner turns it back on", async () => {
+  const ev = (t: ReturnType<typeof setup>, id: string, type: string, data: Record<string, unknown>) => handleOutboundEvent(t.workerEnv, { type, created_at: new Date().toISOString(), data }, id);
+  const tags = { op_company: "c1", op_kind: "outreach" };
+  // 1 first contact, 50 follow-ups, then a complaint about the first (the oldest email)
+  const c = setup();
+  ownDomain(c);
+  paid(c);
+  const first = r(await c.send("pat@prospect.example", { from: "lisa@acme.com" }));
+  for (let i = 0; i < 50; i++) assert.equal(r(await followUp(c, first.email_id, { body: `Note ${i}.` })).sent, true);
+  await ev(c, "evt_gc", "email.complained", { email_id: first.resend_id, to: ["pat@prospect.example"], tags });
+  assert.match(String(c.paused[0]), /marked the company's outreach email as spam/);
+  // ... and a complaint about a follow-up pauses too
+  const c2 = setup();
+  ownDomain(c2);
+  const f2 = r(await c2.send("pat@prospect.example", { from: "lisa@acme.com" }));
+  const fu2 = r(await followUp(c2, f2.email_id));
+  await ev(c2, "evt_gc2", "email.complained", { email_id: fu2.resend_id, to: ["pat@prospect.example"], tags });
+  assert.match(String(c2.paused[0]), /marked the company's outreach email as spam/);
+
+  // 4 first contacts, 48 follow-ups (newer), then 3 of the first contacts bounce
+  const t = setup();
+  ownDomain(t);
+  paid(t);
+  const firsts: any[] = [];
+  for (let i = 0; i < 4; i++) firsts.push(r(await t.send(`p${i}@prospect.example`, { from: "lisa@acme.com" })));
+  for (let i = 0; i < 48; i++) assert.equal(r(await followUp(t, firsts[3].email_id, { body: `Note ${i}.` })).sent, true);
+  const bounce = (i: number) => ev(t, `evt_gb_${i}`, "email.bounced", { email_id: firsts[i].resend_id, to: [`p${i}@prospect.example`], tags, bounce: { type: "Permanent", subType: "General" } });
+  await bounce(0);
+  await bounce(1);
+  assert.equal(outreachPaused(t.c.sql), null, "2 bounces: not yet");
+  await bounce(2);
+  assert.match(String(t.paused[0]), /3 of the company's 4 first emails of the last 14 days bounced \(more than 5%\)/);
+  assert.match(String(r(await followUp(t, firsts[3].email_id)).error), /outreach is paused: 3 of/);
+  assert.match(String(r(await t.send("new@prospect.example", { from: "lisa@acme.com" })).error), /outreach is paused/);
+  const st = outreachStatus(t.c.sql, t.workerEnv) as any;
+  assert.equal(st.last30Days.followUps, 48);
+  assert.equal(st.last30Days.bounced, 3);
+  // The breaker's numbers: 4 sent (the first contacts), 3 bounced
+  const stat = t.main.prepare(`SELECT sent, bounced FROM app_mail_stat WHERE scope = 'apps'`).get() as any;
+  assert.deepEqual([stat.sent, stat.bounced], [4, 3]);
+  unpauseOutreach(t.c.sql);
+  assert.equal(r(await followUp(t, firsts[3].email_id)).sent, true);
+  // Bounces older than 14 days don't count
+  const o = setup();
+  ownDomain(o);
+  const of: any[] = [];
+  for (let i = 0; i < 3; i++) of.push(r(await o.send(`q${i}@prospect.example`, { from: "lisa@acme.com" })));
+  o.c.co.exec(`UPDATE outreach_sent SET status = 'bounced', at = at - ${15 * 86400_000} WHERE id IN (SELECT id FROM outreach_sent LIMIT 2)`);
+  await ev(o, "evt_ob", "email.bounced", { email_id: of[2].resend_id, to: ["q2@prospect.example"], tags, bounce: { type: "Permanent", subType: "General" } });
+  assert.equal(outreachPaused(o.c.sql), null);
+});
+
+await test("answers that a routing rule forwarded or dropped still stop follow-ups, and a plain no there blocks; a known contact gets no follow-up; the no and the answer are checked again right before the send; the platform cap alert at 80%", async () => {
+  const t = setup();
+  ownDomain(t);
+  const a = r(await t.send("ann@prospect.example", { from: "lisa@acme.com" }));
+  const b = r(await t.send("bo@prospect.example", { from: "lisa@acme.com" }));
+  const c = r(await t.send("cy@prospect.example", { from: "lisa@acme.com" }));
+  await later();
+  // Forwarded, not authenticated: heard, follow-ups stop
+  assert.deepEqual(outreachHeard(t.c.sql, { from_addr: "Ann@Prospect.example", subject: "Re: Hello", body: "Tell me more", person: true }), { heard: true });
+  assert.match(String(r(await followUp(t, a.email_id)).error), /answered on .*follow-ups stop/);
+  // Dropped, a plain no: blocked (also for the founder's other companies, by the DO)
+  const no = outreachHeard(t.c.sql, { from_addr: "bo@prospect.example", subject: "Re: Hello", body: "No thanks", person: true });
+  assert.deepEqual(no, { heard: true, block: { address: "bo@prospect.example", reason: "no" } });
+  assert.match(String(r(await followUp(t, b.email_id)).error), /asked not to get email.*they said no/);
+  // An auto-reply heard: follow-ups go on
+  assert.deepEqual(outreachHeard(t.c.sql, { from_addr: "cy@prospect.example", subject: "Out of office", body: "Away", person: false }), { heard: true });
+  assert.equal(r(await followUp(t, c.email_id)).sent, true);
+  // Someone the company never wrote to: nothing kept
+  assert.deepEqual(outreachHeard(t.c.sql, { from_addr: "stranger@x.example", subject: "Hi", body: "No", person: true }), { heard: false });
+  assert.equal(t.c.co.prepare(`SELECT COUNT(*) AS n FROM outreach_heard WHERE address = 'stranger@x.example'`).get()!.n, 0);
+  // An authenticated forward makes them known: normal mail, never a follow-up
+  const d = r(await t.send("di@prospect.example", { from: "lisa@acme.com" }));
+  await later();
+  t.wrote("di@prospect.example");
+  assert.match(String(r(await followUp(t, d.email_id)).error), /answered on/);
+  const e = r(await t.send("ed@prospect.example", { from: "lisa@acme.com" }));
+  t.c.co.exec(`CREATE TABLE IF NOT EXISTS list_subscriber (env TEXT, address TEXT, status TEXT)`);
+  t.c.co.prepare(`INSERT INTO list_subscriber (env, address, status) VALUES ('production', 'ed@prospect.example', 'confirmed')`).run();
+  assert.match(String(r(await followUp(t, e.email_id)).error), /someone the company knows now \(a confirmed subscriber\).*without followUpOf/);
+
+  // The race: they answer while the follow-up is being made (during Resend's GET): not sent, places back
+  const f = r(await t.send("fay@prospect.example", { from: "lisa@acme.com" }));
+  const calls = resend.calls.length;
+  const quota = t.c.co.prepare(`SELECT kind, n FROM mail_quota ORDER BY kind`).all();
+  resend.onGet = () => {
+    t.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('in-fay', 'Re: Hello', 'Yes please', 'fay@prospect.example', 'acme@openpolsia.app', 'external', 1, ?)`).run(new Date(Date.now() + 1000).toISOString());
+  };
+  assert.match(String(r(await followUp(t, f.email_id)).error), /answered on .*follow-ups stop/);
+  resend.onGet = undefined;
+  assert.equal(resend.calls.length, calls, "nothing went to Resend");
+  assert.deepEqual(t.c.co.prepare(`SELECT kind, n FROM mail_quota ORDER BY kind`).all(), quota, "places given back");
+  assert.equal(t.c.co.prepare(`SELECT COUNT(*) AS n FROM outreach_sent WHERE status = 'sending'`).get()!.n, 0);
+  // ... or say no then: not sent either
+  const h = r(await t.send("hal@prospect.example", { from: "lisa@acme.com" }));
+  const calls2 = resend.calls.length;
+  resend.onGet = () => {
+    outreachSuppress(t.c.sql, "hal@prospect.example", "no");
+  };
+  assert.match(String(r(await followUp(t, h.email_id)).error), /asked not to get email.*they said no/);
+  resend.onGet = undefined;
+  assert.equal(resend.calls.length, calls2);
+
+  // The owner's alert once the platform's first contacts reach 80% of the cap
+  const p = setup();
+  const day = new Date().toISOString().slice(0, 10);
+  p.main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'outreach', 1598)`).run(day);
+  await p.send("one@prospect.example");
+  assert.equal(p.main.prepare(`SELECT COUNT(*) AS n FROM alert_log WHERE kind = 'outreach_platform_cap'`).get()!.n, 0, "1599 of 2000: not yet");
+  await p.send("two@prospect.example");
+  assert.equal(p.main.prepare(`SELECT COUNT(*) AS n FROM alert_log WHERE kind = 'outreach_platform_cap'`).get()!.n, 1, "1600: the alert");
+});
+
+await test("replies also to the sender's own mailbox: two Reply-To addresses (the company inbox and the sending address) when turned on for that address; only on an own domain that doesn't receive here", async () => {
+  const t = setup();
+  ownDomain(t);
+  const brandAddr = companyAddress("acme");
+  const rows = await verifiedMailDomains(t.DB, "c1");
+  // Off: Reply-To is the company inbox only (as before)
+  await t.send("pat@prospect.example", { from: "lisa@acme.com" });
+  assert.equal(resend.calls.at(-1).reply_to, brandAddr);
+  const on = setReplyCopy(t.c.sql, "acme", rows, "Lisa@Acme.com", true) as any;
+  assert.deepEqual(on, { address: "lisa@acme.com", on: true, replyTo: [brandAddr, "lisa@acme.com"] });
+  assert.equal(replyCopyOn(t.c.sql, "lisa@acme.com"), true);
+  t.quota();
+  const first = r(await t.send("quinn@prospect.example", { from: "lisa@acme.com" }));
+  assert.deepEqual(resend.calls.at(-1).reply_to, [brandAddr, "lisa@acme.com"]);
+  // Follow-ups and replies from lisa@ too; tom@ (not turned on) keeps one
+  assert.equal(r(await followUp(t, first.email_id)).sent, true);
+  assert.deepEqual(resend.calls.at(-1).reply_to, [brandAddr, "lisa@acme.com"]);
+  await t.send("ray@prospect.example", { from: "tom@acme.com" });
+  assert.equal(resend.calls.at(-1).reply_to, brandAddr);
+  // The answer reaches the company inbox, so follow-ups stop
+  await later();
+  t.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('in-q', 'Re: Hello', 'Sounds good', 'quinn@prospect.example', ?, 'external', 1, ?)`).run(brandAddr, new Date().toISOString());
+  assert.match(String(r(await followUp(t, first.email_id)).error), /follow-ups stop/);
+  // Off again; refused for the brand address, another domain, or a domain that receives here
+  assert.deepEqual((setReplyCopy(t.c.sql, "acme", rows, "lisa@acme.com", false) as any).replyTo, [brandAddr]);
+  assert.equal(replyCopyOn(t.c.sql, "lisa@acme.com"), false);
+  assert.match(String((setReplyCopy(t.c.sql, "acme", rows, brandAddr, true) as any).error), /shared address/);
+  assert.match(String((setReplyCopy(t.c.sql, "acme", rows, "lisa@elsewhere.example", true) as any).error), /isn't a verified email domain/);
+  const recv = setup();
+  ownDomain(recv, 1);
+  assert.match(String((setReplyCopy(recv.c.sql, "acme", await verifiedMailDomains(recv.DB, "c1"), "lisa@acme.com", true) as any).error), /already comes to the company inbox.*setMailRoute/);
+});
+
+await test("a Suppressed bounce of an outreach email marks its row (the warm-up's day isn't clean) but doesn't count for the pause", async () => {
+  const t = setup();
+  ownDomain(t);
+  const out = r(await t.send("sup@prospect.example", { from: "lisa@acme.com" }));
+  await handleOutboundEvent(t.workerEnv, { type: "email.bounced", created_at: new Date().toISOString(), data: { email_id: out.resend_id, to: ["sup@prospect.example"], tags: { op_company: "c1", op_kind: "outreach" }, bounce: { type: "Permanent", subType: "Suppressed" } } }, "evt_sup");
+  assert.equal(t.c.co.prepare(`SELECT status FROM outreach_sent WHERE resend_id = ?`).get(out.resend_id)!.status, "suppressed");
+  assert.equal(outreachPaused(t.c.sql), null);
+});
+
+await test("the warm-up: a paying company's first contacts from its own domain start at 20 a day, +10 per clean day (10+ first emails, none bounced or complained) in the last 30 days, up to 200; the founder's cap 300; free companies and the brand address keep 20", async () => {
+  // The numbers
+  const w = setup();
+  ensureOutreach(w.c.sql);
+  const DAY = 86400_000;
+  const today = Math.floor(Date.now() / DAY) * DAY;
+  const day = (ago: number, n: number, bad = 0, at = today - ago * DAY + 3600_000) => {
+    for (let i = 0; i < n; i++) w.c.co.prepare(`INSERT INTO outreach_sent (address, at, status, warm) VALUES (?, ?, ?, 1)`).run(`d${ago}-${i}@x.example`, at + i, i < bad ? "bounced" : "sent");
+  };
+  assert.deepEqual(warmupLimit(w.c.sql, 20), { limit: 20, cleanDays: 0, ceiling: 200 });
+  day(1, 10);
+  day(2, 12);
+  day(3, 10, 1); // a bounce: not clean
+  day(4, 9); // too few to tell
+  day(40, 10); // too long ago
+  // From the brand address, or outreach: true to known contacts (warm 0): not counted
+  for (let i = 0; i < 12; i++) w.c.co.prepare(`INSERT INTO outreach_sent (address, at, status, warm) VALUES (?, ?, 'sent', 0)`).run(`k${i}@x.example`, today - 6 * DAY + 3600_000 + i);
+  // A suppressed one (Resend's list) makes the day dirty
+  day(7, 10);
+  w.c.co.exec(`UPDATE outreach_sent SET status = 'suppressed' WHERE address = 'd7-0@x.example'`);
+  // Today's sends don't count yet; follow-ups never do
+  day(0, 15);
+  w.c.co.prepare(`INSERT INTO outreach_sent (address, at, status, root) VALUES ('f@x.example', ?, 'sent', 'r1')`).run(today - 5 * DAY);
+  assert.deepEqual(warmupLimit(w.c.sql, 20), { limit: 40, cleanDays: 2, ceiling: 200 });
+  for (let d = 8; d < 30; d++) day(d, 10);
+  assert.equal(warmupLimit(w.c.sql, 20).limit, 200, "the ceiling");
+  // The ceiling is fixed: 200 whatever OUTREACH_DAILY_LIMIT says
+  assert.equal(warmupLimit(w.c.sql, 5).ceiling, 200);
+  assert.equal(warmupLimit(w.c.sql, 5).limit, 200);
+  assert.equal(warmupLimit(w.c.sql, 100).ceiling, 200);
+  assert.equal(OUTREACH_WARMUP.step, 10);
+  // A pause starts the warm-up over
+  unpauseOutreach(w.c.sql);
+  assert.deepEqual(warmupLimit(w.c.sql, 20), { limit: 20, cleanDays: 0, ceiling: 200 });
+
+  // Through sendMail: a paying company with one clean day sends 30 from lisa@, without the daily email limit
+  const t = setup();
+  ownDomain(t);
+  paid(t);
+  ensureOutreach(t.c.sql);
+  for (let i = 0; i < 10; i++) t.c.co.prepare(`INSERT INTO outreach_sent (address, at, status, warm) VALUES (?, ?, 'sent', 1)`).run(`old${i}@x.example`, today - DAY + 3600_000 + i);
+  for (let i = 0; i < 30; i++) {
+    const out = r(await t.send(`w${i}@prospect.example`, { from: "lisa@acme.com" }));
+    assert.equal(out.sent, true, `${i}: ${out.error}`);
+    assert.equal(out.outreach?.limit, 30);
+  }
+  const over = r(await t.send("w30@prospect.example", { from: "lisa@acme.com" }));
+  assert.match(String(over.error), /already sent 30 first emails today.*grows by 10 for each clean day.*up to 200/);
+  // Today's own-domain first contacts to strangers are warm; outreach: true to a known contact isn't
+  assert.equal(t.c.co.prepare(`SELECT COUNT(*) AS n FROM outreach_sent WHERE warm = 1 AND at >= ?`).get(today)!.n, 30);
+  t.wrote("known@shop.example");
+  t.c.co.exec(`UPDATE mail_quota SET n = 0 WHERE kind = 'outreach'`);
+  assert.equal(r(await t.send("known@shop.example", { from: "lisa@acme.com", outreach: true })).outreach?.firstContact, true);
+  assert.equal(t.c.co.prepare(`SELECT warm FROM outreach_sent WHERE address = 'known@shop.example'`).get()!.warm, 0);
+  t.c.co.exec(`UPDATE mail_quota SET n = 30 WHERE kind = 'outreach'`);
+  assert.equal(t.c.co.prepare(`SELECT COUNT(*) AS n FROM mail_quota WHERE kind = 'mail'`).get()!.n, 0, "no place of the daily email limit");
+  // The founder's cap: 300 for these (paidCeiling of 30); the brand address keeps 30
+  assert.equal((t.main.prepare(`SELECT n FROM daily_cap WHERE kind = 'outreach_user:u1'`).get() as any).n, 31);
+  t.main.prepare(`INSERT INTO mail_domain (domain, company_id, local_part, is_default, status, receiving, created_at, verified_at) VALUES ('acme-two.com', 'c3', 'hello', 1, 'verified', 0, '2026-11-01', '2026-11-01')`).run();
+  assert.equal(r(await t.send("c3-own@prospect.example", { from: "lisa@acme-two.com" }, t.companies.c3)).sent, true, "the founder's 31st, from an own domain");
+  assert.match(String(r(await t.send("c3-brand@prospect.example", { from: companyAddress("c3") }, t.companies.c3)).error), /30 first emails went out today from all of this founder's companies/);
+  // The brand address of the same company: today's 20 (the count is the company's)
+  const brandOut = r(await t.send("brand@prospect.example", { from: companyAddress("acme") }));
+  assert.match(String(brandOut.error), /already sent 20 first emails today/);
+  assert.doesNotMatch(String(brandOut.error), /Paying/);
+
+  // A free company from its own domain: 20, and the refusal says paying raises it
+  const f = setup();
+  ownDomain(f);
+  // (20 first emails fill the daily email limit too; the 21st is refused by the outreach limit first)
+  for (let i = 0; i < 20; i++) assert.equal(r(await f.send(`f${i}@prospect.example`, { from: "lisa@acme.com" })).sent, true);
+  const freeOver = r(await f.send("f20@prospect.example", { from: "lisa@acme.com" }));
+  assert.match(String(freeOver.error), /already sent 20 first emails today.*Paying \(a wallet top-up or the plan\) raises this limit/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

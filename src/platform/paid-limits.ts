@@ -8,8 +8,12 @@
 // limits are ten times higher too. Free accounts keep the limits as they
 // are; their refusals say that paying lifts or raises them (payLifts; never
 // to ChatGPT).
+// Outreach from a paying company's own verified email domain (Jan, 9 Dec
+// 2026; outreach.ts): its first contacts warm up from 20 a day to 200
+// (warmupLimit), the founder's outreach cap is paidCeiling, and its
+// follow-ups have no daily limit (a free company's count in its limits).
 // Never lifted, for anyone: deletes (3 apps a day per connection; a
-// one-time unlock link lifts them for 30 minutes, delete-unlock.ts), email,
+// one-time unlock link lifts them for 30 minutes, delete-unlock.ts), other email,
 // phone and SMS, ads, live Stripe, domain purchases, the platform-wide
 // DAILY_CAPS, and the totals per company (apps, repos, secrets).
 //
