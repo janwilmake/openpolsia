@@ -275,7 +275,11 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
     // keeps working) names the app's main address as canonical, once that
     // one is active; a preview domain: noindex
     const main = domain.is_primary ? null : (await activeOwnDomains(env.DB, company.id))[t.app]?.[t.env];
-    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, main || hostname) };
+    // x and www.x: a page load on the one that isn't main goes on to the
+    // main one (AppEdge.serve, as from an openpolsia.app address: GET and
+    // HEAD navigations, 301); every other request is served here
+    const twin = main && (main === "www." + hostname || hostname === "www." + main) ? main : null;
+    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...(twin ? { ownHost: twin } : {}), ...seoTarget(company, hostname, "", t.env, main || hostname) };
   }
   return null;
 }

@@ -68,8 +68,9 @@ export interface AppTarget {
   /** How the host was resolved ("custom-domain" previews need no token) */
   via: "subdomain" | "app-host" | "custom-domain";
   /** An openpolsia.app address whose app environment has an active own
-   *  domain: visitors are sent there (app-address.ts; a preview only with
-   *  its token) */
+   *  domain, or x or www.x of an app environment whose main address is the
+   *  other one: visitors are sent there (app-address.ts; a preview only
+   *  with its token) */
   ownHost?: string;
   /** A live app's address for search engines (an origin): its own domain,
    *  else its host on the company's brand's apps domain. Answers on another

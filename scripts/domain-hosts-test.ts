@@ -6,7 +6,10 @@
 // main, removing the main one makes the oldest other one main, the panel's
 // "change" replaces only the main one, a hostname of another company can't
 // be taken, one of another app of the company moves there with the move
-// tool, and the migration on rows from before it.
+// tool, and the migration on rows from before it. x and www.x on one app:
+// a page load on the one that isn't main goes on to the main one (301),
+// any other method is served; setupDomain adds www.x next to x and x next
+// to www.x; a bare domain sent on to www (domain_alias) stays as it was.
 // Nothing live: Cloudflare's API is faked (any other request fails the
 // test); Node's SQLite stands in for D1, with every migration applied;
 // worker apps run in the fake loader (scripts/app-fakes.ts).
@@ -17,9 +20,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { connectDomain, getTargetDomain, getTargetDomains, releaseDomain, removeAppDomain } from "../src/capabilities/domains/domains";
-import { connectAppDomain } from "../src/capabilities/domains/domain-setup";
+import { connectAppDomain, setupDomain } from "../src/capabilities/domains/domain-setup";
 import { activeOwnDomains, ownDomainHosts } from "../src/capabilities/hosting/app-address";
 import { runMoveTool } from "../src/mcp/mcp-move";
+import { appEdge } from "../src/capabilities/hosting/app-edge";
 import { edgeControlOf, fakeCompany, hostControlOf } from "./app-fakes";
 
 let passed = 0;
@@ -90,11 +94,17 @@ const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(.
 // ---------- Cloudflare for SaaS, faked: every hostname active at once ----------
 
 const cf = { hostnames: new Map<string, string>(), calls: [] as string[], n: 0 };
+const CF_ZONES = new Set(["twin-co.com", "wwwfirst-co.com", "alias-co.com"]);
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const req = new Request(input as any, init);
   const u = new URL(req.url);
-  // DNS-over-HTTPS: nothing (no record anywhere)
-  if (u.hostname === "cloudflare-dns.com" || u.hostname === "dns.google") return Response.json({ Status: 0, Answer: [] });
+  // DNS-over-HTTPS: nothing (no record anywhere), but Cloudflare's
+  // nameservers for the zones in CF_ZONES (their bare domain can point to us)
+  if (u.hostname === "cloudflare-dns.com" || u.hostname === "dns.google") {
+    const name = u.searchParams.get("name") || "";
+    if (u.searchParams.get("type") === "NS" && CF_ZONES.has(name)) return Response.json({ Status: 0, Answer: [{ name, type: 2, data: "ada.ns.cloudflare.com." }] });
+    return Response.json({ Status: 0, Answer: [] });
+  }
   if (u.hostname !== "api.cloudflare.com") throw new Error("unexpected fetch: " + u.hostname);
   const path = u.pathname.replace("/client/v4", "");
   cf.calls.push(`${req.method} ${path}`);
@@ -267,6 +277,136 @@ await test("a hostname of another company can't be taken (connect, also as prima
   assert.equal(other.ok, false);
   assert.match((other as any).error, /already connected to the app voice\. Remove it there first, or move it to site without downtime \(the move tool/);
   assert.deepEqual(q(db, `SELECT company_id, app_name, is_primary FROM custom_domain`), [{ company_id: "c1", app_name: "voice", is_primary: 1 }]);
+});
+
+/** The worker's env with the echo app "voice" live (fakeCompany) */
+async function liveVoice(d1: D1Database) {
+  const c = fakeCompany({ companyId: "c1" });
+  c.write("apps/voice/index.js", ECHO);
+  assert.equal((await c.apps.deploy({ name: "voice", goLive: true }, "acme")).error, undefined);
+  const env = envOf(d1, { LOADER: c.workerEnv.LOADER, APP_HOST: c.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), ...edgeControlOf(c.apps) }) } });
+  return { c, env };
+}
+const hit = (url: string, init: RequestInit, env: any) => worker.fetch(new Request(url, { redirect: "manual", ...init }), env, ctx);
+/** The edge keeps a host's target 10 s (app-edge.ts hostMs): forgotten after a change here */
+const forgetHosts = () => (appEdge as any).hosts.clear();
+
+await test("x and www.x on one app, x main: GET and HEAD page loads on www.x are a 301 to x (path and query kept, as from an openpolsia.app address); a POST, PUT, DELETE, an API call (Authorization) or a page's fetch there is served; x serves; once www.x is main, x goes on to www.x the same way", async () => {
+  const { db, d1 } = freshDb();
+  const { c, env } = await liveVoice(d1);
+  try {
+    assert.equal((await connect(env, "c1", "voice-co.com", { app: "voice", env: "production" })).ok, true);
+    assert.equal((await connect(env, "c1", "www.voice-co.com", { app: "voice", env: "production" })).ok, true);
+    assert.deepEqual(main(db, "voice"), ["voice-co.com"]);
+    for (const method of ["GET", "HEAD"]) {
+      const r = await hit("https://www.voice-co.com/calls/1?x=1&y=2", { method }, env);
+      assert.equal(r.status, 301, method);
+      assert.equal(r.headers.get("location"), "https://voice-co.com/calls/1?x=1&y=2", method);
+      assert.equal(r.headers.get("cache-control"), "public, max-age=300", method);
+    }
+    for (const headers of [{ authorization: "Bearer k" }, { "sec-fetch-mode": "cors", origin: "https://voice-co.com" }]) {
+      const r = await hit("https://www.voice-co.com/api/me", { headers }, env);
+      assert.equal(r.status, 200, `GET with ${Object.keys(headers)[0]}: served`);
+    }
+    assert.equal((await hit("https://www.voice-co.com/", { headers: { "sec-fetch-mode": "navigate" } }, env)).status, 301, "a browser's navigation");
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      const r = await hit("https://www.voice-co.com/hooks/inbound?k=1", { method, body: method === "DELETE" ? undefined : '{"a":1}' }, env);
+      assert.equal(r.status, 200, `${method}: served, not redirected`);
+      assert.equal(((await r.json()) as any).url, "https://www.voice-co.com/hooks/inbound?k=1");
+    }
+    const bare = await hit("https://voice-co.com/calls?x=1", {}, env);
+    assert.equal(bare.status, 200, "the main address serves");
+    assert.deepEqual(await bare.json(), { app: "voice", url: "https://voice-co.com/calls?x=1", method: "GET", body: null });
+    // The main one not live: www.x serves (no redirect to a dead host)
+    db.prepare(`UPDATE custom_domain SET status = 'pending', ssl_status = 'pending_validation' WHERE hostname = 'voice-co.com'`).run();
+    forgetHosts();
+    assert.equal((await hit("https://www.voice-co.com/", {}, env)).status, 200, "main not live: served");
+    db.prepare(`UPDATE custom_domain SET status = 'active', ssl_status = 'active' WHERE hostname = 'voice-co.com'`).run();
+    forgetHosts();
+    // www.x made main: the bare domain goes on to it
+    assert.equal((await connect(env, "c1", "www.voice-co.com", { app: "voice", env: "production" }, { primary: true })).ok, true);
+    assert.deepEqual(main(db, "voice"), ["www.voice-co.com"]);
+    forgetHosts();
+    const toWww = await hit("https://voice-co.com/a/b?c=d", {}, env);
+    assert.equal(toWww.status, 301);
+    assert.equal(toWww.headers.get("location"), "https://www.voice-co.com/a/b?c=d");
+    const post = await hit("https://voice-co.com/hooks", { method: "POST", body: "x" }, env);
+    assert.equal(post.status, 200, "POST on the bare domain: served");
+    assert.equal(((await post.json()) as any).body, "x");
+    assert.equal((await hit("https://www.voice-co.com/a", {}, env)).status, 200);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("only x and www.x: an app with one hostname, and two that aren't each other's www (api.x next to x), serve every method as before", async () => {
+  const { d1 } = freshDb();
+  const { c, env } = await liveVoice(d1);
+  try {
+    assert.equal((await connect(env, "c1", "solo-co.com", { app: "voice", env: "production" })).ok, true);
+    const solo = await hit("https://solo-co.com/p?q=1", {}, env);
+    assert.equal(solo.status, 200);
+    assert.equal(solo.headers.get("location"), null);
+    assert.equal((await hit("https://solo-co.com/p", { method: "POST", body: "x" }, env)).status, 200);
+    assert.equal((await connect(env, "c1", "api.solo-co.com", { app: "voice", env: "production" })).ok, true);
+    assert.equal((await connect(env, "c1", "www.api.other-co.com", { app: "voice", env: "production" })).ok, true);
+    for (const host of ["api.solo-co.com", "www.api.other-co.com"]) assert.equal((await hit(`https://${host}/p`, {}, env)).status, 200, host);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a bare domain sent on to www (domain_alias): unchanged, a 302 to www for every method, path and query kept", async () => {
+  const { db, d1 } = freshDb();
+  const { c, env } = await liveVoice(d1);
+  try {
+    assert.equal((await connect(env, "c1", "www.alias-old.com", { app: "voice", env: "production" })).ok, true);
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, cf_id, status, ssl_status, created_at, updated_at) VALUES ('alias-old.com', 'www.alias-old.com', 'c1', ?, 'ch_alias', 'active', 'active', ?, ?)`).run(now, now, now);
+    for (const method of ["GET", "POST"]) {
+      const r = await hit("https://alias-old.com/p/q?r=1", { method, body: method === "POST" ? "x" : undefined }, env);
+      assert.equal(r.status, 302, method);
+      assert.equal(r.headers.get("location"), "https://www.alias-old.com/p/q?r=1");
+    }
+    assert.equal((await hit("https://www.alias-old.com/p", {}, env)).status, 200, "www, the only address: served");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("setupDomain: www.x next to an app's x (the bare domain's own row stays, no alias made), x next to www.x; a bare domain that is www's alias already stays its alias", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const rows = (zone: string) => q(db, `SELECT hostname, app_name, is_primary FROM custom_domain WHERE hostname IN (?, ?) ORDER BY hostname`, zone, "www." + zone);
+  const aliases = () => q(db, `SELECT hostname, primary_hostname FROM domain_alias ORDER BY hostname`);
+  // x first (bare only), then www.x as the tool's defaults send it (www and bare ticked)
+  const bare = await setupDomain(env, "c1", "voice", "twin-co.com", { bare: true });
+  assert.equal(bare.ok, true, JSON.stringify(bare));
+  assert.deepEqual((bare as any).errors, []);
+  const www = await setupDomain(env, "c1", "voice", "twin-co.com", { www: true, bare: true });
+  assert.equal(www.ok, true, JSON.stringify(www));
+  assert.deepEqual((www as any).errors, [], "not refused as already connected");
+  assert.deepEqual(rows("twin-co.com"), [
+    { hostname: "twin-co.com", app_name: "voice", is_primary: 1 },
+    { hostname: "www.twin-co.com", app_name: "voice", is_primary: null }
+  ]);
+  assert.deepEqual(aliases(), [], "the bare domain keeps its own row");
+  // www.x first (www only), then x
+  assert.equal((await setupDomain(env, "c1", "shop", "wwwfirst-co.com", { www: true })).ok, true);
+  const then = await setupDomain(env, "c1", "shop", "wwwfirst-co.com", { bare: true });
+  assert.equal(then.ok, true, JSON.stringify(then));
+  assert.deepEqual((then as any).errors, []);
+  assert.deepEqual(rows("wwwfirst-co.com"), [
+    { hostname: "www.wwwfirst-co.com", app_name: "shop", is_primary: 1 },
+    { hostname: "wwwfirst-co.com", app_name: "shop", is_primary: null }
+  ]);
+  // www.x with x as its alias (the usual set-up): x stays the alias
+  assert.equal((await setupDomain(env, "c1", "crm", "alias-co.com", { www: true, bare: true })).ok, true);
+  assert.deepEqual(aliases(), [{ hostname: "alias-co.com", primary_hostname: "www.alias-co.com" }]);
+  const again = await setupDomain(env, "c1", "crm", "alias-co.com", { bare: true });
+  assert.match(((again as any).errors || []).join(" "), /alias-co\.com already sends visitors to www\.alias-co\.com/);
+  assert.deepEqual(rows("alias-co.com"), [{ hostname: "www.alias-co.com", app_name: "crm", is_primary: 1 }]);
+  assert.deepEqual(aliases(), [{ hostname: "alias-co.com", primary_hostname: "www.alias-co.com" }]);
 });
 
 // The move tool's half in the company DOs: only what the domain kind asks
