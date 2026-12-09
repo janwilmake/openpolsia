@@ -156,12 +156,16 @@ ul.rows{list-style:none}
 .doms{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;min-width:0}
 .doms a{color:var(--forest);overflow-wrap:anywhere}
 .doms .dim,.doms .dim a{color:var(--muted)}
-.addr{display:grid;gap:2px;min-width:0}
 .doms .to{display:inline-block;color:var(--muted)}
 .runs{color:var(--muted);font-size:14px;min-width:0;overflow-wrap:anywhere}
 .runs a{color:var(--forest)}
-.repos a,.apps a{color:var(--ink)}
-.repos svg,.apps svg{width:14px;height:14px;color:var(--muted);flex:none;align-self:center}
+.doms .rp{display:inline-flex;align-items:center;gap:4px}
+.doms .rp a{color:var(--ink)}
+.doms svg{width:13px;height:13px;color:var(--muted);flex:none}
+.doms .ri{display:inline-flex;margin-left:4px;vertical-align:-1px}
+.dn{position:relative;display:inline-flex;align-items:center;gap:2px;margin-left:5px;color:var(--muted);font-size:12px;cursor:default;vertical-align:-1px}
+.dn .pop{display:none;position:absolute;left:0;top:100%;z-index:5;gap:2px;padding:6px 10px;background:var(--card);border:1px solid var(--rule);border-radius:10px;white-space:nowrap;font-size:14px;box-shadow:0 4px 14px rgba(0,0,0,.08)}
+.dn:hover .pop,.dn:focus-within .pop{display:grid}
 .rows.adr li{flex-wrap:wrap}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -190,8 +194,8 @@ ${ACCOUNT_NAV_CSS}${ALSO_CSS}`;
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
 
-/** An app (four tiles) */
-const APP_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-label="Apps" role="img"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>`;
+/** Own domains (a globe) */
+const DOMAIN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>`;
 
 const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
 
@@ -242,26 +246,85 @@ function people(c: OverviewCompany): string {
   return `<span class="ppl">${c.people.slice(0, MAX_FACES).map((p) => avatar(p)).join("")}${more > 0 ? `<span class="more">+${more}</span>` : ""}</span>`;
 }
 
-/** A company's row on /dashboard: its live own domains (the website's
- *  first), each pending one (dim, to the company's page) with where its
- *  app runs meanwhile, else its apps-domain address; its parked domains
- *  (dim, to the domains bought here for the owner, else the company's
- *  page) with when they renew; its live apps; its repos. */
-function companyRow(c: OverviewCompany): string {
-  const live = c.domains.filter((d) => d.live && d.env === "production");
-  const pending = c.domains.filter((d) => !d.live && d.runsAt);
-  const doms =
-    live.length || pending.length
-      ? live.map((d) => ext(d.hostname)).join("") +
-        pending.map((d) => `<span><a class="dim" href="${companyPath(c.id)}" title="Pending">${escapeHtml(d.hostname)}</a> <span class="to">→ ${extUrl(d.runsAt!)}</span></span>`).join("")
-      : `<span class="dim">${ext(c.appsHost)}</span>`;
+/** One entry of a company's list on /dashboard: an app (the website too),
+ *  a repo without an app, or a domain without an app (parked) */
+type Entry = { key: string; html: string };
+
+const newTab = (href: string) => (href.startsWith("/") ? "" : ' target="_blank" rel="noopener"');
+/** A to Z by what is shown (code points, lower case: the same everywhere) */
+const byText = (a: string, b: string) => (a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0);
+const link = (href: string, text: string, attrs = "") => `<a${attrs} href="${escapeHtml(href)}"${newTab(href)}>${escapeHtml(text)}</a>`;
+
+/** An app's own domains (production) as shown: www.x and x together (x
+ *  sent on to www.x: its alias) as x; each live (to its live address, x
+ *  before www.x) or pending */
+function domainGroups(c: OverviewCompany, app: string): { label: string; href: string | null }[] {
+  const groups = new Map<string, OverviewDomain[]>();
+  for (const d of c.domains) {
+    if (d.app !== app || d.env !== "production") continue;
+    const key = d.hostname.replace(/^www\./, "");
+    groups.set(key, [...(groups.get(key) || []), d]);
+  }
+  return [...groups]
+    .map(([key, ds]) => {
+      const live = ds.filter((d) => d.live).sort((a, b) => a.hostname.length - b.hostname.length)[0];
+      return { label: ds.length > 1 || ds.some((d) => d.alias === key) ? key : ds[0].hostname, href: live ? `https://${live.hostname}` : null };
+    })
+    .sort((a, b) => byText(a.label, b.label));
+}
+
+/** A company's apps (the website first), its repos without an app and its
+ *  parked domains, as one list A to Z by what each shows. An app with no
+ *  own domain: its name, to its apps-domain address (only a preview: to the
+ *  preview, dim). One domain (www and the bare one count as one): the
+ *  domain, to its live address (pending: dim, to where the app runs
+ *  meanwhile). More: the name with a domain count that lists them on
+ *  hover. Each repo of an app: a small icon after it. A domain of an app
+ *  not listed: its own entry, dim. */
+function companyEntries(c: OverviewCompany): Entry[] {
+  const apps = [{ name: "site", home: `https://${c.appsHost}`, live: true }, ...c.apps.filter((a) => a.name !== "site")];
+  const shown = new Set(apps.map((a) => a.name));
+  const entries: Entry[] = apps.map((a) => {
+    const groups = domainGroups(c, a.name);
+    const repos = c.repos
+      .filter((r) => r.app === a.name)
+      .map((r) => `<a class="ri" href="${escapeHtml(r.url)}" target="_blank" rel="noopener" title="${escapeHtml(r.name)}" aria-label="Repo ${escapeHtml(r.name)}">${REPO_ICON}</a>`)
+      .join("");
+    const preview = a.live ? "" : ' class="dim" title="Preview"';
+    if (groups.length === 1) {
+      const g = groups[0];
+      return { key: g.label, html: `<span>${g.href ? link(g.href, g.label) : link(a.home, g.label, a.live ? ' class="dim" title="Pending"' : preview)}${repos}</span>` };
+    }
+    if (!groups.length) return { key: a.name, html: `<span>${link(a.home, a.name, preview)}${repos}</span>` };
+    const first = groups.find((g) => g.href);
+    const list = groups.map((g) => (g.href ? link(g.href, g.label) : link(a.home, g.label, ' class="dim" title="Pending"'))).join("");
+    return {
+      key: a.name,
+      html: `<span>${link(first?.href || a.home, a.name, first || a.live ? "" : preview)}<span class="dn" tabindex="0" aria-label="${groups.length} domains">${DOMAIN_ICON}${groups.length}<span class="pop">${list}</span></span>${repos}</span>`
+    };
+  });
+  for (const r of c.repos) {
+    if (r.app && shown.has(r.app)) continue;
+    entries.push({ key: r.name, html: `<span class="rp">${REPO_ICON}${link(r.url, r.name)}</span>` });
+  }
+  // Own domains of an app not listed (turned off, not live, not indexed
+  // yet): each its own entry, dim, to the company's page
+  for (const app of new Set(c.domains.filter((d) => d.env === "production" && !shown.has(d.app)).map((d) => d.app))) {
+    for (const g of domainGroups(c, app)) entries.push({ key: g.label, html: `<span><a class="dim" href="${companyPath(c.id)}" title="No live app">${escapeHtml(g.label)}</a></span>` });
+  }
   const parkedTo = c.role === "owner" ? `${companyPath(c.id)}/domains` : companyPath(c.id);
-  const parked = c.parked
-    .map((p) => `<span><a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}</span>`)
-    .join("");
-  const apps = c.apps.length ? `<span class="doms apps">${APP_ICON}${c.apps.map((a) => `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${escapeHtml(a.name)}</a>`).join("")}</span>` : "";
-  const repos = c.repos.length ? `<span class="doms repos">${REPO_ICON}${c.repos.map((r) => `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.name)}</a>`).join("")}</span>` : "";
-  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="addr"><span class="doms">${doms}${parked}</span>${apps}${repos}</span></li>`;
+  for (const p of c.parked) {
+    entries.push({ key: p.domain, html: `<span><a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}</span>` });
+  }
+  return entries.sort((a, b) => byText(a.key, b.key));
+}
+
+/** A company's row on /dashboard: its name, role and people, then its
+ *  one list (companyEntries). */
+function companyRow(c: OverviewCompany): string {
+  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
+    .map((e) => e.html)
+    .join("")}</span></li>`;
 }
 
 function siteFooter(brand: Brand): string {
@@ -321,7 +384,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   const own = c.domains
     .map(
       (d) =>
-        `<li><span class="name">${d.live ? ext(d.hostname) : escapeHtml(d.hostname)}</span>${d.runsAt ? `<span class="runs">→ ${extUrl(d.runsAt)}</span>` : ""}<span class="end">${appLabel(d)} <span class="pill${d.live ? "" : " off"}">${d.live ? "Live" : "Pending"}</span>${
+        `<li><span class="name">${d.live ? ext(d.hostname) : escapeHtml(d.hostname)}</span>${!d.live && d.runsAt ? `<span class="runs">→ ${extUrl(d.runsAt)}</span>` : ""}<span class="end">${appLabel(d)} <span class="pill${d.live ? "" : " off"}">${d.live ? "Live" : "Pending"}</span>${
           admin ? `<a href="${domainPagePath(c.id, d.app)}">Settings</a>` : ""
         }</span></li>`
     )
@@ -339,7 +402,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     .join("")}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
     c.apps.length
       ? `<div class="card"><h2>Apps</h2><ul class="rows">${c.apps
-          .map((a) => `<li><a class="name" href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${escapeHtml(a.name)}</a><span class="end">${escapeHtml(a.url.replace(/^https:\/\//, ""))}</span></li>`)
+          .map((a) => `<li>${link(a.url, a.name, ' class="name"')}<span class="end">${a.live ? escapeHtml(a.url.replace(/^https:\/\//, "")) : "preview"}</span></li>`)
           .join("")}</ul></div>`
       : ""
   }${

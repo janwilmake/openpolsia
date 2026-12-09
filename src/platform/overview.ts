@@ -2,7 +2,8 @@
 // every company they own or are a member of (members.ts accessSql, as
 // listCompanies), with its own domains, the domains it holds without an
 // app on them (parked: bought or imported, domain-sales.ts), its repos and
-// its live apps (the names the DO keeps in D1: repo-index.ts), and its
+// its apps (live, or only a preview: the names the DO keeps in D1 with
+// each repo's app, repo-index.ts), and its
 // people (the owner and the members, with their pictures: only of
 // companies the user is in).
 // Two D1 reads for the whole account, nothing from the company DOs: fast
@@ -20,6 +21,9 @@ export interface OverviewDomain {
   env: "production" | "preview";
   /** Hostname and certificate active at Cloudflare (app-address.ts activeOwnDomains) */
   live: boolean;
+  /** The bare domain sent on to it (domain_alias: www.example.com's
+   *  example.com), if any */
+  alias: string | null;
   /** Not live yet: where the app runs meanwhile (its address on the apps
    *  domain, app-address.ts platformAppUrl). Null for a preview, whose
    *  address has a secret token kept in the DO. */
@@ -48,15 +52,27 @@ export interface OverviewRepo {
   name: string;
   /** Its page on the brand's site (as listRepos' "page") */
   url: string;
+  /** The app whose folder it mirrors ("site": the website), if any */
+  app: string | null;
 }
 
-/** An app with a live version (not turned off, not the website) */
+/** An app with a live version or only a preview (not turned off, not the
+ *  website) */
 export interface OverviewApp {
   name: string;
   /** Its live address: its own domain when live, else its address on the
-   *  apps domain (app-address.ts platformAppUrl) */
+   *  apps domain (app-address.ts platformAppUrl); only a preview: its
+   *  preview link (appPreviewPath) */
   url: string;
+  /** Its address on the apps domain; only a preview: its preview link */
+  home: string;
+  /** A live version (else only a preview) */
+  live: boolean;
 }
+
+/** An app's preview, for the signed-in people of its company: the worker
+ *  sends them on to its address, which holds a token kept in the DO. */
+export const appPreviewPath = (companyId: string, app: string) => `/dashboard/app/${encodeURIComponent(companyId)}/${encodeURIComponent(app)}/preview`;
 
 export interface OverviewCompany {
   id: string;
@@ -104,6 +120,7 @@ type DomainRow = {
   env: string | null;
   status: string | null;
   ssl_status: string | null;
+  alias?: string | null;
   parked?: number | null;
   ends?: string | null;
   renews?: number | null;
@@ -126,7 +143,7 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
         const app = d.app_name || "site";
         const env = d.env === "preview" ? ("preview" as const) : ("production" as const);
         const live = isLive(d);
-        return { hostname: d.hostname, app, env, live, runsAt: live || env === "preview" ? null : platformAppUrl(app, c.slug, env, null, brand.appsDomain) };
+        return { hostname: d.hostname, app, env, live, alias: d.alias || null, runsAt: live || env === "preview" ? null : platformAppUrl(app, c.slug, env, null, brand.appsDomain) };
       })
       // Live first, the website first, then by name
       .sort((a, b) => Number(b.live) - Number(a.live) || Number(b.app === "site") - Number(a.app === "site") || a.hostname.localeCompare(b.hostname)),
@@ -134,30 +151,39 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
       .filter((d) => d.company_id === c.id && d.parked)
       .map((d) => ({ domain: d.hostname, ends: d.ends ? String(d.ends).slice(0, 10) : null, renews: !!d.renews }))
       .sort((a, b) => a.domain.localeCompare(b.domain)),
+    // "<name>><app>" each (REPOS)
     repos: (c.repos || "")
       .split(" ")
       .filter(Boolean)
-      .sort()
-      .map((name) => ({ name, url: repoPageUrl(c.slug, name, brand.siteDomain) })),
+      .map((r) => {
+        const [name, app] = r.split(">");
+        return { name, url: repoPageUrl(c.slug, name, brand.siteDomain), app: app || null };
+      })
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+    // "<name>", "<name>?" with only a preview (APPS)
     apps: (c.apps || "")
       .split(" ")
       .filter(Boolean)
       .sort()
-      .map((name) => {
+      .map((a) => {
+        const live = !a.endsWith("?");
+        const name = live ? a : a.slice(0, -1);
+        if (!live) return { name, url: appPreviewPath(c.id, name), home: appPreviewPath(c.id, name), live };
+        const home = platformAppUrl(name, c.slug, "production", null, brand.appsDomain);
         const own = rows.filter((d) => d.company_id === c.id && !d.parked && d.app_name === name && d.env !== "preview" && isLive(d)).sort((a, b) => a.hostname.localeCompare(b.hostname))[0];
-        return { name, url: own ? `https://${own.hostname}` : platformAppUrl(name, c.slug, "production", null, brand.appsDomain) };
+        return { name, url: own ? `https://${own.hostname}` : home, home, live };
       }),
     people: peopleOf(c.people)
   };
 }
 
-/** The company's repo names in one column, space-separated (a repo name
- *  has no space: repos.ts normalizeRepoName) */
-const REPOS = `(SELECT group_concat(r.name, ' ') FROM company_repo r WHERE r.company_id = c.id) AS repos`;
+/** The company's repos in one column, space-separated, each "<name>><app>"
+ *  (a repo or app name has no space or ">": repos.ts normalizeRepoName,
+ *  apps.ts validAppName) */
+const REPOS = `(SELECT group_concat(r.name || '>' || COALESCE(r.app, ''), ' ') FROM company_repo r WHERE r.company_id = c.id) AS repos`;
 
-/** Its live apps' names the same way (an app name has no space: apps.ts
- *  validAppName) */
-const APPS = `(SELECT group_concat(a.name, ' ') FROM company_app a WHERE a.company_id = c.id) AS apps`;
+/** Its apps' names the same way, "?" after one with only a preview */
+const APPS = `(SELECT group_concat(a.name || CASE WHEN a.live = 0 THEN '?' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id) AS apps`;
 
 /** The company's people in one column (JSON): its owner and its members */
 const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', u.id = c.user_id)) FROM "user" u
@@ -165,13 +191,13 @@ const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 
 /** Without the members table (members.ts withMembers): the owner */
 const OWNER_ONLY = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', 1)) FROM "user" u WHERE u.id = c.user_id) AS people`;
 
-const DOMAIN_COLUMNS = `d.company_id, d.hostname, d.app_name, d.env, d.status, d.ssl_status, 0 AS parked, NULL AS ends, NULL AS renews`;
+const DOMAIN_COLUMNS = `d.company_id, d.hostname, d.app_name, d.env, d.status, d.ssl_status, (SELECT a.hostname FROM domain_alias a WHERE a.primary_hostname = d.hostname) AS alias, 0 AS parked, NULL AS ends, NULL AS renews`;
 
 /** The held domains without an app, in the same read (UNION ALL): bought
  *  or imported (registered, not the Registrar's sandbox), with no own
  *  domain of the company in its zone (www.x or x) and no "*" on it.
  *  `where` limits the companies (c). */
-const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NULL, NULL, 1, g.expires_at, (g.auto_renew = 1 AND g.auto_renew_off_at IS NULL)
+const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NULL, NULL, NULL, 1, g.expires_at, (g.auto_renew = 1 AND g.auto_renew_off_at IS NULL)
   FROM domain_registration g JOIN "company" c ON c.id = g.company_id
   WHERE ${where} AND g.state = 'registered' AND g.sandbox = 0
     AND NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = g.company_id AND (o.hostname = g.domain OR substr(o.hostname, -length(g.domain) - 1) = '.' || g.domain))

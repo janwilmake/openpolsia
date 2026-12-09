@@ -820,6 +820,29 @@ const worker = {
     // /dashboard/:id/domain is the domain page: Connect with Cloudflare
     // comes back there (its result, the question whether to replace a DNS
     // record, email on the domain; domain-routes.ts) ---
+    // --- An app's preview from /dashboard (overview.ts appPreviewPath): its
+    // address holds a token kept in the company DO, so the link is ours;
+    // anyone in the company (members.ts) is sent on to it ---
+    const previewMatch = url.pathname.match(/^\/dashboard\/app\/([^/]+)\/([^/]+)\/preview$/);
+    if (previewMatch && (request.method === "GET" || request.method === "HEAD")) {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
+      const dec = (v: string) => {
+        try {
+          return decodeURIComponent(v);
+        } catch {
+          return "";
+        }
+      };
+      const companyId = dec(previewMatch[1]);
+      const company = await companyWithRole(env.DB, companyId, session.user.id, "member", "c.id");
+      if (!company) return new Response("Not found", { status: 404 });
+      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appPreviewUrl(name: string): Promise<string | null> };
+      const to = await stub.appPreviewUrl(dec(previewMatch[2])).catch(() => null);
+      if (!to) return Response.redirect(url.origin + "/dashboard/" + encodeURIComponent(companyId), 302);
+      return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+    }
+
     const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain))?)?\/?$/);
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
