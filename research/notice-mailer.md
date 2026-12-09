@@ -56,7 +56,7 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 
 ## The notice: terms-2027-02 (approved by Jan 8 Dec 2026)
 
-Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are now free" (it goes out days later), `[new terms link]` filled with the brand's link, and one sentence added to the first bullet by Jan's decision of 8 Dec ("Credit you add stays valid for 12 months.": wallet credit 12 months, credit from before 1 Feb 2027 counted from then; `wallet.ts` WALLET.validMonths, validFrom). The new terms and privacy page are version `2027-02-01` (`public/terms-2027-02-01.html`, `public/privacy-2027-02-01.html`; readable at `/terms/2027-02-01` and `/privacy/2027-02-01` on both brands now, and served as `/terms` and `/privacy` from 1 Feb 2027, 00:00 UTC: `terms-versions.ts` SCHEDULED_VERSIONS). Effective date: 1 February 2027.
+Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are now free" (it goes out days later), `[new terms link]` filled with the brand's link, and one sentence added to the first bullet by Jan's decision of 8 Dec ("Credit you add stays valid for 12 months.": wallet credit 12 months, credit from before 1 Feb 2027 counted from then; `wallet.ts` WALLET.validMonths, validFrom). The new terms and privacy page are version `2027-02-01-b` (`public/terms-2027-02-01-b.html`, `public/privacy-2027-02-01-b.html`; readable at `/terms/2027-02-01-b` and `/privacy/2027-02-01-b` on both brands now, and served as `/terms` and `/privacy` from 1 Feb 2027, 00:00 UTC: `terms-versions.ts` SCHEDULED_VERSIONS). Effective date: 1 February 2027. It is `2027-02-01` (published 8 Dec, still readable, never in force) plus sign-in by Google, Microsoft or an emailed link (#387); the link in the notice changed with it.
 
 The plan sentence: `{{#if paid}}` is an active subscription (it paid for its period: pricing v3 credits it, `v3-subscribers.ts`) and carries the credit; a live subscription that isn't paid (past due, unpaid, incomplete, paused) gets the same sentence without the credit (`{{#if unpaid}}`): v3 cancels it at the period's end but credits nothing.
 
@@ -77,7 +77,7 @@ Your Company plan stops at the end of the period that runs on 1 February 2027. N
 {{/if}}{{#if unpaid}}
 Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that.
 {{/if}}
-The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using {{brand}} after that date means you accept them.
+The new terms: https://{{site}}/terms/2027-02-01-b. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using {{brand}} after that date means you accept them.
 
 Questions? Just reply.
 

@@ -28,6 +28,8 @@ import termsPageHTML from "../../public/terms.html";
 import privacyPageHTML from "../../public/privacy.html";
 import terms20270201HTML from "../../public/terms-2027-02-01.html";
 import privacy20270201HTML from "../../public/privacy-2027-02-01.html";
+import terms20270201bHTML from "../../public/terms-2027-02-01-b.html";
+import privacy20270201bHTML from "../../public/privacy-2027-02-01-b.html";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import type { Env } from "./types";
@@ -40,16 +42,20 @@ export type LegalPage = "terms" | "privacy";
  *  final text (no markers or blocks: nothing from env or the date), so they
  *  render the same before and after it. Publish one with its texts as /terms/<id>
  *  and /privacy/<id> render them for OpenPolsia (POST /admin/api/terms):
- *  from effectiveAt the live hashes match it. */
+ *  from effectiveAt the live hashes match it. A published text never
+ *  changes: a fix is a new id (2027-02-01-b); at the same effectiveAt the
+ *  higher id wins, as in versionInForce. */
 export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; terms: string; privacy: string }[] = [
   // Pricing v3's billing part, the flat fee, ads, Wilmake B.V. instead of W (the notice terms-2027-02)
-  { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML }
+  { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML },
+  // The same, with sign-in by Google, Microsoft or an emailed link (#387)
+  { id: "2027-02-01-b", effectiveAt: "2027-02-01T00:00:00Z", terms: terms20270201bHTML, privacy: privacy20270201bHTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled
  *  version that took effect, else public/<page>.html. */
 export function legalPageAt(page: LegalPage, now = Date.now()): string {
-  const v = SCHEDULED_VERSIONS.filter((x) => Date.parse(x.effectiveAt) <= now).sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt))[0];
+  const v = SCHEDULED_VERSIONS.filter((x) => Date.parse(x.effectiveAt) <= now).sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt) || (b.id > a.id ? 1 : -1))[0];
   return v ? v[page] : page === "terms" ? termsPageHTML : privacyPageHTML;
 }
 
