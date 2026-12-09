@@ -39,6 +39,7 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 let queries = 0;
 let dbDown = false;
 const stmt = (q: string, args: unknown[] = []): any => ({

@@ -99,6 +99,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, task_credits INTEGER DEFAULT 50, tasks_used INTEGER DEFAULT 0, subscription_status TEXT DEFAULT 'none',
@@ -823,6 +824,9 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
     ownDomains: async () => ({}),
     knownOwnDomains: () => ({}),
     stripe: {},
+    // No bulk import running (import-jobs.ts)
+    importJobTick: async () => {},
+    importJobNextAt: () => null,
     // No newsletter being sent (newsletter.ts)
     newsletter: { tick: async () => {}, nextAt: () => null }
   };

@@ -253,6 +253,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, task_credits INTEGER DEFAULT 50, tasks_used INTEGER DEFAULT 0, subscription_status TEXT DEFAULT 'none',
@@ -3141,6 +3142,7 @@ await test("pruneSessions: sign-in sessions a week past their end are deleted, o
 await test("migration 0042 revokes every grant made before it (consented for one company): tokens and unused codes go", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
   db.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT, active INTEGER);`);
   for (const m of ["0038_mcp.sql", "0075_mcp_refresh_grace.sql", "0039_mcp_upload.sql", "0041_mcp_secret_link.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
   const grant = (id: string, revoked: string | null) =>
