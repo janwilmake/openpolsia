@@ -54,6 +54,7 @@ export default withFirmkitMove({
       const n = Number(u.searchParams.get("n") || 5);
       for (let i = 0; i < n; i++) await env.MEDIA.put("docs/" + String(i).padStart(3, "0") + ".txt", "doc " + i);
       await env.MEDIA.put("img/a b+é.bin", new Uint8Array([0, 1, 2, 255]), { httpMetadata: { contentType: "image/png", cacheControl: "max-age=60" }, customMetadata: { owner: "ann" } });
+      if (u.searchParams.get("big")) await env.MEDIA.put("big/x.bin", new Uint8Array(3000).fill(7));
       for (let i = 0; i < n; i++) await env.CACHE.put("k" + String(i).padStart(3, "0"), "v" + i);
       await env.CACHE.put("bin", new Uint8Array([0, 200, 255]), { metadata: { m: 1 }, expiration: Math.floor(Date.now() / 1000) + 3600 });
       return new Response("seeded");
@@ -137,7 +138,7 @@ async function exportAll(w, ref, maxBytes = 10000) {
 const link = (origin, slug = "a".repeat(43)) => `${origin}/mcp/secret/opsl_${slug}`;
 
 test("the package: its exports, withFirmkitMove keeps the other handlers", async () => {
-  assert.equal(FIRMKIT_MOVE_VERSION, "1.3.0");
+  assert.equal(FIRMKIT_MOVE_VERSION, "1.4.0");
   assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, FIRMKIT_MOVE_VERSION, "the package's version is the kit's");
   assert.deepEqual([...FIRMKIT_ORIGINS], ["https://firmkit.cc", "https://openpolsia.com"]);
   assert.ok(Object.isFrozen(FIRMKIT_ORIGINS));
@@ -379,6 +380,58 @@ test("r2 (1.2): pages of keys, sizes and etags with a cursor; one object's body 
     assert.equal(bad.status, 400);
     assert.match(bad.json.error, /No R2 bucket binding "CACHE" in this worker\. It has: MEDIA\./);
     assert.equal((await w.kit("r2", { binding: "MEDIA", op: "list" }, "wrong")).status, 404);
+  } finally {
+    await w.dispose();
+  }
+});
+
+/** getMany's frames: a line of JSON, then size bytes of body when it has one */
+async function frames(res) {
+  const buf = new Uint8Array(await res.arrayBuffer());
+  const out = [];
+  let at = 0;
+  while (at < buf.length) {
+    const nl = buf.indexOf(10, at);
+    const head = JSON.parse(new TextDecoder().decode(buf.subarray(at, nl)));
+    at = nl + 1;
+    if (typeof head.size === "number" && !head.big) {
+      head.body = [...buf.subarray(at, at + head.size)];
+      at += head.size;
+    }
+    out.push(head);
+  }
+  return out;
+}
+
+test("r2 getMany (1.4): many objects in one answer, in order, each a line and its bytes; gone, too big for it and the rest past maxBytes named; the end line last", async () => {
+  const w = await oldWorker();
+  try {
+    assert.equal(await (await w.call("/seed-store?n=20&big=1")).text(), "seeded");
+    const docs = Array.from({ length: 20 }, (_, i) => "docs/" + String(i).padStart(3, "0") + ".txt");
+    const post = (body, token = TOKEN) => w.call("/__firmkit/r2", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ binding: "MEDIA", op: "getMany", ...body }) });
+    const res = await post({ keys: ["nope", "big/x.bin", "img/a b+é.bin", ...docs], maxBytes: 40, maxObject: 2000 });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-firmkit-move-version"), FIRMKIT_MOVE_VERSION);
+    const f = await frames(res);
+    assert.deepEqual(f[0], { key: "nope", gone: true });
+    assert.deepEqual(f[1], { key: "big/x.bin", big: true, size: 3000 });
+    assert.deepEqual([f[2].key, f[2].size, f[2].contentType, f[2].customMetadata, f[2].body], ["img/a b+é.bin", 4, "image/png", { owner: "ann" }, [0, 1, 2, 255]]);
+    assert.ok(typeof f[2].etag === "string" && f[2].etag);
+    const sent = f.slice(3, -1);
+    assert.deepEqual(sent.map((x) => x.key), docs.slice(0, 7), "4 + 7 x 5 bytes fit in 40");
+    assert.deepEqual(sent.map((x) => new TextDecoder().decode(new Uint8Array(x.body))), docs.slice(0, 7).map((_, i) => "doc " + i));
+    assert.deepEqual(f[f.length - 1], { end: true, rest: docs.slice(7) });
+    // The rest asked again: all of it, the end line with nothing left
+    const again = await frames(await post({ keys: docs.slice(7) }));
+    assert.deepEqual(again.slice(0, -1).map((x) => x.key), docs.slice(7));
+    assert.deepEqual(again[again.length - 1], { end: true, rest: [] });
+    // The first object always goes, even past maxBytes
+    const one = await frames(await post({ keys: ["big/x.bin"], maxBytes: 10 }));
+    assert.deepEqual([one[0].size, one[0].body.length, one[1].rest], [3000, 3000, []]);
+    assert.equal((await post({ keys: [] })).status, 400);
+    assert.equal((await post({ keys: docs }, "wrong")).status, 404);
+    const listOld = await w.kit("r2", { binding: "MEDIA", op: "nope" });
+    assert.match(listOld.json.error, /op is list, get or getMany/);
   } finally {
     await w.dispose();
   }

@@ -100,7 +100,13 @@ export function capsD1(stub: any) {
     run: async () => (local(q) ? db.prepare(q).run(...args) : stub.prepare(q).bind(...args).run()),
     all: async () => (local(q) ? { results: db.prepare(q).all(...args) } : stub.prepare(q).bind(...args).all())
   });
-  return { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }) };
+  // batch: the statements in order (each synchronous here, so none interleaves)
+  const batch = async (stmts: any[]) => {
+    const out = [];
+    for (const s of stmts) out.push(await s.all());
+    return out;
+  };
+  return { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }), batch };
 }
 
 /** env.FILES: an in-memory bucket */

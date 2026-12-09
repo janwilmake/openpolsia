@@ -27,6 +27,7 @@ import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import type { EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { AppHost, AppObjects } from "../src/capabilities/hosting/app-host";
 import { AppCronRunner } from "../src/capabilities/hosting/app-cron-runner";
+import { AppImportRunner } from "../src/capabilities/hosting/app-import-runner";
 import { AppFiles } from "../src/capabilities/hosting/app-files";
 import { AppAssets } from "../src/capabilities/hosting/app-assets";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -465,8 +466,81 @@ export function hostControlOf(apps: CompanyApps) {
     appObjectLease: async (app: string, env: any, cls: string, name: string) => copy(apps.objectLease(app, env, cls, name)),
     appEdgeReport: async (r: any) => copy(await apps.edgeReport(copy(r))),
     appEdgeFile: async (filesId: string, path: string) => apps.edgeFile(filesId, path),
-    appCronDone: async (r: any) => apps.cronDone(copy(r))
+    appCronDone: async (r: any) => apps.cronDone(copy(r)),
+    appImportClaim: async (job: string, slot: number) => copy(await apps.importClaim(job, slot)),
+    appImportReport: async (r: any) => copy(await apps.importReport(copy(r)))
   };
+}
+
+/**
+ * APP_IMPORT in Node: the runners of bulk R2 imports (app-import-runner.ts),
+ * one per name, each with its own storage and an alarm that fires on a
+ * timer (waits cut to maxWaitMs, so a test doesn't sleep out the backoffs).
+ * settle() waits until no runner has an alarm or runs one. Calls back to
+ * the company DO go to `apps` (hostControlOf); FILES and DB are the
+ * company's (workerEnv), read when used.
+ */
+export function fakeImportRunners(o: { apps: (companyId: string) => CompanyApps; workerEnv: any; maxWaitMs?: number }) {
+  const runners = new Map<string, any>();
+  const alarms = new Map<string, number>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pending: Promise<unknown>[] = [];
+  const started: string[] = [];
+  let running = 0;
+  const fire = (name: string) => {
+    timers.delete(name);
+    alarms.delete(name);
+    const r = runners.get(name);
+    if (!r) return;
+    running++;
+    pending.push(r.alarm().catch((e: unknown) => console.error("fake import runner: alarm failed", e)).finally(() => running--));
+  };
+  const make = (name: string) => {
+    const storage = fakeStorage();
+    Object.assign(storage, {
+      setAlarm: async (t: number) => {
+        alarms.set(name, Number(t));
+        clearTimeout(timers.get(name));
+        timers.set(name, setTimeout(() => fire(name), Math.min(o.maxWaitMs ?? 30, Math.max(0, Number(t) - Date.now()))));
+      },
+      getAlarm: async () => alarms.get(name) ?? null,
+      deleteAlarm: async () => {
+        clearTimeout(timers.get(name));
+        timers.delete(name);
+        alarms.delete(name);
+      }
+    });
+    const companyId = name.split(":")[0];
+    const env = {
+      get FILES() {
+        return o.workerEnv.FILES;
+      },
+      get DB() {
+        return o.workerEnv.DB;
+      },
+      COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
+    };
+    const r = new AppImportRunner({ storage } as any, env as any);
+    const start = r.start.bind(r);
+    (r as any).start = async (x: any) => (started.push(name), start(structuredClone(x)));
+    runners.set(name, r);
+    return r;
+  };
+  const ns: any = { idFromName: (n: string) => n, get: (name: string) => runners.get(name) || make(name) };
+  const settle = async (maxMs = 120_000) => {
+    const end = Date.now() + maxMs;
+    while (Date.now() < end) {
+      if (pending.length) {
+        await Promise.all(pending.splice(0));
+        continue;
+      }
+      if (!timers.size && !running) return;
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    throw new Error("fake import runners: not settled");
+  };
+  ns.settle = settle;
+  return { ns, runners, started, settle };
 }
 
 /**
@@ -687,6 +761,9 @@ export function fakeCompany(
   // The runners of cron runs (app-cron-runner.ts)
   const crons = fakeCronRunners({ loader, hostsNs: hosts.ns, exports: hosts.exports, apps: () => apps, workerEnv });
   workerEnv.APP_CRON = crons.ns;
+  // The runners of bulk R2 imports (app-import-runner.ts)
+  const imports = fakeImportRunners({ apps: () => apps, workerEnv });
+  workerEnv.APP_IMPORT = imports.ns;
   // The company DO as env.OBJECTS (AppObjects) reaches it: usage reports
   workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => hostControlOf(apps) };
   const legacy = fakeFacets();
@@ -709,5 +786,6 @@ export function fakeCompany(
     sql.exec("DELETE FROM document WHERE title = ?", title);
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", `d${++n}`, title, content, new Date(Date.now() + n).toISOString());
   };
-  return { db, sql, apps, loader, calls, loaderAborted, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts, crons, ownDomainRows };
+  apps.importQuietMs = 0;
+  return { db, sql, apps, loader, calls, loaderAborted, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts, crons, imports, ownDomainRows };
 }

@@ -16,7 +16,9 @@
 //   the worker's own R2 bucket and KV namespace bindings, by binding name:
 //   a page of keys (op list), and an R2 object's body streamed with its
 //   metadata or up to 100 KV values (op get). Bulk imports read R2 and KV
-//   through these (import-jobs.ts): no API token, no API rate limit.
+//   through these (import-jobs.ts): no API token, no API rate limit. Kit
+//   1.4 (MOVE_KIT_MANY_MINOR): R2 op getMany, many objects in one streamed
+//   answer (app-import-runner.ts); older kits get one object at a time.
 // - POST /__firmkit/d1 (kit 1.3, MOVE_KIT_D1_MINOR): one D1 database of the
 //   worker through its own binding (a first-primary session), in the
 //   export's format, or a digest of it: importAppData from "d1" writes the
@@ -78,6 +80,13 @@ export function moveKitStoreError(version: string | null): string | null {
   const m = version === null ? null : /^(\d{1,6})\.(\d{1,6})\.\d{1,6}$/.exec(version.trim());
   if (m && Number(m[1]) === MOVE_KIT_MAJOR && Number(m[2]) >= MOVE_KIT_STORE_MINOR) return null;
   return `the old worker runs firmkit-move ${version === null ? "without a version" : JSON.stringify(version.slice(0, 40))}: R2 buckets and KV namespaces need ${MOVE_KIT_MAJOR}.${MOVE_KIT_STORE_MINOR} or later there (${MOVE_KIT_INSTALL}@latest, or ${MOVE_KIT_COPY}), deployed, then call again.`;
+}
+/** R2 getMany (many objects in one answer) from this minor on */
+export const MOVE_KIT_MANY_MINOR = 4;
+/** Whether a kit of this version answers R2 getMany */
+export function moveKitHasMany(version: string | null | undefined): boolean {
+  const m = typeof version === "string" ? /^(\d{1,6})\.(\d{1,6})\.\d{1,6}$/.exec(version.trim()) : null;
+  return !!m && Number(m[1]) === MOVE_KIT_MAJOR && Number(m[2]) >= MOVE_KIT_MANY_MINOR;
 }
 /** The export token's format: kit version, expiry (unix seconds), the
  *  company's id, the old worker's host (lower case), 32 random bytes */

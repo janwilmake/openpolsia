@@ -291,7 +291,7 @@ try {
     }
     const remote = async (body: Record<string, unknown>) => {
       const res = await mfOld.dispatchFetch(`https://${HOST}/__firmkit/d1`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", host: HOST }, body: JSON.stringify({ binding: "OLDDB", ...body }) } as any);
-      assert.equal(res.headers.get("x-firmkit-move-version"), "1.3.0");
+      assert.equal(res.headers.get("x-firmkit-move-version"), JSON.parse(readFileSync(join(process.cwd(), "packages/firmkit-move/package.json"), "utf8")).version);
       return res.json();
     };
     const states = new Map<string, any>();

@@ -143,7 +143,13 @@ function d1() {
     run: async () => (raw.prepare(q).run(...args), { success: true }),
     all: async <T = any>() => ({ results: raw.prepare(q).all(...args) as T[] })
   });
-  return { raw, prepare: (q: string) => stmt(q) } as any;
+  // batch: the statements in order (D1 runs them as one)
+  const batch = async (stmts: any[]) => {
+    const out = [];
+    for (const s of stmts) out.push(await s.all());
+    return out;
+  };
+  return { raw, prepare: (q: string) => stmt(q), batch } as any;
 }
 
 /** The Durable Object's sql.exec on Node's SQLite. */
@@ -318,6 +324,69 @@ await sized.put("sized.bin", new Uint8Array(30));
 await sized.put("sized.bin", new Uint8Array(10));
 await sized.delete("sized.bin");
 ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
+// putMany (bulk imports): the checks of put, the bookkeeping once for all
+{
+  const deltas: number[] = [];
+  const imp = new ScopedFiles({ bucket: r2 as any, db, companyId: "c1", tier: "paid", scope: { kind: "app", app: "imp", env: "preview" }, onSize: (d) => deltas.push(d) });
+  const capsBefore = capRow("files_write:c1");
+  let batches = 0;
+  const realBatch = db.batch;
+  db.batch = async (s: any[]) => (batches++, realBatch(s));
+  const res = await imp.putMany(
+    [
+      { path: "r2/b/a.txt", body: new TextEncoder().encode("aaaa"), size: 4, contentType: "text/plain" },
+      { path: "r2/b/b.bin", body: new Response(new Uint8Array(6)).body!, size: 6 },
+      { path: "r2/b/../x", body: new Uint8Array(1), size: 1 },
+      { path: "r2/b/huge", body: new Uint8Array(1), size: MAX_FILE_BYTES + 1 },
+      { path: "r2/b/c.txt", body: new TextEncoder().encode("c"), size: 1, contentType: "not a type" }
+    ],
+    { concurrency: 2 }
+  );
+  ok(res.map((x) => (x.ok ? "ok" : (x as any).error.status)).join() === "ok,ok,400,413,ok", "putMany: each path's own result", res.map((x) => (x.ok ? "ok" : (x as any).error.status)));
+  ok(r2.text("c1/apps/imp/preview/r2/b/a.txt") === "aaaa" && r2.objects.get("c1/apps/imp/preview/r2/b/a.txt")!.contentType === "text/plain", "putMany: stored with its type");
+  ok(r2.objects.get("c1/apps/imp/preview/r2/b/c.txt")!.contentType === "text/plain", "putMany: a bad content type is guessed from the path, not refused");
+  ok(r2.objects.get("c1/apps/imp/preview/r2/b/b.bin")!.bytes.byteLength === 6, "putMany: a stream with its size");
+  ok(batches === 2, "putMany: one D1 batch reads what the paths held, one writes the rows", batches);
+  ok(JSON.stringify(deltas) === "[11]", "putMany: one size change for all", deltas);
+  ok(capRow("files_write:c1") === capsBefore + 3, "putMany: the daily writes counted at once (an owner without a paid plan here; paid: lifted, not counted)", capRow("files_write:c1") - capsBefore);
+  const rowSize = (p: string) => Number((db.raw.prepare("SELECT size FROM file_object WHERE key = ?").get("c1/apps/imp/preview/" + p) as any)?.size);
+  ok(rowSize("r2/b/a.txt") === 4 && rowSize("r2/b/b.bin") === 6, "putMany: a row per file");
+  // A replacement: what the path held comes back as old, the change is the difference
+  const again = await imp.putMany([{ path: "r2/b/a.txt", body: new Uint8Array(1), size: 1 }]);
+  ok(again[0].ok && (again[0] as any).old === 4 && deltas[1] === -3 && rowSize("r2/b/a.txt") === 1, "putMany: a smaller replacement", { again, deltas });
+  // R2 down: nothing stored, the rows as they were, no size change
+  r2.failPut = true;
+  const down = await imp.putMany([{ path: "r2/b/a.txt", body: new Uint8Array(9), size: 9 }]);
+  r2.failPut = false;
+  ok(!down[0].ok && (down[0] as any).error.status === 500 && rowSize("r2/b/a.txt") === 1 && deltas.length === 2, "putMany: a failed put leaves its row");
+  // held: the paths of that size that are really there
+  db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c1/apps/imp/preview/r2/b/ghost', 'c1', 3, 'v', 'x')").run();
+  const h = await imp.held([
+    { path: "r2/b/a.txt", size: 1 },
+    { path: "r2/b/b.bin", size: 7 },
+    { path: "r2/b/ghost", size: 3 },
+    { path: "r2/b/none", size: 1 }
+  ]);
+  ok([...h.files.keys()].join() === "r2/b/a.txt" && h.heads === 2, "held: the same size and in R2 (a row without its file isn't held)", { files: [...h.files], heads: h.heads });
+  db.raw.prepare("DELETE FROM file_object WHERE key = 'c1/apps/imp/preview/r2/b/ghost'").run();
+  // Storage full: the whole batch refused with put's 507 (the import
+  // pauses), one D1 read for it: not put by put (each would sum the
+  // company's files: hundreds of subrequests for one batch)
+  db.raw.prepare("UPDATE company_usage SET amount = 1 WHERE company_id = 'c1' AND metric = 'storage_full'").run();
+  const realPrepare = db.prepare;
+  let queries = 0;
+  db.prepare = (q: string) => (queries++, realPrepare(q));
+  const full = await imp.putMany(
+    Array.from({ length: 50 }, (_, i) => ({ path: `r2/b/new${i}.txt`, body: new Response(new Uint8Array(5)).body!, size: 5 })),
+    { concurrency: 6 }
+  );
+  db.prepare = realPrepare;
+  db.raw.prepare("UPDATE company_usage SET amount = 0 WHERE company_id = 'c1' AND metric = 'storage_full'").run();
+  ok(full.every((x) => !x.ok && (x as any).error.status === 507 && /storage can't grow/.test((x as any).error.message)) && !r2.objects.has("c1/apps/imp/preview/r2/b/new0.txt"), "putMany: storage full refuses the batch, as put refuses growth", full[0]);
+  ok(queries === 1, "putMany: storage full costs one D1 read for the batch, not a few per path", queries);
+  db.batch = realBatch;
+  for (const p of ["r2/b/a.txt", "r2/b/b.bin", "r2/b/c.txt"]) await imp.delete(p);
+}
 db.raw.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount, updated_at) VALUES ('c1', '2000-01', '', 'budget_stopped', 1, ?)").run(new Date().toISOString());
 await paidCo.put("more2.bin", new Uint8Array(1));
 ok(r2.objects.has("c1/files/more2.bin"), "an old month's stop doesn't count");

@@ -8,7 +8,8 @@
 //   firmkitObject.
 // - POST /__firmkit/r2 (1.2): an R2 bucket binding of the worker, by its
 //   name: op "list" (a page of keys, sizes and etags, with a cursor) and op
-//   "get" (one object's body, streamed, its metadata in a header).
+//   "get" (one object's body, streamed, its metadata in a header). 1.4:
+//   op "getMany", many objects in one streamed answer (firmkitR2Many).
 // - POST /__firmkit/kv (1.2): a KV namespace binding, by its name: op
 //   "list" (a page of keys with expiration and metadata) and op "get" (up
 //   to 100 values, base64, a few MB an answer; the rest named to ask again).
@@ -36,7 +37,7 @@
 // any worker, also older classes with this.state.
 /** The kit's format version, sent with each answer and each secret value
  *  (x-firmkit-move-version): Firmkit refuses a major version it doesn't know */
-export const FIRMKIT_MOVE_VERSION = "1.3.0";
+export const FIRMKIT_MOVE_VERSION = "1.4.0";
 /** Firmkit's own sites: secret values go to one-time links there, nowhere else */
 export const FIRMKIT_ORIGINS = Object.freeze(["https://firmkit.cc", "https://openpolsia.com"]);
 const FIRMKIT_LINK = /^(https:\/\/[a-z0-9.-]+)\/mcp\/secret\/opsl_[A-Za-z0-9_-]{43}$/;
@@ -165,7 +166,8 @@ async function firmkitR2(env, body) {
         cursor: r.truncated && r.cursor ? r.cursor : null
       });
     }
-    if (body.op !== "get") return firmkitJson({ ok: false, error: "op is list or get." }, 400);
+    if (body.op === "getMany") return firmkitR2Many(b, body);
+    if (body.op !== "get") return firmkitJson({ ok: false, error: "op is list, get or getMany." }, 400);
     if (typeof body.key !== "string" || !body.key) return firmkitJson({ ok: false, error: "Give key." }, 400);
     const o = await b.get(body.key);
     // Deleted since the listing: 410 (404 is the kit's own: no route, wrong token)
@@ -175,6 +177,101 @@ async function firmkitR2(env, body) {
       headers: { "content-type": "application/octet-stream", "content-length": String(o.size), "cache-control": "no-store", "x-firmkit-move-version": FIRMKIT_MOVE_VERSION, "x-firmkit-r2-object": encodeURIComponent(JSON.stringify(meta)) }
     });
   } catch (e) { return firmkitError(e); }
+}
+
+// ---------- R2 getMany (1.4): many objects in one answer ----------
+//
+// POST /__firmkit/r2 {"binding", "op": "getMany", "keys": [...], "maxBytes"}:
+// up to FIRMKIT_MANY_KEYS objects, in the order asked, as one stream of
+// frames. A frame is one line of JSON and, when it has a size, exactly
+// that many bytes of the object's body right after the line:
+//   {"key", "size", "etag", "contentType"?, "customMetadata"?}\n<size bytes>
+//   {"key", "gone": true}\n          deleted since the listing
+//   {"key", "big": true, "size"}\n   larger than maxObject: ask "get"
+//   {"key", "error": "..."}\n        this one failed now
+// and last {"end": true, "rest": [...]}\n: the keys not sent because the
+// answer reached maxBytes (ask again). No end line: the answer was cut.
+// Many small objects cost one request instead of one each.
+
+/** Keys in one getMany; its bodies' bytes (about); one body's most */
+const FIRMKIT_MANY_KEYS = 500;
+const FIRMKIT_MANY_BYTES = 8000000;
+const FIRMKIT_MANY_OBJECT = 4000000;
+
+function firmkitR2Many(b, body) {
+  const keys = Array.isArray(body.keys) ? body.keys.filter((k) => typeof k === "string" && k).slice(0, FIRMKIT_MANY_KEYS) : [];
+  if (!keys.length) return firmkitJson({ ok: false, error: "Give keys (at most " + FIRMKIT_MANY_KEYS + ")." }, 400);
+  const maxBytes = Math.min(Math.max(Math.floor(Number(body.maxBytes)) || FIRMKIT_MANY_BYTES, 1), 4 * FIRMKIT_MANY_BYTES);
+  const maxObject = Math.min(Math.max(Math.floor(Number(body.maxObject)) || FIRMKIT_MANY_OBJECT, 1), FIRMKIT_MANY_BYTES);
+  const enc = new TextEncoder();
+  const { readable, writable } = new TransformStream();
+  const w = writable.getWriter();
+  // Written in parts of about 256 KB (not a write per frame)
+  let held = [];
+  let heldBytes = 0;
+  const flush = async () => {
+    if (!heldBytes) return;
+    const part = new Uint8Array(heldBytes);
+    let at = 0;
+    for (const c of held) { part.set(c, at); at += c.byteLength; }
+    held = [];
+    heldBytes = 0;
+    await w.write(part);
+  };
+  const out = async (c) => {
+    held.push(c);
+    heldBytes += c.byteLength;
+    if (heldBytes >= 262144) await flush();
+  };
+  const line = (o) => out(enc.encode(JSON.stringify(o) + "\n"));
+  const drop = (o) => { if (o && o.body) o.body.cancel().catch(() => {}); };
+  (async () => {
+    let bytes = 0;
+    let i = 0;
+    let full = false;
+    try {
+      // Six at a time (the worker's open connections), written in order
+      while (i < keys.length && !full) {
+        const part = keys.slice(i, i + 6);
+        const got = await Promise.all(part.map((k) => b.get(k).then((o) => ({ o }), (e) => ({ e }))));
+        let j = 0;
+        for (; j < part.length; j++) {
+          const g = got[j];
+          if (g.e) { await line({ key: part[j], error: String((g.e && g.e.message) || g.e).slice(0, 300) }); continue; }
+          const o = g.o;
+          if (!o) { await line({ key: part[j], gone: true }); continue; }
+          if (o.size > maxObject) { drop(o); await line({ key: part[j], big: true, size: o.size }); continue; }
+          // Full: this one and the rest of the window go to rest
+          if (bytes > 0 && bytes + o.size > maxBytes) {
+            for (let x = j; x < part.length; x++) drop(got[x].o);
+            full = true;
+            break;
+          }
+          const h = o.httpMetadata || {};
+          const custom = o.customMetadata && Object.keys(o.customMetadata).length ? o.customMetadata : undefined;
+          await line({ key: part[j], size: o.size, etag: o.etag, contentType: h.contentType || undefined, customMetadata: custom });
+          let sent = 0;
+          const r = o.body.getReader();
+          for (;;) {
+            const c = await r.read();
+            if (c.done) break;
+            sent += c.value.byteLength;
+            await out(c.value);
+          }
+          // A body that isn't its size: the answer is cut (asked again)
+          if (sent !== o.size) throw new Error("the body of " + JSON.stringify(part[j]).slice(0, 80) + " wasn't its size");
+          bytes += o.size;
+        }
+        i += j;
+      }
+      await line({ end: true, rest: keys.slice(i) });
+      await flush();
+      await w.close();
+    } catch (e) {
+      w.abort(e).catch(() => {});
+    }
+  })();
+  return new Response(readable, { headers: { "content-type": "application/x-firmkit-r2-many", "cache-control": "no-store", "x-firmkit-move-version": FIRMKIT_MOVE_VERSION } });
 }
 
 /** A KV namespace of the worker: a page of its keys, or values */
