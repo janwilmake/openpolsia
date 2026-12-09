@@ -117,7 +117,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     artifacts: d.artifacts,
     env: d.env,
     // Addresses on the apps domain of the host the client connected to
-    // (firmkit.cc: firmkit.cloud), not the company's brand (brand.ts)
+    // (firmkit.ai: firmkit.cloud), not the company's brand (brand.ts)
     apps: d.apps?.shownOn(linkSite(caller.origin).brand),
     companyId: d.companyId,
     companySlug: d.companySlug,
@@ -186,6 +186,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   // Never the URL (it holds the token)
   repoPushLink: (a, out) => `made a git push link for the repo ${q(a.repo)}, until ${q(out?.expiresAt, 25)}`,
   commitFolder: (a) => `committed to the repo ${q(a.repo)}: ${q(a.message)}`,
+  setRepoPublic: (a, out) => `made the repo ${q(out?.repo || a.repo)} ${out?.public ? "public" : "private"}`,
   restoreFromRepo: (a) => `put the folder of the repo ${q(a.repo)} back to commit ${q(a.commit, 12)}`,
   deleteApp: (a) => `deleted the app ${q(a.name)} (in the trash)`,
   deleteSignups: (a, out) => (out?.deleted ? `deleted ${Number(out.deleted)} sign-up${out.deleted === 1 ? "" : "s"} of ${q(a.app)} (${short(a.env || "production", 12)})` : null),

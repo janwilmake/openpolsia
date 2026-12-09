@@ -172,7 +172,7 @@ const README = [
   "## link out"
 ].join("\n");
 
-const SITE = "https://firmkit.cc";
+const SITE = "https://firmkit.ai";
 const RAW = "https://acme-repos.openpolsia.com";
 
 /** People: u1 owns acme, u2 is its admin, u3 a member, u4 is in no company */
@@ -279,7 +279,7 @@ await test("repos host: <slug>-repos parses, nothing else does", () => {
   assert.deepEqual(parseReposHost("acme-repos.localhost.localhost", true), { slug: "acme", local: true });
   // A slug from before migration 0037 parses: it only gets the redirect to its new name
   assert.deepEqual(parseReposHost("acme_co_1a2b-repos.openpolsia.com"), { slug: "acme_co_1a2b", local: false });
-  for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "acme_co-x-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com", "acme-repos.openpolsia.app", "acme-repos.firmkit.cc"]) {
+  for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "acme_co-x-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com", "acme-repos.openpolsia.app", "acme-repos.firmkit.ai"]) {
     assert.equal(parseReposHost(h), null, h);
   }
 });
@@ -491,13 +491,13 @@ await test("visitor: a public repo page, escaped, with the permanent clone addre
   const res = await site(env, "/repo/acme/open");
   const html = await res.text();
   assert.equal(res.status, 200);
-  assert.ok(html.includes('value="git clone https://firmkit.cc/repo/acme/open.git"'));
+  assert.ok(html.includes('value="git clone https://firmkit.ai/repo/acme/open.git"'));
   assert.ok(html.includes('href="/repo/acme/open/tree/apps"') && html.includes('href="/repo/acme/open/blob/Mission"'), "top-level file list");
   assert.ok(html.indexOf('href="/repo/acme/open/tree/apps"') < html.indexOf('href="/repo/acme/open/blob/Mission"'), "folders first");
   assert.ok(html.includes('id="readme"') && html.includes('<h1 id="md-booking-app">Booking app</h1>'), "README rendered");
   assert.ok(html.includes(`<img src="${RAW}/open/raw/apps/site/logo.png"`), "README images from the raw host");
   assert.ok(html.includes("About") && html.includes("Mirrors all of Acme"), "About");
-  assert.ok(html.includes('Hosted on <a href="https://firmkit.cc">Firmkit</a>'), "the site's brand");
+  assert.ok(html.includes('Hosted on <a href="https://firmkit.ai">Firmkit</a>'), "the site's brand");
   const commits = await page(env, "/repo/acme/open/commits");
   assert.ok(commits.includes(">ccccccc</code>") && commits.includes("Commits on"), "commits page");
   assert.ok(!commits.includes("<script>alert") && !commits.includes("<img src=x"), "commits escaped");
@@ -516,9 +516,9 @@ await test("visitor: a public repo page, escaped, with the permanent clone addre
   const dotGit = await site(env, "/repo/acme/open.git");
   assert.equal(dotGit.status, 302, "known only once the repo is visible: never cached");
   assert.equal(dotGit.headers.get("cache-control"), "no-store");
-  assert.equal(dotGit.headers.get("location"), "https://firmkit.cc/repo/acme/open");
-  assert.equal((await site(env, "/repo/acme/open/")).headers.get("location"), "https://firmkit.cc/repo/acme/open");
-  assert.equal((await site(env, "/repo/acme/")).headers.get("location"), "https://firmkit.cc/repo/acme");
+  assert.equal(dotGit.headers.get("location"), "https://firmkit.ai/repo/acme/open");
+  assert.equal((await site(env, "/repo/acme/open/")).headers.get("location"), "https://firmkit.ai/repo/acme/open");
+  assert.equal((await site(env, "/repo/acme/")).headers.get("location"), "https://firmkit.ai/repo/acme");
   // The same pages on openpolsia.com, in its brand
   const op = await (await site(env, "/repo/acme/open", null, {}, "https://openpolsia.com")).text();
   assert.ok(op.includes('value="git clone https://openpolsia.com/repo/acme/open.git"') && op.includes('Hosted on <a href="https://openpolsia.com">OpenPolsia</a>'));
@@ -636,7 +636,7 @@ await test("roles: the owner and admins get every control, a member sees private
     const html = await res.text();
     assert.equal(res.status, 200, as);
     assert.ok(html.includes("Secret readme") && html.includes('data-act="clone-link"'), as + ": the page, with Clone");
-    assert.ok(!html.includes("git clone https://firmkit.cc/repo/acme/secret"), "a private repo has no permanent address");
+    assert.ok(!html.includes("git clone https://firmkit.ai/repo/acme/secret"), "a private repo has no permanent address");
     const admin = as !== "member";
     assert.equal(html.includes('aria-label="Public"'), admin, as + ": the Public switch");
     assert.equal(html.includes("Share a read-only link"), admin, as + ": Share");
@@ -704,14 +704,14 @@ await test("sign in: back to the repo page, never elsewhere", async () => {
     assert.equal(signIns.at(-1), "/dashboard", bad);
   }
   // Signed in already: straight back
-  assert.equal((await site(env, "/repo/-/sign-in?r=%2Frepo%2Facme%2Fsecret", "member")).headers.get("location"), "https://firmkit.cc/repo/acme/secret");
+  assert.equal((await site(env, "/repo/-/sign-in?r=%2Frepo%2Facme%2Fsecret", "member")).headers.get("location"), "https://firmkit.ai/repo/acme/secret");
   // A signed-out 404 offers it; a signed-in one doesn't
   assert.ok((await page(env, "/repo/acme/secret")).includes('href="/repo/-/sign-in?r=%2Frepo%2Facme%2Fsecret"'));
   assert.ok(!(await page(env, "/repo/acme/secret", "outsider")).includes("sign-in"));
   // The old host's sign-in step goes to the page
-  assert.equal((await site(env, "/repos-login?slug=acme&r=%2Fsecret%2Fcommits", "owner")).headers.get("location"), "https://firmkit.cc/repo/acme/secret/commits");
-  assert.equal((await site(env, "/repos-login?slug=acme&r=%2F%2Fevil.com")).headers.get("location"), "https://firmkit.cc/repo/acme");
-  assert.equal((await site(env, "/repos-login?slug=..%2Fx")).headers.get("location"), "https://firmkit.cc/dashboard");
+  assert.equal((await site(env, "/repos-login?slug=acme&r=%2Fsecret%2Fcommits", "owner")).headers.get("location"), "https://firmkit.ai/repo/acme/secret/commits");
+  assert.equal((await site(env, "/repos-login?slug=acme&r=%2F%2Fevil.com")).headers.get("location"), "https://firmkit.ai/repo/acme");
+  assert.equal((await site(env, "/repos-login?slug=..%2Fx")).headers.get("location"), "https://firmkit.ai/dashboard");
 });
 
 await test("unknown company: 404 for pages and Git; a renamed one: 301", async () => {
@@ -725,8 +725,8 @@ await test("unknown company: 404 for pages and Git; a renamed one: 301", async (
   db.raw.prepare("INSERT INTO slug_rename VALUES ('acme-old', 'c1', '2026-12-01')").run();
   const moved = await site(env, "/repo/acme-old/open/blob/Mission?plain=1");
   assert.equal(moved.status, 301);
-  assert.equal(moved.headers.get("location"), "https://firmkit.cc/repo/acme/open/blob/Mission?plain=1");
-  assert.equal((await site(env, "/repo/acme-old/open.git/info/refs?service=git-upload-pack")).headers.get("location"), "https://firmkit.cc/repo/acme/open.git/info/refs?service=git-upload-pack");
+  assert.equal(moved.headers.get("location"), "https://firmkit.ai/repo/acme/open/blob/Mission?plain=1");
+  assert.equal((await site(env, "/repo/acme-old/open.git/info/refs?service=git-upload-pack")).headers.get("location"), "https://firmkit.ai/repo/acme/open.git/info/refs?service=git-upload-pack");
 });
 
 // ---------- The old repos host ----------
@@ -734,14 +734,14 @@ await test("unknown company: 404 for pages and Git; a renamed one: 301", async (
 await test("old repos host: pages 301 to the company's brand's site, path and query kept", async () => {
   const { env, db } = setup();
   const want: Record<string, string> = {
-    "/": "https://firmkit.cc/repo/acme",
-    "/open": "https://firmkit.cc/repo/acme/open",
-    "/open/": "https://firmkit.cc/repo/acme/open/",
-    "/open.git": "https://firmkit.cc/repo/acme/open.git",
-    "/open/tree/apps/site": "https://firmkit.cc/repo/acme/open/tree/apps/site",
-    "/open/blob/apps/site/README.md?plain=1": "https://firmkit.cc/repo/acme/open/blob/apps/site/README.md?plain=1",
-    "/open/commits": "https://firmkit.cc/repo/acme/open/commits",
-    "/secret": "https://firmkit.cc/repo/acme/secret"
+    "/": "https://firmkit.ai/repo/acme",
+    "/open": "https://firmkit.ai/repo/acme/open",
+    "/open/": "https://firmkit.ai/repo/acme/open/",
+    "/open.git": "https://firmkit.ai/repo/acme/open.git",
+    "/open/tree/apps/site": "https://firmkit.ai/repo/acme/open/tree/apps/site",
+    "/open/blob/apps/site/README.md?plain=1": "https://firmkit.ai/repo/acme/open/blob/apps/site/README.md?plain=1",
+    "/open/commits": "https://firmkit.ai/repo/acme/open/commits",
+    "/secret": "https://firmkit.ai/repo/acme/secret"
   };
   for (const [p, to] of Object.entries(want)) {
     const r = await old(env, p);
@@ -749,8 +749,8 @@ await test("old repos host: pages 301 to the company's brand's site, path and qu
     assert.equal(r.headers.get("location"), to, p);
   }
   // The old sign-in link goes to the page it was for
-  assert.equal((await old(env, "/_/login?r=%2Fsecret")).headers.get("location"), "https://firmkit.cc/repo/acme/secret");
-  assert.equal((await old(env, "/_/login?r=%2F%2Fevil.com")).headers.get("location"), "https://firmkit.cc/repo/acme");
+  assert.equal((await old(env, "/_/login?r=%2Fsecret")).headers.get("location"), "https://firmkit.ai/repo/acme/secret");
+  assert.equal((await old(env, "/_/login?r=%2F%2Fevil.com")).headers.get("location"), "https://firmkit.ai/repo/acme");
   // The rest of the old sign-in and actions are gone
   for (const p of ["/_/auth?t=x", "/_/logout", "/_/api/open/public", "/a/b/c", "/open/other"]) assert.equal((await old(env, p)).status, 404, p);
   assert.equal((await old(env, "/_/api/open/public", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } })).status, 405);
@@ -851,12 +851,12 @@ await test("folders and files: listing, redirects, text with line numbers, image
   assert.ok(html.includes('href="/repo/acme/open/blob/apps/site/index.html"') && html.includes('href="/repo/acme/open"'), "README links resolve in the folder");
   // A folder at /blob/ and a file at /tree/ go to the right place; /tree alone is the repo
   const folderAsFile = await get("/open/blob/apps");
-  assert.equal(folderAsFile.headers.get("location"), "https://firmkit.cc/repo/acme/open/tree/apps");
+  assert.equal(folderAsFile.headers.get("location"), "https://firmkit.ai/repo/acme/open/tree/apps");
   assert.equal(folderAsFile.status, 302, "only someone who sees the repo gets it: not a cacheable 301");
   assert.equal(folderAsFile.headers.get("cache-control"), "no-store");
-  assert.equal((await get("/open/tree/Mission")).headers.get("location"), "https://firmkit.cc/repo/acme/open/blob/Mission");
-  assert.equal((await get("/open/tree")).headers.get("location"), "https://firmkit.cc/repo/acme/open");
-  assert.equal((await get("/open.git/blob/Mission")).headers.get("location"), "https://firmkit.cc/repo/acme/open/blob/Mission");
+  assert.equal((await get("/open/tree/Mission")).headers.get("location"), "https://firmkit.ai/repo/acme/open/blob/Mission");
+  assert.equal((await get("/open/tree")).headers.get("location"), "https://firmkit.ai/repo/acme/open");
+  assert.equal((await get("/open.git/blob/Mission")).headers.get("location"), "https://firmkit.ai/repo/acme/open/blob/Mission");
   // Missing paths: 404
   for (const p of ["/open/blob/nope", "/open/tree/nope", "/open/blob", "/open/commits/x"]) assert.equal((await get(p)).status, 404, p);
   for (const p of ["/open/raw/nope", "/open/raw/apps"]) assert.equal((await old(env, p)).status, 404, p);
@@ -947,7 +947,7 @@ await test("paths: .., encoded slashes and dots are refused", async () => {
     assert.ok(!(await res.text()).includes("SECRET-CODE"), p);
     // The old host: raw answers 404 itself; a page goes to the site, which answers as above
     const o = await old(env, p);
-    assert.ok(o.status === 404 || (o.status === 301 && String(o.headers.get("location")).startsWith("https://firmkit.cc/repo/acme/open/")), `old ${p}: ${o.status}`);
+    assert.ok(o.status === 404 || (o.status === 301 && String(o.headers.get("location")).startsWith("https://firmkit.ai/repo/acme/open/")), `old ${p}: ${o.status}`);
     assert.ok(!(await o.text()).includes("SECRET-CODE"), p);
   }
   // The DO itself only finds exact paths of the repo's file list
@@ -1107,13 +1107,13 @@ const pageCtx = (o: Partial<ReposPageCtx> = {}): ReposPageCtx => ({
   companyName: "Acme",
   slug: "acme",
   base: "/repo/acme",
-  cloneBase: "https://firmkit.cc/repo/acme",
+  cloneBase: "https://firmkit.ai/repo/acme",
   raw: { origin: RAW, query: "" },
   api: "/api/repo/acme/r",
   member: false,
   admin: false,
   email: "",
-  site: { name: "Firmkit", host: "firmkit.cc" },
+  site: { name: "Firmkit", host: "firmkit.ai" },
   nonce: "n",
   path: "/repo/acme",
   ...o
@@ -1228,19 +1228,26 @@ await test("pages escape names, folders, paths, messages, the company name and t
 
 // ---------- The repo tools ----------
 
-await test("repo tools: clone links point to the repo page and the permanent URL; no tool makes a repo public", async () => {
-  const { ctx } = setup();
+await test("repo tools: clone links point to the repo page and the permanent URL; setRepoPublic is the one tool that makes a repo public", async () => {
+  const { ctx, sql } = setup();
   const tools = repoTools(ctx) as any;
-  assert.ok(!Object.keys(tools).some((k) => /public/i.test(k)), "no tool flips the switch");
+  assert.deepEqual(Object.keys(tools).filter((k) => /public/i.test(k)), ["setRepoPublic"], "one tool flips the switch (repo-public-test.ts has the rest)");
+  const flag = (name: string) => Number(([...sql.exec("SELECT public FROM repo WHERE name = ?", name)][0] as any).public);
+  assert.equal((await tools.setRepoPublic.execute({ repo: "secret", public: true })).public, true);
+  assert.equal(flag("secret"), 1);
+  assert.equal((await tools.setRepoPublic.execute({ repo: "secret", public: false })).public, false);
+  assert.equal(flag("secret"), 0);
+  assert.match((await tools.setRepoPublic.execute({ repo: "everything", public: true })).error, /only the founder makes it public, on its page/);
+  assert.equal(flag("everything"), 0);
   const pub = await tools.repoCloneLink.execute({ repo: "open", for: "customer", customer: "Bob", readOnly: true });
   assert.equal(pub.cloneCommand, "git clone https://openpolsia.com/repo/acme/open.git");
   assert.equal(pub.page, "https://openpolsia.com/repo/acme/open");
   const founder = await tools.repoCloneLink.execute({ repo: "secret", for: "founder", readOnly: true });
   assert.ok(founder.message.includes("https://openpolsia.com/repo/acme/secret") && !JSON.stringify(founder).includes(SECRET));
   // On the site the agent connected to
-  const fk = repoTools({ ...ctx, site: "firmkit.cc" }) as any;
-  assert.equal((await fk.repoCloneLink.execute({ repo: "open", for: "founder", readOnly: true })).cloneCommand, "git clone https://firmkit.cc/repo/acme/open.git");
-  assert.ok((await fk.repoCloneLink.execute({ repo: "secret", for: "founder", readOnly: true })).message.includes("https://firmkit.cc/repo/acme/secret (signed in on firmkit.cc)"));
+  const fk = repoTools({ ...ctx, site: "firmkit.ai" }) as any;
+  assert.equal((await fk.repoCloneLink.execute({ repo: "open", for: "founder", readOnly: true })).cloneCommand, "git clone https://firmkit.ai/repo/acme/open.git");
+  assert.ok((await fk.repoCloneLink.execute({ repo: "secret", for: "founder", readOnly: true })).message.includes("https://firmkit.ai/repo/acme/secret (signed in on firmkit.ai)"));
   assert.equal(repoPageUrl("my-shop"), "https://openpolsia.com/repo/my-shop");
 });
 

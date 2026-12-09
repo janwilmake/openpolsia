@@ -375,9 +375,9 @@ await test("first sign-in on a server: our app registered there (Firmkit, both b
   assert.equal(reg.length, 1);
   assert.deepEqual(form(reg[0]), {
     client_name: "Firmkit",
-    redirect_uris: "https://openpolsia.com/connect/mastodon/callback\nhttps://firmkit.cc/connect/mastodon/callback",
+    redirect_uris: "https://openpolsia.com/connect/mastodon/callback\nhttps://firmkit.ai/connect/mastodon/callback\nhttps://firmkit.cc/connect/mastodon/callback",
     scopes: "write:statuses write:media read:accounts",
-    website: "https://firmkit.cc"
+    website: "https://firmkit.ai"
   });
   const appRow = q("SELECT * FROM social_mastodon_app")[0];
   assert.equal(appRow.instance, "mastodon.social");

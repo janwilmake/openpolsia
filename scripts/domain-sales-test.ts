@@ -404,7 +404,7 @@ await test("names: the registrable domain itself, plain letters; subdomains, IDN
   for (const bad of ["shop.mybakery.com", "xn--bcher-kva.com", "localhost", "acme.openpolsia.app"]) {
     assert.ok("error" in cleanBuyName(bad), bad);
   }
-  for (const good of ["firmkit.ai", "firmkit-shop.com", "openpolsia.org", "polsia.io", "my-apple-shop.com", "claude.dev"]) {
+  for (const good of ["firmkit.io", "firmkit-shop.com", "openpolsia.org", "polsia.io", "my-apple-shop.com", "claude.dev"]) {
     assert.deepEqual(cleanBuyName(good), { domain: good }, good);
   }
 });
@@ -478,11 +478,11 @@ await test("checkDomain name: free with our price and the purchase link; taken w
   assert.deepEqual(taken.freeAlternatives.map((a: any) => a.domain), ["taken.net"]);
   assert.equal((await tool.execute({ name: "fancy.com" })).available, false);
   // A brand's name (ours too) is priced like any other
-  cf.prices.set("firmkit.ai", { registrable: true, reg: "70.00", ren: "70.00" });
-  const brand = await tool.execute({ name: "firmkit.ai" });
+  cf.prices.set("firmkit.io", { registrable: true, reg: "70.00", ren: "70.00" });
+  const brand = await tool.execute({ name: "firmkit.io" });
   assert.equal(brand.available, true);
   assert.equal(brand.priceUsd, 77);
-  assert.equal(brand.buyUrl, `${ORIGIN}/dashboard/c1/domains?buy=firmkit.ai&years=1`);
+  assert.equal(brand.buyUrl, `${ORIGIN}/dashboard/c1/domains?buy=firmkit.io&years=1`);
   // Without a subscription (pricing v3): the price and the link as well
   const freeCo = await checkNameForAi(env, { companyId: "c2", name: "mybakery.com", origin: ORIGIN });
   assert.notEqual((freeCo as any).canBuy, false, JSON.stringify(freeCo));
@@ -2020,13 +2020,8 @@ await test("updateCompany: a taken slug saves no company details either", async 
 
 // ---------- In the client's name, and handed over (the agency model) ----------
 
-// Checkout in setup mode (a card for renewals), faked like the rest
+// SetupIntents of setup-mode Checkout pages (a card for renewals, opened before the /card route went), faked like the rest
 const setupIntents = new Map<string, { status: string; paymentMethod: string | null; customer: string | null; metadata: Record<string, string> }>();
-domainStripe.cardCheckout = async (_env, o) => {
-  stripeCalls.push({ op: "cardCheckout", args: o });
-  const id = `cs_setup_${crypto.randomUUID().slice(0, 8)}`;
-  return { id, url: `https://checkout.stripe.com/c/setup/${id}` };
-};
 domainStripe.setupCard = async (_env, id) => {
   const si = setupIntents.get(id);
   if (!si) throw new Error("no such setup intent " + id);
@@ -2162,7 +2157,7 @@ await test("handed over while the renewal run is under way (after it listed the 
   assert.equal(reg(db, "mybakery.com")!.renewal_failed_for, null, "not failed either: the next run sees the new owner");
 });
 
-await test("handed over: the new owner adds a card (setup mode, nothing charged); renewals use it; the maker's late payment counts but never saves the maker's card", async () => {
+await test("handed over: no /card page any more; a setup-mode page opened before still saves the new owner's card (nothing charged); renewals use it; the maker's late payment counts but never saves the maker's card", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
@@ -2171,14 +2166,13 @@ await test("handed over: the new owner adds a card (setup mode, nothing charged)
   const env = envOf(d1);
   await registered(db, env, "mybakery.com", 50);
   handOver(db, "mybakery.com");
-  // The old owner no longer owns the company: the page isn't theirs
-  assert.equal((await route(env, "POST", "/api/company/c1/registrations/mybakery.com/card", {}, "u1"))!.status, 404);
+  // The route is gone (renewals come from the wallet): no Checkout page
+  const before = stripeCalls.length;
   const r = await route(env, "POST", "/api/company/c1/registrations/mybakery.com/card", {}, "u2");
-  assert.equal(r!.status, 303);
-  assert.match(r!.headers.get("location")!, /^https:\/\/checkout\.stripe\.com\/c\/setup\//);
-  const co = stripeCalls.find((c) => c.op === "cardCheckout")!.args;
-  assert.deepEqual([co.metadata.op_kind, co.metadata.user_id, co.metadata.company_id], ["domain_renewal_card", "u2", "c1"]);
-  assert.equal(co.successUrl, `${ORIGIN}/dashboard/c1/domains?done=card`);
+  assert.equal(r, null, "not a route here any more (never the DNS form either)");
+  assert.equal(stripeCalls.length, before);
+  // A page opened before the deploy, completed now (the metadata the removed /card route gave it)
+  const co = { metadata: { op_kind: "domain_renewal_card", registration_id: reg(db, "mybakery.com")!.id, domain: "mybakery.com", company_id: "c1", user_id: "u2" } };
   // Someone else's setup (the old owner's id in it) saves nothing
   setupIntents.set("seti_maker", { status: "succeeded", paymentMethod: "pm_maker2", customer: "cus_ada", metadata: { ...co.metadata, user_id: "u1" } });
   await webhook(env, "checkout.session.completed", { id: "cs_s0", object: "checkout.session", mode: "setup", status: "complete", setup_intent: "seti_maker", metadata: { ...co.metadata, user_id: "u1" } });
@@ -2601,11 +2595,19 @@ await test("move kind domain: every address on a bought domain points at the oth
   assert.equal(back.isError, false, (back as any).content[0].text);
   assert.deepEqual({ ...www(), cf_id: undefined }, { company_id: "c1", app_name: "shop", cf_id: undefined });
   assert.equal(reg(db, "mybakery.com")!.company_id, "c3");
-  // A taken slot: acme's shop has an address already
+  // acme's shop has an address already: the moved one joins it (an app
+  // has several addresses), its main address stays main
   apps.c3.blog = LIVE;
-  db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, created_at, updated_at) VALUES ('blog.example.org', 'c3', 'blog', 'production', 'active', 't', '2026-01-01', '2026-01-01')`).run();
-  const taken = await runMoveTool(env, founder(), { kind: "domain", name: "blog.example.org", from: "side", to: "acme", app: "shop" });
-  assert.match((taken as any).content[0].text, /shop in acme already has the address www\.mybakery\.com/);
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, created_at, updated_at, is_primary) VALUES ('blog.example.org', 'c3', 'blog', 'production', 'active', 't', '2026-01-01', '2026-01-01', 1)`).run();
+  const joined = await runMoveTool(env, founder(), { kind: "domain", name: "blog.example.org", from: "side", to: "acme", app: "shop" });
+  assert.equal(joined.isError, false, (joined as any).content[0].text);
+  assert.deepEqual(
+    q(db, `SELECT hostname, is_primary FROM custom_domain WHERE company_id = 'c1' AND app_name = 'shop' ORDER BY hostname`),
+    [
+      { hostname: "blog.example.org", is_primary: null },
+      { hostname: "www.mybakery.com", is_primary: 1 }
+    ]
+  );
 });
 
 await test("move kind domain: a bought domain with nothing on it moves alone; with app it is put on that app there (as after a purchase)", async () => {

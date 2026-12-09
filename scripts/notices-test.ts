@@ -141,9 +141,9 @@ await test("the template: placeholders and blocks per variant, markdown as text 
   assert.equal(a.variant, "firmkit/paid_one");
   assert.match(a.text, /^Hi Ann,\n\nYour plan now covers 2 companies for \$40 a month \(was 1 for \$50\)\.\n\n- Ads are sold/);
   assert.match(a.text, /- From 1 February 2027 the BV runs Firmkit\./, "bold markers gone from the text");
-  assert.match(a.text, /The details: the terms \(https:\/\/firmkit\.cc\/terms\) and https:\/\/firmkit\.cc\/pricing\./);
+  assert.match(a.text, /The details: the terms \(https:\/\/firmkit\.ai\/terms\) and https:\/\/firmkit\.ai\/pricing\./);
   assert.match(a.html, /<ul><li>Ads are sold by the BV\.<\/li><li><strong>From 1 February 2027<\/strong> the BV runs Firmkit\.<\/li><\/ul>/);
-  assert.match(a.html, /<a href="https:\/\/firmkit\.cc\/terms">the terms<\/a> and <a href="https:\/\/firmkit\.cc\/pricing">https:\/\/firmkit\.cc\/pricing<\/a>/);
+  assert.match(a.html, /<a href="https:\/\/firmkit\.ai\/terms">the terms<\/a> and <a href="https:\/\/firmkit\.ai\/pricing">https:\/\/firmkit\.ai\/pricing<\/a>/);
   assert.match(a.html, /<p>Jan<br>Firmkit<\/p>/);
   assert.deepEqual(a.unfilled, []);
   const many = renderNotice({ subject: SUBJECT, body: BODY }, rec({ brand: BRANDS.openpolsia, plan: "paid_many", planCompanies: 3, planUnitCents: 5000 }));
@@ -209,7 +209,7 @@ From 1 February 2027:
 
 Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that, and we add $100 to your wallet as thanks.
 
-The new terms: https://firmkit.cc/terms/2027-02-01. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using Firmkit after that date means you accept them.
+The new terms: https://firmkit.ai/terms/2027-02-01. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using Firmkit after that date means you accept them.
 
 Questions? Just reply.
 
@@ -221,7 +221,7 @@ This email is about your contract, so it also goes to you if you turned off our 
   );
   assert.deepEqual(paid.unfilled, []);
   assert.match(paid.html, /<p>From 1 February 2027:<\/p><ul><li>What your companies use/, "the lead-in, then a real list");
-  assert.match(paid.html, /<a href="https:\/\/firmkit\.cc\/terms\/2027-02-01">https:\/\/firmkit\.cc\/terms\/2027-02-01<\/a>\. Don&#39;t agree|<a href="https:\/\/firmkit\.cc\/terms\/2027-02-01">https:\/\/firmkit\.cc\/terms\/2027-02-01<\/a>\. Don't agree/);
+  assert.match(paid.html, /<a href="https:\/\/firmkit\.ai\/terms\/2027-02-01">https:\/\/firmkit\.ai\/terms\/2027-02-01<\/a>\. Don&#39;t agree|<a href="https:\/\/firmkit\.ai\/terms\/2027-02-01">https:\/\/firmkit\.ai\/terms\/2027-02-01<\/a>\. Don't agree/);
   const many = renderNotice(APPROVED, rec({ plan: "paid_many", planCompanies: 3, planUnitCents: 2000, brand: BRANDS.openpolsia }));
   assert.ok(!("error" in many) && many.variant === "openpolsia/paid_many");
   if (!("error" in many)) {

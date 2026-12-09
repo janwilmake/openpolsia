@@ -20,8 +20,9 @@
 //    them) and the website (or the app chosen) gets www.<domain> and the
 //    bare domain through the usual custom hostnames (domains.ts): the same
 //    path as a founder's own domain on Cloudflare, nothing new to serve.
-//    An app that already has a domain keeps it (the founder switches with
-//    setupDomain).
+//    An app that already has a domain keeps it as its main address: the
+//    bought one is added next to it and serves the app too (setupDomain
+//    primary: true makes it the main one).
 // Price: Cloudflare's price + MARGIN a year (USD), charged before we
 // register. Renewals: auto-renew is on at Cloudflare, which charges our
 // card "up to 30 days before expiry" (the registrations API's auto_renew
@@ -69,7 +70,7 @@ import { escapeHtml, type Company, type Env } from "../../platform/types";
 import { sendPlatformEmail } from "../email/mail";
 import { createOrGetCustomer, getStripe } from "../payments/stripe";
 import { CNAME_TARGET } from "./domain-guide";
-import { connectDomain, getTargetDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
+import { connectDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
 import { addBareDomain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
 import { storedRecords, type MailRecord } from "../email/mail-domain";
@@ -136,8 +137,9 @@ export const PURCHASE_KIND = "domain_purchase";
 export const RENEWAL_KIND = "domain_renewal";
 /** The off-session renewal charge of the saved card */
 export const RENEWAL_CHARGE_KIND = "domain_renewal_charge";
-/** A card saved for renewals (Checkout in setup mode: a domain handed over
- *  without one, or a new card) */
+/** A card saved for renewals (Checkout in setup mode): no longer opened;
+ *  only the webhook of pages opened before still saves one (saveRenewalCard;
+ *  can go after 11 Dec 2026) */
 export const RENEWAL_CARD_KIND = "domain_renewal_card";
 const KINDS = new Set([PURCHASE_KIND, RENEWAL_KIND, RENEWAL_CHARGE_KIND, RENEWAL_CARD_KIND]);
 
@@ -558,20 +560,6 @@ export const domainStripe = {
   },
   async expire(env: Env, sessionId: string): Promise<void> {
     await getStripe(env).checkout.sessions.expire(sessionId);
-  },
-  /** A Checkout Session in setup mode: a card saved for renewals, nothing charged. */
-  async cardCheckout(env: Env, o: { customer: string; metadata: Record<string, string>; description: string; successUrl: string; cancelUrl: string }): Promise<{ id: string; url: string }> {
-    const s = await getStripe(env).checkout.sessions.create({
-      mode: "setup",
-      customer: o.customer,
-      payment_method_types: ["card"],
-      metadata: o.metadata,
-      setup_intent_data: { metadata: o.metadata, description: o.description },
-      custom_text: { submit: { message: `${o.description}. Nothing is charged now: we charge it ${DOMAIN_SALES.renewDays} days before the domain ends.` } },
-      success_url: o.successUrl,
-      cancel_url: o.cancelUrl
-    } as any);
-    return { id: s.id, url: s.url! };
   },
   /** A SetupIntent as Stripe has it now (its card and customer). */
   async setupCard(env: Env, id: string): Promise<{ status: string; paymentMethod: string | null; customer: string | null; metadata: Record<string, string> }> {
@@ -1068,7 +1056,8 @@ export async function handleDomainSaleEvent(env: Env, event: { type: string; dat
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded": {
       if (!KINDS.has(kind)) return false;
-      // A card saved for renewals (setup mode: nothing paid)
+      // A card saved for renewals (setup mode: nothing paid), from a page
+      // opened before the /card route went (can go after 11 Dec 2026)
       if (kind === RENEWAL_CARD_KIND) {
         const si = typeof o.setup_intent === "string" ? o.setup_intent : o.setup_intent?.id;
         if (si && o.mode === "setup" && o.status === "complete") await saveRenewalCard(env, si);
@@ -1440,9 +1429,8 @@ export async function connectBought(env: Env, row: RegRow): Promise<{ ok: true }
     missing.push(name);
   }
   const target = { app: row.app_name, env: "production" as const };
-  const current = await getTargetDomain(env, row.company_id, target);
   const www = "www." + row.domain;
-  if (current && current.hostname !== www) return fail(`${row.app_name === MAIN_APP ? "The website" : `The app ${row.app_name}`} already uses ${current.hostname}: setupDomain switches it.`);
+  // Added next to an address the app has (that one stays its main address)
   const r = await connectDomain(env, row.company_id, www, target);
   if (!r.ok) return fail(r.error);
   const now = nowIso();
@@ -1571,34 +1559,11 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
 
 // ---------- The card for renewals (a domain handed over) ----------
 
-/** The owner saves a card for a domain's renewals (Stripe's Checkout in
- *  setup mode: nothing charged now). For a domain that came with a company
- *  (members transfer: the old owner's card was cleared), or to change the
- *  card. The webhook saves it (saveRenewalCard). */
-export async function startCardSetup(env: Env, o: { userId: string; userEmail: string; companyId: string; domain: string; origin: string }): Promise<PurchaseResult> {
-  const row = await companyReg(env.DB, o.companyId, o.domain);
-  if (!row || row.state !== "registered") return { ok: false, error: "No domain bought here by that name." };
-  if (row.sandbox) return { ok: false, error: "Sandbox domains don't renew." };
-  if (row.transfer_state === "requested") return { ok: false, error: "A transfer to another registrar was requested: the new registrar renews it." };
-  const page = pageUrl(env, row, o.origin);
-  try {
-    const customer = await domainStripe.customer(env, o.userId, o.userEmail);
-    const s = await domainStripe.cardCheckout(env, {
-      customer,
-      metadata: { op_kind: RENEWAL_CARD_KIND, registration_id: row.id, domain: row.domain, company_id: row.company_id, user_id: o.userId },
-      description: `Your card for the yearly renewal of ${row.domain}`,
-      successUrl: `${page}?done=card`,
-      cancelUrl: page
-    });
-    return { ok: true, url: s.url };
-  } catch (e) {
-    console.error("domain card checkout failed", String((e as Error)?.message || e).slice(0, 200));
-    return { ok: false, error: "Stripe's page couldn't be made. Try again in a minute." };
-  }
-}
-
 /** A card saved for renewals (the webhook; the SetupIntent read back from
- *  Stripe): it pays the renewals of the company's registered domains that
+ *  Stripe), from a setup-mode Checkout page opened before the per-domain
+ *  card went (pricing v3: renewals come from the wallet). Those pages
+ *  expire after 24 hours: this, RENEWAL_CARD_KIND and setupCard can go
+ *  after 11 Dec 2026. It pays the renewals of the company's registered domains that
  *  have none (and the one it was saved for), only while whoever saved it
  *  owns the company and the domains. Never anyone else's domains. */
 export async function saveRenewalCard(env: Env, setupIntent: string): Promise<void> {

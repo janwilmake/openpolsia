@@ -23,7 +23,7 @@ export interface ReposPageCtx {
   slug: string;
   /** The company's repos on the site: /repo/<slug> */
   base: string;
-  /** The same as a URL, for clone addresses: https://firmkit.cc/repo/<slug> */
+  /** The same as a URL, for clone addresses: https://firmkit.ai/repo/<slug> */
   cloneBase: string;
   /** Where files come from: the raw host's origin, and for a private repo
    *  the raw token query ("?t=..."; "" otherwise) */

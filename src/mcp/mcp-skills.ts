@@ -144,7 +144,7 @@ export function parseFrontmatter(text: string): Record<string, string> | null {
 const built = new Map<BrandId, Promise<ServedSkill[]>>();
 
 /** The skills with their digests, in a brand (brand.ts: Firmkit's on
- *  firmkit.cc; the digests and sizes are of the bytes served there), made
+ *  firmkit.ai; the digests and sizes are of the bytes served there), made
  *  once per isolate and brand. */
 export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[]> {
   let skills = built.get(brand.id);

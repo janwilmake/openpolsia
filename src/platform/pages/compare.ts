@@ -39,7 +39,7 @@
 //     support.google.com/analytics/answer/11202874 (limits)
 //   GitHub: github.com/pricing
 //
-// Written naming OpenPolsia (brandText renames it on firmkit.cc). Names
+// Written naming OpenPolsia (brandText renames it on firmkit.ai). Names
 // only, no logos (nominative use); the legal line says so.
 
 import { appLd, faqBlock, faqLd, icon, page, urlFor, type FooterLinks } from "./site-kit";
@@ -273,7 +273,7 @@ export const COMPARES: Compare[] = [
     rows: [
       [SIGNUP, OURS, OWN()],
       ["Documents", ["yes", "Your AI reads and writes them; 100 MB of files free, with a card billed per MB per day"], ["part", "Files live in repos"]],
-      ["Repos", ["yes", "2 free, 25 with a card"], ["yes", "Unlimited private repos on Free"]],
+      ["Repos", ["yes", "2 free, unlimited with a card"], ["yes", "Unlimited private repos on Free"]],
       ["Bring a repo", ["yes", "With its history: every branch and tag"], ["yes", "git push"]],
       ["Clone and push", ["yes", "By short-lived links"], ["yes", "Always"]],
       ["Restore a version", ["yes", "Into the live files, one step, undo kept"], ["part", "Revert a commit"]],

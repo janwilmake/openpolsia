@@ -45,6 +45,7 @@ import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
 import { withFirstTouch } from "./signup-source";
 import type { Env } from "./types";
+import { brandOfHost } from "./brand";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { CONSENT_HEADERS, signInPageHTML, teamPageHTML } from "../mcp/pages/mcp-consent";
 
@@ -132,7 +133,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     if (session && url.searchParams.get("switch") !== "1") return see(url.origin + next);
     // Microsoft came back without a sign-in (microsoftUserInfo: no verified email)
     const error = url.searchParams.get("failed") === "microsoft" ? "Microsoft didn't confirm an email address for that account. Use Google or an email link." : undefined;
-    const html = signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error, signedInAs: session ? String(session.user.email || "") : undefined });
+    const html = signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error, signedInAs: session ? String(session.user.email || "") : undefined, brand: brandOfHost(url.hostname) });
     return withFirstTouch(request, url, new Response(html, { status: 200, headers: CONSENT_HEADERS }));
   }
 
@@ -145,7 +146,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   }
   if (via === "email") {
     const email = String(form?.get("email") || "").trim().toLowerCase();
-    if (!EMAIL.test(email)) return new Response(signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error: "That isn't an email address.", email: email.slice(0, 254) }), { status: 400, headers: CONSENT_HEADERS });
+    if (!EMAIL.test(email)) return new Response(signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error: "That isn't an email address.", email: email.slice(0, 254), brand: brandOfHost(url.hostname) }), { status: 400, headers: CONSENT_HEADERS });
     return sendSignInEmail(request, env, ctx, url, email, next);
   }
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);

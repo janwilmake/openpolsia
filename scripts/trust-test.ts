@@ -79,7 +79,7 @@ globalThis.fetch = (async (input: any) => {
   throw new Error("unexpected fetch: " + (typeof input === "string" ? input : input?.url));
 }) as typeof fetch;
 
-const SITES = ["openpolsia.com", "firmkit.cc"];
+const SITES = ["openpolsia.com", "firmkit.ai"];
 
 // ---------- security.txt ----------
 
@@ -116,7 +116,7 @@ await test("/security on both brands: every section, the sub-processors, the con
     for (const c of SECURITY_CONTACTS) assert.ok(html.includes(`href="${c}"`), `${host}: ${c}`);
     assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"') && html.includes("AGPL-3.0"));
     assert.ok(html.includes('href="/status"') && html.includes('href="/dpa"') && html.includes('href="/.well-known/security.txt"'));
-    if (host === "firmkit.cc") assert.ok(/Firmkit/.test(html) && !/Open ?Polsia/.test(html), "Firmkit's brand");
+    if (host === "firmkit.ai") assert.ok(/Firmkit/.test(html) && !/Open ?Polsia/.test(html), "Firmkit's brand");
   }
 });
 
@@ -138,7 +138,7 @@ await test("/dpa on both brands: controller and processor, the party named as /t
     assert.ok(html.includes("through documentation"));
     assert.ok(html.includes("EU Standard Contractual Clauses"));
     assert.ok(!/Wilmake B\.V\./.test(html), "no other party than the terms name");
-    if (host === "firmkit.cc") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
+    if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
   }
 });
 
@@ -156,7 +156,7 @@ await test("/status: live checks (worker, D1, R2), up, the incident history; JSO
     assert.ok(html.includes("All systems up"), host);
     for (const name of ["Sites, apps and MCP", "Database", "File storage"]) assert.ok(html.includes(`<td>${name}</td><td class="up">Up</td>`), `${host}: ${name}`);
     if (INCIDENTS.length === 0) assert.ok(html.includes("<p>No incidents.</p>"));
-    if (host === "firmkit.cc") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
+    if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
   }
   const json = await (await call("https://openpolsia.com/status.json")).json<any>();
   assert.equal(json.ok, true);

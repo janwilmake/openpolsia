@@ -138,9 +138,9 @@ async function exportAll(w, ref, maxBytes = 10000) {
 const link = (origin, slug = "a".repeat(43)) => `${origin}/mcp/secret/opsl_${slug}`;
 
 test("the package: its exports, withFirmkitMove keeps the other handlers", async () => {
-  assert.equal(FIRMKIT_MOVE_VERSION, "1.4.0");
+  assert.equal(FIRMKIT_MOVE_VERSION, "1.4.1");
   assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, FIRMKIT_MOVE_VERSION, "the package's version is the kit's");
-  assert.deepEqual([...FIRMKIT_ORIGINS], ["https://firmkit.cc", "https://openpolsia.com"]);
+  assert.deepEqual([...FIRMKIT_ORIGINS], ["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
   assert.ok(Object.isFrozen(FIRMKIT_ORIGINS));
   const app = { n: 1, fetch() { return new Response("app"); }, scheduled() { return this.n; }, queue() {} };
   const w = withFirmkitMove(app);
@@ -331,7 +331,7 @@ test("secrets: each value PUT to its link on Firmkit's own sites only, with the 
     const results = r.json.results;
     assert.deepEqual(results.slice(0, 3).map((x) => [x.env, x.status]), [["API_SECRET", "saved"], ["OTHER_SECRET", "saved"], ["NOT_SET", "missing"]]);
     assert.equal(results[3].status, "error");
-    for (const x of results.slice(4, 13)) assert.match(x.error, /Only Firmkit's one-time secret links \(https:\/\/firmkit\.cc\/mcp\/secret\/\.\.\. or https:\/\/openpolsia\.com\/mcp\/secret\/\.\.\.\) are accepted/, JSON.stringify(x));
+    for (const x of results.slice(4, 13)) assert.match(x.error, /Only Firmkit's one-time secret links \(https:\/\/firmkit\.ai\/mcp\/secret\/\.\.\. or https:\/\/firmkit\.cc\/mcp\/secret\/\.\.\. or https:\/\/openpolsia\.com\/mcp\/secret\/\.\.\.\) are accepted/, JSON.stringify(x));
     assert.deepEqual(results[13], { env: "API_SECRET", status: "error", error: "HTTP 302" });
     // What went out: the 2 saved, and the redirect's link, nothing more (the redirect not followed)
     assert.deepEqual(w.links.map((l) => [l.url, l.body]), [

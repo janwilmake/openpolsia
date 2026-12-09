@@ -45,7 +45,23 @@ class Stmt {
     return { meta: { changes: Number(r.changes) } };
   }
 }
-const DB = { prepare: (sql: string) => new Stmt(sql), exec: async (s: string) => sqlite.exec(s) } as any;
+const DB = {
+  prepare: (sql: string) => new Stmt(sql),
+  exec: async (s: string) => sqlite.exec(s),
+  // D1's batch: in order, in one transaction (all or nothing)
+  batch: async (list: Stmt[]) => {
+    sqlite.exec("BEGIN");
+    try {
+      const out = [];
+      for (const s of list) out.push(await s.run());
+      sqlite.exec("COMMIT");
+      return out;
+    } catch (e) {
+      sqlite.exec("ROLLBACK");
+      throw e;
+    }
+  }
+} as any;
 
 for (const f of readdirSync("migrations").sort()) {
   sqlite.exec(readFileSync("migrations/" + f, "utf8"));
@@ -1092,9 +1108,13 @@ async function ticksAndWildcard() {
   a = await assignSubdomain(env, "c1", "shop", "preview", "shop-preview.example.com");
   ok(a.ok && a.env === "preview", "the preview of an app on its own subdomain");
   a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com");
-  ok(!a.ok && /replace: true/.test(a.error), "the app has a domain already: moved only with replace");
-  a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
-  ok(a.ok && !sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'shop.example.com'`).get(), "replace: moved to store.example.com, shop.example.com released");
+  const mainOf = (app: string) => (sqlite.prepare(`SELECT hostname FROM custom_domain WHERE company_id = 'c1' AND app_name = ? AND env = 'production' AND is_primary = 1`).all(app) as any[]).map((x) => x.hostname).join();
+  ok(a.ok && a.main === "shop.example.com" && mainOf("shop") === "shop.example.com" && !!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'store.example.com'`).get(), "the app has a domain already: the new one is added next to it, the first stays main");
+  a = await assignSubdomain(env, "c1", "shop", "production", "new.example.com", { replace: true });
+  ok(
+    a.ok && a.main === "new.example.com" && mainOf("shop") === "new.example.com" && !sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'shop.example.com'`).get() && !!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'store.example.com'`).get(),
+    "replace: new.example.com is main, shop.example.com (main before) released, store.example.com stays"
+  );
   a = await assignSubdomain(env, "c1", "blog", "production", "www.example.com");
   ok(!a.ok, "a name another app of the company has: refused (" + (!a.ok && a.error) + ")");
   ownRecordNames.add("mail.example.com");

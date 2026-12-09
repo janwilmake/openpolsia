@@ -3,13 +3,13 @@ import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
-import { SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
+import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
-import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
+import { appsBrandOf, brandOfHost, brandText, faviconResponse, formerSiteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
@@ -18,7 +18,7 @@ import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSee
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
-import { checkMailDomains, sweepMailDomains } from "./capabilities/email/mail-domain";
+import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import {
   isPlatformHost,
@@ -270,9 +270,17 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
     const t = targetOf(domain);
     // An agent trial nobody claimed has no own domain to serve (mcp-trial.ts)
     if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
-    // The own domain is the app's canonical address itself; a preview
-    // domain: noindex
-    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, hostname) };
+    // The own domain is the app's canonical address itself; another address
+    // of the same app (it serves it too, no redirect: a POST to an API host
+    // keeps working) names the app's main address as canonical, once that
+    // one is active; a preview domain: noindex
+    const main = domain.is_primary ? null : (await activeOwnDomains(env.DB, company.id))[t.app]?.[t.env];
+    // x and www.x: a page load on the one that isn't main goes on to the
+    // main one (AppEdge.serve, as from an openpolsia.app address: GET and
+    // HEAD navigations, 301, never cached: the main one can flip); every
+    // other request is served here
+    const twin = main && (main === "www." + hostname || hostname === "www." + main) ? main : null;
+    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...(twin ? { ownHost: twin, twin: true as const } : {}), ...seoTarget(company, hostname, "", t.env, main || hostname) };
   }
   return null;
 }
@@ -298,9 +306,49 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
   }
 }
 
-/** www of a brand's site: the brand whose site it is under, else null. */
-function wwwBrandOf(hostname: string): Brand | null {
-  return ALL_BRANDS.find((b) => hostname === "www." + b.siteDomain) || null;
+/** www of a brand's site: the site it is under (www.firmkit.cc is
+ *  firmkit.cc, a former site, where formerSiteRedirect decides what goes
+ *  on to firmkit.ai), else null. */
+function wwwSiteOf(hostname: string): string | null {
+  for (const b of ALL_BRANDS) for (const d of siteHostsOf(b)) if (hostname === "www." + d) return d;
+  return null;
+}
+
+/** What a client already holds on a former site (firmkit.cc), never
+ *  redirected there: the MCP endpoint and the links in its answers, the
+ *  OAuth server and its metadata (firmkit.cc is its own issuer: tokens are
+ *  bound to https://firmkit.cc/mcp), Better Auth with the sign-in callbacks
+ *  registered at Google and Microsoft, the API and webhooks, the admin
+ *  (passkeys are bound to the host), the social networks' callbacks (TikTok
+ *  is registered on firmkit.cc only), the apps' sign-in broker, trials. */
+const FORMER_SITE_KEPT = ["/mcp", "/.well-known/", "/oauth/", "/api/", "/webhooks/", "/admin", "/connect/", "/app-auth/", "/trial"];
+const keptOnFormerSite = (path: string): boolean =>
+  FORMER_SITE_KEPT.some((k) => (k.endsWith("/") ? path.startsWith(k) : path === k || path.startsWith(k + "/")));
+
+/** A browser's page on a former site (firmkit.cc): 301 to the brand's site
+ *  (firmkit.ai), path and query kept, a fixed host. Only GET and HEAD that
+ *  ask for HTML (a browser's navigation; git, curl, MCP and API clients
+ *  don't), and never what keptOnFormerSite keeps. The sign-in page stays
+ *  when it goes on to a kept page: an OAuth authorization (or an /mcp/ or
+ *  /connect/ link) on firmkit.cc signs in and consents there. An emailed
+ *  sign-in link (/sign-in/link) always stays: its token was minted for
+ *  this host and its next is only ever the dashboard and the like
+ *  (sign-in.ts linkNext), so the session it makes must be this host's, or
+ *  a founder who signs in by email could never authorise a firmkit.cc
+ *  connector. The answer depends on Accept, so no cache keeps it
+ *  (no-store: a cache that ignores Vary can't serve it to git or an API
+ *  client; Vary as well, for the rest). Else null. */
+function formerSiteRedirect(request: Request, url: URL, hostname: string): Response | null {
+  const brand = formerSiteBrandOf(hostname);
+  if (!brand || (request.method !== "GET" && request.method !== "HEAD")) return null;
+  if (!(request.headers.get("accept") || "").toLowerCase().includes("text/html")) return null;
+  const p = url.pathname;
+  if (keptOnFormerSite(p) || p === SIGN_IN_LINK_PATH) return null;
+  if (p === SIGN_IN_PATH) {
+    const next = url.searchParams.get("next") || "";
+    if (next.startsWith("/") && !next.startsWith("//") && keptOnFormerSite(new URL(next, url.origin).pathname)) return null;
+  }
+  return new Response(null, { status: 301, headers: { Location: `https://${brand.siteDomain}${p}${url.search}`, "Cache-Control": "no-store", Vary: "Accept" } });
 }
 
 const worker = {
@@ -329,7 +377,7 @@ const worker = {
       ctx.waitUntil(pruneVerifications(env.DB).catch((e) => console.log("verification prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
-      // ... and email domains (mail-domain.ts), and old inbound webhook ids
+      // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
       // Expired bounces off the platform list, old first contacts (outreach.ts)
@@ -412,6 +460,8 @@ const worker = {
       if (registrarConfigured(env)) ctx.waitUntil(domainSalesTick(env).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)
       ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
+      // ... and email on own domains paused or back with the owner's gate
+      ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
@@ -474,11 +524,17 @@ const worker = {
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
-    // --- www.openpolsia.com and www.firmkit.cc: on to the brand's site (path
-    // and query kept), so sign-in cookies are set on the host Google sends
-    // people back to ---
-    const www = wwwBrandOf(hostname);
-    if (www) return Response.redirect(`https://${www.siteDomain}${url.pathname}${url.search}`, 301);
+    // --- www.openpolsia.com, www.firmkit.ai and www.firmkit.cc: on to the
+    // site without www (path and query kept), so sign-in cookies are set on
+    // the host Google sends people back to; www.firmkit.cc to firmkit.cc,
+    // which keeps /mcp, OAuth and the callbacks (formerSiteRedirect) ---
+    const www = wwwSiteOf(hostname);
+    if (www) return Response.redirect(`https://${www}${url.pathname}${url.search}`, 301);
+
+    // --- A former site (firmkit.cc): browsers' pages on to firmkit.ai; what
+    // clients hold (MCP, OAuth, callbacks, webhooks, API) stays (brand.ts) ---
+    const moved = formerSiteRedirect(request, url, hostname);
+    if (moved) return moved;
 
     // --- openpolsia.app and firmkit.cloud themselves (and www): nothing of a
     // company's, so on to the brand's site (path and query kept; a fixed
@@ -570,8 +626,8 @@ const worker = {
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
     if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
 
-    // Sign-in on the brand's own host: firmkit.cc's session cookie is
-    // firmkit.cc's (auth.ts)
+    // Sign-in on the brand's own host: firmkit.ai's session cookie is
+    // firmkit.ai's (auth.ts)
     const auth = createAuth(env, url);
 
     // --- The sign-in page: Google, Microsoft or an emailed link, and that
@@ -861,7 +917,7 @@ const worker = {
       const html = (s: string) => new Response(s, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
       // /dashboard/<company>: one company of theirs (any role), else the list
       if (dashboardMatch[1]) {
-        const company = await companyOverview(env.DB, session.user.id, dashboardMatch[1]);
+        const company = await companyOverview(env.DB, session.user.id, dashboardMatch[1], page.brand.siteDomain);
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         // Its secrets' names and levels, for admins and the owner (members.ts)
         const secrets =
@@ -872,7 +928,7 @@ const worker = {
             : null;
         return html(companyPageHTML({ ...page, company, secrets }));
       }
-      return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id) }));
+      return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id, page.brand.siteDomain) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same
@@ -955,7 +1011,7 @@ const worker = {
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
       // A first visit remembers where it came from (signup-source.ts)
-      // In the host's brand (brand.ts: Firmkit on firmkit.cc); static
+      // In the host's brand (brand.ts: Firmkit on firmkit.ai); static
       // pages, nothing from the request in them
       // Pricing and terms say what is true now: the plan's price, VAT, the fee's start (price-pages.ts)
       const rendered = await renderPricePage(url.pathname, staticPage, env);

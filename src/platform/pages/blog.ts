@@ -5,7 +5,7 @@
 // its menu, footer, paper and ink, light or dark). No JavaScript of their
 // own, no fonts or files from elsewhere.
 //
-// Posts name Firmkit and their canonical address is on firmkit.cc on both
+// Posts name Firmkit and their canonical address is on firmkit.ai on both
 // brands (one address for links and search engines); the page around them
 // is in the host's brand (brandText in worker.ts), like every page.
 
@@ -16,7 +16,7 @@ import { diagram, DIAGRAM_CSS } from "./blog-diagrams";
 import { POSTS, type Post } from "./blog-posts";
 
 /** Where the posts' canonical addresses are */
-export const BLOG_ORIGIN = "https://firmkit.cc";
+export const BLOG_ORIGIN = "https://firmkit.ai";
 /** The blog's name and one line, for the index, the feed and meta tags */
 export const BLOG_TITLE = "Firmkit blog";
 export const BLOG_LINE = "How we build Firmkit: a platform for businesses run by their founders' AI, on Cloudflare.";
@@ -128,7 +128,7 @@ function renderOf(p: Post): Rendered {
 /** Minutes to read a post */
 export const readingMinutes = (p: Post) => Math.max(1, Math.round(renderOf(p).words / WPM));
 
-/** The tags in <head> of a blog page (ours: the canonical is on firmkit.cc) */
+/** The tags in <head> of a blog page (ours: the canonical is on firmkit.ai) */
 function headTags(o: { title: string; description: string; url: string; type: "website" | "article"; date?: string; author?: string }): string {
   return [
     `<title>${esc(o.title)}</title>`,

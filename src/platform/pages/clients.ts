@@ -6,7 +6,7 @@
 // server has no page here.
 //
 // Written naming OpenPolsia and openpolsia.com (brandText renames them on
-// firmkit.cc). Every connector URL carries ?ref=<client> (mcp-oauth.ts
+// firmkit.ai). Every connector URL carries ?ref=<client> (mcp-oauth.ts
 // cleanRef: [a-z0-9-], at most 32), so the funnel counts each page.
 
 import type { ClientUi, LogoSpec } from "./site-kit";

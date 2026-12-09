@@ -13,7 +13,7 @@
 //   POST /api/repo/<slug>/<repo>/(public|clone-link|share-link|revoke-links|delete)
 //                                              the team's actions on a repo page
 //
-// <site> is a brand's site (openpolsia.com, firmkit.cc: hosts.ts), each with
+// <site> is a brand's site (openpolsia.com, firmkit.ai: hosts.ts), each with
 // its own dashboard session. Links we hand out are on the company's brand's
 // site, or, in an MCP answer, on the site the agent connected to
 // (repos.ts repoPageUrl). "-" is no slug (slugs.ts), so /repo/-/ is ours.
@@ -27,7 +27,10 @@
 //   member's tool);
 // - admins and the owner: also the settings (Public, Revoke all links,
 //   Delete) and Share a read-only link for a customer (members.ts: deleting
-//   repos and deciding what leaves the company are an admin's).
+//   repos and deciding what leaves the company are an admin's). Public is
+//   also the agent's setRepoPublic (repos.ts; an admin's tool there too).
+// Each action is in the company's activity (audit.ts) with who did it, as
+// the agent's calls are (mcp.ts).
 // A private repo answers exactly like a repo that doesn't exist (404), on
 // its pages, its raw files and to Git, unless the viewer is in the company.
 // The actions are JSON POSTs under /api/, so worker.ts isCrossSiteWrite
@@ -66,6 +69,7 @@
 
 import type { Env } from "../../platform/types";
 import { atLeast, roleOf, type Role } from "../../platform/members";
+import { recordAudit } from "../../platform/audit";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { brandOf, brandOfHost, faviconResponse } from "../../platform/brand";
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "../../platform/hosts";
@@ -539,7 +543,7 @@ const REPO_SUBPAGE = /^\/([a-z0-9][a-z0-9._-]{0,40})\/(tree|blob|raw|commits)(?:
 
 // ---------- The old repos host: raw files, Git, and redirects to the site ----------
 
-/** The brand's site a company's pages are on (https://firmkit.cc), or the
+/** The brand's site a company's pages are on (https://firmkit.ai), or the
  *  local server in wrangler dev. */
 function siteOrigin(company: HostCompany, host: ReposHost, url: URL): string {
   return host.local ? `${url.protocol}//localhost${url.port ? ":" + url.port : ""}` : `https://${brandOf(company.brand).siteDomain}`;
@@ -774,6 +778,17 @@ async function repoAction(request: Request, env: Env, url: URL, deps: RepoSiteDe
   const res = await companyDO(env, company)(`action/${action}`, true, {
     name: repo,
     ...(action === "public" ? { public: b.public, confirmName: b.confirmName } : action === "delete" ? { confirmName: b.confirmName } : {})
+  });
+  // The company's activity: who did it, on the page (never a link's token)
+  await recordAudit(env.DB, {
+    companyId: company.id,
+    kind: "user",
+    actorId: viewer.userId,
+    label: viewer.email || null,
+    via: "page",
+    action: `repo.${action}`,
+    detail: JSON.stringify({ repo, ...(action === "public" ? { public: b.public === true } : {}) }),
+    ok: res.ok
   });
   return j(res.status, await res.json().catch(() => ({ error: "Something went wrong." })));
 }

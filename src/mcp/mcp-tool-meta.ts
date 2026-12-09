@@ -156,6 +156,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   importRepo: write("Import Repo", false, true),
   // A write token for git push: it can force-push
   repoPushLink: destructive("Repo Push Link", false),
+  // Public: anyone can read and clone the code
+  setRepoPublic: destructive("Make Repo Public or Private", true),
 
   deleteDocuments: destructive("Delete Documents", true),
   listTrash: read("List Trash"),

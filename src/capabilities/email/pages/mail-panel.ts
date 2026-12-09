@@ -121,6 +121,13 @@ function panelBody(i: MailPanelInput): string {
       + `<div class="dp-foot"><button type="button" class="dp-link" data-mp="retry" data-mp-domain-value="${e(v.domain)}" data-mp-local-value="${e(v.localPart)}">Try again</button>${remove}</div>${err}`;
   }
 
+  if (v.removeOn) {
+    return html
+      + `<div class="dp-head"><span class="dp-host">${e(v.address)}</span><span class="dp-pill dp-pill-action">Paused</span></div>`
+      + `<div class="dp-line">No card with auto-recharge, so the AI emails from ${e(brandAddress(i))}. Add one by ${e(when(v.removeOn))} or this goes. <a href="/billing" style="color:inherit">Billing</a></div>`
+      + `<div class="dp-foot">${remove}</div>${err}`;
+  }
+
   if (v.status === "verified") {
     html += `<div class="dp-head"><span class="dp-host">${e(v.address)}</span><span class="dp-pill dp-pill-live">Live</span></div>`
       + `<div class="dp-line">${v.isDefault ? "The AI sends its email from this address." : `The AI can send from any address at ${e(v.domain)}.`}</div>`

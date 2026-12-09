@@ -273,9 +273,9 @@ const repoIcon = (r: OverviewRepo) => `<a class="ri" href="${escapeHtml(r.url)}"
 const entryHtml = (e: Entry) => `<span${e.cls ? ` class="${e.cls}"` : ""}>${e.head}${e.repos.map(repoIcon).join("")}</span>`;
 
 /** Domains as shown: www.x and x together (two rows, or x sent on to www.x:
- *  its alias) as x; each live (to its live address, x before www.x) or
- *  pending */
-function domainGroups(ds: OverviewDomain[]): { label: string; href: string | null }[] {
+ *  its alias) as x; each live (to its live address, the main one first,
+ *  else x before www.x) or pending */
+function domainGroups(ds: OverviewDomain[]): { label: string; href: string | null; main: boolean }[] {
   const groups = new Map<string, OverviewDomain[]>();
   for (const d of ds) {
     const key = d.hostname.replace(/^www\./, "");
@@ -283,53 +283,32 @@ function domainGroups(ds: OverviewDomain[]): { label: string; href: string | nul
   }
   return [...groups]
     .map(([key, ds]) => {
-      const live = ds.filter((d) => d.live).sort((a, b) => a.hostname.length - b.hostname.length)[0];
-      return { label: ds.length > 1 || ds.some((d) => d.alias === key) ? key : ds[0].hostname, href: live ? `https://${live.hostname}` : null };
+      const live = ds.filter((d) => d.live).sort((a, b) => Number(!!b.main) - Number(!!a.main) || a.hostname.length - b.hostname.length)[0];
+      return { label: ds.length > 1 || ds.some((d) => d.alias === key) ? key : ds[0].hostname, href: live ? `https://${live.hostname}` : null, main: ds.some((d) => d.main) };
     })
     .sort((a, b) => byText(a.label, b.label));
 }
 
-/** A company's apps (the website first), its repos without an app and its
- *  parked domains, as one list A to Z by what each shows, nothing twice.
+/** A company's apps (the website first, once deployed), its repos without
+ *  an app and its parked domains, as one list A to Z by what each shows,
+ *  nothing twice.
  *  - An app with no own domain: its name, to its apps-domain address (only
  *    a preview: to the preview, dim). One domain (www.x and x count as
- *    one, even on two apps): the domain, to its live address (pending:
- *    dim, to where the app runs meanwhile). More: the name with a domain
- *    count that lists them on hover.
- *  - An app whose domains all go with another app's entry that way (a www
- *    app), and a redirect app, have no entry; a redirect's other domains
- *    are their own entries, dim, as is a domain of an app not listed.
+ *    one): the domain, to its live address (pending: dim, to where the app
+ *    runs meanwhile). More: the name with a domain count that lists them
+ *    on hover.
+ *  - A domain of an app not listed: its own entry, dim, to the company's
+ *    page.
  *  - A repo goes with its app (its folder's; else the app of its name, the
  *    company's slug or "site" the website's) as a small icon after it;
  *    else it is its own entry. */
 function companyEntries(c: OverviewCompany): Entry[] {
-  const apps = [{ name: "site", home: `https://${c.appsHost}`, live: true, redirect: false }, ...c.apps.filter((a) => a.name !== "site")];
-  const byName = new Map(apps.map((a) => [a.name, a]));
+  // The website once deployed (overview.ts site; else its address says "Not live yet")
+  const apps = [...(c.site ? [c.site] : []), ...c.apps.filter((a) => a.name !== "site")];
   const prod = c.domains.filter((d) => d.env === "production");
-  const appOf = new Map(prod.map((d) => [d.hostname, d.app]));
-  // www.x and x on two apps: one entry. The domain goes with the app that
-  // isn't a redirect, the website, a listed one, else the one on x
-  const rank = (app: string) => {
-    const a = byName.get(app);
-    return !a ? 0 : a.redirect ? 1 : app === "site" ? 3 : 2;
-  };
-  const shownWith = new Map(prod.map((d) => [d.hostname, d.app]));
-  for (const d of prod) {
-    if (!d.hostname.startsWith("www.")) continue;
-    const bare = d.hostname.slice(4);
-    const other = appOf.get(bare);
-    if (!other || other === d.app) continue;
-    if (rank(d.app) > rank(other)) shownWith.set(bare, d.app);
-    else shownWith.set(d.hostname, other);
-  }
-  const domainsOf = (app: string) => prod.filter((d) => shownWith.get(d.hostname) === app);
-  // An app with entry of its own: listed, not a redirect, and not one whose
-  // domains all went to another app's entry
-  const folded = new Map<string, string>();
-  for (const d of prod) if (shownWith.get(d.hostname) !== d.app && !domainsOf(d.app).length) folded.set(d.app, shownWith.get(d.hostname)!);
-  const entryApps = apps.filter((a) => !a.redirect && !folded.has(a.name));
+  const domainsOf = (app: string) => prod.filter((d) => d.app === app);
   const entries = new Map<string, Entry>();
-  for (const a of entryApps) {
+  for (const a of apps) {
     const groups = domainGroups(domainsOf(a.name));
     const preview = a.live ? "" : ' class="dim" title="Preview"';
     let e: Entry;
@@ -338,7 +317,8 @@ function companyEntries(c: OverviewCompany): Entry[] {
       e = { key: g.label, kind: "app", head: g.href ? link(g.href, g.label) : link(a.home, g.label, a.live ? ' class="dim" title="Pending"' : preview), repos: [] };
     } else if (!groups.length) e = { key: a.name, kind: "app", head: link(a.home, a.name, preview), repos: [] };
     else {
-      const first = groups.find((g) => g.href);
+      // The app's main address when live, else another live one
+      const first = groups.find((g) => g.href && g.main) || groups.find((g) => g.href);
       const list = groups.map((g) => (g.href ? link(g.href, g.label) : link(a.home, g.label, ' class="dim" title="Pending"'))).join("");
       e = {
         key: a.name,
@@ -350,21 +330,17 @@ function companyEntries(c: OverviewCompany): Entry[] {
     entries.set(a.name, e);
   }
   const extra: Entry[] = [];
-  // Repos: with the app of their folder, else of their name; the one an
-  // app went with (a www app's) is that app's
-  const entryOf = (app: string | null | undefined) => (app ? entries.get(folded.get(app) || app) : undefined);
+  // Repos: with the app of their folder, else of their name
+  const entryOf = (app: string | null | undefined) => (app ? entries.get(app) : undefined);
   for (const r of c.repos) {
     const e = entryOf(r.app) || entryOf(r.name) || (r.name === c.slug || r.name === "site" ? entries.get("site") : undefined);
     if (e) e.repos.push(r);
     else extra.push({ key: r.name, kind: "repo", cls: "rp", head: `${REPO_ICON}${link(r.url, r.name)}`, repos: [] });
   }
-  // Domains no entry shows: a redirect's (to it), an unlisted app's (to
-  // the company's page), each dim
-  for (const app of new Set(prod.map((d) => shownWith.get(d.hostname)!))) {
+  // Domains of an app not listed: to the company's page, dim
+  for (const app of new Set(prod.map((d) => d.app))) {
     if (entries.has(app)) continue;
-    const redirect = !!byName.get(app)?.redirect;
-    for (const g of domainGroups(domainsOf(app)))
-      extra.push({ key: g.label, kind: "domain", head: redirect ? link(g.href || `https://${g.label}`, g.label, ' class="dim" title="Redirect"') : `<a class="dim" href="${companyPath(c.id)}" title="No live app">${escapeHtml(g.label)}</a>`, repos: [] });
+    for (const g of domainGroups(domainsOf(app))) extra.push({ key: g.label, kind: "domain", head: `<a class="dim" href="${companyPath(c.id)}" title="No live app">${escapeHtml(g.label)}</a>`, repos: [] });
   }
   const parkedTo = c.role === "owner" ? `${companyPath(c.id)}/domains` : companyPath(c.id);
   for (const p of c.parked) {
@@ -464,7 +440,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
 <div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
 <div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
-    .join("")}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
+    .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
     c.apps.length
       ? `<div class="card"><h2>Apps</h2><ul class="rows">${c.apps
           .map((a) => `<li>${link(a.url, a.name, ' class="name"')}<span class="end">${a.live ? escapeHtml(a.url.replace(/^https:\/\//, "")) : "preview"}</span></li>`)

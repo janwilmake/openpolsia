@@ -1055,9 +1055,14 @@ await test("transfer of an unpaid company moves at once; cancelTransfer withdraw
   // The check fails closed when it can't read
   const broken = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1 down"); }, all: async () => { throw new Error("D1 down"); } }) }) } as any;
   assert.match((await transferBlockers(broken, "c2"))[0], /couldn't check/);
+  // Email on its own domain paused for the old owner (mail-domain.ts): the pause goes with the handover
+  main.exec(readFileSync(join(ROOT, "migrations/0109_mail_domain_pause.sql"), "utf8"));
+  main.prepare(`INSERT INTO mail_domain_pause (company_id, user_id, paused_at) VALUES ('c2', 'u1', '2026-12-01T07:00:00Z'), ('c1', 'u1', '2026-12-01T07:00:00Z')`).run();
   const done = await call(ORIGIN + new URL(t2.data.url).pathname, { method: "POST", headers: sameSite(cc) });
   assert.match(await done.text(), /Beta is yours/);
   assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c2'`)[0], { user_id: "u3", active: 1 });
+  assert.deepEqual(q(`SELECT company_id FROM mail_domain_pause`).map((r: any) => r.company_id), ["c1"], "the handed-over company's pause is cleared");
+  main.exec(`DROP TABLE mail_domain_pause`);
 });
 
 await test("after a transfer, a failing step is tried twice, then the ops alert names it; the wallet cap stays until the month is closed", async () => {

@@ -15,6 +15,7 @@ import { brandOf, type Brand } from "./brand";
 import { siteHostOf } from "./hosts";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { repoPageUrl } from "../capabilities/git/repos";
+import { SITE_NONE } from "../capabilities/git/repo-index";
 
 export interface OverviewDomain {
   hostname: string;
@@ -30,6 +31,8 @@ export interface OverviewDomain {
    *  domain, app-address.ts platformAppUrl). Null for a preview, whose
    *  address has a secret token kept in the DO. */
   runsAt: string | null;
+  /** Its app environment's main address (an app can have several: domains.ts) */
+  main: boolean;
 }
 
 /** A domain the company holds (domain_registration, registered) with no
@@ -70,9 +73,6 @@ export interface OverviewApp {
   home: string;
   /** A live version (else only a preview) */
   live: boolean;
-  /** Its live version only sends every request elsewhere (openpolsia.json
-   *  "redirect", app-config.ts): never an entry of its own on /dashboard */
-  redirect: boolean;
 }
 
 /** An app's preview, for the signed-in people of its company: the worker
@@ -95,6 +95,10 @@ export interface OverviewCompany {
   repos: OverviewRepo[];
   /** A to Z */
   apps: OverviewApp[];
+  /** The website ("site", at appsHost): null until it is deployed (its
+   *  address says "Not live yet"); only a preview: to the preview. Not
+   *  indexed yet (repo-index.ts): live (shown, never hidden). */
+  site: OverviewApp | null;
   /** /dashboard only (companyOverview: none, its page shows no people) */
   people: OverviewPerson[];
   /** /dashboard only: its level under the companies this user put it
@@ -102,7 +106,7 @@ export interface OverviewCompany {
   depth?: number;
 }
 
-type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; apps: string | null; people: string | null };
+type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; apps: string | null; site?: number | null; people: string | null };
 
 /** The people column (PEOPLE): JSON, [{n, e, i, o}] (o: the owner) */
 function peopleOf(json: string | null): OverviewPerson[] {
@@ -132,11 +136,15 @@ type DomainRow = {
   parked?: number | null;
   ends?: string | null;
   renews?: number | null;
+  /** 1: its app environment's main address */
+  main?: number | null;
 };
 
 const isLive = (d: Pick<DomainRow, "status" | "ssl_status">) => (d.status === "active" || d.status === "active_redeploying") && d.ssl_status === "active";
 
-function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
+/** site: the host the dashboard is open on (its /repo/ pages), so repo links
+ *  stay on the site the founder is signed in to; else the company's brand */
+function companyOf(c: CompanyRow, rows: DomainRow[], site?: string): OverviewCompany {
   const brand: Brand = brandOf(c.brand);
   return {
     id: c.id,
@@ -151,7 +159,7 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
         const app = d.app_name || "site";
         const env = d.env === "preview" ? ("preview" as const) : ("production" as const);
         const live = isLive(d);
-        return { hostname: d.hostname, app, env, live, alias: d.alias || null, runsAt: live || env === "preview" ? null : platformAppUrl(app, c.slug, env, null, brand.appsDomain) };
+        return { hostname: d.hostname, app, env, live, alias: d.alias || null, runsAt: live || env === "preview" ? null : platformAppUrl(app, c.slug, env, null, brand.appsDomain), main: !!d.main };
       })
       // Live first, the website first, then by name
       .sort((a, b) => Number(b.live) - Number(a.live) || Number(b.app === "site") - Number(a.app === "site") || a.hostname.localeCompare(b.hostname)),
@@ -165,24 +173,36 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
       .filter(Boolean)
       .map((r) => {
         const [name, app] = r.split(">");
-        return { name, url: repoPageUrl(c.slug, name, brand.siteDomain), app: app || null };
+        return { name, url: repoPageUrl(c.slug, name, site || brand.siteDomain), app: app || null };
       })
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
-    // "<name>", "<name>?" with only a preview, "<name>!" a redirect (APPS)
+    // "<name>", "<name>?" with only a preview (APPS)
     apps: (c.apps || "")
       .split(" ")
       .filter(Boolean)
       .sort()
       .map((a) => {
-        const mark = a.endsWith("?") || a.endsWith("!") ? a.slice(-1) : "";
-        const name = mark ? a.slice(0, -1) : a;
-        if (mark === "?") return { name, url: appPreviewPath(c.id, name), home: appPreviewPath(c.id, name), live: false, redirect: false };
+        const name = a.endsWith("?") ? a.slice(0, -1) : a;
+        if (name !== a) return { name, url: appPreviewPath(c.id, name), home: appPreviewPath(c.id, name), live: false };
         const home = platformAppUrl(name, c.slug, "production", null, brand.appsDomain);
-        const own = rows.filter((d) => d.company_id === c.id && !d.parked && d.app_name === name && d.env !== "preview" && isLive(d)).sort((a, b) => a.hostname.localeCompare(b.hostname))[0];
-        return { name, url: own ? `https://${own.hostname}` : home, home, live: true, redirect: mark === "!" };
+        // Its main address when live, else another live one
+        const own = rows
+          .filter((d) => d.company_id === c.id && !d.parked && d.app_name === name && d.env !== "preview" && isLive(d))
+          .sort((a, b) => Number(!!b.main) - Number(!!a.main) || a.hostname.localeCompare(b.hostname))[0];
+        return { name, url: own ? `https://${own.hostname}` : home, home, live: true };
       }),
+    site: siteOf(c),
     people: peopleOf(c.people)
   };
+}
+
+/** The website from its company_app row (SITE: repo-index.ts) */
+function siteOf(c: CompanyRow): OverviewApp | null {
+  const live = c.site == null ? 1 : Number(c.site);
+  if (live === SITE_NONE) return null;
+  if (live === 0) return { name: "site", url: appPreviewPath(c.id, "site"), home: appPreviewPath(c.id, "site"), live: false };
+  const home = `https://${siteHostOf(c.slug, brandOf(c.brand).appsDomain)}`;
+  return { name: "site", url: home, home, live: true };
 }
 
 /** The company's repos in one column, space-separated, each "<name>><app>"
@@ -190,9 +210,12 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
  *  apps.ts validAppName) */
 const REPOS = `(SELECT group_concat(r.name || '>' || COALESCE(r.app, ''), ' ') FROM company_repo r WHERE r.company_id = c.id) AS repos`;
 
-/** Its apps' names the same way, "?" after one with only a preview, "!"
- *  after a redirect (company_app.live: repo-index.ts) */
-const APPS = `(SELECT group_concat(a.name || CASE a.live WHEN 0 THEN '?' WHEN 2 THEN '!' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id) AS apps`;
+/** Its apps' names the same way, "?" after one with only a preview
+ *  (company_app.live 0: repo-index.ts; a live redirect, 2, is live like
+ *  any other); the website's row on its own (site: NULL not indexed yet,
+ *  SITE_NONE none deployed) */
+const APPS = `(SELECT group_concat(a.name || CASE a.live WHEN 0 THEN '?' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id AND a.name <> 'site') AS apps,
+  (SELECT s.live FROM company_app s WHERE s.company_id = c.id AND s.name = 'site') AS site`;
 
 /** The company's people in one column (JSON): its owner and its members */
 const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', u.id = c.user_id)) FROM "user" u
@@ -200,13 +223,13 @@ const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 
 /** Without the members table (members.ts withMembers): the owner */
 const OWNER_ONLY = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', 1)) FROM "user" u WHERE u.id = c.user_id) AS people`;
 
-const DOMAIN_COLUMNS = `d.company_id, d.hostname, d.app_name, d.env, d.status, d.ssl_status, (SELECT a.hostname FROM domain_alias a WHERE a.primary_hostname = d.hostname) AS alias, 0 AS parked, NULL AS ends, NULL AS renews`;
+const DOMAIN_COLUMNS = `d.company_id, d.hostname, d.app_name, d.env, d.status, d.ssl_status, (SELECT a.hostname FROM domain_alias a WHERE a.primary_hostname = d.hostname) AS alias, 0 AS parked, NULL AS ends, NULL AS renews, COALESCE(d.is_primary, 0) AS main`;
 
 /** The held domains without an app, in the same read (UNION ALL): bought
  *  or imported (registered, not the Registrar's sandbox), with no own
  *  domain of the company in its zone (www.x or x) and no "*" on it.
  *  `where` limits the companies (c). */
-const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NULL, NULL, NULL, 1, g.expires_at, (g.auto_renew = 1 AND g.auto_renew_off_at IS NULL)
+const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NULL, NULL, NULL, 1, g.expires_at, (g.auto_renew = 1 AND g.auto_renew_off_at IS NULL), 0
   FROM domain_registration g JOIN "company" c ON c.id = g.company_id
   WHERE ${where} AND g.state = 'registered' AND g.sandbox = 0
     AND NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = g.company_id AND (o.hostname = g.domain OR substr(o.hostname, -length(g.domain) - 1) = '.' || g.domain))
@@ -214,7 +237,7 @@ const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NU
 
 /** All of the user's companies (A to Z, each followed by the ones this
  *  user put under it, A to Z: depth) with their own domains and repos. */
-export async function accountOverview(db: D1Database, userId: string): Promise<OverviewCompany[]> {
+export async function accountOverview(db: D1Database, userId: string, site?: string): Promise<OverviewCompany[]> {
   const order = `ORDER BY LOWER(c.name), c.id`;
   const [companies, domains, placed] = await Promise.all([
     withMembers(
@@ -235,13 +258,13 @@ export async function accountOverview(db: D1Database, userId: string): Promise<O
     placementRows(db, userId)
   ]);
   const rows = domains.results || [];
-  const list = (companies.results || []).map((c) => companyOf(c, rows));
+  const list = (companies.results || []).map((c) => companyOf(c, rows, site));
   const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
   return treeOrder(list, parents).map(({ item, depth }) => ({ ...item, depth }));
 }
 
 /** One company of the user's (any role), with its own and parked domains and repos; null when it isn't theirs. */
-export async function companyOverview(db: D1Database, userId: string, companyId: string): Promise<OverviewCompany | null> {
+export async function companyOverview(db: D1Database, userId: string, companyId: string, site?: string): Promise<OverviewCompany | null> {
   if (!companyId) return null;
   const c = await withMembers(
     () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?2")} AS role, ${REPOS}, ${APPS}, NULL AS people FROM "company" c WHERE c.id = ?1 AND ${accessSql("?2")}`).bind(companyId, userId).first<CompanyRow>(),
@@ -253,5 +276,5 @@ export async function companyOverview(db: D1Database, userId: string, companyId:
     .bind(c.id)
     .all<DomainRow>()
     .catch(() => ({ results: [] as DomainRow[] }));
-  return companyOf(c, results || []);
+  return companyOf(c, results || [], site);
 }

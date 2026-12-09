@@ -295,7 +295,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
-for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains"]) {
+for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0110_domain_hostnames"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 // The usage wallet, the card gate and pricing v3 (billing, whoami, listCompanies, createCompany read them)
@@ -650,6 +650,8 @@ await test("the company tools are exactly the one access level: the old Build to
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
       // Git with history: import a repository, push to a repo (repos.ts, git-import.ts)
       "importRepo", "repoPushLink",
+      // A repo public or private (repos.ts), as the repo page's switch
+      "setRepoPublic",
       // A Cloudflare Worker's KV and R2 data copied in (app-import.ts)
       "importAppData",
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger",
@@ -5658,6 +5660,10 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
       console.log(`  (${m}: ${String(e).slice(0, 120)})`);
     }
   }
+  // 0023 again made the old one-domain-per-app index: 0110's indexes instead
+  // (its column is there already)
+  main.exec("DROP INDEX IF EXISTS custom_domain_app");
+  for (const st of readFileSync(join(ROOT, "migrations", "0110_domain_hostnames.sql"), "utf8").split(";")) if (/CREATE .*INDEX/.test(st)) main.exec(st);
   main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, created_at, updated_at) VALUES ('shop.example.com', 'c1', 't', 'site', ?, ?)`).run(now, now);
   // A worker app with sign-ups next to the website (read as the dashboard reads them)
   const apps = co.apps as any;
@@ -6844,9 +6850,10 @@ await test("Firmkit: OAuth metadata, the 401 and the issuer follow the host (fir
     assert.equal(res.status, 401);
     assert.equal(res.headers.get("www-authenticate"), `Bearer resource_metadata="${site}/.well-known/oauth-protected-resource"`);
   }
-  // The MCP page for browsers on firmkit.cc: Add to Claude with firmkit.cc
+  // The MCP page for browsers on firmkit.cc (kept there, not redirected):
+  // Add to Claude with firmkit.ai, where new connections go
   const page = await (await call(FK_MCP, { headers: { Accept: "text/html" } })).text();
-  assert.ok(page.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "the Add to Claude link");
+  assert.ok(page.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "the Add to Claude link");
   assert.doesNotMatch(page, /Open ?Polsia/);
 });
 
@@ -7322,10 +7329,10 @@ await test("weekly review over MCP: whoami says it isn't set up and offers setup
   const good = await call(await stopUrl(SECRET, "u8", BRANDS.openpolsia), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://mail.example" }, body: "List-Unsubscribe=One-Click" });
   assert.equal(good.status, 200, "a mail client's one-click POST from anywhere");
   assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
-  // A Firmkit company's stop link is on firmkit.cc: the worker answers it there too, in Firmkit's name
+  // A Firmkit company's stop link is on firmkit.ai: the worker answers it there too, in Firmkit's name
   main.exec(`DELETE FROM weekly_review_stop WHERE user_id = 'u8'`);
   const fkStop = await stopUrl(SECRET, "u8", BRANDS.firmkit);
-  assert.ok(fkStop.startsWith("https://firmkit.cc/weekly-review/stop/u8."), fkStop);
+  assert.ok(fkStop.startsWith("https://firmkit.ai/weekly-review/stop/u8."), fkStop);
   const fk = await call(fkStop);
   assert.equal(fk.status, 200);
   assert.match(await fk.text(), /<title>Firmkit<\/title>/);

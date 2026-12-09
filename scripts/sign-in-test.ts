@@ -242,8 +242,12 @@ await test("founder pages signed out: on to the sign-in page, back after; the pa
   assert.equal(page.headers.get("cache-control"), "no-store");
   const html = await page.text();
   assert.match(html, /<h1>Sign in<\/h1>/);
-  assert.match(html, /<button type="submit" class="primary" name="via" value="google">Continue with Google<\/button><button type="submit" name="via" value="microsoft">Continue with Microsoft<\/button>/);
+  assert.match(html, /<button type="submit" class="google" name="via" value="google"><svg[^]*?<\/svg><span>Sign in with Google<\/span><\/button><button type="submit" class="microsoft" name="via" value="microsoft"><svg[^]*?<\/svg><span>Sign in with Microsoft<\/span><\/button>/);
+  // The emailed link: second, folded away (no script), its form as it was
+  assert.match(html, /<details><summary>Sign in with email instead<\/summary>\s*<form method="post" action="\/sign-in">/);
   assert.match(html, /<input type="email" name="email" required[^>]*><button type="submit" name="via" value="email">Email me a link<\/button>/);
+  assert.match(html, /<span>OpenPolsia<\/span>/, "the brand's name at the top");
+  assert.match(await (await call(FIRMKIT + "/sign-in")).text(), /<span>Firmkit<\/span>/, "firmkit's own name");
   assert.equal((html.match(/<input type="hidden" name="next" value="\/dashboard\/c1">/g) || []).length, 2, "both forms come back to the page");
   assert.ok(!/<script/i.test(html), "no script");
   // A next that isn't ours: the dashboard
@@ -265,7 +269,7 @@ await test("Microsoft off (its secrets unset): no button, and its POST starts no
   try {
     const html = await (await call(ORIGIN + "/sign-in")).text();
     assert.doesNotMatch(html, /Microsoft/);
-    assert.match(html, /value="google">Continue with Google/);
+    assert.match(html, /value="google"><svg[^]*?<span>Sign in with Google/);
     const res = await post("/sign-in", "via=microsoft&next=%2Fdashboard");
     assert.equal(res.status, 503);
     assert.equal(res.headers.get("location"), null);
@@ -499,6 +503,7 @@ await test("email me a link: the same page whether the address has an account or
   // Not an address: said, nothing sent
   const bad = await post("/sign-in", "via=email&email=nope&next=%2Fdashboard");
   assert.equal(bad.status, 400);
+  assert.match(await bad.text(), /<details open><summary>[^]*value="nope"/, "the email form open, the address kept");
   assert.equal(mails.length, 3);
   // Better Auth's own magic-link routes don't exist (only our page asks for links)
   for (const p of ["/api/auth/sign-in/magic-link", "/api/auth/magic-link/verify?token=" + raw]) {
@@ -764,6 +769,34 @@ await test("an emailed link carries only an allowed next: an OAuth consent asked
   const invite = "/invite/opiv_" + "c".repeat(43);
   await post("/sign-in", `via=email&email=fresh%40example.com&next=${encodeURIComponent(invite)}`);
   assert.ok(linkIn(mails[0].text)!.endsWith("&next=" + encodeURIComponent(invite)));
+});
+
+await test("the former site firmkit.cc: an emailed link asked for there (on the way to an OAuth consent) opens there and signs in there, so the consent on firmkit.cc then finds the session", async () => {
+  freshLimits();
+  mails.length = 0;
+  const html = { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" };
+  const consent = "/oauth/authorize?client_id=c&state=s";
+  // The sign-in page on its way to the consent: firmkit.cc's own
+  const page = await call(`${FIRMKIT}/sign-in?next=${encodeURIComponent(consent)}`, { headers: html });
+  assert.equal(page.status, 200);
+  await post("/sign-in", `via=email&email=cora%40example.com&next=${encodeURIComponent(consent)}`, undefined, FIRMKIT);
+  const link = linkIn(mails[0].text)!;
+  assert.ok(link.startsWith(FIRMKIT + "/sign-in/link?token="), link);
+  assert.ok(link.endsWith("&next=%2Fdashboard"), link);
+  // A browser opening it: firmkit.cc's page, not a 301 to firmkit.ai
+  const open = await call(link, { headers: html });
+  assert.equal(open.status, 200);
+  assert.match(await open.text(), /As cora@example\.com\./);
+  const raw = new URL(link).searchParams.get("token")!;
+  const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard`, undefined, FIRMKIT);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), FIRMKIT + "/dashboard");
+  const cookie = cookiesOf(res);
+  assert.ok(sessionTokenOf(res));
+  // Back from the AI app: the sign-in page on firmkit.cc finds the session and goes on to the consent
+  const again = await call(`${FIRMKIT}/sign-in?next=${encodeURIComponent(consent)}`, { headers: { ...html, cookie } });
+  assert.equal(again.status, 303);
+  assert.equal(again.headers.get("location"), FIRMKIT + consent);
 });
 
 // ---------- How a session started ----------

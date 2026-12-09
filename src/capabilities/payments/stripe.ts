@@ -1,8 +1,7 @@
 import Stripe from "stripe";
-import { autoChargeOf } from "../../platform/pricing";
 import type { Env } from "../../platform/types";
 import { recordRevenue } from "../../platform/metrics";
-import { releaseUserMailDomains } from "../email/mail-domain";
+import { mailDomainGate } from "../email/mail-domain";
 import { planActive } from "../../platform/plan";
 import { LEGACY_PLAN_CENTS } from "../../platform/usage";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
@@ -400,9 +399,6 @@ export async function handleWebhook(
 
     case "customer.subscription.deleted": {
       const sub = event.data.object as Stripe.Subscription;
-      // Email on an own domain stays only while the owner's card gate holds
-      // (pricing.ts; else the AI goes back to <slug>@openpolsia.app); an own
-      // domain needs no plan
       const owner = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_subscription_id = ?`)
         .bind(sub.id)
         .first<{ user_id: string }>();
@@ -410,17 +406,18 @@ export async function handleWebhook(
         // The funnel: the subscription ended (before a paid invoice: a cancelled trial)
         await recordFunnel(env.DB, owner.user_id, "cancelled", { at: new Date(event.created * 1000).toISOString() });
         await setTrialEnd(env, { userId: owner.user_id }, {});
-        if (!(await autoChargeOf(env.DB, owner.user_id)).ready) {
-          await releaseUserMailDomains(env, owner.user_id).catch((e) =>
-            console.log("mail domain release on cancel failed", String(e).slice(0, 120))
-          );
-        }
       }
       await env.DB.prepare(
         `UPDATE user_billing SET subscription_status = 'cancelled', stripe_subscription_id = NULL WHERE stripe_subscription_id = ?`
       )
         .bind(sub.id)
         .run();
+      // Email on own domains stays only while the owner passes the gate
+      // (pricing.ts: a card with auto-recharge or a monthly top-up): else
+      // paused now, removed after the grace (mail-domain.ts mailDomainGate)
+      if (owner?.user_id) {
+        await mailDomainGate(env, { userId: owner.user_id }).catch((e) => console.log("mail domain pause on cancel failed", String(e).slice(0, 120)));
+      }
       break;
     }
   }

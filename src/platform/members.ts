@@ -267,6 +267,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   deleteRepo: "admin",
   // Its token can force-push and delete branches
   repoPushLink: "admin",
+  // The Public switch on the repo page is the admins' too
+  setRepoPublic: "admin",
   deleteSignups: "admin",
   stripeBranding: "admin",
   setRoutineTrigger: "admin",
@@ -770,12 +772,19 @@ async function handOver(
 
 /** handOver, and again as before migration 0073 when it isn't applied */
 async function handOverAny(db: D1Database, way: HandoverWay, v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number }) {
+  let done: Awaited<ReturnType<typeof handOver>>;
   try {
-    return await handOver(db, way, v, false);
+    done = await handOver(db, way, v, false);
   } catch (e) {
     if (!clientMissing(e)) throw e;
-    return handOver(db, way, v, true);
+    done = await handOver(db, way, v, true);
   }
+  // Email on own domains paused for the old owner (mail-domain.ts
+  // mailDomainGate): the new owner's own clock and email start at the next
+  // check, if they lack the gate too (outside the batch: before migration
+  // 0109 there is no such table)
+  if (done) await db.prepare(`DELETE FROM mail_domain_pause WHERE company_id = ?`).bind(v.companyId).run().catch(() => null);
+  return done;
 }
 
 /** Complete a transfer (members transfer, /transfer/<token>), once: see handOver. */

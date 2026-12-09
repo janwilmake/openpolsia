@@ -33,16 +33,16 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { getPlan, passesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
-import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
+import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { moveText } from "../capabilities/domains/domain-move";
-import { removeAppDomain } from "../capabilities/domains/domains";
+import { releaseDomain } from "../capabilities/domains/domains";
 import { companyWildcards, removeWildcard, wildcardStatus } from "../capabilities/domains/domain-wildcard";
 import { catchallView, companyCatchalls, removeCatchall } from "../capabilities/domains/domain-catchall";
 import { dnsMoveView, getDnsMove, startDnsMove } from "../capabilities/domains/domain-dns-move";
 import { getDomain } from "tldts";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
-import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
+import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, mailRemoveOn, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
 import { ownDomainAddress, replyCopyList, setReplyCopy, verifiedMailDomains } from "../capabilities/email/mail";
 import { companyAddress } from "../platform/hosts";
@@ -157,16 +157,29 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     .prepare(`SELECT * FROM custom_domain WHERE company_id = ?1 AND (hostname = ?2 OR zone = ?2 OR hostname IN (SELECT primary_hostname FROM domain_alias WHERE hostname = ?2 AND company_id = ?1)) ORDER BY created_at`)
     .bind(ctx.companyId, host)
     .all<DomainRow>();
+  // An app with several addresses: which one is its main address
+  const { results: counts } = await ctx.db
+    .prepare(
+      `SELECT d.app_name, d.env, COUNT(*) AS n,
+         (SELECT m.hostname FROM custom_domain m WHERE m.company_id = d.company_id AND m.app_name = d.app_name AND m.env = d.env ORDER BY COALESCE(m.is_primary, 0) DESC, m.created_at, m.hostname LIMIT 1) AS main
+       FROM custom_domain d WHERE d.company_id = ? GROUP BY d.app_name, d.env`
+    )
+    .bind(ctx.companyId)
+    .all<{ app_name: string; env: string; n: number; main: string }>();
+  const mainOf = (r: DomainRow) => (counts || []).find((c) => c.app_name === r.app_name && c.env === r.env && c.n > 1)?.main;
   const addresses = [];
   for (const row of results || []) {
     const s = await domainStatus(env, row, { refresh: eligible });
     if (!s) continue;
+    const main = mainOf(row);
+    const role = main ? { main: main === row.hostname } : {};
     const bought = await boughtHere(ctx.db, ctx.companyId, row);
     if (bought) {
       // Bought here: its records are ours, there are no steps for anyone
       const v = addressView(s, {});
       addresses.push({
         ...v,
+        ...role,
         boughtHere: true,
         steps: undefined,
         dns: undefined,
@@ -176,13 +189,14 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       });
       continue;
     }
-    const q = new URLSearchParams({ company: ctx.companyId, app: s.app, env: s.env });
-    addresses.push(
-      addressView(s, {
+    const q = new URLSearchParams({ company: ctx.companyId, app: s.app, env: s.env, host: s.hostname });
+    addresses.push({
+      ...addressView(s, {
         cloudflare: cf && !s.live && s.provider.key === "cloudflare" ? `${origin}/api/domains/cloudflare/start?${q}` : undefined,
         share: share ? `${origin}/domain-steps/${await shareToken(ctx.db, row)}` : undefined
-      })
-    );
+      }),
+      ...role
+    });
   }
   const zones = new Set([host, ...(results || []).map((r) => r.zone).filter((z): z is string => !!z)]);
   const wildcards = [];
@@ -235,13 +249,14 @@ async function ownDomainAddressOf(ctx: ToolContext): Promise<string> {
 }
 
 async function mailView(ctx: ToolContext, row: MailDomainRow) {
-  const v = await mailDomainView(row, ctx.companySlug);
+  const v = await mailDomainView(row, ctx.companySlug, await mailRemoveOn(ctx.db, ctx.companyId));
   return {
     domain: v.domain,
     address: v.address,
     default: v.isDefault,
-    status:
-      v.status === "verified"
+    status: v.removeOn
+      ? `paused: no saved card with auto-recharge or a monthly top-up, so the company sends from its shared address; back within 15 minutes once the founder adds one on /billing, else removed on ${v.removeOn.slice(0, 10)}`
+      : v.status === "verified"
         ? `verified: the company sends from any address at ${v.domain}${v.isDefault ? `, by default from ${v.address}` : ""}`
         : v.status === "pending"
           ? "waiting for the records"
@@ -278,7 +293,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
     }),
 
     listRepos: tool({
-      description: "The company's Git repos: name, folder, last commit, public or private, and its page (where the founder makes a repo public, revokes links or deletes it at once). repoHistory lists a repo's commits.",
+      description: "The company's Git repos: name, folder, last commit, public or private, and its page (where the founder revokes links or deletes it at once). repoHistory lists a repo's commits; setRepoPublic makes one public or private.",
       inputSchema: z.object({}),
       execute: async () => {
         const site = linkSite(ctx.mcp?.origin).brand.siteDomain;
@@ -301,7 +316,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupDomain: tool({
       description:
-        "Connect the company's own domain to an app, as the founder's domain page does (Company plan, active company): www.example.com, the bare example.com, preview.example.com (the app's preview), \"*\" (assignDomain then puts apps on subdomains by itself) and email (website only: hello@example.com). Each part on its own; a subdomain typed (shop.example.com) is that address. A domain that should only send visitors to another address: an app whose openpolsia.json is {\"redirect\": \"https://www.example.com\"}, with the domain connected to it. Answers with the steps (domainSteps): the founder adds the records at the provider.",
+        "Connect the company's own domain to an app, as the founder's domain page does (Company plan, active company): www.example.com, the bare example.com, preview.example.com (the app's preview), \"*\" (assignDomain then puts apps on subdomains by itself) and email (website only: hello@example.com). Each part on its own; a subdomain typed (shop.example.com) is that address. An app can have several addresses, as a Cloudflare Worker has several custom domains: a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect: e.g. api.example.com for webhooks next to example.com); the first is its main address (links, emails; the others name it as canonical), primary: true makes this one main; removeDomain removes one. www.example.com and example.com on one app: a page load on the one that isn't main goes on to the main one (301), anything else is served there; never a separate www app. A domain that should only send visitors to another site: an app whose openpolsia.json is {\"redirect\": \"https://example.com\"}, with the domain connected to it. Answers with the steps (domainSteps): the founder adds the records at the provider.",
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name ("site" is the website)'),
         domain: z.string().describe("e.g. example.com, or shop.example.com for an app"),
@@ -310,6 +325,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         preview: z.boolean().default(false),
         wildcard: z.boolean().default(false).describe('"*": apps on subdomains without a step for the founder'),
         email: z.boolean().default(false).describe("Email on the domain (website only); setupMailDomain does the same with a chosen address"),
+        primary: z.boolean().default(false).describe("Make this the app's main address (default: only when it has none yet); its other addresses keep serving it"),
         firmkitDns: z
           .boolean()
           .default(false)
@@ -317,7 +333,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
             "Only this: move the DNS of a domain registered elsewhere to Firmkit. We make its zone, copy the records public DNS shows (MX, SPF, DKIM, DMARC, www, usual names, the addresses connected here) and answer with 2 nameservers: the founder sets those at the registrar, nothing else changes. Once active (minutes to a day) the domain is the company's here: the catch-all (assignDomain *.example.com) works on it. Asked again: the status"
           )
       }),
-      execute: async ({ app, domain, www, bare, preview, wildcard, email, firmkitDns }) => {
+      execute: async ({ app, domain, www, bare, preview, wildcard, email, primary, firmkitDns }) => {
         if (!ctx.env) return noEnv;
         const p = await planOf(ctx);
         if (!p.eligible) return p.refusal;
@@ -330,7 +346,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         const name = cleanAppName(app);
         if (!name) return { error: "Unknown app name." };
         if (name !== MAIN_APP && !ctx.apps?.hasApp(name)) return { error: `There is no app called ${name}.` };
-        const r = await setupDomain(ctx.env, ctx.companyId, name, domain, { www, bare, preview, wildcard, email: email && name === MAIN_APP });
+        const r = await setupDomain(ctx.env, ctx.companyId, name, domain, { www, bare, preview, wildcard, email: email && name === MAIN_APP }, { primary });
         if (!r.ok) return { error: r.error };
         // Nothing set up because of a daily limit: an error, its reason first
         if (r.limited) return { error: `Nothing was set up: ${r.limited}`, zone: r.zone, ...(r.errors.length > 1 ? { notSetUp: r.errors } : {}) };
@@ -342,7 +358,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     removeDomain: tool({
       description:
-        "Remove an address the company's own domain gives an app, as the domain page's Remove does: an address (www.example.com: the app goes back to its openpolsia.app address), only the bare domain (example.com of a www address), or \"*\" (*.example.com: apps already on subdomains keep them; it also stops the catch-all, assignDomain's *.example.com). Right away, no trash: setupDomain connects it again.",
+        "Remove an address the company's own domain gives an app, as the domain page's Remove does: an address (www.example.com: the app keeps its other addresses, the oldest becoming main when this was the main one; with none left it goes back to its openpolsia.app address), only the bare domain (example.com of a www address), or \"*\" (*.example.com: apps already on subdomains keep them; it also stops the catch-all, assignDomain's *.example.com). Right away, no trash: setupDomain connects it again.",
       inputSchema: z.object({ hostname: z.string().describe("www.example.com, example.com, or *.example.com") }),
       execute: async ({ hostname }) => {
         if (!ctx.env) return noEnv;
@@ -368,9 +384,11 @@ export function mcpDashboardTools(ctx: ToolContext) {
         }
         const row = await ctx.db.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(h, ctx.companyId).first<DomainRow>();
         if (row) {
-          const r = await removeAppDomain(ctx.env, ctx.companyId, { app: row.app_name || MAIN_APP, env: row.env === "preview" ? "preview" : "production" });
+          const r = await releaseDomain(ctx.env, row, false);
           if (!r.ok) return { error: "Couldn't remove the domain: " + r.error };
-          return done({ removed: h, what: "address", app: row.app_name || MAIN_APP, env: row.env || "production" });
+          const app = row.app_name || MAIN_APP;
+          const main = await getAppDomain(ctx.db, ctx.companyId, app, row.env === "preview" ? "preview" : "production");
+          return done({ removed: h, what: "address", app, env: row.env || "production", ...(main ? { mainAddress: main.hostname } : {}) });
         }
         const alias = await ctx.db.prepare(`SELECT * FROM domain_alias WHERE hostname = ? AND company_id = ?`).bind(h, ctx.companyId).first<{ primary_hostname: string }>();
         if (alias) {

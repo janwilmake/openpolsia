@@ -4,14 +4,15 @@
 //
 // Which brand a text uses:
 // - A page or an MCP answer: the host it was asked on (siteBrandOf):
-//   firmkit.cc is Firmkit, openpolsia.com (and anything else) OpenPolsia.
+//   firmkit.ai (and the former firmkit.cc) is Firmkit, openpolsia.com (and
+//   anything else) OpenPolsia.
 //   Also the app and website addresses in MCP answers (tool results,
 //   views): on that brand's apps domain (CompanyApps.shownOn), whatever
 //   the company's brand; both apps domains serve every company's apps.
 // - What can't know the host (an email from the cron, the company AI's
 //   prompt, the dashboard): the brand stored on the company (company.brand,
 //   set from the founder's user.brand when the company is made, or Firmkit
-//   for one made over firmkit.cc; user.brand is the host the founder
+//   for one made over firmkit.ai; user.brand is the host the founder
 //   signed up on). NULL is OpenPolsia (migration 0047).
 //
 // Texts are written once, naming OpenPolsia; brandText turns them into
@@ -24,10 +25,24 @@
 // left as they are (their links' texts name the link's host: linkSite).
 //
 // Mail follows the brand too (brandMail): OpenPolsia's own mail to a
-// founder comes from noreply@<site> (noreply@firmkit.cc for a Firmkit
-// company), and the company's from <slug>@<apps domain>. Every company
+// founder comes from noreply@<mailDomain> (noreply@firmkit.cc for a Firmkit
+// company: the domain verified at Resend, which stays firmkit.cc after the
+// site moved to firmkit.ai), and the company's from <slug>@<apps domain>. Every company
 // receives on every brand's address (<slug>@openpolsia.app and
 // <slug>@firmkit.cloud are one inbox); only the default From differs.
+//
+// A site that moved (firmkit.cc to firmkit.ai, 9 December 2026): the old
+// host stays one of the brand's sites (formerSiteDomains). Browser page
+// GETs there go to the new one (formerSiteRedirect). What stays on it
+// (worker.ts FORMER_SITE_KEPT): /mcp and its OAuth server (its own issuer:
+// tokens are bound to <issuer>/mcp), the /mcp/... links in MCP answers
+// (approve, delete, secret, wallet, unlock), /connect/ links, the sign-in
+// callbacks registered at Google and Microsoft, emailed sign-in links,
+// webhooks, the API, the admin, /app-auth/, /trial. Every other page a
+// firmkit.cc connection links to (the dashboard, /billing, /invite,
+// /payments-setup, /repo, ...) opens on the new site, whose session is
+// its own: the founder signs in there once more. Texts and new links name
+// siteDomain.
 //
 // Not a brand's: the internal names (the worker, D1, R2, KV, the
 // openpolsia.json settings file (or firmkit.json), x-openpolsia-* headers,
@@ -42,8 +57,16 @@ export interface Brand {
   id: BrandId;
   /** The product's name in text */
   name: string;
-  /** The site, the MCP endpoint (/mcp) and its OAuth server */
+  /** The site, the MCP endpoint (/mcp) and its OAuth server: what texts,
+   *  links, emails and the connector URL name */
   siteDomain: string;
+  /** Sites the brand had before (firmkit.cc): still served for what clients
+   *  hold (/mcp, OAuth, callbacks, webhooks, links), browser pages 301 to
+   *  siteDomain (worker.ts formerSiteRedirect). Each its own OAuth issuer. */
+  formerSiteDomains: readonly string[];
+  /** noreply@<mailDomain>: the brand's platform mail, a domain verified at
+   *  Resend (brandMail) */
+  mailDomain: string;
   /** Where companies' websites and apps are: <slug>.<appsDomain> */
   appsDomain: string;
   /** The source code (the GitHub stars in the menu count this repo) */
@@ -58,6 +81,8 @@ export const BRANDS: Record<BrandId, Brand> = {
     id: "openpolsia",
     name: "OpenPolsia",
     siteDomain: "openpolsia.com",
+    formerSiteDomains: [],
+    mailDomain: "openpolsia.com",
     appsDomain: "openpolsia.app",
     repo: "https://github.com/janwilmake/openpolsia",
     github: "https://github.com/janwilmake",
@@ -66,7 +91,9 @@ export const BRANDS: Record<BrandId, Brand> = {
   firmkit: {
     id: "firmkit",
     name: "Firmkit",
-    siteDomain: "firmkit.cc",
+    siteDomain: "firmkit.ai",
+    formerSiteDomains: ["firmkit.cc"],
+    mailDomain: "firmkit.cc",
     appsDomain: "firmkit.cloud",
     repo: "https://github.com/janwilmake/openpolsia",
     github: "https://github.com/firmkit-ai",
@@ -83,11 +110,29 @@ export function brandOf(id: string | null | undefined): Brand {
   return Object.prototype.hasOwnProperty.call(BRANDS, String(id)) ? BRANDS[id as BrandId] : DEFAULT_BRAND;
 }
 
-/** The brand whose site this host is (firmkit.cc, openpolsia.com), or null:
- *  www, apps, repos, stripe. and other hosts are no brand's site. */
+/** Every host a brand's site answers on: its site and its former sites. */
+export const siteHostsOf = (b: Brand): string[] => [b.siteDomain, ...b.formerSiteDomains];
+
+/** The brand whose site this host is (firmkit.ai, firmkit.cc,
+ *  openpolsia.com), or null: www, apps, repos, stripe. and other hosts are
+ *  no brand's site. */
 export function siteBrandOf(hostname: string): Brand | null {
   const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
-  return ALL_BRANDS.find((b) => b.siteDomain === h) || null;
+  return ALL_BRANDS.find((b) => siteHostsOf(b).includes(h)) || null;
+}
+
+/** This host as a brand's site (firmkit.cc stays firmkit.cc), else null:
+ *  for what is bound to the host the client used (the OAuth issuer, the
+ *  sign-in callback and its cookie), never for texts and new links. */
+export function brandSiteHost(hostname: string): string | null {
+  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  return siteBrandOf(h) ? h : null;
+}
+
+/** A former site of a brand (firmkit.cc): the brand, else null. */
+export function formerSiteBrandOf(hostname: string): Brand | null {
+  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  return ALL_BRANDS.find((b) => b.formerSiteDomains.includes(h)) || null;
 }
 
 /** The brand of a request's host for pages and MCP answers: a brand's site,
@@ -122,7 +167,7 @@ export async function companyBrand(db: D1Database | undefined | null, companyId:
  *  Each is a sending domain at Resend; companyMailDomain also receives
  *  (Cloudflare Email Routing to this worker, worker.ts email()). */
 export function brandMail(brand: Brand): { platformFrom: string; companyMailDomain: string } {
-  return { platformFrom: `noreply@${brand.siteDomain}`, companyMailDomain: brand.appsDomain };
+  return { platformFrom: `noreply@${brand.mailDomain}`, companyMailDomain: brand.appsDomain };
 }
 
 const enc = encodeURIComponent;
@@ -149,7 +194,7 @@ export function brandText(text: string, brand: Brand): string {
 }
 
 /** The site a link is on, for the text around it ("Opens a confirm page on
- *  firmkit.cc", "signed in to Firmkit"): its host and the brand whose site
+ *  firmkit.ai", "signed in to Firmkit"): its host and the brand whose site
  *  that is. No origin or not a URL: OpenPolsia's site. */
 export function linkSite(origin: string | null | undefined): { host: string; brand: Brand } {
   try {

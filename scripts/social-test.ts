@@ -85,7 +85,7 @@ import {
   saveAccount,
   socialPublisher,
   tiktokChunks,
-  tiktokLinkOrigin,
+  socialLinkOrigin,
   tiktokTiming,
   xLength,
   POSTS_PER_DAY,
@@ -1172,9 +1172,17 @@ r2Objects.set("c1/files/notes.pdf", { bytes: new Uint8Array(100), contentType: "
 
 let ttLink = "";
 await test("TikTok: the link is on firmkit.cc for an openpolsia.com connection (the only redirect URI TikTok knows); opened on openpolsia.com it moves there; signed out, the sign-in is firmkit.cc's own", async () => {
-  assert.equal(tiktokLinkOrigin("https://openpolsia.com"), FK);
-  assert.equal(tiktokLinkOrigin("https://firmkit.cc"), FK);
-  assert.equal(tiktokLinkOrigin("http://localhost:8787"), "http://localhost:8787", "wrangler dev keeps its own origin");
+  assert.equal(socialLinkOrigin("https://openpolsia.com", "tiktok"), FK);
+  assert.equal(socialLinkOrigin("https://firmkit.cc", "tiktok"), FK);
+  assert.equal(socialLinkOrigin("https://firmkit.ai", "tiktok"), FK);
+  assert.equal(socialLinkOrigin("http://localhost:8787", "tiktok"), "http://localhost:8787", "wrangler dev keeps its own origin");
+  // The other networks: on the site the connection used when its callbacks are
+  // registered there; firmkit.ai's aren't yet, so its links are on firmkit.cc
+  assert.equal(socialLinkOrigin("https://openpolsia.com", "linkedin"), "https://openpolsia.com");
+  assert.equal(socialLinkOrigin("https://firmkit.cc", "x"), "https://firmkit.cc");
+  assert.equal(socialLinkOrigin("https://firmkit.ai", "linkedin"), "https://firmkit.cc");
+  assert.equal(socialLinkOrigin("https://firmkit.ai"), "https://firmkit.cc", "a colleague's invite page");
+  assert.equal(socialLinkOrigin("http://localhost:8787", "x"), "http://localhost:8787");
   const r = await tool("connectSocial", { network: "tiktok" });
   assert.equal(r.isError, false, r.text);
   ttLink = r.json.url;

@@ -16,10 +16,11 @@
 // repo. The founder's "Delete repository" on the repo page is immediate.
 //
 // Every repo has a page on the brand's site, https://<site>/repo/<slug>/<name>
-// (see repos-host.ts), private by default. Only the founder's team (an admin
-// or the owner) can make a repo public (the switch on its page; the AI has
-// no tool for it); a public repo can be cloned from there without a token,
-// through a read-only proxy that uses a server-side read token
+// (see repos-host.ts), private by default. The founder's team (an admin or
+// the owner) makes a repo public or private again with the switch on its
+// page, and the founder's agent with setRepoPublic (the same function; the
+// repo of all documents only on the page); a public repo can be cloned
+// from there without a token, through a read-only proxy that uses a server-side read token
 // (gitReadCredentials).
 //
 // One Artifacts namespace for OpenPolsia (the ARTIFACTS binding); repo names
@@ -59,8 +60,9 @@ import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
 import { paywall, type PaywallFeature } from "../../platform/paywall";
 
+/** Repos per company while the owner doesn't pass the card gate
+ *  (pricing.ts); none once they do (Jan, 9 Dec 2026) */
 export const FREE_REPO_LIMIT = 2;
-export const PAID_REPO_LIMIT = 25;
 /** Bytes in one commit. Artifacts takes 64 MiB per push; a document is at
  *  most 2 MB (Durable Object SQLite) and the DO has 128 MB of memory. The
  *  push is streamed (see git-pack.ts), but the files are held in memory
@@ -142,14 +144,14 @@ export interface RepoCtx {
   companyId: string;
   companySlug: string;
   companyName?: string;
-  /** Active trial or paid subscription: decides the repo limit */
+  /** The owner passes the card gate (pricing.ts): no repo limit */
   paidSubscriber?: boolean;
   /** BETTER_AUTH_SECRET: encrypts the clone proxy's stored read token
    *  (without it the token is minted per request and not stored) */
   authSecret?: string;
   /** The worker's bindings: importRepo reads a bundle from the company files (FILES) */
   env?: { FILES?: R2Bucket };
-  /** The brand's site the repo pages in answers are on (firmkit.cc): the
+  /** The brand's site the repo pages in answers are on (firmkit.ai): the
    *  MCP connection's; OpenPolsia's when not given (repoPageUrl) */
   site?: string;
 }
@@ -211,8 +213,9 @@ function getRow(sql: any, name: string): RepoRow | undefined {
   return [...sql.exec("SELECT * FROM repo WHERE name = ?", normalizeRepoName(name))][0] as RepoRow | undefined;
 }
 
-export function repoLimit(paid?: boolean) {
-  return paid ? PAID_REPO_LIMIT : FREE_REPO_LIMIT;
+/** Repos a company may have: no limit (null) when its owner passes the gate. */
+export function repoLimit(paid?: boolean): number | null {
+  return paid ? null : FREE_REPO_LIMIT;
 }
 
 /** Repos as the dashboard and the AI see them. */
@@ -387,9 +390,9 @@ function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined
   if (trashed) return fail(`A repo named "${name}" is in the trash (until ${trashed.purge_at.slice(0, 10)}). Restore it with restoreFromTrash {id: "${trashed.id}"}, or pick another name.`);
   const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
   const limit = repoLimit(ctx.paidSubscriber);
-  if (count >= limit) {
-    const error = `This company has ${count} of ${limit} repos.${ctx.paidSubscriber ? "" : ` With a saved card (a monthly top-up or auto-recharge): ${PAID_REPO_LIMIT}.`} Reuse an existing repo, or create one per customer only when it is needed.`;
-    return ctx.paidSubscriber ? fail(error) : { error, ...paywall("more_repos") };
+  if (limit !== null && count >= limit) {
+    const error = `This company has ${count} of ${limit} repos. With a saved card (a monthly top-up or auto-recharge): no limit. Or reuse an existing repo.`;
+    return { error, ...paywall("more_repos") };
   }
   // Take the place before the network call (no await between the count and
   // this insert), so two runs at once can't both pass the limit
@@ -1602,7 +1605,7 @@ async function revokeReadTokens(artifacts: Artifacts, artifactName: string, keep
 export const REPO_PATH = "/repo";
 
 /** The page of a company's repos, or of one repo, on a brand's site
- *  (firmkit.cc; OpenPolsia's when not given). A public repo clones from it
+ *  (firmkit.ai; OpenPolsia's when not given). A public repo clones from it
  *  with ".git" added (repoCloneUrl). */
 export function repoPageUrl(slug: string, repo?: string, site: string = DEFAULT_BRAND.siteDomain): string {
   return `https://${site}${REPO_PATH}/${slug}${repo ? "/" + repo : ""}`;
@@ -1907,9 +1910,10 @@ export async function hostCommits(ctx: RepoCtx, name: string, owner: boolean): P
 }
 
 /** The Public switch on the repo page (an admin or the owner: the worker
- *  checks that; the AI has no tool for it). Making the repo of all documents public needs
- *  its name typed (confirmName). Going private revokes every read token
- *  the proxy minted, so the permanent clone address stops working at once. */
+ *  checks that) and the agent's setRepoPublic (an admin or the owner:
+ *  members.ts TOOL_ROLES). Making the repo of all documents public needs
+ *  its name typed (confirmName; the agent never sends it). Going private
+ *  revokes every read token the proxy minted, so the permanent clone address stops working at once. */
 export async function setRepoPublic(ctx: RepoCtx, name: string, isPublic: boolean, confirmName?: string): Promise<{ repo: HostRepo } | Err> {
   const row = findRepo(ctx.sql, name);
   if (!row) return fail("Repo not found.");
@@ -2024,7 +2028,7 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
       if (getRow(ctx.sql, r.name)) return { error: `A repo named "${r.name}" exists again; it can't be restored next to it.`, keep: true };
       const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
       const limit = repoLimit(ctx.paidSubscriber);
-      if (count >= limit) return { error: `Not restored: this company has ${count} of ${limit} repos. Delete one first.`, keep: true };
+      if (limit !== null && count >= limit) return { error: `Not restored: this company has ${count} of ${limit} repos. Delete one first.`, keep: true };
       ctx.sql.exec(
         "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public, branch, docs_commit, push_until, exec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         r.name,
@@ -2335,9 +2339,35 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
       }
     }),
 
+    setRepoPublic: tool({
+      description:
+        "Make a repo public (anyone sees its page and clones it, no token) or private again (its public address stops at once). " +
+        "Before making code public, check it holds no secrets (.env, .dev.vars, keys), and tell the founder which repo went public.",
+      inputSchema: z.object({
+        repo: z.string().describe("Repo name"),
+        public: z.boolean().describe("true: public; false: private")
+      }),
+      execute: async ({ repo, public: isPublic }) => {
+        const row = getRow(ctx.sql, repo);
+        if (!row) return fail(`No repo named "${repo}".`);
+        const page = repoPageUrl(ctx.companySlug, row.name, ctx.site);
+        // No confirmName: the repo of all documents stays for the founder, typing its name on the page
+        const out = await setRepoPublic(ctx, row.name, isPublic);
+        if ("error" in out) return !row.folder ? fail(`${row.name} holds all of the company's documents: only the founder makes it public, on its page ${page}.`) : out;
+        onChange?.("repo");
+        return {
+          repo: row.name,
+          public: out.repo.public,
+          page,
+          ...(out.repo.public ? { cloneCommand: `git clone ${repoCloneUrl(ctx.companySlug, row.name, ctx.site)}` } : {}),
+          message: out.repo.public ? `${row.name} is public: anyone can see ${page} and clone it.` : `${row.name} is private: only the company's team sees it.`
+        };
+      }
+    }),
+
     repoCloneLink: tool({
       description:
-        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token, and you can't make a repo public (only the founder or an admin can, on the repo page).",
+        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token; setRepoPublic makes a repo public.",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
         for: z.enum(["founder", "customer"]).describe("Who the link is for"),
@@ -2361,7 +2391,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
         if (input.for === "founder") {
           return {
             page,
-            message: `Tell the founder to open ${page} (signed in on ${new URL(page).host}) and click "Clone": it shows a read-only git clone command that works for 7 days. The page also has "Share a read-only link" for a customer and the Public switch (only the founder or an admin decides to make a repo public).`
+            message: `Tell the founder to open ${page} (signed in on ${new URL(page).host}) and click "Clone": it shows a read-only git clone command that works for 7 days. The page also has "Share a read-only link" for a customer and the Public switch.`
           };
         }
         const out = proposeCloneLink(ctx, { repo: input.repo, customer: input.customer || "", expiresInDays: input.expiresInDays });

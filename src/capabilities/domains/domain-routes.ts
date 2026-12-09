@@ -3,16 +3,17 @@
 // Owner only (session + company ownership; POST/DELETE also pass the
 // worker's cross-site guard, isCrossSiteWrite, because they're under /api/):
 //   GET    /api/company/:id/domains/:app/:env/status[?force=1]
-//   POST   /api/company/:id/domains/:app/:env/connect   {hostname}
-//   DELETE /api/company/:id/domains/:app/:env
+//   POST   /api/company/:id/domains/:app/:env/connect   {hostname} (instead of its main address)
+//   DELETE /api/company/:id/domains/:app/:env[?hostname=]  (its main address, or that one of its addresses)
 //   POST   /api/company/:id/domains/:app/:env/bare      (DELETE: stop using it)
 //   POST   /api/company/:id/domains/:app/:env/share     -> {url, text}
 //   POST   /api/company/:id/domains/:app/setup          {domain, bare, www, preview, email, wildcard}
 //          (what the founder ticked, each on its own) -> {zone, errors}
 //   GET    /api/company/:id/wildcard/:zone[?force=1]    "*" of a zone (DELETE: stop using it)
 //   POST   /api/company/:id/catchall/:zone              {app}: every subdomain to that app (DELETE: stop)
-//   GET    /api/domains/cloudflare/start?company=&app=&env=[&zone=]
-//          (zone: start from "*" of that zone when the app has no address there)
+//   GET    /api/domains/cloudflare/start?company=&app=&env=[&zone=][&host=]
+//          (zone: start from "*" of that zone when the app has no address there;
+//          host: one of the app's addresses other than its main one)
 //   GET    /api/domains/cloudflare/callback
 //   GET    /api/domains/cloudflare/pending?state=       (what's in the way, or what Cloudflare said)
 //   POST   /api/domains/cloudflare/replace              {state, replace} -> {result, state?}
@@ -50,7 +51,7 @@ import {
 } from "./domain-setup";
 import { guideText } from "./domain-guide";
 import { companyCatchallZones, companyCatchalls, removeCatchall, setCatchall } from "./domain-catchall";
-import { removeAppDomain } from "./domains";
+import { releaseDomain } from "./domains";
 import { addWildcard, companyWildcards, getWildcard, removeWildcard, wildcardName, wildcardStatus } from "./domain-wildcard";
 import {
   cloudflareConnectAvailable,
@@ -69,7 +70,7 @@ import {
 import { domainStepsNotFound, domainStepsPage } from "./pages/domain-steps";
 import { domainPageHTML } from "./pages/domain-page";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView } from "../email/mail-domain";
+import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView, mailRemoveOn } from "../email/mail-domain";
 import { mailPanelHTML } from "../email/pages/mail-panel";
 import { DEFAULT_BRAND, brandOfHost, companyBrand, siteBrandOf } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
@@ -112,14 +113,22 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
     // Only apps that exist (the website always does)
     if (!(await appExists(env, company.id, app))) return json({ error: `There is no app called ${app}.` }, 404);
     const body = await request.json<{ hostname?: unknown }>().catch(() => ({}) as { hostname?: unknown });
-    const r = await connectAppDomain(env, company.id, app, domainEnv, body.hostname);
+    // The panel's "change": the main address is replaced (its other addresses stay)
+    const r = await connectAppDomain(env, company.id, app, domainEnv, body.hostname, { replace: true });
     if (!r.ok) return json({ error: r.error }, r.status);
     return respond(r.row, false, true);
   }
   if (action === "" && request.method === "DELETE") {
-    const r = await removeAppDomain(env, company.id, { app, env: domainEnv });
-    if (!r.ok) return json({ error: "Couldn't remove the domain: " + r.error }, 502);
-    return json({ cloudflare, domain: null });
+    // The main address (the panel's), or one of the others by name
+    const host = url.searchParams.get("hostname");
+    const gone = host ? await appDomainByHostname(env.DB, company.id, app, domainEnv, host) : await getAppDomain(env.DB, company.id, app, domainEnv);
+    if (gone) {
+      const r = await releaseDomain(env, gone, false);
+      if (!r.ok) return json({ error: "Couldn't remove the domain: " + r.error }, 502);
+    }
+    // The next main address (the oldest other one), if any
+    const next = await getAppDomain(env.DB, company.id, app, domainEnv);
+    return next ? respond(next, false) : json({ cloudflare, domain: null });
   }
 
   const row = await getAppDomain(env.DB, company.id, app, domainEnv);
@@ -144,6 +153,14 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
     return json({ url: `${base}/domain-steps/${token}`, text: guideText(guideFor(row, alias)) });
   }
   return new Response("Method not allowed", { status: 405 });
+}
+
+/** One address of an app environment, by name. */
+async function appDomainByHostname(db: D1Database, companyId: string, app: string, domainEnv: DomainEnv, hostname: string): Promise<DomainRow | null> {
+  return db
+    .prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ? AND app_name = ? AND env = ?`)
+    .bind(hostname.trim().toLowerCase(), companyId, app, domainEnv)
+    .first<DomainRow>();
 }
 
 /** The apps of a company (the website always exists). */
@@ -242,7 +259,12 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     const zone = url.searchParams.get("zone") || "";
     const w = zone ? await getWildcard(env.DB, zone, company.id) : null;
     if (zone && !w) return back(company.id, "expired", app, domainEnv);
-    const row = w ? { company_id: company.id, app_name: app, env: domainEnv, hostname: wildcardName(w.zone), zone: w.zone } : await getAppDomain(env.DB, company.id, app, domainEnv);
+    const host = url.searchParams.get("host");
+    const row = w
+      ? { company_id: company.id, app_name: app, env: domainEnv, hostname: wildcardName(w.zone), zone: w.zone }
+      : host
+        ? await appDomainByHostname(env.DB, company.id, app, domainEnv, host)
+        : await getAppDomain(env.DB, company.id, app, domainEnv);
     if (!row) return back(company.id, "expired", app, domainEnv);
     // Only for domains whose nameservers are Cloudflare's (what the internet uses)
     if (!(await usesCloudflare(row.zone || row.hostname))) return back(company.id, "not_cloudflare", app, domainEnv);
@@ -336,7 +358,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
       cloudflare: cloudflareConnectAvailable(env),
       // Suggested: the domain of the website's own address
       suggest: production?.zone || null,
-      view: row ? await mailDomainView(row, company.slug) : null,
+      view: row ? await mailDomainView(row, company.slug, await mailRemoveOn(env.DB, company.id)) : null,
       result: url.searchParams.get("mail_cf"),
     });
   }
@@ -344,8 +366,12 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     company: { id: company.id, name: company.name },
     app,
     cloudflare: cloudflareConnectAvailable(env),
-    production: statuses.find((s) => s.env === "production") || null,
-    preview: statuses.find((s) => s.env === "preview") || null,
+    // The main addresses in the panels; the app's other addresses listed
+    production: statuses.find((s) => s.hostname === production?.hostname) || null,
+    preview: statuses.find((s) => s.hostname === preview?.hostname) || null,
+    others: statuses
+      .filter((s) => s.hostname !== production?.hostname && s.hostname !== preview?.hostname)
+      .map((s) => ({ hostname: s.hostname, env: s.env, live: s.live })),
     // A preview address once the app has a preview (or one is connected)
     showPreview: !!preview || (!!info?.kind && !!info.preview),
     mail,

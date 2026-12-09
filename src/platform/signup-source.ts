@@ -2,7 +2,7 @@
 // first-party: no third-party analytics, no full referrer URL, no IP address.
 //
 // - A visitor's first page view on the platform host (whatever host it is:
-//   openpolsia.com, firmkit.cc) sets one cookie, SOURCE_COOKIE (30 days,
+//   openpolsia.com, firmkit.ai) sets one cookie, SOURCE_COOKIE (30 days,
 //   HttpOnly, SameSite=Lax, host-only): the referring site's host, the
 //   search term if the referrer URL carries one (100 characters), the
 //   landing path, utm_source/medium/campaign and the host. Later views never

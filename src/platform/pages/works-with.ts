@@ -1,7 +1,7 @@
 // /works-with: what OpenPolsia doesn't do yet, and the official MCP server
 // to add next to it in the same AI for each (business-fit.ts, from
 // research/business-types.md). One compact table and one CTA. Served
-// through brandText like the other guides (guides.ts), so firmkit.cc says
+// through brandText like the other guides (guides.ts), so firmkit.ai says
 // Firmkit; listed in the sitemap with them.
 import { COMPANIONS, gapsWithCompanions } from "../business-fit";
 import { appLd, esc, faqBlock, faqLd, page, section, urlFor, type FooterLinks } from "./site-kit";

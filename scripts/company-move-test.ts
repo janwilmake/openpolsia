@@ -527,6 +527,31 @@ await test("its own domain: refused without withDomains (with the exact calls); 
   }
 });
 
+await test("an app with two hostnames (an app has several, like a Worker's custom domains): both move with it at the switch, each with its Cloudflare hostname; its main address stays main", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const now = new Date().toISOString();
+    const later = new Date(Date.now() + 1000).toISOString();
+    const ins = w.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at, is_primary) VALUES (?, 'c1', 'notes', 'production', 'active', 't', ?, ?, ?, ?)`);
+    ins.run("notes.example.org", "cf_1", now, now, 1);
+    ins.run("api.notes.example.org", "cf_2", later, later, null);
+    const no = await w.move({ name: "notes" });
+    assert.match(no.body.error, /notes serves api\.notes\.example\.org, notes\.example\.org in acme/);
+    const dry = await w.move({ name: "notes", withDomains: true, dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    for (const h of ["notes.example.org", "api.notes.example.org"]) assert.ok(dry.body.moves.includes(`${h} (switches with the app)`), h);
+    const out = await w.move({ name: "notes", withDomains: true });
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual(w.q(`SELECT hostname, company_id, app_name, cf_id, is_primary FROM custom_domain ORDER BY hostname`), [
+      { hostname: "api.notes.example.org", company_id: "c2", app_name: "notes", cf_id: "cf_2", is_primary: null },
+      { hostname: "notes.example.org", company_id: "c2", app_name: "notes", cf_id: "cf_1", is_primary: 1 }
+    ]);
+  } finally {
+    w.cleanup();
+  }
+});
+
 await test("kind repo: copied, then the old one to its trash (its read token revoked either way); a name there, a dry run or a failed copy leave the old one as it was; the answer has both page addresses and the new clone address", async () => {
   const w = world();
   try {

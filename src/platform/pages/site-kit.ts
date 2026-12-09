@@ -5,7 +5,7 @@
 // Georgia headings, the "open box" mark; light or dark with the system.
 //
 // Written naming OpenPolsia and openpolsia.com; the worker serves every
-// page through brandText, so firmkit.cc shows Firmkit, its site and apps
+// page through brandText, so firmkit.ai shows Firmkit, its site and apps
 // domain (also in canonical, og: and JSON-LD addresses). Own links stay
 // relative. No external images or fonts: logos are inline SVG
 // (brand-icons.ts, Simple Icons, CC0) or monograms. Works with JS off:

@@ -30,8 +30,8 @@ const FORMATS: Record<string, "image/png" | "image/webp" | "image/jpeg" | "image
 };
 const KNOWN = new Set(["width", "height", "fit", "gravity", "rotate", "flip", "format", "quality", "blur", "background", "trim", "segment"]);
 
-/** Is this URL the images API (openpolsia.com, firmkit.cc or their www:
- *  the texts a Firmkit founder's agent reads name firmkit.cc, brand.ts)? */
+/** Is this URL the images API (openpolsia.com, firmkit.ai or their www:
+ *  the texts a Firmkit founder's agent reads name firmkit.ai, brand.ts)? */
 export function isImageTransformUrl(raw: string): boolean {
   try {
     const u = new URL(raw);

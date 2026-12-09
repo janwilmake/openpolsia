@@ -39,7 +39,7 @@
 //   never the full referrer URL), later views don't change it; an MCP
 //   client's OAuth start records the client; Google sign-in (Google's side
 //   faked) stores it on the new user.
-// - Firmkit (brand.ts): firmkit.cc serves the same pages in Firmkit (the
+// - Firmkit (brand.ts): firmkit.ai serves the same pages in Firmkit (the
 //   landing page, pricing, the signed-in pages; the same logo), sign-in there
 //   comes back there, and a founder who signs up there is a Firmkit user.
 import assert from "node:assert/strict";
@@ -109,7 +109,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -314,13 +314,12 @@ await test("/dashboard: every company of the founder's, A to Z, each with one li
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
 });
 
-await test("/dashboard: two sites on x and www.x, the www hosts on www apps (one a redirect), repos named after an app and the company: two entries, each with its repo icon", async () => {
+await test("/dashboard: two sites on x and www.x of one app each, a redirect app (company_app.live 2) on www.y, repos named after an app and the company: three entries, the redirect app's too", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'Two', 'two@example.com', 1, ?, ?)`).run(now, now);
   main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('t2', 'u5', 'Co Two', 'cotwo', 'describe', ?)`).run(now);
-  for (const [host, app] of [["shopper.test", "shopper"], ["www.shopper.test", "www-shopper"], ["cotwo.test", "site"], ["www.cotwo.test", "www"]]) dom(host, "t2", app, "production", true);
+  for (const [host, app] of [["shopper.test", "shopper"], ["www.shopper.test", "shopper"], ["cotwo.test", "site"], ["www.cotwo.test", "site"], ["www.yonder.test", "www-yonder"]]) dom(host, "t2", app, "production", true);
   liveApp("t2", "shopper");
-  liveApp("t2", "www-shopper");
-  main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES ('t2', 'www', 2)`).run();
+  main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES ('t2', 'www-yonder', 2)`).run();
   repo("t2", "shopper");
   repo("t2", "cotwo");
   const { html } = await page("/dashboard", await sessionCookie("u5"));
@@ -329,8 +328,51 @@ await test("/dashboard: two sites on x and www.x, the www hosts on www apps (one
   const icon = (name: string) => `<a class="ri" href="https://openpolsia.com/repo/cotwo/${name}"${T} title="${name}" aria-label="Repo ${name}"><svg`;
   assert.ok(row.startsWith(`<span class="doms"><span><a href="https://cotwo.test"${T}>cotwo.test</a>${icon("cotwo")}`), row);
   assert.ok(row.includes(`</svg></a></span><span><a href="https://shopper.test"${T}>shopper.test</a>${icon("shopper")}`), row);
-  assert.equal((row.match(/<span>/g) || []).length, 2, row);
-  assert.ok(!/>www|>shopper<|>cotwo</.test(row), row);
+  assert.ok(row.includes(`<span><a href="https://www.yonder.test"${T}>www.yonder.test</a></span>`), row);
+  assert.equal((row.match(/<span>/g) || []).length, 3, row);
+  assert.ok(!/>www\.(shopper|cotwo)|>shopper<|>cotwo</.test(row), row);
+});
+
+await test("/dashboard: the website only once deployed (its company_app row, repo-index.ts): none deployed, no entry; only a preview, dim to it; live (a static site on its own domain), as before; not indexed yet, shown", async () => {
+  const T = ' target="_blank" rel="noopener"';
+  const siteRow = (company: string, live: number | null) => {
+    main.prepare(`DELETE FROM company_app WHERE company_id = ? AND name = 'site'`).run(company);
+    if (live !== null) main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES (?, 'site', ?)`).run(company, live);
+  };
+  const betaRow = (html: string) => html.slice(html.indexOf('<a class="name" href="/dashboard/c3">'), html.indexOf("</li>", html.indexOf('<a class="name" href="/dashboard/c3">')));
+  const acmeRow = (html: string) => html.slice(html.indexOf('<a class="name" href="/dashboard/c1">'), html.indexOf("</li>", html.indexOf('<a class="name" href="/dashboard/c1">')));
+  try {
+    // Not indexed yet (no row): shown, live
+    let html = (await page("/dashboard")).html;
+    assert.ok(betaRow(html).includes(`<a href="https://beta.firmkit.cloud"${T}>site</a>`), betaRow(html));
+    assert.ok((await page("/dashboard/c3")).html.includes(">website<"));
+    // None deployed (its address says "Not live yet"): no entry, no website address
+    siteRow("c3", -1);
+    html = (await page("/dashboard")).html;
+    assert.ok(!betaRow(html).includes("beta.firmkit.cloud") && !betaRow(html).includes(">site</a>"), betaRow(html));
+    const pageC3 = (await page("/dashboard/c3")).html;
+    assert.ok(!pageC3.includes(">website<") && !pageC3.includes("beta.firmkit.cloud</a>"), "no website address on its page");
+    assert.ok(!pageC3.includes("<h2>Apps</h2>"), "the website's row isn't an app");
+    // Only a preview: dim, to its preview
+    siteRow("c3", 0);
+    html = (await page("/dashboard")).html;
+    assert.ok(betaRow(html).includes('<a class="dim" title="Preview" href="/dashboard/app/c3/site/preview">site</a>'), betaRow(html));
+    assert.ok(!(await page("/dashboard/c3")).html.includes(">website<"));
+    // Live (a static website on its own domain): the domain links to it as before, not "No live app"
+    siteRow("c1", 1);
+    html = (await page("/dashboard")).html;
+    assert.ok(acmeRow(html).includes(`<span><a href="https://www.acme.test"${T}>acme.test</a><a class="ri" href="https://openpolsia.com/repo/acme/site"`), acmeRow(html));
+    assert.ok(!acmeRow(html).includes("No live app"), acmeRow(html));
+    assert.ok(!acmeRow(html).includes(">site</a>"), "the website's row isn't an app of its own");
+    assert.ok((await page("/dashboard/c1")).html.includes(">website<"));
+    // None deployed but an own domain on it: that domain dim (No live app)
+    siteRow("c1", -1);
+    html = (await page("/dashboard")).html;
+    assert.ok(acmeRow(html).includes('<a class="dim" href="/dashboard/c1" title="No live app">acme.test</a>'), acmeRow(html));
+  } finally {
+    siteRow("c1", null);
+    siteRow("c3", null);
+  }
 });
 
 await test("/dashboard with no companies: one line and Add to Claude with the Code tab hint", () => {
@@ -705,12 +747,12 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   try {
     const paths = ["/", "/pricing", "/terms", "/privacy", "/docs", ...Object.keys(GUIDE_PAGES)];
     for (const path of paths) {
-      for (const host of ["openpolsia.com", "firmkit.cc"]) {
+      for (const host of ["openpolsia.com", "firmkit.ai"]) {
         const res = await call(`https://${host}${path}`);
         assert.equal(res.status, 200, `${host}${path}`);
         const html = await res.text();
         // The brand comes from the hostname (worker.ts): Firmkit's pages are Firmkit's
-        if (host === "firmkit.cc" && path === "/pricing") assert.ok(/Firmkit/.test(html) && !/Open Polsia/.test(html), "firmkit.cc renders in Firmkit's brand");
+        if (host === "firmkit.ai" && path === "/pricing") assert.ok(/Firmkit/.test(html) && !/Open Polsia/.test(html), "firmkit.ai renders in Firmkit's brand");
         const at = `${host}${path}`;
         assert.ok(!html.includes("{{") && !html.includes("<!--if:"), `${at}: no marker left`);
         // /capabilities quotes other products' prices (Vercel Pro is $20); our own are checked on the other pages
@@ -994,11 +1036,11 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
   await settle();
   assert.deepEqual(rows(), ["alpha", "zeta"]);
   assert.deepEqual(q(`SELECT name, app FROM company_repo WHERE company_id = 'r1' ORDER BY name`), [{ name: "alpha", app: null }, { name: "zeta", app: "crm" }], "each repo with the app whose folder it mirrors");
-  assert.deepEqual(apps(), ["beta", "crm", "pipeline", "www"], "no draft without a version, no turned-off app, not the website");
+  assert.deepEqual(apps(), ["beta", "crm", "pipeline", "site", "www"], "no draft without a version, no turned-off app; the website on its own row");
   assert.deepEqual(
     q(`SELECT name, live FROM company_app WHERE company_id = 'r1' ORDER BY name`).map((r) => [r.name, r.live]),
-    [["beta", 0], ["crm", 1], ["pipeline", 1], ["www", 2]],
-    "beta: only a preview; www: a redirect"
+    [["beta", 0], ["crm", 1], ["pipeline", 1], ["site", 1], ["www", 2]],
+    "beta: only a preview; www: a redirect; site: the live website"
   );
   // Unchanged: no D1 write
   const batch = DB.batch;
@@ -1018,16 +1060,47 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
     await doReq(d, "/nothing-here", "GET");
     await settle();
     assert.equal(batches, 2);
-    assert.deepEqual(apps(), ["beta", "pipeline", "www"]);
+    assert.deepEqual(apps(), ["beta", "pipeline", "site", "www"]);
     assert.deepEqual(q(`SELECT name, app FROM company_repo WHERE company_id = 'r1' ORDER BY name`), [{ name: "alpha", app: null }]);
+    // The website: only a preview (0), none (-1: its address says Not live
+    // yet), turned off (-1)
+    const site = () => q(`SELECT live FROM company_app WHERE company_id = 'r1' AND name = 'site'`).map((r) => r.live);
+    st.sql.exec("UPDATE app SET production_version = NULL, preview_version = 'p1' WHERE name = 'site'");
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 3);
+    assert.deepEqual(site(), [0]);
+    st.sql.exec("DELETE FROM app WHERE name = 'site'");
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 4);
+    assert.deepEqual(site(), [-1], "no website: a row that says so");
+    assert.deepEqual(apps(), ["beta", "pipeline", "site", "www"]);
+    app("site", true, true);
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 4, "turned off is none too: unchanged");
+    st.sql.exec("DELETE FROM app WHERE name = 'site'");
+    app("site", true);
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 5);
+    assert.deepEqual(site(), [1]);
     // A fresh instance reads what was written last: no write
     const fresh = makeDO(st);
     await doReq(fresh.d, "/nothing-here", "GET");
     while (fresh.waits.length) await Promise.all(fresh.waits.splice(0));
-    assert.equal(batches, 2);
+    assert.equal(batches, 5);
+    // One written before the website was indexed: written once more
+    const old = (st.kv.get("repoIndex") as string).replace(/\n\nsite:.*$/, "").replace("apps4:", "apps3:");
+    await st.put({ repoIndex: old });
+    const older = makeDO(st);
+    await doReq(older.d, "/nothing-here", "GET");
+    while (older.waits.length) await Promise.all(older.waits.splice(0));
+    assert.equal(batches, 6, "an index from before the website's row: written again");
     // The admin's backfill writes it anyway
     assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1, apps: 3 });
-    assert.equal(batches, 3);
+    assert.equal(batches, 7);
   } finally {
     (DB as any).batch = batch;
   }
@@ -1355,11 +1428,11 @@ await test("OAuth-only sign-up (an MCP client, no landing page): the client is t
   assert.equal(sourceGroup({ ...sourceOf(id2), tracked: true }), "bing.com");
 });
 
-// ---------- Firmkit: the second brand on firmkit.cc (brand.ts) ----------
+// ---------- Firmkit: the second brand on firmkit.ai (brand.ts) ----------
 
-const FK = "https://firmkit.cc";
+const FK = "https://firmkit.ai";
 
-await test("Firmkit: firmkit.cc serves the landing page in Firmkit (its Add to Claude link to firmkit.cc/mcp, the same logo and GitHub pill); openpolsia.com's byte for byte as before", async () => {
+await test("Firmkit: firmkit.ai serves the landing page in Firmkit (its Add to Claude link to firmkit.ai/mcp, the same logo and GitHub pill); openpolsia.com's byte for byte as before", async () => {
   for (const path of ["/", "/mcp"]) {
     const res = await call(FK + path, { headers: { accept: "text/html" } });
     assert.equal(res.status, 200, path);
@@ -1367,7 +1440,7 @@ await test("Firmkit: firmkit.cc serves the landing page in Firmkit (its Add to C
     assert.equal(html, brandText(mcpHtml, BRANDS.firmkit), path);
     assert.doesNotMatch(html, /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
-    assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "Add to Claude: firmkit.cc");
+    assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "Add to Claude: firmkit.ai");
     assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "the GitHub pill: the same repo");
   }
   assert.equal(await (await call("/")).text(), mcpHtml, "openpolsia.com unchanged");
@@ -1385,7 +1458,7 @@ await test("Firmkit: firmkit.cc serves the landing page in Firmkit (its Add to C
   assert.match(await (await call("/pricing")).text(), /<title>Pricing — Open Polsia<\/title>/);
 });
 
-await test("Firmkit: the signed-in pages on firmkit.cc say Firmkit (menu, Add to Claude, the MCP address); the founder's data as it is; sign-in there comes back there", async () => {
+await test("Firmkit: the signed-in pages on firmkit.ai say Firmkit (menu, Add to Claude, the MCP address); the founder's data as it is; sign-in there comes back there", async () => {
   // A company named after OpenPolsia: its name as it is, in the brand's own text only
   main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c9', 'u1', 'OpenPolsia Fans', 'opfans', 'describe', ?)`).run(now);
   const { status, html } = await page(FK + "/dashboard");
@@ -1393,7 +1466,7 @@ await test("Firmkit: the signed-in pages on firmkit.cc say Firmkit (menu, Add to
   assert.equal(status, 200);
   assert.ok(menuOf(html).includes("<span>Firmkit</span>"));
   assert.match(html, /<title>Companies — Firmkit<\/title>/);
-  assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"));
+  assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"));
   assert.ok(html.includes(">OpenPolsia Fans</a>") && html.includes('<a href="https://opfans.openpolsia.app" target="_blank" rel="noopener">site</a>'), "the company's name and its brand's address as they are");
   for (const path of ["/account", "/dashboard/c1"]) {
     const p = await page(FK + path);
@@ -1404,15 +1477,15 @@ await test("Firmkit: the signed-in pages on firmkit.cc say Firmkit (menu, Add to
   const agents = await (await call(FK + "/mcp", { headers: { cookie: founder, accept: "text/html" } })).text();
   main.prepare(`DELETE FROM mcp_grant WHERE id = 'g9'`).run();
   assert.ok(agents.includes('<span class="name">OpenPolsia bot (openpolsia.app)</span>'), "the agent's name unchanged");
-  assert.ok(agents.includes('value="https://firmkit.cc/mcp"') && agents.includes("<span>Firmkit</span>"));
+  assert.ok(agents.includes('value="https://firmkit.ai/mcp"') && agents.includes("<span>Firmkit</span>"));
   const out = await call(FK + "/dashboard?x=1");
   assert.equal(out.status, 302);
-  assert.equal(new URL(out.headers.get("location")!).origin, FK, "firmkit.cc's own sign-in page");
+  assert.equal(new URL(out.headers.get("location")!).origin, FK, "firmkit.ai's own sign-in page");
   const google = new URL((await viaGoogle(out)).headers.get("location")!);
   assert.equal(google.searchParams.get("redirect_uri"), FK + "/api/auth/callback/google");
 });
 
-await test("Firmkit: a founder who signs up on firmkit.cc (Google sign-in there, back there) is a Firmkit user (user.brand) with the sign-up source; on openpolsia.com an OpenPolsia one", async () => {
+await test("Firmkit: a founder who signs up on firmkit.ai (Google sign-in there, back there) is a Firmkit user (user.brand) with the sign-up source; on openpolsia.com an OpenPolsia one", async () => {
   for (const [site, email, brand] of [[FK, "kit@example.com", "firmkit"], [ORIGIN, "op@example.com", "openpolsia"]]) {
     const cookie = jar("", await call(site + "/"));
     const toGoogle = await viaGoogle(await call(site + "/dashboard", { headers: { cookie } }), cookie);

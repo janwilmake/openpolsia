@@ -5,7 +5,7 @@
 // are the platform's own. Social networks' status: social.ts and TODO.md
 // (which apps are approved by the network), 6 Dec 2026.
 //
-// Written naming OpenPolsia (brandText renames it on firmkit.cc).
+// Written naming OpenPolsia (brandText renames it on firmkit.ai).
 
 import type { UseId } from "./clients";
 

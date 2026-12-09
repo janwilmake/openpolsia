@@ -360,7 +360,7 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
       if (typeof p._for_email === "string" && p._for_email) {
         if (!owner?.email) return { error: "The company's owner isn't known here.", close: true };
         const brand = await companyBrand(o.env.DB, companyId);
-        // The client's link on the company's own brand (openpolsia.com or firmkit.cc), this deployment otherwise
+        // The client's link on the company's own brand (openpolsia.com or firmkit.ai), this deployment otherwise
         const site = new URL(origin).host === DEFAULT_BRAND.siteDomain ? `https://${brand.siteDomain}` : origin;
         const r = await startClientSetup(o.env, companyId, {
           country: String(p.country || ""),
