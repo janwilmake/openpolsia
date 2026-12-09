@@ -34,13 +34,15 @@ import {
   parseRecords,
   planMailRecords,
   mailDomainGate,
+  mailDomainView,
+  mailRemoveOn,
   removeMailDomain,
   sweepMailDomains,
   UNAVAILABLE,
   VERIFY_WINDOW_MS,
   type MailRecord
 } from "../src/capabilities/email/mail-domain";
-import { mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
+import { verifiedMailDomains, mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
 import { BRANDS, brandMail } from "../src/platform/brand";
 import { companyAddress } from "../src/platform/hosts";
 import worker from "../src/worker";
@@ -1065,7 +1067,7 @@ await test("a failed delete at Resend is queued and tried again; an orphan is ne
   const db = setupDb();
   const { env } = envFor(db);
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
-  db.prepare(`INSERT INTO mail_domain_pause (company_id, paused_at) VALUES ('c3', '2026-11-02')`).run();
+  db.prepare(`INSERT INTO mail_domain_pause (company_id, user_id, paused_at) VALUES ('c3', 'u3', '2026-11-02')`).run();
   resendDeleteFails = true;
   await sweepMailDomains(env);
   assert.equal(await getMailDomain(env.DB, "c3"), null, "the row goes");
@@ -1265,6 +1267,103 @@ await test("grace: one owner's companies only (the subscription.deleted webhook)
   assert.ok((await removeMailDomain(env, "c3")).ok);
   await mailDomainGate(env, { userId: "u1" });
   assert.deepEqual((db.prepare(`SELECT company_id FROM mail_domain_pause`).all() as any[]).map((r) => r.company_id), ["c1"], "c3 has no domain left: no pause");
+});
+
+await test("grace: the paused email isn't lost: the shared cap used up or Resend failing, it is tried again on the next run until it went out, then never again", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
+  const t0 = Date.parse("2026-12-09T07:00:00Z");
+  const warned = () => (db.prepare(`SELECT warned_at FROM mail_domain_pause WHERE company_id = 'c3'`).get() as any)?.warned_at ?? null;
+  const pausedMails = () => sent("/emails").filter((c) => c.method === "POST" && /is paused/.test(c.body.subject));
+  // The shared cap is used up today
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'domain_email', 100000)`).run(new Date().toISOString().slice(0, 10));
+  assert.equal(await mailDomainGate(env, { now: t0 }), 1);
+  assert.equal(pausedMails().length, 0);
+  assert.equal(warned(), null);
+  // Then Resend fails
+  db.prepare(`DELETE FROM daily_cap WHERE kind = 'domain_email'`).run();
+  resendSend = () => ({ status: 500, json: { message: "down" } });
+  await mailDomainGate(env, { now: t0 + 900_000 });
+  assert.equal(warned(), null);
+  // Resend works: sent, with the removal day of the first pause (not of this run)
+  resendSend = () => null;
+  calls = [];
+  await mailDomainGate(env, { now: t0 + 2 * 900_000 });
+  assert.equal(pausedMails().length, 1);
+  assert.match(pausedMails()[0].body.text, /removed on 2026-12-23/);
+  assert.ok(warned());
+  calls = [];
+  await mailDomainGate(env, { now: t0 + 3 * 900_000 });
+  assert.equal(pausedMails().length, 0, "once");
+});
+
+await test("grace: a handover restarts the clock for the new owner, who is the one warned; the old owner's pause never removes it", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
+  const t0 = Date.parse("2026-12-09T07:00:00Z");
+  const day = 86_400_000;
+  await sweepMailDomains(env, t0);
+  assert.equal(sent("/emails").filter((c) => c.method === "POST")[0].body.to[0], "u3@founder.example");
+  // Day 10: handed to u5 (no plan, no card either); the old row stays until the next check
+  db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u5', 'u5@founder.example', 'Founder u5')`).run();
+  db.prepare(`UPDATE company SET user_id = 'u5' WHERE id = 'c3'`).run();
+  calls = [];
+  await mailDomainGate(env, { now: t0 + 10 * day });
+  assert.deepEqual({ ...(db.prepare(`SELECT user_id, paused_at FROM mail_domain_pause`).get() as any) }, { user_id: "u5", paused_at: new Date(t0 + 10 * day).toISOString() });
+  const mails = sent("/emails").filter((c) => c.method === "POST");
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].body.to[0], "u5@founder.example");
+  assert.match(mails[0].body.text, /removed on 2027-01-02/);
+  // Day 14 (the old owner's date): kept; day 24: removed
+  assert.equal(await sweepMailDomains(env, t0 + 14 * day), 0);
+  assert.ok(await getMailDomain(env.DB, "c3"));
+  assert.equal(await sweepMailDomains(env, t0 + 24 * day), 1);
+  // A row of the old owner the check hasn't seen yet never removes it either
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-1', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain_pause (company_id, user_id, paused_at, warned_at) VALUES ('c1', 'u9', '2026-11-01', '2026-11-01')`).run();
+  db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'u1'`).run();
+  assert.equal(await sweepMailDomains(env, t0 + 30 * day), 0);
+  assert.equal((db.prepare(`SELECT user_id FROM mail_domain_pause WHERE company_id = 'c1'`).get() as any).user_id, "u1");
+});
+
+await test("grace: sendMail from a paused domain says it is paused, until when and how to resume; a pending domain isn't paused (no panel, not in the email)", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'later.dev', 'rd-3b', 'hello', 0, 'pending', 0, '2026-12-08')`).run();
+  const t0 = Date.parse("2026-12-09T07:00:00Z");
+  await mailDomainGate(env, { now: t0 });
+  const mails = sent("/emails").filter((c) => c.method === "POST");
+  assert.equal(mails.length, 1);
+  assert.match(mails[0].body.text, /emailing from gone\.dev:/);
+  assert.doesNotMatch(mails[0].body.text, /later\.dev/);
+  const rows = await verifiedMailDomains(env.DB, "c3");
+  assert.deepEqual([...rows], []);
+  const r = resolveFrom("gone", rows, "sales@gone.dev") as { error: string };
+  assert.match(r.error, /Email from gone\.dev is paused/);
+  assert.match(r.error, /\/billing/);
+  assert.match(r.error, /removed on 2026-12-23/);
+  assert.doesNotMatch(r.error, /setupMailDomain|isn't a verified/);
+  // Without from: the shared address
+  assert.equal((resolveFrom("gone", rows, undefined) as any).address, "gone@openpolsia.app");
+  // Another domain still says it isn't the company's
+  assert.match((resolveFrom("gone", rows, "x@other.dev") as any).error, /isn't a verified email domain/);
+  // The panel: verified paused, pending not
+  const removeOn = await mailRemoveOn(env.DB, "c3");
+  assert.equal((await mailDomainView((await getMailDomain(env.DB, "c3", "gone.dev"))!, "gone", removeOn)).removeOn, removeOn);
+  assert.equal((await mailDomainView((await getMailDomain(env.DB, "c3", "later.dev"))!, "gone", removeOn)).removeOn, null);
+  // Only a pending domain: no email to send, marked done (not tried forever)
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c4', 'wait.dev', 'rd-4', 'hello', 1, 'pending', 0, '2026-12-08')`).run();
+  db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'u4'`).run();
+  calls = [];
+  await mailDomainGate(env, { now: t0 });
+  assert.equal(sent("/emails").filter((c) => c.method === "POST").length, 0);
+  assert.ok((db.prepare(`SELECT warned_at FROM mail_domain_pause WHERE company_id = 'c4'`).get() as any).warned_at);
 });
 
 await test("Authentication-Results: a huge value is refused fast, repeated properties are kept", () => {
@@ -1526,7 +1625,7 @@ await test("release: plan ended or company deleted takes every domain of the com
   ins.run("c1", "acme.com", "rd-1", 1);
   db.prepare(`INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, created_at) VALUES ('gone.dev', 'sales', 'c3', 'forward', 'me@x.example', '2026-11-01')`).run();
   db.prepare(`INSERT INTO mail_forward_dest (company_id, address, status, created_at) VALUES ('c3', 'me@x.example', 'verified', '2026-11-01')`).run();
-  db.prepare(`INSERT INTO mail_domain_pause (company_id, paused_at) VALUES ('c3', '2026-11-02')`).run();
+  db.prepare(`INSERT INTO mail_domain_pause (company_id, user_id, paused_at) VALUES ('c3', 'u3', '2026-11-02')`).run();
   assert.equal(await sweepMailDomains(env), 2);
   assert.deepEqual((db.prepare(`SELECT domain FROM mail_domain`).all() as any[]).map((r) => r.domain), ["acme.com"]);
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_route`).get() as any).n, 0);

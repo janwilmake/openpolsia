@@ -68,7 +68,7 @@ import { normalizeHostname } from "../domains/domains";
 import { findZone, mxHosts } from "../domains/domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { checkLocalPart, isSharedMailDomain, mailIdentity, mailPausedAt, sendPlatformEmail, verifiedMailDomain } from "./mail";
+import { checkLocalPart, isSharedMailDomain, mailIdentity, mailPausedAt, sendPlatformEmail, undeliverable, verifiedMailDomain } from "./mail";
 import { ALL_BRANDS, brandMail, companyBrand } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
 import { alertOwner } from "../../platform/owner-alert";
@@ -750,6 +750,8 @@ const KEEPS_SQL = (u: string) =>
   `(EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = ${u} AND b.subscription_status IN ('active', 'past_due')) OR ${AUTO_CHARGE_READY_SQL(u)})`;
 
 const DAY_MS = 86_400_000;
+/** Tries a day per company to send the paused email (mailDomainGate) */
+const PAUSE_WARN_TRIES_PER_DAY = 6;
 
 /** When paused email on the company's own domains is removed, or null
  *  (not paused). */
@@ -769,23 +771,35 @@ export async function mailRemoveOn(db: D1Database, companyId: string): Promise<s
 export async function mailDomainGate(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, opts: { userId?: string; now?: number } = {}): Promise<number> {
   const now = opts.now ?? Date.now();
   const at = new Date(now).toISOString();
-  // Back: the owner passes again (or the company's domains are gone)
+  // Back: the owner passes again, the company has another owner since (a
+  // handover: the clock starts again for them), or its domains are gone
   const back = env.DB.prepare(
-    `DELETE FROM mail_domain_pause WHERE company_id IN (SELECT c.id FROM "company" c WHERE ${KEEPS_SQL("c.user_id")}${opts.userId ? " AND c.user_id = ?1" : ""})
-       OR company_id NOT IN (SELECT company_id FROM mail_domain)`
+    `DELETE FROM mail_domain_pause WHERE EXISTS (SELECT 1 FROM "company" c WHERE c.id = mail_domain_pause.company_id${opts.userId ? " AND c.user_id = ?1" : ""}
+         AND (c.user_id != mail_domain_pause.user_id OR ${KEEPS_SQL("c.user_id")}))
+       OR NOT EXISTS (SELECT 1 FROM mail_domain m WHERE m.company_id = mail_domain_pause.company_id)`
   );
   await (opts.userId ? back.bind(opts.userId) : back).run();
   // Paused: once (a row already there keeps its day)
   const { results } = await env.DB.prepare(
-    `INSERT INTO mail_domain_pause (company_id, paused_at)
-     SELECT DISTINCT m.company_id, ?1 FROM mail_domain m JOIN "company" c ON c.id = m.company_id
+    `INSERT INTO mail_domain_pause (company_id, user_id, paused_at)
+     SELECT DISTINCT m.company_id, c.user_id, ?1 FROM mail_domain m JOIN "company" c ON c.id = m.company_id
      WHERE NOT ${KEEPS_SQL("c.user_id")}${opts.userId ? " AND c.user_id = ?2" : ""}
      ON CONFLICT (company_id) DO NOTHING RETURNING company_id`
   )
     .bind(...(opts.userId ? [at, opts.userId] : [at]))
     .all<{ company_id: string }>();
-  for (const r of results || []) await emailPaused(env, r.company_id, now);
   if (results?.length) console.log("mail domains paused", results.length);
+  // The founder's email: until it went out (the daily cap, Resend down), tried again on every run
+  const unwarned = env.DB.prepare(
+    `SELECT p.company_id, p.paused_at FROM mail_domain_pause p JOIN "company" c ON c.id = p.company_id
+     WHERE p.warned_at IS NULL AND c.user_id = p.user_id${opts.userId ? " AND c.user_id = ?1" : ""} LIMIT 50`
+  );
+  const { results: todo } = await (opts.userId ? unwarned.bind(opts.userId) : unwarned).all<{ company_id: string; paused_at: string }>();
+  for (const r of todo || []) {
+    if (await emailPaused(env, r.company_id, r.paused_at)) {
+      await env.DB.prepare(`UPDATE mail_domain_pause SET warned_at = ? WHERE company_id = ? AND paused_at = ?`).bind(at, r.company_id, r.paused_at).run();
+    }
+  }
   return results?.length || 0;
 }
 
@@ -798,7 +812,7 @@ export async function sweepMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY"> &
     `SELECT DISTINCT m.company_id, c.id IS NOT NULL AS company_exists FROM mail_domain m
      LEFT JOIN "company" c ON c.id = m.company_id
      LEFT JOIN mail_domain_pause p ON p.company_id = m.company_id
-     WHERE c.id IS NULL OR (p.paused_at <= ?1 AND NOT ${KEEPS_SQL("c.user_id")})`
+     WHERE c.id IS NULL OR (p.paused_at <= ?1 AND p.user_id = c.user_id AND NOT ${KEEPS_SQL("c.user_id")})`
   )
     .bind(new Date(now - GATE_GRACE_DAYS * DAY_MS).toISOString())
     .all<{ company_id: string; company_exists: number }>();
@@ -970,25 +984,29 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
 
 const company = (name: string) => name || "Your company";
 
-/** The founder hears once that email on the company's own domains is
- *  paused (mailDomainGate), and until when. */
-async function emailPaused(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, companyId: string, now: number): Promise<void> {
+/** The founder hears that email on the company's own domains is paused
+ *  (mailDomainGate), and until when. True when it is done: sent, or
+ *  nothing to say (no verified domain: a pending one isn't paused for
+ *  anyone); false to try again (the daily cap, Resend failed). */
+async function emailPaused(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, companyId: string, pausedAt: string): Promise<boolean> {
   try {
     const f = await env.DB.prepare(
       `SELECT u.email AS email, u.name AS user_name, c.name AS company_name, c.slug AS slug FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`
     )
       .bind(companyId)
       .first<{ email: string; user_name: string | null; company_name: string; slug: string }>();
-    const rows = (await listMailDomains(env.DB, companyId)).filter((r) => r.status !== "failed");
-    if (!f?.email || !rows.length || !env.RESEND_API_KEY) return;
+    const rows = (await listMailDomains(env.DB, companyId)).filter((r) => r.status === "verified");
+    if (!f?.email || !rows.length || undeliverable(f.email)) return true;
+    // At most a few tries a day (an address Resend keeps refusing doesn't eat the shared cap)
+    if (!env.RESEND_API_KEY || !(await reserveDailyLimit(env.DB, `mail_pause_warn:${companyId}`, PAUSE_WARN_TRIES_PER_DAY))) return false;
     if (!(await reserveDailyCap(env.DB, "domain_email"))) {
       console.log("mail domain email skipped: daily cap");
-      return;
+      return false;
     }
     const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
     const brand = await companyBrand(env.DB, companyId);
     const domains = rows.map((r) => r.domain).join(", ");
-    const day = new Date(now + GATE_GRACE_DAYS * DAY_MS).toISOString().slice(0, 10);
+    const day = new Date(Date.parse(pausedAt) + GATE_GRACE_DAYS * DAY_MS).toISOString().slice(0, 10);
     const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
     const text = [
       `Hi ${first},`,
@@ -1000,9 +1018,10 @@ async function emailPaused(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AU
       "",
       "OpenPolsia"
     ];
-    await sendPlatformEmail(env.RESEND_API_KEY, { brand, to: f.email, subject: `Email on ${rows[0].domain}${rows.length > 1 ? " and more" : ""} is paused`, text: text.join("\n") }, `mail-domain-paused-${companyId}-${new Date(now).toISOString().slice(0, 10)}`);
+    return await sendPlatformEmail(env.RESEND_API_KEY, { brand, to: f.email, subject: `Email on ${rows[0].domain}${rows.length > 1 ? " and more" : ""} is paused`, text: text.join("\n") }, `mail-domain-paused-${companyId}-${pausedAt}`);
   } catch (e) {
     console.log("mail domain email failed", String(e).slice(0, 120));
+    return false;
   }
 }
 
@@ -1143,7 +1162,8 @@ export async function mailDomainView(row: MailDomainRow, slug: string, removeOn:
     verifiedAt: row.verified_at,
     checkedAt: row.last_checked_at,
     giveUpAt: row.status === "pending" ? new Date(Date.parse(row.created_at) + VERIFY_WINDOW_MS).toISOString() : null,
-    removeOn: row.status === "failed" ? null : removeOn,
+    // A pending domain sends nothing yet: nothing of it is paused
+    removeOn: row.status === "verified" ? removeOn : null,
     provider: { key: p.key, name: p.name, helpUrl: p.helpUrl, open: p.open },
     labels: p.labels,
     records: recs.map((r) => ({
