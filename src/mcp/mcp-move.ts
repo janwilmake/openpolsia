@@ -34,7 +34,7 @@ export const MOVE_TOOL: McpToolDef = {
     "Move one thing to another company the founder owns: a domain (or one app address on it), an app, or a repo. One at a time: an app, its repo and its domains each move on their own (the answer says what stays behind and the exact next call). " +
     'Nothing is lost: it is copied into the target and checked there, then the source\'s copy goes to the source\'s trash (7 days). A name the target already has is refused, never renamed. dryRun: true lists what would move and what would stay; without it, it moves on the founder\'s word. ' +
     'kind "domain" (name: example.com or app.example.com): the address keeps its certificate and DNS and serves the target\'s app from the next request (no downtime), so that app must serve there already (app: which one, default the same name); a domain bought here moves with every address on it, not while the company\'s email or "*" runs on it (the answer says what to do instead). ' +
-    'kind "app" (name: the app): its versions (live, preview, rollback history), files, documents of its folder, data (Durable Objects, KV, R2), secrets (copied, never shown), crons, sign-ups and analytics; its data is read-only for the seconds of the copy. An app with its own domain needs withDomains: true (they move at the switch). Its users sign in again there; payments and email then run on the target company\'s setup. ' +
+    'kind "app" (name: the app): its versions (live, preview, rollback history), files, documents of its folder, data (Durable Objects, KV, D1, R2), secrets (copied, never shown), crons, sign-ups and analytics; its data is read-only for the seconds of the copy. An app with its own domain needs withDomains: true (they move at the switch). Its users sign in again there; payments and email then run on the target company\'s setup. ' +
     'kind "repo" (name: the repo): with its whole history, every branch and tag, and its public flag; its page and clone address change to the target\'s.',
   inputSchema: {
     type: "object",
@@ -280,7 +280,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
   const moves = [
     `${name} (${plan.live ? "live" : plan.preview ? "preview only" : "not deployed"}${plan.off ? ", turned off" : ""}) with ${plan.versions} version${plan.versions === 1 ? "" : "s"} (rollback history)`,
     ...(plan.documents ? [`${plan.documents} document${plan.documents === 1 ? "" : "s"} in ${plan.folder}/${plan.folderShared ? ` (copied: another app in ${c.from.slug} uses that folder, so they stay there too)` : ""}`] : []),
-    ...(plan.objects.length ? [`its data: ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"} (about ${(plan.objectBytes / 1048576).toFixed(1)} MB; KV namespaces included)`] : []),
+    ...(plan.objects.length ? [`its data: ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"} (about ${(plan.objectBytes / 1048576).toFixed(1)} MB; KV namespaces and D1 databases included)`] : []),
     ...(files?.files ? [`${files.files} file${files.files === 1 ? "" : "s"} (${(files.bytes / 1048576).toFixed(1)} MB; R2 buckets included)`] : []),
     ...(plan.secrets.length ? [`secrets ${plan.secrets.join(", ")} (copied; values never shown${check.secretsSame.length ? `; ${check.secretsSame.join(", ")} already there with the same value` : ""})`] : []),
     ...(plan.crons.length ? [`crons ${plan.crons.join(", ")}`] : []),

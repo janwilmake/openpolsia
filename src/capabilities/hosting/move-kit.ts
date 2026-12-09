@@ -17,6 +17,10 @@
 //   a page of keys (op list), and an R2 object's body streamed with its
 //   metadata or up to 100 KV values (op get). Bulk imports read R2 and KV
 //   through these (import-jobs.ts): no API token, no API rate limit.
+// - POST /__firmkit/d1 (kit 1.3, MOVE_KIT_D1_MINOR): one D1 database of the
+//   worker through its own binding (a first-primary session), in the
+//   export's format, or a digest of it: importAppData from "d1" writes the
+//   pages into the app's D1 database (an object of class D1_CLASS).
 // - POST /__firmkit/secrets: the worker's own secret values, each PUT
 //   server to server to a one-time secret link (uploadSecretLink names:
 //   mcp-secret.ts), only to links on Firmkit's own sites (FIRMKIT_ORIGINS
@@ -54,6 +58,8 @@ export const MOVE_KIT_FILE = "https://raw.githubusercontent.com/janwilmake/openp
 export const MOVE_KIT_COPY = `without npm: curl -fsSL ${MOVE_KIT_FILE} -o src/firmkit-move.js, or copy packages/firmkit-move/index.js of an openpolsia checkout there; then import from "./firmkit-move.js"`;
 /** The kit's minor version with the R2 and KV routes */
 export const MOVE_KIT_STORE_MINOR = 2;
+/** The kit's minor version with the D1 route */
+export const MOVE_KIT_D1_MINOR = 3;
 export const MOVE_KIT_WIRING = 'import { withFirmkitMove, firmkitObject } from "firmkit-move"; export default withFirmkitMove(<the default export as before>)';
 /** The kit's format version header, and the major version read here */
 export const MOVE_KIT_VERSION_HEADER = "x-firmkit-move-version";

@@ -16,6 +16,10 @@
 // - kv_namespaces [{binding}]: env.<binding> is a KV namespace (the Workers
 //   KV API, app-runtime.ts KV_JS), kept in a Durable Object of the app per
 //   namespace. openpolsia.json: "kv": ["CACHE"].
+// - d1_databases [{binding, database_name, database_id}]: env.<binding> is
+//   a D1 database (D1's Workers API, app-runtime.ts D1_CLIENT_JS) on a
+//   Durable Object of the app per database, with its own SQLite (one
+//   primary, no read replicas). openpolsia.json: "d1": ["DB"].
 // - r2_buckets [{binding, bucket_name}]: env.<binding> is an R2 bucket on
 //   env.FILES (its files under r2/<bucket_name>/; app-runtime.ts R2_JS).
 // - [triggers] crons: the app's crons (app-crons.ts wranglerCrons), unless
@@ -29,7 +33,7 @@
 //
 // The result is stored with the version (app_version.config): a version
 // deployed before this existed has none and is served as before. Other
-// bindings of the wrangler config (D1, services, ...) aren't set up here:
+// bindings of the wrangler config (services, ...) aren't set up here:
 // deployApp names them.
 
 import { parse as parseToml } from "smol-toml";
@@ -56,6 +60,8 @@ export interface AppConfig {
   ignore?: string[];
   /** KV namespaces: their env names (one Durable Object of class KV_CLASS each) */
   kv?: string[];
+  /** D1 databases: their env names (one Durable Object of class D1_CLASS each) */
+  d1?: string[];
   /** R2 buckets: env name -> bucket name (a folder of env.FILES) */
   r2?: Record<string, string>;
   /** The wrangler config's cron triggers (used when openpolsia.json lists none) */
@@ -92,6 +98,7 @@ export interface QueuesConfig {
 /** KV namespaces and R2 buckets per app */
 export const MAX_KV_NAMESPACES = 20;
 export const MAX_R2_BUCKETS = 20;
+export const MAX_D1_DATABASES = 20;
 /** An R2 bucket's name (Cloudflare's rule): 3-63 lowercase letters, digits and -. */
 const BUCKET_NAME = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 
@@ -160,7 +167,6 @@ const CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 /** Bindings of a wrangler config that OpenPolsia doesn't set up: their key
  *  and what they are, for deployApp's note. */
 const OTHER_BINDINGS: [string, string][] = [
-  ["d1_databases", "D1 database"],
   ["services", "service"],
   ["analytics_engine_datasets", "Analytics Engine dataset"],
   ["hyperdrive", "Hyperdrive"],
@@ -285,6 +291,22 @@ export function parseKv(raw: unknown, file: string, wrangler: boolean): { value:
     if (!out.includes(name)) out.push(name);
   }
   if (out.length > MAX_KV_NAMESPACES) return { error: `${file} binds ${out.length} KV namespaces; at most ${MAX_KV_NAMESPACES} per app.` };
+  return { value: out };
+}
+
+/** D1 databases: wrangler's [{binding, database_name, database_id}] or
+ *  openpolsia.json's ["DB"]. The database's name and id are Cloudflare's:
+ *  here a binding is its own database (one per app environment). */
+export function parseD1(raw: unknown, file: string, wrangler: boolean): { value: string[] } | { error: string } {
+  const example = wrangler ? `[[d1_databases]] binding = "DB" database_name = "my-db"` : `"d1": ["DB"]`;
+  if (!Array.isArray(raw)) return { error: `${wrangler ? "d1_databases" : '"d1"'} in ${file} must be a list, like ${example}.` };
+  const out: string[] = [];
+  for (const b of raw) {
+    const name = wrangler ? (isPlainObject(b) ? b.binding : undefined) : b;
+    if (typeof name !== "string" || !BINDING_NAME.test(name)) return { error: `A D1 database in ${file} needs a binding name for env (a letter, then letters, digits and _), like ${example}.` };
+    if (!out.includes(name)) out.push(name);
+  }
+  if (out.length > MAX_D1_DATABASES) return { error: `${file} binds ${out.length} D1 databases; at most ${MAX_D1_DATABASES} per app.` };
   return { value: out };
 }
 
@@ -449,6 +471,11 @@ export function appConfigOf(
       if ("error" in k) return k;
       if (k.value.length) config.kv = k.value;
     }
+    if (d.d1_databases !== undefined) {
+      const r = parseD1(d.d1_databases, w.file, true);
+      if ("error" in r) return r;
+      if (r.value.length) config.d1 = r.value;
+    }
     if (d.r2_buckets !== undefined) {
       const r = parseR2(d.r2_buckets, w.file);
       if ("error" in r) return r;
@@ -466,7 +493,7 @@ export function appConfigOf(
       for (const b of Array.isArray(list) ? list : []) other.push(`${what} ${String(b?.binding || b?.name || b?.queue || "?")}`);
     }
     for (const key of ["ai", "browser"]) if (isPlainObject(d[key]) && d[key].binding) other.push(`${key} ${String(d[key].binding)} (use "${key}": true in openpolsia.json: env.${key.toUpperCase()})`);
-    if (other.length) notes.push(`${w.file}: not set up here, so not in env: ${other.join(", ")}. A Durable Object (class App or env.OBJECTS, SQLite) takes the place of D1; service bindings don't exist here yet.`);
+    if (other.length) notes.push(`${w.file}: not set up here, so not in env: ${other.join(", ")}. Service bindings don't exist here yet.`);
     if (at(d, "triggers.crons") !== undefined) {
       const c = wranglerCrons(at(d, "triggers.crons"), w.file);
       if (c.crons.length) config.crons = c.crons;
@@ -496,6 +523,12 @@ export function appConfigOf(
       config.kv = [...new Set([...(config.kv || []), ...k.value])];
       if (config.kv.length > MAX_KV_NAMESPACES) return { error: `The app binds ${config.kv.length} KV namespaces; at most ${MAX_KV_NAMESPACES}.` };
     }
+    if (settings.d1 !== undefined) {
+      const r = parseD1(settings.d1, "openpolsia.json", false);
+      if ("error" in r) return r;
+      config.d1 = [...new Set([...(config.d1 || []), ...r.value])];
+      if (config.d1.length > MAX_D1_DATABASES) return { error: `The app binds ${config.d1.length} D1 databases; at most ${MAX_D1_DATABASES}.` };
+    }
     // openpolsia.json's own crons replace the wrangler config's
     if (Array.isArray(settings.crons) && settings.crons.length) delete config.crons;
     if (settings.redirect !== undefined) {
@@ -507,6 +540,7 @@ export function appConfigOf(
   if (config.objects && !Object.keys(config.objects).length) delete config.objects;
   if (config.vars && !Object.keys(config.vars).length) delete config.vars;
   if (config.kv && !config.kv.length) delete config.kv;
+  if (config.d1 && !config.d1.length) delete config.d1;
   if (config.assets) {
     const dir = config.assets.dir;
     if (dir && ![...have.keys()].some((p) => p.startsWith(dir + "/"))) return { error: `assets.directory "${dir}" has no files in the app folder. Upload the folder's files too (the built ones, if a build makes them).` };

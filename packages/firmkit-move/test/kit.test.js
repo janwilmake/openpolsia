@@ -59,6 +59,14 @@ export default withFirmkitMove({
       return new Response("seeded");
     }
     const room = u.searchParams.get("room");
+    if (u.pathname === "/d1seed") {
+      await env.DB.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, data BLOB)\\nCREATE TABLE tags (post INTEGER REFERENCES posts (id), tag TEXT, PRIMARY KEY (post, tag)) WITHOUT ROWID\\nCREATE INDEX posts_title ON posts (title)");
+      const n = Number(u.searchParams.get("rows") || 3);
+      await env.DB.batch(Array.from({ length: n }, (_, i) => env.DB.prepare("INSERT INTO posts (title, data) VALUES (?, ?)").bind("post " + (i + 1) + " " + "x".repeat(400), new Uint8Array([i % 256, 0, 255]))));
+      await env.DB.prepare("INSERT INTO tags (post, tag) VALUES (1, 'a'), (2, 'b')").run();
+      return new Response("seeded");
+    }
+    if (u.pathname === "/d1add") { await env.DB.prepare("INSERT INTO posts (title) VALUES ('one more')").run(); return new Response("added"); }
     if (room && u.pathname === "/id") return new Response(env.ROOMS.idFromName(room).toString());
     if (room) return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch("http://room" + u.pathname + u.search, { method: "POST" });
     return new Response("old app " + request.method + " " + u.pathname);
@@ -72,7 +80,8 @@ async function oldWorker(vars = {}) {
     ROOMS: { type: "durable-object", worker: "old", exportName: "Room" },
     PLAIN: { type: "durable-object", worker: "old", exportName: "Plain" },
     MEDIA: { type: "r2", name: "media" },
-    CACHE: { type: "kv" }
+    CACHE: { type: "kv" },
+    DB: { type: "d1", id: "old-db" }
   };
   for (const [k, v] of Object.entries({ FIRMKIT_EXPORT_TOKEN: TOKEN, API_SECRET: "s3cret-value-123", OTHER_SECRET: "other-value-456", ...vars })) if (v !== undefined) env[k] = { type: "text", value: v };
   const mf = new Miniflare({
@@ -128,7 +137,7 @@ async function exportAll(w, ref, maxBytes = 10000) {
 const link = (origin, slug = "a".repeat(43)) => `${origin}/mcp/secret/opsl_${slug}`;
 
 test("the package: its exports, withFirmkitMove keeps the other handlers", async () => {
-  assert.equal(FIRMKIT_MOVE_VERSION, "1.2.0");
+  assert.equal(FIRMKIT_MOVE_VERSION, "1.3.0");
   assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, FIRMKIT_MOVE_VERSION, "the package's version is the kit's");
   assert.deepEqual([...FIRMKIT_ORIGINS], ["https://firmkit.cc", "https://openpolsia.com"]);
   assert.ok(Object.isFrozen(FIRMKIT_ORIGINS));
@@ -394,6 +403,53 @@ test("kv (1.2): pages of keys with expiration and metadata; values base64 (bytes
     assert.equal(byKey.missing.value, null);
     const bad = await w.kit("kv", { binding: "MEDIA", op: "list" });
     assert.match(bad.json.error, /No KV namespace binding "MEDIA" in this worker\. It has: CACHE\./);
+  } finally {
+    await w.dispose();
+  }
+});
+
+test("d1 (1.3): a D1 binding's schema in foreign key order, every row in pages (BLOBs as base64, WITHOUT ROWID), sqlite_sequence, the digest; a wrong binding; the token", async () => {
+  const w = await oldWorker();
+  try {
+    await w.call("/d1seed?rows=120");
+    const d1 = (body, token) => w.kit("d1", { binding: "DB", ...body }, token);
+    const first = await d1({ op: "export", maxBytes: 10000 });
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    assert.equal(first.version, FIRMKIT_MOVE_VERSION);
+    assert.equal(first.json.ok, true);
+    assert.equal(first.json.hasKeys, false);
+    assert.equal(first.json.alarm, null);
+    const names = first.json.schema.tables.map((t) => t.name);
+    assert.ok(names.indexOf("posts") < names.indexOf("tags"), "posts before the table that references it");
+    assert.ok(!names.some((n) => n.startsWith("_cf_") || n.startsWith("sqlite_")));
+    assert.ok(first.json.schema.others.some((o) => o.type === "index" && o.name === "posts_title"));
+    assert.deepEqual(first.json.schema.seq, [{ name: "posts", seq: 120 }]);
+    let cursor = first.json.cursor;
+    const rows = {};
+    let pages = 0;
+    while (cursor) {
+      const p = await d1({ op: "export", cursor, maxBytes: 10000 });
+      assert.equal(p.json.ok, true, JSON.stringify(p.json));
+      assert.deepEqual(p.json.kv, []);
+      for (const page of p.json.rows) (rows[page.table] ||= []).push(...page.rows);
+      cursor = p.json.cursor;
+      pages++;
+    }
+    assert.ok(pages > 2, `pages: ${pages}`);
+    assert.equal(rows.posts.length, 120);
+    assert.equal(rows.tags.length, 2);
+    assert.deepEqual(rows.posts[0].slice(-1), [{ $b: Buffer.from([0, 0, 255]).toString("base64") }]);
+    // Digest: the same twice, another after a write
+    const a = (await d1({ op: "digest" })).json;
+    assert.equal(a.ok, true, JSON.stringify(a));
+    assert.equal((await d1({ op: "digest" })).json.digest, a.digest);
+    await w.call("/d1add");
+    assert.notEqual((await d1({ op: "digest" })).json.digest, a.digest);
+    // A binding that isn't D1; no token
+    const wrong = await w.kit("d1", { binding: "ROOMS", op: "export" });
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.json.error, /No D1 binding "ROOMS" in this worker\. It has: DB\./);
+    assert.equal((await d1({ op: "export" }, "wrong")).status, 404);
   } finally {
     await w.dispose();
   }

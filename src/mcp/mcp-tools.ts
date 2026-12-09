@@ -175,7 +175,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
         : `ran ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)})`,
   runAppCron: (a) => `ran the cron ${q(a.name)} of ${q(a.app)} (${short(a.env, 12)})`,
   importAppData: (a, out) =>
-    a.from === "durable-object"
+    a.from === "durable-object" || a.from === "d1"
       ? doImportNote(a, out)
       : `imported ${Number(out?.imported) || 0} ${a.from === "file" ? "keys from a file" : "items from Cloudflare"} into ${q(a.binding)} of ${q(a.app)} (${short(a.env, 12)})`,
   createRepo: (a) => `created the repo ${q(a.name)}`,
@@ -225,15 +225,17 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   phoneCompliance: (a) => (a.action === "status" || a.action === "requirements" ? null : `filed a phone paperwork step (${q(a.action, 12)}) at Twilio`)
 };
 
-/** importAppData from "durable-object": what came in, and the objects
+/** importAppData from "durable-object" or "d1": what came in, and the objects
  *  here whose data it emptied (replaced), also when the call failed later */
 function doImportNote(a: any, out: any): string | null {
   const n = Number(out?.imported) || 0;
   const wiped: string[] = Array.isArray(out?.wiped) ? out.wiped.map(String) : [];
   const where = `${q(a.binding)} of ${q(a.app)} (${short(a.env, 12)})`;
   const parts: string[] = [];
-  if (n > 0) parts.push(`imported ${n} Durable Object${n === 1 ? "" : "s"} from the old worker into ${where}`);
-  if (wiped.length) parts.push(`emptied the data that ${wiped.length === 1 ? "object" : `${wiped.length} objects`} of ${where} had (${wiped.slice(0, 5).map((w) => q(w, 60)).join(", ")}${wiped.length > 5 ? ", ..." : ""}) to copy the old worker's in`);
+  const d1 = a?.from === "d1";
+  if (n > 0) parts.push(d1 ? `imported the old worker's D1 database into ${where}` : `imported ${n} Durable Object${n === 1 ? "" : "s"} from the old worker into ${where}`);
+  if (wiped.length && d1) parts.push(`emptied the D1 database ${where} had, to copy the old worker's in`);
+  else if (wiped.length) parts.push(`emptied the data that ${wiped.length === 1 ? "object" : `${wiped.length} objects`} of ${where} had (${wiped.slice(0, 5).map((w) => q(w, 60)).join(", ")}${wiped.length > 5 ? ", ..." : ""}) to copy the old worker's in`);
   return parts.length ? parts.join("; ") : null;
 }
 

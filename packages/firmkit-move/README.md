@@ -1,6 +1,6 @@
 # firmkit-move
 
-Moves an old Cloudflare Worker's data and its own secrets to [Firmkit](https://firmkit.cc): its Durable Objects, and (1.2) its R2 buckets and KV namespaces through the worker's own bindings, so no Cloudflare API token is needed and no API rate limit applies. Add it for the move, then remove it.
+Moves an old Cloudflare Worker's data and its own secrets to [Firmkit](https://firmkit.cc): its Durable Objects, (1.2) its R2 buckets and KV namespaces and (1.3) its D1 databases, the last three through the worker's own bindings, so no Cloudflare API token is needed and no API rate limit applies. Add it for the move, then remove it.
 
 ## Steps
 
@@ -74,6 +74,16 @@ The order that works: on Firmkit, `deployApp` the worker's code first (with its 
 ## R2 and KV (1.2)
 
 `POST /__firmkit/r2 {"binding": "MEDIA", "op": "list", "limit": 200, "cursor": "..."}` gives a page of keys, sizes and etags. `{"op": "get", "key": "..."}` streams one object's body, with its metadata in `x-firmkit-r2-object`; a deleted one gets 410. `POST /__firmkit/kv {"binding": "CACHE", "op": "list"}` gives a page of keys with expiration and metadata, and `{"op": "get", "keys": [...]}` gives up to 100 values in base64, a few MB per answer, with the rest named in `rest`. Same token as the export. A binding of another kind or name gets 400, naming the bindings the worker has.
+
+## D1 (1.3)
+
+A D1 database (`[[d1_databases]]` in the wrangler config) becomes `env.<binding>` on Firmkit with D1's API, one database per binding. Its data moves with the same token and the same `withFirmkitMove` wiring as above (kit 1.3 or later; no `firmkitObject` needed):
+
+1. `deployApp` the worker with its wrangler config as it is. Don't open the new app before the import: its first query makes the database, and then the import needs `"replace": true`.
+2. `importAppData {"from": "d1", "binding": "DB", "exportUrl": "https://<old worker host>"}`. The kit reads the old binding in a `first-primary` session: the schema (tables, indexes, views, triggers, `sqlite_sequence`), then the rows in pages. Firmkit checks the counts and a digest. `_cf_` and `sqlite_` tables stay behind.
+3. At the switch, as for Durable Objects: freeze the old worker, then run the import again with `"onlyChanged": true`. A database whose digest didn't change isn't copied again.
+
+`POST /__firmkit/d1 {"binding": "DB", "op": "export" | "digest", "cursor", "maxBytes"}` with `Authorization: Bearer <token>` is the route Firmkit calls; a binding that isn't D1 gets a 400 naming the worker's D1 bindings.
 
 ## Secrets
 

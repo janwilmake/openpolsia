@@ -99,7 +99,7 @@ async function deployed(files: Files, name = "demo", o: { files?: boolean } = {}
 
 // ---------- The config ----------
 
-await test("the wrangler config: kv_namespaces, r2_buckets, queues and [triggers] crons are set up; D1 and services are named as not set up", () => {
+await test("the wrangler config: kv_namespaces, r2_buckets, d1_databases, queues and [triggers] crons are set up; services are named as not set up", () => {
   const have = new Map(
     Object.entries({
       "wrangler.toml": `main = "index.js"
@@ -136,7 +136,9 @@ crons = ["0 9 * * 2-6", "*/30 * * * *", "* * * * *", "0 0 L * *"]
     { name: "cron-3", schedule: "* * * * *", cron: "* * * * *" }
   ]);
   const notes = c.notes.join(" ");
-  assert.match(notes, /D1 database DB, service AUTH/);
+  assert.deepEqual(c.config.d1, ["DB"]);
+  assert.match(notes, /service AUTH/);
+  assert.doesNotMatch(notes, /D1 database/);
   assert.deepEqual(c.config.queues, { producers: { JOBS: { queue: "jobs" } } });
   assert.match(notes, /no consumer here for queue jobs/);
   assert.doesNotMatch(notes, /KV namespace|R2 bucket/);

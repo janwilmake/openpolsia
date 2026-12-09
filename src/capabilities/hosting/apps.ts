@@ -201,7 +201,7 @@ import {
   type SaveStep,
   type StepOutcome
 } from "./import-jobs";
-import { MOVE_KIT_COPY, MOVE_KIT_INSTALL, MOVE_KIT_WIRING, MOVE_TOKEN_SECRET, moveTokenCommand, moveTokenError } from "./move-kit";
+import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_WIRING, MOVE_TOKEN_SECRET, moveTokenCommand, moveTokenError } from "./move-kit";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
   MAIN_APP,
@@ -264,6 +264,7 @@ import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLengt
 import {
   KV_CLASS,
   KV_LIMITS,
+  D1_CLASS,
   QUEUE_CLASS,
   QUEUE_LIMITS,
   WRAPPER_MODULE,
@@ -1082,9 +1083,9 @@ export function parseAppSettings(
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  // "assets", "objects", "vars", "kv" and "redirect" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "redirect"].includes(k));
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv" and "redirect" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv", "d1" and "redirect" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "redirect"].includes(k));
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1" and "redirect" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, APP_SETTINGS_FILE);
   if ("error" in sitemapList) return sitemapList;
@@ -1234,6 +1235,7 @@ function configEnvError(
     ...Object.keys(c.vars || {}).map((n): [string, string] => [n, "a var"]),
     ...Object.keys(c.objects || {}).map((n): [string, string] => [n, "a Durable Object binding"]),
     ...(c.kv || []).map((n): [string, string] => [n, "a KV namespace"]),
+    ...(c.d1 || []).map((n): [string, string] => [n, "a D1 database"]),
     ...Object.keys(c.r2 || {}).map((n): [string, string] => [n, "an R2 bucket"]),
     ...Object.keys(c.queues?.producers || {}).map((n): [string, string] => [n, "a queue producer"]),
     ...(c.assets?.binding ? [[c.assets.binding, "the assets binding"] as [string, string]] : [])
@@ -1269,6 +1271,7 @@ function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
     ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
     ...Object.keys(c.vars || {}).map((n) => `${n}: var`),
     ...(c.kv || []).map((n) => `${n}: KV namespace (get, getWithMetadata, put, delete, list; values up to ${KV_LIMITS.valueBytes / 1048576} MiB, keys ${KV_LIMITS.keyBytes} bytes, metadata ${KV_LIMITS.metadataBytes} bytes, expirationTtl at least ${KV_LIMITS.minTtlSeconds} s; one Durable Object: about 1,000 calls a second, every read current, billed as its requests, rows and storage)`),
+    ...(c.d1 || []).map((n) => `${n}: D1 database (prepare/bind/first/all/run/raw, batch as one transaction, exec, withSession and getBookmark; D1's result shapes and errors; one Durable Object with its own SQLite, up to 10 GB, one primary: every read current; billed as its requests, rows and storage; read it with queryAppDb className "${n}", change it with runAppScript className "${n}"; its data from Cloudflare: importAppData from "d1")`),
     ...Object.entries(c.r2 || {}).map(([n, b]) => `${n}: R2 bucket ${b} on env.FILES (folder r2/${b}/; get, head, put, delete, list; only contentType is kept of httpMetadata, no customMetadata; keys follow file names: letters, digits, spaces and . _ - ( ) + , = @ ~ and /; env.FILES' limits)`),
     ...Object.entries(c.queues?.producers || {}).map(([n, p]) => `${n}: queue ${p.queue} (send, sendBatch; contentType v8, json, text or bytes; a message up to ${QUEUE_LIMITS.messageBytes / 1000} KB, a batch ${QUEUE_LIMITS.batchMessages} messages and ${QUEUE_LIMITS.batchBytes / 1000} KB, delaySeconds up to ${QUEUE_LIMITS.maxDelaySeconds / 3600} h${p.delay ? `, ${p.delay} s by default` : ""}; kept ${QUEUE_LIMITS.retentionMs / 86_400_000} days)`),
     ...(a?.binding ? [`${a.binding}: the assets (${a.binding}.fetch(request))`] : [])
@@ -2817,11 +2820,12 @@ export class CompanyApps {
     const configNotes = [...cfg.notes];
     if (kind === "static") {
       // Nothing runs: only the files count
-      if (config.vars || config.objects || config.kv || config.r2 || config.crons || config.queues) configNotes.push("vars, bindings, queues and cron triggers are left out: a static app runs no code.");
+      if (config.vars || config.objects || config.kv || config.d1 || config.r2 || config.crons || config.queues) configNotes.push("vars, bindings, queues and cron triggers are left out: a static app runs no code.");
       delete config.queues;
       delete config.vars;
       delete config.objects;
       delete config.kv;
+      delete config.d1;
       delete config.r2;
       delete config.crons;
       if (config.assets) {
@@ -3813,8 +3817,8 @@ export class CompanyApps {
         // A worker's exported classes: its Durable Object classes (App
         // first when it has one), env.OBJECTS; and the classes its
         // wrangler config binds (app-config.ts)
-        // (and KV namespaces' and queues' own classes, app-runtime.ts)
-        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {}), ...(config?.kv?.length ? [KV_CLASS] : []), ...(config?.queues ? [QUEUE_CLASS] : [])])].filter((c) => c !== "Main").sort() : []
+        // (and KV namespaces', D1 databases' and queues' own classes, app-runtime.ts)
+        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {}), ...(config?.kv?.length ? [KV_CLASS] : []), ...(config?.d1?.length ? [D1_CLASS] : []), ...(config?.queues ? [QUEUE_CLASS] : [])])].filter((c) => c !== "Main").sort() : []
       };
       if (this.versionMeta.size >= 100) this.versionMeta.clear();
       this.versionMeta.set(filesId, m);
@@ -4040,7 +4044,7 @@ export class CompanyApps {
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[await this.tier()];
-    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, r2: config?.r2, queues: config?.queues }) };
+    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues }) };
     if (script) modules[script.path] = { js: script.source };
     const secretEnv = await this.appSecretValues(name, this.secretsOf(v));
     // STRIPE_KEY and friends (an app that asks for "stripe" can't also
@@ -5076,15 +5080,17 @@ export class CompanyApps {
   /** The object a query or script is for: App "main" by default (a class
    *  App), or one of the app's Durable Objects that exists already. */
   private objectOf(a: AppRow, env: AppEnv, v: VersionRow, className?: string, objectName?: string): ObjectRef | { error: string } {
-    const cls = className || MAIN_CLASS;
-    const name = objectName || MAIN_OBJECT;
     const classes = this.metaOf(v).classes;
+    // A D1 binding's name ("DB"): its database's object
+    const d1 = !!className && !classes.includes(className) && classes.includes(D1_CLASS) && (this.configOf(v)?.d1 || []).includes(className);
+    const cls = d1 ? D1_CLASS : className || MAIN_CLASS;
+    const name = d1 ? className! : objectName || MAIN_OBJECT;
     if (!className && !objectName && !v.has_app_class) return { error: `The ${env} version of ${a.name} has no database (only worker apps with class App have one; give className and objectName for another Durable Object).` };
     if (!validClassName(cls) || !classes.includes(cls)) return { error: `${a.name} (${env}) has no Durable Object class ${JSON.stringify(cls)} (it exports: ${classes.join(", ") || "none"}).` };
     if (!validObjectName(name)) return { error: `Invalid object name ${JSON.stringify(name).slice(0, 80)}.` };
     if (!(cls === MAIN_CLASS && name === MAIN_OBJECT)) {
       const have = [...this.sql.exec("SELECT 1 FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ? AND incarnation = ?", a.name, env, cls, name, a.created_at)][0];
-      if (!have) return { error: `${a.name} (${env}) has no object ${cls} "${name}" yet (objects are made by the app, env.OBJECTS.${cls}.get("${name}")).` };
+      if (!have) return { error: cls === D1_CLASS ? `${a.name} (${env}) hasn't used its D1 database ${name} yet (made by its first query, or by importAppData from "d1").` : `${a.name} (${env}) has no object ${cls} "${name}" yet (objects are made by the app, env.OBJECTS.${cls}.get("${name}")).` };
     }
     return { cls, name };
   }
@@ -6258,14 +6264,15 @@ export class CompanyApps {
     const binding = String(input.binding || "");
     const job = !!input.bulk || input.from === "move-kit" || !!input.retryFailed;
     // A running job has the binding (and, for Durable Objects, the app's imports)
-    const busy = this.runningImportJob(a, env, binding, input.from === "durable-object");
+    const doLike = input.from === "durable-object" || input.from === "d1";
+    const busy = this.runningImportJob(a, env, binding, doLike);
     if (busy && !job) return { error: `A bulk import into ${a.name} (${busy.env}, ${busy.binding}) is running: importAppData {"app": "${a.name}", "status": true} shows where it is; cancel: true stops it.` };
     if (input.retryFailed) return this.retryImportJob(a, env, binding);
-    if (input.from === "durable-object") return this.importDurableObjects(a, env, v, config, binding, input);
+    if (doLike) return this.importDurableObjects(a, env, v, config, binding, input, input.from === "d1");
     const kv = (config?.kv || []).includes(binding);
     const bucket = config?.r2?.[binding];
     if (!kv && !bucket) {
-      const have = [...(config?.kv || []).map((n) => `${n} (KV)`), ...Object.keys(config?.r2 || {}).map((n) => `${n} (R2)`)];
+      const have = [...(config?.kv || []).map((n) => `${n} (KV)`), ...Object.keys(config?.r2 || {}).map((n) => `${n} (R2)`), ...(config?.d1 || []).map((n) => `${n} (D1: from "d1")`)];
       return { error: `The ${env} version of ${a.name} has no KV namespace or R2 bucket ${JSON.stringify(binding).slice(0, 70)}. It has: ${have.join(", ") || "none"} (kv_namespaces and r2_buckets of its wrangler config).` };
     }
     const companyId = await this.o.companyId();
@@ -6285,7 +6292,7 @@ export class CompanyApps {
       return this.startImportJob(a, env, binding, kv ? "kv" : "r2", { source: "move-kit", exportUrl: target.base, tokenSecret: target.tokenName });
     }
     const from = input.from === "file" ? "file" : input.from === "cloudflare" ? "cloudflare" : null;
-    if (!from) return { error: 'from is "move-kit" (the old worker\'s own R2 bucket or KV namespace through the move kit, a job), "cloudflare" (the founder\'s Cloudflare account, with a token), "file" (KV: a JSON file in wrangler\'s `kv bulk put` format) or "durable-object" (a Durable Object binding, by the move kit).' };
+    if (!from) return { error: 'from is "move-kit" (the old worker\'s own R2 bucket or KV namespace through the move kit, a job), "cloudflare" (the founder\'s Cloudflare account, with a token), "file" (KV: a JSON file in wrangler\'s `kv bulk put` format), "durable-object" (a Durable Object binding, by the move kit) or "d1" (a D1 database, by the move kit).' };
     const cursor = input.cursor ? String(input.cursor).slice(0, 2000) : undefined;
     let token = "";
     if (from === "cloudflare") {
@@ -6357,22 +6364,27 @@ export class CompanyApps {
   /** importAppData from "durable-object" (do-import.ts): without exportUrl
    *  the steps for the old worker (the move kit); with list the ids of the
    *  namespace's objects on Cloudflare; else objects or ids copied, by the
-   *  kit's export route, into this binding's objects. */
+   *  kit's export route, into this binding's objects. d1 (from "d1"): the
+   *  old worker's D1 database of this binding, by the kit's D1 route
+   *  (packages/firmkit-move, the same format), into this binding's
+   *  D1 database here (the object D1_CLASS named by the binding): the same
+   *  driver, checks, delta and replace guard as an object's. */
   private async importDurableObjects(
     a: AppRow,
     env: AppEnv,
     v: VersionRow,
     config: AppConfig | null,
     binding: string,
-    input: DoImportInput
+    input: DoImportInput,
+    d1 = false
   ): Promise<Record<string, unknown>> {
     // A bulk job only starts here (its steps take the lock in the alarm)
-    if (input.bulk) return this.importDurableObjectsNow(a, env, v, config, binding, input);
+    if (input.bulk) return this.importDurableObjectsNow(a, env, v, config, binding, input, d1);
     // One import per app at a time (taken before any await of its own)
     if (this.doImportBusy.has(a.name)) return { error: `An import into ${a.name} is running: wait for its answer, then call again.` };
     this.doImportBusy.add(a.name);
     try {
-      return await this.importDurableObjectsNow(a, env, v, config, binding, input);
+      return await this.importDurableObjectsNow(a, env, v, config, binding, input, d1);
     } finally {
       this.doImportBusy.delete(a.name);
     }
@@ -6417,7 +6429,7 @@ export class CompanyApps {
 
   /** The class of a Durable Object binding in this version, or why not. */
   private doClassOf(a: AppRow, env: AppEnv, v: VersionRow, config: AppConfig | null, binding: string): { cls: string } | { error: string } {
-    const classes = this.metaOf(v).classes.filter((c) => c !== KV_CLASS);
+    const classes = this.metaOf(v).classes.filter((c) => c !== KV_CLASS && c !== D1_CLASS);
     const cls = config?.objects?.[binding] ?? (classes.includes(binding) ? binding : null);
     if (!binding || !cls || !classes.includes(cls)) {
       const have = Object.entries(config?.objects || {}).map(([b, c]) => `${b} (class ${c})`);
@@ -6451,7 +6463,7 @@ export class CompanyApps {
 
   /** do-import.ts's two ends for one binding: the old worker's export
    *  route and this app's objects (MOVE_IMPORT_OP), with the limits. */
-  private async doImportPort(a: AppRow, env: AppEnv, v: VersionRow, cls: string, binding: string, base: string, token: string, companyId: string): Promise<DoImportPort> {
+  private async doImportPort(a: AppRow, env: AppEnv, v: VersionRow, cls: string, binding: string, base: string, token: string, companyId: string, path: "export" | "d1" = "export"): Promise<DoImportPort> {
     const tier = await this.tier();
     const incarnation = a.created_at;
     const row = (ref: SourceRef) =>
@@ -6460,7 +6472,7 @@ export class CompanyApps {
         | undefined;
     return {
       objectMax: APP_OBJECT_LIMITS[tier].soft,
-      remote: (body) => exportRequest(base, token, { binding, ...body }),
+      remote: (body) => exportRequest(base, token, { binding, ...body }, path),
       local: async (target, body) => {
         if (!validObjectName(target)) return { error: `${JSON.stringify(target).slice(0, 80)} can't be an object's name here.` };
         const spec = await this.specFor(a, env, v, cls, target);
@@ -6550,14 +6562,24 @@ export class CompanyApps {
     v: VersionRow,
     config: AppConfig | null,
     binding: string,
-    input: DoImportInput
+    input: DoImportInput,
+    d1: boolean
   ): Promise<Record<string, unknown>> {
-    const found = this.doClassOf(a, env, v, config, binding);
+    if (d1) {
+      if (!binding || !(config?.d1 || []).includes(binding) || !this.metaOf(v).classes.includes(D1_CLASS)) {
+        return {
+          error: `The ${env} version of ${a.name} has no D1 database ${JSON.stringify(binding).slice(0, 70)}. It has: ${(config?.d1 || []).join(", ") || "none"} (d1_databases of its wrangler config, or "d1" in ${APP_SETTINGS_FILE}). Deploy the old worker's code with its wrangler config first.`
+        };
+      }
+      if (input.list || (input.objects && input.objects.length) || (input.ids && input.ids.length)) return { error: 'from "d1" copies the whole database of the binding: leave out list, objects and ids.' };
+      if (input.bulk) return { error: 'from "d1" runs page by page in the call (no bulk job): leave out bulk, and call again with the cursor until done.' };
+    }
+    const found = d1 ? { cls: D1_CLASS } : this.doClassOf(a, env, v, config, binding);
     if ("error" in found) return found;
     const cls = found.cls;
     if (this.moveOut.isMoving(a.name)) return { error: MOVING_ERROR(a.name) };
     const companyId = await this.o.companyId();
-    const head = { app: a.name, env, binding, class: cls };
+    const head = d1 ? { app: a.name, env, binding, database: "D1" } : { app: a.name, env, binding, class: cls };
     const readSecret = async (name: string) => (await this.appSecretValues(a.name, [name]))[name] || "";
     const cursor = input.cursor ? String(input.cursor).slice(0, 2000) : undefined;
 
@@ -6587,6 +6609,20 @@ export class CompanyApps {
       }
     }
 
+    if (!input.exportUrl && d1) {
+      return {
+        ...head,
+        order: "This app is deployed. Then: the kit and the token (setup 1-3), the import into preview, promoteApp, the import into production (setup 4), the final delta and the switch (setup 5), the cleanup (setup 6). Cloudflare's own D1 export (wrangler d1 export) isn't needed: the kit reads the database through the old worker's binding.",
+        setup: [
+          `In the old worker's repo: ${MOVE_KIT_INSTALL} (1.${MOVE_KIT_D1_MINOR} or later has the D1 route; or ${MOVE_KIT_COPY}). Wire it in its entry file: ${MOVE_KIT_WIRING} (a class default export: firmkitRoute(request, env) first in its fetch). Nothing in its classes for D1. Its README has the details.`,
+          `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only. One token serves all the worker's D1 databases and Durable Objects.`,
+          "npx wrangler deploy (the old worker; its data stays where it is). Don't open or test the new app here before its first import: tables its code makes then make the import need \"replace\": true.",
+          `importAppData {"from": "d1", "env": "preview", "binding": "${binding}", "exportUrl": "https://<the old worker's host>"}; call again with the answer's cursor until done (pages of about 2 MB). Production: promoteApp first (an import needs the environment's version), then the same with "env": "production". Each D1 binding is its own call.`,
+          `The last changes: setupDomain the domain to this app (move mode: it keeps reaching the old worker until its record changes); deploy the old worker with --var FIRMKIT_FREEZE:1 (and FIRMKIT_FREEZE_PATHS for an app that writes on GET); importAppData again with "onlyChanged": true (copied again only when the database changed); run it once more right before the switch: it should come back unchanged; then switch the record. A database here with data the import didn't bring (or that the app wrote to since) is never replaced unasked: the call fails until you pass "replace": true.`,
+          `After the switch: npm rm firmkit-move and its wiring, the secret there (echo y | npx wrangler secret delete ${MOVE_TOKEN_SECRET}), and deleteSecret ${MOVE_TOKEN_SECRET} here. The D1 database on Cloudflare stays until you delete it (wrangler d1 delete), once the app here has run a while.`
+        ]
+      };
+    }
     if (!input.exportUrl) {
       return {
         ...head,
@@ -6608,7 +6644,8 @@ export class CompanyApps {
     const { base, token, tokenName } = target;
     if (input.bulk && input.ids?.length) return { error: "bulk: true takes names (objects), or lists the ids on Cloudflare itself (accountId, script): leave ids out." };
     if (input.bulk) return this.startImportJob(a, env, binding, "do", { exportUrl: base, objects: input.objects, script: input.script, accountId: input.accountId, tokenSecret: tokenName, listTokenSecret: input.listTokenSecret, onlyChanged: !!input.onlyChanged, replace: input.replace === true });
-    const refs = objectRefs(input.objects, input.ids);
+    // D1: the one database of the binding, by the binding's name (the kit reads env[binding])
+    const refs = d1 ? [{ name: binding }] : objectRefs(input.objects, input.ids);
     if ("error" in refs) return refs;
     try {
       const r = await importObjects({
@@ -6617,7 +6654,7 @@ export class CompanyApps {
         onlyChanged: !!input.onlyChanged,
         replace: input.replace === true,
         newRun: () => crypto.randomUUID().replace(/-/g, "").slice(0, 16),
-        port: await this.doImportPort(a, env, v, cls, binding, base, token, companyId)
+        port: await this.doImportPort(a, env, v, cls, binding, base, token, companyId, d1 ? "d1" : "export")
       });
       if (r.imported.length || r.wiped.length) this.storageChanged(a.name);
       if (r.error) {
@@ -7343,7 +7380,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
-        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\" and \"kv\" do the same. D1 and service bindings don't exist here, nor a queue shared by two apps (deployApp names them; a Durable Object replaces D1). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
@@ -7452,7 +7489,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
           .boolean()
           .optional()
           .describe("Production only, when no restore point can be made (too much data): run without one. The first call asks the founder with a card; it runs once they approved."),
-        className: z.string().optional().describe("Another Durable Object of the app (default App), e.g. \"Room\""),
+        className: z.string().optional().describe("Another Durable Object of the app (default App), e.g. \"Room\"; or a D1 binding, e.g. \"DB\" (its database)"),
         objectName: z.string().optional().describe("Its name (default \"main\"), e.g. \"room-42\"")
       }),
       execute: async (input) => {
@@ -7597,7 +7634,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         app: z.string().describe("App name, e.g. \"site\""),
         env: z.enum(["production", "preview"]).default("production").describe("Which database: live (production) or preview"),
         sql: z.string().describe("One SELECT statement"),
-        className: z.string().optional().describe("Another Durable Object of the app (default App), e.g. \"Room\""),
+        className: z.string().optional().describe("Another Durable Object of the app (default App), e.g. \"Room\"; or a D1 binding, e.g. \"DB\" (its database)"),
         objectName: z.string().optional().describe("Its name (default \"main\"), e.g. \"room-42\"")
       }),
       execute: async ({ app, env, sql, className, objectName }) => {

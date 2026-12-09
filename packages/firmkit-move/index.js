@@ -13,6 +13,8 @@
 //   "list" (a page of keys with expiration and metadata) and op "get" (up
 //   to 100 values, base64, a few MB an answer; the rest named to ask again).
 //   Through the worker's own bindings: no API token, no API rate limit.
+// - POST /__firmkit/d1 (1.3): one page of one D1 database of the worker, read
+//   through its own binding, in the same format, or a digest of it.
 // - POST /__firmkit/secrets: the worker's own secret values, each PUT
 //   server to server to a one-time secret link on FIRMKIT_ORIGINS only,
 //   never following a redirect; the answer says saved, missing or the
@@ -30,11 +32,11 @@
 // by commas ("/api/me,/visit/"), also get 503 for every method while
 // FIRMKIT_FREEZE is set; compare digests before and after to be sure.
 //
-// Plain JavaScript without imports: works in any worker, also older
-// classes with this.state.
+// Plain JavaScript, no dependencies and no imports (one file): works in
+// any worker, also older classes with this.state.
 /** The kit's format version, sent with each answer and each secret value
  *  (x-firmkit-move-version): Firmkit refuses a major version it doesn't know */
-export const FIRMKIT_MOVE_VERSION = "1.2.0";
+export const FIRMKIT_MOVE_VERSION = "1.3.0";
 /** Firmkit's own sites: secret values go to one-time links there, nowhere else */
 export const FIRMKIT_ORIGINS = Object.freeze(["https://firmkit.cc", "https://openpolsia.com"]);
 const FIRMKIT_LINK = /^(https:\/\/[a-z0-9.-]+)\/mcp\/secret\/opsl_[A-Za-z0-9_-]{43}$/;
@@ -93,10 +95,10 @@ export function withFirmkitMove(handler) {
   return out;
 }
 
-/** The worker's route: the kit's two paths, and the freeze. null: not ours. */
+/** The worker's route: the kit's paths, and the freeze. null: not ours. */
 export async function firmkitRoute(request, env) {
   const url = new URL(request.url);
-  const m = /\/__firmkit\/(export|secrets|r2|kv)$/.exec(url.pathname);
+  const m = /\/__firmkit\/(export|secrets|r2|kv|d1)$/.exec(url.pathname);
   if (!m) {
     const freeze = env && env.FIRMKIT_FREEZE ? String(env.FIRMKIT_FREEZE) : "";
     const reads = request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS";
@@ -110,6 +112,7 @@ export async function firmkitRoute(request, env) {
   if (m[1] === "secrets") return firmkitSecrets(env, body);
   if (m[1] === "r2") return firmkitR2(env, body);
   if (m[1] === "kv") return firmkitKv(env, body);
+  if (m[1] === "d1") return firmkitD1(env, body);
   const ns = env[String(body.binding || "")];
   if (!ns || typeof ns.get !== "function" || typeof ns.idFromName !== "function") {
     const have = Object.keys(env).filter((k) => env[k] && typeof env[k].idFromName === "function");
@@ -441,5 +444,153 @@ export async function firmkitObject(ctx, env, request, nameOf) {
     let text = "Error";
     try { text = String((e && e.message) || e); } catch (x) {}
     return firmkitJson({ ok: false, error: text.slice(0, 1000) }, 500);
+  }
+}
+
+// ---------- D1 (1.3): POST /__firmkit/d1 ----------
+// One D1 database of the old worker, read through its own binding (env.DB):
+// its schema, then its rows page by page, or a digest of all of it. Same
+// format as a Durable Object's export (firmkitObject), so Firmkit writes the
+// pages into the D1 database there as it does an object's. Nothing is
+// written; reads go to the primary (withSession "first-primary"), so a page
+// is never behind. Body: {binding, op: "export" | "digest", cursor, maxBytes}.
+
+const FIRMKIT_D1_ROWS = 500;
+
+function firmkitD1Q(name) { return '"' + String(name).replace(/"/g, '""') + '"'; }
+function firmkitD1B64(u) { let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); }
+/** A value as the export carries it: D1 gives a BLOB as an array of bytes */
+function firmkitD1Cell(v) {
+  if (Array.isArray(v)) return { $b: firmkitD1B64(Uint8Array.from(v)) };
+  if (v instanceof ArrayBuffer) return { $b: firmkitD1B64(new Uint8Array(v)) };
+  if (ArrayBuffer.isView(v)) return { $b: firmkitD1B64(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) };
+  return v;
+}
+async function firmkitD1All(db, sql, ...params) {
+  const r = await db.prepare(sql).bind(...params).all();
+  return (r && r.results) || [];
+}
+async function firmkitD1Raw(db, sql, ...params) {
+  return (await db.prepare(sql).bind(...params).raw()) || [];
+}
+async function firmkitD1Schema(db) {
+  const objs = await firmkitD1All(db, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND substr(tbl_name, 1, 4) != '_cf_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid");
+  if (objs.some((o) => /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(o.sql))) throw new Error("this database has a virtual table (full-text search), which can't be copied yet.");
+  const raw = objs.filter((o) => o.type === "table");
+  const tables = [];
+  for (const o of raw) {
+    let cols;
+    try {
+      cols = (await firmkitD1All(db, "PRAGMA table_xinfo(" + firmkitD1Q(o.name) + ")")).filter((c) => !(Number(c.hidden) >= 2)).map((c) => String(c.name));
+    } catch (e) {
+      cols = (await firmkitD1All(db, "PRAGMA table_info(" + firmkitD1Q(o.name) + ")")).map((c) => String(c.name));
+    }
+    const sum = cols.length ? cols.map((c) => "COALESCE(length(CAST(" + firmkitD1Q(c) + " AS BLOB)), 0)").join(" + ") : "0";
+    const st = (await firmkitD1All(db, "SELECT COALESCE(SUM(" + sum + "), 0) AS b, COUNT(*) AS n FROM " + firmkitD1Q(o.name)))[0] || { b: 0, n: 0 };
+    let fk = [];
+    try { fk = await firmkitD1All(db, "PRAGMA foreign_key_list(" + firmkitD1Q(o.name) + ")"); } catch (e) {}
+    tables.push({ name: o.name, sql: o.sql, cols, rowid: !/\bWITHOUT\s+ROWID\b/i.test(String(o.sql || "")), rows: Number(st.n), bytes: Number(st.b) + Number(st.n) * 16, deps: fk.map((f) => String(f.table)) });
+  }
+  // The tables they refer to (foreign keys) first
+  const out = [], done = new Set(), busy = new Set();
+  const visit = (t) => {
+    if (done.has(t.name) || busy.has(t.name)) return;
+    busy.add(t.name);
+    for (const d of t.deps) { const x = tables.find((y) => y.name === d && y.name !== t.name); if (x) visit(x); }
+    busy.delete(t.name);
+    done.add(t.name);
+    out.push(t);
+  };
+  tables.forEach(visit);
+  let seq = [];
+  if ((await firmkitD1All(db, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'")).length) {
+    try { seq = (await firmkitD1All(db, "SELECT name, seq FROM sqlite_sequence")).map((r) => ({ name: r.name, seq: r.seq })); } catch (e) {}
+  }
+  return {
+    tables: out.map((t) => ({ name: t.name, sql: t.sql, cols: t.cols, rowid: t.rowid, rows: t.rows, bytes: t.bytes })),
+    others: objs.filter((o) => o.type !== "table").map((o) => ({ type: o.type, name: o.name, sql: o.sql })),
+    seq
+  };
+}
+function firmkitD1Start(schema) {
+  return { t: 0, after: null, kv: null, phase: schema.tables.length ? "rows" : "done", tables: schema.tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid })) };
+}
+/** One step of the walk over the rows, table by table, up to maxBytes */
+async function firmkitD1Walk(db, cur, maxBytes, visit) {
+  let bytes = 0;
+  while (cur.phase === "rows" && bytes < maxBytes) {
+    const t = cur.tables[cur.t];
+    if (!t) { cur.phase = "done"; break; }
+    const cols = t.cols.map(firmkitD1Q).join(", ");
+    let list;
+    if (t.rowid) list = await firmkitD1Raw(db, "SELECT rowid AS _firmkit_rid" + (cols ? ", " + cols : "") + " FROM " + firmkitD1Q(t.name) + (cur.after === null ? "" : " WHERE rowid > ?") + " ORDER BY rowid LIMIT " + FIRMKIT_D1_ROWS, ...(cur.after === null ? [] : [cur.after]));
+    else list = await firmkitD1Raw(db, "SELECT " + (cols || "*") + " FROM " + firmkitD1Q(t.name) + " LIMIT " + FIRMKIT_D1_ROWS + " OFFSET " + Number(cur.after || 0));
+    let n = 0;
+    for (const r of list) {
+      const row = t.rowid ? [r[0]] : [];
+      const vals = t.rowid ? r.slice(1) : r;
+      for (const v of vals) row.push(firmkitD1Cell(v));
+      bytes += visit(t, row);
+      n++;
+      cur.after = t.rowid ? r[0] : Number(cur.after || 0) + 1;
+      if (bytes >= maxBytes) break;
+    }
+    if (list.length < FIRMKIT_D1_ROWS && n === list.length) { cur.t++; cur.after = null; }
+  }
+}
+function firmkitIsD1(v) {
+  return !!v && typeof v.prepare === "function" && typeof v.batch === "function" && typeof v.exec === "function";
+}
+
+/** The D1 route (the token already checked by firmkitRoute) */
+async function firmkitD1(env, body) {
+  const json = firmkitJson;
+  const name = String(body.binding || "");
+  const bound = env[name];
+  if (!firmkitIsD1(bound)) {
+    const have = Object.keys(env).filter((k) => firmkitIsD1(env[k]));
+    return json({ ok: false, error: "No D1 binding " + JSON.stringify(name).slice(0, 80) + " in this worker. It has: " + (have.join(", ") || "none") + "." }, 400);
+  }
+  // The primary, so no page is behind (read replication)
+  const db = typeof bound.withSession === "function" ? bound.withSession("first-primary") : bound;
+  const maxBytes = Math.min(Math.max(Number(body.maxBytes) || 2000000, 10000), 8000000);
+  const who = { name, id: null };
+  try {
+    if (body.op === "digest") {
+      let cur = body.cursor;
+      let h;
+      if (!cur) {
+        const schema = await firmkitD1Schema(db);
+        h = firmkitMix([0xdeadbeef, 0x41c6ce57], JSON.stringify([schema.tables.map((t) => [t.name, t.sql]), schema.others, schema.seq]));
+        cur = Object.assign(firmkitD1Start(schema), { h });
+      }
+      h = cur.h;
+      await firmkitD1Walk(db, cur, maxBytes, (t, row) => {
+        const s = JSON.stringify([t.name, row]);
+        h = firmkitMix(h, s);
+        return s.length;
+      });
+      cur.h = h;
+      if (cur.phase === "done") return json(Object.assign({ ok: true, digest: firmkitDigest(h) }, who));
+      return json(Object.assign({ ok: true, cursor: cur }, who));
+    }
+    if (body.op !== "export") return json({ ok: false, error: "op is export or digest." }, 400);
+    if (!body.cursor) {
+      const schema = await firmkitD1Schema(db);
+      return json(Object.assign({ ok: true, schema, hasKeys: false, cursor: firmkitD1Start(schema), alarm: null }, who));
+    }
+    const cur = body.cursor;
+    const pages = new Map();
+    await firmkitD1Walk(db, cur, maxBytes, (t, row) => {
+      let p = pages.get(t.name);
+      if (!p) { p = { table: t.name, cols: t.cols, rowid: t.rowid, rows: [] }; pages.set(t.name, p); }
+      p.rows.push(row);
+      return JSON.stringify(row).length;
+    });
+    return json(Object.assign({ ok: true, rows: [...pages.values()], kv: [], cursor: cur.phase === "done" ? null : cur }, who));
+  } catch (e) {
+    let text = "Error";
+    try { text = String((e && e.message) || e); } catch (x) {}
+    return json({ ok: false, error: text.slice(0, 1000) }, 500);
   }
 }
