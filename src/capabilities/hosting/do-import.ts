@@ -624,11 +624,14 @@ async function cappedText(res: Response, max: number): Promise<string | null> {
 /** One page of the ids of a Durable Object namespace's objects with stored
  *  data (Cloudflare's API: "Workers Scripts Read"), found by the old
  *  worker's script name and the class. */
-export async function listCloudflareObjects(o: { token: string; accountId: string; script: string; cls: string; cursor?: string }): Promise<{ ids: string[]; empty: number; namespace: string; cursor: string | null }> {
+export async function listCloudflareObjects(o: { token: string; accountId: string; script: string; cls: string; cursor?: string; namespaceId?: string }): Promise<{ ids: string[]; empty: number; namespace: string; cursor: string | null; calls: number }> {
   if (!HEX32.test(o.accountId)) throw new ImportError("accountId is the Cloudflare account's id (32 hex characters, in the dashboard's URL or wrangler whoami).");
   const need = 'Workers Scripts (Account > Workers Scripts > Read; a token with only KV or R2 read gets "Authentication error")';
-  let ns: { id: string } | undefined;
+  // The namespace's id: given (found before), else looked up (pages of 1,000)
+  let ns: { id: string } | undefined = o.namespaceId ? { id: o.namespaceId } : undefined;
+  let calls = 1;
   for (let page = 1; page <= 10 && !ns; page++) {
+    calls++;
     const j = await cfJson(`${CF_API}/accounts/${o.accountId}/workers/durable_objects/namespaces?per_page=1000&page=${page}`, o.token, {}, need);
     const list: any[] = Array.isArray(j.result) ? j.result : [];
     ns = list.find((n) => n && n.script === o.script && n.class === o.cls);
@@ -644,5 +647,5 @@ export async function listCloudflareObjects(o: { token: string; accountId: strin
   const objs: any[] = Array.isArray(j.result) ? j.result : [];
   const ids = objs.filter((x) => x && typeof x.id === "string" && /^[0-9a-f]{64}$/.test(x.id) && x.hasStoredData !== false).map((x) => x.id as string);
   const next = j.result_info?.cursor;
-  return { ids, empty: objs.length - ids.length, namespace: ns.id, cursor: typeof next === "string" && next && objs.length ? next : null };
+  return { ids, empty: objs.length - ids.length, namespace: ns.id, cursor: typeof next === "string" && next && objs.length ? next : null, calls };
 }

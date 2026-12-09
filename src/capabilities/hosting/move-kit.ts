@@ -12,6 +12,11 @@
 //   readable from outside Cloudflare, so the object reads itself: the
 //   worker's route forwards to the object (idFromName or idFromString),
 //   whose fetch calls firmkitObject first.
+// - POST /__firmkit/r2 and /__firmkit/kv (kit 1.2, MOVE_KIT_STORE_MINOR):
+//   the worker's own R2 bucket and KV namespace bindings, by binding name:
+//   a page of keys (op list), and an R2 object's body streamed with its
+//   metadata or up to 100 KV values (op get). Bulk imports read R2 and KV
+//   through these (import-jobs.ts): no API token, no API rate limit.
 // - POST /__firmkit/secrets: the worker's own secret values, each PUT
 //   server to server to a one-time secret link (uploadSecretLink names:
 //   mcp-secret.ts), only to links on Firmkit's own sites (FIRMKIT_ORIGINS
@@ -43,6 +48,12 @@
 
 /** How the old worker gets the kit, and its wiring (importAppData's steps) */
 export const MOVE_KIT_INSTALL = "npm i firmkit-move";
+/** The same kit from the repo, without npm (a version not published yet):
+ *  one file without imports, copied into the worker */
+export const MOVE_KIT_FILE = "https://raw.githubusercontent.com/janwilmake/openpolsia/main/packages/firmkit-move/index.js";
+export const MOVE_KIT_COPY = `without npm: curl -fsSL ${MOVE_KIT_FILE} -o src/firmkit-move.js, or copy packages/firmkit-move/index.js of an openpolsia checkout there; then import from "./firmkit-move.js"`;
+/** The kit's minor version with the R2 and KV routes */
+export const MOVE_KIT_STORE_MINOR = 2;
 export const MOVE_KIT_WIRING = 'import { withFirmkitMove, firmkitObject } from "firmkit-move"; export default withFirmkitMove(<the default export as before>)';
 /** The kit's format version header, and the major version read here */
 export const MOVE_KIT_VERSION_HEADER = "x-firmkit-move-version";
@@ -55,6 +66,12 @@ export function moveKitVersionError(version: string | null): string | null {
   const m = /^(\d{1,6})\.\d{1,6}\.\d{1,6}$/.exec(version.trim());
   if (m && Number(m[1]) === MOVE_KIT_MAJOR) return null;
   return `the old worker runs firmkit-move ${JSON.stringify(version.slice(0, 40))}, a kit format this platform doesn't read (it reads ${MOVE_KIT_MAJOR}.x): install firmkit-move@${MOVE_KIT_MAJOR} there (npm i firmkit-move@${MOVE_KIT_MAJOR}), deploy it, and try again.`;
+}
+/** null when the kit has the R2 and KV routes (1.2 or later of this major). */
+export function moveKitStoreError(version: string | null): string | null {
+  const m = version === null ? null : /^(\d{1,6})\.(\d{1,6})\.\d{1,6}$/.exec(version.trim());
+  if (m && Number(m[1]) === MOVE_KIT_MAJOR && Number(m[2]) >= MOVE_KIT_STORE_MINOR) return null;
+  return `the old worker runs firmkit-move ${version === null ? "without a version" : JSON.stringify(version.slice(0, 40))}: R2 buckets and KV namespaces need ${MOVE_KIT_MAJOR}.${MOVE_KIT_STORE_MINOR} or later there (${MOVE_KIT_INSTALL}@latest, or ${MOVE_KIT_COPY}), deployed, then call again.`;
 }
 /** The export token's format: kit version, expiry (unix seconds), the
  *  company's id, the old worker's host (lower case), 32 random bytes */

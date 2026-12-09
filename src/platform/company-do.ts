@@ -1894,6 +1894,19 @@ export class CompanyDO extends DurableObject<Env> {
     if (want !== null) await this.ctx.storage.setAlarm(want);
   }
 
+  /** One step of a bulk import (import-jobs.ts), then the alarm for the
+   *  next; its errors end in the job's row, never in the alarm. */
+  private async importJobStep(): Promise<void> {
+    if (!this.hasApps()) return;
+    try {
+      await this.apps.importJobTick();
+    } catch (e) {
+      console.error("import job step failed", String(e).slice(0, 200));
+    }
+    const job = earlierAlarm(await this.ctx.storage.getAlarm(), this.importJobAt());
+    if (job !== null) await this.ctx.storage.setAlarm(Math.max(job, Date.now() + 1000));
+  }
+
   /** When a running bulk import has its next step (ms), or null. */
   private importJobAt(): number | null {
     try {
@@ -1980,7 +1993,9 @@ export class CompanyDO extends DurableObject<Env> {
     const crons = alarmWithCrons({
       runDueCrons: () => this.apps.startDueCrons(() => this.cronsAllowed()),
       nextCronAt: () => this.apps.nextCronAt(),
-      runTasks: async () => {},
+      // A bulk import's step (up to IMPORT_JOB_LIMITS.stepMs) as the task
+      // part: crons that come due meanwhile still run on time
+      runTasks: () => this.importJobStep(),
       getAlarm: () => this.ctx.storage.getAlarm(),
       setAlarm: (at) => this.ctx.storage.setAlarm(at)
     });
@@ -2023,15 +2038,6 @@ export class CompanyDO extends DurableObject<Env> {
       }
       const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.newsletterAt());
       if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
-      // A bulk import: one step (bounded in time and subrequests), and the
-      // alarm for the next (import-jobs.ts)
-      try {
-        await this.apps.importJobTick();
-      } catch (e) {
-        console.error("import job step failed", String(e).slice(0, 200));
-      }
-      const job = earlierAlarm(await this.ctx.storage.getAlarm(), this.importJobAt());
-      if (job !== null) await this.ctx.storage.setAlarm(Math.max(job, Date.now() + 1000));
     }
     // The trash purged a repo, or this DO hasn't written its list yet
     this.ctx.waitUntil(this.syncRepoIndex().catch(() => {}));

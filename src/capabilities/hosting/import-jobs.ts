@@ -1,36 +1,49 @@
 // importAppData with bulk: true: a job the platform runs by itself to the
 // end, instead of one page per call. For data too large to page through by
-// hand: an R2 bucket of 650,000 objects is 32,000 calls of 20; a Durable
-// Object namespace of 25,000 objects is 130 lists of 200.
+// hand: an R2 bucket of 650,000 objects, a Durable Object namespace of
+// 25,000 objects.
+//
+// Sources: the move kit on the old worker (packages/firmkit-move) by
+// default: its export route for Durable Objects, its r2 and kv routes (kit
+// 1.2) for the worker's own R2 and KV bindings: no API token and no API
+// rate limit. Without the kit, R2 and KV come from Cloudflare's REST API
+// with a token (CF_API_GAP_MS between requests: it allows about 1,200 in 5
+// minutes).
 //
 // The job lives in the company DO (app_import_job, apps.ts), one per app
 // environment and binding at a time. The company DO's alarm runs one step
-// of one running job at a time (IMPORT_JOB_LIMITS: a time budget and a
-// budget of subrequests, so a step stays inside one alarm invocation's
-// limits) and comes back a second later while a job runs. Each step
-// starts from the job's saved state and saves it as it goes, so an eviction
-// or a restart loses at most the step in progress, which runs again:
-// - R2: one page of the bucket (puts replace: an object copied twice is the
-//   same), COPY_CONCURRENCY objects at a time, through ScopedFiles (the
-//   files' size checks, limits and usage).
-// - KV: pages of keys, as importAppData's own page (expired keys left out).
-// - Durable Objects: the old worker's objects in pages (Cloudflare's
-//   listing of the namespace, or the names the founder gave), DO_CONCURRENCY
-//   objects at a time, each by do-import.ts's importObjects with all its
-//   checks: digest, export pages, verify, onlyChanged, replace. An object
-//   whose time ran out keeps its place (its importObjects cursor) for the
-//   next step.
+// of one running job at a time, beside its crons (alarmWithCrons'
+// runTasks), and comes back a second later while a job runs. A step stops
+// at IMPORT_JOB_LIMITS: its time, its subrequests, and (R2) its bytes;
+// before each object it checks them. Each step starts from the job's saved
+// state and saves it as it goes, so an eviction or a restart loses at most
+// the objects since the last save, which are copied again (puts replace).
+// A step the platform kills (time, CPU, memory) counts as an attempt: after
+// IMPORT_JOB_LIMITS.retries in a row the job pauses.
+// - R2: a page of keys, then its objects, IMPORT_JOB_LIMITS.r2Concurrency
+//   at a time (each holds two connections: the source's body and the put;
+//   a worker has six), through ScopedFiles (the files' size checks, limits
+//   and usage). An object the source doesn't give now (429, 5xx,
+//   unreachable) is never skipped: the step stops and the page goes on
+//   later from that object. One whose copy fails again and again
+//   (stopsPerObject) counts as failed, so it can't block the job.
+// - KV: pages of keys with their values, as importAppData's own page.
+// - Durable Objects: the names given, or Cloudflare's listing of the
+//   namespace, IMPORT_JOB_LIMITS.doConcurrency objects at a time, each by
+//   do-import.ts's importObjects with all its checks: digest, export pages,
+//   verify, onlyChanged, replace. An object whose time ran out keeps its
+//   place (its importObjects cursor) for the next step.
 //
-// What stops a job (paused, with the reason; bulk: true again resumes it
-// where it was): a missing or refused token, the files' size limit, the
-// app's version gone. Other errors (Cloudflare's API, the old worker
-// unreachable) are retried with a growing wait, then pause the job after
-// IMPORT_JOB_LIMITS.retries in a row. One object's own error counts it as
-// failed (the last ones listed) and the job goes on. Tokens are read from
-// their secrets at every step and never stored in the job or answered.
-// This file has no platform imports beyond types, so tests can fake it.
+// What pauses a job (bulk: true again resumes it where it was): a missing
+// or refused token, the move kit missing or too old, the files' size
+// limit, the app's version gone. Other errors are retried with a growing
+// wait, then pause the job after IMPORT_JOB_LIMITS.retries in a row. Each
+// failed object is kept (app_import_failed): retryFailed copies them again.
+// Tokens are read from their secrets at every step and never stored in the
+// job or answered. This file has no platform imports beyond types, so
+// tests can fake it.
 
-import { importKvFromCloudflare, importR2FromCloudflare, type KvEntry } from "./app-import";
+import { CF_API_GAP_MS, RetryLater, type KvEntry } from "./app-import";
 import { importObjects, refKey, type DoImportPort, type ObjectRef } from "./do-import";
 
 export const IMPORT_JOB_LIMITS = {
@@ -40,23 +53,32 @@ export const IMPORT_JOB_LIMITS = {
    *  conservatively: the alarm invocation's limit, with room for the rest
    *  of the alarm */
   stepCalls: 450,
+  /** One step's R2 bytes (an object larger than this is a step of its own) */
+  stepBytes: 500_000_000,
   /** Between two steps of a running job */
   gapMs: 1_000,
-  /** R2 objects copied at once, and the most in one page */
-  r2Concurrency: 16,
-  r2Page: 100,
-  /** Subrequests one R2 object takes (Cloudflare's GET, the daily count,
+  /** R2 objects copied at once: each holds the source's body and the put
+   *  open (a worker has six connections at once) */
+  r2Concurrency: 3,
+  /** R2 keys in one listed page */
+  r2Page: 200,
+  /** Subrequests one R2 object takes (the source's GET, the daily count,
    *  the size check and its row, the put) */
   r2CallsPerObject: 5,
+  /** Objects copied between two saves of the job */
+  saveEvery: 25,
+  /** The same object stopping its page this often: counted as failed */
+  stopsPerObject: 3,
   /** Durable Objects imported at once */
   doConcurrency: 4,
-  /** Names given for a Durable Object job */
+  /** Names given for a Durable Object job, and failed ones retried */
   doNames: 5_000,
-  /** Errors in a row before the job pauses; the wait after the n-th */
+  /** Errors (or killed steps) in a row before the job pauses; the wait after the n-th */
   retries: 8,
   retryMaxMs: 5 * 60_000,
-  /** Failures kept to show (the newest) */
-  failuresKept: 20
+  /** Failed objects kept for a job (retryFailed), and shown in its status */
+  failuresKept: 100_000,
+  failuresShown: 20
 } as const;
 
 export type ImportJobKind = "r2" | "kv" | "do";
@@ -64,34 +86,53 @@ export type ImportJobStatus = "running" | "paused" | "done" | "cancelled";
 
 /** What the job copies from (no tokens: those are read from the secrets) */
 export interface ImportJobParams {
+  /** "move-kit": the old worker's own bindings by the kit (exportUrl);
+   *  "cloudflare": the REST API with a token (R2, KV only) */
+  source?: "move-kit" | "cloudflare";
   accountId?: string;
   bucket?: string;
   namespaceId?: string;
-  /** Durable Objects: the old worker's address (the move kit) */
+  /** The old worker's address (the move kit) */
   exportUrl?: string;
   /** Durable Objects: the old worker's name on Cloudflare (the listing) */
   script?: string;
   /** Durable Objects: names (idFromName) instead of the listing */
   objects?: string[];
-  /** The secret with the token: Cloudflare's (R2, KV) or the move kit's (Durable Objects) */
+  /** The secret with the token: Cloudflare's (R2, KV) or the move kit's */
   tokenSecret?: string;
   /** Durable Objects: the secret with Cloudflare's token for the listing */
   listTokenSecret?: string;
   onlyChanged?: boolean;
   replace?: boolean;
+  /** Copies again only the failed objects of this job */
+  retryOf?: string;
+}
+
+/** One listed R2 object */
+export interface R2Listed {
+  key: string;
+  size: number;
 }
 
 /** Where the job is (saved after each part of a step). */
 export interface ImportJobState {
-  /** The source's listing cursor (R2, KV, the Durable Object listing) */
+  /** The source's listing cursor for the next page (R2, KV, the Durable
+   *  Object listing; a retry: the last failed row taken) */
   cursor: string | null;
   /** The listing is at its end */
   listed?: boolean;
-  /** Durable Objects: the next index in params.objects */
+  /** R2: the listed page's objects still to copy */
+  r2?: R2Listed[];
+  /** R2: how often an object stopped its page */
+  stops?: Record<string, number>;
+  /** Durable Objects: the next index in the names */
   nameIndex?: number;
+  /** Durable Objects: the namespace's id on Cloudflare, once found */
+  namespace?: string;
   /** Durable Objects: the refs of the current page still to do (refKey) */
   page?: string[];
-  /** Durable Objects: importObjects' cursor of an object in progress */
+  /** Durable Objects: importObjects' cursor of an object in progress (its
+   *  copy here is half done) */
   doing?: Record<string, string>;
 }
 
@@ -106,6 +147,9 @@ export interface ImportJobCounts {
 }
 
 export const zeroCounts = (): ImportJobCounts => ({ done: 0, bytes: 0, failed: 0, skipped: 0, unchanged: 0, listed: 0 });
+const addTo = (a: ImportJobCounts, b: ImportJobCounts) => {
+  for (const k of Object.keys(b) as (keyof ImportJobCounts)[]) a[k] += b[k];
+};
 
 /** One step's time and subrequests. */
 export class StepBudget {
@@ -131,118 +175,229 @@ export class StepBudget {
 
 /** An error that pauses the job (the founder must fix something). */
 export class JobPause extends Error {}
+/** An error after which the step is tried again, no sooner than afterMs. */
+export class JobRetry extends Error {
+  constructor(
+    message: string,
+    public afterMs = 0
+  ) {
+    super(message);
+  }
+}
 
-/** What a step did: the counts it adds, failures to list, done. */
+export interface Failure {
+  item: string;
+  error: string;
+}
+
+/** What a step did: the counts it adds, done. */
 export interface StepOutcome {
   add: ImportJobCounts;
-  failures: { item: string; error: string }[];
   finished: boolean;
 }
 
 /** Called after each part of a step, so an eviction loses little. False:
  *  the job was cancelled or paused meanwhile: stop. */
-export type SaveStep = (state: ImportJobState, add: ImportJobCounts, failures: { item: string; error: string }[]) => boolean;
+export type SaveStep = (state: ImportJobState, add: ImportJobCounts, failures: Failure[]) => boolean;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const errText = (e: unknown) => String((e as Error)?.message || e).slice(0, 400);
 
 // ---------- R2 ----------
 
+/** Where R2 objects come from: the kit, the REST API, or a retry's list */
+export interface R2Source {
+  list(cursor: string | null): Promise<{ objects: R2Listed[]; cursor: string | null; calls: number }>;
+  /** The object, or "gone" (deleted since the listing). Throws RetryLater
+   *  (not now), ImportError (a refused token, no kit: the job pauses). */
+  get(key: string): Promise<{ body: ReadableStream; size: number; contentType?: string } | "gone">;
+  /** At most this many at once, and this long between two gets */
+  concurrency: number;
+  gapMs: number;
+}
+
+/** What to do with an error of the put: "pause" (the files' size limit),
+ *  "failed" (this object's own: too large, a bad name), "retry" */
+export type PutVerdict = "pause" | "failed" | "retry";
+
 export async function r2Step(o: {
-  token: string;
-  accountId: string;
-  bucket: string;
+  source: R2Source;
   state: ImportJobState;
   budget: StepBudget;
-  put: (key: string, body: ReadableStream, size: number, contentType: string | undefined) => Promise<void>;
-  /** An error of put that stops the page (it runs again later) instead of
-   *  failing one object: the files' limits, a storage hiccup */
-  stopOn: (e: unknown) => boolean;
-  /** ... and of those, one that pauses the job (the size limit) */
+  put: (key: string, got: { body: ReadableStream; size: number; contentType?: string }) => Promise<void>;
+  verdict: (e: unknown) => PutVerdict;
+  /** ImportError and the like: the job pauses */
   pauses: (e: unknown) => boolean;
   save: SaveStep;
 }): Promise<StepOutcome> {
-  const total = zeroCounts();
-  const failures: { item: string; error: string }[] = [];
   const L = IMPORT_JOB_LIMITS;
+  const s = o.state;
+  const total = zeroCounts();
+  let pending = zeroCounts();
+  let failures: Failure[] = [];
+  const doneKeys = new Set<string>();
+  let since = 0;
+  let cancelled = false;
+  const flush = () => {
+    if (doneKeys.size) s.r2 = (s.r2 || []).filter((x) => !doneKeys.has(x.key));
+    doneKeys.clear();
+    addTo(total, pending);
+    const ok = o.save(s, pending, failures);
+    pending = zeroCounts();
+    failures = [];
+    since = 0;
+    if (!ok) cancelled = true;
+    return ok;
+  };
   for (;;) {
-    // Each page fits the rest of the budget (the listing is one call)
-    const perPage = Math.max(1, Math.min(L.r2Page, Math.floor((o.budget.left() - 1) / L.r2CallsPerObject)));
-    let r;
-    try {
-      r = await importR2FromCloudflare({
-        token: o.token,
-        accountId: o.accountId,
-        bucket: o.bucket,
-        cursor: o.state.cursor || undefined,
-        perPage,
-        concurrency: L.r2Concurrency,
-        stopOn: o.stopOn,
-        put: o.put
-      });
-    } catch (e) {
-      if (o.pauses(e)) throw new JobPause(String((e as Error)?.message || e).slice(0, 400));
-      throw e;
+    if (cancelled) return { add: total, finished: false };
+    // The next page of keys
+    if (!s.r2?.length) {
+      if (s.listed) return { add: total, finished: true };
+      if (o.budget.spent() || o.budget.left() < 1 + L.r2CallsPerObject) return { add: total, finished: false };
+      let page;
+      try {
+        page = await o.source.list(s.cursor);
+      } catch (e) {
+        if (e instanceof RetryLater) throw new JobRetry(e.message, e.afterMs);
+        if (o.pauses(e)) throw new JobPause(errText(e));
+        throw e;
+      }
+      o.budget.spend(page.calls);
+      s.r2 = page.objects;
+      s.cursor = page.cursor;
+      if (!page.cursor) s.listed = true;
+      pending.listed += page.objects.length;
+      if (!flush()) return { add: total, finished: false };
+      continue;
     }
-    o.budget.spend(1 + (r.imported + r.failed.length) * L.r2CallsPerObject);
-    const add = { ...zeroCounts(), done: r.imported, bytes: r.bytes, failed: r.failed.length };
-    const f = r.failed.map((x) => ({ item: x.key, error: x.error }));
-    o.state.cursor = r.cursor;
-    if (!r.cursor) o.state.listed = true;
-    for (const k of Object.keys(add) as (keyof ImportJobCounts)[]) total[k] += add[k];
-    failures.push(...f);
-    if (!o.save(o.state, add, f)) return { add: total, failures, finished: false };
-    if (!r.cursor) return { add: total, failures, finished: true };
-    if (o.budget.spent() || o.budget.left() < 1 + L.r2CallsPerObject) return { add: total, failures, finished: false };
+    // Its objects, in order, while the step has time, calls and bytes
+    const queue = s.r2.slice();
+    let bytes = 0;
+    let stop: JobPause | JobRetry | null = null;
+    let lastStart = 0;
+    const take = (): R2Listed | null => {
+      if (stop || cancelled || o.budget.spent() || o.budget.left() < L.r2CallsPerObject) return null;
+      const next = queue[0];
+      if (!next || (bytes > 0 && bytes + next.size > L.stepBytes)) return null;
+      queue.shift();
+      bytes += next.size;
+      o.budget.spend(L.r2CallsPerObject);
+      return next;
+    };
+    const failed = (key: string, error: string) => {
+      doneKeys.add(key);
+      pending.failed++;
+      failures.push({ item: key, error });
+      if (s.stops) delete s.stops[key];
+    };
+    // Not now: again later, unless this object keeps failing (then it's its own)
+    const again = (key: string, e: RetryLater | JobRetry | Error, busy: boolean, afterMs = 0) => {
+      if (!busy) {
+        s.stops ??= {};
+        s.stops[key] = (s.stops[key] || 0) + 1;
+        if (s.stops[key] >= L.stopsPerObject) {
+          failed(key, `${errText(e)} (${s.stops[key]} times)`);
+          return;
+        }
+      }
+      stop ??= new JobRetry(errText(e), afterMs);
+    };
+    const one = async (x: R2Listed) => {
+      if (o.source.gapMs) {
+        const wait = lastStart + o.source.gapMs - Date.now();
+        lastStart = Math.max(Date.now(), lastStart + o.source.gapMs);
+        if (wait > 0) await sleep(wait);
+      }
+      let got;
+      try {
+        got = await o.source.get(x.key);
+      } catch (e) {
+        if (e instanceof RetryLater) again(x.key, e, e.busy, e.afterMs);
+        else if (o.pauses(e)) stop ??= new JobPause(errText(e));
+        else again(x.key, e as Error, false);
+        return;
+      }
+      if (got === "gone") {
+        doneKeys.add(x.key);
+        pending.skipped++;
+        return;
+      }
+      try {
+        await o.put(x.key, got);
+      } catch (e) {
+        got.body.cancel().catch(() => {});
+        const v = o.verdict(e);
+        if (v === "pause") stop ??= new JobPause(errText(e));
+        else if (v === "failed") failed(x.key, errText(e));
+        else again(x.key, e as Error, false);
+        return;
+      }
+      doneKeys.add(x.key);
+      pending.done++;
+      pending.bytes += got.size || x.size;
+      if (s.stops) delete s.stops[x.key];
+      if (++since >= L.saveEvery) flush();
+    };
+    const worker = async () => {
+      for (let x = take(); x; x = take()) await one(x);
+    };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(o.source.concurrency, queue.length)) }, worker));
+    flush();
+    if (stop) throw stop;
+    if (cancelled) return { add: total, finished: false };
+    // The page isn't done: the step's time, calls or bytes are
+    if (s.r2?.length) return { add: total, finished: false };
   }
 }
 
 // ---------- KV ----------
 
-export async function kvStep(o: {
-  token: string;
-  accountId: string;
-  namespaceId: string;
-  state: ImportJobState;
-  budget: StepBudget;
-  write: (entries: KvEntry[]) => Promise<void>;
-  save: SaveStep;
-}): Promise<StepOutcome> {
+/** One KV page: copied and written by the source (the kit, or the REST API) */
+export type KvPage = (cursor: string | null) => Promise<{ imported: number; skipped: number; cursor: string | null; calls: number }>;
+
+export async function kvStep(o: { page: KvPage; state: ImportJobState; budget: StepBudget; save: SaveStep; gapMs: number; pauses: (e: unknown) => boolean }): Promise<StepOutcome> {
   const total = zeroCounts();
   for (;;) {
-    let writes = 0;
-    const r = await importKvFromCloudflare({
-      token: o.token,
-      accountId: o.accountId,
-      namespaceId: o.namespaceId,
-      cursor: o.state.cursor || undefined,
-      write: async (entries) => {
-        writes++;
-        await o.write(entries);
-      }
-    });
-    // The listing, the bulk gets (one per 100 keys) and the writes
-    o.budget.spend(1 + Math.ceil((r.imported + r.skipped) / 100) + writes);
+    const started = Date.now();
+    let r;
+    try {
+      r = await o.page(o.state.cursor);
+    } catch (e) {
+      if (e instanceof RetryLater) throw new JobRetry(e.message, e.afterMs);
+      if (o.pauses(e)) throw new JobPause(errText(e));
+      throw e;
+    }
+    o.budget.spend(r.calls);
     const add = { ...zeroCounts(), done: r.imported, skipped: r.skipped };
     o.state.cursor = r.cursor;
     if (!r.cursor) o.state.listed = true;
-    total.done += add.done;
-    total.skipped += add.skipped;
-    if (!o.save(o.state, add, [])) return { add: total, failures: [], finished: false };
-    if (!r.cursor) return { add: total, failures: [], finished: true };
-    // A page takes up to 21 calls
-    if (o.budget.spent() || o.budget.left() < 25) return { add: total, failures: [], finished: false };
+    addTo(total, add);
+    if (!o.save(o.state, add, [])) return { add: total, finished: false };
+    if (!r.cursor) return { add: total, finished: true };
+    // A page takes up to about 25 calls
+    if (o.budget.spent() || o.budget.left() < 25) return { add: total, finished: false };
+    // Cloudflare's API: under its rate (the kit has none)
+    const wait = r.calls * o.gapMs - (Date.now() - started);
+    if (wait > 0) await sleep(wait);
   }
 }
 
 // ---------- Durable Objects ----------
 
 export const refOfKey = (k: string): ObjectRef => (k.startsWith("n:") ? { name: k.slice(2) } : { id: k.slice(2) });
+/** A ref key as the founder reads it */
+export const refLabel = (k: string) => (k.startsWith("n:") || k.startsWith("i:") ? k.slice(2) : k);
 
 export async function doStep(o: {
   state: ImportJobState;
   budget: StepBudget;
-  /** The names given (params.objects), or null: Cloudflare's listing */
-  names: string[] | null;
-  /** One page of Cloudflare's listing (ids with data) */
-  list: (cursor: string | null) => Promise<{ ids: string[]; empty: number; cursor: string | null }>;
+  /** The refs to import (refKey: names given, or a retry's failed ones),
+   *  or null: Cloudflare's listing */
+  keys: string[] | null;
+  /** One page of Cloudflare's listing (ids with data); namespace: its id
+   *  once found (kept, so the next pages don't look it up again) */
+  list: (cursor: string | null, namespace: string | undefined) => Promise<{ ids: string[]; empty: number; cursor: string | null; namespace: string; calls: number }>;
   /** The import's port (do-import.ts); its calls are counted here */
   port: DoImportPort;
   onlyChanged: boolean;
@@ -252,13 +407,11 @@ export async function doStep(o: {
   now?: () => number;
 }): Promise<StepOutcome & { error?: string }> {
   const total = zeroCounts();
-  const failures: { item: string; error: string }[] = [];
   const s = o.state;
   s.page ??= [];
   s.doing ??= {};
-  const record = (add: ImportJobCounts, f: { item: string; error: string }[]) => {
-    for (const k of Object.keys(add) as (keyof ImportJobCounts)[]) total[k] += add[k];
-    failures.push(...f);
+  const record = (add: ImportJobCounts, f: Failure[]) => {
+    addTo(total, add);
     return o.save(s, add, f);
   };
   // The port's calls count against the step; once it is spent, importObjects
@@ -277,22 +430,23 @@ export async function doStep(o: {
     if (!s.page.length) {
       if (s.listed) {
         record(zeroCounts(), []);
-        return { add: total, failures, finished: true };
+        return { add: total, finished: true };
       }
-      if (o.names) {
+      if (o.keys) {
         const at = s.nameIndex || 0;
-        const part = o.names.slice(at, at + 200);
+        const part = o.keys.slice(at, at + 200);
         s.nameIndex = at + part.length;
-        s.page = part.map((n) => refKey({ name: n }));
-        if (s.nameIndex >= o.names.length) s.listed = true;
-        if (!record({ ...zeroCounts(), listed: part.length }, [])) return { add: total, failures, finished: false };
+        s.page = part;
+        if (s.nameIndex >= o.keys.length) s.listed = true;
+        if (!record({ ...zeroCounts(), listed: part.length }, [])) return { add: total, finished: false };
       } else {
-        o.budget.spend(2);
-        const r = await o.list(s.cursor);
+        const r = await o.list(s.cursor, s.namespace);
+        o.budget.spend(r.calls);
+        s.namespace = r.namespace;
         s.cursor = r.cursor;
         if (!r.cursor) s.listed = true;
         s.page = r.ids.map((id) => refKey({ id }));
-        if (!record({ ...zeroCounts(), listed: r.ids.length, skipped: r.empty }, [])) return { add: total, failures, finished: false };
+        if (!record({ ...zeroCounts(), listed: r.ids.length, skipped: r.empty }, [])) return { add: total, finished: false };
       }
       continue;
     }
@@ -301,7 +455,8 @@ export async function doStep(o: {
     const one = async (key: string) => {
       const r = await importObjects({ refs: [refOfKey(key)], cursor: s.doing![key], onlyChanged: o.onlyChanged, replace: o.replace, port, newRun: o.newRun });
       if (r.error) {
-        // The old worker as a whole: this object keeps its place
+        // The old worker as a whole: this object keeps its place (saved
+        // below, so it isn't emptied and copied from the start again)
         if (r.cursor) s.doing![key] = r.cursor;
         error ??= r.error;
         stopped = true;
@@ -317,19 +472,27 @@ export async function doStep(o: {
       delete s.doing![key];
       s.page = s.page!.filter((k) => k !== key);
       const add = { ...zeroCounts(), done: r.imported.length, unchanged: r.unchanged.length, failed: r.failed.length };
-      if (!record(add, r.failed.map((x) => ({ item: x.object, error: x.error })))) stopped = true;
+      if (!record(add, r.failed.map((x) => ({ item: key, error: x.error })))) stopped = true;
     };
     const worker = async () => {
       while (!stopped && !o.budget.spent() && queue.length) await one(queue.shift()!);
     };
     await Promise.all(Array.from({ length: Math.min(IMPORT_JOB_LIMITS.doConcurrency, queue.length) }, worker));
-    if (!s.page.length && s.listed && !error) {
+    if (error) {
       record(zeroCounts(), []);
-      return { add: total, failures, finished: true };
+      break;
+    }
+    if (!s.page.length && s.listed) {
+      record(zeroCounts(), []);
+      return { add: total, finished: true };
     }
   }
-  return { add: total, failures, finished: false, ...(error ? { error } : {}) };
+  return { add: total, finished: false, ...(error ? { error } : {}) };
 }
 
 /** The wait after the n-th error in a row. */
 export const retryDelayMs = (n: number): number => Math.min(IMPORT_JOB_LIMITS.retryMaxMs, 2_000 * 2 ** Math.max(0, n - 1));
+
+/** The REST API's gap between requests (for kvStep's pacing) */
+export const REST_GAP_MS = CF_API_GAP_MS;
+export type { KvEntry };

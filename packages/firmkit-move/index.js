@@ -1,17 +1,24 @@
-// firmkit-move: moves an old Cloudflare Worker's Durable Object data and
-// its own secrets to Firmkit. TEMPORARY: remove it, and its secret, after
+// firmkit-move: moves an old Cloudflare Worker's data (Durable Objects, R2
+// buckets, KV namespaces) and its own secrets to Firmkit. TEMPORARY: remove it, and its secret, after
 // the switch. The steps are in README.md.
 //
 // - POST /__firmkit/export: one page of one Durable Object's storage (its
 //   SQLite tables and its keys), or a digest of it. The worker forwards to
 //   the object (idFromName or idFromString); the object reads itself in
 //   firmkitObject.
+// - POST /__firmkit/r2 (1.2): an R2 bucket binding of the worker, by its
+//   name: op "list" (a page of keys, sizes and etags, with a cursor) and op
+//   "get" (one object's body, streamed, its metadata in a header).
+// - POST /__firmkit/kv (1.2): a KV namespace binding, by its name: op
+//   "list" (a page of keys with expiration and metadata) and op "get" (up
+//   to 100 values, base64, a few MB an answer; the rest named to ask again).
+//   Through the worker's own bindings: no API token, no API rate limit.
 // - POST /__firmkit/secrets: the worker's own secret values, each PUT
 //   server to server to a one-time secret link on FIRMKIT_ORIGINS only,
 //   never following a redirect; the answer says saved, missing or the
 //   link's error per name, never a value.
 //
-// Both need the token FIRMKIT_EXPORT_TOKEN,
+// All need the token FIRMKIT_EXPORT_TOKEN,
 // "fkm1.<expiry, unix seconds>.<company id>.<the old worker's host>.<64 hex>":
 // refused once expired or when it claims more than 7 days, compared in
 // constant time; a wrong or missing token gets 404, as if the route weren't
@@ -27,13 +34,15 @@
 // classes with this.state.
 /** The kit's format version, sent with each answer and each secret value
  *  (x-firmkit-move-version): Firmkit refuses a major version it doesn't know */
-export const FIRMKIT_MOVE_VERSION = "1.1.0";
+export const FIRMKIT_MOVE_VERSION = "1.2.0";
 /** Firmkit's own sites: secret values go to one-time links there, nowhere else */
 export const FIRMKIT_ORIGINS = Object.freeze(["https://firmkit.cc", "https://openpolsia.com"]);
 const FIRMKIT_LINK = /^(https:\/\/[a-z0-9.-]+)\/mcp\/secret\/opsl_[A-Za-z0-9_-]{43}$/;
 const FIRMKIT_TOKEN = /^fkm1\.(\d{10})\.([A-Za-z0-9_-]{1,64})\.([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)\.[0-9a-f]{64}$/;
 const FIRMKIT_MAX_DAYS = 7;
 const FIRMKIT_ROWS = 500;
+/** A KV get answer's values, about (base64) */
+const FIRMKIT_KV_BYTES = 8000000;
 
 function firmkitJson(body, status) {
   return new Response(JSON.stringify(body), { status: status || 200, headers: { "content-type": "application/json", "cache-control": "no-store", "x-firmkit-move-version": FIRMKIT_MOVE_VERSION } });
@@ -87,7 +96,7 @@ export function withFirmkitMove(handler) {
 /** The worker's route: the kit's two paths, and the freeze. null: not ours. */
 export async function firmkitRoute(request, env) {
   const url = new URL(request.url);
-  const m = /\/__firmkit\/(export|secrets)$/.exec(url.pathname);
+  const m = /\/__firmkit\/(export|secrets|r2|kv)$/.exec(url.pathname);
   if (!m) {
     const freeze = env && env.FIRMKIT_FREEZE ? String(env.FIRMKIT_FREEZE) : "";
     const reads = request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS";
@@ -99,6 +108,8 @@ export async function firmkitRoute(request, env) {
   if (request.method !== "POST" || !firmkitAuthorized(env, request)) return firmkitNotFound();
   const body = await firmkitBody(request);
   if (m[1] === "secrets") return firmkitSecrets(env, body);
+  if (m[1] === "r2") return firmkitR2(env, body);
+  if (m[1] === "kv") return firmkitKv(env, body);
   const ns = env[String(body.binding || "")];
   if (!ns || typeof ns.get !== "function" || typeof ns.idFromName !== "function") {
     const have = Object.keys(env).filter((k) => env[k] && typeof env[k].idFromName === "function");
@@ -119,6 +130,81 @@ export async function firmkitRoute(request, env) {
   const res = await ns.get(id).fetch(inner);
   if (res.status === 404) return firmkitJson({ ok: false, error: "The object didn't answer the kit: call firmkitObject first in the fetch of its class (firmkit-move's README)." }, 502);
   return res;
+}
+
+function firmkitIsR2(b) { return !!b && typeof b.list === "function" && typeof b.head === "function" && typeof b.createMultipartUpload === "function"; }
+function firmkitIsKv(b) { return !!b && typeof b.list === "function" && typeof b.getWithMetadata === "function" && typeof b.createMultipartUpload !== "function"; }
+/** The worker's binding of that name and kind, or the error answer */
+function firmkitBinding(env, name, kind) {
+  const is = kind === "r2" ? firmkitIsR2 : firmkitIsKv;
+  const b = env[String(name || "")];
+  if (is(b)) return b;
+  const have = Object.keys(env).filter((k) => is(env[k]));
+  return firmkitJson({ ok: false, error: "No " + (kind === "r2" ? "R2 bucket" : "KV namespace") + " binding " + JSON.stringify(String(name || "")).slice(0, 80) + " in this worker. It has: " + (have.join(", ") || "none") + "." }, 400);
+}
+function firmkitError(e) {
+  let text = "Error";
+  try { text = String((e && e.message) || e); } catch (x) {}
+  return firmkitJson({ ok: false, error: text.slice(0, 1000) }, 500);
+}
+
+/** An R2 bucket of the worker: a page of its keys, or one object's body */
+async function firmkitR2(env, body) {
+  const b = firmkitBinding(env, body.binding, "r2");
+  if (b instanceof Response) return b;
+  try {
+    if (body.op === "list") {
+      const limit = Math.min(Math.max(Math.floor(Number(body.limit)) || 500, 1), 1000);
+      const r = await b.list({ limit, cursor: typeof body.cursor === "string" && body.cursor ? body.cursor : undefined });
+      return firmkitJson({
+        ok: true,
+        objects: r.objects.map((o) => ({ key: o.key, size: o.size, etag: o.etag, uploaded: o.uploaded instanceof Date ? o.uploaded.getTime() : null })),
+        cursor: r.truncated && r.cursor ? r.cursor : null
+      });
+    }
+    if (body.op !== "get") return firmkitJson({ ok: false, error: "op is list or get." }, 400);
+    if (typeof body.key !== "string" || !body.key) return firmkitJson({ ok: false, error: "Give key." }, 400);
+    const o = await b.get(body.key);
+    // Deleted since the listing: 410 (404 is the kit's own: no route, wrong token)
+    if (!o) return firmkitJson({ ok: false, gone: true, error: "No such object (deleted since the listing?)." }, 410);
+    const meta = { key: o.key, size: o.size, etag: o.etag, uploaded: o.uploaded instanceof Date ? o.uploaded.getTime() : null, httpMetadata: o.httpMetadata || {}, customMetadata: o.customMetadata || {} };
+    return new Response(o.body, {
+      headers: { "content-type": "application/octet-stream", "content-length": String(o.size), "cache-control": "no-store", "x-firmkit-move-version": FIRMKIT_MOVE_VERSION, "x-firmkit-r2-object": encodeURIComponent(JSON.stringify(meta)) }
+    });
+  } catch (e) { return firmkitError(e); }
+}
+
+/** A KV namespace of the worker: a page of its keys, or values */
+async function firmkitKv(env, body) {
+  const b = firmkitBinding(env, body.binding, "kv");
+  if (b instanceof Response) return b;
+  try {
+    if (body.op === "list") {
+      const r = await b.list({ limit: Math.min(Math.max(Math.floor(Number(body.limit)) || 1000, 1), 1000), cursor: typeof body.cursor === "string" && body.cursor ? body.cursor : undefined });
+      return firmkitJson({
+        ok: true,
+        keys: r.keys.map((k) => ({ name: k.name, expiration: typeof k.expiration === "number" ? k.expiration : null, metadata: k.metadata === undefined ? null : k.metadata })),
+        cursor: r.list_complete ? null : r.cursor || null
+      });
+    }
+    if (body.op !== "get") return firmkitJson({ ok: false, error: "op is list or get." }, 400);
+    const keys = Array.isArray(body.keys) ? body.keys.filter((k) => typeof k === "string").slice(0, 100) : [];
+    const values = [];
+    let bytes = 0;
+    let i = 0;
+    // Six at a time (the worker's open connections); a few MB an answer
+    while (i < keys.length && bytes < FIRMKIT_KV_BYTES) {
+      const part = keys.slice(i, i + 6);
+      const got = await Promise.all(part.map((k) => b.getWithMetadata(k, { type: "arrayBuffer" })));
+      for (let j = 0; j < part.length; j++) {
+        const g = got[j];
+        values.push({ key: part[j], value: g.value === null ? null : firmkitB64(g.value), metadata: g.metadata === undefined ? null : g.metadata });
+        bytes += g.value ? Math.ceil(g.value.byteLength / 3) * 4 : 0;
+      }
+      i += part.length;
+    }
+    return firmkitJson({ ok: true, values, rest: keys.slice(i) });
+  } catch (e) { return firmkitError(e); }
 }
 
 /** A path under one of FIRMKIT_FREEZE_PATHS (prefixes separated by commas):

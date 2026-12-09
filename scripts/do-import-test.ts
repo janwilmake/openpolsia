@@ -403,7 +403,7 @@ await test("importAppData durable-object: without exportUrl the steps (the kit's
   try {
     const setup = (await t.c.apps.importAppData({ ...base, exportUrl: undefined })) as any;
     assert.equal(setup.class, "Room");
-    assert.match(setup.setup[0], /^In the old worker's repo: npm i firmkit-move\. Wire it in its entry file: import \{ withFirmkitMove, firmkitObject \} from "firmkit-move"; export default withFirmkitMove\(/);
+    assert.match(setup.setup[0], /^In the old worker's repo: npm i firmkit-move \(or without npm: curl -fsSL https:\/\/raw\.githubusercontent\.com\/janwilmake\/openpolsia\/main\/packages\/firmkit-move\/index\.js -o src\/firmkit-move\.js.*\)\. Wire it in its entry file: import \{ withFirmkitMove, firmkitObject \} from "firmkit-move"; export default withFirmkitMove\(/);
     assert.match(setup.setup[0], /firmkitObject\(this\.ctx, this\.env, request\) first in the fetch of class Room/);
     assert.ok(setup.setup.some((s: string) => /FIRMKIT_FREEZE/.test(s) && /onlyChanged/.test(s)));
     assert.match(setup.secrets, /uploadSecretLink \{"names"/);
@@ -1305,6 +1305,7 @@ await test("importAppData durable-object bulk: by names, the alarm imports every
   const CF = "cf-scripts-read-token-123456";
   const withKit = globalThis.fetch;
   const seen: string[] = [];
+  let nsLookups = 0;
   globalThis.fetch = (async (input: any, init?: any) => {
     const req = new Request(input, init);
     const u = new URL(req.url);
@@ -1314,7 +1315,10 @@ await test("importAppData durable-object bulk: by names, the alarm imports every
       return withKit(input, init);
     }
     seen.push(req.headers.get("authorization") || "");
-    if (u.pathname === `/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces`) return Response.json({ success: true, result: [{ id: "ns2", script: "rooms", class: "Room" }] });
+    if (u.pathname === `/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces`) {
+      nsLookups++;
+      return Response.json({ success: true, result: [{ id: "ns2", script: "rooms", class: "Room" }] });
+    }
     if (u.pathname === `/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces/ns2/objects`) {
       const first = !u.searchParams.get("cursor");
       const ids = first ? ["a1", "a2"] : ["a3"];
@@ -1354,6 +1358,7 @@ await test("importAppData durable-object bulk: by names, the alarm imports every
     await runJobs(t.c.apps);
     job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
     assert.deepEqual([job.status, job.done, job.listed, job.skipped], ["done", 3, 3, 1], JSON.stringify(job));
+    assert.equal(nsLookups, 1, "the namespace looked up once, kept for the next pages");
     assert.ok(seen.length && seen.every((h) => h === `Bearer ${CF}`), "only Cloudflare's token to Cloudflare");
     assert.ok(!JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]).includes(TOKEN.slice(0, 20)) && !JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]).includes(CF));
   } finally {
@@ -1389,6 +1394,52 @@ await test("importAppData durable-object bulk: the old worker unreachable is ret
       const done = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
       assert.deepEqual([done.status, done.done], ["done", 6], JSON.stringify(done));
       assert.deepEqual((await t.room("name=r5")).kv, { x: "r5" });
+    } finally {
+      globalThis.fetch = withKit;
+    }
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData durable-object bulk: the old worker failing mid-object keeps that object's place (saved, not emptied again); a cancelled job names the objects copied in part", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    // big: several export pages (6 MB of rows); small: one
+    const big = w.rooms.byName("big").storage;
+    big.sql.exec("CREATE TABLE blobs (b BLOB)");
+    big.sql.exec("INSERT INTO blobs " + GEN);
+    w.rooms.byName("small").storage.kv.set("x", 1);
+    const withKit = globalThis.fetch;
+    let pages = 0;
+    let down = false;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const req = new Request(input, init);
+      if (new URL(req.url).origin === OLD) {
+        const body = await req.clone().json().catch(() => ({}));
+        // Only big's requests fail (small finishes beside it)
+        if (down && body.name === "big") return Promise.reject(new Error("connection refused"));
+        if (body.name === "big" && body.op === "export" && body.cursor && ++pages === 2) {
+          down = true;
+          return Promise.reject(new Error("connection refused"));
+        }
+      }
+      return withKit(input, init);
+    }) as typeof fetch;
+    try {
+      const start = (await t.c.apps.importAppData({ ...base, bulk: true, objects: ["big", "small"] })) as any;
+      await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+      const row = [...t.c.sql.exec("SELECT state, last_error FROM app_import_job WHERE id = ?", start.job)][0] as any;
+      const state = JSON.parse(row.state);
+      assert.ok(state.doing["n:big"], `big keeps its place: ${row.state.slice(0, 200)}`);
+      assert.match(row.last_error, /didn't answer/);
+      const c = (await t.c.apps.importAppData({ app: "rooms", env: "preview", binding: "ROOMS", cancel: true })) as any;
+      assert.deepEqual(c.halfCopied, ["big"], JSON.stringify(c));
+      const job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.halfCopied], ["cancelled", ["big"]]);
     } finally {
       globalThis.fetch = withKit;
     }

@@ -154,16 +154,36 @@ import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
 import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "../payments/stripe-connect";
 import { FilesError, filesCleanupPending, ScopedFiles } from "../files/files";
-import { importKvFromCloudflare, importKvFromFile, importR2FromCloudflare, r2BucketUsage, ImportError, HEX32, IMPORT_LIMITS, type KvEntry } from "./app-import";
+import {
+  CF_API_GAP_MS,
+  importKvFromCloudflare,
+  importKvFromFile,
+  importKvFromKit,
+  importR2FromCloudflare,
+  kitKvProbe,
+  kitR2Get,
+  kitR2List,
+  r2BucketUsage,
+  r2RestGet,
+  r2RestList,
+  ImportError,
+  HEX32,
+  IMPORT_LIMITS,
+  type KvEntry
+} from "./app-import";
 import { DO_IMPORT_LIMITS, exportBaseError, exportRequest, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, type DoImportPort, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
 import {
   IMPORT_JOB_LIMITS,
   JobPause,
+  JobRetry,
   StepBudget,
   doStep,
   kvStep,
   r2Step,
+  refLabel,
   retryDelayMs,
+  type KvPage,
+  type R2Source,
   type ImportJobKind,
   type ImportJobParams,
   type ImportJobState,
@@ -171,7 +191,7 @@ import {
   type SaveStep,
   type StepOutcome
 } from "./import-jobs";
-import { MOVE_KIT_INSTALL, MOVE_KIT_WIRING, MOVE_TOKEN_SECRET, moveTokenCommand, moveTokenError } from "./move-kit";
+import { MOVE_KIT_COPY, MOVE_KIT_INSTALL, MOVE_KIT_WIRING, MOVE_TOKEN_SECRET, moveTokenCommand, moveTokenError } from "./move-kit";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
   MAIN_APP,
@@ -856,7 +876,9 @@ const APP_DO_IMPORT_SQL = `
 /** importAppData with bulk: true (import-jobs.ts): the jobs the alarm runs
  *  to the end, one per app incarnation, environment and binding at a time
  *  (running or paused). params: the source (no tokens); state: where it
- *  is; the counts and the newest failures for its status. */
+ *  is; the counts for its status; attempts: steps begun since the last
+ *  that ended (one the platform stopped never ends). app_import_failed:
+ *  every failed object of a job (retryFailed copies them again). */
 const APP_IMPORT_JOB_SQL = `
   CREATE TABLE IF NOT EXISTS app_import_job (
     id TEXT PRIMARY KEY,
@@ -876,15 +898,22 @@ const APP_IMPORT_JOB_SQL = `
     listed INTEGER NOT NULL DEFAULT 0,
     total INTEGER,
     total_bytes INTEGER,
-    failures TEXT,
     last_error TEXT,
     errors_in_row INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
     steps INTEGER NOT NULL DEFAULT 0,
     next_at INTEGER NOT NULL DEFAULT 0,
     started_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     finished_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS app_import_failed (
+    job TEXT NOT NULL,
+    item TEXT NOT NULL,
+    error TEXT NOT NULL,
+    at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS app_import_failed_job ON app_import_failed (job);
 `;
 /** A row of app_import_job */
 interface ImportJobRow {
@@ -905,9 +934,9 @@ interface ImportJobRow {
   listed: number;
   total: number | null;
   total_bytes: number | null;
-  failures: string | null;
   last_error: string | null;
   errors_in_row: number;
+  attempts: number;
   steps: number;
   next_at: number;
   started_at: string;
@@ -3426,6 +3455,7 @@ export class CompanyApps {
     this.destroyHosts(a);
     this.sql.exec("DELETE FROM app_object WHERE app = ?", name);
     this.sql.exec("DELETE FROM app_do_import WHERE app = ?", name);
+    this.sql.exec("DELETE FROM app_import_failed WHERE job IN (SELECT id FROM app_import_job WHERE app = ?)", name);
     this.sql.exec("DELETE FROM app_import_job WHERE app = ?", name);
     // Its own secrets (kept masked a while): a later app of the name never gets them
     forgetAppSecrets(this.sql, name);
@@ -3552,6 +3582,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_cron_run");
     this.sql.exec("DELETE FROM app_object");
     this.sql.exec("DELETE FROM app_do_import");
+    this.sql.exec("DELETE FROM app_import_failed");
     this.sql.exec("DELETE FROM app_import_job");
     this.sql.exec("DELETE FROM app_db_move");
     this.mail.destroy();
@@ -6050,11 +6081,15 @@ export class CompanyApps {
     cancel?: boolean;
     /** Durable Object bulk jobs: the secret with Cloudflare's token for the listing */
     listTokenSecret?: string;
+    /** status: this job, with up to 1,000 of its failures */
+    job?: string;
+    /** A job that copies the failed objects of the binding's last job again */
+    retryFailed?: boolean;
     /** The platform origin of the call (the kit's address) */
     origin?: string;
   }): Promise<Record<string, unknown>> {
     const a0 = this.app(String(input.app || ""));
-    if (input.status) return a0 ? this.importJobStatus(a0) : { error: noApp(input.app) };
+    if (input.status) return a0 ? this.importJobStatus(a0, input.job ? String(input.job) : null) : { error: noApp(input.app) };
     const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
     if (!env) return { error: 'env must be "preview" or "production".' };
     const a = a0;
@@ -6065,9 +6100,11 @@ export class CompanyApps {
     if ((await this.tier()) !== "paid") return paywallError("database");
     const config = this.configOf(v);
     const binding = String(input.binding || "");
+    const job = !!input.bulk || input.from === "move-kit" || !!input.retryFailed;
     // A running job has the binding (and, for Durable Objects, the app's imports)
     const busy = this.runningImportJob(a, env, binding, input.from === "durable-object");
-    if (busy && !input.bulk) return { error: `A bulk import into ${a.name} (${busy.env}, ${busy.binding}) is running: importAppData {"app": "${a.name}", "status": true} shows where it is; cancel: true stops it.` };
+    if (busy && !job) return { error: `A bulk import into ${a.name} (${busy.env}, ${busy.binding}) is running: importAppData {"app": "${a.name}", "status": true} shows where it is; cancel: true stops it.` };
+    if (input.retryFailed) return this.retryImportJob(a, env, binding);
     if (input.from === "durable-object") return this.importDurableObjects(a, env, v, config, binding, input);
     const kv = (config?.kv || []).includes(binding);
     const bucket = config?.r2?.[binding];
@@ -6075,9 +6112,24 @@ export class CompanyApps {
       const have = [...(config?.kv || []).map((n) => `${n} (KV)`), ...Object.keys(config?.r2 || {}).map((n) => `${n} (R2)`)];
       return { error: `The ${env} version of ${a.name} has no KV namespace or R2 bucket ${JSON.stringify(binding).slice(0, 70)}. It has: ${have.join(", ") || "none"} (kv_namespaces and r2_buckets of its wrangler config).` };
     }
-    const from = input.from === "file" ? "file" : input.from === "cloudflare" ? "cloudflare" : null;
-    if (!from) return { error: 'from is "cloudflare" (the founder\'s Cloudflare account), "file" (KV: a JSON file in wrangler\'s `kv bulk put` format) or "durable-object" (a Durable Object binding, by the move kit).' };
     const companyId = await this.o.companyId();
+    // The move kit: the old worker's own binding of the same name, as a job
+    // (no API token, no API rate limit; kit 1.2)
+    if (input.from === "move-kit" || (input.bulk && input.exportUrl && input.from !== "file")) {
+      if (!input.exportUrl) return { error: 'from "move-kit" reads the old worker\'s own binding through the move kit: give exportUrl (its https address; importAppData {"from": "durable-object"} without exportUrl shows how to deploy the kit).' };
+      const target = await this.doExportTarget(a, companyId, input.exportUrl, input.tokenSecret);
+      if ("error" in target) return target;
+      // The kit answers before the job starts: its version, the binding there
+      try {
+        if (kv) await kitKvProbe({ base: target.base, token: target.token, binding });
+        else await kitR2List({ base: target.base, token: target.token, binding, limit: 1 });
+      } catch (e) {
+        return { error: String((e as Error)?.message || e).slice(0, 500) };
+      }
+      return this.startImportJob(a, env, binding, kv ? "kv" : "r2", { source: "move-kit", exportUrl: target.base, tokenSecret: target.tokenName });
+    }
+    const from = input.from === "file" ? "file" : input.from === "cloudflare" ? "cloudflare" : null;
+    if (!from) return { error: 'from is "move-kit" (the old worker\'s own R2 bucket or KV namespace through the move kit, a job), "cloudflare" (the founder\'s Cloudflare account, with a token), "file" (KV: a JSON file in wrangler\'s `kv bulk put` format) or "durable-object" (a Durable Object binding, by the move kit).' };
     const cursor = input.cursor ? String(input.cursor).slice(0, 2000) : undefined;
     let token = "";
     if (from === "cloudflare") {
@@ -6086,17 +6138,17 @@ export class CompanyApps {
       token = (await this.appSecretValues(a.name, [name]))[name] || "";
       if (!token) {
         return {
-          error: `No secret ${name}. Ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with ${kv ? "Account > Workers KV Storage > Read" : "Account > Workers R2 Storage > Read"}) with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete the secret after the import (deleteSecret).`
+          error: `No secret ${name}. Better without a token: the move kit on the old worker (from "move-kit" with exportUrl) reads the binding itself. Else ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with ${kv ? "Account > Workers KV Storage > Read" : "Account > Workers R2 Storage > Read"}) with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete the secret after the import (deleteSecret).`
         };
       }
       if (!HEX32.test(String(input.accountId || ""))) return { error: "accountId is the Cloudflare account's id (32 hex characters, in the dashboard's URL or wrangler whoami)." };
     }
     if (input.bulk) {
-      if (from !== "cloudflare") return { error: 'bulk: true imports from "cloudflare" or "durable-object"; a file is imported by pages (without bulk).' };
+      if (from !== "cloudflare") return { error: 'bulk: true imports from "move-kit", "cloudflare" or "durable-object"; a file is imported by pages (without bulk).' };
       if (kv && !HEX32.test(String(input.namespaceId || ""))) return { error: "namespaceId is the KV namespace's id (32 hex characters: the id in wrangler.toml's kv_namespaces, or wrangler kv namespace list)." };
       const params: ImportJobParams = kv
-        ? { accountId: String(input.accountId), namespaceId: String(input.namespaceId), tokenSecret: String(input.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN") }
-        : { accountId: String(input.accountId), bucket: String(input.bucket || bucket), tokenSecret: String(input.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN") };
+        ? { source: "cloudflare", accountId: String(input.accountId), namespaceId: String(input.namespaceId), tokenSecret: String(input.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN") }
+        : { source: "cloudflare", accountId: String(input.accountId), bucket: String(input.bucket || bucket), tokenSecret: String(input.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN") };
       const started = await this.startImportJob(a, env, binding, kv ? "kv" : "r2", params);
       // The bucket's size for the progress (best effort, once)
       if (!kv && started.started && typeof started.job === "string") {
@@ -6106,7 +6158,7 @@ export class CompanyApps {
           return { ...started, total: usage.objects, totalBytes: usage.bytes };
         }
       }
-      return started;
+      return { ...started, note: `Through Cloudflare's API: at most about ${Math.floor(1000 / CF_API_GAP_MS)} requests a second (its rate limit). The move kit on the old worker (from "move-kit" with exportUrl) has no such limit and needs no token.` };
     }
     try {
       if (kv) {
@@ -6378,7 +6430,7 @@ export class CompanyApps {
         ...head,
         order: `This app is deployed (a preview deploy goes ahead while the secrets its ${APP_SETTINGS_FILE} names are missing; they come with the kit). Then: the kit and the token (setup 1-3), the worker's secrets (secrets), the list of objects (setup 4), the import into preview, promoteApp, the import into production (setup 5), the final delta and the switch (setup 6), the cleanup (setup 7).`,
         setup: [
-          `In the old worker's repo: ${MOVE_KIT_INSTALL}. Wire it in its entry file: ${MOVE_KIT_WIRING} (a class default export: firmkitRoute(request, env) first in its fetch); and firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none). Its README has the details.`,
+          `In the old worker's repo: ${MOVE_KIT_INSTALL} (or ${MOVE_KIT_COPY}). Wire it in its entry file: ${MOVE_KIT_WIRING} (a class default export: firmkitRoute(request, env) first in its fetch); and firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none). Its README has the details.`,
           `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only. A second old worker in this company needs its own token (another host): its own file (~/.firmkit-move-token-2), its own secret name here (e.g. ${MOVE_TOKEN_SECRET}_2), and "tokenSecret": "${MOVE_TOKEN_SECRET}_2" in each importAppData call for it; on the old worker the secret is ${MOVE_TOKEN_SECRET} as always.`,
           "npx wrangler deploy (the old worker; its data stays where it is). Don't open or test the new app here before its first import: what its constructor stores then makes the import need \"replace\": true.",
           `Before the first import, list the objects with data: importAppData {"from": "durable-object", "binding": "${binding}", "list": true, "accountId": "<32 hex>", "script": "<the old worker's name>"}. It needs a Cloudflare API token with Account > Workers Scripts > Read (secret CLOUDFLARE_IMPORT_TOKEN; a token with only KV or R2 read gets "Authentication error"). The names in the code (idFromName) can miss objects made another way: "objects" alone copies only the names given.`,
@@ -6462,7 +6514,7 @@ export class CompanyApps {
   /** bulk: true: a new job, or the running one (the same call twice), or
    *  the paused one resumed where it was. */
   private async startImportJob(a: AppRow, env: AppEnv, binding: string, kind: ImportJobKind, params: ImportJobParams): Promise<Record<string, unknown>> {
-    if (kind === "do") {
+    if (kind === "do" && !params.retryOf) {
       if (params.objects?.length) {
         const names = [...new Set(params.objects.map(String))];
         if (names.length > IMPORT_JOB_LIMITS.doNames) return { error: `At most ${IMPORT_JOB_LIMITS.doNames.toLocaleString("en-US")} names in a bulk import: without objects, the job lists the namespace's objects on Cloudflare itself (accountId, script).` };
@@ -6470,12 +6522,12 @@ export class CompanyApps {
         params = { ...params, objects: names, script: undefined, accountId: undefined, listTokenSecret: undefined };
       } else {
         params = { ...params, objects: undefined };
-        if (!HEX32.test(String(params.accountId || ""))) return { error: 'A bulk import lists the old worker\'s objects on Cloudflare: give accountId (32 hex) and script (the old worker\'s name), with a token with Workers Scripts Read in CLOUDFLARE_IMPORT_TOKEN (or listTokenSecret). Or give the names in objects.' };
+        if (!HEX32.test(String(params.accountId || ""))) return { error: 'A bulk import without names lists the old worker\'s objects on Cloudflare (a worker can\'t list its own Durable Objects): give accountId (32 hex) and script (the old worker\'s name), with a token with Workers Scripts Read in CLOUDFLARE_IMPORT_TOKEN (or listTokenSecret). Or give the names in objects.' };
         if (!/^[A-Za-z0-9_-]{1,63}$/.test(String(params.script || ""))) return { error: "script is the old worker's name on Cloudflare (name in its wrangler config)." };
         const listName = String(params.listTokenSecret || "CLOUDFLARE_IMPORT_TOKEN");
         if (secretNameError(listName)) return { error: `listTokenSecret ${JSON.stringify(listName).slice(0, 70)} isn't a secret name.` };
         if (!(await this.appSecretValues(a.name, [listName]))[listName]) {
-          return { error: `No secret ${listName}. The job lists the objects with a read-only Cloudflare API token (Account > Workers Scripts > Read): ask the founder with uploadSecretLink {"name": "${listName}"} (never in chat), then call again.` };
+          return { error: `No secret ${listName}. The job lists the objects with a read-only Cloudflare API token (Account > Workers Scripts > Read): ask the founder with uploadSecretLink {"name": "${listName}"} (never in chat), then call again. Or give the objects' names in objects.` };
         }
         params.listTokenSecret = listName;
       }
@@ -6490,7 +6542,7 @@ export class CompanyApps {
         return { error: `A bulk import of ${binding} (${env}) with other settings is ${open.status}: cancel it first (cancel: true), or call with the same settings to ${open.status === "paused" ? "resume" : "see"} it.`, ...this.importJobView(open) };
       }
       if (open.status === "running") return { ...this.importJobView(open), already: true, next };
-      this.sql.exec("UPDATE app_import_job SET status = 'running', errors_in_row = 0, last_error = NULL, next_at = 0, updated_at = ? WHERE id = ?", now, open.id);
+      this.sql.exec("UPDATE app_import_job SET status = 'running', errors_in_row = 0, attempts = 0, last_error = NULL, next_at = 0, updated_at = ? WHERE id = ?", now, open.id);
       this.o.onImportQueued?.();
       return { ...this.importJobView(this.importJobRow(open.id)!), resumed: true, next };
     }
@@ -6509,30 +6561,76 @@ export class CompanyApps {
       now
     );
     this.o.onImportQueued?.();
-    return { job: id, started: true, app: a.name, env, binding, kind, next };
+    return { job: id, started: true, app: a.name, env, binding, kind, source: kind === "do" || params.source === "move-kit" ? "move kit" : "Cloudflare's API", ...(params.retryOf ? { retrying: this.importFailedCount(params.retryOf) } : {}), next };
+  }
+
+  /** retryFailed: a job that copies the failed objects of the binding's
+   *  last finished job again (the same source). */
+  private async retryImportJob(a: AppRow, env: AppEnv, binding: string): Promise<Record<string, unknown>> {
+    const last = [...this.sql.exec("SELECT * FROM app_import_job WHERE app = ? AND incarnation = ? AND env = ? AND binding = ? AND status IN ('done', 'cancelled') ORDER BY started_at DESC LIMIT 1", a.name, a.created_at, env, binding)][0] as
+      | ImportJobRow
+      | undefined;
+    if (!last) return { error: `No finished bulk import of ${binding} (${env}) to retry.` };
+    if (last.kind === "kv") return { error: "A KV job has no single failed keys to retry: run the job again (bulk: true)." };
+    const n = this.importFailedCount(last.id);
+    if (!n) return { error: `The last bulk import of ${binding} (${env}) has no failed objects.` };
+    let params: ImportJobParams;
+    try {
+      params = JSON.parse(last.params);
+    } catch {
+      return { error: "That job's settings can't be read." };
+    }
+    return this.startImportJob(a, env, binding, last.kind, { ...params, objects: undefined, retryOf: last.id });
+  }
+
+  private importFailedCount(job: string): number {
+    return Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_import_failed WHERE job = ?", job)][0] as any)?.n) || 0;
   }
 
   /** One job as its status shows it (no tokens, no cursors). */
-  private importJobView(r: ImportJobRow): Record<string, unknown> {
+  private importJobView(r: ImportJobRow, failuresMax: number = IMPORT_JOB_LIMITS.failuresShown): Record<string, unknown> {
     const started = Date.parse(r.started_at);
     const end = r.finished_at ? Date.parse(r.finished_at) : Date.now();
     const secs = Math.max(1, (end - started) / 1000);
     const rate = r.done / secs;
     const total = r.kind === "do" ? null : r.total;
-    let failures: unknown[] = [];
+    const failures = ([...this.sql.exec("SELECT item, error FROM app_import_failed WHERE job = ? ORDER BY rowid LIMIT ?", r.id, failuresMax)] as { item: string; error: string }[]).map((f) => ({
+      item: r.kind === "do" ? refLabel(f.item) : f.item,
+      error: f.error
+    }));
+    let state: ImportJobState | null = null;
     try {
-      failures = r.failures ? JSON.parse(r.failures) : [];
+      state = JSON.parse(r.state);
     } catch {}
+    // Durable Objects emptied here and copied in part: what a stopped job leaves
+    // (in progress there, and already past the digest: emptied here)
+    const half =
+      r.kind === "do" && r.status !== "running" && r.status !== "done"
+        ? Object.keys(state?.doing || {})
+            .filter(
+              (k) =>
+                [...this.sql.exec("SELECT 1 FROM app_do_import WHERE app = ? AND incarnation = ? AND env = ? AND ref = ? AND json_extract(state, '$.phase') IN ('export', 'verify') LIMIT 1", r.app, r.incarnation, r.env, k)].length > 0
+            )
+            .map(refLabel)
+        : [];
+    let params: ImportJobParams = {};
+    try {
+      params = JSON.parse(r.params);
+    } catch {}
+    const status = r.status === "done" && r.failed ? "done-with-failures" : r.status;
     return {
       job: r.id,
       app: r.app,
       env: r.env,
       binding: r.binding,
       kind: r.kind === "r2" ? "R2 bucket" : r.kind === "kv" ? "KV namespace" : "Durable Objects",
-      status: r.status,
+      source: r.kind === "do" || params.source === "move-kit" ? "move kit" : "Cloudflare's API",
+      ...(params.retryOf ? { retryOf: params.retryOf } : {}),
+      status,
       done: r.done,
       ...(r.kind === "r2" ? { bytes: r.bytes } : {}),
-      ...(r.kind === "do" ? { listed: r.listed, unchanged: r.unchanged } : {}),
+      listed: r.listed,
+      ...(r.kind === "do" ? { unchanged: r.unchanged } : {}),
       ...(r.skipped ? { skipped: r.skipped } : {}),
       failed: r.failed,
       ...(total ? { total, percent: Math.min(100, Math.round((1000 * r.done) / total) / 10) } : {}),
@@ -6540,16 +6638,24 @@ export class CompanyApps {
       perSecond: Math.round(rate * 10) / 10,
       ...(r.status === "running" && total && rate > 0 ? { minutesLeft: Math.ceil((total - r.done) / rate / 60) } : {}),
       ...(r.last_error ? { lastError: r.last_error } : {}),
-      ...(failures.length ? { failures } : {}),
+      ...(failures.length ? { failures, ...(r.failed > failures.length ? { failuresShown: `${failures.length} of ${r.failed}: status with job "${r.id}" lists up to 1,000` } : {}) } : {}),
+      ...(half.length ? { halfCopied: half, halfCopiedNote: "Emptied here and copied in part when the job stopped: resume the job (or import them again) before using them." } : {}),
       startedAt: r.started_at,
       updatedAt: r.updated_at,
       ...(r.finished_at ? { finishedAt: r.finished_at } : {}),
-      ...(r.status === "paused" ? { next: "Fix the reason (lastError), then call importAppData with the same settings and bulk: true: it goes on where it stopped." } : {})
+      ...(r.status === "paused" ? { next: "Fix the reason (lastError), then call importAppData with the same settings and bulk: true: it goes on where it stopped." } : {}),
+      ...(status === "done-with-failures" ? { next: `${r.failed} ${r.failed === 1 ? "object" : "objects"} failed (failures says why): fix the reason, then importAppData {"app": "${r.app}", "env": "${r.env}", "binding": "${r.binding}", "retryFailed": true} copies them again.` } : {})
     };
   }
 
-  /** importAppData status: the app's jobs, newest first. */
-  private importJobStatus(a: AppRow): Record<string, unknown> {
+  /** importAppData status: the app's jobs, newest first (or one job, with
+   *  up to 1,000 of its failures). */
+  private importJobStatus(a: AppRow, job: string | null): Record<string, unknown> {
+    if (job) {
+      const r = this.importJobRow(job);
+      if (!r || r.app !== a.name) return { error: `No bulk import ${JSON.stringify(job).slice(0, 60)} of ${a.name}.` };
+      return { app: a.name, jobs: [this.importJobView(r, 1000)] };
+    }
     const rows = [...this.sql.exec("SELECT * FROM app_import_job WHERE app = ? AND incarnation = ? ORDER BY started_at DESC LIMIT 10", a.name, a.created_at)] as unknown as ImportJobRow[];
     return { app: a.name, jobs: rows.map((r) => this.importJobView(r)), ...(rows.length ? {} : { note: "No bulk imports (importAppData with bulk: true starts one)." }) };
   }
@@ -6569,7 +6675,15 @@ export class CompanyApps {
       )
     ] as { id: string }[];
     for (const r of rows) this.sql.exec("UPDATE app_import_job SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?", now, now, r.id);
-    return { app: a.name, env, cancelled: rows.length, ...(rows.length ? { note: "What was copied stays." } : { note: "No running or paused bulk import there." }) };
+    const views = rows.map((r) => this.importJobView(this.importJobRow(r.id)!));
+    const half = views.flatMap((v) => (Array.isArray(v.halfCopied) ? (v.halfCopied as string[]) : []));
+    return {
+      app: a.name,
+      env,
+      cancelled: rows.length,
+      ...(rows.length ? { note: "What was copied stays." } : { note: "No running or paused bulk import there." }),
+      ...(half.length ? { halfCopied: half, halfCopiedNote: "These Durable Objects were emptied here and copied in part: import them again before using them." } : {})
+    };
   }
 
   /** When the next step of a running job is due (ms), or null. */
@@ -6593,6 +6707,13 @@ export class CompanyApps {
         status === "running" || status === "paused" ? null : stamp(),
         r.id
       );
+    // A step the platform stopped (time, CPU, memory, an eviction) never
+    // got to say so: counted before each step, reset after one that ends
+    if (r.attempts >= IMPORT_JOB_LIMITS.retries) {
+      setStatus("paused", `A step didn't finish ${r.attempts} times in a row (stopped by the platform: its time, CPU or memory)${r.last_error ? `; the last error before: ${r.last_error}` : ""}. Resume to try again.`);
+      return;
+    }
+    this.sql.exec("UPDATE app_import_job SET attempts = attempts + 1, next_at = ? WHERE id = ?", Date.now() + retryDelayMs(r.attempts + 1), r.id);
     const a = this.app(r.app);
     if (!a || a.created_at !== r.incarnation) {
       setStatus("cancelled", "The app was deleted.");
@@ -6610,15 +6731,16 @@ export class CompanyApps {
     const env = r.env as AppEnv;
     // Saved after each part of the step; false once it isn't running any more
     const save: SaveStep = (s, add, failures) => {
-      const cur = [...this.sql.exec("SELECT status, failures FROM app_import_job WHERE id = ?", r.id)][0] as { status: string; failures: string | null } | undefined;
+      const cur = [...this.sql.exec("SELECT status, failed FROM app_import_job WHERE id = ?", r.id)][0] as { status: string; failed: number } | undefined;
       if (!cur || cur.status !== "running") return false;
-      let kept: { item: string; error: string }[] = [];
-      try {
-        kept = cur.failures ? JSON.parse(cur.failures) : [];
-      } catch {}
-      if (failures.length) kept = [...kept, ...failures.map((f) => ({ item: f.item.slice(0, 200), error: f.error.slice(0, 200) }))].slice(-IMPORT_JOB_LIMITS.failuresKept);
+      // Every failed object is kept (up to failuresKept): retryFailed copies them again
+      let room = Math.max(0, IMPORT_JOB_LIMITS.failuresKept - Number(cur.failed || 0));
+      for (const f of failures) {
+        if (room-- <= 0) break;
+        this.sql.exec("INSERT INTO app_import_failed (job, item, error, at) VALUES (?, ?, ?, ?)", r.id, f.item.slice(0, 1100), f.error.slice(0, 300), stamp());
+      }
       this.sql.exec(
-        `UPDATE app_import_job SET state = ?, done = done + ?, bytes = bytes + ?, failed = failed + ?, skipped = skipped + ?, unchanged = unchanged + ?, listed = listed + ?, failures = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE app_import_job SET state = ?, done = done + ?, bytes = bytes + ?, failed = failed + ?, skipped = skipped + ?, unchanged = unchanged + ?, listed = listed + ?, updated_at = ? WHERE id = ?`,
         JSON.stringify(s),
         add.done,
         add.bytes,
@@ -6626,12 +6748,14 @@ export class CompanyApps {
         add.skipped,
         add.unchanged,
         add.listed,
-        kept.length ? JSON.stringify(kept) : null,
         stamp(),
         r.id
       );
       return true;
     };
+    // A retry: the failed objects of the earlier job, in order
+    const retryRows = (after: string | null, n: number) =>
+      [...this.sql.exec("SELECT rowid AS id, item FROM app_import_failed WHERE job = ? AND rowid > ? ORDER BY rowid LIMIT ?", params.retryOf!, Number(after || 0), n)] as { id: number; item: string }[];
     const budget = new StepBudget();
     let outcome: (StepOutcome & { error?: string }) | null = null;
     let doBusy = false;
@@ -6641,72 +6765,128 @@ export class CompanyApps {
       if ((await this.tier()) !== "paid") throw new JobPause("Imports need a paid account: resume after paying (a wallet top-up).");
       const readToken = async (name: string, need: string) => {
         const t = ((await this.appSecretValues(a.name, [name]))[name] || "").trim();
-        if (!t) throw new JobPause(`No secret ${name} any more: ask the founder for a read-only Cloudflare API token (${need}) with uploadSecretLink {"name": "${name}"}, then resume.`);
+        if (!t) throw new JobPause(`No secret ${name} any more: ${need}, then resume.`);
         return t;
       };
       const companyId = await this.o.companyId();
+      // The move kit: the old worker's address and token, checked again each step
+      const kit = async () => {
+        const target = await this.doExportTarget(a, companyId, params.exportUrl, params.tokenSecret);
+        if ("error" in target) throw new JobPause(target.error);
+        return target;
+      };
+      // A refused token, the kit missing or too old, no such binding there: the founder fixes it
+      const pauses = (e: unknown) => e instanceof ImportError || e instanceof JobPause;
       if (r.kind === "r2") {
-        const token = await readToken(params.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN", "Account > Workers R2 Storage > Read");
         const bucket = (this.configOf(v)?.r2 || {})[r.binding];
         if (!bucket) throw new JobPause(`The ${env} version of ${a.name} has no R2 bucket ${r.binding} now.`);
         if (!this.o.env.FILES) throw new Error("Files aren't available right now.");
+        let source: R2Source;
+        if (params.source === "move-kit") {
+          const t = await kit();
+          source = {
+            list: async (cursor) => ({ ...(await kitR2List({ base: t.base, token: t.token, binding: r.binding, cursor, limit: IMPORT_JOB_LIMITS.r2Page })), calls: 1 }),
+            get: (key) => kitR2Get({ base: t.base, token: t.token, binding: r.binding, key }),
+            concurrency: IMPORT_JOB_LIMITS.r2Concurrency,
+            gapMs: 0
+          };
+        } else {
+          const token = await readToken(params.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN", `a read-only Cloudflare API token (Account > Workers R2 Storage > Read) with uploadSecretLink {"name": "${params.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN"}"}, or the move kit (from "move-kit")`);
+          const where = { token, accountId: String(params.accountId), bucket: String(params.bucket || bucket) };
+          source = {
+            list: async (cursor) => ({ ...(await r2RestList({ ...where, cursor, perPage: IMPORT_JOB_LIMITS.r2Page })), calls: 1 }),
+            get: (key) => r2RestGet({ ...where, key }),
+            // Under Cloudflare's API rate limit
+            concurrency: 1,
+            gapMs: CF_API_GAP_MS
+          };
+        }
+        if (params.retryOf) {
+          // The earlier job's failed keys instead of the listing
+          source = {
+            ...source,
+            list: async (cursor) => {
+              const rows = retryRows(cursor, IMPORT_JOB_LIMITS.r2Page);
+              return { objects: rows.map((x) => ({ key: x.item, size: 0 })), cursor: rows.length === IMPORT_JOB_LIMITS.r2Page ? String(rows[rows.length - 1].id) : null, calls: 0 };
+            }
+          };
+        }
         const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env } });
-        const stops = (e: unknown) => e instanceof FilesError && [429, 500, 503, 507].includes(e.status);
         outcome = await r2Step({
-          token,
-          accountId: String(params.accountId),
-          bucket: String(params.bucket || bucket),
+          source,
           state,
           budget,
-          put: async (key, body, size, contentType) => {
-            await files.put(`r2/${bucket}/${key}`, body, { size, contentType });
+          put: async (key, got) => {
+            await files.put(`r2/${bucket}/${key}`, got.body, { size: got.size, contentType: got.contentType });
             this.usage.add(a.name, { r2_class_a: 1 });
           },
-          stopOn: stops,
-          pauses: (e) => e instanceof FilesError && (e.status === 507 || e.status === 429),
+          // The files' size limit or daily limit: the founder decides; an
+          // object too large or with a name files can't hold: its own
+          verdict: (e) => (e instanceof FilesError ? (e.status === 507 || e.status === 429 ? "pause" : e.status >= 400 && e.status < 500 ? "failed" : "retry") : "retry"),
+          pauses,
           save
         });
       } else if (r.kind === "kv") {
-        const token = await readToken(params.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN", "Account > Workers KV Storage > Read");
         if (!(this.configOf(v)?.kv || []).includes(r.binding)) throw new JobPause(`The ${env} version of ${a.name} has no KV namespace ${r.binding} now.`);
         const spec = await this.specFor(a, env, v, KV_CLASS, r.binding);
-        outcome = await kvStep({
-          token,
-          accountId: String(params.accountId),
-          namespaceId: String(params.namespaceId),
-          state,
-          budget,
-          write: async (entries) => {
-            await hostStub(this.o.env, spec, KV_CLASS, r.binding).call(spec, "writeMany", [entries]);
-          },
-          save
-        });
+        const write = async (entries: KvEntry[]) => {
+          await hostStub(this.o.env, spec, KV_CLASS, r.binding).call(spec, "writeMany", [entries]);
+        };
+        let page: KvPage;
+        let gapMs = 0;
+        if (params.source === "move-kit") {
+          const t = await kit();
+          page = (cursor) => importKvFromKit({ base: t.base, token: t.token, binding: r.binding, cursor, write });
+        } else {
+          const token = await readToken(params.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN", `a read-only Cloudflare API token (Account > Workers KV Storage > Read) with uploadSecretLink {"name": "${params.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN"}"}, or the move kit (from "move-kit")`);
+          gapMs = CF_API_GAP_MS;
+          page = async (cursor) => {
+            let writes = 0;
+            const x = await importKvFromCloudflare({
+              token,
+              accountId: String(params.accountId),
+              namespaceId: String(params.namespaceId),
+              cursor: cursor || undefined,
+              write: async (entries) => {
+                writes++;
+                await write(entries);
+              }
+            });
+            return { ...x, calls: 1 + Math.ceil((x.imported + x.skipped) / 100) + writes };
+          };
+        }
+        outcome = await kvStep({ page, state, budget, save, gapMs, pauses });
       } else {
         const found = this.doClassOf(a, env, v, this.configOf(v), r.binding);
         if ("error" in found) throw new JobPause(found.error);
         if (this.moveOut.isMoving(a.name)) throw new Error(MOVING_ERROR(a.name));
         // An importAppData call of the app is running: this step waits
         if (this.doImportBusy.has(a.name)) {
-          this.sql.exec("UPDATE app_import_job SET next_at = ? WHERE id = ?", Date.now() + 5_000, r.id);
+          this.sql.exec("UPDATE app_import_job SET attempts = 0, next_at = ? WHERE id = ?", Date.now() + 5_000, r.id);
           return;
         }
         this.doImportBusy.add(a.name);
         doBusy = true;
-        const target = await this.doExportTarget(a, companyId, params.exportUrl, params.tokenSecret);
-        if ("error" in target) throw new JobPause(target.error);
+        const target = await kit();
         const port = await this.doImportPort(a, env, v, found.cls, r.binding, target.base, target.token, companyId);
         const listName = params.listTokenSecret || "CLOUDFLARE_IMPORT_TOKEN";
+        const keys = params.retryOf
+          ? retryRows(null, IMPORT_JOB_LIMITS.doNames).map((x) => x.item)
+          : params.objects?.length
+            ? params.objects.map((n) => refKey({ name: n }))
+            : null;
         outcome = await doStep({
           state,
           budget,
-          names: params.objects?.length ? params.objects : null,
-          list: async (cursor) =>
+          keys,
+          list: async (cursor, namespace) =>
             listCloudflareObjects({
-              token: await readToken(listName, "Account > Workers Scripts > Read"),
+              token: await readToken(listName, `a read-only Cloudflare API token (Account > Workers Scripts > Read) with uploadSecretLink {"name": "${listName}"}`),
               accountId: String(params.accountId),
               script: String(params.script),
               cls: found.cls,
-              cursor: cursor || undefined
+              cursor: cursor || undefined,
+              namespaceId: namespace
             }),
           port,
           onlyChanged: !!params.onlyChanged,
@@ -6717,17 +6897,26 @@ export class CompanyApps {
       }
       if (outcome.add.done && r.kind !== "r2") this.storageChanged(a.name);
       if (outcome.error) throw new ImportError(outcome.error);
-      this.sql.exec("UPDATE app_import_job SET steps = steps + 1, errors_in_row = 0, next_at = ? WHERE id = ?", Date.now() + IMPORT_JOB_LIMITS.gapMs, r.id);
+      this.sql.exec("UPDATE app_import_job SET steps = steps + 1, errors_in_row = 0, attempts = 0, next_at = ? WHERE id = ?", Date.now() + IMPORT_JOB_LIMITS.gapMs, r.id);
       if (outcome.finished) setStatus("done", null);
     } catch (e) {
       const msg = String((e as Error)?.message || e).slice(0, 400);
-      // A token refused, a secret or a namespace missing: the founder fixes it
-      const pause = e instanceof JobPause || (e instanceof ImportError && /refused the token|No secret|has no Durable Object namespace|isn't the move kit/i.test(msg));
+      // A token refused, a secret, the kit or a namespace missing: the founder fixes it
+      const pause = e instanceof JobPause || (e instanceof ImportError && /refused the token|No secret|has no Durable Object namespace|isn't the move kit|move kit|firmkit-move|binding/i.test(msg));
       if (pause) {
+        this.sql.exec("UPDATE app_import_job SET attempts = 0 WHERE id = ?", r.id);
         setStatus("paused", msg);
       } else {
         const n = (Number(([...this.sql.exec("SELECT errors_in_row AS n FROM app_import_job WHERE id = ?", r.id)][0] as any)?.n) || 0) + 1;
-        this.sql.exec("UPDATE app_import_job SET errors_in_row = ?, last_error = ?, steps = steps + 1, next_at = ?, updated_at = ? WHERE id = ?", n, msg, Date.now() + retryDelayMs(n), stamp(), r.id);
+        const after = e instanceof JobRetry ? e.afterMs : 0;
+        this.sql.exec(
+          "UPDATE app_import_job SET errors_in_row = ?, attempts = 0, last_error = ?, steps = steps + 1, next_at = ?, updated_at = ? WHERE id = ?",
+          n,
+          msg,
+          Date.now() + Math.max(retryDelayMs(n), after),
+          stamp(),
+          r.id
+        );
         if (n >= IMPORT_JOB_LIMITS.retries) setStatus("paused", `${msg} (${n} times in a row)`);
       }
     } finally {
@@ -7150,26 +7339,28 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     }),
     importAppData: tool({
       description:
-        "Copy a Cloudflare Worker's data into its app here, one page per call (call again with the answer's cursor until done): a KV namespace's keys, values, metadata and expirations, or an R2 bucket's objects (into the app's files under r2/<bucket>/), " +
-        "for the binding of that name in the app's wrangler config (kv_namespaces, r2_buckets). from \"cloudflare\": the founder's own account, with a read-only API token the founder pastes with uploadSecretLink (secret CLOUDFLARE_IMPORT_TOKEN, or tokenSecret; never ask for it in chat; deleteSecret after), and accountId plus namespaceId (KV) or bucket (R2, default the config's bucket_name). " +
-        `KV values come as text (Cloudflare's bulk read has no binary: export binary values with base64 into a file). from \"file\" (KV only): a JSON document or company file in wrangler's \`kv bulk put\` format ([{key, value, expiration?, expiration_ttl?, metadata?, base64?}]), ${IMPORT_LIMITS.fileEntries} entries a call. ` +
-        "Existing keys and objects of the same name are replaced; nothing is deleted. Writes count as the app's usage. Import into production for a live app (preview has its own data). " +
-        "from \"durable-object\": a Durable Object binding's objects (their SQLite tables and storage keys), which Cloudflare can't read from outside: the old worker runs the move kit (call without exportUrl for the steps: npm i firmkit-move, a token on both sides, wrangler deploy), then each object named in objects (the names it gives idFromName) or ids (list: true lists them, with a Cloudflare token with Workers Scripts Read) is copied, emptied here first, and checked. " +
+        "Copy a Cloudflare Worker's data into its app here, for the binding of that name in the app's wrangler config: a KV namespace's keys, values, metadata and expirations, an R2 bucket's objects (into the app's files under r2/<bucket>/), or a Durable Object binding's objects (their SQLite tables and storage keys). " +
+        `Best: the move kit on the old worker (call with from "durable-object" without exportUrl for the steps: ${MOVE_KIT_INSTALL}, or ${MOVE_KIT_COPY}; a token on both sides; wrangler deploy). Then from "move-kit" with exportUrl copies an R2 bucket or KV namespace through the old worker's own binding as a job: no API token, no rate limit (kit 1.2 or later). ` +
+        "from \"durable-object\" (with exportUrl): each object named in objects (the names it gives idFromName) or ids (list: true lists them, with a Cloudflare token with Workers Scripts Read) is copied, emptied here first, and checked. " +
         "Final delta: setupDomain (move mode: the domain still reaches the old worker and may be the exportUrl), FIRMKIT_FREEZE on the old worker, then onlyChanged: true copies only objects whose data changed since their last import; then switch the domain. " +
         "An object here with data of its own (not imported, written by the app since, or the old worker has none) is never emptied unless replace: true; the answer lists what an import emptied (wiped). " +
-        "bulk: true (from cloudflare or durable-object): instead of pages, a job the platform runs by itself to the end, also after this chat (a step every few seconds; resumes after restarts; one per binding): for big data (an R2 bucket of thousands of objects, all of a Durable Object binding's objects: without objects it lists them on Cloudflare with accountId and script, a token with Workers Scripts Read in listTokenSecret, default CLOUDFLARE_IMPORT_TOKEN). " +
-        "The same call again shows it or resumes it where it stopped (paused: a token refused or missing, the files' size limit, too many errors in a row; lastError says why). {app, status: true}: the app's jobs (done, total, bytes, failed, per second, last error); {app, env, binding, cancel: true} stops one (what was copied stays). Pages without bulk wait while a job of the binding runs.",
+        "Without the kit: from \"cloudflare\", one page per call (call again with the answer's cursor until done), with a read-only API token the founder pastes with uploadSecretLink (secret CLOUDFLARE_IMPORT_TOKEN, or tokenSecret; never ask for it in chat; deleteSecret after), and accountId plus namespaceId (KV) or bucket (R2, default the config's bucket_name); KV values as text. " +
+        `from \"file\" (KV only): a JSON document or company file in wrangler's \`kv bulk put\` format ([{key, value, expiration?, expiration_ttl?, metadata?, base64?}]), ${IMPORT_LIMITS.fileEntries} entries a call. ` +
+        "Existing keys and objects of the same name are replaced; nothing is deleted. Writes count as the app's usage. Import into production for a live app (preview has its own data). " +
+        "bulk: true (from move-kit, which is always a job, cloudflare or durable-object): a job the platform runs by itself to the end, also after this chat (a step every few seconds; resumes after restarts; one per binding): for big data. Durable Objects without objects: listed on Cloudflare (accountId, script, a token with Workers Scripts Read in listTokenSecret, default CLOUDFLARE_IMPORT_TOKEN: a worker can't list its own objects). " +
+        "The same call again shows it or resumes it where it stopped (paused: a token refused or missing, the kit missing or too old, the files' size limit, too many errors in a row; lastError says why). An object the source doesn't give now is retried, never skipped. {app, status: true}: the app's jobs (done, total, bytes, failed with the first failures, per second, last error); with job: one job and up to 1,000 failures. " +
+        "A job done with failures says so (done-with-failures): {app, env, binding, retryFailed: true} copies its failed objects again. {app, env, binding, cancel: true} stops one (what was copied stays; Durable Objects copied in part are named). Pages without bulk wait while a job of the binding runs.",
       inputSchema: z.object({
         app: z.string().describe("App name"),
         env: z.enum(["preview", "production"]).optional().describe("Which environment's data (all calls but status)"),
         binding: z.string().optional().describe('The KV namespace, R2 bucket or Durable Object binding, e.g. "CACHE" (all calls but status; cancel without it: all the env\'s jobs)'),
-        from: z.enum(["cloudflare", "file", "durable-object"]).optional().describe("Where from (all calls but status and cancel)"),
+        from: z.enum(["move-kit", "cloudflare", "file", "durable-object"]).optional().describe("Where from (all calls but status, cancel and retryFailed)"),
         accountId: z.string().optional().describe("from cloudflare (and durable-object list): the account id (32 hex)"),
         namespaceId: z.string().optional().describe("from cloudflare, KV: the namespace id (32 hex)"),
         bucket: z.string().optional().describe("from cloudflare, R2: the bucket's name there (default: the config's bucket_name)"),
-        tokenSecret: z.string().optional().describe("The secret with the token (default CLOUDFLARE_IMPORT_TOKEN; durable-object: FIRMKIT_EXPORT_TOKEN, the move kit's; a second old worker in the company: its own, e.g. FIRMKIT_EXPORT_TOKEN_2)"),
+        tokenSecret: z.string().optional().describe("The secret with the token (cloudflare: default CLOUDFLARE_IMPORT_TOKEN; move-kit and durable-object: FIRMKIT_EXPORT_TOKEN, the move kit's; a second old worker in the company: its own, e.g. FIRMKIT_EXPORT_TOKEN_2)"),
         file: z.string().optional().describe("from file: the JSON file's path (a document or company file)"),
-        exportUrl: z.string().optional().describe("durable-object: the old worker's https address where the move kit runs"),
+        exportUrl: z.string().optional().describe("move-kit and durable-object: the old worker's https address where the move kit runs"),
         objects: z.array(z.string()).optional().describe(`durable-object: object names (as given to idFromName), at most ${DO_IMPORT_LIMITS.listObjects} (bulk: ${IMPORT_JOB_LIMITS.doNames.toLocaleString("en-US")})`),
         ids: z.array(z.string()).optional().describe("durable-object: object ids (64 hex) instead of names"),
         list: z.boolean().optional().describe("durable-object: list the binding's object ids on Cloudflare (with accountId and script)"),
@@ -7180,6 +7371,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         bulk: z.boolean().optional().describe("Start (or see, or resume) a job that imports all of it by itself"),
         listTokenSecret: z.string().optional().describe("durable-object bulk without objects: the secret with the Cloudflare token for the listing (default CLOUDFLARE_IMPORT_TOKEN)"),
         status: z.boolean().optional().describe("The app's bulk imports and where they are"),
+        job: z.string().optional().describe("status: this job only, with up to 1,000 of its failures"),
+        retryFailed: z.boolean().optional().describe("A job that copies the failed objects of the binding's last job again"),
         cancel: z.boolean().optional().describe("Stop the bulk import of env and binding")
       }),
       execute: async (input) => {
