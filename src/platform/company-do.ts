@@ -47,7 +47,7 @@ import {
   listRepos,
   type RepoCtx
 } from "../capabilities/git/repos";
-import { indexedApps, indexedRepos, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
+import { indexedApps, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, moveSecret, parseLevel, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
 import { socialPublisher } from "../capabilities/social/social";
@@ -85,8 +85,9 @@ export class CompanyDO extends DurableObject<Env> {
   private repoIndexWritten?: string | null;
   private repoIndexRun: Promise<unknown> = Promise.resolve();
 
-  /** The company's repo names and live apps to D1 when they changed
-   *  (repo-index.ts); force: written even when unchanged (the backfill). */
+  /** The company's repo names, live apps and website to D1 when they
+   *  changed (repo-index.ts); force: written even when unchanged (the
+   *  backfill). */
   private syncRepoIndex(force = false): Promise<{ repos: number; apps: number }> {
     const run = this.repoIndexRun.then(async () => {
       if (!this.env.DB) return { repos: 0, apps: 0 };
@@ -95,10 +96,11 @@ export class CompanyDO extends DurableObject<Env> {
       if (this.repoIndexWritten === undefined) this.repoIndexWritten = ((await this.ctx.storage.get("repoIndex")) as string | undefined) ?? null;
       const names = indexedRepos(this.ctx.storage.sql);
       const apps = indexedApps(this.ctx.storage.sql);
-      const key = repoIndexKey(names, apps);
+      const site = indexedSite(this.ctx.storage.sql);
+      const key = repoIndexKey(names, apps, site);
       const counts = { repos: names.length, apps: apps.length };
       if (!force && key === this.repoIndexWritten) return counts;
-      await writeRepoIndex(this.env.DB, companyId, names, apps);
+      await writeRepoIndex(this.env.DB, companyId, names, apps, site);
       this.repoIndexWritten = key;
       await this.ctx.storage.put("repoIndex", key);
       return counts;

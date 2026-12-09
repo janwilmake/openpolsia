@@ -333,6 +333,48 @@ await test("/dashboard: two sites on x and www.x, the www hosts on www apps (one
   assert.ok(!/>www|>shopper<|>cotwo</.test(row), row);
 });
 
+await test("/dashboard: the website only once deployed (its company_app row, repo-index.ts): none deployed, no entry; only a preview, dim to it; live (a static site on its own domain), as before; not indexed yet, shown", async () => {
+  const T = ' target="_blank" rel="noopener"';
+  const siteRow = (company: string, live: number | null) => {
+    main.prepare(`DELETE FROM company_app WHERE company_id = ? AND name = 'site'`).run(company);
+    if (live !== null) main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES (?, 'site', ?)`).run(company, live);
+  };
+  const betaRow = (html: string) => html.slice(html.indexOf('<a class="name" href="/dashboard/c3">'), html.indexOf("</li>", html.indexOf('<a class="name" href="/dashboard/c3">')));
+  const acmeRow = (html: string) => html.slice(html.indexOf('<a class="name" href="/dashboard/c1">'), html.indexOf("</li>", html.indexOf('<a class="name" href="/dashboard/c1">')));
+  try {
+    // Not indexed yet (no row): shown, live
+    let html = (await page("/dashboard")).html;
+    assert.ok(betaRow(html).includes(`<a href="https://beta.firmkit.cloud"${T}>site</a>`), betaRow(html));
+    assert.ok((await page("/dashboard/c3")).html.includes(">website<"));
+    // None deployed (its address says "Not live yet"): no entry, no website address
+    siteRow("c3", -1);
+    html = (await page("/dashboard")).html;
+    assert.ok(!betaRow(html).includes("beta.firmkit.cloud") && !betaRow(html).includes(">site</a>"), betaRow(html));
+    const pageC3 = (await page("/dashboard/c3")).html;
+    assert.ok(!pageC3.includes(">website<") && !pageC3.includes("beta.firmkit.cloud</a>"), "no website address on its page");
+    assert.ok(!pageC3.includes("<h2>Apps</h2>"), "the website's row isn't an app");
+    // Only a preview: dim, to its preview
+    siteRow("c3", 0);
+    html = (await page("/dashboard")).html;
+    assert.ok(betaRow(html).includes('<a class="dim" title="Preview" href="/dashboard/app/c3/site/preview">site</a>'), betaRow(html));
+    assert.ok(!(await page("/dashboard/c3")).html.includes(">website<"));
+    // Live (a static website on its own domain): the domain links to it as before, not "No live app"
+    siteRow("c1", 1);
+    html = (await page("/dashboard")).html;
+    assert.ok(acmeRow(html).includes(`<span><a href="https://www.acme.test"${T}>acme.test</a><a class="ri" href="https://openpolsia.com/repo/acme/site"`), acmeRow(html));
+    assert.ok(!acmeRow(html).includes("No live app"), acmeRow(html));
+    assert.ok(!acmeRow(html).includes(">site</a>"), "the website's row isn't an app of its own");
+    assert.ok((await page("/dashboard/c1")).html.includes(">website<"));
+    // None deployed but an own domain on it: that domain dim (No live app)
+    siteRow("c1", -1);
+    html = (await page("/dashboard")).html;
+    assert.ok(acmeRow(html).includes('<a class="dim" href="/dashboard/c1" title="No live app">acme.test</a>'), acmeRow(html));
+  } finally {
+    siteRow("c1", null);
+    siteRow("c3", null);
+  }
+});
+
 await test("/dashboard with no companies: one line and Add to Claude with the Code tab hint", () => {
   const html = dashboardHTML({ email: "x@example.com", companies: [] });
   assert.match(html, /None yet\. Start one in Claude\./);
@@ -994,11 +1036,11 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
   await settle();
   assert.deepEqual(rows(), ["alpha", "zeta"]);
   assert.deepEqual(q(`SELECT name, app FROM company_repo WHERE company_id = 'r1' ORDER BY name`), [{ name: "alpha", app: null }, { name: "zeta", app: "crm" }], "each repo with the app whose folder it mirrors");
-  assert.deepEqual(apps(), ["beta", "crm", "pipeline", "www"], "no draft without a version, no turned-off app, not the website");
+  assert.deepEqual(apps(), ["beta", "crm", "pipeline", "site", "www"], "no draft without a version, no turned-off app; the website on its own row");
   assert.deepEqual(
     q(`SELECT name, live FROM company_app WHERE company_id = 'r1' ORDER BY name`).map((r) => [r.name, r.live]),
-    [["beta", 0], ["crm", 1], ["pipeline", 1], ["www", 2]],
-    "beta: only a preview; www: a redirect"
+    [["beta", 0], ["crm", 1], ["pipeline", 1], ["site", 1], ["www", 2]],
+    "beta: only a preview; www: a redirect; site: the live website"
   );
   // Unchanged: no D1 write
   const batch = DB.batch;
@@ -1018,16 +1060,47 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
     await doReq(d, "/nothing-here", "GET");
     await settle();
     assert.equal(batches, 2);
-    assert.deepEqual(apps(), ["beta", "pipeline", "www"]);
+    assert.deepEqual(apps(), ["beta", "pipeline", "site", "www"]);
     assert.deepEqual(q(`SELECT name, app FROM company_repo WHERE company_id = 'r1' ORDER BY name`), [{ name: "alpha", app: null }]);
+    // The website: only a preview (0), none (-1: its address says Not live
+    // yet), turned off (-1)
+    const site = () => q(`SELECT live FROM company_app WHERE company_id = 'r1' AND name = 'site'`).map((r) => r.live);
+    st.sql.exec("UPDATE app SET production_version = NULL, preview_version = 'p1' WHERE name = 'site'");
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 3);
+    assert.deepEqual(site(), [0]);
+    st.sql.exec("DELETE FROM app WHERE name = 'site'");
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 4);
+    assert.deepEqual(site(), [-1], "no website: a row that says so");
+    assert.deepEqual(apps(), ["beta", "pipeline", "site", "www"]);
+    app("site", true, true);
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 4, "turned off is none too: unchanged");
+    st.sql.exec("DELETE FROM app WHERE name = 'site'");
+    app("site", true);
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 5);
+    assert.deepEqual(site(), [1]);
     // A fresh instance reads what was written last: no write
     const fresh = makeDO(st);
     await doReq(fresh.d, "/nothing-here", "GET");
     while (fresh.waits.length) await Promise.all(fresh.waits.splice(0));
-    assert.equal(batches, 2);
+    assert.equal(batches, 5);
+    // One written before the website was indexed: written once more
+    const old = (st.kv.get("repoIndex") as string).replace(/\n\nsite:.*$/, "").replace("apps4:", "apps3:");
+    await st.put({ repoIndex: old });
+    const older = makeDO(st);
+    await doReq(older.d, "/nothing-here", "GET");
+    while (older.waits.length) await Promise.all(older.waits.splice(0));
+    assert.equal(batches, 6, "an index from before the website's row: written again");
     // The admin's backfill writes it anyway
     assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1, apps: 3 });
-    assert.equal(batches, 3);
+    assert.equal(batches, 7);
   } finally {
     (DB as any).batch = batch;
   }
