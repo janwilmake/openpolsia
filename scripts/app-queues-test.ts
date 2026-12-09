@@ -530,6 +530,9 @@ await test("a delivery that never ended (the consumer restarted) counts as a fai
 
 await test("the company's objects full: sends are refused; deliveries and their bookkeeping (lease, retries, deletes) go on", async () => {
   const t = await deployed();
+  // Paid companies have no total (billed per MB-day): a finite one here
+  const total = APP_OBJECT_LIMITS.paid.total;
+  (APP_OBJECT_LIMITS.paid as any).total = 50 * 1024 * 1024 * 1024;
   try {
     await t.req("/modes?m=ok,ok");
     const full = (on: boolean) => t.c.sql.exec("UPDATE app_object SET bytes = ? WHERE app = 'demo' AND cls = ?", on ? 60 * 1024 * 1024 * 1024 : 0, QUEUE_CLASS);
@@ -553,6 +556,7 @@ await test("the company's objects full: sends are refused; deliveries and their 
     assert.equal(t.rows().length, 0);
     assert.deepEqual((await t.req("/seen")).json.map((s: any) => s.attempts), [2, 2]);
   } finally {
+    (APP_OBJECT_LIMITS.paid as any).total = total;
     t.cleanup();
   }
 });

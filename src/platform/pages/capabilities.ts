@@ -94,7 +94,7 @@ export const CAPABILITIES: Capability[] = [
         "<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->With a card<!--/if:v3-->",
         "Up to 10 apps besides the website, with code, a database and scheduled jobs; <!--if:plan-->{{INCLUDED_USD}} of apps' use a month included<!--/if:plan--><!--if:v3-->usage above the free amount at cost + 10%, no monthly fee<!--/if:v3-->"
       ],
-      ["Files", "<!--if:plan-->100 MB on Free, 1 GB on the Company plan<!--/if:plan--><!--if:v3-->100 MB without a card, 1 GB with one<!--/if:v3-->"],
+      ["Files", "<!--if:plan-->100 MB on Free; on the Company plan no fixed limit, storage billed per MB per day<!--/if:plan--><!--if:v3-->100 MB without a card; with one no fixed limit, storage billed per MB per day at cost + 10%<!--/if:v3-->"],
       ["Analytics", "Cookie-free visitor stats on every website"]
     ],
     faq: [

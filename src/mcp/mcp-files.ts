@@ -1,6 +1,6 @@
 // Company files (R2, files.ts) for outside agents (MCP), as the founder has
 // them on the dashboard's Files box: listFiles (the company's files and an
-// app's files, with the quota), fileLink (a download link the founder or
+// app's files, with the bytes they use), fileLink (a download link the founder or
 // the agent's shell opens), copyFile and deleteFile. Uploads are
 // uploadLink's (mcp-upload.ts).
 //
@@ -35,7 +35,7 @@
 // download: never runs as a page).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { FILE_QUOTA_BYTES, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
+import { fileQuotaBytes, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
 import { addTrash, newDeleteBudget, spendDeletes, trashDocuments } from "../platform/trash";
 import { companyWithRole } from "../platform/members";
 import { markMcpDocuments, newTitleError } from "../platform/doc-store";
@@ -164,7 +164,7 @@ export function mcpFileTools(ctx: ToolContext) {
   return {
     listFiles: tool({
       description:
-        "List what is in a folder: its documents (text, and images uploaded as documents: path, id, kind, size; readFile reads one by id) and its files (larger or binary ones such as PDF, zip, video: path, size, type), with the subfolders; an app's files with apps/<app>/<env>/ (env preview or production); the company's quota. " +
+        "List what is in a folder: its documents (text, and images uploaded as documents: path, id, kind, size; readFile reads one by id) and its files (larger or binary ones such as PDF, zip, video: path, size, type), with the subfolders; an app's files with apps/<app>/<env>/ (env preview or production); the bytes the company's files use (a limit only without a card; with one, storage is billed per MB per day). " +
         "The paths work in payload.media, copyFile and deleteFile; fileLink downloads a file.",
       inputSchema: z.object({
         folder: z.string().default("").describe('A folder ending in "/", "" for the top, or apps/<app>/production/ for a live app\'s files'),
@@ -197,7 +197,13 @@ export function mcpFileTools(ctx: ToolContext) {
         }
         const tier: FilesTier = ctx.paidSubscriber ? "paid" : "free";
         const { folder: _f, ...rest } = out;
-        return withDocs({ ...rest, usedBytes: await usedBytes(ctx.db, ctx.companyId), quotaBytes: FILE_QUOTA_BYTES[tier] });
+        const quota = fileQuotaBytes(tier);
+        return withDocs({
+          ...rest,
+          usedBytes: await usedBytes(ctx.db, ctx.companyId),
+          // Free: a fixed limit. Paid: none, billed per MB-day (usage.ts)
+          ...(quota !== null ? { quotaBytes: quota } : { storage: "No fixed limit: files are billed per MB per day they are held, from the usage (appUsage)." })
+        });
       }
     }),
     fileLink: tool({
@@ -272,7 +278,7 @@ export function mcpFileTools(ctx: ToolContext) {
     }),
     deleteFile: tool({
       description:
-        "Delete one company file, app file or document by its path (as listFiles shows it): it goes to the trash for 7 days (a file still counts in the quota until then); restoreFromTrash puts it back. The live app's own files are its data: delete one only when the founder asked.",
+        "Delete one company file, app file or document by its path (as listFiles shows it): it goes to the trash for 7 days (a file still counts, and is billed as storage, until then); restoreFromTrash puts it back. The live app's own files are its data: delete one only when the founder asked.",
       inputSchema: z.object({ path: z.string().describe('e.g. "posts/test-image.png", "reports/q3.pdf" or "apps/shop/preview/old.zip"') }),
       execute: async ({ path }) => {
         const p = String(path || "").trim().replace(/^\/+/, "");

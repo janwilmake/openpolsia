@@ -33,7 +33,8 @@ import {
   reconcileFileUsage,
   sweepFileCleanups,
   usedBytes,
-  FILE_QUOTA_BYTES,
+  FILE_FREE_BYTES,
+  fileQuotaBytes,
   FILE_DAILY_OPS,
   MAX_FILE_BYTES,
   FILES_API_PATH
@@ -265,19 +266,43 @@ await shopPreview.delete("a.txt");
 ok((await usedBytes(db, "c1")) === sum(), "deleting gives the bytes back");
 // Near the quota (free: 100 MB)
 const freeCo = scoped({ kind: "company" }, "c2", "free");
-db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c2/files/filler', 'c2', ?, 'x', ?)").run(FILE_QUOTA_BYTES.free - 10, new Date().toISOString());
+db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c2/files/filler', 'c2', ?, 'x', ?)").run(FILE_FREE_BYTES - 10, new Date().toISOString());
 await throws(() => freeCo.put("a.bin", new Uint8Array(20)), /over 100 MB/, "a put over the quota is refused", 507);
 try {
   await freeCo.put("a.bin", new Uint8Array(20));
 } catch (e) {
   ok((e as FilesError).paywall === "storage", "the free plan's quota is a paywall (paywall.ts: the MCP answer carries the trial offer)");
 }
-ok(!r2.objects.has("c2/files/a.bin") && (await usedBytes(db, "c2")) === FILE_QUOTA_BYTES.free - 10, "nothing stored, usage unchanged");
+ok(!r2.objects.has("c2/files/a.bin") && (await usedBytes(db, "c2")) === FILE_FREE_BYTES - 10, "nothing stored, usage unchanged");
 await freeCo.put("a.bin", new Uint8Array(10));
-ok((await usedBytes(db, "c2")) === FILE_QUOTA_BYTES.free, "a put that fits exactly is stored");
+ok((await usedBytes(db, "c2")) === FILE_FREE_BYTES, "a put that fits exactly is stored");
 await freeCo.put("a.bin", new Uint8Array(4));
-ok((await usedBytes(db, "c2")) === FILE_QUOTA_BYTES.free - 6, "a smaller replacement frees space even when full");
-ok(FILE_QUOTA_BYTES.paid === 1024 * MB && FILE_QUOTA_BYTES.free === 100 * MB, "quota: 1 GB paid, 100 MB free");
+ok((await usedBytes(db, "c2")) === FILE_FREE_BYTES - 6, "a smaller replacement frees space even when full");
+ok(fileQuotaBytes("paid") === null && fileQuotaBytes("free") === 100 * MB && FILE_FREE_BYTES === 100 * MB, "no fixed limit when paid (billed per MB-day), 100 MB free");
+// Paid: past the old 1 GB, stored (billed per MB-day); while the month's
+// budget has stopped the apps (company_usage budget_stopped, mirrored by the
+// company DO) the files can't grow, a smaller replacement still works
+const paidCo = scoped({ kind: "company" }, "c1", "paid");
+db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c1/files/big-filler', 'c1', ?, 'x', ?)").run(2048 * MB, new Date().toISOString());
+await paidCo.put("past-1gb.bin", new Uint8Array(20));
+ok(r2.objects.has("c1/files/past-1gb.bin"), "a paid company stores past the old 1 GB");
+db.raw.exec("CREATE TABLE IF NOT EXISTS company_usage (company_id TEXT NOT NULL, month TEXT NOT NULL, app TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (company_id, month, app, metric))");
+const month = new Date().toISOString().slice(0, 7);
+db.raw.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount, updated_at) VALUES ('c1', ?, '', 'budget_stopped', 1, ?)").run(month, new Date().toISOString());
+await throws(() => paidCo.put("more.bin", new Uint8Array(20)), /monthly budget is used/, "budget stopped: a new file is refused", 507);
+await throws(() => paidCo.put("past-1gb.bin", new Uint8Array(30)), /monthly budget is used/, "budget stopped: a larger replacement is refused", 507);
+await paidCo.put("past-1gb.bin", new Uint8Array(5));
+ok(r2.objects.get("c1/files/past-1gb.bin")!.bytes.byteLength === 5, "budget stopped: a smaller replacement works");
+db.raw.prepare("UPDATE company_usage SET amount = 0 WHERE company_id = 'c1' AND metric = 'budget_stopped'").run();
+await paidCo.put("more.bin", new Uint8Array(20));
+ok(r2.objects.has("c1/files/more.bin"), "the budget back: files grow again");
+db.raw.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount, updated_at) VALUES ('c1', '2000-01', '', 'budget_stopped', 1, ?)").run(new Date().toISOString());
+await paidCo.put("more2.bin", new Uint8Array(1));
+ok(r2.objects.has("c1/files/more2.bin"), "an old month's stop doesn't count");
+await paidCo.delete("past-1gb.bin");
+await paidCo.delete("more.bin");
+await paidCo.delete("more2.bin");
+db.raw.prepare("DELETE FROM file_object WHERE key = 'c1/files/big-filler'").run();
 r2.failPut = true;
 await throws(() => shopPreview.put("down.txt", "abc"), /couldn't be stored/, "an R2 failure is reported", 500);
 r2.failPut = false;

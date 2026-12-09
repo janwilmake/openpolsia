@@ -312,6 +312,11 @@ await test("CompanyApps: at $10 the wallet holds more as it is used; empty, the 
     assert.equal(mirrored.cap_usd, 10);
     assert.ok(Math.abs(mirrored.wallet_usd - heldNow / M) < 1e-6, "the wallet's part as booked");
     assert.ok(Math.abs(mirrored.counted_usd - 16.5) < 0.01, String(mirrored.counted_usd));
+    // The budget's stop, for the edge (files.ts: a paid company's files don't grow while set)
+    assert.equal(mirrored.budget_stopped, 1);
+    // The company's own database is metered as its storage (app "")
+    const own = c.sql.exec("SELECT bytes FROM usage_storage WHERE kind = 'sqlite' AND app = ''").toArray() as any[];
+    assert.ok(own.length === 1 && own[0].bytes > 0, JSON.stringify(own));
     // A month over: booked a last time, closed after WALLET.closeDays
     const month = monthOf(Date.now());
     const next = Date.parse(month + "-01T00:00:00Z") + 40 * 86400_000;

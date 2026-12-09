@@ -138,7 +138,12 @@ import {
   lastReconciledAt,
   type DayAmounts,
   type CloudAnswer,
-  type UsageStatus
+  type UsageStatus,
+  BUDGET_STOPPED_METRIC,
+  COMPANY_STORAGE_APP,
+  STORAGE_METRICS,
+  MB_DAY_BYTE_MS,
+  mbDays
 } from "../../platform/usage";
 import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
@@ -1757,6 +1762,17 @@ export class CompanyApps {
     }
   }
 
+  /** The company DO's own database size (SqlStorage.databaseSize), as the
+   *  company's storage (app ""): from the first mirror on, like an app's. */
+  private noteCompanyStorage(now = Date.now()) {
+    try {
+      const bytes = Number((this.sql as { databaseSize?: number }).databaseSize);
+      if (Number.isFinite(bytes) && bytes >= 0) this.usage.noteStorage("sqlite", COMPANY_STORAGE_APP, bytes, now);
+    } catch (e) {
+      console.error("apps: company storage not noted", String(e).slice(0, 200));
+    }
+  }
+
   /** An app's storage changed (a size report, a delete). */
   private storageChanged(name: string) {
     try {
@@ -1867,13 +1883,18 @@ export class CompanyApps {
     this.mirroredAt = Date.now();
     try {
       const tier = await this.tier();
+      // The company's own database (documents, trash, email, versions,
+      // logs, analytics...) is storage too: billed like the apps' (app "")
+      this.noteCompanyStorage();
       const st = await this.usageStatus(true);
       const now = Date.now();
       await mirrorUsage(db, await this.o.companyId(), this.usage, tier, now, this.raiseAllowed(tier), {
         counted_usd: st.cost,
         // Our 10% above the included amount (builder-share.ts reads it)
         markup_usd: st.markup,
-        ...(st.wallet ? { wallet_usd: st.wallet.used } : {})
+        ...(st.wallet ? { wallet_usd: st.wallet.used } : {}),
+        // The edge (files.ts) refuses to grow a paid company's files while set
+        [BUDGET_STOPPED_METRIC]: st.stop ? 1 : 0
       });
       // What the wallet paid, to its ledger (once a day; wallet.ts)
       await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), st.included);
@@ -2091,6 +2112,7 @@ export class CompanyApps {
   /** appUsage: this month's cost and budget, for the AI. */
   async usageReport(): Promise<Record<string, unknown>> {
     const s = await this.usageStatus(true);
+    const perMbDay = (m: "storage_byte_ms" | "r2_byte_ms") => `$${(USAGE_PRICES[m] * MB_DAY_BYTE_MS).toPrecision(2)}`;
     const unit: Record<string, string> = {
       requests: "$0.30 per million visits",
       cpu_ms: "$0.02 per million CPU ms",
@@ -2099,9 +2121,9 @@ export class CompanyApps {
       do_ms: "$12.50 per million GB-s (128 MB per object)",
       rows_read: "$0.001 per million rows",
       rows_written: "$1.00 per million rows",
-      storage_byte_ms: "$0.20 per GB-month",
+      storage_byte_ms: `$0.20 per GB-month (${perMbDay("storage_byte_ms")} per MB-day)`,
       fetches: "about 1 ms of CPU each",
-      r2_byte_ms: "$0.015 per GB-month",
+      r2_byte_ms: `$0.015 per GB-month (${perMbDay("r2_byte_ms")} per MB-day)`,
       r2_class_a: "$4.50 per million",
       r2_class_b: "$0.36 per million",
       ai_neurons: "$0.011 per 1,000 neurons",
@@ -2112,8 +2134,9 @@ export class CompanyApps {
       meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per minute per person`,
       meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
     };
+    // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms
     const amount = (m: string, n: number) =>
-      m === "storage_byte_ms" || m === "r2_byte_ms" ? `${(n / 1e9 / (30 * 86400_000)).toFixed(4)} GB-months` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
+      STORAGE_METRICS.has(m) ? `${mbDays(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB-days` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
     // From USAGE_MARKUP_FROM on: above the included amount, cost + 10%
     const markupOn = monthMarkedUp(s.month, this.usage.markupFrom);
     return {
@@ -2127,11 +2150,12 @@ export class CompanyApps {
       reached: s.reached,
       ...(s.stop ? { stoppedBy: STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
-      apps: s.apps.slice(0, 20).map((a) => ({ app: a.app, cost: usd(a.usd) })),
+      apps: s.apps.slice(0, 20).map((a) => ({ app: a.app === COMPANY_STORAGE_APP ? "(the company: its files and its documents, email and other data)" : a.app, cost: usd(a.usd) })),
       uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
       ...(s.cloudCost !== null ? { costByCloudflare: usd(s.cloudCost), costByOpenPolsia: usd(s.ourCost), cloudflareThrough: s.cloudThrough } : {}),
       note:
         "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
+        "Storage (apps' databases, the company's documents and data, files) is billed per MB and day it is held; there is no fixed storage limit with a card. " +
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
         (s.wallet

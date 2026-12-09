@@ -22,13 +22,20 @@
 //   dashboard's own files route went in step 9 of research/mcp-only.md
 // Nothing is public: an app serves a file itself if it wants to.
 //
-// Limits: MAX_FILE_BYTES per file, FILE_QUOTA_BYTES per company (all its
-// files and apps' files: one D1 file_object row per file, see Usage below),
-// FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts).
+// Limits: MAX_FILE_BYTES per file; FILE_FREE_BYTES per company without a
+// card (all its files and apps' files: one D1 file_object row per file, see
+// Usage below); FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts).
+// A paid company (the card gate) has no fixed limit: its files are billed
+// per byte and day from the wallet (usage.ts r2_byte_ms, Jan 9 Dec 2026:
+// "all storage should be billed per mb per day, using the wallet"). Only
+// while its monthly budget has stopped its apps (included amount used and
+// the wallet empty, paused or at its cap) a write that grows its files is
+// refused; replacing with smaller files and deleting always work, and
+// nothing is ever deleted for it.
 //
 // Trash (trash.ts): a file the AI deletes (DELETE on the files API) is
 // moved to <companyId>/trash/<trash id> and kept for TRASH_DAYS, still
-// counted in the quota; restoring moves it back (to "name (2).ext" when
+// counted (and billed) until then; restoring moves it back (to "name (2).ext" when
 // the path was taken meanwhile), purging deletes it. The founder's delete
 // on the dashboard and an app's own env.FILES.delete are immediate.
 //
@@ -40,6 +47,7 @@
 import { reserveDailyLimit } from "../../platform/caps";
 import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { readCapped } from "../../platform/net-guard";
+import { BUDGET_STOPPED_METRIC } from "../../platform/usage";
 import type { TrashHandler } from "../../platform/trash";
 
 const MB = 1024 * 1024;
@@ -47,8 +55,25 @@ const MB = 1024 * 1024;
 export const FILES_API_PATH = "/api/files";
 /** One file. (Cloudflare's own request limit is also 100 MB per upload.) */
 export const MAX_FILE_BYTES = 100 * MB;
-/** All files of a company together (company files and its apps' files). */
-export const FILE_QUOTA_BYTES = { free: 100 * MB, paid: 1024 * MB } as const;
+/** All files of a company without a card together (company files and its
+ *  apps' files). A paid company has no fixed limit (billed per MB-day). */
+export const FILE_FREE_BYTES = 100 * MB;
+/** The limit for a tier: null when there is none (paid: billed by use). */
+export const fileQuotaBytes = (tier: FilesTier): number | null => (tier === "paid" ? null : FILE_FREE_BYTES);
+/** The month's budget stop as the company DO last mirrored it to D1
+ *  (company_usage, metric BUDGET_STOPPED_METRIC, usage.ts mirrorUsage). */
+export async function budgetStopped(db: D1Database, companyId: string, now = Date.now()): Promise<boolean> {
+  try {
+    const month = new Date(now).toISOString().slice(0, 7);
+    const row = await db
+      .prepare("SELECT amount FROM company_usage WHERE company_id = ? AND month = ? AND app = '' AND metric = ?")
+      .bind(companyId, month, BUDGET_STOPPED_METRIC)
+      .first<{ amount: number }>();
+    return Number(row?.amount) > 0;
+  } catch {
+    return false;
+  }
+}
 /** Per company per UTC day: reads (get, head, list) and writes (put, delete). */
 export const FILE_DAILY_OPS = {
   free: { read: 1_000, write: 200 },
@@ -216,10 +241,24 @@ interface Reservation {
 
 /** Count `size` bytes for this key (replacing what it counted before), if
  *  the company stays within its quota. A smaller replacement always fits.
- *  Null: over the quota. Throws when D1 fails (writes stop then). */
-async function reserveObject(db: D1Database, companyId: string, key: string, size: number, quota: number): Promise<Reservation | null> {
+ *  Null: over the quota. Throws when D1 fails (writes stop then). quota
+ *  null: no limit (a paid company, billed per MB-day): the row is written
+ *  without summing the company's files, so a put costs the same with 10 or
+ *  650,000 files (bulk imports). */
+async function reserveObject(db: D1Database, companyId: string, key: string, size: number, quota: number | null): Promise<Reservation | null> {
   const old = await db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key).first<{ size: number; ver: string }>();
   const ver = newVer();
+  if (quota === null) {
+    const row = await db
+      .prepare(
+        `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at
+         RETURNING ver`
+      )
+      .bind(key, companyId, size, ver, new Date().toISOString())
+      .first<{ ver: string }>();
+    return row ? { key, ver, old: old ? { size: Number(old.size), ver: String(old.ver) } : null } : null;
+  }
   const row = await db
     .prepare(
       `INSERT INTO file_object (key, company_id, size, ver, updated_at)
@@ -453,7 +492,12 @@ export class ScopedFiles {
     const b = toBody(body, options?.size);
     if (b.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
     await this.op("write");
-    const quota = FILE_QUOTA_BYTES[this.o.tier];
+    // Free: the fixed limit. Paid: none (billed per MB-day), except that
+    // while the budget has stopped the apps the files can't grow
+    const fixed = fileQuotaBytes(this.o.tier);
+    const stopped = fixed === null && (await budgetStopped(this.o.db, this.o.companyId));
+    // (no limit: null, reserveObject then sums nothing)
+    const quota = fixed !== null ? fixed : stopped ? await usedBytes(this.o.db, this.o.companyId) : null;
     const cancel = () => {
       if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
     };
@@ -469,7 +513,9 @@ export class ScopedFiles {
       cancel();
       throw new FilesError(
         507,
-        `The files of this company would be over ${sizeLabel(quota)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
+        stopped
+          ? "This company's monthly budget is used (included amount, then the wallet: empty, paused or at its monthly cap), so its files can't grow now: the founder tops up the wallet or raises the cap (wallet), or delete files first. Nothing is deleted."
+          : `The files of this company would be over ${sizeLabel(quota ?? 0)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
         this.o.tier === "paid" ? undefined : "storage"
       );
     }
@@ -710,7 +756,7 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
         return json(200, {
           deleted: trashedFileName(moved),
           trashed: [{ id: item.id, line: item.line }],
-          note: `In the trash until ${item.purgeAt.slice(0, 10)} (it still counts toward the files quota until then); restoreFromTrash {id: "${item.id}"} puts it back.`
+          note: `In the trash until ${item.purgeAt.slice(0, 10)} (it still counts toward the company's files, and their storage, until then); restoreFromTrash {id: "${item.id}"} puts it back.`
         });
       }
       const deleted = await files.delete(t.path);

@@ -463,8 +463,17 @@ await test("a script's proof is per object: a preview run on Room r1 doesn't let
   }
 });
 
+await test("paid companies have no total: storage is billed per MB-day", () => {
+  assert.equal(APP_OBJECT_LIMITS.paid.total, Number.POSITIVE_INFINITY);
+  assert.equal(APP_OBJECT_LIMITS.free.total, 10 * 1024 * 1024);
+});
+
 await test("the company's total: past it the objects are \"full\" (only deleting works, also through RPC), no new objects; read-only objects on the free plan refuse writes through RPC too", async () => {
   const t = await setup();
+  // Paid companies have no total (storage is billed per MB-day): the
+  // mechanism, with a finite total for this test
+  const total = APP_OBJECT_LIMITS.paid.total;
+  (APP_OBJECT_LIMITS.paid as any).total = 50 * 1024 * 1024 * 1024;
   try {
     await t.text("/room/r1?who=a", "preview", { method: "POST" });
     const app = t.c.sql.exec("SELECT created_at FROM app WHERE name = 'objs'").toArray()[0] as any;
@@ -485,6 +494,7 @@ await test("the company's total: past it the objects are \"full\" (only deleting
     await assert.rejects(room.call({ ...spec, cls: "Room", name: "r1", tier: "free" }, "join", ["c"]), /read-only/);
     assert.equal(await room.call({ ...spec, cls: "Room", name: "r1", tier: "paid" }, "join", ["c"]), 2, "paid again: writes work");
   } finally {
+    (APP_OBJECT_LIMITS.paid as any).total = total;
     t.c.cleanup();
   }
 });

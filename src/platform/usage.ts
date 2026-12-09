@@ -23,8 +23,15 @@
 //   rowsWritten) and the key-value API's writes, summed in the wrapper and
 //   sent with each answer.
 // - storage_byte_ms, r2_byte_ms: the size of the company's objects (their
-//   size reports) and of its files in R2 (file_object in D1), integrated
-//   over time: GB-month pro rata.
+//   size reports), of the company's own database (the company DO: its
+//   documents and their history, the trash, email, apps' versions and
+//   logs, analytics, sign-ups; app "", taken with each mirror) and of its
+//   files in R2 (file_object in D1, also app ""), integrated over time:
+//   billed per byte and millisecond, shown per MB-day (Jan, 9 Dec 2026:
+//   "all storage should be billed per mb per day, using the wallet"). No
+//   fixed storage limit for paid companies; the budget stop applies
+//   (files.ts, apps.ts objectsFull). Git repos (Cloudflare Artifacts)
+//   aren't metered: Artifacts reports no size.
 // - emails: each email Resend sent for an app (app-mail.ts, in the company
 //   DO), $1 per 1,000.
 // - fetches, r2_class_a, r2_class_b: counted where they happen, outside
@@ -94,6 +101,19 @@ export type UsageAmounts = Partial<Record<UsageMetric, number>>;
 const GB = 1e9;
 /** A month for storage pro rata: 30 days. */
 export const MONTH_MS = 30 * 86400_000;
+/** One MB held for one day, in byte-ms (storage is shown per MB-day). */
+export const MB_DAY_BYTE_MS = 1e6 * 86400_000;
+/** Storage metrics (byte-ms) */
+export const STORAGE_METRICS: ReadonlySet<string> = new Set(["storage_byte_ms", "r2_byte_ms"]);
+/** A storage amount (byte-ms) as MB-days. */
+export const mbDays = (byteMs: number): number => (Number(byteMs) || 0) / MB_DAY_BYTE_MS;
+/** company_usage's metric (app "") that says the month's budget has
+ *  stopped the company's apps (1) or not (0): mirrored with the usage, so
+ *  the edge (files.ts) refuses to grow a paid company's files while it is
+ *  set. Not a usage metric. */
+export const BUDGET_STOPPED_METRIC = "budget_stopped";
+/** The "app" of the company's own storage (its files, its database). */
+export const COMPANY_STORAGE_APP = "";
 /** Durable Objects are billed at 128 MB each. */
 const DO_GB = 0.125;
 
