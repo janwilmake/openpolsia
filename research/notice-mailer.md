@@ -6,10 +6,12 @@
 
 ## Terms versions
 
-- `terms_version`: one row per published version: an id (a date, `2027-02-01`), when it takes effect, the SHA-256 of `/terms` and `/privacy` as rendered for OpenPolsia, a note, and a link to its text. Versions never change; a new text is a new id.
+**The rule** (Jan, 9 Dec 2026): small edits (clarifications, a new sign-in option, anything not worse for users) go straight onto the live pages (and a scheduled version's pages) with a new "Last updated"; no version, no publish, git history is the archive. A version with a notice only for a change worse for users (fees, fewer rights, new data use). A version can be published again in place while nothing was sent (no user notified or accepted, no notice email claimed for it); after that it is locked.
+
+- `terms_version`: one row per published version: an id (a date, `2027-02-01`), when it takes effect, the SHA-256 of `/terms` and `/privacy` as rendered for OpenPolsia, a note, and a link to its text. Locked once sent or accepted; a change after that is a new id.
 - Publish: `scripts/opadmin.sh post /admin/api/terms '{"id":"2026-12-08","effectiveAt":"2026-12-08T00:00:00Z","url":"/terms"}'` hashes the live pages. A version that isn't live yet: add `"texts":{"terms":"…","privacy":"…"}` and a `url` where people can read it.
-- A version written ahead: its pages in `public/terms-<id>.html` and `public/privacy-<id>.html`, listed in `SCHEDULED_VERSIONS` (`terms-versions.ts`) with its date. Readable at `/terms/<id>` and `/privacy/<id>` (both brands) at once; `/terms` and `/privacy` serve them from the date. Its pages hold only the text for that date (no plan or fee-bracket blocks, the dates written out), so they render the same before and after. Publish it with `texts` = the two pages as `https://openpolsia.com/terms/<id>` and `/privacy/<id>` serve them, `url` = `/terms/<id>`: from the date `live.matchesInForce` is true.
-- `GET /admin/api/terms`: the versions, the one in force, whether the live pages still match it (`live.matchesInForce`: false means someone changed the text without publishing a version), and per version how many users accepted, were notified, and kept using the service after the date.
+- A version written ahead: its pages in `public/terms-<id>.html` and `public/privacy-<id>.html`, listed in `SCHEDULED_VERSIONS` (`terms-versions.ts`) with its date. Readable at `/terms/<id>` and `/privacy/<id>` (both brands) at once; `/terms` and `/privacy` serve them from the date. Its pages hold only the text for that date (no plan or fee-bracket blocks, the dates written out), so they render the same before and after. Publish it with `texts` = the two pages as `https://openpolsia.com/terms/<id>` and `/privacy/<id>` serve them, `url` = `/terms/<id>`. Edited before anything was sent: publish it again the same way.
+- `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
   - **accepted, consent**: Allow on the MCP consent page, right under "By allowing, you agree to the Terms and the Privacy policy". The version in force at that moment. Signing in to the dashboard alone records nothing (no agreement is shown there).
   - **accepted, accept**: OK on the dashboard's line "New terms from 1 Feb 2027. Read · OK". Shown only to users who were notified of that version, until it takes effect.
@@ -43,7 +45,7 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 1. `post /admin/api/notices/preview '{"subject":"…","body":"…"}'`: a dry run of a text, nothing stored.
 2. `post /admin/api/notices '{"id":"terms-2027-02","subject":"…","body":"…","termsVersion":"2027-02-01"}'`: the draft (changeable until the first send).
 3. `post /admin/api/notices/terms-2027-02/dry-run '{}'`: recipients, counts per brand and variant, excluded counts, one rendered email per variant, and the `hash`. `"list":true` adds every address.
-4. `post /admin/api/notices/terms-2027-02/send '{"confirm":"<hash>","limit":50}'`, repeated until `"done":true` (about a minute per 50). The hash ties the send to the text that was reviewed.
+4. `post /admin/api/notices/terms-2027-02/send '{"confirm":"<hash>","limit":50}'`, repeated until `"done":true` (about a minute per 50). The hash ties the send to the text that was reviewed and to its terms version's pages as published: publishing that version again needs a new dry run.
 5. Watch `GET /admin/api/notices` and `GET /admin/api/notices/<id>/log?status=bounced`.
 
 **Safety:**

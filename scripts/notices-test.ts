@@ -244,7 +244,7 @@ This email is about your contract, so it also goes to you if you turned off our 
   for (const out of [paid, many, unpaid, free]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
 });
 
-await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /privacy/2027-02-01, served as /terms and /privacy from 1 Feb 2027 with the published hash; the text agrees with the notice and the code", async () => {
+await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /privacy/2027-02-01, served as /terms and /privacy from 1 Feb 2027; the text agrees with the notice and the code", async () => {
   const at = Date.parse("2027-02-01T00:00:00Z");
   assert.deepEqual(SCHEDULED_VERSIONS.map((v) => [v.id, v.effectiveAt]), [["2027-02-01", "2027-02-01T00:00:00Z"]]);
   const t = versionPage("/terms/2027-02-01");
@@ -304,13 +304,14 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.match(flat, /You can also choose a monthly top-up: a fixed amount added to your wallet from your card each month, which you can change or pause at any time/);
   assert.match(APPROVED.body, /The first \$2 a month is free\. Credit you add stays valid for 12 months\.\n/);
   assert.match(flat, /If you keep using the service after that, you accept the new terms/);
+  assert.match(flat, /You sign in with Google, Microsoft or a link we email you\./, "sign-in (#387)");
   assert.match(flat, /Usage credit doesn't pay for ads/);
   assert.match(flat, /If you are a consumer, you may go to the courts of the country where you live/);
   assert.match(flat, /report form/);
   assert.match(terms, /href="\/report"/);
   // The privacy page's additions
   const pflat = privacy.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const s of ["we delete them a week after they expire", "Twilio", "RealtimeKit", "Turnstile", "Notices about your contract", "Sanctions checks", "Identity check", "paid for by Wilmake B.V."]) assert.ok(pflat.includes(s), s);
+  for (const s of ["with how you signed in (Google, Microsoft or an emailed link)", "Microsoft : sign-in, if you choose it", "we delete them a week after they expire", "Twilio", "RealtimeKit", "Turnstile", "Notices about your contract", "Sanctions checks", "Identity check", "paid for by Wilmake B.V."]) assert.ok(pflat.includes(s), s);
 });
 
 const hashOf = (a: string) => addressHash(env.OUTREACH_HASH_KEY, a);
@@ -333,7 +334,7 @@ await test("recipients: every account of both brands, marketing opt-outs and mem
 });
 
 // Terms versions
-await test("terms versions: published with given texts (hash), refused twice or with a bad id or date; in force by date", async () => {
+await test("terms versions: published with given texts (hash), again in place until a notice is claimed or someone is notified or accepted, then locked; a bad id or date refused; in force by date", async () => {
   const bad = await publishVersion(env, { id: "v1", effectiveAt: "2026-12-01T00:00:00Z", texts: { terms: "t", privacy: "p" } }, "test", NOW);
   assert.ok("error" in bad && bad.status === 400);
   const noDate = await publishVersion(env, { id: "2026-12-01", effectiveAt: "soon", texts: { terms: "t", privacy: "p" } }, "test", NOW);
@@ -344,8 +345,27 @@ await test("terms versions: published with given texts (hash), refused twice or 
   assert.ok("error" in otherSite, "a protocol-relative link is another site");
   const a = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-01T00:00:00Z", texts: { terms: "old terms", privacy: "old privacy" } }, "test", NOW);
   assert.ok("version" in a && a.version.terms_hash.length === 64);
-  const again = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-02T00:00:00Z", texts: { terms: "x", privacy: "y" } }, "test", NOW);
-  assert.ok("error" in again && again.status === 409, "versions never change");
+  const again = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-01T00:00:00Z", texts: { terms: "old terms, fixed", privacy: "old privacy" } }, "test", NOW);
+  assert.ok("version" in again && again.version.terms_hash !== a.version.terms_hash && again.version.privacy_hash === a.version.privacy_hash, "nothing sent yet: in place, a new hash");
+  // Locked by a notice email claimed for it (a skipped row sent nothing), or a user notified or accepted
+  const v = { id: "2026-11-01", effectiveAt: "2026-11-01T00:00:00Z", texts: { terms: "t", privacy: "p" } };
+  assert.ok("version" in (await publishVersion(env, v, "test", NOW)));
+  main.prepare(`INSERT INTO notice (id, subject, body, terms_version, created_at, updated_at) VALUES ('lock', 's', 'b', '2026-11-01', ?, ?)`).run(iso(NOW), iso(NOW));
+  const send = main.prepare(`INSERT INTO notice_send (notice_id, user_id, email, brand, variant, status, at, updated_at) VALUES ('lock', 'u9', 'x@example.com', 'firmkit', 'firmkit/free', ?, ?, ?)`);
+  send.run("skipped", iso(NOW), iso(NOW));
+  assert.ok("version" in (await publishVersion(env, v, "test", NOW)), "a skipped row doesn't lock");
+  main.prepare(`UPDATE notice_send SET status = 'claimed' WHERE notice_id = 'lock'`).run();
+  const claimed = await publishVersion(env, v, "test", NOW);
+  assert.ok("error" in claimed && claimed.status === 409, "a claimed send locks it");
+  main.prepare(`DELETE FROM notice_send WHERE notice_id = 'lock'`).run();
+  main.prepare(`DELETE FROM notice WHERE id = 'lock'`).run();
+  for (const status of ["notified", "accepted"]) {
+    main.prepare(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('u9', '2026-11-01', ?, 'notice', ?)`).run(status, iso(NOW));
+    const locked = await publishVersion(env, v, "test", NOW);
+    assert.ok("error" in locked && locked.status === 409, status);
+    main.prepare(`DELETE FROM user_terms WHERE version_id = '2026-11-01'`).run();
+  }
+  main.prepare(`DELETE FROM terms_version WHERE id = '2026-11-01'`).run();
   const b = await publishVersion(env, { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", url: "/terms", note: "ads, the BV, prices", texts: { terms: "new terms", privacy: "new privacy" } }, "test", NOW);
   assert.ok("version" in b);
   assert.equal((await versionInForce(DB, NOW))?.id, "2026-12-01");
@@ -395,9 +415,22 @@ await test("a notice: saved as a draft (checked), the dry run counts per brand a
   assert.equal(count(`SELECT COUNT(*) AS n FROM notice WHERE id <> 'terms-2027-02'`), 0);
 });
 
-await test("send: refused without the dry run's hash, with brackets left, or while the breaker is tripped", async () => {
+await test("send: refused without the dry run's hash, after its terms version was published again, with brackets left, or while the breaker is tripped", async () => {
   const r1 = await sendNotice(env, "terms-2027-02", { confirm: "nope" });
   assert.equal(r1.status, 409);
+  // The terms version published again in place after the dry run: the old hash is refused, a new dry run gives a new one
+  const version = { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", url: "/terms", note: "ads, the BV, prices" };
+  assert.ok("version" in (await publishVersion(env, { ...version, texts: { terms: "new terms, edited", privacy: "new privacy" } }, "test", NOW)));
+  const stale = await sendNotice(env, "terms-2027-02", { confirm: hash });
+  assert.equal(stale.status, 409);
+  assert.match(String(stale.body.error), /terms version changed/);
+  const fresh: any = await dryRun(env, (await DB.prepare(`SELECT * FROM notice WHERE id = 'terms-2027-02'`).first<any>())!);
+  assert.notEqual(fresh.hash, hash);
+  assert.equal(stale.body.hash, fresh.hash);
+  assert.equal(resend.length, 0);
+  // Back to the text the dry run saw: its hash holds again
+  assert.ok("version" in (await publishVersion(env, { ...version, texts: { terms: "new terms", privacy: "new privacy" } }, "test", NOW)));
+  assert.equal(((await dryRun(env, (await DB.prepare(`SELECT * FROM notice WHERE id = 'terms-2027-02'`).first<any>())!)) as any).hash, hash);
   main.prepare(`INSERT INTO app_mail_breaker (id, tripped_at, reason) VALUES (1, ?, 'test')`).run(iso(NOW));
   const r2 = await sendNotice(env, "terms-2027-02", { confirm: hash });
   assert.equal(r2.status, 409);
@@ -409,7 +442,7 @@ await test("send: refused without the dry run's hash, with brackets left, or whi
   const dNoKey: any = await dryRun({ ...env, OUTREACH_HASH_KEY: undefined }, { subject: "x", body: "y", reply_to: null, terms_version: null });
   assert.match(dNoKey.warning, /couldn't be checked/);
   await saveNotice(DB, { id: "brackets", subject: "x", body: "On [move date]." }, "test", NOW);
-  const bh = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'brackets'`).first<any>())!);
+  const bh = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'brackets'`).first<any>())!);
   const r3 = await sendNotice(env, "brackets", { confirm: bh });
   assert.equal(r3.status, 400);
   assert.match(String(r3.body.error), /Unfilled: \[move date\]/);
@@ -457,7 +490,7 @@ await test("a new account later: the next run sends to it only", async () => {
 
 await test("failures: a 5xx is tried again within a day with the same key, a 4xx always, at most 3 tries; a claim older than 23 hours never by itself", async () => {
   await saveNotice(DB, { id: "retry-test", subject: "x {{brand}}", body: "Hi {{first_name}}" }, "test", NOW);
-  const h = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'retry-test'`).first<any>())!);
+  const h = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'retry-test'`).first<any>())!);
   resend = [];
   answer = (b) => (b.to[0] === "bob@example.com" ? new Response(JSON.stringify({ message: "down" }), { status: 500 }) : b.to[0] === "cy@example.com" ? new Response(JSON.stringify({ message: "invalid" }), { status: 422 }) : Response.json({ id: "re_ok" }));
   const a = await sendNotice(env, "retry-test", { confirm: h, limit: 50 }, () => NOW);
@@ -501,7 +534,7 @@ await test("failures: a 5xx is tried again within a day with the same key, a 4xx
   assert.equal(stale.body.done, true);
   // Resend's rate limit twice: not a try of the email
   await saveNotice(DB, { id: "rate-test", subject: "x", body: "y" }, "test", NOW);
-  const rh = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'rate-test'`).first<any>())!);
+  const rh = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'rate-test'`).first<any>())!);
   answer = () => new Response(JSON.stringify({ message: "slow down" }), { status: 429, headers: { "retry-after": "1" } });
   const rl = await sendNotice(env, "rate-test", { confirm: rh }, () => NOW);
   assert.match(String(rl.body.stopped), /rate limit/);
@@ -516,7 +549,7 @@ await test("the stop: the webhook marks delivered and bounced rows; at 5 hard bo
   // Nine users more, so a spike notice has 15 sends
   for (let i = 0; i < 9; i++) user(`s${i}`, `s${i}@example.com`, "S", null, NOW);
   await saveNotice(DB, { id: "spike", subject: "x", body: "Hi" }, "test", NOW);
-  const h = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'spike'`).first<any>())!);
+  const h = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'spike'`).first<any>())!);
   let n = 0;
   answer = () => Response.json({ id: `re_spike_${++n}` });
   resend = [];
@@ -581,6 +614,9 @@ await test("terms: an accepted row stays accepted; the dashboard's OK only for a
   const rep: any = await termsReport(env, Date.parse("2027-02-05"));
   const v = rep.versions.find((x: any) => x.id === "2027-02-01");
   assert.equal(rep.inForce, "2027-02-01");
+  assert.equal(rep.live, undefined, "the live pages aren't hash-checked (small edits need no version)");
+  const locked = await publishVersion(env, { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", texts: { terms: "changed", privacy: "changed" } }, "test", NOW);
+  assert.ok("error" in locked && locked.status === 409, "notified: locked");
   assert.equal(v.accepted, 2);
   assert.equal(v.notified, 5);
   assert.equal(v.usedAfter, 1, "u1 used it after the date; u5 only before");

@@ -118,7 +118,7 @@
 
     <h3>2. What we store</h3>
     <ul>
-      <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture. We don't keep Google's access tokens and don't use any Google API. Your sign-in sessions, with the IP address and browser they started from; we delete them a week after they expire. The country you signed up from, from your connection.</li>
+      <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture; from Microsoft sign-in: your name, email address and whether Microsoft verified it. We don't keep their access tokens and don't use their APIs. Your sign-in sessions, with how you signed in (Google, Microsoft or an emailed link) and the IP address and browser they started from; we delete them a week after they expire. The country you signed up from, from your connection.</li>
       <li><strong>Connected AI apps.</strong> Which apps you connected (their name), and when each was made and last used.</li>
       <li><strong>Your companies.</strong> Names, documents, apps with their code and data, files, Git repos, secrets (never shown back), domains, and the company's email: what it sends and receives, with the contents.</li>
       <li><strong>Teams.</strong> Who is in each company and their role, and the email address of each person invited (kept with the invite). Everyone in a company sees its data and each other's name and email.</li>
@@ -173,6 +173,7 @@
       <li><strong>Cloudflare</strong>: hosting, databases, file storage, Git repos, email to <em>name</em>@openpolsia.app, own domains, the AI models apps use (Workers AI), calls and meetings with their recordings and transcripts (RealtimeKit), and bot checks on sign-up forms (Turnstile).</li>
       <li><strong>Cloudflare Registrar and the registry</strong>: when you buy a domain here, its registrant contact goes to Cloudflare, Inc. (the registrar) and to the registry of its ending (such as Verisign for .com). Where the registry allows it, it is hidden from the public WHOIS/RDAP; some registries publish it.</li>
       <li><strong>Google</strong>: sign-in, yours and that of your apps&rsquo; customers.</li>
+      <li><strong>Microsoft</strong>: sign-in, if you choose it (your name and email address).</li>
       <li><strong>Stripe</strong>: the wallet and its card, your companies' payments (Stripe Connect), the ad balance, and the identity check for ads.</li>
       <li><strong>Resend</strong>: sending email, and email to your own domain.</li>
       <li><strong>Twilio</strong>: phone numbers, calls and texts, with recordings and transcriptions, for companies that turn phone on.</li>
