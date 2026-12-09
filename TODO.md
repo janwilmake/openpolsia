@@ -1,6 +1,12 @@
 # TODO
 
-What's left, by owner. Done items are deleted (git history and `research/` hold the details). Last updated 8 Dec 2026.
+What's left, by owner. Done items are deleted (git history and `research/` hold the details). Last updated 9 Dec 2026.
+
+## Next time (Jan's priorities, in order)
+
+1. **Finish moving Jan's own Cloudflare account** into Firmkit: the remaining switches, then the clean-up per [domain-move-runbook.md](research/domain-move-runbook.md).
+2. **Organise Jan's companies**: stale ones up for sale; add Hyre and Wilmake as companies, properly installed (repos, domains, apps).
+3. **Generate leads for a client** (details in Jan's private notes).
 
 ## Ads (top priority): live on Google, Microsoft, Snapchat, Meta, TikTok by 31 Dec
 
