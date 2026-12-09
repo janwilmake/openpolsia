@@ -1470,8 +1470,26 @@ function __spentMark(self, out) {
   try { if (!open && typeof self.ctx.getWebSockets === "function" && self.ctx.getWebSockets().length) open = true; } catch (e) {}
   if (open) out.keep = true;
 }
+/** A class written before \`extends DurableObject\` (constructor(state)):
+ *  the root of its chain gets DurableObject as its base, so the AppHost's
+ *  RPC calls reach it (__openpolsiaAlarm for its alarm(), workerd refuses
+ *  RPC to a class without it). Its own constructor runs as it is. */
+function __asDurableObject(Base) {
+  try {
+    if (Base.prototype instanceof __DO) return;
+    let p = Base.prototype;
+    while (Object.getPrototypeOf(p) && Object.getPrototypeOf(p) !== Object.prototype) p = Object.getPrototypeOf(p);
+    let c = Base;
+    while (Object.getPrototypeOf(c) && Object.getPrototypeOf(c) !== Function.prototype) c = Object.getPrototypeOf(c);
+    // (never a built-in's, e.g. EventTarget: every one of those would change)
+    if (p !== c.prototype || /\\[native code\\]/.test(Function.prototype.toString.call(c))) return;
+    Object.setPrototypeOf(p, __DO.prototype);
+    Object.setPrototypeOf(c, __DO);
+  } catch (e) {}
+}
 function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
+  __asDurableObject(Base);
   return class extends Base {
     constructor(ctx, env) {
       // ctor: what the class's constructor writes isn't the app's write to
@@ -1484,10 +1502,13 @@ function __wrapObject(Base, cls) {
       __patchStorage(ctx, env, self);
       __ctorBlocks(ctx, self);
       __ws.self = self;
-      super(ctx, __envForObject(env));
+      const objEnv = __envForObject(env);
+      super(ctx, objEnv);
       // A class written before \`extends DurableObject\` (constructor(state))
       // never sets this.ctx, which the wrapper reads on every request
       if (this.ctx === undefined) this.ctx = ctx;
+      // (and its env, which runAppScript's scripts get, if it named it otherwise)
+      if (this.env === undefined) this.env = objEnv;
       self.built = true;
       if (!self.ctorWait) self.ctor = false;
       this.__openpolsia = self;
@@ -3305,7 +3326,7 @@ export function wrapperSource(o: WrapperOptions): string {
   const usesDO = classes.includes(KV_CLASS) || classes.includes(D1_CLASS) || classes.includes(QUEUE_CLASS);
   return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
-${usesDO ? `import { DurableObject as __DO } from "cloudflare:workers";` : ""}
+import { DurableObject as __DO } from "cloudflare:workers";
 ${classes.includes(KV_CLASS) ? `${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}
 ${classes.includes(D1_CLASS) ? `${D1_STORE_JS}\n${D1_CLIENT_JS}` : ""}
 ${classes.includes(QUEUE_CLASS) ? `${QUEUE_STORE_JS.replace("__QUEUE_CONSUMERS__", () => JSON.stringify(queues.consumers || {}))}\n${QUEUE_CLIENT_JS}` : ""}
