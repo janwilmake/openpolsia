@@ -183,8 +183,6 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
     v.state === "registered" && !v.sandbox && !v.transferOut && !v.transferLockedUntil
       ? `<form method="POST" action="${base}/transfer-out"><button class="small" type="submit">Request transfer out</button></form>`
       : "";
-  // No card for its renewals (it came with the company): add one, nothing charged now
-  const card = v.needsCard || v.cardFirst ? `<form method="POST" action="${base}/card"><button type="submit">Add a card for renewals</button></form>` : "";
   // The auto-renew switch: off = the domain ends on its date (Cloudflare can't delete a registration)
   const sw =
     v.state === "registered" && v.autoRenew !== null && !v.transferOut
@@ -209,7 +207,7 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
 <label>Name<input name="name" placeholder="@" maxlength="253"></label><label style="flex:3 1 160px">Value<input name="content" required maxlength="2048"></label>
 <label style="flex:0 1 70px">MX prio<input name="priority" inputmode="numeric" maxlength="5"></label><button class="small" type="submit" style="flex:0 0 auto">Add</button></form>`;
   }
-  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${sw}${card}${transfer}${again}${dns}</div>`;
+  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${sw}${transfer}${again}${dns}</div>`;
 }
 
 export function domainSalesPageHTML(i: SalesPageInput): string {

@@ -75,7 +75,7 @@ export interface AppTarget {
    *  else its host on the company's brand's apps domain. Answers on another
    *  address say so (Link rel="canonical", app-seo.ts) */
   canonical?: string;
-  /** Not to be indexed: a preview, or an inactive company's app (app-seo.ts) */
+  /** Not to be indexed: a preview (app-seo.ts) */
   noindex?: true;
   /** A preview of an agent trial's company not claimed yet (mcp-trial.ts):
    *  trialInterstitial first, every answer withTrialGuard */
@@ -605,7 +605,7 @@ export async function recordStamp(content: unknown): Promise<string> {
 }
 
 /** Not to be indexed: a preview, an app turned off, or what the host said
- *  (an inactive company's app, AppTarget.noindex). */
+ *  (AppTarget.noindex). */
 /** A sign-up form post: POST to /signup (on a site served from files,
  *  OpenPolsia saves it: static-signups.ts). */
 export function isSignupRequest(request: Request): boolean {

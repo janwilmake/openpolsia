@@ -60,7 +60,7 @@ import type { Env } from "../../platform/types";
 export const TOPUP_KIND = "wallet_topup";
 export const RECHARGE_KIND = "wallet_recharge";
 
-type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">>;
+type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM">>;
 
 /** What a PaymentIntent tells the wallet. */
 export interface WalletPayment {
@@ -77,7 +77,7 @@ export interface WalletPayment {
 /** A top-up's Checkout Session; with STRIPE_TAX on, VAT on top of the
  *  credit (an exclusive price with the SaaS tax code, stripe.ts
  *  checkoutTaxParams). Pure. */
-export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">>, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }) {
+export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM">>, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }) {
   const metadata = { op_kind: TOPUP_KIND, user_id: o.userId, credit_cents: String(o.cents) };
   const tax = stripeTaxOn(env);
   return {

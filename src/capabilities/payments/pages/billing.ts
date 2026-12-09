@@ -14,7 +14,6 @@ import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS } from "../../../mcp/pages/mcp-secret";
 import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
-import { PLAN_PRICE } from "../../../platform/paywall";
 import { moneyText } from "../money";
 import { USE_KINDS, recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
 import type { RevenueLine } from "../stripe-connect";
@@ -29,16 +28,6 @@ export const BILLING_PAGE_HEADERS: Record<string, string> = {
   )
 };
 
-/** What the free plan has, in short lines (public/pricing.html says it in full). */
-export const FREE_PLAN_LIMITS = [
-  "Website and one static app",
-  "Apps' use up to $1 a month",
-  "20 emails a day per company",
-  "2 Git repos, 100 MB of files"
-];
-
-// The pricing page's tokens (public/pricing.html), its card and button
-// shapes; inline (the CSP allows inline styles only).
 const STYLE = `
 :root{--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46;--leaf:rgba(47,93,70,.08);--leaf-line:rgba(47,93,70,.28);--rule:rgba(20,19,15,.14);--card:#fffdf8;--amber:#b7791f;--warn:rgba(183,121,31,.1);--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--serif:Georgia,'Times New Roman',serif}
 @media (prefers-color-scheme:dark){:root{--paper:#10120f;--ink:#ecebe5;--muted:#9a9a92;--forest:#8fc3a5;--leaf:rgba(143,195,165,.08);--leaf-line:rgba(143,195,165,.3);--rule:rgba(236,235,229,.16);--card:#171a16;--amber:#e3b55b;--warn:rgba(227,181,91,.1)}}
@@ -110,9 +99,6 @@ button.link:hover{color:var(--ink);transform:none}
 .pill.off{background:var(--rule);color:var(--ink)}
 .pill.bad{background:var(--amber);color:var(--paper)}
 .note{font-size:13px;color:var(--muted);margin-top:10px}
-ul.ticks{list-style:none;margin:6px 0 18px;display:grid;gap:6px}
-ul.ticks li{padding-left:22px;position:relative}
-ul.ticks li:before{content:"\\2713";position:absolute;left:0;color:var(--forest)}
 /* tables */
 table{width:100%;border-collapse:collapse;font-size:14px}
 td{padding:7px 0;border-bottom:1px solid var(--rule)}
@@ -161,30 +147,12 @@ ${accountNav({ current: "billing", email, brand })}
 </body></html>`;
 }
 
-/** The free plan's page for the signed-in founder. trialUsed: they had a
- *  subscription or a trial before (one trial per founder). */
-export function billingPageHTML(email: string, brand: Brand = DEFAULT_BRAND, trialUsed = false, price = PLAN_PRICE): string {
-  return shell(
-    `Billing — ${brand.name}`,
-    `<div class="head"><h1>Free plan</h1>
-<p class="muted">${escapeHtml(email)}</p></div>
-<section class="card">
-<ul class="ticks">${FREE_PLAN_LIMITS.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
-<form method="post" action="/billing"><button type="submit">Subscribe</button></form>
-<p class="can">Company plan, ${trialUsed ? escapeHtml(price) : "3-day free trial"}. <a href="/pricing">Pricing</a></p>
-</section>`,
-    brand,
-    "",
-    email
-  );
-}
-
 /** A one-line message (signed out, Stripe unavailable). */
 export function billingMessageHTML(title: string, message: string): string {
   return shell(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p><p class="can"><a href="/billing">Billing</a></p>`, null);
 }
 
-/** Pricing v3's billing page (mcp-account.ts handleBillingPage): the card
+/** The billing page (mcp-account.ts handleBillingPage): the card
  *  and auto-recharge, both limits, this month, last month's statement;
  *  every change is the founder's own click (a same-origin POST). */
 export interface BillingV3View {

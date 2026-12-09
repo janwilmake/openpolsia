@@ -78,7 +78,6 @@
         "FEE_FLAT_FROM": "",
         "USAGE_MARKUP_FROM": "",
         "STORAGE_BILLING_FROM": "",
-        "PRICING_V3_FROM": "2026-12-08T11:00:00Z",
         "PRICING_V3_BILLING_FROM": "",
         "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",
@@ -89,7 +88,6 @@
         "CF_REGISTRAR_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
         "CF_REALTIME_ACCOUNT_ID": "080fd9e0587416d2fa30ed1f527e2323",
         "CF_REALTIME_APP_ID": "4e162714-585a-4883-afb2-52d6c30c3378",
-        "PHONE": "1",
         "ADS": "d80881c8-ef25-4d74-8513-aed68df725d4",
         "ADS_SHARED_ACCOUNT_COMPANY": "d80881c8-ef25-4d74-8513-aed68df725d4",
         "TWILIO_PRIMARY_PROFILE_SID": "BU6a1fedf2e348e7945a7dcb808be98f18"

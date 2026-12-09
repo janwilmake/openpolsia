@@ -11,9 +11,8 @@
 // credit now: the next invoice is the new amount), under an Idempotency-Key
 // per subscription, price and quantity. Past-due (and unpaid) subscriptions
 // are listed and flagged, and moved only with includePastDue. Our own
-// records follow at once (user_billing.subscribed_company_count, and the
-// companies that fit the new slots become active: plan.ts planActive), so
-// activateCompany allows the second company without waiting for Stripe's
+// records follow at once (user_billing.subscribed_company_count, the
+// owner's companies woken: plan.ts planActive) without waiting for Stripe's
 // customer.subscription.updated event (which sets the same), and the
 // price per company (plan_unit_cents): the apps' included usage becomes
 // $10 a company from the next calendar month (plan_legacy_until: the
@@ -174,7 +173,7 @@ export async function planMove(
       m.error = String((e as Error)?.message || e).slice(0, 300);
       continue;
     }
-    // Our records at once: the slots, and the companies that fit them
+    // Our records at once, and the owner's companies woken
     try {
       await env.DB.prepare(`UPDATE user_billing SET subscribed_company_count = MAX(COALESCE(subscribed_company_count, 0), ?), plan_unit_cents = ?, plan_legacy_until = ? WHERE stripe_subscription_id = ?`)
         .bind(m.to.quantity, m.to.unitAmount, nextMonthStartIso(nowMs), m.subscription)
@@ -182,7 +181,7 @@ export async function planMove(
       const owner = await env.DB.prepare(`SELECT user_id, subscription_status FROM user_billing WHERE stripe_subscription_id = ?`)
         .bind(m.subscription)
         .first<{ user_id: string; subscription_status: string | null }>();
-      if (owner?.user_id && owner.subscription_status === "active") await planActive(env, owner.user_id, m.to.quantity);
+      if (owner?.user_id && owner.subscription_status === "active") await planActive(env, owner.user_id);
     } catch (e) {
       m.error = `moved at Stripe; our records follow with its event: ${String((e as Error)?.message || e).slice(0, 200)}`;
     }

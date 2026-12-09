@@ -40,10 +40,6 @@ import { TABLE_STEP } from "../domain-guide";
 export interface DomainPanelOpts {
   companyId: string;
   app: string;
-  /** The company can use its own domain now (active, subscribed) */
-  eligible: boolean;
-  /** Not covered by the plan right now (inactive company) */
-  inactive?: boolean;
   /** "Connect with Cloudflare" may be shown (see cloudflareConnectAvailable) */
   cloudflare?: boolean;
   /** Ticks offered for a new address (bare, www, preview, email, wildcard) */
@@ -54,10 +50,7 @@ export interface DomainPanelOpts {
  *  null); the browser fetches a fresh one right away. */
 export function domainPanelHTML(opts: DomainPanelOpts & { env: "production" | "preview"; status?: unknown }): string {
   const a = (k: string, v: string) => ` data-${k}="${escapeHtml(v)}"`;
-  return `<div class="domain-panel"${a("company", opts.companyId)}${a("app", opts.app)}${a("env", opts.env)}${a("eligible", opts.eligible ? "1" : "0")}${a(
-    "inactive",
-    opts.inactive ? "1" : "0"
-  )}${a("cf", opts.cloudflare ? "1" : "0")}${a("ticks", (opts.ticks || []).join(","))}${a("status", JSON.stringify(opts.status ?? null))}></div>`;
+  return `<div class="domain-panel"${a("company", opts.companyId)}${a("app", opts.app)}${a("env", opts.env)}${a("cf", opts.cloudflare ? "1" : "0")}${a("ticks", (opts.ticks || []).join(","))}${a("status", JSON.stringify(opts.status ?? null))}></div>`;
 }
 
 /** The "*" panel: the company's "*" (WildcardStatus[], domain-wildcard.ts)
@@ -65,7 +58,7 @@ export function domainPanelHTML(opts: DomainPanelOpts & { env: "production" | "p
 export function wildcardPanelHTML(opts: DomainPanelOpts & { status: unknown[]; offer: string[] }): string {
   const a = (k: string, v: string) => ` data-${k}="${escapeHtml(v)}"`;
   // Also a .domain-panel for its styles, marked bound so it isn't taken for an address panel
-  return `<div class="domain-panel wildcard-panel" data-dp-bound="1"${a("company", opts.companyId)}${a("app", opts.app)}${a("eligible", opts.eligible ? "1" : "0")}${a("cf", opts.cloudflare ? "1" : "0")}${a(
+  return `<div class="domain-panel wildcard-panel" data-dp-bound="1"${a("company", opts.companyId)}${a("app", opts.app)}${a("cf", opts.cloudflare ? "1" : "0")}${a(
     "status",
     JSON.stringify(opts.status)
   )}${a("offer", JSON.stringify(opts.offer))}></div>`;
@@ -83,7 +76,7 @@ export interface CatchallRowView {
 /** "All subdomains": one row per domain bought or moved here, *.zone to
  *  this app or another, with one button. Server-rendered; the clicks are
  *  DOMAIN_PANEL_SCRIPT's ([data-ca]). */
-export function catchallPanelHTML(opts: { companyId: string; app: string; eligible: boolean; rows: CatchallRowView[] }): string {
+export function catchallPanelHTML(opts: { companyId: string; app: string; rows: CatchallRowView[] }): string {
   const e = (v: unknown) => escapeHtml(String(v == null ? "" : v));
   const rows = opts.rows
     .map((r) => {
@@ -92,9 +85,7 @@ export function catchallPanelHTML(opts: { companyId: string; app: string; eligib
       const pill = r.app === null ? "" : `<span class="dp-pill dp-pill-${r.live ? "live" : "setting_up"}">${r.live ? "Live" : "Setting up"}</span>`;
       const button = here
         ? `<button type="button" class="dp-link" data-ca="remove" data-zone="${e(r.zone)}">Remove</button>`
-        : opts.eligible
-          ? `<button type="button" class="dp-link" data-ca="set" data-zone="${e(r.zone)}">${r.app === null ? "Send here" : "Send here instead"}</button>`
-          : "";
+        : `<button type="button" class="dp-link" data-ca="set" data-zone="${e(r.zone)}">${r.app === null ? "Send here" : "Send here instead"}</button>`;
       return `<div class="dp-head ca-row"><span class="dp-host">*.${e(r.zone)}</span>${to ? `<span class="dp-muted">→ ${e(to)}</span>` : ""}${pill}${button}${!r.live && r.problem && r.app !== null ? `<div class="dp-err">${e(r.problem)}</div>` : ""}</div>`;
     })
     .join("");
@@ -313,11 +304,6 @@ export const DOMAIN_PANEL_SCRIPT = `
   }
 
   function renderEmpty(p) {
-    if (!p.eligible) {
-      return p.inactive
-        ? '<div class="dp-muted">Your own domain works once this company is active.</div>'
-        : '<div class="dp-muted">Your own domain comes with the Company plan. <a href="/pricing" style="color:inherit">See pricing</a></div>';
-    }
     var preview = p.env === 'preview', sug = previewSuggestion(p);
     if (preview && !p.formOpen) {
       if (sug) {
@@ -467,7 +453,6 @@ export const DOMAIN_PANEL_SCRIPT = `
   }
 
   function setStatus(p, data) {
-    if (typeof data.eligible === 'boolean') p.eligible = data.eligible;
     if (typeof data.cloudflare === 'boolean') p.cf = data.cloudflare;
     if ('domain' in data) p.status = data.domain || null;
     schedule(p);
@@ -617,8 +602,6 @@ export const DOMAIN_PANEL_SCRIPT = `
       p = PANELS[k] = { id: 'dp' + Object.keys(PANELS).length, company: company, app: app, env: env, status: st, copy: {}, seq: 0 };
     }
     p.el = el;
-    p.eligible = el.getAttribute('data-eligible') === '1';
-    p.inactive = el.getAttribute('data-inactive') === '1';
     if (first) p.cf = el.getAttribute('data-cf') === '1';
     p.ticks = (el.getAttribute('data-ticks') || '').split(',').filter(Boolean);
     el.setAttribute('data-dp-bound', '1');
@@ -641,7 +624,7 @@ export const DOMAIN_PANEL_SCRIPT = `
     paint(p);
     if (first) {
       takeCfResult(p);
-      if (p.eligible || p.status) refresh(p, false);
+      refresh(p, false);
     } else schedule(p);
   }
 
@@ -697,7 +680,7 @@ export const DOMAIN_PANEL_SCRIPT = `
       }
       return out + '<button type="button" class="dp-link" data-wc="remove" data-zone="' + e(s.zone) + '">Remove</button></div>';
     }).join('');
-    if (w.eligible) html += (w.offer || []).filter(function(z) { return !(w.status || []).some(function(s) { return s.zone === z; }); }).map(function(z) {
+    html += (w.offer || []).filter(function(z) { return !(w.status || []).some(function(s) { return s.zone === z; }); }).map(function(z) {
       return '<div class="dp-ticks"><label><input type="checkbox" data-wc="add" data-zone="' + e(z) + '"' + (w.busy ? ' disabled' : '') + '> <span>*.' + e(z) + ' (any subdomain, for new apps)</span></label></div>';
     }).join('');
     return html + (w.msg ? '<div class="dp-err">' + e(w.msg) + '</div>' : '');
@@ -719,7 +702,7 @@ export const DOMAIN_PANEL_SCRIPT = `
     })).then(function() { w.busy = false; paintWildcard(w); });
   }
   function bindWildcard(el) {
-    var w = { el: el, company: el.getAttribute('data-company') || '', app: el.getAttribute('data-app') || 'site', eligible: el.getAttribute('data-eligible') === '1', cf: el.getAttribute('data-cf') === '1', status: [], offer: [] };
+    var w = { el: el, company: el.getAttribute('data-company') || '', app: el.getAttribute('data-app') || 'site', cf: el.getAttribute('data-cf') === '1', status: [], offer: [] };
     try { w.status = JSON.parse(el.getAttribute('data-status') || '[]') || []; } catch (x) {}
     try { w.offer = JSON.parse(el.getAttribute('data-offer') || '[]') || []; } catch (x) {}
     el.setAttribute('data-wc-bound', '1');

@@ -9,7 +9,8 @@
 //   trial's claim doesn't count). Paid only while the builder isn't the
 //   company's owner again.
 // - Revenue (never pass-through cost), per company and month, counted only
-//   inside the window and from PRICING_V3_FROM on:
+//   inside the window and from v3's start on (PRICING_V3_START, 8 Dec:
+//   a handover before then counts from then):
 //   * the sales fee: live stripe_charge fee less fee_refunded, by the
 //     day the payment was made, in USD (ads-fx.ts, ECB rates);
 //   * the usage markup: company_usage markup_usd (the 10% above the
@@ -22,7 +23,7 @@
 // - Credit: one ledger row per company and month (kind builder_share, ref
 //   builder:<company>:<month>), with builder_share keeping the detail. A
 //   rerun books nothing twice (the ref is unique).
-import { BUILDER_SHARE_BPS, BUILDER_SHARE_MONTHS, pricingV3Start } from "../../platform/pricing";
+import { BUILDER_SHARE_BPS, BUILDER_SHARE_MONTHS, PRICING_V3_START } from "../../platform/pricing";
 import { usdPerUnit } from "../ads/ads-fx";
 import type { Env } from "../../platform/types";
 
@@ -52,12 +53,11 @@ export interface ShareDetail {
   part: number;
 }
 
-/** The window [from, to) of a builder's share, or null outside v3. */
-export function shareWindow(env: Pick<Env, "PRICING_V3_FROM">, handedOverAt: string): [number, number] | null {
-  const v3 = pricingV3Start(env);
+/** The window [from, to) of a builder's share (never before v3's start), or null. */
+export function shareWindow(handedOverAt: string): [number, number] | null {
   const at = Date.parse(handedOverAt);
-  if (!Number.isFinite(v3) || !Number.isFinite(at)) return null;
-  const from = Math.max(at, v3);
+  if (!Number.isFinite(at)) return null;
+  const from = Math.max(at, PRICING_V3_START);
   const to = addMonths(at, BUILDER_SHARE_MONTHS);
   return from < to ? [from, to] : null;
 }
@@ -120,11 +120,10 @@ export async function companyRevenue(db: D1Database, companyId: string, month: s
 /**
  * Credit last month's builder shares (or `month`): one row and one ledger
  * credit per company, once. Returns how many were credited. Never before
- * the 5th (the month's numbers settle), never outside v3.
+ * the 5th (the month's numbers settle).
  */
-export async function creditBuilderShares(env: Pick<Env, "DB" | "PRICING_V3_FROM">, o: { now?: number; month?: string; limit?: number } = {}): Promise<{ credited: number; micros: number }> {
+export async function creditBuilderShares(env: Pick<Env, "DB">, o: { now?: number; month?: string; limit?: number } = {}): Promise<{ credited: number; micros: number }> {
   const now = o.now ?? Date.now();
-  if (!Number.isFinite(pricingV3Start(env))) return { credited: 0, micros: 0 };
   if (!o.month && new Date(now).getUTCDate() < 5) return { credited: 0, micros: 0 };
   const month = o.month ?? prevMonth(now);
   const [ms, me] = monthRange(month);
@@ -146,7 +145,7 @@ export async function creditBuilderShares(env: Pick<Env, "DB" | "PRICING_V3_FROM
   let credited = 0;
   let total = 0;
   for (const r of rows) {
-    const w = shareWindow(env, r.handed_over_at);
+    const w = shareWindow(r.handed_over_at);
     if (!w || w[1] <= ms || w[0] >= me) {
       // Outside the window this month: noted, so it isn't looked at again
       await db.prepare(`INSERT OR IGNORE INTO builder_share (company_id, month, builder_user_id, revenue_micros, share_micros, detail, created_at) VALUES (?, ?, ?, 0, 0, ?, ?)`)

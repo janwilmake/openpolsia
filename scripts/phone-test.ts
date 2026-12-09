@@ -313,7 +313,6 @@ function envOf(d1: D1Database, extra: Record<string, unknown> = {}): PhoneEnv {
     TWILIO_API_KEY_SID: MAIN.key,
     TWILIO_API_KEY_SECRET: MAIN.secret,
     TWILIO_AUTH_TOKEN: MAIN.token,
-    PHONE: "1",
     ...extra
   } as unknown as PhoneEnv;
 }
@@ -362,13 +361,12 @@ await test("the restricted key's policy: what apps need, never numbers, accounts
   assert.equal(PHONE_MARKUP_BPS, 1000, "Twilio's price + 10%, as every resold service");
 });
 
-await test("phone on: paid plan and wallet needed; the subaccount (main key), dialing permissions, the restricted key and the cap's trigger (subaccount credentials); secrets sealed; the company DO told", async () => {
+await test("phone on: the card gate and wallet needed; the subaccount (main key), dialing permissions, the restricted key and the cap's trigger (subaccount credentials); secrets sealed; the company DO told", async () => {
   resetTwilio();
   doCalls.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1);
-  assert.match(((await enablePhone(env, "c2")) as any).error, /Company plan/);
-  assert.match(((await enablePhone(envOf(d1, { PHONE: "" }), "c1")) as any).error, /isn't open/);
+  assert.match(((await enablePhone(env, "c2")) as any).error, /saved card with a monthly top-up or auto-recharge/);
   assert.match(((await enablePhone(envOf(d1, { TWILIO_API_KEY_SECRET: "" }), "c1")) as any).error, /isn't available/);
   const r = await enablePhone(env, "c1");
   assert.ok(r.ok, JSON.stringify(r));
@@ -613,15 +611,15 @@ await test("the 15-minute tick: the cap stops for the day and lifts the next; mo
   assert.equal((await phoneAccount(g.d1, "c1"))!.status, "closed");
 });
 
-await test("the plan: a company that left it is stopped (grace), back when active again; the cap can be set within bounds and remakes the trigger", async () => {
+await test("the gate: an owner without a subscription or auto-charge is stopped (grace), back when past the gate again; the cap can be set within bounds and remakes the trigger", async () => {
   resetTwilio();
   const { db, d1 } = freshDb(30);
   const env = envOf(d1);
   assert.ok((await enablePhone(env, "c1")).ok);
-  db.exec(`UPDATE "company" SET active = 0 WHERE id = 'c1'`);
+  db.exec(`UPDATE user_billing SET subscription_status = 'canceled' WHERE user_id = 'u1'`);
   await phoneTick(env);
   assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "plan");
-  db.exec(`UPDATE "company" SET active = 1 WHERE id = 'c1'`);
+  db.exec(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'`);
   await phoneTick(env);
   assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
   assert.ok(!(await setDailyCap(env, "c1", 50)).ok);
@@ -927,8 +925,6 @@ await test("phone on again after a close: a new subaccount from the start (the w
   assert.ok(!short.ok && /phone needs at least \$10\.00/.test(short.error), JSON.stringify(short));
   assert.equal((await phoneAccount(d1, "c1"))!.status, "closed");
   db.prepare(`DELETE FROM wallet_ledger WHERE ref = 'adj:drain'`).run();
-  // Not open for the company anymore: refused too
-  assert.match(((await enablePhone(envOf(d1, { PHONE: "" }), "c1")) as any).error, /isn't open/);
   // On again: a new subaccount, key and trigger
   const made = callsTo(/2010-04-01\/Accounts\.json$/, "POST").length;
   const r = await enablePhone(env, "c1");

@@ -252,7 +252,7 @@ await test("prices: RealtimeKit's list prices, rounded up, + 10% (MEET_MARKUP_BP
 
 prefixOfC1 = await presetPrefix("c1");
 
-await test("meetings: made with the company, app and environment; another company or the preview can't see them; nothing without the plan or the setup", async () => {
+await test("meetings: made with the company, app and environment; another company or the preview can't see them; nothing without the card gate or the setup", async () => {
   const { db, rtk, proxy } = setup();
   const m: any = await proxy().createMeeting({ title: "Weekly", notes: true });
   assert.equal(m.notes, true);
@@ -272,7 +272,7 @@ await test("meetings: made with the company, app and environment; another compan
   await rejects(proxy().getMeeting("not-a-uuid"), /meeting id/, 400);
   assert.deepEqual(((await proxy("c2").listMeetings()) as any).meetings, []);
   assert.equal(((await proxy().listMeetings()) as any).meetings.length, 1);
-  await rejects(proxy("c1", "production", "free").createMeeting({}), /Company plan/, 402);
+  await rejects(proxy("c1", "production", "free").createMeeting({}), /saved card with a monthly top-up or auto-recharge/, 402);
   await rejects(new MeetProxy({ rtk: null, db }, { companyId: "c1", app: "meet", env: "production", tier: "paid" }).createMeeting({}), /aren't available/, 503);
   assert.ok(!rtk.calls.some((c) => c.path.includes(m.id) && c.method !== "GET" && c.path !== `/meetings/${m.id}`), "nothing reached RealtimeKit for another company");
 });

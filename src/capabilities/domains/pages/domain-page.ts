@@ -14,8 +14,6 @@ import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav
 export interface DomainPageInput {
   company: { id: string; name: string };
   app: string;
-  eligible: boolean;
-  inactive: boolean;
   cloudflare: boolean;
   /** DomainStatus (domain-setup.ts) as stored, or null; the panels fetch a fresh one */
   production: unknown;
@@ -42,7 +40,7 @@ const e = (v: unknown) => escapeHtml(String(v == null ? "" : v));
 export function domainPageHTML(i: DomainPageInput): string {
   const main = i.app === "site";
   const what = main ? "your website" : `the app ${i.app}`;
-  const base = { companyId: i.company.id, app: i.app, eligible: i.eligible, inactive: i.inactive, cloudflare: i.cloudflare };
+  const base = { companyId: i.company.id, app: i.app, cloudflare: i.cloudflare };
   const dashboard = `/dashboard/${encodeURIComponent(i.company.id)}`;
   const brand = i.brand || DEFAULT_BRAND;
   const t = brandTemplate(brand);
@@ -106,7 +104,7 @@ ${ACCOUNT_NAV_CSS}
       (i.catchall || []).length
         ? `<section>
       <h2>All subdomains <span>(one level)</span></h2>
-      ${catchallPanelHTML({ companyId: i.company.id, app: i.app, eligible: i.eligible, rows: i.catchall || [] })}
+      ${catchallPanelHTML({ companyId: i.company.id, app: i.app, rows: i.catchall || [] })}
     </section>`
         : ""
     }

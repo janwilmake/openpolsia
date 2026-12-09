@@ -150,7 +150,7 @@ function freshDb() {
   return { db, d1: fakeD1(db) };
 }
 
-const envOf = (d1: D1Database) => ({ DB: d1, PRICING_V3_FROM: "2020-01-01T00:00:00Z", RECONCILE_OK: "true", BETTER_AUTH_URL: "https://openpolsia.com", FEE_RETURNS_FROM: "2020-01-01T00:00:00Z" }) as any;
+const envOf = (d1: D1Database) => ({ DB: d1, RECONCILE_OK: "true", BETTER_AUTH_URL: "https://openpolsia.com", FEE_RETURNS_FROM: "2020-01-01T00:00:00Z" }) as any;
 let callback = "";
 const auth = (user: { id: string; email: string } | null) =>
   ({

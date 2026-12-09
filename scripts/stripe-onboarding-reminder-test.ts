@@ -11,7 +11,8 @@
 // - Who: the founder, or the client the account is being set up for (a new
 //   /payments-setup link, the one before revoked once it went out); nobody
 //   when the account was made for a client whose setup was dropped; never
-//   eval or paused companies or agent-trial accounts.
+//   eval companies or agent-trial accounts (company.active = 0, an old
+//   slot flag, pauses nothing).
 // - The text: the company's brand (sender, links, name), no unfilled
 //   placeholders, the stop link behind link text in the HTML,
 //   List-Unsubscribe one-click; the founder's link is the sign-in route
@@ -276,7 +277,7 @@ await test("gone or rejected at Stripe: skipped", async () => {
   assert.equal(reminderRow("acct_c4"), undefined);
 });
 
-await test("never eval, paused or agent-trial companies", async () => {
+await test("never eval or agent-trial companies; company.active = 0 (an old slot flag) is reminded", async () => {
   addCompany("c6", "u3", "Eval Co");
   main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('c6', 'paid', ?)`).run(iso(T0));
   addAccount("c6", "acct_c6", T0 - 3 * DAY);
@@ -288,15 +289,11 @@ await test("never eval, paused or agent-trial companies", async () => {
   resend = [];
   stripeReads = [];
   await cronOn(T0);
-  assert.equal(resend.length, 0);
-  assert.deepEqual(stripeReads.filter((a) => a === "acct_c6" || a === "acct_c7"), []);
-  // Pricing v3: company.active = 0 is an old slot flag, nothing is paused
-  main.exec("DELETE FROM daily_cap");
-  stripeReads = [];
-  await sendOnboardingReminders({ ...env, PRICING_V3_FROM: "2020-01-01T00:00:00Z" }, T0, { pauseMs: 0 });
-  assert.ok(stripeReads.includes("acct_c7"), "v3: the company with active = 0 is read at Stripe");
-  assert.ok(!stripeReads.includes("acct_c6"), "v3: eval still not");
-  assert.equal(resend.filter((s) => /Paused Co/.test(JSON.stringify(s.body))).length, 1, "v3: its reminder goes out");
+  assert.ok(stripeReads.includes("acct_c7"), "the company with active = 0 is read at Stripe");
+  assert.ok(!stripeReads.includes("acct_c6"), "eval not");
+  assert.ok(!stripeReads.includes("acct_c8"), "agent trial not");
+  assert.equal(resend.length, 1);
+  assert.equal(resend.filter((s) => /Paused Co/.test(JSON.stringify(s.body))).length, 1, "its reminder goes out");
   main.exec(`UPDATE stripe_onboarding_reminder SET stopped_at = '${iso(T0)}' WHERE account_id = 'acct_c7'`);
 });
 

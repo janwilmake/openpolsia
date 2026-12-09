@@ -11,7 +11,7 @@
 // Without CF_REGISTRAR_TOKEN and CF_REGISTRAR_ACCOUNT_ID none of this
 // exists (null: the worker goes on as before); with them every company
 // can buy.
-import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
+import { pricingV3BillingOn } from "../../platform/pricing";
 import type { createAuth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { brandOfHost } from "../../platform/brand";
@@ -254,7 +254,7 @@ async function render(
   const renewRow = renewName ? regs.find((r) => r.domain === renewName && r.state === "registered") : null;
   const renew = renewRow ? { domain: renewRow.domain, cents: renewalPriceCents(renewRow), expiresAt: renewRow.expires_at, tax: taxOn(env) } : null;
   const items = await Promise.all(
-    regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3On(env), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null }))
+    regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null }))
   );
   const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
   const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items, identity, email: user.email });

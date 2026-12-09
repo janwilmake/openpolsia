@@ -232,7 +232,7 @@ const OWN_MARKUP: ReadonlySet<string> = new Set(Object.keys(MEET_LIST_PRICES));
  *  a month that started already would be marked up as a whole.
  *  Calls are exempt in proportion to the month's whole cost (markupOf):
  *  the included amount isn't tied to any metric. */
-export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string; PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): number {
+export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string; PRICING_V3_BILLING_FROM?: string }): number {
   const first = (v: string | undefined) => {
     const raw = String(v || "").trim();
     const t = raw ? Date.parse(raw) : NaN;
@@ -246,7 +246,7 @@ export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string; PRICING_V3_F
 
 /** The usage mark-up has started (the texts that state usage prices say so
  *  from then on). */
-export const usageMarkupOn = (env: { USAGE_MARKUP_FROM?: string; PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }, nowMs = Date.now()): boolean => usageMarkupStart(env) <= nowMs;
+export const usageMarkupOn = (env: { USAGE_MARKUP_FROM?: string; PRICING_V3_BILLING_FROM?: string }, nowMs = Date.now()): boolean => usageMarkupStart(env) <= nowMs;
 
 /** A month ("2027-01") whose usage carries the mark-up, by its start. */
 export const monthMarkedUp = (month: string, from: number): boolean => Date.parse(`${month}-01T00:00:00Z`) >= from;

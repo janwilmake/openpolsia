@@ -19,7 +19,6 @@
 //   the purchase falls back to Stripe's page and the answer says so.
 // - Every charged purchase sends one receipt email (claimed once), from
 //   the brand's sender.
-// Only while pricing v3 is on (PRICING_V3_FROM): before, nothing calls this.
 import { brandOf } from "../../platform/brand";
 import { sendPlatformEmail } from "../email/mail";
 import { AUTO_CHARGE_READY_SQL, LIFECYCLE, WALLET_SPEND_SQL } from "../../platform/pricing";

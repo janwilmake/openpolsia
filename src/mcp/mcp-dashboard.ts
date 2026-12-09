@@ -25,13 +25,13 @@
 // Files (listFiles, fileLink, copyFile, deleteFile) are in mcp-files.ts.
 //
 // The domain and email tools need the Company plan and an active company,
-// as the routes do (getPlan, isInactive of the company's owner); reading a
+// as the routes do (getPlan, passesGate of the company's owner); reading a
 // status works on any plan (the routes only don't refresh it then). Every
 // tool works on this session's company only: rows of another company are
 // never found. Each write is a note in the company chat (DASHBOARD_NOTES).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { canOwnDomain, getPlan, passesGate } from "../platform/plan";
+import { getPlan, passesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
 import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
@@ -102,21 +102,13 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
   deleteRepo: (a) => `deleted the repo ${noteValue(a.repo)} (in the trash)`
 };
 
-/** The domain and email routes' rule: the Company plan, this company
- *  active (one the plan covers). refusal: the tool's answer, with its
- *  paywall (paywall.ts: mcp.ts adds the trial offer, or activateCompany
- *  for a subscriber's inactive company). */
+/** The domain and email routes' rule (pricing.ts): an own domain for every
+ *  company; email on it behind the gate. refusal: the tool's answer, with
+ *  its paywall (paywall.ts). */
 async function planOf(ctx: ToolContext, feature: "own_domain" | "mail_domain" = "own_domain"): Promise<{ eligible: boolean; refusal: { error: string; paywall: PaywallFeature } }> {
-  const company = await ctx.db.prepare(`SELECT * FROM "company" WHERE id = ?`).bind(ctx.companyId).first<Company>();
-  const plan = company ? await getPlan(ctx.env!, company.user_id) : { subscribed: false, count: 0, lastSwitchAt: null };
-  // Pricing v3: an own domain for every company; email on it behind the card gate
-  const eligible = !!company && (feature === "own_domain" ? canOwnDomain(plan, company) : passesGate(plan, company));
-  return {
-    eligible,
-    refusal: plan.subscribed
-      ? { error: "This company isn't covered by the founder's plan right now. Make it active first (activateCompany).", ...paywall(feature) }
-      : paywallError(feature)
-  };
+  const company = await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
+  const eligible = !!company && (feature === "own_domain" || passesGate(await getPlan(ctx.env!, company.user_id)));
+  return { eligible, refusal: paywallError(feature) };
 }
 
 /** A domain as typed: lowercase, no scheme, path or trailing dot. "*." is

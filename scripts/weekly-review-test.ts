@@ -9,7 +9,7 @@
 // - The reminders: the first a day after the company was made, then one a
 //   week, at most 4; they stop once a weekly update arrives and start again
 //   (from 0) when it stops for 8 days; one a day per founder; never to a
-//   founder who unsubscribed, paused, eval or long-unused companies; a
+//   founder who unsubscribed, eval or long-unused companies; a
 //   failed send gives its place back. The text: no unfilled placeholders,
 //   the setup sentence, the docs link, the stop link behind link text in the
 //   HTML, List-Unsubscribe with one-click POST; in the company's brand.
@@ -308,11 +308,10 @@ await test("reminders: stop as soon as a weekly update arrives; when it stops fo
   assert.match(last.text, /These reminders stop once a weekly update arrives again/);
 });
 
-await test("reminders: one a day per founder (a second company the next day); not paused, eval, long-unused or other-owner companies", async () => {
+await test("reminders: one a day per founder (a second company the next day); not eval, long-unused or other-owner companies", async () => {
   main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
   addCompany("p1", "u1", "First", { created: T0 - 3 * DAY, used: T0 });
   addCompany("p2", "u1", "Second", { created: T0 - 2 * DAY, used: T0 });
-  addCompany("p3", "u3", "Paused", { created: T0 - 3 * DAY, used: T0, active: 0 });
   addCompany("p4", "u3", "Eval", { created: T0 - 3 * DAY, used: T0 });
   main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('p4', 'paid', ?)`).run(iso(T0));
   addCompany("p5", "u3", "Old", { created: T0 - 90 * DAY, used: T0 - 45 * DAY });
@@ -324,16 +323,14 @@ await test("reminders: one a day per founder (a second company the next day); no
   assert.equal(row("p2").last_nudge_at, null);
   assert.equal(await cronOn(T0 + DAY), 1);
   assert.equal(resend.at(-1)!.body.subject, "Set up your weekly review for Second");
-  for (const id of ["p3", "p4", "p5"]) assert.equal(row(id), undefined, id);
+  for (const id of ["p4", "p5"]) assert.equal(row(id), undefined, id);
 });
 
-await test("reminders, pricing v3: company.active = 0 is an old slot flag, so that company is reminded too", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+await test("reminders: company.active = 0 is an old slot flag, so that company is reminded too", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review; DELETE FROM daily_cap;`);
   addCompany("v1", "u3", "Slotless", { created: T0 - 3 * DAY, used: T0, active: 0 });
   resend = [];
-  assert.equal(await cronOn(T0), 0, "before v3: paused, not reminded");
-  main.exec("DELETE FROM daily_cap");
-  assert.equal(await sendWeeklyNudges({ ...env, PRICING_V3_FROM: "2020-01-01T00:00:00Z" }, T0, { pauseMs: 0 }), 1, "v3: reminded");
+  assert.equal(await cronOn(T0), 1, "reminded");
   assert.equal(resend.at(-1)!.body.subject, "Set up your weekly review for Slotless");
 });
 

@@ -107,7 +107,7 @@
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
-import { FREE_ALLOWANCE_USD, pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
+import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
@@ -256,7 +256,6 @@ import {
   COMPANY_SEO_COLUMNS,
   INDEXNOW,
   changedPaths,
-  companyInactive,
   htmlPages,
   indexNowKey,
   lenientSitemap,
@@ -357,9 +356,9 @@ export const MAIN_APP_FOLDER = "apps/site";
 
 /** Apps besides the main app (the website doesn't count). */
 export const MAX_APPS_FREE = 1;
-export const MAX_APPS_PAID = 10;
-/** Pricing v3: no plan limit, only an abuse cap per company (apps besides the website), as Cloudflare's 500 Workers per account */
-export const MAX_APPS_V3 = 500;
+/** Past the gate (pricing.ts): no plan limit, only an abuse cap per company
+ *  (apps besides the website), as Cloudflare's 500 Workers per account */
+export const MAX_APPS_PAID = 500;
 export const MAX_APP_FILES = 100;
 /** Total stored size of one version (images count as their base64 text);
  *  also keeps every app_file row far below the ~2 MB row limit. */
@@ -538,17 +537,16 @@ async function unclaimedTrial(db: D1Database, companyId: string, now = Date.now(
 /** How a host of this company may be served, as far as agent trials go
  *  (mcp-trial.ts):
  *  - an unclaimed trial: "guard" for a preview on the trials' firmkit.dev
- *    while AGENT_TRIAL is on (AppTarget.trial), "no" for everything else
- *    (its live hosts, own domains, any host on openpolsia.app or
- *    firmkit.cloud, and all of it while trials are off): 404, as if there
- *    were no app;
+ *    (AppTarget.trial), "no" for everything else (its live hosts, own
+ *    domains, any host on openpolsia.app or firmkit.cloud): 404, as if
+ *    there were no app;
  *  - an unclaimed trial past its end, not deleted yet: "no" everywhere;
  *  - any other company (claimed trials too): "no" on firmkit.dev (a claimed
  *    trial's old preview hosts are gone), "ok" everywhere else. */
-export async function trialHostState(env: Pick<Env, "DB" | "AGENT_TRIAL">, companyId: string, appEnv: AppEnv, onTrialDomain = false): Promise<"ok" | "guard" | "no"> {
+export async function trialHostState(env: Pick<Env, "DB">, companyId: string, appEnv: AppEnv, onTrialDomain = false): Promise<"ok" | "guard" | "no"> {
   const trial = await unclaimedTrial(env.DB, companyId);
   if (trial === "none") return onTrialDomain ? "no" : "ok";
-  return trial === "open" && onTrialDomain && appEnv === "preview" && env.AGENT_TRIAL === "1" ? "guard" : "no";
+  return trial === "open" && onTrialDomain && appEnv === "preview" ? "guard" : "no";
 }
 
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
@@ -558,10 +556,10 @@ export async function trialHostState(env: Pick<Env, "DB" | "AGENT_TRIAL">, compa
 export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
   const company = await env.DB.prepare(`SELECT id, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
     .bind(host.slug)
-    .first<{ id: string; brand?: string | null; inactive?: number | null }>();
+    .first<{ id: string; brand?: string | null }>();
   if (!company) return page(404, "App not found", "There is no app at this address.");
-  // An agent trial nobody claimed: previews on firmkit.dev only (none while
-  // trials are off); firmkit.dev: nothing else
+  // An agent trial nobody claimed: previews on firmkit.dev only;
+  // firmkit.dev: nothing else
   const trialState = await trialHostState(env, company.id, host.env, !!host.trialDomain);
   if (trialState === "no") return page(404, "App not found", "There is no app at this address.");
   // An active own domain is the app's only address: the edge sends
@@ -1650,7 +1648,7 @@ export class CompanyApps {
       usage: this.usage,
       db: () => this.o.env.DB as D1Database | undefined,
       companyId: o.companyId,
-      v3: () => pricingV3BillingOn(this.o.env as { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }),
+      v3: () => pricingV3BillingOn(this.o.env as { PRICING_V3_BILLING_FROM?: string }),
       paused: async () => {
         const env = this.o.env as Env;
         const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(await o.companyId()).first<{ user_id: string }>();
@@ -2842,10 +2840,10 @@ export class CompanyApps {
 
     if (!existing && !main) {
       const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;
-      const max = tier === "paid" ? (pricingV3On(this.o.env as { PRICING_V3_FROM?: string }) ? MAX_APPS_V3 : MAX_APPS_PAID) : MAX_APPS_FREE;
+      const max = tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
       if (count >= max) {
         const names = ([...this.sql.exec("SELECT name FROM app WHERE name != ? ORDER BY created_at", MAIN_APP)] as any[]).map((r) => r.name);
-        const error = `This plan allows ${max} app${max === 1 ? "" : "s"} besides the website (existing: ${names.join(", ")}). Deploy a new version of an existing app instead${tier === "paid" ? "" : `, or start the trial (up to ${MAX_APPS_PAID} apps)`}.`;
+        const error = `This plan allows ${max} app${max === 1 ? "" : "s"} besides the website (existing: ${names.join(", ")}). Deploy a new version of an existing app instead${tier === "paid" ? "" : `, or add a card with auto-recharge (up to ${MAX_APPS_PAID} apps)`}.`;
         return tier === "paid" ? { error } : { error, ...paywall("more_apps") };
       }
     }
@@ -3012,12 +3010,12 @@ export class CompanyApps {
     let build: Awaited<ReturnType<typeof buildApp>> | null = null;
     if (kind === "worker") {
       if (tier !== "paid") {
-        // Which paywall (paywall.ts): what the app needs the plan for
+        // Which paywall (paywall.ts): what the app needs the card gate for
         const code = byPath.get(entry!) || "";
         const feature = appStripe ? "payments" : /\bclass\s+App\b/.test(code) ? "database" : appCrons.length ? "crons" : "server_code";
         return paywallError(
           feature,
-          "On the free plan, make it a static app (index.html, without index.js): a form that posts to /signup still saves sign-ups (the signup-form recipe)."
+          "Without a card, make it a static app (index.html, without index.js): a form that posts to /signup still saves sign-ups (the signup-form recipe)."
         );
       }
       const cjs = files.filter((f) => /\.cjs$/i.test(f.path)).map((f) => f.path);
@@ -3335,7 +3333,7 @@ export class CompanyApps {
   /** Tell IndexNow (Bing, Yandex, ...) about pages of a live app that
    *  changed, in the background: never in promote's way, only on the app's
    *  live address (its own domain or its host on the apps domain), not for
-   *  an inactive or eval company or in wrangler dev, at most INDEXNOW.daily
+   *  an eval company or in wrangler dev, at most INDEXNOW.daily
    *  times a day per company. Returns how many pages it offers. */
   /** The app's own domain when it isn't the live address yet (pending), or null. */
   private ownDomainWaiting(name: string, liveUrl: string): string | null {
@@ -3369,7 +3367,6 @@ export class CompanyApps {
     const p = (async () => {
       if (await this.o.evalCompany?.()) return;
       const companyId = await this.o.companyId();
-      if (await companyInactive(env, companyId)) return;
       // An own domain that isn't this address (yet): not here
       if (app && env.DB) {
         const own = await env.DB.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = 'production'")
@@ -3595,7 +3592,7 @@ export class CompanyApps {
     if (!row || typeof row.name !== "string" || !validAppName(row.name)) return { error: "This trash entry has no app." };
     const name = row.name;
     if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it. Delete or rename that one first.`, keep: true };
-    const max = (await this.tier()) === "paid" ? (pricingV3On(this.o.env as { PRICING_V3_FROM?: string }) ? MAX_APPS_V3 : MAX_APPS_PAID) : MAX_APPS_FREE;
+    const max = (await this.tier()) === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
     // Its custom domains (only released by the purge, unless the founder
     // removed one meanwhile)
     let domains: string[] = [];
@@ -3615,7 +3612,7 @@ export class CompanyApps {
       const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;
       if (count >= max) {
         return {
-          error: `Not restored: this plan allows ${max} app${max === 1 ? "" : "s"} besides the website, and there ${count === 1 ? "is" : "are"} ${count}. Delete one first${max === MAX_APPS_FREE ? `, or start the trial (up to ${MAX_APPS_PAID} apps)` : ""}.`,
+          error: `Not restored: this plan allows ${max} app${max === 1 ? "" : "s"} besides the website, and there ${count === 1 ? "is" : "are"} ${count}. Delete one first${max === MAX_APPS_FREE ? `, or add a card with auto-recharge (up to ${MAX_APPS_PAID} apps)` : ""}.`,
           keep: true,
           ...(max === MAX_APPS_FREE ? paywall("more_apps") : {})
         };
@@ -4357,7 +4354,7 @@ export class CompanyApps {
       specFor: (a, env, v, cls, name) => this.specFor(a as unknown as AppRow, env, v as unknown as VersionRow, cls, name),
       codeFor: async (a, env, v) => this.sandboxCode(a.name, env, v as unknown as VersionRow, await this.o.companyId()),
       host: (a, env, companyId, cls, name) => this.host(a as unknown as AppRow, env, companyId, cls, name),
-      maxApps: (tier) => (tier === "paid" ? (pricingV3On(this.o.env as { PRICING_V3_FROM?: string }) ? MAX_APPS_V3 : MAX_APPS_PAID) : MAX_APPS_FREE),
+      maxApps: (tier) => (tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE),
       freeFacetKey: (name) => this.freeFacetKey(name),
       objectsFull: (tier) => this.objectsFull(tier),
       objectLimit: (tier) => APP_OBJECT_LIMITS[tier].objects,
@@ -7912,8 +7909,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     deployApp: tool({
       description:
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
-        "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
-        "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
+        "index.js or index.ts (or wrangler.toml's main) makes a worker app (needs the founder's saved card with a monthly top-up or auto-recharge: without one, whoami autoCharge says how; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
+        "else index.html makes a static app: always, its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +

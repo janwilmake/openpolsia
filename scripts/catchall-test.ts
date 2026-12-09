@@ -695,19 +695,15 @@ await test("another account's company can't connect an address in a zone with a 
   assert.match((blocked as any).error, /Another company still has addresses on example.com \(old.example.com\)/);
 });
 
-await test("the plan rule: an own domain's (before pricing v3, a subscription)", async () => {
+await test("the plan rule: every company (no plan for an own domain); an unknown company is refused", async () => {
   resetCf();
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   await deployed(env);
-  const r = await setCatchall(env, "c3", "free.dev", "hub");
-  assert.equal(r.ok, false);
-  assert.match((r as any).error, /Company plan/);
-  assert.equal(q(db, `SELECT * FROM domain_catchall`).length, 0);
-  assert.equal(zone("free.dev").routes.length, 0);
-  // Pricing v3: every company
-  const v3 = envOf(d1, { PRICING_V3_FROM: "2020-01-01T00:00:00Z" });
-  assert.equal((await setCatchall(v3, "c3", "free.dev", "hub")).ok, true);
+  assert.equal((await setCatchall(env, "c3", "free.dev", "hub")).ok, true);
+  const none = await setCatchall(env, "nope", "free.dev", "hub");
+  assert.equal(none.ok, false);
+  assert.ok(q(db, `SELECT * FROM domain_catchall`).length <= 1);
 });
 
 // ---------- Through the real worker ----------

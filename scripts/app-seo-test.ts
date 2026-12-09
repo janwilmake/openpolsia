@@ -1,7 +1,7 @@
 // Tests for search engines and the apps (src/capabilities/hosting/app-seo.ts,
 // research/tools-roi.md "SEO basics"): robots.txt and sitemap.xml made for
 // live apps without their own (never over the founder's files), noindex for
-// previews, apps turned off and inactive companies, Link rel="canonical" on
+// previews and apps turned off, Link rel="canonical" on
 // the addresses that aren't an app's own, IndexNow on promote with the
 // company's key file, and the page check of testApp and promoteApp.
 // Served through the edge (app-edge.ts) with the company DO's side on Node's
@@ -30,8 +30,8 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const SLUG = "acme";
 type Sent = { origin: string; key: string; urls: string[] };
 
-function setup(opts: { brand?: string; inactive?: boolean; indexNow?: (s: Sent) => Promise<unknown>; paid?: boolean } = {}) {
-  const c = fakeCompany({ companyId: "c1", brand: opts.brand, inactive: opts.inactive, indexNow: opts.indexNow, paid: opts.paid });
+function setup(opts: { brand?: string; indexNow?: (s: Sent) => Promise<unknown>; paid?: boolean } = {}) {
+  const c = fakeCompany({ companyId: "c1", brand: opts.brand, indexNow: opts.indexNow, paid: opts.paid });
   // The DO's background work (IndexNow) is awaited by settle()
   const pending: Promise<unknown>[] = [];
   c.state.waitUntil = (p: Promise<unknown>) => void pending.push(p);
@@ -170,10 +170,6 @@ await test("noindex: a preview, an app turned off answer X-Robots-Tag noindex an
     // The preview on its own custom domain: noindex too (seoTarget)
     assert.deepEqual(seoTarget({}, "preview.example.com", "", "preview", "preview.example.com"), { noindex: true });
 
-    // An inactive company (a subscriber's company the plan doesn't cover)
-    // stays findable: same canonical, no noindex
-    assert.deepEqual(seoTarget({ inactive: 1 }, "acme.openpolsia.app", "acme", "production"), { canonical: "https://acme.openpolsia.app" });
-
     // A live app turned off by OpenPolsia
     await t.deploy("blog", { "index.html": "<h1>blog</h1>" });
     t.c.apps.setDisabled("blog", true, "abuse");
@@ -270,7 +266,7 @@ await test("IndexNow: promoteApp sends the changed pages of the live address wit
   }
 });
 
-await test("IndexNow: rate-limited per company per day, skipped for an inactive company, and a failure never stops the promote", async () => {
+await test("IndexNow: rate-limited per company per day, and a failure never stops the promote", async () => {
   const sent: Sent[] = [];
   const t = setup({ indexNow: async (s) => void sent.push(s) });
   try {
@@ -283,15 +279,6 @@ await test("IndexNow: rate-limited per company per day, skipped for an inactive 
     assert.equal(sent.length, 0);
   } finally {
     t.cleanup();
-  }
-  const inactive = setup({ inactive: true, indexNow: async (s) => void sent.push(s) });
-  try {
-    await inactive.deploy(MAIN_APP, { "index.html": GOOD_PAGE }, false);
-    assert.equal((inactive.c.apps.promote(MAIN_APP, SLUG) as any).live, true);
-    await inactive.settle();
-    assert.equal(sent.length, 0, "an inactive company's pages aren't offered");
-  } finally {
-    inactive.cleanup();
   }
   const broken = setup({ indexNow: async () => { throw new Error("indexnow down"); } });
   try {

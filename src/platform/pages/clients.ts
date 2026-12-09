@@ -16,11 +16,11 @@ import { copyBox, urlFor } from "./site-kit";
  *  every client page; each client brings its own prompt) */
 export const USES = {
   landing: { cap: "site", title: "Launch a landing page", does: "Writes the page, deploys a preview, tests it, and puts it live when you say yes.", tools: ["deployApp", "testApp", "promoteApp"] },
-  signup: { cap: "site", title: "Collect sign-ups", does: "A form on your website that saves each sign-up, <!--if:plan-->on every plan; an email to each sign-up with the Company plan<!--/if:plan--><!--if:v3-->always free; an email to each sign-up with a saved card<!--/if:v3-->.", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
+  signup: { cap: "site", title: "Collect sign-ups", does: "A form on your website that saves each sign-up, always free; an email to each sign-up with a saved card.", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
   checkout: { cap: "pay", title: "Take payments with Stripe", does: "The company's own Stripe account and a checkout on your site. Test mode first; every live write waits for your click.", tools: ["setupPayments", "stripeWrite", "stripeStatus"] },
   download: { cap: "files", title: "Sell a digital download", does: "Uploads your file, copies it into the live app and sells it through Stripe Checkout.", tools: ["uploadLink", "copyFile", "stripeWrite"] },
-  domain: { cap: "domain", title: "Use your own domain", does: "Checks the domain, connects it with Cloudflare or a few DNS records, free SSL<!--if:plan--> (Company plan)<!--/if:plan-->.", tools: ["checkDomain", "setupDomain", "assignDomain"] },
-  mail: { cap: "mail", title: "Email on your domain", does: "hello@yourdomain.com for sending and receiving, set up and verified for you (<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->with a saved card<!--/if:v3-->).", tools: ["setupMailDomain", "mailDomainStatus", "sendMail"] },
+  domain: { cap: "domain", title: "Use your own domain", does: "Checks the domain, connects it with Cloudflare or a few DNS records, free SSL.", tools: ["checkDomain", "setupDomain", "assignDomain"] },
+  mail: { cap: "mail", title: "Email on your domain", does: "hello@yourdomain.com for sending and receiving, set up and verified for you (with a saved card).", tools: ["setupMailDomain", "mailDomainStatus", "sendMail"] },
   inbox: { cap: "mail", title: "Answer customer email", does: "Reads what's waiting, drafts each reply in your voice. A draft goes out when you approve it.", tools: ["listMail", "readMail", "draftReply"] },
   newsletter: { cap: "send", title: "Send a newsletter", does: "To people who signed up and confirmed by email. A test goes to you; it goes out when you approve, 10% first.", tools: ["draftNewsletter", "sendToList", "listSubscribers"] },
   social: { cap: "social", title: "Post to LinkedIn, X and more", does: "Drafts the post as a card. It goes out from your own account only when you approve it.", tools: ["connectSocial", "proposeCard", "pendingApprovals"] },
@@ -232,7 +232,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>In a chat: type <code>@</code> and pick OpenPolsia.</li>
       </ol>`,
     more: `<p>ChatGPT on the web. In a workspace, an admin must allow creating plugins with MCPs.</p>
-      <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code> and <code>billing</code>. Manage payments and your <!--if:plan-->plan<!--/if:plan--><!--if:v3-->card<!--/if:v3--> at <a href="/">openpolsia.com</a> (<!--if:plan-->plans<!--/if:plan--><!--if:v3-->prices<!--/if:v3--> on the <a href="/pricing">pricing page</a>), or from Claude.</p>`,
+      <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code> and <code>billing</code>. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>`,
     works: [
       ["Tools", "Websites and apps, files, Git repos, email, domains, analytics, approvals", "yes"],
       ["Payments", "Not in ChatGPT: stripeRead, stripeWrite and billing. Use openpolsia.com or Claude for those", "no"],

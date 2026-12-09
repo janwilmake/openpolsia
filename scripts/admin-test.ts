@@ -275,7 +275,6 @@ async function main() {
     const nextMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1)).toISOString();
     ok(moved.until === nextMonth, "plan move: the old $50 included usage runs to the end of this month", moved);
     ok(moved.n === 2 && moved.unit === 2000, "plan move: our record has 2 slots and the $20 price (its included usage: $10)", moved);
-    ok((main.prepare(`SELECT active FROM "company" WHERE id = 'pm2'`).get() as any).active === 1, "plan move: the second company is active");
     ok(applied.data.moves.filter((m: any) => m.done).length === 2 && !applied.data.moves.some((m: any) => m.error), "plan move: done, no errors", applied.data.moves);
     updates.length = 0;
     await call("POST", "/admin/api/billing/plan-move", { body: { apply: true, includePastDue: true } });

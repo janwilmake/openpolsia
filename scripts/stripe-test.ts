@@ -4205,7 +4205,7 @@ await test("the flat fee's start: only FEE_FLAT_FROM (empty, not a time or befor
   }
 });
 
-await test("the pages say what is true now: the plan's price as Stripe has it, VAT only once STRIPE_TAX is on, the switch's exact time; /admin/metrics checks the price; the owner hears of new over-charges once a day", async () => {
+await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the plan's price as Stripe has it for /admin/metrics, the switch's exact time; /admin/metrics checks the price; the owner hears of new over-charges once a day", async () => {
   const { planPriceCheck, forgetPlanPrice, PLAN_PRICE_TIMEOUT_MS } = await import("../src/capabilities/payments/stripe");
   const { renderPricePage, priceTexts } = await import("../src/platform/pages/price-pages");
   const { pricingWarningsHTML } = await import("../src/platform/pages/admin-metrics");
@@ -4216,24 +4216,23 @@ await test("the pages say what is true now: the plan's price as Stripe has it, V
   const price = (unit: number, tax: string | null = "exclusive") => async (id: string) => ({ id, currency: "usd", unit_amount: unit, recurring: { interval: "month", interval_count: 1 }, tax_behavior: tax }) as any;
   try {
     env.STRIPE_PRICE_COMPANY = "price_plan";
-    // Still the $50 price: the page says $50 (what checkout charges), /admin/metrics warns
+    // Still the $50 price: /admin/metrics warns
     forgetPlanPrice();
     let check = await planPriceCheck(env, price(5000, null));
     assert.deepEqual(check, { id: "price_plan", monthlyUsdCents: 5000, taxBehavior: null, ok: false });
     let page = await renderPricePage("/pricing", pricing, env);
-    assert.match(page, /<div class="price">\$50 <small>per company \/ month<\/small>/);
+    assert.ok(!/per company \/ month/.test(page), "no plan price on /pricing");
     assert.ok(!page.includes("{{") && !/VAT/.test(page), "no VAT while STRIPE_TAX is off");
     const warn = pricingWarningsHTML({ price: check, priceConfigured: true, flatProblem: "FEE_FLAT_FROM (soon) isn't a time", tax: false });
     assert.match(warn, /is \$50\.00 a month, not \$20/);
     assert.match(warn, /tax behavior is unspecified, not exclusive \(needed before STRIPE_TAX goes on\)/);
     assert.match(warn, /FEE_FLAT_FROM \(soon\) isn.t a time: the brackets still apply, and the pages say them/);
-    // The $20 price, tax on: $20 excl. VAT, reverse charge said; no warning
+    // The $20 price, tax on: reverse charge said; no warning
     forgetPlanPrice();
     check = await planPriceCheck(env, price(2000));
     assert.equal(check!.ok, true);
     env.STRIPE_TAX = "1";
     page = await renderPricePage("/pricing", pricing, env);
-    assert.match(page, /<div class="price">\$20 <small>per company \/ month, excl\. VAT<\/small>/);
     assert.match(page, /reverse charge/);
     assert.equal(pricingWarningsHTML({ price: check, priceConfigured: true, flatProblem: null, tax: true }), "");
     assert.match(pricingWarningsHTML({ price: null, priceConfigured: true, flatProblem: null, tax: true }), /couldn't be read/);
@@ -4253,16 +4252,11 @@ await test("the pages say what is true now: the plan's price as Stripe has it, V
     const t0 = Date.now();
     assert.equal(await quietly(() => planPriceCheck(env, () => new Promise(() => {}), 0)), null);
     assert.ok(Date.now() - t0 < PLAN_PRICE_TIMEOUT_MS + 1000, `waited ${Date.now() - t0} ms`);
-    const { renderPricePage: render } = await import("../src/platform/pages/price-pages");
-    assert.match(await render("/pricing", pricing, env), /<div class="price"><small>per company \/ month, shown at checkout<\/small><\/div>/, "then no amount on the page");
     // Unknown (no key)
     forgetPlanPrice();
     assert.equal(await planPriceCheck({ STRIPE_SECRET_KEY: "", STRIPE_PRICE_COMPANY: "x" } as any), null);
-    assert.deepEqual([priceTexts({ planCents: 2000, tax: false })["{{PLAN_PRICE_TEXT}}"], priceTexts({ planCents: 2000, tax: false })["{{INCLUDED_USD}}"]], ["US$20 per company per month", "$10"]);
-    assert.deepEqual([priceTexts({ planCents: 5000, tax: false })["{{PLAN_PRICE_TEXT}}"], priceTexts({ planCents: 5000, tax: false })["{{INCLUDED_USD}}"]], ["US$50 per company per month", "$50"], "before the switch: what customers see now");
-    assert.equal(priceTexts({ planCents: 1999, tax: false })["{{PLAN_PRICE_EACH}}"], "US$19.99 per month");
-    // (the free allowance is a fixed amount of its own, not the plan's price)
-    assert.ok(!/\$\d/.test(Object.entries(priceTexts({ planCents: null, tax: false })).filter(([k]) => k !== "{{FREE_ALLOWANCE_USD}}").map(([, v]) => v).join(" ")), "unknown: no amount at all, never a guess");
+    // No plan price among the markers any more
+    assert.ok(!Object.keys(priceTexts({ tax: false })).some((k) => /PLAN_PRICE|INCLUDED/.test(k)));
     // The terms: the switch to the minute, VAT by the flag
     env.FEE_FLAT_FROM = "2026-12-01T09:30:00Z";
     let t = await renderPricePage("/terms", terms, { ...env, FEE_TIERS_FROM: "2026-12" });
@@ -4276,13 +4270,13 @@ await test("the pages say what is true now: the plan's price as Stripe has it, V
     // The fee on sales: the flat 10% only once FEE_FLAT_FROM has come; the brackets before (and while it's in the future)
     const flatEnv = { ...env, FEE_FLAT_FROM: "2026-12-01T09:30:00Z", FEE_TIERS_FROM: "2026-12" };
     page = await renderPricePage("/pricing", pricing, flatEnv);
-    assert.match(page, /Payments with Stripe in your apps: 10% of each sale \(at least €0\.30\), Stripe's fees included/);
+    assert.match(page, /a fee on sales \(10% of each payment \(at least €0\.30\), Stripe's fees included\)/);
     assert.match(page, /Selling more than \$10,000 a month\?<\/dt>/);
     assert.match(page, /<dd>10% of each payment, at least €0\.30 \(never more than the payment\)/);
     assert.ok(!/20% of the first €100/.test(page) && !page.includes("<!--if:"));
     for (const before of [{ ...env, FEE_FLAT_FROM: "" }, { ...env, FEE_FLAT_FROM: "2999-01-01T00:00:00Z" }, { ...env, FEE_FLAT_FROM: "2026-11-01T00:00:00Z", FEE_TIERS_FROM: "2026-12" }]) {
       page = await renderPricePage("/pricing", pricing, before);
-      assert.match(page, /<li>Payments with Stripe in your apps<\/li>/);
+      assert.match(page, /a fee on sales \(20% of the first €100 a month/);
       assert.ok(!/Talk to us/.test(page), "no big-volume line before the switch");
       assert.match(page, /<dd>A fee by your company's revenue in a calendar month/);
       assert.ok(!/at least €0\.30/.test(page));

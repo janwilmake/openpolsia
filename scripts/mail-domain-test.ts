@@ -122,6 +122,9 @@ function setupDb() {
     CREATE TABLE domain_alias (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, active_at TEXT);
     CREATE TABLE domain_oauth_state (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, app_name TEXT NOT NULL, env TEXT NOT NULL DEFAULT 'production',
       hostname TEXT NOT NULL, purpose TEXT NOT NULL, verifier TEXT, token_enc TEXT, data TEXT, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
+    -- The card gate (pricing.ts AUTO_CHARGE_READY_SQL): a saved card with auto-recharge or a monthly top-up
+    CREATE TABLE wallet (user_id TEXT PRIMARY KEY, payment_method_id TEXT, auto_on INTEGER DEFAULT 0);
+    CREATE TABLE monthly_topup (user_id TEXT PRIMARY KEY, status TEXT);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
@@ -350,10 +353,11 @@ await test("create: refused for subdomains, a second domain, another company's d
   assert.ok(!again.ok && again.status === 409);
   const other = await createMailDomain(env, "c2", { domain: "acme.com" });
   assert.ok(!other.ok && other.status === 409);
-  // cancelled owner: the INSERT's own eligibility check
+  // cancelled owner without a card: the INSERT's own eligibility check (the card gate)
   record("beta.io", 2, "ns1.example-dns.net.");
   const off = await createMailDomain(env, "c3", { domain: "beta.io" });
   assert.ok(!off.ok && off.status === 403, JSON.stringify(off));
+  assert.match(off.error, /needs a saved card with a monthly top-up or auto-recharge/);
   assert.equal(calls.filter((c) => c.method === "POST" && c.url === "https://api.resend.com/domains").length, 1, "Resend only asked once");
 });
 
@@ -719,9 +723,8 @@ await test("inbound: the founder's authenticated email stays in the inbox (no ch
 
 await test("domain page section: upsell, form, steps with Connect with Cloudflare, the line for a domain with its own mail, live", async () => {
   reset();
-  const base = { companyId: "c1", slug: "acme", eligible: true, inactive: false, cloudflare: true, suggest: "acme.com", view: null, result: null };
-  assert.match(mailPanelHTML({ ...base, eligible: false }), /comes with the Company plan\. <a href="\/pricing"/);
-  assert.match(mailPanelHTML({ ...base, eligible: false, inactive: true }), /works once this company is active/);
+  const base = { companyId: "c1", slug: "acme", eligible: true, cloudflare: true, suggest: "acme.com", view: null, result: null };
+  assert.match(mailPanelHTML({ ...base, eligible: false }), /needs a card with auto-recharge\. <a href="\/billing"/);
   // The address it emails from without the domain: the company's brand's
   assert.match(mailPanelHTML(base), /instead of acme@openpolsia\.app\./);
   assert.match(mailPanelHTML({ ...base, address: "acme@firmkit.cloud" }), /instead of acme@firmkit\.cloud\./);
@@ -1146,17 +1149,24 @@ await test("orphan queue: least recently tried first (no starvation), attempts c
 
 // --- Plan ---
 
-await test("plan ended or company deleted: deleted at Resend and here; past_due and active keep it", async () => {
+await test("plan ended without a card, or company deleted: deleted at Resend and here; past_due, active and a card with auto-recharge or a monthly top-up keep it", async () => {
   reset();
   const db = setupDb();
   const { env } = envFor(db);
+  // Without a plan but past the card gate (pricing v3): kept
+  db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u5', 'u5@founder.example', 'Founder u5'), ('u6', 'u6@founder.example', 'Founder u6')`).run();
+  db.prepare(`INSERT INTO company (id, user_id, name, slug, active, created_at) VALUES ('c5', 'u5', 'Card', 'card', 1, '2026-01-01'), ('c6', 'u6', 'Topup', 'topup', 1, '2026-01-01')`).run();
+  db.prepare(`INSERT INTO wallet (user_id, payment_method_id, auto_on) VALUES ('u5', 'pm_5', 1), ('u6', 'pm_6', 0)`).run();
+  db.prepare(`INSERT INTO monthly_topup (user_id, status) VALUES ('u6', 'active')`).run();
   const ins = db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES (?, ?, ?, 'hello', 'verified', 1, '2026-11-01')`);
   ins.run("c1", "acme.com", "rd-1");
   ins.run("c3", "gone.dev", "rd-3");
   ins.run("c4", "late.dev", "rd-4");
+  ins.run("c5", "card.dev", "rd-5");
+  ins.run("c6", "topup.dev", "rd-6");
   ins.run("c9", "deleted.dev", "rd-9");
   assert.equal(await sweepMailDomains(env), 2);
-  assert.deepEqual((db.prepare(`SELECT company_id FROM mail_domain ORDER BY company_id`).all() as any[]).map((r) => r.company_id), ["c1", "c4"]);
+  assert.deepEqual((db.prepare(`SELECT company_id FROM mail_domain ORDER BY company_id`).all() as any[]).map((r) => r.company_id), ["c1", "c4", "c5", "c6"]);
   assert.deepEqual(calls.filter((c) => c.method === "DELETE").map((c) => c.url.split("/").pop()).sort(), ["rd-3", "rd-9"]);
   // The founder's own Remove
   calls = [];

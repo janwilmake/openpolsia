@@ -20,7 +20,6 @@ import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
 import { setCatchall } from "../../capabilities/domains/domain-catchall";
 import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domain-sales";
 import { companyBrand } from "../../platform/brand";
-import { pricingV3On } from "../../platform/pricing";
 import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
@@ -40,8 +39,6 @@ import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { MAX_NESTING, checkPlacement, savePlacement } from "../../platform/company-tree";
-import { paywall, trialFirstDay, trialEndsIn, trialLink, subscribeLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
-import { planPriceText } from "../../capabilities/payments/stripe";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
  *  their session is there), for links to the founder's pages. */
@@ -127,16 +124,14 @@ export function companyInfoTools(ctx: ToolContext) {
     checkDomain: tool({
       description:
         "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
-        `With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page${pricingV3On(ctx.env) ? ". With buy: true (after the founder said yes to the name, years and price), you buy it yourself on the founder's saved card (auto-charge, within their limits; a receipt is emailed); above a limit or when the card is refused, the answer gives Stripe's page for the founder instead and says why" : " (you can't buy)"}. For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.`,
-      // Pricing v3 only: buy (the schema stays as it was before)
-      inputSchema: ((base) => (pricingV3On(ctx.env) ? base.extend({ buy: z.boolean().optional().describe("With name: buy it now on the founder's saved card (only after they said yes)") }) : base) as ReturnType<typeof withBuy>)(
-        z.object({
-          app: z.string().optional().describe('App name; leave out for the main website ("site")'),
-          env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
-          name: z.string().max(253).optional().describe("A domain to buy or one bought here, e.g. mybakery.com"),
-          years: z.number().int().min(1).max(10).optional().describe("With name: years to price (default 1)")
-        })
-      ),
+        `With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page. With buy: true (after the founder said yes to the name, years and price), you buy it yourself on the founder's saved card (auto-charge, within their limits; a receipt is emailed); above a limit or when the card is refused, the answer gives Stripe's page for the founder instead and says why. For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.`,
+      inputSchema: z.object({
+        app: z.string().optional().describe('App name; leave out for the main website ("site")'),
+        env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
+        name: z.string().max(253).optional().describe("A domain to buy or one bought here, e.g. mybakery.com"),
+        years: z.number().int().min(1).max(10).optional().describe("With name: years to price (default 1)"),
+        buy: z.boolean().optional().describe("With name: buy it now on the founder's saved card (only after they said yes)")
+      }),
       execute: async ({ app, env, name, years, buy }: { app?: string; env?: "production" | "preview"; name?: string; years?: number; buy?: boolean }) =>
         name && !ctx.env
           ? { error: "Domains can't be bought from here." }
@@ -163,7 +158,7 @@ export function companyInfoTools(ctx: ToolContext) {
           if (env !== "production") return { error: "The catch-all serves the live version only: leave env out." };
           if (app !== MAIN_APP && !ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
           const c = await setCatchall(ctx.env, ctx.companyId, hostname, app, { actor: ctx.runBy || "chat" });
-          if (!c.ok) return /Company plan/.test(c.error) ? { error: c.error, ...paywall("own_domain") } : { error: c.error };
+          if (!c.ok) return { error: c.error };
           ctx.onDataChange?.("app");
           return {
             ok: true,
@@ -177,8 +172,7 @@ export function companyInfoTools(ctx: ToolContext) {
         }
         if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
         const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: `${platformOrigin(ctx)}/dashboard/${ctx.companyId}/domain` });
-        // Not on the Company plan: the paywall (paywall.ts)
-        if (!r.ok) return /Company plan/.test(r.error) ? { error: r.error, ...paywall("own_domain") } : { error: r.error };
+        if (!r.ok) return { error: r.error };
         await ctx.apps.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
         return {
@@ -457,70 +451,8 @@ export function companyInfoTools(ctx: ToolContext) {
   };
 }
 
-/** whoami's trial line (paywall.ts): while trialing, when it ends, what
- *  stops then and the three day-1 steps; on the free plan, the offer (not
- *  for ChatGPT: mcp-chatgpt.ts); a failed payment, the billing page. */
-async function trialView(
-  ctx: ToolContext,
-  tier: string | null,
-  plan: PlanState | null,
-  done: { ownDomain: boolean; signup: boolean }
-): Promise<Record<string, unknown> | null> {
-  // ChatGPT: no billing; an agent trial: its claim link comes first (mcp.ts withTrial)
-  if (!plan || ctx.mcp?.chatgpt || ctx.mcp?.trial) return null;
-  const origin = platformOrigin(ctx);
-  // The price Stripe charges (stripe.ts planPriceText)
-  const price = ctx.env ? await planPriceText(ctx.env) : PLAN_PRICE;
-  if (tier === "paid" && plan.trialEndsAt) {
-    const test = await ctx.db
-      .prepare(`SELECT 1 AS x FROM stripe_charge WHERE company_id = ? AND mode = 'test' AND captured > 0 LIMIT 1`)
-      .bind(ctx.companyId)
-      .first()
-      .catch(() => null);
-    const firstDay = trialFirstDay({ ownDomain: done.ownDomain, testPayment: !!test, signup: done.signup });
-    return {
-      endsAt: plan.trialEndsAt,
-      endsIn: trialEndsIn(plan.trialEndsAt),
-      atEnd: `Then ${price}. ${TRIAL_END_STOPS}`,
-      firstDay,
-      ...(firstDay.some((s) => !s.done) ? { next: "Do the open firstDay steps with the founder now: they make the trial worth keeping. Mention endsIn once when under 24 hours are left." } : {})
-    };
-  }
-  if (tier !== "free") return null;
-  if (plan.status === "past_due" || plan.status === "unpaid") {
-    return { paymentFailed: true, link: billingUrl(origin), note: "The plan's last payment failed: give the founder this link to update their card." };
-  }
-  // One trial per founder: after one, the plan itself
-  if (plan.trialUsed) {
-    return {
-      available: false,
-      subscribe: { link: subscribeLink(origin), price },
-      unlocks: TRIAL_UNLOCKS,
-      when: `Their free trial was used. Once the website is live, propose the next step the business needs (payments, an own domain, an app with data) and offer the Company plan for it (subscribe: ${price}) in the same session.`
-    };
-  }
-  return {
-    available: true,
-    days: TRIAL_DAYS,
-    price,
-    link: trialLink(origin),
-    unlocks: TRIAL_UNLOCKS,
-    when: "Once the website is live, propose the next step the business needs (payments, an own domain, an app with data) and offer the trial for it in the same session."
-  };
-}
-
-/** checkDomain's schema with buy (its type) */
-const withBuy = () =>
-  z.object({
-    app: z.string().optional(),
-    env: z.enum(["production", "preview"]).optional(),
-    name: z.string().optional(),
-    years: z.number().optional(),
-    buy: z.boolean().optional()
-  });
-
-/** checkDomain buy: the agent buys on the owner's saved card (pricing v3,
- *  domain-sales.ts agentBuyDomain); only the owner's own agent: the card is theirs. */
+/** checkDomain buy: the agent buys on the owner's saved card
+ *  (domain-sales.ts agentBuyDomain); only the owner's own agent: the card is theirs. */
 async function buyAsAgent(ctx: ToolContext, name: string, years: number): Promise<Record<string, unknown>> {
   if (!ctx.env) return { error: "Domains can't be bought from here." };
   // Only the owner's own connection: the purchase goes on the owner's card
@@ -545,15 +477,12 @@ export function whoamiTool(ctx: ToolContext) {
       const liveWebsite = !!site?.production;
       // A preview that never went live (research/drop-off.md): say so
       const previewOnly = !liveWebsite && !!site?.preview;
-      const [tier, usage, own, signups, live, weekly, planNow] = await Promise.all([
-        apps ? apps.tier().catch(() => null) : null,
+      const [usage, own, signups, live, weekly] = await Promise.all([
         apps ? apps.usageStatus().catch(() => null) : null,
         apps ? apps.ownDomains().catch(() => ({})) : {},
         apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
         getAccount(ctx.db, ctx.companyId, "live").catch(() => null),
-        weeklyReviewState(ctx.db, ctx.companyId),
-        // The company's plan is its owner's (members.ts)
-        ctx.mcp?.ownerId || ctx.mcp?.userId ? planState(ctx.db, (ctx.mcp.ownerId || ctx.mcp.userId)!, ctx.companyId).catch(() => null) : null
+        weeklyReviewState(ctx.db, ctx.companyId)
       ]);
       let forms = 0;
       try {
@@ -561,13 +490,11 @@ export function whoamiTool(ctx: ToolContext) {
       } catch {}
       const timeZone = knownTimeZone(ctx.sql);
       const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled, ...(previewOnly ? { previewOnly: true as const } : {}) };
-      // Pricing v3 (pricing.ts): no plan and no trial; the owner's card, limits and allowance instead
-      const v3 = pricingV3On(ctx.env);
-      const trial = v3 ? null : await trialView(ctx, tier, planNow, { ownDomain: Object.keys(own || {}).length > 0, signup: !!signups && signups.total > 0 });
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       const notOwner = !!ctx.mcp?.role && ctx.mcp.role !== "owner";
       const ownerId = ctx.mcp?.ownerId || ctx.mcp?.userId;
-      const account = v3 && ctx.env && ownerId && !notOwner && !ctx.mcp?.chatgpt ? await accountView(ctx.env, ownerId, billingUrl(platformOrigin(ctx))).catch(() => null) : null;
+      // No plan and no trial (pricing.ts): the owner's card, limits and allowance
+      const account = ctx.env && ownerId && !notOwner && !ctx.mcp?.chatgpt ? await accountView(ctx.env, ownerId, billingUrl(platformOrigin(ctx))).catch(() => null) : null;
       // The company's details are often a person's (the owner's name, phone,
       // address): only the owner sees them (members.ts)
       const identityNow = notOwner ? null : await getIdentity(ctx.db, ctx.companyId).catch(() => null);
@@ -598,9 +525,7 @@ export function whoamiTool(ctx: ToolContext) {
         ...(client ? { livePaymentsInNameOf: client.verified ? `${client.email} (verified with Stripe through our link)` : `${client.email} (Stripe's link sent, not done yet: stripeStatus)` } : {}),
         ...(needCard.length
           ? {
-              domainRenewals: v3
-                ? `${needCard.join(", ")} (came with the company or moved in) renew from the owner's usage wallet 35 days before they end, no card per domain: the wallet needs the money then (credit, or a card with auto-recharge); checkDomain with the name says the date.`
-                : `No card is saved for the renewal of ${needCard.join(", ")} (came with the company or moved in): add one on the domains page (checkDomain with the name says by when), or auto-renew turns off then.`
+              domainRenewals: `${needCard.join(", ")} (came with the company or moved in) renew from the owner's usage wallet 35 days before they end, no card per domain: the wallet needs the money then (credit, or a card with auto-recharge); checkDomain with the name says the date.`
             }
           : {}),
         nextSkill: nextSkill(stage),
@@ -616,11 +541,8 @@ export function whoamiTool(ctx: ToolContext) {
                   }
             }
           : {}),
-        plan: v3 ? "free (companies are free; usage from the wallet above the allowance)" : tier === "paid" ? (planNow ? (planNow.trialEndsAt ? "trial" : "paid") : "trial or paid") : tier === "free" ? "free" : "unknown",
+        plan: "free (companies are free; usage from the wallet above the allowance)",
         ...(account ?? {}),
-        // The trial: its end and day-1 steps, or the offer (paywall.ts); the
-        // plan is the owner's, so only for them
-        ...(trial && !notOwner ? { trial } : {}),
         // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)
         ...(ctx.mcp && !ctx.mcp.chatgpt && !notOwner && !account ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
         addresses: {

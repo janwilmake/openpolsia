@@ -1,4 +1,4 @@
-import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn, pricingV3On } from "./pricing";
+import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
@@ -1857,15 +1857,14 @@ export class CompanyDO extends DurableObject<Env> {
     }
   }
 
-  /** Pricing v3 and the owner has no running subscription: the company's
-   *  included usage comes from the account's free allowance (pricing.ts).
+  /** The owner has no running subscription: the company's included usage
+   *  comes from the account's free allowance (pricing.ts).
    *  Before v3's billing part only for an owner with auto-charge ready (the
    *  new way to run worker apps) or a grandfathered company whose
    *  subscription ended (never the plan's included amount for free): an
    *  account without a card keeps the free plan's included amount per
    *  company until the notice's date. */
   private async allowanceMode(): Promise<boolean> {
-    if (!pricingV3On(this.env)) return false;
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
     const r = await this.env.DB.prepare(
@@ -1882,18 +1881,10 @@ export class CompanyDO extends DurableObject<Env> {
     // Pricing v3 (pricing.ts): a subscription still running, or the owner's
     // saved card with auto-recharge on; a company whose apps could run when
     // v3 started (v3_grandfather, migration 0094) keeps running
-    if (pricingV3On(this.env)) {
-      const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ok FROM company c WHERE c.id = ?`)
-        .bind(companyId)
-        .first<{ ok: number }>();
-      return r?.ok === 1;
-    }
-    const row = await this.env.DB.prepare(
-      `SELECT b.subscription_status FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`
-    )
+    const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ok FROM company c WHERE c.id = ?`)
       .bind(companyId)
-      .first<{ subscription_status: string }>();
-    return row?.subscription_status === "active";
+      .first<{ ok: number }>();
+    return r?.ok === 1;
   }
 
   /** All rows of a table with one long text column cut to `max` characters
@@ -1979,8 +1970,8 @@ export class CompanyDO extends DurableObject<Env> {
     }
   }
 
-  /** Crons of worker apps run like routines: only while the company has an
-   *  active trial or subscription and is active. */
+  /** Crons of worker apps run like routines: only while the owner passes
+   *  the gate (isTrialOrPaid). */
   private async cronsAllowed(): Promise<boolean> {
     // A yes is trusted a few minutes: a cron every minute doesn't ask D1
     // every minute (a no pauses the crons, so it is never cached)
@@ -1991,17 +1982,9 @@ export class CompanyDO extends DurableObject<Env> {
   }
   private cronsAllowedAt = 0;
 
-  private async cronsAllowedNow(): Promise<boolean> {
-    const companyId = (await this.ctx.storage.get("companyId")) as string;
-    if (!companyId) return false;
-    // Pricing v3: no plan slots; the same gate as worker apps
-    if (pricingV3On(this.env)) return this.isTrialOrPaid();
-    const row = await this.env.DB.prepare(
-      `SELECT c.active, b.subscription_status FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`
-    )
-      .bind(companyId)
-      .first<{ active: number | null; subscription_status: string | null }>();
-    return row?.subscription_status === "active" && row.active === 1;
+  /** No plan slots: the same gate as worker apps. */
+  private cronsAllowedNow(): Promise<boolean> {
+    return this.isTrialOrPaid();
   }
 
   /** A tool changed company data: something deleted into the trash needs

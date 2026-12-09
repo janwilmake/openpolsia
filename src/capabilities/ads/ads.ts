@@ -33,7 +33,7 @@
 // "wallet"); theirs goes back there. New ones never touch the wallet.
 import { billingState } from "../payments/billing-cycle";
 import type { Env } from "../../platform/types";
-import { getPlan, isInactive, passesGate } from "../../platform/plan";
+import { getPlan, passesGate } from "../../platform/plan";
 import { CARD_GATE } from "../../platform/pricing";
 import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
 import { brandOf } from "../../platform/brand";
@@ -206,7 +206,7 @@ const PAUSE_TEXT: Record<string, string> = {
   end: "its end date passed",
   start: "it starts on its start date",
   admin: "stopped by support",
-  plan: "the company isn't on the Company plan",
+  plan: "the owner has no saved card with a monthly top-up or auto-recharge",
   billing: "the founder's card was declined or the monthly spending limit was reached: pay or raise it on the billing page, then resume it",
   stale: "its numbers couldn't be read from the network for a while, so it was switched off; resume it",
   ended: "the ads service of the company ended",
@@ -459,15 +459,13 @@ export async function markProposed(db: D1Database, companyId: string, id: string
   });
 }
 
-/** The company may launch ads (paid plan, covered, the ADS flag). */
+/** The company may launch ads (the owner passes the gate, the ADS flag). */
 export async function eligible(env: AdsEnv, companyId: string): Promise<{ ok: true; company: { id: string; slug: string; name: string; user_id: string } } | { ok: false; error: string }> {
-  const company = await env.DB.prepare(`SELECT id, slug, name, user_id, active FROM "company" WHERE id = ?`).bind(companyId).first<{ id: string; slug: string; name: string; user_id: string; active: number | null }>();
+  const company = await env.DB.prepare(`SELECT id, slug, name, user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ id: string; slug: string; name: string; user_id: string }>();
   if (!company) return { ok: false, error: "No such company." };
   if (!adsOpenFor(env, company)) return { ok: false, error: "Ads aren't open for this company yet." };
   const plan = await getPlan(env as Env, company.user_id);
-  if (plan.free && !passesGate(plan, company)) return { ok: false, error: `Ads need ${CARD_GATE}.` };
-  if (!plan.subscribed && !plan.free) return { ok: false, error: "Ads come with the Company plan (billing gives the founder the link)." };
-  if (isInactive(plan, company)) return { ok: false, error: "This company isn't covered by the founder's plan right now (activateCompany)." };
+  if (!passesGate(plan)) return { ok: false, error: `Ads need ${CARD_GATE}.` };
   return { ok: true, company };
 }
 

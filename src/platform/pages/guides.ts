@@ -151,7 +151,7 @@ ${section({
 })}
 ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({ h2: "Works with your other AI tools", sub: "The same companies in every client. One sign-in each.", body: clientCards(CLIENTS.filter((o) => o !== c)) + `<p class="note"><a href="/agents">All agents, compared</a></p>` })}
-  <section class="band"><div class="wrap"><div><h2>Start free in ${c.name}</h2><p><!--if:plan-->Free plan to start; the Company plan when you need payments and your own domain.<!--/if:plan--><!--if:v3-->Companies are free; a saved card when you need apps with code, payments or a phone number.<!--/if:v3--></p></div><div class="ctas">${addCta(c, "btn btn-ink")}<a class="btn btn-line" href="/pricing">Pricing</a></div></div></section>
+  <section class="band"><div class="wrap"><div><h2>Start free in ${c.name}</h2><p>Companies are free; a saved card when you need apps with code, payments or a phone number.</p></div><div class="ctas">${addCta(c, "btn btn-ink")}<a class="btn btn-line" href="/pricing">Pricing</a></div></div></section>
   <div class="wrap"><p class="legal">${trademark(c.name, c.maker)}</p></div>`;
   return page({
     path: c.path,
@@ -363,7 +363,7 @@ const vsPolsia = comparePage({
     <div class="tbl"><div class="tbl-scroll"><table>
       <tr><th></th><th>Polsia</th><th>OpenPolsia</th></tr>
       <tr><td>Who does the work</td><td>Polsia's own AI, also on schedules (ads, outbound email)</td><td>Your own AI assistant, when you ask, or your Claude routines on company events. We run no AI</td></tr>
-      <tr><td>Start</td><td>Free to start, no card</td><td><!--if:plan-->Free plan; Company plan {{PLAN_PRICE_TEXT}}<!--/if:plan--><!--if:v3-->Free companies; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%<!--/if:v3--> (<a href="/pricing">pricing</a>)</td></tr>
+      <tr><td>Start</td><td>Free to start, no card</td><td>Free companies; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10% (<a href="/pricing">pricing</a>)</td></tr>
       <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td><!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above. Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? <a href="mailto:support@firmkit.cc">Talk to us</a> for a lower rate<!--/if:flat--></td></tr>
       <tr><td>Payouts</td><td>To a Stripe Connect Express account, after a 31-day settlement period</td><td>Each company has its own Stripe account in your name; Stripe pays out to your bank</td></tr>
       <tr><td>Ads</td><td>Runs ads from a shared account; 20% fee on ad spend. Meta Ads: campaigns, budgets, creatives</td><td>No ads</td></tr>
@@ -398,14 +398,14 @@ const vsDiy = comparePage({
     <div class="tbl"><div class="tbl-scroll"><table>
       <tr><th></th><th>Yourself</th><th>OpenPolsia</th></tr>
       <tr><td>Hosting</td><td>Pick a host, set up deploys</td><td>Preview, test, live, rollback</td></tr>
-      <tr><td>Database</td><td>A database service, connection strings, backups</td><td>Each app has its own, with restore (<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->with a saved card<!--/if:v3-->)</td></tr>
-      <tr><td>Domain</td><td>DNS records and SSL by hand</td><td>Connect with Cloudflare or a few records; free SSL<!--if:plan--> (Company plan)<!--/if:plan--></td></tr>
-      <tr><td>Email</td><td>A mail provider, SPF, DKIM and DMARC records, an inbox</td><td>name@openpolsia.app from day one; your own domain <!--if:plan-->on the Company plan<!--/if:plan--><!--if:v3-->with a saved card<!--/if:v3--></td></tr>
+      <tr><td>Database</td><td>A database service, connection strings, backups</td><td>Each app has its own, with restore (with a saved card)</td></tr>
+      <tr><td>Domain</td><td>DNS records and SSL by hand</td><td>Connect with Cloudflare or a few records; free SSL</td></tr>
+      <tr><td>Email</td><td>A mail provider, SPF, DKIM and DMARC records, an inbox</td><td>name@openpolsia.app from day one; your own domain with a saved card</td></tr>
       <tr><td>Payments</td><td>A Stripe account, keys and webhooks in your app</td><td>A Stripe account per company, test mode, live writes wait for your click</td></tr>
       <tr><td>Analytics</td><td>A script, often a cookie banner</td><td>Cookie-free visitor stats, sign-ups and revenue</td></tr>
       <tr><td>Secrets</td><td>Keys in each host's settings</td><td>By a one-time link, never in the chat</td></tr>
       <tr><td>Your AI</td><td>Needs each service's CLI, keys or connector</td><td>One connector for all of it</td></tr>
-      <tr><td>Cost</td><td>Each service's own plan</td><td><!--if:plan-->Free, or {{PLAN_PRICE_TEXT}}, plus a fee on sales<!--/if:plan--><!--if:v3-->Free companies; usage at cost + 10% above {{FREE_ALLOWANCE_USD}} a month, plus a fee on sales<!--/if:v3--> (<a href="/pricing">pricing</a>)</td></tr>
+      <tr><td>Cost</td><td>Each service's own plan</td><td>Free companies; usage at cost + 10% above {{FREE_ALLOWANCE_USD}} a month, plus a fee on sales (<a href="/pricing">pricing</a>)</td></tr>
     </table></div></div>
     <h2 style="margin-top:48px">Do it yourself when</h2>
     <ul>

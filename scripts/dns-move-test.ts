@@ -7,7 +7,7 @@
 // pending 14 days or the company deleted: dropped, its zone deleted;
 // nameservers moved away again: no longer the company's), another company
 // (refused; a pending move taken over only with the TXT proof), refusals
-// (registered here, a zone already ours, the plan rule, the daily limit:
+// (registered here, a zone already ours, an unknown company, the daily limit:
 // 3, paid companies 10x)
 // and the AI's tools (setupDomain firmkitDns, domainSteps).
 // Nothing live: Cloudflare's API and DNS-over-HTTPS are faked (any other
@@ -311,7 +311,7 @@ await test("refused before anything is made: DNSSEC on (a DS record), records pr
   publicDns();
 });
 
-await test("refused: a domain registered here (another company's, or already ours), a zone already in our account, the plan rule, the daily limit", async () => {
+await test("refused: a domain registered here (another company's, or already ours), a zone already in our account, no plan rule, the daily limit", async () => {
   resetCf();
   const { db, d1 } = freshDb();
   const env = envOf(d1);
@@ -319,15 +319,17 @@ await test("refused: a domain registered here (another company's, or already our
   assert.match(((await startDnsMove(env, "c2", "bought.com")) as any).note, /bought here/);
   cf.zones.push({ id: "z_x", name: "imported.com", status: "active", name_servers: [], dns: [], routes: [] });
   assert.match(((await startDnsMove(env, "c1", "imported.com")) as any).error, /already has a DNS zone in our Cloudflare account/);
-  const free: any = await startDnsMove(env, "c3", "free.dev");
-  assert.match(free.error, /Company plan/);
-  assert.equal(zone("free.dev"), undefined, "no zone made");
+  // No plan rule (pricing v3): a company without a subscription moves one too; an unknown company doesn't
+  assert.equal(((await startDnsMove(env, "c3", "free.dev")) as any).ok, true);
+  const none: any = await startDnsMove(env, "c9", "nobody.dev");
+  assert.match(none.error, /No such company/);
+  assert.equal(zone("nobody.dev"), undefined, "no zone made");
   for (let i = 0; i < DNS_MOVES_PER_DAY; i++) assert.equal(((await startDnsMove(env, "c1", `site${i}.com`)) as any).ok, true);
   const over: any = await startDnsMove(env, "c1", "onemore.com");
   assert.match(over.error, /That's 3 DNS moves today/);
   assert.match(over.error, /raises this limit 10×/);
   assert.equal(zone("onemore.com"), undefined);
-  assert.equal(q(db, `SELECT * FROM dns_move`).length, DNS_MOVES_PER_DAY);
+  assert.equal(q(db, `SELECT * FROM dns_move WHERE company_id = 'c1'`).length, DNS_MOVES_PER_DAY);
   assert.equal(cf.calls.filter((c) => c.method === "DELETE").length, 0);
 });
 
@@ -591,10 +593,10 @@ await test("setupDomain firmkitDns starts it (only that) and answers the nameser
   const other = mcpDashboardTools({ ...ctx, companyId: "c2", companySlug: "other" }) as any;
   const theirs = await other.domainSteps.execute({ domain: "example.com", share: false });
   assert.equal(theirs.firmkitDns, undefined);
-  // Free plan: the paywall
+  // Without a subscription: no paywall for an own domain (pricing v3)
   const free = mcpDashboardTools({ ...ctx, companyId: "c3", companySlug: "free" }) as any;
   const pw = await free.setupDomain.execute({ app: "site", domain: "free.dev", www: true, bare: true, preview: false, wildcard: false, email: false, firmkitDns: true });
-  assert.ok(pw.paywall || /plan/i.test(pw.error));
+  assert.equal(pw.paywall, undefined, JSON.stringify(pw));
 });
 
 await test("the domains tool on a zone moved here: dns, addRecord (SRV, CAA), deleteRecord of the copied *; the owner only; no renewals or transfers", async () => {

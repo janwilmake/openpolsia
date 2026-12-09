@@ -138,7 +138,7 @@ const COMPANY_DO = {
       doCalls.push({ company: id, name, args, caller });
       const c = q(`SELECT id, slug, name FROM "company" WHERE id = ?`, id)[0];
       // A worker app on the free plan: the paywall's marker (paywall.ts)
-      if (name === "deployApp" && args?.name === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need the Company plan.", paywall: "server_code" }, null, 1) }], isError: true };
+      if (name === "deployApp" && args?.name === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.", paywall: "server_code" }, null, 1) }], isError: true };
       return { content: [{ type: "text", text: JSON.stringify(name === "whoami" ? { company: c, nextSkill: { skill: "start-my-business", why: "No website yet." } } : { ok: true, tool: name }) }], isError: false };
     },
     mcpAccountNote: async () => {},
@@ -157,8 +157,7 @@ const env: any = {
   BETTER_AUTH_URL: ORIGIN,
   BETTER_AUTH_SECRET: SECRET,
   GOOGLE_CLIENT_ID: "google-client",
-  GOOGLE_CLIENT_SECRET: "google-secret",
-  AGENT_TRIAL: "1"
+  GOOGLE_CLIENT_SECRET: "google-secret"
 };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
@@ -203,27 +202,7 @@ const toolCall = async (token: string, name: string, args: Record<string, unknow
 };
 const sameSite = (cookie: string) => ({ cookie, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" });
 
-// ---------- The switch ----------
-
-await test("off: no /trial, no hint on the 401, trial tokens refused", async () => {
-  const t = await startTrial();
-  env.AGENT_TRIAL = undefined;
-  try {
-    const res = await call(ORIGIN + "/trial", { method: "POST", headers: JSON_HEADERS, body: "{}" });
-    assert.equal(res.status, 404);
-    const anon = await call(ORIGIN + "/mcp", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) });
-    assert.equal(anon.status, 401);
-    assert.equal((await anon.json()).agent_trial, undefined, "no hint while off");
-    const r = await rpc(t.token, "tools/list");
-    assert.equal(r.status, 401);
-    assert.match(r.body.error_description, /paused/);
-  } finally {
-    env.AGENT_TRIAL = "1";
-  }
-  assert.equal((await rpc(t.token, "tools/list")).status, 200, "on again: works");
-});
-
-await test("on: the 401 of /mcp tells an agent without a browser how to start a trial", async () => {
+await test("the 401 of /mcp tells an agent without a browser how to start a trial", async () => {
   const anon = await call(ORIGIN + "/mcp", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) });
   assert.equal(anon.status, 401);
   assert.match(anon.headers.get("www-authenticate") || "", /resource_metadata=/, "OAuth discovery unchanged");
@@ -247,7 +226,7 @@ await test("POST /trial: JSON only (a form or text/plain post from another site 
   // No CORS: a browser's preflight gets no Access-Control-Allow-Origin
   const pre = await call(ORIGIN + "/trial", { method: "OPTIONS", headers: { origin: "https://evil.example", "access-control-request-method": "POST" } });
   assert.equal(pre.headers.get("access-control-allow-origin"), null);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM agent_trial`)[0].n, 1, "none of these started one (only the first check's)");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM agent_trial`)[0].n, 0, "none of these started one");
 });
 
 let first: any;
@@ -574,19 +553,6 @@ await test("claim: the claim is atomic (a second founder at the same time gets n
   main.prepare(`UPDATE daily_cap SET n = 0 WHERE kind = 'mcp_new_company:u2'`).run();
 });
 
-await test("claim works while the switch is off (founders keep what was made)", async () => {
-  const t = await startTrial();
-  env.AGENT_TRIAL = "0";
-  try {
-    const cookie = await sessionCookie("u2");
-    const path = new URL(t.claimUrl).pathname;
-    const res = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie), body: "" });
-    assert.equal(res.status, 200);
-  } finally {
-    env.AGENT_TRIAL = "1";
-  }
-});
-
 await test("a founder's own connection has no claimLink (the trial's tool)", async () => {
   // A founder grant with an access token, made directly
   const grantId = crypto.randomUUID();
@@ -662,7 +628,7 @@ await test("no email to a trial's placeholder address (.invalid)", async () => {
   assert.equal(fetched.length, before, "nothing sent");
 });
 
-await test("hosts: an unclaimed trial's previews only on firmkit.dev (guarded), nothing of it on openpolsia.app or firmkit.cloud; claimed, the reverse; switch off, nothing", async () => {
+await test("hosts: an unclaimed trial's previews only on firmkit.dev (guarded), nothing of it on openpolsia.app or firmkit.cloud; claimed, the reverse", async () => {
   await startTrial();
   const open = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NULL AND t.ended_at IS NULL AND t.expires_at > ? ORDER BY t.created_at DESC LIMIT 1`, new Date().toISOString())[0];
   const claimed = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NOT NULL LIMIT 1`)[0];
@@ -702,13 +668,6 @@ await test("hosts: an unclaimed trial's previews only on firmkit.dev (guarded), 
   main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c-plain', 'u1', 'Plain', 'plain-co', 'describe', ?)`).run(nowIso);
   is404(await target(`shop--preview-tok12345--plain-co.firmkit.dev`), "a founder's company: not on firmkit.dev");
   assert.ok(!((await target(`shop--preview-tok12345--plain-co.openpolsia.app`)) instanceof Response));
-  // The kill switch takes the trials' previews down too
-  env.AGENT_TRIAL = "0";
-  try {
-    is404(await target(`shop--preview-tok12345--${open.slug}.firmkit.dev`), "switch off");
-  } finally {
-    env.AGENT_TRIAL = "1";
-  }
 });
 
 await test("expired but not deleted yet: an unclaimed trial past its end serves nothing (also on firmkit.dev), and still can't go live", async () => {
@@ -839,33 +798,22 @@ await test("the company DO checks again: a trial caller's locked tool or goLive 
   }
 });
 
-await test("the kill switch: an upload link of a trial grant stops; a founder's keeps working", async () => {
+await test("an upload link of a trial grant works while the trial runs and stops once it ended; a founder's keeps working", async () => {
   const t = await startTrial();
   const row = q(`SELECT * FROM agent_trial ORDER BY created_at DESC LIMIT 1`)[0];
   // An upload link of the trial's grant, as uploadLink stores it (mcp-upload.ts)
   const token = "opup_" + "A".repeat(43);
   const hash = createHash("sha256").update("mcp-upload:" + token).digest("hex");
   main.prepare(`INSERT INTO mcp_upload (token_hash, grant_id, company_id, folder, replace, created_at, expires_at) VALUES (?, ?, ?, 'apps/site/', 0, ?, ?)`).run(hash, row.grant_id, row.company_id, nowIso, Date.now() + 600_000);
-  env.AGENT_TRIAL = "0";
-  try {
-    const res = await call(ORIGIN + "/mcp/upload/" + token, { method: "PUT", body: "x" });
-    assert.equal(res.status, 403, "switch off: refused");
-    assert.match((await res.json()).error, /revoked|lost access/);
-  } finally {
-    env.AGENT_TRIAL = "1";
-  }
   // The check it makes (trialGrantUsable)
   const grant = { id: row.grant_id, client_id: "agent-trial" };
   assert.equal(await trialGrantUsable(env, grant), true);
-  env.AGENT_TRIAL = "0";
-  try {
-    assert.equal(await trialGrantUsable(env, grant), false, "switch off");
-    assert.equal(await trialGrantUsable(env, { id: "g-founder", client_id: "some-client" }), true, "a founder's grant");
-  } finally {
-    env.AGENT_TRIAL = "1";
-  }
+  assert.equal(await trialGrantUsable(env, { id: "g-founder", client_id: "some-client" }), true, "a founder's grant");
   main.prepare(`UPDATE agent_trial SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), row.id);
   assert.equal(await trialGrantUsable(env, grant), false, "expired");
+  const res = await call(ORIGIN + "/mcp/upload/" + token, { method: "PUT", body: "x" });
+  assert.equal(res.status, 403, "expired: refused");
+  assert.match((await res.json()).error, /revoked|lost access/);
   assert.ok(t.token);
 });
 

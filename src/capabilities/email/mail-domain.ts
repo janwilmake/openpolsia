@@ -1,6 +1,6 @@
 // Email on the founder's own domains (hello@example.com), sending and
-// receiving through Resend. Company plan only: up to MAIL_DOMAINS_PER_COMPANY
-// email domains per company (3; the var of the same name changes it), one
+// receiving through Resend. Only while the owner passes the gate
+// (pricing.ts): up to MAIL_DOMAINS_PER_COMPANY email domains per company (3; the var of the same name changes it), one
 // company per domain. The company sends from any address on a verified one
 // (resolveFrom in mail.ts); one domain is the default, and its local_part
 // (hello by default) is the address used when no other is asked for.
@@ -56,7 +56,7 @@
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { escapeHtml, type Env } from "../../platform/types";
-import { GATE_SQL, pricingV3On } from "../../platform/pricing";
+import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_SQL } from "../../platform/pricing";
 import { normalizeHostname } from "../domains/domains";
 import { findZone, mxHosts } from "../domains/domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
@@ -313,12 +313,9 @@ export async function setDefaultMailDomain(db: D1Database, companyId: string, do
   return { ok: true };
 }
 
-/** SQL: company ?1 is active and its owner subscribed (trial or paid), as
- *  for website domains (domains.ts), checked again inside the INSERT. */
-const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id
-  WHERE c.id = ?1 AND c.active = 1 AND b.subscription_status = 'active')`;
-/** Pricing v3 (pricing.ts): the owner passes the card gate (company ?1). */
-const ELIGIBLE_V3_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${GATE_SQL("c.user_id")})`;
+/** SQL: company ?1's owner passes the gate (pricing.ts: a running
+ *  subscription or auto-charge ready), checked again inside the INSERT. */
+const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${GATE_SQL("c.user_id")})`;
 
 type Fail = { ok: false; error: string; status: number };
 
@@ -448,7 +445,7 @@ const pendingFirst = (domain: string) =>
   }) as const;
 
 /** What createMailDomain needs of the worker's bindings. */
-type CreateEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS"> & Partial<Pick<Env, "MAIL_DOMAINS_PER_COMPANY" | "RESEND_DOMAIN_LIMIT" | "PRICING_V3_FROM">>;
+type CreateEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS"> & Partial<Pick<Env, "MAIL_DOMAINS_PER_COMPANY" | "RESEND_DOMAIN_LIMIT">>;
 
 /** Add an email domain of the company: claim the row, create the domain at
  *  Resend (receiving only when the domain has no MX), start verification.
@@ -552,7 +549,7 @@ export async function createMailDomain(
     const claimed = await env.DB.prepare(
       `INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at)
        SELECT ?1, ?2, ?3, NOT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND status != 'failed'), 'pending', 0, ?4
-       WHERE ${pricingV3On(env) ? ELIGIBLE_V3_SQL : ELIGIBLE_SQL} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5
+       WHERE ${ELIGIBLE_SQL} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5
          AND NOT EXISTS (${WAITING_SQL})`
     )
       .bind(companyId, domain, lp.localPart, now, cap)
@@ -563,7 +560,7 @@ export async function createMailDomain(
       const w = await env.DB.prepare(WAITING_SQL.replace("SELECT 1", "SELECT m.domain")).bind(companyId).first<{ domain: string }>();
       // (This domain: a set-up of it at the same time won)
       if (w) return w.domain === domain ? busy() : pendingFirst(w.domain);
-      return { ok: false, error: "Email on your own domain is available for active companies on the Company plan.", status: 403 };
+      return { ok: false, error: `Email on your own domain needs ${CARD_GATE}.`, status: 403 };
     }
   } catch (e) {
     if (!/UNIQUE|constraint/i.test(String(e))) throw e;
@@ -754,16 +751,15 @@ export async function releaseUserMailDomains(env: Pick<Env, "DB" | "RESEND_API_K
 }
 
 /** Daily: email domains of deleted companies, or of companies whose owner
- *  has no Company plan any more. past_due keeps it (Stripe is still trying
- *  the payment; the subscription.deleted webhook releases it), as for
- *  website domains (sweepDomains in domains.ts). A subscriber's inactive
- *  company keeps it too. */
+ *  has neither a Company plan any more nor auto-charge ready (pricing.ts:
+ *  the same rule as the subscription.deleted webhook). past_due keeps it
+ *  (Stripe is still trying the payment). */
 export async function sweepMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }): Promise<number> {
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT m.company_id, c.id IS NOT NULL AS company_exists FROM mail_domain m
      LEFT JOIN "company" c ON c.id = m.company_id
      LEFT JOIN user_billing b ON b.user_id = c.user_id
-     WHERE c.id IS NULL OR COALESCE(b.subscription_status, 'none') NOT IN ('active', 'past_due')`
+     WHERE c.id IS NULL OR (COALESCE(b.subscription_status, 'none') NOT IN ('active', 'past_due') AND NOT ${AUTO_CHARGE_READY_SQL("c.user_id")})`
   ).all<{ company_id: string; company_exists: number }>();
   let n = 0;
   for (const r of results) {
@@ -882,7 +878,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         ? [
             `Hi ${first},`,
             "",
-            `${company(f.company_name)}'s Company plan ended, so we removed email on ${row.domain}. The AI emails from ${brandAddress} again.`,
+            `${company(f.company_name)}'s Company plan ended and there is no card with auto-recharge, so we removed email on ${row.domain}. The AI emails from ${brandAddress} again.`,
             ...(mx
               ? [
                   "",

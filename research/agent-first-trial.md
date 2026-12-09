@@ -12,7 +12,7 @@ Reach × friction × effort. Sources are listed at the end. **Not verified** mea
 
 | Route | Reach | Friction for the agent | Effort for us | Verdict |
 |---|---|---|---|---|
-| **A. Trial token**: `POST /trial` without auth returns a bearer token, a claim link and the MCP address | Every client that can send a header: Claude Code, Codex, Cursor, Gemini CLI, VS Code. Also claude.ai and Claude desktop, whose custom connectors take a static bearer header (`static_headers`), and any agent that can `curl` | None: one POST | Small, this PR | **Build now**, behind `AGENT_TRIAL=1` |
+| **A. Trial token**: `POST /trial` without auth returns a bearer token, a claim link and the MCP address | Every client that can send a header: Claude Code, Codex, Cursor, Gemini CLI, VS Code. Also claude.ai and Claude desktop, whose custom connectors take a static bearer header (`static_headers`), and any agent that can `curl` | None: one POST | Small, this PR | **Built** (always on since 9 Dec) |
 | B. Link agent identity (beta) | Agents running `link-cli` v0.27+ | Low, but stock MCP clients don't answer the `Identity-Presentation` challenge | Medium. Verify an SD-JWT with `@stripe/agent-identity`; we must add replay and nonce checks ourselves | Next. Optional header on `POST /trial`: a verified email gets the claim link by email and higher limits |
 | C. AgentID (agentid.com) | Agents with an AgentMail inbox | Medium: an OIDC code flow with a browser (headless works). The token lives 10 minutes and has no refresh | Medium: an OIDC client, then we issue our own token | Later. Same use as B |
 | D. Stripe Provisioning (we become a provider) | Users of Stripe Projects and the Stripe MCP; hosting is a priority category | None for the agent, but the human needs a signed-in, live Stripe account first | Large, and blocked: private preview, the provider spec is unpublished, intake by email | Jan emails provider-request@stripe.com. The human owns the account from the start, so no claim step is needed |
@@ -79,19 +79,12 @@ A locked tool answers with one line and the claim link.
 - The agent connects again with sign-in. In Claude Code: remove the header and run `/mcp`, or `claude mcp add` without it. The page and the token's 401 both say so.
 - **Why revoke the token instead of upgrading it:** anyone can start a trial and send the claim link to a victim ("open this to keep your company"). If the trial token became a full account token at claim, the sender would get the victim's whole account (email, Stripe, every company). Revoking it makes a claim link worth nothing to whoever made it.
 
-## Expiry and kill switch
+## Expiry and limits
 
 - Trials not claimed in **7 days** are deleted (`deleteCompanyEverything`): apps, documents, files and the DO, then the placeholder user.
   - The cron runs **hourly**, in batches of 100 while there are more, within a 20-second budget. That is 24 runs a day, well above the 300 trials a day that can start.
   - The `agent_trial` row stays for the numbers. Its free-text client name is dropped 30 days after the trial ends.
-- `AGENT_TRIAL` other than `"1"` (the default) takes everything down:
-  - `POST /trial` is 404;
-  - trial tokens get 401 ("trials are paused");
-  - the trials' upload links are refused;
-  - the trials' previews are 404 (their live hosts are 404 anyway);
-  - the 401 hint isn't shown.
-
-  Claim links still work, so founders can keep what was made. Expiry still runs.
+- Always on: the `AGENT_TRIAL` switch was removed on 9 Dec. To slow trials down, lower `TRIALS_PER_ASN` (src/mcp/mcp-trial.ts) or `DAILY_CAPS.agent_trial` (src/platform/caps.ts) and deploy.
 
 ## Abuse limits
 
@@ -138,7 +131,7 @@ Decided 6 Dec 2026: firmkit.dev for unclaimed trials (built); the limits (3 per 
    - the DNS records for firmkit.dev (in "Going live" below; done 6 Dec);
    - apply migration 0061;
    - deploy (the routes for `*.firmkit.dev/*` come with it);
-   - set `AGENT_TRIAL=1` in wrangler.json's prod vars.
+   - turn it on (done; since 9 Dec there is no switch, trials are always on).
 2. File the PSL submission (`research/psl-submission.md`), after extending each domain's registration to 2 years.
 3. Worker apps (database, AI) for trials: a fourth tier, yes or no.
 4. Stripe Provisioning: email the provider intake. Stripe Directory: publish a public Stripe profile and register for the MCP listing preview.

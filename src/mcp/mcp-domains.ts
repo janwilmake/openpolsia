@@ -63,8 +63,7 @@ export async function runDomainsTool(env: Env, state: McpState, a: Record<string
     return answer({
       domains: list,
       ...(dnsHere.length ? { dnsHere, dnsHereNote: "Registered elsewhere, DNS here (Use Firmkit DNS): dns, addRecord, updateRecord and deleteRecord work on them." } : {}),
-      ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. checkDomain with a name checks one to buy; a domain at another provider is connected with setupDomain." }),
-      ...(list.some((d) => d.needsCard) ? { needsCard: "Some renew without a card saved: the founder adds one on the domain's page (one card covers the company's domains), or auto-renew turns off before the end." } : {})
+      ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. checkDomain with a name checks one to buy; a domain at another provider is connected with setupDomain." })
     });
   }
   if (typeof a.domain !== "string" || !a.domain.trim()) return fail("domain: e.g. example.com (list shows them)");

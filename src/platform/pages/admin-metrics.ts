@@ -10,7 +10,7 @@ import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth,
 import { feeRebateProblems, type FeeMonthProblem } from "../../capabilities/payments/stripe-fee-rebates";
 import { feeFlatFrom, feeFlatFromProblem, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from "../../capabilities/payments/fee";
 import { mcpMetrics } from "../../mcp/mcp";
-import { trialMetrics, trialOn } from "../../mcp/mcp-trial";
+import { trialMetrics } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
 import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
@@ -196,8 +196,8 @@ function mcpSection(m: Awaited<ReturnType<typeof mcpMetrics>> | null): string {
 
 /** Agent trials (mcp-trial.ts): started, claimed and expired a day, and by
  *  ref and client (last 30 days). */
-function trialSection(m: Awaited<ReturnType<typeof trialMetrics>> | null, on: boolean): string {
-  const head = `<h2>Agent trials (last 30 days)</h2><p class="note">AGENT_TRIAL is ${on ? "on" : "off"}.</p>`;
+function trialSection(m: Awaited<ReturnType<typeof trialMetrics>> | null): string {
+  const head = `<h2>Agent trials (last 30 days)</h2>`;
   if (!m) return head + '<p class="note">Not available (migration 0061 not applied, or the query failed).</p>';
   const days = m.days.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.started}</td><td>${d.claimed}</td><td>${d.expired}</td></tr>`).join("");
   const sources = m.sources.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(s.client)}</td><td>${s.started}</td><td>${s.claimed}</td></tr>`).join("");
@@ -451,8 +451,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     await trialMetrics(db).catch((e) => {
       console.error("trial metrics failed", String(e).slice(0, 200));
       return null;
-    }),
-    trialOn(env)
+    })
   );
   const walletHtml = walletSection(
     await walletOverview(db).catch((e) => {

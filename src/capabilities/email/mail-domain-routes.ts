@@ -34,18 +34,8 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
   const action = m[2] || "";
 
   if (action === "" && request.method === "POST") {
-    const plan = await getPlan(env, company.user_id);
-    if (!passesGate(plan, company)) {
-      return json(
-        {
-          error: plan.free
-            ? "Email on your own domain needs a saved card with auto-recharge on: add one on your billing page (see /pricing)."
-            : plan.subscribed
-            ? "This company isn't covered by your plan right now. Make it active to use email on your own domain."
-            : "Email on your own domain comes with the Company plan (see /pricing)."
-        },
-        403
-      );
+    if (!passesGate(await getPlan(env, company.user_id))) {
+      return json({ error: "Email on your own domain needs a saved card with auto-recharge on: add one on your billing page (see /pricing)." }, 403);
     }
     const body = await request.json<{ domain?: unknown; localPart?: unknown }>().catch(() => ({}) as { domain?: unknown; localPart?: unknown });
     const r = await createMailDomain(env, company.id, { domain: body.domain, localPart: body.localPart });

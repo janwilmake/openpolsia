@@ -485,7 +485,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // POST /admin/api/billing/v3-subscribers {apply?: true}: pricing v3's
   // end of the Company plan (v3-subscribers.ts): each subscription
   // cancelled at the end of its paid period, plus 2 months of its fee as
-  // wallet credit. A dry run by default; refused before PRICING_V3_FROM is set.
+  // wallet credit. A dry run by default; refused before PRICING_V3_BILLING_FROM is set.
   if (path === "/admin/api/billing/v3-subscribers" && method === "POST") {
     await audit(env, actor, request);
     const b = jsonObject(await request.text());

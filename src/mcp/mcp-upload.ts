@@ -271,7 +271,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   // The grant as on every MCP request: live, its user still the owner of
   // the link's company
   const grant = await liveGrant(env.DB, link.grant_id);
-  // ... and an agent trial's only while trials are on and it is open
+  // ... and an agent trial's only while it is open
   // (mcp-trial.ts: the kill switch stops its links too)
   const owned = grant && (await trialGrantUsable(env, grant)) ? await companyAccess(env.DB, grant.user_id, link.company_id) : null;
   if (!grant || !owned) {

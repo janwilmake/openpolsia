@@ -45,9 +45,10 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const ROOT = process.env.OP_ROOT || process.cwd();
 const M = 1_000_000;
 const DAY = 86_400_000;
-const V3 = { PRICING_V3_FROM: "2020-01-01T00:00:00Z" };
+/** Before the billing part (PRICING_V3_BILLING_FROM unset) */
+const V3 = {};
 const NOTICE = "2027-02-01T00:00:00Z";
-const BILLING = { PRICING_V3_FROM: "2020-01-01T00:00:00Z", PRICING_V3_BILLING_FROM: NOTICE };
+const BILLING = { PRICING_V3_BILLING_FROM: NOTICE };
 
 function fakeD1(db: DatabaseSync) {
   const exec = (sql: string, args: any[]) => {
@@ -295,10 +296,9 @@ await test("the expiry email: 30 days before, once per account and month, only u
 
 // ---------- The bonus ----------
 
-await test("the card-save bonus: $5 once per account and once per card; none without a fingerprint or before v3", async () => {
+await test("the card-save bonus: $5 once per account and once per card; none without a fingerprint", async () => {
   const { db, d1 } = freshDb();
   const env = envOf(d1);
-  assert.equal(await grantCardBonus({ ...env, PRICING_V3_FROM: "" }, "u1", "fp_a"), false, "v3 off");
   assert.equal(await grantCardBonus(env, "u1", null), false, "no fingerprint");
   assert.equal(await grantCardBonus(env, "u1", "fp_a"), true);
   assert.equal(await grantCardBonus(env, "u1", "fp_b"), false, "one per account");
@@ -691,7 +691,7 @@ await test("Checkout's params: no trial shorter than Stripe's 48 hours; VAT on t
 
 await test("/pricing: three options, the $50 monthly top-up recommended with a working link, pay as you go small; both brands", async () => {
   const html = readFileSync(join(ROOT, "public/pricing.html"), "utf8");
-  const page = await renderPricePage("/pricing", html, { PRICING_V3_FROM: "2020-01-01T00:00:00Z" } as any);
+  const page = await renderPricePage("/pricing", html, {} as any);
   assert.ok(!/\{\{[A-Z_]+\}\}|<!--\/?if:/.test(page), "every marker and block filled in");
   assert.match(page, /class="plan featured rec">\s*<span class="badge">Recommended<\/span>/);
   assert.match(page, /href="\/billing\?monthly=50">Start with \$50 a month/);
@@ -700,9 +700,6 @@ await test("/pricing: three options, the $50 monthly top-up recommended with a w
   assert.match(page, /added before 1 February 2027: until 1 February 2028/);
   assert.match(page, /Cloudflare's price \+ 10%/);
   assert.match(brandText(page, brandOfHost("firmkit.cc")), /Firmkit/);
-  // The plan's page (v3 off) is as before
-  const plan = await renderPricePage("/pricing", html, {} as any);
-  assert.ok(!/Monthly top-up/.test(plan) && /Company/.test(plan));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

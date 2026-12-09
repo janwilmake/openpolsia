@@ -229,7 +229,6 @@ await test("the platform hosts still work: openpolsia.com, www (301 to it), stri
   const env = envWith(d);
   let r = await get(env, "https://openpolsia.com/pricing");
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /openpolsia\.app/, "the pricing page names the new address");
   r = await get(env, "https://openpolsia.com/favicon.svg");
   assert.equal(r.status, 200);
   // www goes on to openpolsia.com, path and query kept, so sign-in cookies
@@ -421,8 +420,6 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   assert.equal(r.status, 200);
   const pricing = await r.text();
   assert.match(pricing, /<title>Pricing — Firmkit<\/title>/);
-  assert.match(pricing, /<em>name<\/em>\.firmkit\.cloud/);
-  assert.match(pricing, /<em>name<\/em>@firmkit\.cloud/, "a Firmkit company's email on firmkit.cloud");
   assert.doesNotMatch(pricing, /openpolsia\.app/);
   assert.doesNotMatch(pricing, /Open ?Polsia/);
   assert.equal((await get(env, "https://firmkit.cc/favicon.svg")).status, 200);
@@ -609,11 +606,10 @@ await test("the migration's reserved slugs are RESERVED_SLUGS, and every new slu
 
 // ---------- Search engines (app-seo.ts), through the worker ----------
 
-await test("search engines: the host's company says the canonical address (its brand's apps domain) and an inactive company stays findable, read with the company lookup", async () => {
+await test("search engines: the host's company says the canonical address (its brand's apps domain) read with the company lookup", async () => {
   const d = fakeDb([
     { id: "s1", slug: "seo-op", brand: null, inactive: 0 },
-    { id: "s2", slug: "seo-fk", brand: "firmkit", inactive: 0 },
-    { id: "s3", slug: "seo-off", brand: null, inactive: 1 }
+    { id: "s2", slug: "seo-fk", brand: "firmkit", inactive: 0 }
   ]);
   const env = envWith(d);
   // The company DO as the edge uses it (app-edge.ts EdgeControl): a live
@@ -643,7 +639,7 @@ await test("search engines: the host's company says the canonical address (its b
   assert.equal(r.status, 200);
   assert.equal(await r.text(), "<h1>about.html</h1>");
   assert.equal(r.headers.get("link"), '<https://seo-op.openpolsia.app/about?x=1>; rel="canonical"');
-  assert.ok(companyLookups(d.queries).some((q) => /AS inactive/.test(q.sql)), "brand and inactive come with the company lookup");
+  assert.ok(companyLookups(d.queries).some((q) => /\bbrand\b/.test(q.sql)), "the brand comes with the company lookup");
   r = await get(env, "https://seo-op.openpolsia.app/robots.txt");
   assert.equal(await r.text(), "User-agent: *\nAllow: /\n\nSitemap: https://seo-op.openpolsia.app/sitemap.xml\n");
   r = await get(env, "https://seo-op.openpolsia.app/");
@@ -653,12 +649,6 @@ await test("search engines: the host's company says the canonical address (its b
   assert.equal(r.headers.get("link"), '<https://seo-fk.firmkit.cloud/>; rel="canonical"');
   r = await get(env, "https://shop--seo-fk.openpolsia.app/");
   assert.equal(r.headers.get("link"), '<https://shop--seo-fk.firmkit.cloud/>; rel="canonical"', "app hosts too (resolveAppHost)");
-  // An inactive company: online and findable like any other
-  r = await get(env, "https://seo-off.openpolsia.app/");
-  assert.equal(r.status, 200);
-  assert.equal(r.headers.get("x-robots-tag"), null);
-  r = await get(env, "https://seo-off.openpolsia.app/robots.txt");
-  assert.equal(await r.text(), "User-agent: *\nAllow: /\n\nSitemap: https://seo-off.openpolsia.app/sitemap.xml\n");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
