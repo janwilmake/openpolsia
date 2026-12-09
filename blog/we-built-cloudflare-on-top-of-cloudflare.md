@@ -108,26 +108,27 @@ The AppHost sets its own alarm. When it fires, it starts the facet and calls the
 
 **The parent can't see the child's size.** An AppHost's own `databaseSize` leaves out its facet. We wrote 1.25 GiB into a facet while its parent reported 4,096 bytes. So the wrapper reports the facet's size with each answer, and the daily reconciliation (below) checks it.
 
-## Frozen runtimes, like compatibility dates
+## Everything is a Durable Object
 
-We add a small wrapper around every app. It captures logs, reports sizes, handles crons and queues, forwards alarms, and provides the sign-up and sign-in helpers. That wrapper is code inside the founder's sandbox, so changing it could break a live app that nobody is watching.
+People expect the Workers API they know, and so do my own old Workers. A Worker repo with its wrangler config deploys as it is: crons, queues, KV and all. The surprise for me was how little that took, because every one of those bindings turned out to be a Durable Object with a table and an alarm.
 
-So we copied Cloudflare's `compatibility_date`. Every app version runs on the **runtime it was deployed with**. A runtime is a frozen file, `runtimes/r18.js`, `r19.js`, `r20.js`, and a released file is never edited, not even for a fix. A check fails when the current source builds anything other than the frozen file of the current version.
+{{diagram:do-table}}
 
-{{diagram:runtimes}}
+**App databases.** A `class App` is a facet inside its own AppHost, as above: the founder's class, with its own SQLite. ([app-host.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-host.ts))
 
-The rule this buys us: **a platform deploy changes nothing inside a running app.** Only the app's own deploy moves it to the newest runtime. Platform code outside the sandbox still has to keep working with every runtime that's still live, and a test runs the basic app suite on each one. ([runtimes/](https://github.com/janwilmake/openpolsia/tree/main/src/capabilities/hosting/runtimes))
+**KV.** Each namespace is one Durable Object, a class we add to the app's sandbox and host in an AppHost like the app's own objects, so its rows, storage and limits count as the app's. A key is one row in a `kv` table, with its value, metadata and expiration. `list({prefix})` is a range scan on the primary key. Expired keys are never returned, and later writes sweep them out. A value over 1 MB is split across rows, since a row of a Durable Object's SQLite holds at most 2 MB. The store and the binding together are under 300 lines. One honest difference: there's one copy, so a read sees a write at once, but a read from far away also travels to that one object. ([app-runtime.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-runtime.ts))
 
-## Rebuilding the rest of Workers from the same parts
+**Queues.** The same trick: one object per queue. `send` is an `INSERT` plus an alarm for when the next batch is due. The alarm writes a lease, then runs the app's own `queue()` handler inside that object. A restart mid-delivery therefore counts as a failed attempt, not a lost message. Acks, retries with a delay, a dead-letter queue after `max_retries`, and 4 days of retention all follow Cloudflare's rules. With shards (below) it's about 600 lines.
 
-People expect the Workers API they know, and so do my own old Workers. A Worker repo with its wrangler config deploys as it is. Each binding is built from Durable Objects plus the platform Worker:
+**Crons**, down to every minute. The company's one alarm finds the crons that are due. It doesn't run them: it records the run and hands it to a **runner**, a Durable Object per app, environment, cron and slot, which runs it from its own alarm. So a run may take 15 minutes, Cloudflare's own limit, without holding up the company's other work. At most three runs of one cron overlap, and a missed run happens once instead of piling up. A company gets up to 1,000 crons, Cloudflare's per-account limit. ([app-crons.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-crons.ts), [app-cron-runner.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-cron-runner.ts))
 
-- **Crons**, down to every minute. The company's one alarm finds the crons that are due. It doesn't run them: it records the run and hands it to a **runner**, a Durable Object per app, environment, cron and slot. So a run may take 15 minutes, Cloudflare's own limit, without holding up the company's other work. At most three runs of one cron overlap. A missed run happens once and is never piled up. A company gets up to 1,000 crons, Cloudflare's per-account limit. ([app-crons.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-crons.ts), [app-cron-runner.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-cron-runner.ts))
-- **Queues**: a Durable Object per queue, with batches, retries, delays, a dead-letter queue and 4 days of retention. Sending is one `INSERT` per message. The alarm delivers a batch inside the app's own sandbox, with a durable lease written first, so a restart mid-delivery counts as a failed attempt instead of a lost message.
-- **KV** on a Durable Object's SQLite, **R2** files under the company's own prefix, **Durable Objects under their own binding names**, vars, and secrets at three levels (account, company, app).
-- **D1** is in progress: `env.DB` with D1's API on a Durable Object's SQLite. D1 itself is built on SQLite in Durable Objects, so the SQL and the data stay exactly the same.
+**Alarms for facets.** Facets can't set alarms, so the AppHost sets its own and forwards it (the excerpt above). The queues' alarms go the same way.
 
-Limits follow Cloudflare's wherever Cloudflare has one, so code that works there works here.
+**D1** is in review ([PR #380](https://github.com/janwilmake/openpolsia/pull/380)): `env.DB` with D1's Workers API on one object's SQLite per binding. D1 itself is SQLite in a Durable Object, so the SQL and the data stay exactly the same. A test runs the same 37 steps on this and on Miniflare's real D1 and compares the results, types and error texts.
+
+**The company.** One object per company holds its apps and versions, documents, email, tasks and trash. It also holds the counters: usage per app and day, and analytics, which the edge sends in batches with the visitor already hashed. The daily mail quota is one `UPDATE … WHERE n < limit`, so two sends at the same moment can't both take the last place. And it builds the **edge record** that every edge isolate caches and checks by its stamp.
+
+The rest of the bindings, R2 files under the company's own prefix, Durable Objects under their own binding names, vars and secrets, sit on top of the same parts. Limits follow Cloudflare's wherever Cloudflare has one, so code that works there works here.
 
 ### Queues: one object, then many
 
@@ -138,6 +139,29 @@ Cloudflare Queues handles about 5,000 messages a second per queue, so a single o
 {{diagram:queue-shards}}
 
 A queue starts as one object (shard 0). Producers send each batch to a random shard. A shard that stays behind for longer than its batch timeout tells shard 0, which doubles the width, at most every 10 seconds, up to 8 shards or `max_concurrency` (at most 32). After 3 quiet minutes, it halves again. A queue stored before shards existed keeps working unchanged, because shard 0 has the old name. ([research/queues.md](https://github.com/janwilmake/openpolsia/blob/main/research/queues.md), the [benchmark app](https://github.com/janwilmake/openpolsia/tree/main/prototypes/queue-bench))
+
+### What an object is, and what it can't be
+
+A Durable Object is a tiny single-threaded server with strongly consistent SQLite, an alarm and WebSockets. Single-threaded means no locks. SQLite means indexes and transactions. The alarm means it can wake itself up. Together that's enough to rebuild a key-value store, a queue, a scheduler, a SQL database and a tenant's whole control plane. **You can build almost anything on Durable Objects.**
+
+Not everything, though. Four things still need Cloudflare itself:
+
+- **R2** for the bytes of files.
+- **The edge network and certificates**, for custom domains.
+- **The Worker Loader**, to run code we didn't write.
+- **Tail Workers**, for real CPU time.
+
+Our own data that spans companies (accounts, sign-in, wallets, Stripe and domains) lives in one D1 database. It's small, and it doesn't belong to any one company's object.
+
+## Frozen runtimes, like compatibility dates
+
+We add a small wrapper around every app. It captures logs, reports sizes, handles crons and queues, forwards alarms, and provides the sign-up and sign-in helpers. That wrapper is code inside the founder's sandbox, so changing it could break a live app that nobody is watching.
+
+So we copied Cloudflare's `compatibility_date`. Every app version runs on the **runtime it was deployed with**. A runtime is a frozen file, `runtimes/r18.js`, `r19.js`, `r20.js`, and a released file is never edited, not even for a fix. A check fails when the current source builds anything other than the frozen file of the current version.
+
+{{diagram:runtimes}}
+
+The rule this buys us: **a platform deploy changes nothing inside a running app.** Only the app's own deploy moves it to the newest runtime. Platform code outside the sandbox still has to keep working with every runtime that's still live, and a test runs the basic app suite on each one. ([runtimes/](https://github.com/janwilmake/openpolsia/tree/main/src/capabilities/hosting/runtimes))
 
 ## How fast it is
 
@@ -229,6 +253,7 @@ What I'd tell myself a month ago:
 
 <ol class="lessons">
 <li><strong>Keep the hot path out of any one object.</strong> A Durable Object is a superb place for data and a bad place for routing. Measure what one object does before you put a whole tenant behind it.</li>
+<li><strong>Try a Durable Object before another product.</strong> Our KV, queues and cron runners are each a table and an alarm. You get one copy, strong consistency and your own limits, and the code is small enough to read.</li>
 <li><strong>Measure the limits you'll hit.</strong> The 10-sandboxes-per-object limit and the facet's lifetime subrequest budget aren't on the pricing page. We found both by load-testing a prototype for an evening.</li>
 <li><strong>Freeze what runs inside other people's code.</strong> Version the code you inject, and never change a released version.</li>
 <li><strong>Count usage outside the sandbox where you can, and reconcile the rest.</strong> Tail Workers give you real CPU time. Cloudflare's analytics give you a daily second opinion.</li>
