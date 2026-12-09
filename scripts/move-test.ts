@@ -39,7 +39,7 @@
 //   never the full referrer URL), later views don't change it; an MCP
 //   client's OAuth start records the client; Google sign-in (Google's side
 //   faked) stores it on the new user.
-// - Firmkit (brand.ts): firmkit.cc serves the same pages in Firmkit (the
+// - Firmkit (brand.ts): firmkit.ai serves the same pages in Firmkit (the
 //   landing page, pricing, the signed-in pages; the same logo), sign-in there
 //   comes back there, and a founder who signs up there is a Firmkit user.
 import assert from "node:assert/strict";
@@ -747,12 +747,12 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   try {
     const paths = ["/", "/pricing", "/terms", "/privacy", "/docs", ...Object.keys(GUIDE_PAGES)];
     for (const path of paths) {
-      for (const host of ["openpolsia.com", "firmkit.cc"]) {
+      for (const host of ["openpolsia.com", "firmkit.ai"]) {
         const res = await call(`https://${host}${path}`);
         assert.equal(res.status, 200, `${host}${path}`);
         const html = await res.text();
         // The brand comes from the hostname (worker.ts): Firmkit's pages are Firmkit's
-        if (host === "firmkit.cc" && path === "/pricing") assert.ok(/Firmkit/.test(html) && !/Open Polsia/.test(html), "firmkit.cc renders in Firmkit's brand");
+        if (host === "firmkit.ai" && path === "/pricing") assert.ok(/Firmkit/.test(html) && !/Open Polsia/.test(html), "firmkit.ai renders in Firmkit's brand");
         const at = `${host}${path}`;
         assert.ok(!html.includes("{{") && !html.includes("<!--if:"), `${at}: no marker left`);
         // /capabilities quotes other products' prices (Vercel Pro is $20); our own are checked on the other pages
@@ -1428,11 +1428,11 @@ await test("OAuth-only sign-up (an MCP client, no landing page): the client is t
   assert.equal(sourceGroup({ ...sourceOf(id2), tracked: true }), "bing.com");
 });
 
-// ---------- Firmkit: the second brand on firmkit.cc (brand.ts) ----------
+// ---------- Firmkit: the second brand on firmkit.ai (brand.ts) ----------
 
-const FK = "https://firmkit.cc";
+const FK = "https://firmkit.ai";
 
-await test("Firmkit: firmkit.cc serves the landing page in Firmkit (its Add to Claude link to firmkit.cc/mcp, the same logo and GitHub pill); openpolsia.com's byte for byte as before", async () => {
+await test("Firmkit: firmkit.ai serves the landing page in Firmkit (its Add to Claude link to firmkit.ai/mcp, the same logo and GitHub pill); openpolsia.com's byte for byte as before", async () => {
   for (const path of ["/", "/mcp"]) {
     const res = await call(FK + path, { headers: { accept: "text/html" } });
     assert.equal(res.status, 200, path);
@@ -1440,7 +1440,7 @@ await test("Firmkit: firmkit.cc serves the landing page in Firmkit (its Add to C
     assert.equal(html, brandText(mcpHtml, BRANDS.firmkit), path);
     assert.doesNotMatch(html, /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
-    assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "Add to Claude: firmkit.cc");
+    assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "Add to Claude: firmkit.ai");
     assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "the GitHub pill: the same repo");
   }
   assert.equal(await (await call("/")).text(), mcpHtml, "openpolsia.com unchanged");
@@ -1458,7 +1458,7 @@ await test("Firmkit: firmkit.cc serves the landing page in Firmkit (its Add to C
   assert.match(await (await call("/pricing")).text(), /<title>Pricing — Open Polsia<\/title>/);
 });
 
-await test("Firmkit: the signed-in pages on firmkit.cc say Firmkit (menu, Add to Claude, the MCP address); the founder's data as it is; sign-in there comes back there", async () => {
+await test("Firmkit: the signed-in pages on firmkit.ai say Firmkit (menu, Add to Claude, the MCP address); the founder's data as it is; sign-in there comes back there", async () => {
   // A company named after OpenPolsia: its name as it is, in the brand's own text only
   main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c9', 'u1', 'OpenPolsia Fans', 'opfans', 'describe', ?)`).run(now);
   const { status, html } = await page(FK + "/dashboard");
@@ -1466,7 +1466,7 @@ await test("Firmkit: the signed-in pages on firmkit.cc say Firmkit (menu, Add to
   assert.equal(status, 200);
   assert.ok(menuOf(html).includes("<span>Firmkit</span>"));
   assert.match(html, /<title>Companies — Firmkit<\/title>/);
-  assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"));
+  assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"));
   assert.ok(html.includes(">OpenPolsia Fans</a>") && html.includes('<a href="https://opfans.openpolsia.app" target="_blank" rel="noopener">site</a>'), "the company's name and its brand's address as they are");
   for (const path of ["/account", "/dashboard/c1"]) {
     const p = await page(FK + path);
@@ -1477,15 +1477,15 @@ await test("Firmkit: the signed-in pages on firmkit.cc say Firmkit (menu, Add to
   const agents = await (await call(FK + "/mcp", { headers: { cookie: founder, accept: "text/html" } })).text();
   main.prepare(`DELETE FROM mcp_grant WHERE id = 'g9'`).run();
   assert.ok(agents.includes('<span class="name">OpenPolsia bot (openpolsia.app)</span>'), "the agent's name unchanged");
-  assert.ok(agents.includes('value="https://firmkit.cc/mcp"') && agents.includes("<span>Firmkit</span>"));
+  assert.ok(agents.includes('value="https://firmkit.ai/mcp"') && agents.includes("<span>Firmkit</span>"));
   const out = await call(FK + "/dashboard?x=1");
   assert.equal(out.status, 302);
-  assert.equal(new URL(out.headers.get("location")!).origin, FK, "firmkit.cc's own sign-in page");
+  assert.equal(new URL(out.headers.get("location")!).origin, FK, "firmkit.ai's own sign-in page");
   const google = new URL((await viaGoogle(out)).headers.get("location")!);
   assert.equal(google.searchParams.get("redirect_uri"), FK + "/api/auth/callback/google");
 });
 
-await test("Firmkit: a founder who signs up on firmkit.cc (Google sign-in there, back there) is a Firmkit user (user.brand) with the sign-up source; on openpolsia.com an OpenPolsia one", async () => {
+await test("Firmkit: a founder who signs up on firmkit.ai (Google sign-in there, back there) is a Firmkit user (user.brand) with the sign-up source; on openpolsia.com an OpenPolsia one", async () => {
   for (const [site, email, brand] of [[FK, "kit@example.com", "firmkit"], [ORIGIN, "op@example.com", "openpolsia"]]) {
     const cookie = jar("", await call(site + "/"));
     const toGoogle = await viaGoogle(await call(site + "/dashboard", { headers: { cookie } }), cookie);

@@ -13,7 +13,7 @@
 // or platform names), or one of the company's own brand addresses
 // (<slug>@openpolsia.app, <slug>@firmkit.cloud: both receive); never
 // another address on a shared domain (openpolsia.app, firmkit.cloud,
-// openpolsia.com, firmkit.cc). On an own domain without receiving (it has
+// openpolsia.com, firmkit.ai). On an own domain without receiving (it has
 // its own mail, e.g. Google Workspace) Reply-To is the brand address, so
 // replies still reach the AI; with receiving there is no Reply-To. A reply
 // to a customer goes out from the address the customer wrote to, when that
@@ -143,7 +143,7 @@ export function checkLocalPart(input: unknown): { localPart: string } | { error:
 }
 
 /** A shared domain: the apps domains (openpolsia.app, firmkit.cloud) and
- *  the platform's own (openpolsia.com, firmkit.cc), or a host under one. */
+ *  the platform's own (openpolsia.com, firmkit.ai, firmkit.cc), or a host under one. */
 export function isSharedMailDomain(domain: string): boolean {
   const d = String(domain || "").toLowerCase().replace(/\.$/, "");
   return [...SITES_DOMAINS, ...PLATFORM_DOMAINS].some((s) => d === s || d.endsWith("." + s));
@@ -702,7 +702,7 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  the same idempotency key only once within 24 hours.
  *  brand: the company's or the user's (brand.ts companyBrand): the sender
  *  (Firmkit <noreply@firmkit.cc>, brandMail), the text and its links in
- *  that brand (a Firmkit founder reads Firmkit and firmkit.cc). Refused
+ *  that brand (a Firmkit founder reads Firmkit and firmkit.ai). Refused
  *  because that domain isn't verified at Resend: sent once more from
  *  noreply@openpolsia.com.
  *  html: also an HTML part (links behind their text). headers: e.g.
@@ -749,7 +749,7 @@ export async function sendPlatformEmail(
     const fallback = brandMail(DEFAULT_BRAND).platformFrom;
     let res = await postRetried(own, idempotencyKey);
     if (!res.ok && own !== fallback && isUnverifiedDomainRefusal(res.status, await res.text().catch(() => ""))) {
-      console.log(`platform email: ${brand.siteDomain} not verified at Resend, sent from ${fallback}`);
+      console.log(`platform email: ${brand.mailDomain} not verified at Resend, sent from ${fallback}`);
       res = await postRetried(fallback, fallbackKey(idempotencyKey));
     }
     if (!res.ok) console.log("platform email failed", res.status);

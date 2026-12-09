@@ -568,7 +568,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!(await reserveDailyLimit(db, `mcp_new_company:${userId}`, dailyLimit(NEW_COMPANIES_PER_DAY, paid)))) {
         return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).${payLifts(state.origin, state.chatgpt)}`);
       }
-      // Made over firmkit.cc: a Firmkit company, whatever host the founder
+      // Made over firmkit.ai (or firmkit.cc): a Firmkit company, whatever host the founder
       // signed up on; over openpolsia.com: the founder's brand, as before
       const site = linkSite(state.origin).brand;
       const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id);

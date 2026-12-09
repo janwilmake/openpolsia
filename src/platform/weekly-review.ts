@@ -26,7 +26,7 @@
 //
 // The reminders (sendWeeklyNudges, the daily cron at 07:00 UTC), in the
 // company's brand (company.brand): the sender's name, the brand's name in
-// the text and its links on the brand's site (firmkit.cc for Firmkit),
+// the text and its links on the brand's site (firmkit.ai for Firmkit),
 // the stop link too. Written per brand, sent as is (textIsData: the
 // company's and founder's names are never rewritten). Two kinds:
 // - Connect first (connectEmail): a founder without any MCP connection

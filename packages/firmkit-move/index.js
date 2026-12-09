@@ -37,9 +37,9 @@
 // any worker, also older classes with this.state.
 /** The kit's format version, sent with each answer and each secret value
  *  (x-firmkit-move-version): Firmkit refuses a major version it doesn't know */
-export const FIRMKIT_MOVE_VERSION = "1.4.0";
+export const FIRMKIT_MOVE_VERSION = "1.4.1";
 /** Firmkit's own sites: secret values go to one-time links there, nowhere else */
-export const FIRMKIT_ORIGINS = Object.freeze(["https://firmkit.cc", "https://openpolsia.com"]);
+export const FIRMKIT_ORIGINS = Object.freeze(["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
 const FIRMKIT_LINK = /^(https:\/\/[a-z0-9.-]+)\/mcp\/secret\/opsl_[A-Za-z0-9_-]{43}$/;
 const FIRMKIT_TOKEN = /^fkm1\.(\d{10})\.([A-Za-z0-9_-]{1,64})\.([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)\.[0-9a-f]{64}$/;
 const FIRMKIT_MAX_DAYS = 7;

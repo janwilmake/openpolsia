@@ -766,6 +766,34 @@ await test("an emailed link carries only an allowed next: an OAuth consent asked
   assert.ok(linkIn(mails[0].text)!.endsWith("&next=" + encodeURIComponent(invite)));
 });
 
+await test("the former site firmkit.cc: an emailed link asked for there (on the way to an OAuth consent) opens there and signs in there, so the consent on firmkit.cc then finds the session", async () => {
+  freshLimits();
+  mails.length = 0;
+  const html = { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" };
+  const consent = "/oauth/authorize?client_id=c&state=s";
+  // The sign-in page on its way to the consent: firmkit.cc's own
+  const page = await call(`${FIRMKIT}/sign-in?next=${encodeURIComponent(consent)}`, { headers: html });
+  assert.equal(page.status, 200);
+  await post("/sign-in", `via=email&email=cora%40example.com&next=${encodeURIComponent(consent)}`, undefined, FIRMKIT);
+  const link = linkIn(mails[0].text)!;
+  assert.ok(link.startsWith(FIRMKIT + "/sign-in/link?token="), link);
+  assert.ok(link.endsWith("&next=%2Fdashboard"), link);
+  // A browser opening it: firmkit.cc's page, not a 301 to firmkit.ai
+  const open = await call(link, { headers: html });
+  assert.equal(open.status, 200);
+  assert.match(await open.text(), /As cora@example\.com\./);
+  const raw = new URL(link).searchParams.get("token")!;
+  const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard`, undefined, FIRMKIT);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), FIRMKIT + "/dashboard");
+  const cookie = cookiesOf(res);
+  assert.ok(sessionTokenOf(res));
+  // Back from the AI app: the sign-in page on firmkit.cc finds the session and goes on to the consent
+  const again = await call(`${FIRMKIT}/sign-in?next=${encodeURIComponent(consent)}`, { headers: { ...html, cookie } });
+  assert.equal(again.status, 303);
+  assert.equal(again.headers.get("location"), FIRMKIT + consent);
+});
+
 // ---------- How a session started ----------
 
 await test("a sign-in whose method can't be stored fails: no session left, no cookie (emailed link and Microsoft)", async () => {

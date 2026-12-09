@@ -140,6 +140,14 @@
         },
         {
           "custom_domain": true,
+          "pattern": "firmkit.ai"
+        },
+        {
+          "custom_domain": true,
+          "pattern": "www.firmkit.ai"
+        },
+        {
+          "custom_domain": true,
           "pattern": "firmkit.cc"
         },
         {

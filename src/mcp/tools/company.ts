@@ -40,7 +40,7 @@ import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedI
 import { ROLE_NOTE } from "../../platform/members";
 import { MAX_NESTING, checkPlacement, savePlacement } from "../../platform/company-tree";
 
-/** The site the founder's agent came through (firmkit.cc or openpolsia.com:
+/** The site the founder's agent came through (firmkit.ai or openpolsia.com:
  *  their session is there), for links to the founder's pages. */
 const platformOrigin = (ctx: ToolContext) => ctx.mcp?.origin || `https://${PLATFORM_DOMAIN}`;
 

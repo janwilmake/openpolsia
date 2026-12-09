@@ -15,7 +15,7 @@
 // monthly invoices.
 //
 // Written naming OpenPolsia like the other guides (brandText makes it
-// Firmkit on firmkit.cc). Not linked from the landing page: the footer
+// Firmkit on firmkit.ai). Not linked from the landing page: the footer
 // and the sitemap list it.
 import { CLIENTS } from "./clients";
 import { MARK, appLd, faqBlock, faqLd, floatsOf, hero, heroMock, icon, page, section, urlFor, type FooterLinks } from "./site-kit";

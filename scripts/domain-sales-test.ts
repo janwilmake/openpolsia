@@ -404,7 +404,7 @@ await test("names: the registrable domain itself, plain letters; subdomains, IDN
   for (const bad of ["shop.mybakery.com", "xn--bcher-kva.com", "localhost", "acme.openpolsia.app"]) {
     assert.ok("error" in cleanBuyName(bad), bad);
   }
-  for (const good of ["firmkit.ai", "firmkit-shop.com", "openpolsia.org", "polsia.io", "my-apple-shop.com", "claude.dev"]) {
+  for (const good of ["firmkit.io", "firmkit-shop.com", "openpolsia.org", "polsia.io", "my-apple-shop.com", "claude.dev"]) {
     assert.deepEqual(cleanBuyName(good), { domain: good }, good);
   }
 });
@@ -478,11 +478,11 @@ await test("checkDomain name: free with our price and the purchase link; taken w
   assert.deepEqual(taken.freeAlternatives.map((a: any) => a.domain), ["taken.net"]);
   assert.equal((await tool.execute({ name: "fancy.com" })).available, false);
   // A brand's name (ours too) is priced like any other
-  cf.prices.set("firmkit.ai", { registrable: true, reg: "70.00", ren: "70.00" });
-  const brand = await tool.execute({ name: "firmkit.ai" });
+  cf.prices.set("firmkit.io", { registrable: true, reg: "70.00", ren: "70.00" });
+  const brand = await tool.execute({ name: "firmkit.io" });
   assert.equal(brand.available, true);
   assert.equal(brand.priceUsd, 77);
-  assert.equal(brand.buyUrl, `${ORIGIN}/dashboard/c1/domains?buy=firmkit.ai&years=1`);
+  assert.equal(brand.buyUrl, `${ORIGIN}/dashboard/c1/domains?buy=firmkit.io&years=1`);
   // Without a subscription (pricing v3): the price and the link as well
   const freeCo = await checkNameForAi(env, { companyId: "c2", name: "mybakery.com", origin: ORIGIN });
   assert.notEqual((freeCo as any).canBuy, false, JSON.stringify(freeCo));

@@ -7,7 +7,7 @@
 //
 // Built from the design kit (site-kit.ts). Written naming OpenPolsia and
 // openpolsia.com, like the pages in public/: the worker serves them
-// through brandText, so firmkit.cc shows Firmkit. The connector URL
+// through brandText, so firmkit.ai shows Firmkit. The connector URL
 // carries ?ref=<client> (mcp-oauth.ts refOf), so connections are counted
 // per page. /sitemap.xml and /robots.txt of the brand sites list these
 // (sitemapXml, robotsTxt); founders' apps have their own (app-seo.ts).

@@ -343,11 +343,11 @@ await test("deploy: a static app can't ask for \"auth\"; a worker app gets the n
   }
 });
 
-await test("env: a Firmkit company's app signs in on firmkit.cc; preview and live have different session keys", async () => {
+await test("env: a Firmkit company's app signs in on firmkit.ai; preview and live have different session keys", async () => {
   const t = await setup({ brand: "firmkit" });
   try {
     const env = await (await serve(t, "preview", `https://${t.previewHost}/env`)).json();
-    assert.equal(env.url, "https://firmkit.cc/app-auth/google");
+    assert.equal(env.url, "https://firmkit.ai/app-auth/google");
     const s = "test-auth-secret";
     assert.notEqual(await appSessionSecret(s, "c1", "portal", "preview"), await appSessionSecret(s, "c1", "portal", "production"));
     assert.notEqual(await appSessionSecret(s, "c1", "portal", "production"), await appSessionSecret(s, "c2", "portal", "production"));
@@ -399,9 +399,13 @@ await test("the start: straight to Google (no page, no POST): our state, PKCE S2
     assert.ok(![...g.searchParams.values()].some((v) => v.includes(t.previewHost)), "Google doesn't see the app's address");
     const line = res.headers.getSetCookie()[0];
     assert.match(line, /^__Host-op_app_auth=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=600$/);
-    const fk = await start(t, CB(t.previewHost), "s".repeat(43), "firmkit.cc");
+    const fk = await start(t, CB(t.previewHost), "s".repeat(43), "firmkit.ai");
     assert.equal(fk.status, 303);
-    assert.equal(new URL(fk.headers.get("location")!).searchParams.get("redirect_uri"), "https://firmkit.cc/api/auth/callback/google");
+    assert.equal(new URL(fk.headers.get("location")!).searchParams.get("redirect_uri"), "https://firmkit.ai/api/auth/callback/google");
+    // An app deployed before the move starts on firmkit.cc: its callback stays there (the state cookie is that host's)
+    const cc = await start(t, CB(t.previewHost), "s".repeat(43), "firmkit.cc");
+    assert.equal(cc.status, 303);
+    assert.equal(new URL(cc.headers.get("location")!).searchParams.get("redirect_uri"), "https://firmkit.cc/api/auth/callback/google");
     // The old page's POST is gone
     for (const method of ["POST", "PUT"]) {
       const url = `https://openpolsia.com${APP_AUTH_START_PATH}`;

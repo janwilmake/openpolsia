@@ -3,13 +3,13 @@ import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
-import { SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
+import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
-import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
+import { appsBrandOf, brandOfHost, brandText, faviconResponse, formerSiteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
@@ -298,9 +298,49 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
   }
 }
 
-/** www of a brand's site: the brand whose site it is under, else null. */
-function wwwBrandOf(hostname: string): Brand | null {
-  return ALL_BRANDS.find((b) => hostname === "www." + b.siteDomain) || null;
+/** www of a brand's site: the site it is under (www.firmkit.cc is
+ *  firmkit.cc, a former site, where formerSiteRedirect decides what goes
+ *  on to firmkit.ai), else null. */
+function wwwSiteOf(hostname: string): string | null {
+  for (const b of ALL_BRANDS) for (const d of siteHostsOf(b)) if (hostname === "www." + d) return d;
+  return null;
+}
+
+/** What a client already holds on a former site (firmkit.cc), never
+ *  redirected there: the MCP endpoint and the links in its answers, the
+ *  OAuth server and its metadata (firmkit.cc is its own issuer: tokens are
+ *  bound to https://firmkit.cc/mcp), Better Auth with the sign-in callbacks
+ *  registered at Google and Microsoft, the API and webhooks, the admin
+ *  (passkeys are bound to the host), the social networks' callbacks (TikTok
+ *  is registered on firmkit.cc only), the apps' sign-in broker, trials. */
+const FORMER_SITE_KEPT = ["/mcp", "/.well-known/", "/oauth/", "/api/", "/webhooks/", "/admin", "/connect/", "/app-auth/", "/trial"];
+const keptOnFormerSite = (path: string): boolean =>
+  FORMER_SITE_KEPT.some((k) => (k.endsWith("/") ? path.startsWith(k) : path === k || path.startsWith(k + "/")));
+
+/** A browser's page on a former site (firmkit.cc): 301 to the brand's site
+ *  (firmkit.ai), path and query kept, a fixed host. Only GET and HEAD that
+ *  ask for HTML (a browser's navigation; git, curl, MCP and API clients
+ *  don't), and never what keptOnFormerSite keeps. The sign-in page stays
+ *  when it goes on to a kept page: an OAuth authorization (or an /mcp/ or
+ *  /connect/ link) on firmkit.cc signs in and consents there. An emailed
+ *  sign-in link (/sign-in/link) always stays: its token was minted for
+ *  this host and its next is only ever the dashboard and the like
+ *  (sign-in.ts linkNext), so the session it makes must be this host's, or
+ *  a founder who signs in by email could never authorise a firmkit.cc
+ *  connector. The answer depends on Accept, so no cache keeps it
+ *  (no-store: a cache that ignores Vary can't serve it to git or an API
+ *  client; Vary as well, for the rest). Else null. */
+function formerSiteRedirect(request: Request, url: URL, hostname: string): Response | null {
+  const brand = formerSiteBrandOf(hostname);
+  if (!brand || (request.method !== "GET" && request.method !== "HEAD")) return null;
+  if (!(request.headers.get("accept") || "").toLowerCase().includes("text/html")) return null;
+  const p = url.pathname;
+  if (keptOnFormerSite(p) || p === SIGN_IN_LINK_PATH) return null;
+  if (p === SIGN_IN_PATH) {
+    const next = url.searchParams.get("next") || "";
+    if (next.startsWith("/") && !next.startsWith("//") && keptOnFormerSite(new URL(next, url.origin).pathname)) return null;
+  }
+  return new Response(null, { status: 301, headers: { Location: `https://${brand.siteDomain}${p}${url.search}`, "Cache-Control": "no-store", Vary: "Accept" } });
 }
 
 const worker = {
@@ -476,11 +516,17 @@ const worker = {
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
-    // --- www.openpolsia.com and www.firmkit.cc: on to the brand's site (path
-    // and query kept), so sign-in cookies are set on the host Google sends
-    // people back to ---
-    const www = wwwBrandOf(hostname);
-    if (www) return Response.redirect(`https://${www.siteDomain}${url.pathname}${url.search}`, 301);
+    // --- www.openpolsia.com, www.firmkit.ai and www.firmkit.cc: on to the
+    // site without www (path and query kept), so sign-in cookies are set on
+    // the host Google sends people back to; www.firmkit.cc to firmkit.cc,
+    // which keeps /mcp, OAuth and the callbacks (formerSiteRedirect) ---
+    const www = wwwSiteOf(hostname);
+    if (www) return Response.redirect(`https://${www}${url.pathname}${url.search}`, 301);
+
+    // --- A former site (firmkit.cc): browsers' pages on to firmkit.ai; what
+    // clients hold (MCP, OAuth, callbacks, webhooks, API) stays (brand.ts) ---
+    const moved = formerSiteRedirect(request, url, hostname);
+    if (moved) return moved;
 
     // --- openpolsia.app and firmkit.cloud themselves (and www): nothing of a
     // company's, so on to the brand's site (path and query kept; a fixed
@@ -572,8 +618,8 @@ const worker = {
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
     if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
 
-    // Sign-in on the brand's own host: firmkit.cc's session cookie is
-    // firmkit.cc's (auth.ts)
+    // Sign-in on the brand's own host: firmkit.ai's session cookie is
+    // firmkit.ai's (auth.ts)
     const auth = createAuth(env, url);
 
     // --- The sign-in page: Google, Microsoft or an emailed link, and that
@@ -957,7 +1003,7 @@ const worker = {
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
       // A first visit remembers where it came from (signup-source.ts)
-      // In the host's brand (brand.ts: Firmkit on firmkit.cc); static
+      // In the host's brand (brand.ts: Firmkit on firmkit.ai); static
       // pages, nothing from the request in them
       // Pricing and terms say what is true now: the plan's price, VAT, the fee's start (price-pages.ts)
       const rendered = await renderPricePage(url.pathname, staticPage, env);

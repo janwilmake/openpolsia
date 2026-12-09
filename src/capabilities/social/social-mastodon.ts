@@ -41,7 +41,7 @@
 import { open, seal } from "../../platform/secrets";
 import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { reserveDailyLimit } from "../../platform/caps";
-import { ALL_BRANDS, BRANDS } from "../../platform/brand";
+import { ALL_BRANDS, BRANDS, siteHostsOf } from "../../platform/brand";
 import { sha256Hex } from "../../platform/encode";
 import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
 import { resolveMedia, tierOf, type DocLookup, type MediaItem } from "./social-meta";
@@ -172,10 +172,11 @@ export async function instanceInfo(host: string): Promise<InstanceInfo | null> {
 
 // ---------- Our app on each server ----------
 
-/** The redirect URIs registered on every server: each brand's site, and
- *  this one's when it is another (wrangler dev) */
+/** The redirect URIs registered on every server: each brand's site (its
+ *  former ones too: firmkit.cc), and this one's when it is another
+ *  (wrangler dev) */
 export function mastodonRedirectUris(redirectUri: string): string[] {
-  const all = ALL_BRANDS.map((b) => `https://${b.siteDomain}${CALLBACK}`);
+  const all = ALL_BRANDS.flatMap(siteHostsOf).map((d) => `https://${d}${CALLBACK}`);
   return all.includes(redirectUri) ? all : [...all, redirectUri];
 }
 /** Sealed per server and client: each app row's secret is bound to both */

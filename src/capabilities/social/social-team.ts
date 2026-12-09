@@ -61,6 +61,7 @@ import {
   isSocialNetwork,
   networkList,
   socialAvailable,
+  socialLinkOrigin,
   type AccountRow,
   type SocialNetwork
 } from "./social";
@@ -631,7 +632,9 @@ export function teamTools(ctx: ToolContext) {
           await releaseDailyAmount(ctx.db, `social_invites:${ctx.mcp.grantId}`, 1, capDay());
           return { error: `${MAX_OPEN_INVITES} invites are open, the most at once: withdraw some (inviteSocial revoke) or wait until they are used or expire.` };
         }
-        const url = `${ctx.mcp.origin}${INVITE_PATH}${token}`;
+        // On a site registered with the networks (social.ts SOCIAL_SITES): the
+        // invite's page sets its cookie there and its connect links stay there
+        const url = `${socialLinkOrigin(ctx.mcp.origin)}${INVITE_PATH}${token}`;
         // The email proved first: the invite goes there from us, with its code
         let emailed = false;
         if (to && ctx.env && !ctx.mailDryRun) {

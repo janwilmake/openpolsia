@@ -7,7 +7,9 @@
 //   founder opens it signed in as the company's owner and signs in at the
 //   network (OAuth: LinkedIn, X with PKCE, TikTok) or pastes a Bluesky app
 //   password. TikTok's links are always on firmkit.cc, the one site
-//   registered with TikTok's app (TIKTOK_SITE; social-connect.ts).
+//   registered with TikTok's app (TIKTOK_SITE; social-connect.ts); the
+//   others' on a site registered with them (SOCIAL_SITES: Firmkit's on
+//   firmkit.cc until firmkit.ai's callbacks are registered too).
 // - TikTok posts a video: the card's video is a company file (R2,
 //   files.ts), sent to TikTok in chunks (FILE_UPLOAD). Right before, TikTok's
 //   creator info is asked again (its rules: the account's own audiences,
@@ -75,7 +77,7 @@ import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type ReplyMode, type TikTokPrivacy } from "../../platform/cards";
 import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "../files/files";
-import { BRANDS, siteBrandOf } from "../../platform/brand";
+import { siteBrandOf } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
@@ -250,17 +252,31 @@ export const TIKTOK = {
 };
 /** The one site registered with TikTok's app (its redirect URI; its domain
  *  is the verified one): every TikTok connect link is on it, whichever
- *  brand's connection asked. Same accounts on both brands' sites. */
-export const TIKTOK_SITE = `https://${BRANDS.firmkit.siteDomain}`;
-/** Where a TikTok connect link goes for a connection on this origin: the
- *  TikTok site for any brand's site; a deployment's own origin (wrangler
- *  dev) stays itself. */
-export function tiktokLinkOrigin(origin: string): string {
+ *  brand's connection asked. Same accounts on every brand's site. Firmkit's
+ *  former site (brand.ts): it stays, as TikTok knows it. */
+export const TIKTOK_SITE = "https://firmkit.cc";
+/** The sites whose https://<site>/connect/<network>/callback are registered
+ *  with the other networks' apps (LinkedIn, X, Meta, Google, Reddit,
+ *  Pinterest). A brand's site not in it (firmkit.ai, until its callbacks are
+ *  registered: then add it here) makes its connect links on the brand's
+ *  former site that is (socialLinkOrigin). */
+export const SOCIAL_SITES: readonly string[] = ["openpolsia.com", "firmkit.cc"];
+/** Where a connect link goes for a connection on this origin: TikTok's on
+ *  TIKTOK_SITE for any brand's site; the others' on that site when it is in
+ *  SOCIAL_SITES, else on the brand's former site that is; a deployment's
+ *  own origin (wrangler dev) stays itself. */
+export function socialLinkOrigin(origin: string, network: SocialNetwork | null = null): string {
   try {
     const u = new URL(origin);
-    return u.protocol === "https:" && !u.port && siteBrandOf(u.hostname) ? TIKTOK_SITE : u.origin;
+    const brand = u.protocol === "https:" && !u.port ? siteBrandOf(u.hostname) : null;
+    if (!brand) return u.origin;
+    if (network === "tiktok") return TIKTOK_SITE;
+    const host = u.hostname.toLowerCase();
+    if (SOCIAL_SITES.includes(host)) return u.origin;
+    const registered = brand.formerSiteDomains.find((d) => SOCIAL_SITES.includes(d));
+    return registered ? `https://${registered}` : u.origin;
   } catch {
-    return TIKTOK_SITE;
+    return network === "tiktok" ? TIKTOK_SITE : origin;
   }
 }
 
@@ -1815,10 +1831,10 @@ export function socialTools(ctx: ToolContext) {
           return { error: `This connection made ${CONNECT_LINKS_PER_DAY} connect links today, the most a day (UTC). Try again tomorrow.` };
         }
         const existing = await founderAccount(ctx.db, ctx.companyId, network).catch(() => null);
-        // TikTok's links are on the one site registered with TikTok (TIKTOK_SITE)
-        const origin = network === "tiktok" ? tiktokLinkOrigin(ctx.mcp.origin) : ctx.mcp.origin;
+        // On a site registered with the network (TikTok's: TIKTOK_SITE; socialLinkOrigin)
+        const origin = socialLinkOrigin(ctx.mcp.origin, network);
         const link = await createConnectLink(ctx.db, origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, network, add: !!add && !!existing });
-        const elsewhere = origin !== ctx.mcp.origin ? ` The link is on ${new URL(origin).host}, the address TikTok knows us by: the same service and accounts, so they sign in there with the same Google account.` : "";
+        const elsewhere = origin !== ctx.mcp.origin ? ` The link is on ${new URL(origin).host}, the address ${NETWORK_LABEL[network]} knows us by: the same service and accounts, so they sign in there with the same Google account.` : "";
         return {
           url: link.url,
           network,

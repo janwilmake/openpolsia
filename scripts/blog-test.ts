@@ -3,7 +3,7 @@
 // - /blog lists every post of blog/*.md, newest first, with its date and
 //   summary; /blog/ redirects to /blog.
 // - /blog/<slug>: the post, its title, meta description, canonical on
-//   firmkit.cc, Open Graph and Twitter tags, JSON-LD, the "On this page"
+//   firmkit.ai, Open Graph and Twitter tags, JSON-LD, the "On this page"
 //   list, every diagram (an SVG with a title and desc, its arrow heads
 //   defined in the same SVG), no leftover {{diagram:...}}, no markdown
 //   left unrendered; in the host's brand around it.
@@ -65,7 +65,7 @@ globalThis.fetch = (async (input: any) => {
   throw new Error("unexpected fetch: " + (typeof input === "string" ? input : input?.url));
 }) as typeof fetch;
 
-const SITES = ["openpolsia.com", "firmkit.cc"];
+const SITES = ["openpolsia.com", "firmkit.ai"];
 
 await test("there is a post, every post has its front matter, newest first", () => {
   assert.ok(POSTS.length >= 1);
@@ -87,16 +87,16 @@ await test("/blog on both brands: every post with its date, summary and link; in
       assert.ok(html.includes(`href="/blog/${p.slug}"`), `${host}: link to ${p.slug}`);
       assert.ok(html.includes(`datetime="${p.meta.date}"`));
     }
-    assert.ok(html.includes('<link rel="canonical" href="https://firmkit.cc/blog" />'));
+    assert.ok(html.includes('<link rel="canonical" href="https://firmkit.ai/blog" />'));
     assert.ok(html.includes('href="/blog/feed.xml"'));
-    if (host === "firmkit.cc") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
+    if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
     const slash = await call(`https://${host}/blog/`);
     assert.equal(slash.status, 301);
     assert.equal(slash.headers.get("location"), `https://${host}/blog`);
   }
 });
 
-await test("/blog/<slug>: title, meta, canonical on firmkit.cc, Open Graph, JSON-LD, the list of sections, every diagram rendered", async () => {
+await test("/blog/<slug>: title, meta, canonical on firmkit.ai, Open Graph, JSON-LD, the list of sections, every diagram rendered", async () => {
   for (const host of SITES) {
     for (const p of POSTS) {
       const res = await call(`https://${host}/blog/${p.slug}`);
@@ -105,7 +105,7 @@ await test("/blog/<slug>: title, meta, canonical on firmkit.cc, Open Graph, JSON
       const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       assert.ok(html.includes(`<title>${esc(p.meta.title)}</title>`));
       assert.ok(html.includes(`<meta name="description" content="${esc(p.meta.summary)}" />`));
-      assert.ok(html.includes(`<link rel="canonical" href="https://firmkit.cc/blog/${p.slug}" />`));
+      assert.ok(html.includes(`<link rel="canonical" href="https://firmkit.ai/blog/${p.slug}" />`));
       assert.ok(html.includes('<meta property="og:type" content="article" />'));
       assert.ok(html.includes(`<meta property="article:published_time" content="${p.meta.date}T00:00:00Z" />`));
       assert.ok(html.includes('<meta name="twitter:card" content="summary" />'));
@@ -126,7 +126,7 @@ await test("/blog/<slug>: title, meta, canonical on firmkit.cc, Open Graph, JSON
         assert.ok(s.includes(`<title id="${id}-t">`) && s.includes(`<desc id="${id}-d">`), id);
         for (const ref of s.matchAll(/url\(#([\w-]+)\)/g)) assert.ok(s.includes(`id="${ref[1]}"`), `${id}: ${ref[1]} defined in the same SVG`);
       }
-      if (host === "firmkit.cc") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
+      if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
     }
   }
 });
@@ -158,9 +158,9 @@ await test("/blog/feed.xml: well-formed Atom, one entry per post, links on the h
 });
 
 await test("the sitemap lists the blog and its posts; the footers link to /blog", async () => {
-  const sitemap = await (await call("https://firmkit.cc/sitemap.xml")).text();
-  assert.ok(sitemap.includes("<loc>https://firmkit.cc/blog</loc>"));
-  for (const p of POSTS) assert.ok(sitemap.includes(`<loc>https://firmkit.cc/blog/${p.slug}</loc>`));
+  const sitemap = await (await call("https://firmkit.ai/sitemap.xml")).text();
+  assert.ok(sitemap.includes("<loc>https://firmkit.ai/blog</loc>"));
+  for (const p of POSTS) assert.ok(sitemap.includes(`<loc>https://firmkit.ai/blog/${p.slug}</loc>`));
   const docs = await (await call("https://openpolsia.com/docs")).text();
   assert.ok(docs.includes('<a href="/blog">Blog</a>'), "the site footer");
   const landing = await (await call("https://openpolsia.com/")).text();

@@ -16,7 +16,7 @@ export interface PhoneKey {
   accountSid: string;
   keySid: string;
   keySecret: string;
-  /** The brand site Twilio calls back on: https://openpolsia.com or https://firmkit.cc */
+  /** The brand site Twilio calls back on: https://openpolsia.com or https://firmkit.ai */
   origin: string;
   /** Changes when the key changes (the sandbox id has it) */
   version: string;

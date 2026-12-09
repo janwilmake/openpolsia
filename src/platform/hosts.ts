@@ -2,8 +2,8 @@
 // which imports nothing: the pages, app-address.ts and the tests use it as
 // it is).
 //
-// Two brands, one product (brand.ts): Firmkit's firmkit.cc is a second
-// PLATFORM_DOMAIN (its site, /mcp and OAuth; the dashboard sign-in on its
+// Two brands, one product (brand.ts): Firmkit's firmkit.ai (and its former
+// firmkit.cc, brand.ts formerSiteDomains) is a second PLATFORM_DOMAIN (its site, /mcp and OAuth; the dashboard sign-in on its
 // own host) and firmkit.cloud a second SITES_DOMAIN (every company's apps
 // answer on both: <slug>.openpolsia.app and <slug>.firmkit.cloud are the
 // same app, no redirect). The checks below take every brand's domains; the
@@ -13,7 +13,7 @@
 //   dashboard and its sign-in (the Better Auth session cookie, host-only on
 //   openpolsia.com), the admin, the API, webhooks (Stripe, Stripe Connect,
 //   Resend), the images and files APIs, the repo pages /repo/<slug>/<repo>
-//   (on firmkit.cc too), stripe.openpolsia.com (stripe-proxy.ts), the raw
+//   (on firmkit.ai too), stripe.openpolsia.com (stripe-proxy.ts), the raw
 //   hosts <slug>-repos.openpolsia.com (repos-host.ts: repo files, never as
 //   active content, the old clone address and redirects to /repo/),
 //   fallback.openpolsia.com (the Cloudflare for SaaS fallback origin that
@@ -38,12 +38,13 @@
 // pages, prompts and pure helpers that build addresses have no env.
 // wrangler dev serves sites on *.localhost.localhost (LOCAL_SITES_DOMAIN).
 
-import { ALL_BRANDS, DEFAULT_BRAND, brandMail, type Brand } from "./brand";
+import { ALL_BRANDS, DEFAULT_BRAND, brandMail, siteHostsOf, type Brand } from "./brand";
 
 export const PLATFORM_DOMAIN = DEFAULT_BRAND.siteDomain;
 export const SITES_DOMAIN = DEFAULT_BRAND.appsDomain;
-/** Every brand's site domain (openpolsia.com, firmkit.cc) */
-export const PLATFORM_DOMAINS: readonly string[] = ALL_BRANDS.map((b) => b.siteDomain);
+/** Every brand's site domain, former ones too (openpolsia.com, firmkit.ai,
+ *  firmkit.cc) */
+export const PLATFORM_DOMAINS: readonly string[] = ALL_BRANDS.flatMap(siteHostsOf);
 /** Every brand's apps domain (openpolsia.app, firmkit.cloud) */
 export const SITES_DOMAINS: readonly string[] = ALL_BRANDS.map((b) => b.appsDomain);
 /** wrangler dev: <slug>.localhost.localhost:8787 and so on */
@@ -68,12 +69,12 @@ export const SITES_MOVED_AT = "2026-12-02T12:00:00Z";
 const clean = (hostname: string) => String(hostname || "").toLowerCase().replace(/\.$/, "");
 const onAny = (h: string, domains: readonly string[]) => domains.some((d) => h === d || h.endsWith("." + d));
 
-/** openpolsia.com, firmkit.cc or a host under either. */
+/** openpolsia.com, firmkit.ai, firmkit.cc or a host under one. */
 export function onPlatformDomain(hostname: string): boolean {
   return onAny(clean(hostname), PLATFORM_DOMAINS);
 }
 
-/** A brand's site itself (openpolsia.com, firmkit.cc): where its pages,
+/** A brand's site itself (openpolsia.com, firmkit.ai, firmkit.cc): where its pages,
  *  /mcp and OAuth are. Not www (worker.ts sends www on) or a subdomain. */
 export function isPlatformApex(hostname: string): boolean {
   return PLATFORM_DOMAINS.includes(clean(hostname));
