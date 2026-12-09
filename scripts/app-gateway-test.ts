@@ -10,7 +10,10 @@
 // Run: node scripts/check.mjs app-gateway
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES } from "../src/capabilities/hosting/apps";
+import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, WORKER_SUBREQUEST_IP } from "../src/capabilities/hosting/apps";
+import { visitorRequest } from "../src/capabilities/hosting/app-serve";
+import { withSpec } from "../src/capabilities/hosting/app-host";
+import { setSelfHandler } from "../src/platform/self-fetch";
 import { usageBuffer, companySink } from "../src/platform/usage";
 
 let passed = 0;
@@ -191,6 +194,152 @@ await test("a slow upstream (over 10 s) answers: no timeout of ours", async () =
   const res = await slow;
   assert.equal(res.status, 200, await res.clone().text());
   assert.ok(Date.now() - slowStarted >= 10_000, "it really took over 10 s");
+});
+
+await test("a company's own domain live here: served in-process, not sent out (Cloudflare would answer 522)", async () => {
+  db.exec(`CREATE TABLE IF NOT EXISTS custom_domain (hostname TEXT PRIMARY KEY, status TEXT, ssl_status TEXT, verified_at INTEGER)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS domain_alias (hostname TEXT PRIMARY KEY, status TEXT, ssl_status TEXT, verified_at INTEGER)`);
+  db.prepare(`INSERT INTO custom_domain VALUES ('app.own-test.com', 'active', 'active', 1), ('moving.own-test.com', 'pending', 'pending', 1)`).run();
+  const served: Request[] = [];
+  setSelfHandler(async (r) => {
+    served.push(r);
+    return new Response("from here", { status: 201 });
+  });
+  const before = seen.length;
+  const res = await call("https://app.own-test.com/x?y=1");
+  assert.equal(res.status, 201);
+  assert.equal(await res.text(), "from here");
+  assert.equal(served.length, 1);
+  assert.equal(served[0].url, "https://app.own-test.com/x?y=1");
+  assert.equal(served[0].headers.get(OWN_HOST_HOPS), "1");
+  assert.equal(seen.length, before, "nothing went upstream");
+  // Still out: a domain still moving in (its old origin answers), any other host
+  await call("https://moving.own-test.com/");
+  await call("https://api.upstream-test.com/ok");
+  assert.equal(served.length, 1);
+  assert.equal(seen.length, before + 2);
+  // A loop between apps that pass their headers on stops
+  const loop = await call("https://app.own-test.com/", { headers: { [OWN_HOST_HOPS]: String(OWN_HOST_MAX_HOPS) } });
+  assert.equal(loop.status, 508);
+  assert.equal(served.length, 1);
+});
+
+await test("own domain: a request as from the internet: nothing the edge sets, no cf, no internal header of the app's", async () => {
+  const served: Request[] = [];
+  setSelfHandler(async (r) => {
+    served.push(r);
+    return new Response("ok");
+  });
+  const spoof: Record<string, string> = {
+    "cf-connecting-ip": "203.0.113.7",
+    "x-forwarded-for": "203.0.113.7",
+    "x-real-ip": "203.0.113.7",
+    "true-client-ip": "203.0.113.7",
+    "cf-ipcountry": "NL",
+    "cf-worker": "evil.example",
+    forwarded: "for=203.0.113.7",
+    "x-firmkit-edge-host": "victim.own-test.com",
+    "x-firmkit-edge-sig": "0".repeat(64),
+    "x-openpolsia-op": "scheduled",
+    "x-openpolsia-agent": "1",
+    "x-app-name": "admin",
+    "x-app-preview-token": "t",
+    authorization: "Bearer app-token",
+    cookie: "a=1",
+    "content-type": "application/json"
+  };
+  const req = new Request("https://APP.own-test.com./api?q=1", { method: "POST", headers: spoof, body: "{}" });
+  // An app can give its fetch a cf object (a service binding passes it on)
+  Object.defineProperty(req, "cf", { value: { country: "NL", asn: 1 } });
+  const res = await gateway.fetch(req);
+  assert.equal(res.status, 200);
+  assert.equal(served.length, 1, "trailing dot and upper case: still this host");
+  const r = served[0];
+  assert.equal(r.url, "https://app.own-test.com/api?q=1");
+  assert.equal((r as any).cf, undefined, "no request.cf of the app's");
+  assert.equal(r.redirect, "manual");
+  const h = r.headers;
+  assert.equal(h.get("cf-connecting-ip"), WORKER_SUBREQUEST_IP);
+  assert.equal(h.get("x-forwarded-for"), WORKER_SUBREQUEST_IP);
+  assert.equal(h.get("x-real-ip"), WORKER_SUBREQUEST_IP);
+  for (const k of ["true-client-ip", "cf-ipcountry", "cf-worker", "forwarded", "x-firmkit-edge-host", "x-firmkit-edge-sig", "x-openpolsia-op", "x-openpolsia-agent", "x-app-name", "x-app-preview-token"]) {
+    assert.equal(h.get(k), null, k);
+  }
+  assert.equal(h.get("authorization"), "Bearer app-token");
+  assert.equal(h.get("cookie"), "a=1");
+  assert.equal(h.get("content-type"), "application/json");
+  assert.equal(await r.text(), "{}");
+});
+
+await test("own domain: the bare domain of a www address is served here too (it redirects to www); one not proven goes out", async () => {
+  db.prepare(`INSERT INTO domain_alias VALUES ('own-test.com', 'active', 'active', 1), ('moving-test.com', 'active', 'active', NULL)`).run();
+  const served: Request[] = [];
+  setSelfHandler(async (r) => {
+    served.push(r);
+    return new Response(null, { status: 302, headers: { location: "https://app.own-test.com/" } });
+  });
+  const before = seen.length;
+  const res = await call("https://own-test.com/");
+  assert.equal(res.status, 302, "the redirect handed back to the app, which follows it through the gateway again");
+  assert.equal(served.length, 1);
+  await call("https://moving-test.com/");
+  assert.equal(served.length, 1, "an alias not proven: out");
+  assert.equal(seen.length, before + 1);
+});
+
+await test("own domain: the hop header survives the edge and the company DO, so a chain of apps that pass headers on stops", async () => {
+  const visitor = new Request("https://app.own-test.com/", { headers: { [OWN_HOST_HOPS]: "3", "x-openpolsia-op": "x" } });
+  const toApp = visitorRequest(visitor, visitor.url);
+  assert.equal(toApp.headers.get(OWN_HOST_HOPS), "3");
+  assert.equal(toApp.headers.get("x-openpolsia-op"), null);
+  const toDo = withSpec(toApp, { companyId: "c1", app: "a", key: "k", env: "production", incarnation: "i", cls: "C", name: "n", versionId: "v", loaderId: "l", tier: "paid", classes: [], mode: "", open: true } as any);
+  assert.equal(toDo.headers.get(OWN_HOST_HOPS), "3");
+  // A -> B -> A ...: each app passes the request's headers on
+  const served: Request[] = [];
+  setSelfHandler(async (r) => {
+    served.push(r);
+    const next = visitorRequest(r, r.url);
+    return gateway.fetch(new Request("https://app.own-test.com/", { headers: next.headers }));
+  });
+  const loop = await call("https://app.own-test.com/");
+  assert.equal(loop.status, 508);
+  assert.deepEqual(
+    served.map((r) => r.headers.get(OWN_HOST_HOPS)),
+    Array.from({ length: OWN_HOST_MAX_HOPS }, (_, i) => String(i + 1))
+  );
+  // Nonsense in the header: counted from 0
+  served.length = 0;
+  setSelfHandler(async (r) => {
+    served.push(r);
+    return new Response("ok");
+  });
+  for (const v of ["-50", "abc", "2.9", " 2 "]) await call("https://app.own-test.com/", { headers: { [OWN_HOST_HOPS]: v } });
+  assert.deepEqual(served.map((r) => r.headers.get(OWN_HOST_HOPS)), ["1", "1", "1", "3"]);
+});
+
+await test("own domain: counted and limited like any outgoing request, the body held to the cap", async () => {
+  setSelfHandler(async (r) => Response.json({ bytes: r.body ? (await r.arrayBuffer()).byteLength : 0 }));
+  const day = new Date().toISOString().slice(0, 10);
+  const n = () => Number((db.prepare(`SELECT n FROM daily_cap WHERE kind = 'app_fetch:c1'`).get() as any)?.n || 0);
+  const was = n();
+  await call("https://app.own-test.com/");
+  assert.equal(n(), was + 1, "one of the company's daily outgoing requests");
+  db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'app_fetch:c1', ?)`).run(day, APP_DAILY_FETCHES.paid);
+  assert.equal((await call("https://app.own-test.com/")).status, 429);
+  db.prepare(`DELETE FROM daily_cap`).run();
+  const declared = await gateway.fetch(
+    new Request("https://app.own-test.com/upload", { method: "POST", headers: { "content-length": String(100 * MB + 1) }, body: chunked(1024), duplex: "half" } as RequestInit)
+  );
+  assert.equal(declared.status, 413);
+  const saved = OUTBOUND_LIMITS.maxBodyBytes;
+  OUTBOUND_LIMITS.maxBodyBytes = 2 * MB;
+  try {
+    const ok = await call("https://app.own-test.com/upload", { method: "POST", body: chunked(2 * MB) });
+    assert.deepEqual(await ok.json(), { bytes: 2 * MB });
+    await assert.rejects(call("https://app.own-test.com/upload", { method: "POST", body: chunked(3 * MB) }));
+  } finally {
+    OUTBOUND_LIMITS.maxBodyBytes = saved;
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

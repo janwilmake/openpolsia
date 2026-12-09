@@ -117,6 +117,7 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { reserveDailyLimit } from "../../platform/caps";
+import { selfFetch } from "../../platform/self-fetch";
 import {
   CompanyUsage,
   USAGE_CAPS,
@@ -651,6 +652,85 @@ export function outboundBlockReason(raw: string): string | null {
   return null;
 }
 
+/** Header that counts app-to-app fetches served in-process (AppGateway).
+ *  Not x-openpolsia-* or x-app-*: the edge removes those from a visitor's
+ *  request (visitorRequest), so the app would never see it to pass it on. */
+export const OWN_HOST_HOPS = "x-firmkit-app-hops";
+export const OWN_HOST_MAX_HOPS = 8;
+/** cf-connecting-ip of a Worker's subrequest as Cloudflare sets it: what the
+ *  other app would see if the request had gone through Cloudflare. */
+export const WORKER_SUBREQUEST_IP = "2a06:98c0:3600::103";
+
+/** Whether this platform answers the host itself: a company's own domain
+ *  that is live here (Cloudflare for SaaS, status and certificate active),
+ *  or the bare domain of one (domain_alias: redirects to www). A pending
+ *  one (a domain still moving in) still reaches its old origin, so it goes
+ *  out as usual. Plain SQL: domains.ts imports this file. */
+export async function servedHere(db: D1Database, host: string): Promise<boolean> {
+  const h = (host || "").toLowerCase().replace(/\.$/, "");
+  if (!h || h === "?") return false;
+  const live = `hostname = ?1 AND status = 'active' AND ssl_status = 'active' AND verified_at IS NOT NULL`;
+  const row = await db
+    .prepare(`SELECT 1 AS live FROM custom_domain WHERE ${live} UNION ALL SELECT 1 AS live FROM domain_alias WHERE ${live} LIMIT 1`)
+    .bind(h)
+    .first<{ live: number }>()
+    .catch(() => null);
+  return !!row;
+}
+
+/** Request headers Cloudflare's edge sets or overwrites on a request from
+ *  the internet, and the platform's own: never taken from an app. */
+function edgeHeader(k: string): boolean {
+  return (
+    k.startsWith("cf-") ||
+    k.startsWith("x-forwarded-") ||
+    k.startsWith("x-firmkit-edge-") ||
+    k === OWN_HOST_HOPS ||
+    k.startsWith("x-openpolsia-") ||
+    k.startsWith("x-app-") ||
+    k === "x-real-ip" ||
+    k === "true-client-ip" ||
+    k === "forwarded" ||
+    k === "cdn-loop" ||
+    k === "host"
+  );
+}
+
+/** An app's fetch to an own domain served here, as the same request would
+ *  arrive from the internet through Cloudflare: the app's headers without
+ *  any the edge sets (cf-*, x-forwarded-*, ...) or the platform's own, the
+ *  client IP a Worker's subrequest has, no request.cf of the app's (it
+ *  could claim a country or an ASN), redirects not followed, the body
+ *  streamed and held to `max` bytes. null: a declared body over `max`. */
+export function ownHostRequest(request: Request, hops: number, max: number): Request | null {
+  const url = new URL(request.url);
+  url.hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+  const headers = new Headers();
+  for (const [k, v] of request.headers) if (!edgeHeader(k.toLowerCase())) headers.append(k, v);
+  headers.set("host", url.host);
+  headers.set("cf-connecting-ip", WORKER_SUBREQUEST_IP);
+  headers.set("x-forwarded-for", WORKER_SUBREQUEST_IP);
+  headers.set("x-real-ip", WORKER_SUBREQUEST_IP);
+  headers.set("x-forwarded-proto", "https");
+  headers.set(OWN_HOST_HOPS, String(hops));
+  let body: ReadableStream<Uint8Array> | null = null;
+  if (request.method !== "GET" && request.method !== "HEAD" && request.body) {
+    const declared = request.headers.get("content-length");
+    if (declared !== null && Number(declared) > max) return null;
+    let seen = 0;
+    body = request.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, ctl) {
+          seen += chunk.byteLength;
+          if (seen > max) return ctl.error(new Error(`request body over ${max} bytes`));
+          ctl.enqueue(chunk);
+        }
+      })
+    );
+  }
+  return new Request(url.toString(), { method: request.method, headers, body, redirect: "manual", duplex: "half" } as RequestInit);
+}
+
 /**
  * Every fetch() of an app arrives here (globalOutbound). Only public https
  * hosts, a daily number of fetches per company, a request body of at most
@@ -748,6 +828,32 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     }
     // Metered for the company's monthly budget (usage.ts), in batches to D1
     usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));
+    // A company's own domain that is live here: a subrequest to a hostname
+    // of our own Cloudflare for SaaS zone never comes back to this worker
+    // (Cloudflare answers 522), so it is served in-process, as a visitor's
+    // request would be, with nothing of the app's that Cloudflare's edge
+    // would have replaced (ownHostRequest). The hop header stops a loop
+    // between apps that pass their request headers on; one that drops them
+    // is bounded by Cloudflare's limit on Workers calling Workers.
+    if (await servedHere(this.env.DB, host)) {
+      const raw = (request.headers.get(OWN_HOST_HOPS) || "").trim();
+      const hops = /^\d{1,4}$/.test(raw) ? Number(raw) : 0;
+      if (hops >= OWN_HOST_MAX_HOPS) {
+        log("loop");
+        return new Response(`Blocked by OpenPolsia: more than ${OWN_HOST_MAX_HOPS} fetches in a row between apps here (a loop?).`, { status: 508 });
+      }
+      const self = selfFetch(this.env, this.ctx as unknown as ExecutionContext);
+      if (self) {
+        const inner = ownHostRequest(request, hops + 1, OUTBOUND_LIMITS.maxBodyBytes);
+        if (!inner) {
+          log("too_large");
+          return new Response(`Blocked by OpenPolsia: request body over ${OUTBOUND_LIMITS.maxBodyBytes / 1024 / 1024} MB.`, { status: 413 });
+        }
+        const res = await self(inner);
+        log(`own:${res.status}`);
+        return res;
+      }
+    }
     // The body streams through (OUTBOUND_LIMITS), never held here
     const max = OUTBOUND_LIMITS.maxBodyBytes;
     const out = await sendOutbound(request, max);
