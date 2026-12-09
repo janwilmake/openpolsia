@@ -122,6 +122,7 @@ const check = (name, ok, detail) => {
       { name: "hub", url: "https://hub.one.test", home: "https://hub--acme.openpolsia.app", live: true },
       { name: "pipeline", url: "https://pipeline--acme.openpolsia.app", home: "https://pipeline--acme.openpolsia.app", live: true },
       { name: "shop", url: "https://shop--acme.openpolsia.app", home: "https://shop--acme.openpolsia.app", live: true },
+      { name: "site", url: "https://acme.openpolsia.app", home: "https://acme.openpolsia.app", live: true },
       { name: 'a"<b>', url: 'https://a"<b>--acme.openpolsia.app', home: 'https://a"<b>--acme.openpolsia.app', live: true }
     ]
   };
@@ -207,7 +208,7 @@ const check = (name, ok, detail) => {
   const two = {
     ...company, id: "c2", name: "Co Two", slug: "cotwo", appsHost: "cotwo.openpolsia.app", parked: [], people: [],
     domains: [dom("shopper.test", "shopper"), dom("www.shopper.test", "www-shopper"), dom("cotwo.test", "site"), dom("www.cotwo.test", "www")],
-    apps: [app("shopper"), app("www"), app("www-shopper")],
+    apps: [app("site"), app("shopper"), app("www"), app("www-shopper")],
     repos: [{ name: "shopper", url: "https://openpolsia.com/repo/cotwo/shopper", app: null }, { name: "cotwo", url: "https://openpolsia.com/repo/cotwo/cotwo", app: null }]
   };
   const rowOf = (co) => {
@@ -235,7 +236,7 @@ const check = (name, ok, detail) => {
   const redirects = rowOf({
     ...two,
     domains: [...two.domains, dom("old-shopper.test", "old"), dom("www.other.test", "site-www"), dom("other.test", "other")],
-    apps: [app("shopper"), app("www", { redirect: true }), app("www-shopper", { redirect: true }), app("old", { redirect: true }), app("gone", { redirect: true }), app("site-www"), app("other", { redirect: true })]
+    apps: [app("site"), app("shopper"), app("www", { redirect: true }), app("www-shopper", { redirect: true }), app("old", { redirect: true }), app("gone", { redirect: true }), app("site-www"), app("other", { redirect: true })]
   });
   check(
     "dashboard: a redirect app has no entry: its www.x/x goes with the other app's entry (even the www one), its other domains dim (Redirect), none without a domain",
@@ -274,6 +275,13 @@ const check = (name, ok, detail) => {
       !companyHtml.includes('a"<b>') &&
       m.companyPageHTML({ email, company: { ...company, role: "member" } }).includes(">pipeline</a>") &&
       !m.companyPageHTML({ email, company: { ...company, apps: [] } }).includes("<h2>Apps</h2>")
+  );
+  check(
+    "dashboard: no website entry or address until the site app is deployed (its address would say Not live yet)",
+    (() => {
+      const bare = { ...company, domains: [], parked: [], repos: [], apps: [] };
+      return !m.dashboardHTML({ email, companies: [bare] }).includes("acme.openpolsia.app") && !m.companyPageHTML({ email, company: bare }).includes(">website<") && companyHtml.includes(">website<");
+    })()
   );
   const many = { ...company, people: Array.from({ length: 8 }, (_, k) => ({ name: `P${k}`, email: `p${k}@example.com`, image: null })) };
   check(
