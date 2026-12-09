@@ -113,6 +113,14 @@ export const DOMAIN_SALES = {
   /** Not paid by this many days before expiry: auto-renew off, whatever
    *  happened (Cloudflare may charge from 30 days before) */
   autoRenewOffDays: 33,
+  /** Auto-renew off without the founder choosing it (an import, Cloudflare's
+   *  own state): the founder is told this many days before the end, once
+   *  (remindAutoRenewOff) */
+  offReminderDays: 60,
+  /** An import whose own renewal price at Cloudflare is above this (USD
+   *  cents a year, a premium name) isn't imported until the admin confirms
+   *  it with renewalCostUsd: no surprise charge of hundreds of dollars */
+  importPriceCheckCents: 10_000,
   /** A registration this young is never taken as "not started" */
   followAfterMs: 5 * 60_000,
   /** ICANN: no transfer out in the first 60 days after registration */
@@ -2090,6 +2098,61 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
     }
   }
   return { charged, failed };
+}
+
+/**
+ * Daily: domains whose auto-renew is off without the founder choosing it
+ * here (imported with Cloudflare's off, or Cloudflare silent; turned off at
+ * Cloudflare) and that end within offReminderDays: the company's owner is
+ * emailed once per end date, so the domain never lapses unannounced. Not
+ * for an off the founder chose (auto_renew_off_at), a failed renewal (that
+ * email went already), a paid year or a transfer out. Charges nothing.
+ */
+export async function remindAutoRenewOff(env: Env, now = Date.now()): Promise<number> {
+  const { results } = await env.DB.prepare(
+    `SELECT r.*, c.user_id AS company_owner FROM domain_registration r JOIN "company" c ON c.id = r.company_id
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND COALESCE(r.auto_renew, 0) = 0 AND r.auto_renew_off_at IS NULL
+       AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2
+       AND (r.renewal_failed_for IS NULL OR r.renewal_failed_for != r.expires_at)
+       AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != r.expires_at)
+       AND (r.transfer_state IS NULL OR r.transfer_state != 'requested')
+     ORDER BY r.expires_at LIMIT 100`
+  )
+    .bind(new Date(now).toISOString(), new Date(now + DOMAIN_SALES.offReminderDays * DAY).toISOString())
+    .all<RegRow & { company_owner: string }>();
+  let sent = 0;
+  for (const row of results || []) {
+    const kind = "domain_auto_renew_off";
+    const period = `${row.id}:${row.expires_at}`;
+    const claimed = await env.DB.prepare(`INSERT OR IGNORE INTO billing_notice (user_id, kind, period, sent_at) VALUES (?, ?, ?, ?)`)
+      .bind(row.company_owner, kind, period, new Date(now).toISOString())
+      .run()
+      .catch(() => null);
+    if (!claimed?.meta?.changes) continue;
+    const exp = row.expires_at!;
+    const by = plusDays(exp, -DOMAIN_SALES.autoRenewOffDays);
+    const page = pageUrl(env, row);
+    const ok = await emailFounder(
+      env,
+      { ...row, user_id: row.company_owner },
+      `${row.domain} ends on ${day(exp)}: auto-renew is off`,
+      [
+        `Auto-renew is off for ${row.domain}, so it ends on ${day(exp)}: your website and email on it stop then, and after a grace period anyone can register it.`,
+        Date.parse(by) > now
+          ? `To keep it, turn auto-renew on on the domains page by ${day(by)}: ${page}. It then renews for ${usd(nextRenewalPriceCents(row, now))} a year.`
+          : `To keep it, renew it on the domains page (${usd(nextRenewalPriceCents(row, now))} for a year): ${page}?renew=${encodeURIComponent(row.domain)}`,
+        "If you mean to let it go, there is nothing to do."
+      ],
+      `domain-auto-renew-off-${row.id}-${exp}`
+    ).catch(() => false);
+    // Not sent (the day's email cap, no address): tomorrow's run tries again
+    if (!ok) {
+      await env.DB.prepare(`DELETE FROM billing_notice WHERE user_id = ? AND kind = ? AND period = ?`).bind(row.company_owner, kind, period).run().catch(() => null);
+      continue;
+    }
+    sent++;
+  }
+  return sent;
 }
 
 /** Whether a domain is really gone from the registrar account: not in a

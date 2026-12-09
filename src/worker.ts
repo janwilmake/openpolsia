@@ -35,7 +35,7 @@ import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
-import { domainSalesTick, reconcileRegistrations, refreshRegistrations, runDomainRenewals } from "./capabilities/domains/domain-sales";
+import { domainSalesTick, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
@@ -420,6 +420,9 @@ const worker = {
             await refreshRegistrations(env);
             const r = await runDomainRenewals(env);
             if (r.charged || r.failed) console.log("domain renewals", r.charged, "charged", r.failed, "failed");
+            // Auto-renew off without the founder's choice (e.g. imported off): the owner told before the end
+            const told = await remindAutoRenewOff(env).catch((e) => (console.log("domain auto-renew-off reminders failed", String(e).slice(0, 120)), 0));
+            if (told) console.log("domain auto-renew-off reminders", told);
             await reconcileRegistrations(env);
           })().catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
         );
