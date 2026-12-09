@@ -141,10 +141,10 @@
     <p>A Workspace super admin does this once, in the <a href="https://admin.google.com">Admin console</a>.</p>
     <ol>
       <li>Apps → Google Workspace → Gmail → Routing → <strong>Add another rule</strong>.</li>
-      <li>Name: <em>Copy mail to you@yourcompany.com</em>. Messages to affect: <strong>Inbound</strong> and <strong>Internal - receiving</strong>.</li>
+      <li>Name: <em>Copy mail to you@yourcompany.com</em>. Email messages to affect: <strong>Inbound messages</strong> and <strong>Internal inbound messages</strong>.</li>
       <li>Action: <strong>Modify message</strong>. Tick <strong>Also deliver to</strong> → <strong>Add more recipients</strong> → <code>yourcompany@openpolsia.app</code>.</li>
       <li><strong>Show options</strong> → B. Envelope filter → <strong>Only affect specific envelope recipients</strong> → Single email address → <code>you@yourcompany.com</code>. Save.</li>
-      <li>A second rule, <em>Copy mail from you@yourcompany.com</em>: <strong>Outbound</strong> and <strong>Internal - sending</strong>, the same Also deliver to, and <strong>Only affect specific envelope senders</strong> → <code>you@yourcompany.com</code>. Save.</li>
+      <li>A second rule, <em>Copy mail from you@yourcompany.com</em>: <strong>Outbound messages</strong> and <strong>Internal outbound messages</strong>, the same Also deliver to, and <strong>Only affect specific envelope senders</strong> → <code>you@yourcompany.com</code>. Save.</li>
     </ol>
     <ul>
       <li>Two rules, because a filter takes senders or recipients, not both.</li>
