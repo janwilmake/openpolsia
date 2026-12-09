@@ -47,6 +47,8 @@ That is the whole login: /auth/login is a ready sign-in page (the Google button 
 
 Only some people may sign in (the clients of a portal, the editors of a site)? Give `allowed`: `handleAuth(request, env, { name: "Acme Studio", allowed: async (email) => CLIENTS.includes(email) })`. Others get no link (everyone sees the same answer) and no session from Google.
 
+The sign-in pages in the company's look: give `brand` too, the line from the "Brand" document (`{ ink, paper, primary, accent, font, logo, fontUrl }`): its colors, font and logo show on /auth/login.
+
 ## What the helper does
 
 - /auth/google?next=/path: on to Google and back, then to next. next is a path on the same site only.

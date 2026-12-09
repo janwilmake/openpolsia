@@ -40,7 +40,7 @@ With the founder in the chat: propose them in two lines each and ask which one.
 
 ## Recipes for experiments
 
-Tested apps the founder's experiments can use; each file has the code to copy exactly and its tests. Ask before you build one; worker apps need the trial or the Company plan.
+Tested apps the founder's experiments can use; each file has the code to copy exactly and its tests. Ask before you build one; worker apps need the trial or the Company plan. Every app follows the company's "Brand" document (colors, font, logo): copy its `brand` line into config.js, where a recipe has one. No "Brand" document yet: write it first from the company's own website (its real colors, font and logo address) or ask the founder (start-my-business skill, "Every app in the company's brand").
 
 - waitlist.md: a waitlist before launch (the app "waitlist"): confirmed places in line, a share link per person that moves them up when friends confirm, and the launch invites to the first places, a few at a time.
 - short-links.md: short links and QR codes for print, a podcast or a shop window (the app "go"): each lands on the website with its ?ref=, clicks counted per code.

@@ -32,7 +32,7 @@ Colors: `ink` (text), `paper` (background), `primary` (buttons, the icon), `acce
 ```
 
 Then the colors and the font as CSS variables in the site's style (`--ink`, `--paper`, `--primary`, `--accent`, `--font`) where they change only colors and type, `deployApp` "site", `testApp` (its seo list no longer misses og:image), `screenshotPage` desktop and phone, and `promoteApp` "site" with their yes. A redesign beyond colors and type is a bigger change: ask first.
-5. Write the "Brand" document (`writeFile`): the name, tagline, the four colors with their hex codes, the font stack, how to use the logo (space around it, never stretched, the icon alone when small) and the brand page's address.
+5. Write the "Brand" document (`writeFile`): the name, tagline, the four colors with their hex codes, the font stack, how to use the logo (space around it, never stretched, the icon alone when small) and the brand page's address. End it with the line every app's config.js copies: `brand: { ink: "#…", paper: "#…", primary: "#…", accent: "#…", font: "…", logo: "https://<brand app>/logo.svg", fontUrl: "" }` (fontUrl: a web font's stylesheet, or "").
 
 A change later: edit the files, `deployApp`, check, `promoteApp`. The PNGs are made again by themselves (each version has its own).
 

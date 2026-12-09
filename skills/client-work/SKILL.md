@@ -14,6 +14,8 @@ You are the founder's own Claude, working through the OpenPolsia connector. Thes
 - monthly.md: a monthly report email to a client, as a Claude scheduled task.
 - portal.md: customers sign in at /account and see their orders, downloads, bookings and invoices.
 
+Every page and app follows the company's "Brand" document (colors, font, logo; in config.js `brand` where a recipe has one). None yet: write it first (start-my-business skill, "Every app in the company's brand").
+
 Rules:
 
 - Copy the code exactly. Change only the settings at its top (names, addresses, blocks, proposals, sections) and the page texts.

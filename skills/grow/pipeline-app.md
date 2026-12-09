@@ -87,7 +87,7 @@ export class App extends DurableObject {
   }
 
   async fetch(request) {
-    const auth = await handleAuth(request, this.env, { name: config.business, from: config.from, allowed: async (email) => TEAM.includes(email) });
+    const auth = await handleAuth(request, this.env, { name: config.business, from: config.from, brand: config.brand, allowed: async (email) => TEAM.includes(email) });
     if (auth) return auth;
     const url = new URL(request.url);
     const post = request.method === "POST";

@@ -6354,7 +6354,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["handleAuth", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf"]);
+const NOT_TOOLS = new Set(["handleAuth", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -6414,7 +6414,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     }
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 130_000 : name === "launch" ? 85_000 : name === "start-my-business" ? 65_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 140_000 : name === "launch" ? 85_000 : name === "start-my-business" ? 65_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

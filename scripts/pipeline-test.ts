@@ -70,6 +70,20 @@ await test("pipeline: signed out goes to the sign-in page; only the team gets a 
   assert.equal((await t.req("/l/99", { cookie })).status, 404);
 });
 
+await test("pipeline: the pages in the company's brand (config.js brand: colors, font, logo); only checked values reach the page", async () => {
+  const BRAND = 'brand: { ink: "#1b1b1f", paper: "#fbfaf7", primary: "#2f5d50", accent: "#e8b04a", font: "system-ui, -apple-system, \'Segoe UI\', Roboto, sans-serif", logo: "", fontUrl: "" }';
+  const ours = await signedIn({ config: (c) => swap(c, BRAND, 'brand: { ink: "#252320", paper: "#f5f1e9", primary: "#a5523d", accent: "#737a69", font: "Manrope, sans-serif", logo: "https://yourco.example/logo.svg", fontUrl: "https://fonts.example/css?family=Manrope" }') });
+  const html = await get(ours, "/");
+  assert.match(html, /:root\{--ink:#252320;--paper:#f5f1e9;--primary:#a5523d;--accent:#737a69;--font:Manrope, sans-serif;/);
+  assert.match(html, /<a class="logo" href="\/"><img src="https:\/\/yourco\.example\/logo\.svg" alt="Acme"><\/a>/);
+  assert.match(html, /<link rel="stylesheet" href="https:\/\/fonts\.example\/css\?family=Manrope">/);
+  const bad = await signedIn({ config: (c) => swap(c, BRAND, 'brand: { ink: "red;}</style><script>x()</script>", primary: "url(x)", font: "a;}body{display:none", logo: "javascript:x()", fontUrl: "http://evil.example/x.css" }') });
+  const page = await get(bad, "/list");
+  assert.ok(!/<script>x|javascript:|evil\.example|display:none|url\(x\)/.test(page), "nothing unchecked");
+  assert.match(page, /--ink:#1b1b1f;--paper:#f7f6f3;--primary:#2f5d50;--accent:#e8b04a;--font:system-ui, sans-serif;/, "the defaults instead");
+  assert.match(page, /<a class="logo" href="\/">Acme<\/a>/, "the name without a logo");
+});
+
 await test("pipeline: a lead by hand: company, contact, fields, next step; a stage move by select and by drop; a note; escaped; other sites refused", async () => {
   const t = await signedIn();
   assert.equal((await post(t, "/new", { email: "nope" })).status, 400);

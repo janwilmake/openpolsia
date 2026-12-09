@@ -74,7 +74,7 @@ import { IMAGE_EXT_RE } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r21";
+export const RUNTIME_VERSION = "r22";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -3606,11 +3606,32 @@ function go(to, status, cookies) {
   for (const c of cookies || []) h.append("set-cookie", c);
   return new Response(null, { status: status, headers: h });
 }
-function authPage(status, title, inner) {
-  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>' + esc(title) + '</title><body style="font-family:system-ui,sans-serif;max-width:420px;margin:80px auto;padding:0 20px;text-align:center">' + inner + '</body>', { status: status, headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } });
+/** The app's brand (handleAuth's opts.brand: { ink, paper, primary, font, logo, fontUrl }, the
+ *  company's "Brand" document in config.js): only values that can't leave their place in the page. */
+function authBrand(b) {
+  b = b && typeof b === "object" ? b : {};
+  const hex = (v, d) => (typeof v === "string" && /^#[0-9a-fA-F]{3,8}$/.test(v) ? v : d);
+  const url = (v) => (typeof v === "string" && v.length <= 2000 && /^(https:\/\/|\/(?!\/))[^\s"'<>()\\]*$/.test(v) ? v : "");
+  return {
+    ink: hex(b.ink, "#1b1b1f"), paper: hex(b.paper, "#f7f7f5"), primary: hex(b.primary, "#1b1b1f"),
+    font: typeof b.font === "string" && /^[\w\s,'"-]{1,200}$/.test(b.font) ? b.font : "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+    logo: url(b.logo), fontUrl: typeof b.fontUrl === "string" && b.fontUrl.startsWith("https://") ? url(b.fontUrl) : ""
+  };
 }
-function authMessage(status, text, link, label) {
-  return authPage(status, "Sign in", '<p style="font-size:18px">' + esc(text) + '</p>' + (link ? '<p><a href="' + esc(link) + '">' + esc(label || "Back") + '</a></p>' : ""));
+function authPage(status, title, inner, brand) {
+  const b = authBrand(brand);
+  const line = "color-mix(in srgb," + b.ink + " 16%,transparent)";
+  const css = "body{margin:0;min-height:100vh;display:grid;place-items:center;background:" + b.paper + ";color:" + b.ink + ";font:16px/1.5 " + b.font + ";-webkit-font-smoothing:antialiased}" +
+    "main{box-sizing:border-box;width:min(400px,100% - 32px);margin:24px 0;padding:32px 28px;text-align:center;background:color-mix(in srgb," + b.paper + ",#fff 60%);border:1px solid " + line + ";border-radius:16px}" +
+    ".logo{display:block;max-height:36px;max-width:220px;margin:0 auto 16px}h1{font-size:22px;line-height:1.25;margin:0 0 20px}a{color:" + b.primary + "}p{margin:8px 0}.or{opacity:.6}" +
+    "input,button,.btn{box-sizing:border-box;display:block;width:100%;font:inherit;padding:11px 14px;border-radius:10px}input{border:1px solid " + line + ";background:#fff;color:#1b1b1f}" +
+    "button{border:1px solid " + b.primary + ";background:" + b.primary + ";color:" + b.paper + ";font-weight:600;cursor:pointer}.btn{border:1px solid " + line + ";color:inherit;text-decoration:none;font-weight:600}";
+  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>' + esc(title) + '</title>' +
+    (b.fontUrl ? '<link rel="stylesheet" href="' + esc(b.fontUrl) + '">' : "") + '<style>' + css + '</style><body><main>' + (b.logo ? '<img class="logo" src="' + esc(b.logo) + '" alt="">' : "") + inner + '</main></body>',
+    { status: status, headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } });
+}
+function authMessage(status, text, link, label, brand) {
+  return authPage(status, "Sign in", '<p>' + esc(text) + '</p>' + (link ? '<p><a href="' + esc(link) + '">' + esc(label || "Back") + '</a></p>' : ""), brand);
 }
 async function authApi(path, body) {
   try {
@@ -3673,7 +3694,8 @@ export async function sendSignInLink(request, env, email, next, opts) {
 
 /** Answers the sign-in routes under /auth: /auth/login, /auth/google,
  *  /auth/callback, /auth/email, /auth/logout. Null for every other path.
- *  opts: { name, from, allowed: async (email) => true/false }. */
+ *  opts: { name, from, allowed: async (email) => true/false, brand: { ink,
+ *  paper, primary, font, logo, fontUrl } (the app's look; checked values only) }. */
 export async function handleAuth(request, env, opts) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith(AUTH_PREFIX + "/")) return null;
@@ -3682,13 +3704,16 @@ export async function handleAuth(request, env, opts) {
   const next = localPath(url.searchParams.get("next") || "/");
   const again = AUTH_PREFIX + "/login?next=" + encodeURIComponent(next);
   const get = request.method === "GET" || request.method === "HEAD";
+  const brand = opts && opts.brand;
+  const page = (status, title, inner) => authPage(status, title, inner, brand);
+  const msg = (status, text, link, label) => authMessage(status, text, link, label, brand);
   if (route === "/login" && get) {
-    const google = env.AUTH_URL ? '<p><a href="' + esc(AUTH_PREFIX + "/google?next=" + encodeURIComponent(next)) + '" style="display:inline-block;padding:10px 20px;border:1px solid #ccc;border-radius:8px;text-decoration:none;color:inherit">Sign in with Google</a></p>' : "";
+    const google = env.AUTH_URL ? '<p><a href="' + esc(AUTH_PREFIX + "/google?next=" + encodeURIComponent(next)) + '" class="btn">Sign in with Google</a></p>' : "";
     const email = env.RESEND_KEY ? '<form method="post" action="' + AUTH_PREFIX + '/email"><input type="hidden" name="next" value="' + esc(next) + '"><p><input type="email" name="email" required autocomplete="email" placeholder="you@example.com"></p><p><button type="submit">Email me a sign-in link</button></p></form>' : "";
-    return authPage(200, "Sign in to " + name, "<h1>Sign in to " + esc(name) + "</h1>" + google + (google && email ? "<p>or</p>" : "") + email);
+    return page(200, "Sign in to " + name, "<h1>Sign in to " + esc(name) + "</h1>" + google + (google && email ? '<p class="or">or</p>' : "") + email);
   }
   if (route === "/google" && get) {
-    if (!env.AUTH_URL) return authMessage(500, 'Sign in with Google needs "auth": {"google": true} in openpolsia.json.');
+    if (!env.AUTH_URL) return msg(500, 'Sign in with Google needs "auth": {"google": true} in openpolsia.json.');
     const s = b64u(crypto.getRandomValues(new Uint8Array(24)));
     const sealed = await seal(env, "state", { s: s, exp: Date.now() + 600000 });
     const back = url.origin + AUTH_PREFIX + "/callback" + (next !== "/" ? "?next=" + encodeURIComponent(next) : "");
@@ -3696,31 +3721,31 @@ export async function handleAuth(request, env, opts) {
   }
   if (route === "/callback" && get) {
     const failed = url.searchParams.get("op_auth_error");
-    if (failed) return authMessage(failed === "access_denied" ? 200 : 503, failed === "access_denied" ? "Sign-in was cancelled." : "Sign-in didn't work this time. Please try again.", failed === "access_denied" ? next : again, failed === "access_denied" ? "Back" : "Try again");
+    if (failed) return msg(failed === "access_denied" ? 200 : 503, failed === "access_denied" ? "Sign-in was cancelled." : "Sign-in didn't work this time. Please try again.", failed === "access_denied" ? next : again, failed === "access_denied" ? "Back" : "Try again");
     // This browser started it: the sealed cookie, before the token is spent
     const st = await unseal(env, "state", readCookie(request, AUTH_STATE_COOKIE));
-    if (!st || typeof st.s !== "string") return authMessage(400, "Please start the sign-in again in this browser.", again, "Sign in again");
+    if (!st || typeof st.s !== "string") return msg(400, "Please start the sign-in again in this browser.", again, "Sign in again");
     const hash = await sha256b64u(st.s);
     const token = url.searchParams.get("op_auth") || "";
     let claimed = null;
     try { claimed = JSON.parse(new TextDecoder().decode(unb64u(token.split(".")[0]))); } catch (e) {}
-    if (!claimed || claimed.st !== hash) return authMessage(400, "Please start the sign-in again in this browser.", again, "Sign in again");
+    if (!claimed || claimed.st !== hash) return msg(400, "Please start the sign-in again in this browser.", again, "Sign in again");
     const answer = await authApi("/verify", { token: token });
-    if (!answer.user) return authMessage(400, "This sign-in expired or was already used.", again, "Sign in again");
-    if (answer.state !== hash) return authMessage(400, "Please start the sign-in again in this browser.", again, "Sign in again");
-    if (answer.user.emailVerified !== true) return authMessage(403, "Google hasn't verified this account's email address, so it can't sign in here.", next);
-    if (!(await mayUse(opts, String(answer.user.email).toLowerCase()))) return authMessage(403, answer.user.email + " has no access here.", again, "Use another account");
+    if (!answer.user) return msg(400, "This sign-in expired or was already used.", again, "Sign in again");
+    if (answer.state !== hash) return msg(400, "Please start the sign-in again in this browser.", again, "Sign in again");
+    if (answer.user.emailVerified !== true) return msg(403, "Google hasn't verified this account's email address, so it can't sign in here.", next);
+    if (!(await mayUse(opts, String(answer.user.email).toLowerCase()))) return msg(403, answer.user.email + " has no access here.", again, "Use another account");
     return signIn(request, env, { id: answer.user.id, email: answer.user.email, name: answer.user.name, picture: answer.user.picture, via: "google" }, next);
   }
   if (route === "/email" && get) {
     const t = url.searchParams.get("t") || "";
     const link = await unseal(env, "link", t);
-    if (!link) return authMessage(400, "This sign-in link expired or isn't valid. Please ask for a new one.", again, "Sign in");
-    return authPage(200, "Sign in", '<p style="font-size:18px">Sign in to ' + esc(name) + ' as <strong>' + esc(link.email) + '</strong>?</p><form method="post" action="' + AUTH_PREFIX + '/email"><input type="hidden" name="t" value="' + esc(t) + '"><button type="submit" style="font:inherit;font-size:16px;padding:10px 20px">Sign in</button></form>');
+    if (!link) return msg(400, "This sign-in link expired or isn't valid. Please ask for a new one.", again, "Sign in");
+    return page(200, "Sign in", '<p>Sign in to ' + esc(name) + ' as <strong>' + esc(link.email) + '</strong>?</p><form method="post" action="' + AUTH_PREFIX + '/email"><input type="hidden" name="t" value="' + esc(t) + '"><button type="submit">Sign in</button></form>');
   }
   if (route === "/email" && request.method === "POST") {
     const isJson = (request.headers.get("content-type") || "").includes("application/json");
-    const reply = (status, text, ok) => isJson ? Response.json(ok ? { ok: true, message: text } : { error: text }, { status: status }) : authMessage(status, text, ok ? null : again, ok ? null : "Back");
+    const reply = (status, text, ok) => isJson ? Response.json(ok ? { ok: true, message: text } : { error: text }, { status: status }) : msg(status, text, ok ? null : again, ok ? null : "Back");
     // Only this site's own forms: no other site signs a visitor in, or sends links in its name
     if (!fromThisSite(request)) return reply(403, "Please use the sign-in form on this site.", false);
     let fields = {};
@@ -3750,9 +3775,9 @@ export async function handleAuth(request, env, opts) {
     }
     return reply(200, done, true);
   }
-  if (route === "/logout" && get) return authPage(200, "Sign out", '<form method="post" action="' + AUTH_PREFIX + "/logout?next=" + esc(encodeURIComponent(next)) + '"><button type="submit" style="font:inherit;font-size:16px;padding:10px 20px">Sign out</button></form>');
+  if (route === "/logout" && get) return page(200, "Sign out", '<form method="post" action="' + AUTH_PREFIX + "/logout?next=" + esc(encodeURIComponent(next)) + '"><button type="submit">Sign out</button></form>');
   if (route === "/logout" && request.method === "POST") {
-    if (!fromThisSite(request)) return authMessage(403, "Please use the Sign out button on this site.", "/");
+    if (!fromThisSite(request)) return msg(403, "Please use the Sign out button on this site.", "/");
     return go(next, 303, [cookieLine(AUTH_COOKIE, "", 0)]);
   }
   return null;

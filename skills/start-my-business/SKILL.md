@@ -93,6 +93,10 @@ Once there are sign-ups or clear interest, make a concrete pre-order offer: what
 
 When the founder wants a logo, an icon, brand colors, a favicon or a picture for link previews (or the site's `testApp` seo list misses og:image): brand-kit.md (in this skill). You draw the icon and logo as SVG; the app "brand" makes the PNGs and a brand page with the colors' contrast checked. Not before the first landing page is live.
 
+## Every app in the company's brand
+
+Every page and app you build follows the company's "Brand" document (`readFile`): its colors, font and logo, also on the sign-in page. A recipe with `brand` in its config.js takes them there, as the document gives them; your own apps use them as CSS variables (`--ink`, `--paper`, `--primary`, `--accent`, `--font`) and give the same `brand` to handleAuth. No "Brand" document yet: write it first (`writeFile` "Brand", the brand kit's step 5), from the company's own website (its real colors, font and logo address, as its pages and CSS use them) or what the founder gives you; with neither, ask the founder, or offer the brand kit. Never a look of your own for a company that has one.
+
 ## Apps that need AI, PDFs or screenshots
 
 When the product itself needs AI (answers from the company's documents, summaries, a support chat, transcribing voice notes, reading photos and receipts), read ai-in-apps.md (in this skill). When it makes files (invoices, quotes, tickets, certificates), or to see how any page looks, read screenshots-and-pdfs.md. No API keys: the costs come from the company's monthly budget.

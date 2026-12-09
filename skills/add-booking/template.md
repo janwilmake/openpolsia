@@ -8,6 +8,8 @@ Part of the booking app template (SKILL.md of this skill). Each block is one fil
 // The booking page's settings. Change them with the founder, then deployApp.
 export default {
   business: "Acme Studio", // shown on the page, in emails and invites
+  // The company's "Brand" document: its colors (hex), font stack and logo (https:// or /file); fontUrl: a web font's stylesheet, or ""
+  brand: { ink: "#1d1d1f", paper: "#ffffff", primary: "#1d1d1f", accent: "#e8b04a", font: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif", logo: "", fontUrl: "" },
   title: "30-minute intro call",
   description: "A short call to see how we can help.",
   location: "Video call (the link follows by email)", // an address, a fixed meeting link, or a phone number
@@ -46,6 +48,7 @@ export default {
 ```js
 // The pages visitors see. All text is here: translate it to the site's
 // language when needed. Times show in the visitor's own time zone.
+import CONFIG from "./config.js";
 import { googleLink, roomLink } from "./lib.js";
 
 export const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -56,15 +59,22 @@ export function when(ms, tz) {
   return new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }).format(ms);
 }
 
-const CSS = `body{font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 20px;color:#1d1d1f;line-height:1.5}
-h1{font-size:26px;margin:0 0 4px}.muted{color:#6e6e73}.days{display:flex;gap:8px;overflow-x:auto;padding:8px 0}
-button,.btn{font:inherit;border:1px solid #d2d2d7;background:#fff;border-radius:10px;padding:8px 12px;cursor:pointer;color:inherit;text-decoration:none;display:inline-block}
-button.on,.primary{background:#1d1d1f;color:#fff;border-color:#1d1d1f}.times{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px;margin:12px 0}
-input,textarea{font:inherit;width:100%;box-sizing:border-box;padding:10px;border:1px solid #d2d2d7;border-radius:10px;margin:4px 0 12px}
-.box{border:1px solid #e5e5ea;border-radius:14px;padding:16px;margin:16px 0}.err{color:#b00020}`;
+// The look: the company's brand (config.js), checked so a typo can't break the page
+const B = CONFIG.brand || {};
+const hex = (v, d) => (/^#[0-9a-f]{3,8}$/i.test(v || "") ? v : d);
+const href = (v) => (/^(https:\/\/|\/(?!\/))[^\s"'<>()\\]*$/.test(v || "") ? v : "");
+const FONT = href(/^https:/.test(B.fontUrl || "") ? B.fontUrl : "");
+const LOGO = href(B.logo) ? `<img class="logo" src="${esc(B.logo)}" alt="${esc(CONFIG.business)}">` : "";
+const CSS = `:root{--ink:${hex(B.ink, "#1d1d1f")};--paper:${hex(B.paper, "#ffffff")};--primary:${hex(B.primary, "#1d1d1f")};--line:color-mix(in srgb,var(--ink) 16%,transparent)}
+body{font-family:${/^[\w\s,'"-]{1,200}$/.test(B.font || "") ? B.font : "system-ui, sans-serif"};max-width:560px;margin:40px auto;padding:0 20px;color:var(--ink);background:var(--paper);line-height:1.5}
+.logo{display:block;max-height:32px;max-width:200px;margin-bottom:24px}h1{font-size:26px;margin:0 0 4px}.muted{opacity:.7}.days{display:flex;gap:8px;overflow-x:auto;padding:8px 0}a{color:var(--primary)}
+button,.btn{font:inherit;border:1px solid var(--line);background:none;border-radius:10px;padding:8px 12px;cursor:pointer;color:inherit;text-decoration:none;display:inline-block}
+button.on,.primary{background:var(--primary);color:var(--paper);border-color:var(--primary)}.times{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px;margin:12px 0}
+input,textarea{font:inherit;color:inherit;background:none;width:100%;box-sizing:border-box;padding:10px;border:1px solid var(--line);border-radius:10px;margin:4px 0 12px}
+.box{border:1px solid var(--line);border-radius:14px;padding:16px;margin:16px 0}.err{color:#b00020}`;
 
 const shell = (title, body, status = 200) =>
-  new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style><body>${body}</body></html>`, {
+  new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${FONT ? `<link rel="stylesheet" href="${esc(FONT)}">` : ""}<style>${CSS}</style><body>${LOGO}${body}</body></html>`, {
     status,
     headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store" }
   });
