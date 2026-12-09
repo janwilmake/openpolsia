@@ -29,7 +29,7 @@
 import { escapeHtml } from "../types";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
-import type { OverviewCompany, OverviewDomain, OverviewParked } from "../overview";
+import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
 import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 
@@ -266,21 +266,23 @@ function people(c: OverviewCompany): string {
 }
 
 /** One entry of a company's list on /dashboard: an app (the website too),
- *  a repo without an app, or a domain without an app (parked) */
-type Entry = { key: string; html: string };
+ *  a repo without an app, or a domain without an app (parked). key: what
+ *  it shows (its order); repos: the small icons after it. */
+type Entry = { key: string; kind: "app" | "repo" | "domain"; head: string; repos: OverviewRepo[]; cls?: string };
 
 const newTab = (href: string) => (href.startsWith("/") ? "" : ' target="_blank" rel="noopener"');
 /** A to Z by what is shown (code points, lower case: the same everywhere) */
 const byText = (a: string, b: string) => (a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0);
 const link = (href: string, text: string, attrs = "") => `<a${attrs} href="${escapeHtml(href)}"${newTab(href)}>${escapeHtml(text)}</a>`;
+const repoIcon = (r: OverviewRepo) => `<a class="ri" href="${escapeHtml(r.url)}" target="_blank" rel="noopener" title="${escapeHtml(r.name)}" aria-label="Repo ${escapeHtml(r.name)}">${REPO_ICON}</a>`;
+const entryHtml = (e: Entry) => `<span${e.cls ? ` class="${e.cls}"` : ""}>${e.head}${e.repos.map(repoIcon).join("")}</span>`;
 
-/** An app's own domains (production) as shown: www.x and x together (x
- *  sent on to www.x: its alias) as x; each live (to its live address, x
- *  before www.x) or pending */
-function domainGroups(c: OverviewCompany, app: string): { label: string; href: string | null }[] {
+/** Domains as shown: www.x and x together (two rows, or x sent on to www.x:
+ *  its alias) as x; each live (to its live address, x before www.x) or
+ *  pending */
+function domainGroups(ds: OverviewDomain[]): { label: string; href: string | null }[] {
   const groups = new Map<string, OverviewDomain[]>();
-  for (const d of c.domains) {
-    if (d.app !== app || d.env !== "production") continue;
+  for (const d of ds) {
     const key = d.hostname.replace(/^www\./, "");
     groups.set(key, [...(groups.get(key) || []), d]);
   }
@@ -293,49 +295,96 @@ function domainGroups(c: OverviewCompany, app: string): { label: string; href: s
 }
 
 /** A company's apps (the website first), its repos without an app and its
- *  parked domains, as one list A to Z by what each shows. An app with no
- *  own domain: its name, to its apps-domain address (only a preview: to the
- *  preview, dim). One domain (www and the bare one count as one): the
- *  domain, to its live address (pending: dim, to where the app runs
- *  meanwhile). More: the name with a domain count that lists them on
- *  hover. Each repo of an app: a small icon after it. A domain of an app
- *  not listed: its own entry, dim. */
+ *  parked domains, as one list A to Z by what each shows, nothing twice.
+ *  - An app with no own domain: its name, to its apps-domain address (only
+ *    a preview: to the preview, dim). One domain (www.x and x count as
+ *    one, even on two apps): the domain, to its live address (pending:
+ *    dim, to where the app runs meanwhile). More: the name with a domain
+ *    count that lists them on hover.
+ *  - An app whose domains all go with another app's entry that way (a www
+ *    app), and a redirect app, have no entry; a redirect's other domains
+ *    are their own entries, dim, as is a domain of an app not listed.
+ *  - A repo goes with its app (its folder's; else the app of its name, the
+ *    company's slug or "site" the website's) as a small icon after it;
+ *    else it is its own entry. */
 function companyEntries(c: OverviewCompany): Entry[] {
-  const apps = [{ name: "site", home: `https://${c.appsHost}`, live: true }, ...c.apps.filter((a) => a.name !== "site")];
-  const shown = new Set(apps.map((a) => a.name));
-  const entries: Entry[] = apps.map((a) => {
-    const groups = domainGroups(c, a.name);
-    const repos = c.repos
-      .filter((r) => r.app === a.name)
-      .map((r) => `<a class="ri" href="${escapeHtml(r.url)}" target="_blank" rel="noopener" title="${escapeHtml(r.name)}" aria-label="Repo ${escapeHtml(r.name)}">${REPO_ICON}</a>`)
-      .join("");
+  const apps = [{ name: "site", home: `https://${c.appsHost}`, live: true, redirect: false }, ...c.apps.filter((a) => a.name !== "site")];
+  const byName = new Map(apps.map((a) => [a.name, a]));
+  const prod = c.domains.filter((d) => d.env === "production");
+  const appOf = new Map(prod.map((d) => [d.hostname, d.app]));
+  // www.x and x on two apps: one entry. The domain goes with the app that
+  // isn't a redirect, the website, a listed one, else the one on x
+  const rank = (app: string) => {
+    const a = byName.get(app);
+    return !a ? 0 : a.redirect ? 1 : app === "site" ? 3 : 2;
+  };
+  const shownWith = new Map(prod.map((d) => [d.hostname, d.app]));
+  for (const d of prod) {
+    if (!d.hostname.startsWith("www.")) continue;
+    const bare = d.hostname.slice(4);
+    const other = appOf.get(bare);
+    if (!other || other === d.app) continue;
+    if (rank(d.app) > rank(other)) shownWith.set(bare, d.app);
+    else shownWith.set(d.hostname, other);
+  }
+  const domainsOf = (app: string) => prod.filter((d) => shownWith.get(d.hostname) === app);
+  // An app with entry of its own: listed, not a redirect, and not one whose
+  // domains all went to another app's entry
+  const folded = new Map<string, string>();
+  for (const d of prod) if (shownWith.get(d.hostname) !== d.app && !domainsOf(d.app).length) folded.set(d.app, shownWith.get(d.hostname)!);
+  const entryApps = apps.filter((a) => !a.redirect && !folded.has(a.name));
+  const entries = new Map<string, Entry>();
+  for (const a of entryApps) {
+    const groups = domainGroups(domainsOf(a.name));
     const preview = a.live ? "" : ' class="dim" title="Preview"';
+    let e: Entry;
     if (groups.length === 1) {
       const g = groups[0];
-      return { key: g.label, html: `<span>${g.href ? link(g.href, g.label) : link(a.home, g.label, a.live ? ' class="dim" title="Pending"' : preview)}${repos}</span>` };
+      e = { key: g.label, kind: "app", head: g.href ? link(g.href, g.label) : link(a.home, g.label, a.live ? ' class="dim" title="Pending"' : preview), repos: [] };
+    } else if (!groups.length) e = { key: a.name, kind: "app", head: link(a.home, a.name, preview), repos: [] };
+    else {
+      const first = groups.find((g) => g.href);
+      const list = groups.map((g) => (g.href ? link(g.href, g.label) : link(a.home, g.label, ' class="dim" title="Pending"'))).join("");
+      e = {
+        key: a.name,
+        kind: "app",
+        head: `${link(first?.href || a.home, a.name, first || a.live ? "" : preview)}<span class="dn" tabindex="0" aria-label="${groups.length} domains">${DOMAIN_ICON}${groups.length}<span class="pop">${list}</span></span>`,
+        repos: []
+      };
     }
-    if (!groups.length) return { key: a.name, html: `<span>${link(a.home, a.name, preview)}${repos}</span>` };
-    const first = groups.find((g) => g.href);
-    const list = groups.map((g) => (g.href ? link(g.href, g.label) : link(a.home, g.label, ' class="dim" title="Pending"'))).join("");
-    return {
-      key: a.name,
-      html: `<span>${link(first?.href || a.home, a.name, first || a.live ? "" : preview)}<span class="dn" tabindex="0" aria-label="${groups.length} domains">${DOMAIN_ICON}${groups.length}<span class="pop">${list}</span></span>${repos}</span>`
-    };
-  });
-  for (const r of c.repos) {
-    if (r.app && shown.has(r.app)) continue;
-    entries.push({ key: r.name, html: `<span class="rp">${REPO_ICON}${link(r.url, r.name)}</span>` });
+    entries.set(a.name, e);
   }
-  // Own domains of an app not listed (turned off, not live, not indexed
-  // yet): each its own entry, dim, to the company's page
-  for (const app of new Set(c.domains.filter((d) => d.env === "production" && !shown.has(d.app)).map((d) => d.app))) {
-    for (const g of domainGroups(c, app)) entries.push({ key: g.label, html: `<span><a class="dim" href="${companyPath(c.id)}" title="No live app">${escapeHtml(g.label)}</a></span>` });
+  const extra: Entry[] = [];
+  // Repos: with the app of their folder, else of their name; the one an
+  // app went with (a www app's) is that app's
+  const entryOf = (app: string | null | undefined) => (app ? entries.get(folded.get(app) || app) : undefined);
+  for (const r of c.repos) {
+    const e = entryOf(r.app) || entryOf(r.name) || (r.name === c.slug || r.name === "site" ? entries.get("site") : undefined);
+    if (e) e.repos.push(r);
+    else extra.push({ key: r.name, kind: "repo", cls: "rp", head: `${REPO_ICON}${link(r.url, r.name)}`, repos: [] });
+  }
+  // Domains no entry shows: a redirect's (to it), an unlisted app's (to
+  // the company's page), each dim
+  for (const app of new Set(prod.map((d) => shownWith.get(d.hostname)!))) {
+    if (entries.has(app)) continue;
+    const redirect = !!byName.get(app)?.redirect;
+    for (const g of domainGroups(domainsOf(app)))
+      extra.push({ key: g.label, kind: "domain", head: redirect ? link(g.href || `https://${g.label}`, g.label, ' class="dim" title="Redirect"') : `<a class="dim" href="${companyPath(c.id)}" title="No live app">${escapeHtml(g.label)}</a>`, repos: [] });
   }
   const parkedTo = c.role === "owner" ? `${companyPath(c.id)}/domains` : companyPath(c.id);
   for (const p of c.parked) {
-    entries.push({ key: p.domain, html: `<span><a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}</span>` });
+    extra.push({ key: p.domain, kind: "domain", head: `<a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}`, repos: [] });
   }
-  return entries.sort((a, b) => byText(a.key, b.key));
+  // Nothing twice: a repo shown as an entry already goes with it as its
+  // icon; anything else shown already isn't shown again
+  const out = [...entries.values()];
+  const seen = new Map(out.map((e) => [e.key.toLowerCase(), e]));
+  for (const e of extra) {
+    const same = seen.get(e.key.toLowerCase());
+    if (!same) seen.set(e.key.toLowerCase(), e), out.push(e);
+    else if (e.kind === "repo" && same.kind === "app") same.repos.push(...c.repos.filter((r) => r.name === e.key));
+  }
+  return out.sort((a, b) => byText(a.key, b.key));
 }
 
 /** A company's row on /dashboard: its name, role and people, then its
@@ -344,7 +393,7 @@ function companyEntries(c: OverviewCompany): Entry[] {
 function companyRow(c: OverviewCompany): string {
   const depth = Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
   return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
-    .map((e) => e.html)
+    .map(entryHtml)
     .join("")}</span></li>`;
 }
 

@@ -70,6 +70,9 @@ export interface OverviewApp {
   home: string;
   /** A live version (else only a preview) */
   live: boolean;
+  /** Its live version only sends every request elsewhere (openpolsia.json
+   *  "redirect", app-config.ts): never an entry of its own on /dashboard */
+  redirect: boolean;
 }
 
 /** An app's preview, for the signed-in people of its company: the worker
@@ -165,18 +168,18 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
         return { name, url: repoPageUrl(c.slug, name, brand.siteDomain), app: app || null };
       })
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
-    // "<name>", "<name>?" with only a preview (APPS)
+    // "<name>", "<name>?" with only a preview, "<name>!" a redirect (APPS)
     apps: (c.apps || "")
       .split(" ")
       .filter(Boolean)
       .sort()
       .map((a) => {
-        const live = !a.endsWith("?");
-        const name = live ? a : a.slice(0, -1);
-        if (!live) return { name, url: appPreviewPath(c.id, name), home: appPreviewPath(c.id, name), live };
+        const mark = a.endsWith("?") || a.endsWith("!") ? a.slice(-1) : "";
+        const name = mark ? a.slice(0, -1) : a;
+        if (mark === "?") return { name, url: appPreviewPath(c.id, name), home: appPreviewPath(c.id, name), live: false, redirect: false };
         const home = platformAppUrl(name, c.slug, "production", null, brand.appsDomain);
         const own = rows.filter((d) => d.company_id === c.id && !d.parked && d.app_name === name && d.env !== "preview" && isLive(d)).sort((a, b) => a.hostname.localeCompare(b.hostname))[0];
-        return { name, url: own ? `https://${own.hostname}` : home, home, live };
+        return { name, url: own ? `https://${own.hostname}` : home, home, live: true, redirect: mark === "!" };
       }),
     people: peopleOf(c.people)
   };
@@ -187,8 +190,9 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
  *  apps.ts validAppName) */
 const REPOS = `(SELECT group_concat(r.name || '>' || COALESCE(r.app, ''), ' ') FROM company_repo r WHERE r.company_id = c.id) AS repos`;
 
-/** Its apps' names the same way, "?" after one with only a preview */
-const APPS = `(SELECT group_concat(a.name || CASE WHEN a.live = 0 THEN '?' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id) AS apps`;
+/** Its apps' names the same way, "?" after one with only a preview, "!"
+ *  after a redirect (company_app.live: repo-index.ts) */
+const APPS = `(SELECT group_concat(a.name || CASE a.live WHEN 0 THEN '?' WHEN 2 THEN '!' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id) AS apps`;
 
 /** The company's people in one column (JSON): its owner and its members */
 const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', u.id = c.user_id)) FROM "user" u
