@@ -109,6 +109,7 @@ import dpaPageHTML from "../public/dpa.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
+import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingHTML } from "./platform/pages/landing";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
@@ -882,6 +883,20 @@ const worker = {
       return new Response(brandText(inSiteLook(await renderLegalPage(version.page, version.html, env), url.pathname), brandOfHost(hostname)), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       });
+    }
+
+    // The blog (pages/blog.ts: posts are blog/*.md), on both brands
+    if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/blog" || url.pathname.startsWith("/blog/"))) {
+      const path = url.pathname.replace(/\/+$/, "") || "/blog";
+      if (path !== url.pathname) return Response.redirect(url.origin + path + url.search, 301);
+      if (path === "/blog/feed.xml") {
+        return new Response(blogFeedXml(url.origin), { headers: { "Content-Type": "application/atom+xml;charset=utf-8", "Cache-Control": "public, max-age=600" } });
+      }
+      const html = path === "/blog" ? blogIndexHtml() : blogPostHtml(path.slice("/blog/".length));
+      if (!html) return new Response("Not found", { status: 404 });
+      return withFirstTouch(request, url, new Response(brandText(html, brandOfHost(hostname)), {
+        headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "public, max-age=300" }
+      }));
     }
 
     // --- Static pages ("/" is the page that says how to add OpenPolsia to

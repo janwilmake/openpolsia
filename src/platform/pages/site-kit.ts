@@ -640,6 +640,7 @@ ${o.body}
       ${col("OpenPolsia", [
         { path: "/pricing", name: "Pricing" },
         { path: "/docs", name: "Docs" },
+        { path: "/blog", name: "Blog" },
         { path: "/vs/polsia", name: "vs Polsia" },
         { path: "/vs/diy", name: "vs DIY" },
         { path: "/capabilities", name: "Compared" },
