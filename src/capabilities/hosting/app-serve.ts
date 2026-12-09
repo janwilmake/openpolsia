@@ -18,6 +18,7 @@
 import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { isImageTitle, imageBytes, imageBytesResponse } from "../files/images";
+import { wasTextBefore } from "../files/image-types";
 import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
@@ -675,7 +676,7 @@ export interface ServeOutcome {
   lines: CapturedLog[];
 }
 
-const isImagePath = (pathname: string) => /\.(jpe?g|png|webp)$/i.test(pathname);
+const isImagePath = (pathname: string) => isImageTitle(pathname);
 
 /** The version's file at a URL path (decoded, without the leading /), or null. */
 function fileAt(v: RecordVersion, pathname: string): string | null {
@@ -712,6 +713,11 @@ async function imageOf(v: RecordVersion, path: string, deps: ServeDeps): Promise
   else {
     const content = await deps.file(v, path);
     bytes = content === null ? null : imageBytes(content);
+  }
+  if (!bytes && wasTextBefore(path)) {
+    // Saved as text before this type was an image: served as before
+    const text = await deps.file(v, path);
+    if (text !== null) return new Response(text, { headers: { "Content-Type": contentType(path), "Cache-Control": "public, max-age=60", "X-Content-Type-Options": "nosniff" } });
   }
   const img = imageBytesResponse(bytes, path);
   img.headers.set("X-Content-Type-Options", "nosniff");

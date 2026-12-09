@@ -6,20 +6,17 @@
 // as bytes at /images/<name>.jpg.
 
 import { appAddress, type OwnDomains } from "../hosting/app-address";
-
-const IMAGE_EXT_RE = /\.(jpe?g|png|webp)$/i;
+import { IMAGE_EXTS, IMAGE_EXT_RE, imageTypeOf } from "./image-types";
 
 /** SQL condition that is true for image documents (same rule as isImageTitle). */
-export const IMAGE_TITLE_SQL =
-  "(lower(title) LIKE '%.jpg' OR lower(title) LIKE '%.jpeg' OR lower(title) LIKE '%.png' OR lower(title) LIKE '%.webp')";
+export const IMAGE_TITLE_SQL = "(" + IMAGE_EXTS.map((e) => `lower(title) LIKE '%.${e}'`).join(" OR ") + ")";
 
 export function isImageTitle(title: string): boolean {
   return IMAGE_EXT_RE.test(title);
 }
 
 export function imageContentType(path: string): string {
-  const ext = (path.match(IMAGE_EXT_RE)?.[1] || "").toLowerCase();
-  return ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+  return imageTypeOf(path);
 }
 
 /** Size in bytes of the image a base64 string holds. */

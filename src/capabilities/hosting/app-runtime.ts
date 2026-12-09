@@ -70,6 +70,7 @@
 // runtimes were recorded).
 
 import type { AppConfig } from "./app-config";
+import { IMAGE_EXT_RE } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
@@ -2906,7 +2907,7 @@ ${classes.map((c) => `export const ${c} = __wrapObject(${own(c)}, ${JSON.stringi
 `;
 }
 
-const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
+const IMAGE_RE = IMAGE_EXT_RE;
 
 /** A .js file that is server code (it uses import or export), not a
  *  browser script: serveFiles never serves it. */
