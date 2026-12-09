@@ -28,7 +28,9 @@ import {
   USAGE_MARKUP_BPS,
   usageMarkupStart,
   usageMarkupOn,
-  markupOf
+  markupOf,
+  MB_DAY_BYTE_MS,
+  mbDays
 } from "../src/platform/usage";
 import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/capabilities/hosting/app-serve";
 import { cpuOfTraces } from "../src/capabilities/hosting/app-tail";
@@ -99,6 +101,10 @@ await test("prices: Cloudflare's list prices per unit (requests, CPU, DO request
   near(usageCost({ rows_written: 1e6 }).total, 1, "1M rows written");
   near(usageCost({ storage_byte_ms: 1e9 * MONTH_MS }).total, 0.2, "1 GB of SQLite for a month");
   near(usageCost({ r2_byte_ms: 1e9 * MONTH_MS }).total, 0.015, "1 GB of R2 for a month");
+  // Per MB-day (Jan, 9 Dec 2026): the same prices, in the unit the founder sees
+  near(mbDays(MB_DAY_BYTE_MS), 1, "one MB for one day");
+  near(usageCost({ storage_byte_ms: MB_DAY_BYTE_MS }).total, 0.2 / 1000 / 30, "1 MB of SQLite for a day");
+  near(usageCost({ r2_byte_ms: 5300 * MB_DAY_BYTE_MS * 30 }).total, 5.3 * 0.015, "5.3 GB of R2 for a month");
   near(usageCost({ r2_class_a: 1e6, r2_class_b: 1e6 }).total, 4.5 + 0.36, "R2 operations");
   const all = usageCost({ requests: 2e6, rows_written: 3e6 });
   near(all.total, 0.6 + 3, "a sum");

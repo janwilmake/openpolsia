@@ -105,7 +105,7 @@
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
-import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
+import { FREE_ALLOWANCE_USD, pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
@@ -138,7 +138,17 @@ import {
   lastReconciledAt,
   type DayAmounts,
   type CloudAnswer,
-  type UsageStatus
+  type UsageStatus,
+  BUDGET_STOPPED_METRIC,
+  STORAGE_FULL_METRIC,
+  STORAGE_GUARD_BYTES,
+  COMPANY_STORAGE_APP,
+  STORAGE_METRICS,
+  MB_DAY_BYTE_MS,
+  mbDays,
+  nextMonthStart,
+  storageBillingStart,
+  usageAppLabel
 } from "../../platform/usage";
 import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
@@ -335,6 +345,9 @@ const RECONCILED_CHECK_MS = 10 * 60_000;
 const RECONCILED_RETRY_MS = 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
+/** Why the company's storage can't grow this month (apps.ts guardStorage). */
+const STORAGE_FULL_TEXT =
+  "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete data first. Nothing is deleted.";
 /** Why the apps stopped (usage.ts BudgetStop), in words for the AI. */
 const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
   included: "the plan's included amount is used",
@@ -1632,6 +1645,8 @@ export class CompanyApps {
       if (this.wallet.wants(status) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
     }
     if (walletOn) this.wallet.noteIncluded(month, status.included);
+    // Storage that the budget can't pay to the month's end doesn't grow
+    await this.guardStorage(tier, status, now, raise);
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -1757,6 +1772,122 @@ export class CompanyApps {
     }
   }
 
+  /** The company DO's own database size (SqlStorage.databaseSize), as the
+   *  company's storage (app ""), from STORAGE_BILLING_FROM on (usage.ts
+   *  storageBillingStart); before, its size is only kept to be shown. */
+  private noteCompanyStorage(now = Date.now()) {
+    try {
+      const bytes = Number((this.sql as { databaseSize?: number }).databaseSize);
+      if (!Number.isFinite(bytes) || bytes < 0) return;
+      if (now >= storageBillingStart(this.o.env)) this.usage.noteStorage("sqlite", COMPANY_STORAGE_APP, bytes, now);
+      else this.usage.setStorageValue("company_db_bytes", String(Math.round(bytes)));
+    } catch (e) {
+      console.error("apps: company storage not noted", String(e).slice(0, 200));
+    }
+  }
+
+  /** The company's files grew or shrank (a put or delete, files.ts; from
+   *  the edge in a report, or here): billed from the new size now. The
+   *  mirror makes it exact again from D1. */
+  noteFilesDelta(delta: number, now = Date.now()) {
+    if (!Number.isFinite(delta) || delta === 0) return;
+    try {
+      this.usage.noteStorage("r2", COMPANY_STORAGE_APP, Math.max(0, this.usage.storageBytes("r2", COMPANY_STORAGE_APP) + delta), now);
+      this.recheckStorage();
+    } catch (e) {
+      console.error("apps: files size not noted", String(e).slice(0, 200));
+    }
+  }
+
+  /** Storage grew or shrank (a delete may lift "full"): the budget and
+   *  the storage guard are looked at again soon (at most once a second), in the background. */
+  private recheckStorage() {
+    const p = this.usageStatus("report").catch((e) => console.error("apps: storage recheck failed", String(e).slice(0, 200)));
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
+  }
+
+  /** The storage guard: what the company holds now, kept to the month's
+   *  end, plus STORAGE_GUARD_BYTES (the next write) would cost more than
+   *  the budget can still pay: the included amount, plus what the wallet
+   *  can still give (its monthly cap, at most what is held plus the
+   *  owner's available credit: without a wallet or credit, the included
+   *  amount only). Then the company's storage can't grow this month (files,
+   *  the apps' objects: "full", only deleting works); nothing is deleted.
+   *  Kept with the month (storage_full) and written to D1 at once when it
+   *  changes, with the budget stop (files.ts reads both). */
+  private async guardStorage(tier: Tier, st: UsageStatus, now: number, raise: boolean) {
+    try {
+      const left = Math.max(0, nextMonthStart(now) - now);
+      const mk = tier === "paid" && monthMarkedUp(st.month, this.usage.markupFrom) ? 1 + USAGE_MARKUP_BPS / 10_000 : 1;
+      const ahead = (this.usage.storageRate() + STORAGE_GUARD_BYTES * USAGE_PRICES.storage_byte_ms) * left * mk;
+      const room = () => {
+        const w = st.wallet;
+        if (!w || !w.allowed || w.frozen) return 0;
+        const credit = this.wallet.available();
+        return Math.max(0, Math.min(w.cap, w.held + Math.max(0, credit ?? 0)));
+      };
+      // Pricing v3 without a subscription: the included amount grows by
+      // draws from the account's free allowance until it is used up
+      const included = this.usage.allowanceMode && !this.usage.allowanceEmpty(st.month) ? Math.max(st.included, FREE_ALLOWANCE_USD) : st.included;
+      // Past the included amount: the wallet's numbers as D1 has them
+      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included) await this.wallet.refresh(st.month, false, now);
+      const headroom = included + room() - st.cost - ahead;
+      this.headroom = { month: st.month, usd: headroom };
+      const before = this.storageFull(now);
+      const full = headroom < 0;
+      if (full !== before) {
+        this.usage.setStorageValue("storage_full", full ? st.month : "");
+        this.recordsChanged();
+      }
+      await this.writeStorageFlags(st, full);
+    } catch (e) {
+      console.error("apps: storage guard failed", String(e).slice(0, 200));
+    }
+  }
+
+  /** The company's storage can't grow this month (guardStorage). */
+  storageFull(now = Date.now()): boolean {
+    try {
+      return this.usage.storageValue("storage_full") === monthOf(now);
+    } catch {
+      return false;
+    }
+  }
+
+  private headroom: { month: string; usd: number } | null = null;
+  /** What the budget can still pay for more storage this month (USD), as
+   *  guardStorage last found it (null: not yet, or not this month). */
+  private storageHeadroom(now = Date.now()): number | null {
+    return this.headroom && this.headroom.month === monthOf(now) ? this.headroom.usd : null;
+  }
+
+  /** The budget stop and the storage guard to D1 (company_usage, this
+   *  month, app ""), when either changed since they were last written: the
+   *  edge (files.ts) reads them for every put. */
+  private async writeStorageFlags(st: UsageStatus, full: boolean) {
+    const db = this.o.env.DB as D1Database | undefined;
+    if (!db || typeof (db as any).batch !== "function") return;
+    const flags = `${st.month}|${st.stop ? 1 : 0}|${full ? 1 : 0}`;
+    if (this.usage.storageValue("storage_flags") === flags) return;
+    const companyId = await this.o.companyId();
+    const at = new Date().toISOString();
+    const row = (metric: string, v: number) =>
+      db
+        .prepare(
+          `INSERT INTO company_usage (company_id, month, app, metric, amount, updated_at) VALUES (?1, ?2, '', ?3, ?4, ?5)
+           ON CONFLICT(company_id, month, app, metric) DO UPDATE SET amount = excluded.amount, updated_at = excluded.updated_at`
+        )
+        .bind(companyId, st.month, metric, v, at);
+    try {
+      await db.batch([row(BUDGET_STOPPED_METRIC, st.stop ? 1 : 0), row(STORAGE_FULL_METRIC, full ? 1 : 0)]);
+      this.usage.setStorageValue("storage_flags", flags);
+    } catch (e) {
+      console.error("apps: storage flags not written", String(e).slice(0, 200));
+    }
+  }
+
   /** An app's storage changed (a size report, a delete). */
   private storageChanged(name: string) {
     try {
@@ -1867,13 +1998,19 @@ export class CompanyApps {
     this.mirroredAt = Date.now();
     try {
       const tier = await this.tier();
+      // The company's own database (documents, trash, email, versions,
+      // logs, analytics...) is storage too: billed like the apps' (app "")
+      this.noteCompanyStorage();
       const st = await this.usageStatus(true);
       const now = Date.now();
       await mirrorUsage(db, await this.o.companyId(), this.usage, tier, now, this.raiseAllowed(tier), {
         counted_usd: st.cost,
         // Our 10% above the included amount (builder-share.ts reads it)
         markup_usd: st.markup,
-        ...(st.wallet ? { wallet_usd: st.wallet.used } : {})
+        ...(st.wallet ? { wallet_usd: st.wallet.used } : {}),
+        // The edge (files.ts) refuses to grow the company's files while set
+        [BUDGET_STOPPED_METRIC]: st.stop ? 1 : 0,
+        [STORAGE_FULL_METRIC]: this.storageFull(now) ? 1 : 0
       });
       // What the wallet paid, to its ledger (once a day; wallet.ts)
       await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), st.included);
@@ -2091,6 +2228,10 @@ export class CompanyApps {
   /** appUsage: this month's cost and budget, for the AI. */
   async usageReport(): Promise<Record<string, unknown>> {
     const s = await this.usageStatus(true);
+    const perMbDay = (m: "storage_byte_ms" | "r2_byte_ms") => `$${(USAGE_PRICES[m] * MB_DAY_BYTE_MS).toFixed(7)}`;
+    const tier = await this.tier();
+    // Before STORAGE_BILLING_FROM the company's own database is shown, not billed
+    const companyDb = Date.now() < storageBillingStart(this.o.env) ? Number(this.usage.storageValue("company_db_bytes")) || 0 : 0;
     const unit: Record<string, string> = {
       requests: "$0.30 per million visits",
       cpu_ms: "$0.02 per million CPU ms",
@@ -2099,9 +2240,9 @@ export class CompanyApps {
       do_ms: "$12.50 per million GB-s (128 MB per object)",
       rows_read: "$0.001 per million rows",
       rows_written: "$1.00 per million rows",
-      storage_byte_ms: "$0.20 per GB-month",
+      storage_byte_ms: `$0.20 per GB-month (${perMbDay("storage_byte_ms")} per MB-day)`,
       fetches: "about 1 ms of CPU each",
-      r2_byte_ms: "$0.015 per GB-month",
+      r2_byte_ms: `$0.015 per GB-month (${perMbDay("r2_byte_ms")} per MB-day)`,
       r2_class_a: "$4.50 per million",
       r2_class_b: "$0.36 per million",
       ai_neurons: "$0.011 per 1,000 neurons",
@@ -2112,8 +2253,9 @@ export class CompanyApps {
       meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per minute per person`,
       meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
     };
+    // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms
     const amount = (m: string, n: number) =>
-      m === "storage_byte_ms" || m === "r2_byte_ms" ? `${(n / 1e9 / (30 * 86400_000)).toFixed(4)} GB-months` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
+      STORAGE_METRICS.has(m) ? `${mbDays(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB-days` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
     // From USAGE_MARKUP_FROM on: above the included amount, cost + 10%
     const markupOn = monthMarkedUp(s.month, this.usage.markupFrom);
     return {
@@ -2127,11 +2269,15 @@ export class CompanyApps {
       reached: s.reached,
       ...(s.stop ? { stoppedBy: STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
-      apps: s.apps.slice(0, 20).map((a) => ({ app: a.app, cost: usd(a.usd) })),
+      apps: s.apps.slice(0, 20).map((a) => ({ app: usageAppLabel(a.app), cost: usd(a.usd) })),
+      ...(companyDb ? { companyDatabase: `${(companyDb / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB, not billed yet` } : {}),
+      ...(this.storageFull() ? { storage: "Full for this month: holding more to the month's end would cost more than the budget can still pay, so files and databases can't grow (deleting works; nothing is deleted). Topping up the wallet or raising its cap lifts it." } : {}),
       uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
       ...(s.cloudCost !== null ? { costByCloudflare: usd(s.cloudCost), costByOpenPolsia: usd(s.ourCost), cloudflareThrough: s.cloudThrough } : {}),
       note:
         "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
+        "Storage (apps' databases, the company's documents and data, files) is billed per MB and day it is held" +
+        (tier === "paid" ? "; there is no fixed storage limit with a card, only the budget. " : ". ") +
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
         (s.wallet
@@ -4027,14 +4173,19 @@ export class CompanyApps {
     return Number(([...this.sql.exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM app_object")][0] as any).n) || 0;
   }
 
-  /** The company's objects are over their total (APP_OBJECT_LIMITS.total):
-   *  only deleting data works, and no new objects are made. */
+  /** The company's objects are over their total (APP_OBJECT_LIMITS.total,
+   *  free companies), or its storage can't grow this month (storageFull,
+   *  the budget): only deleting data works, and no new objects are made. */
   private objectsFull(tier: Tier): boolean {
+    return this.objectsFullReason(tier) !== null;
+  }
+
+  /** Why the company's objects can't grow (objectsFull), or null. */
+  private objectsFullReason(tier: Tier): string | null {
     try {
-      return this.objectBytes() > APP_OBJECT_LIMITS[tier].total;
-    } catch {
-      return false;
-    }
+      if (this.objectBytes() > APP_OBJECT_LIMITS[tier].total) return `This company's Durable Objects hold more than ${mb(APP_OBJECT_LIMITS[tier].total)} together, the limit: delete data first.`;
+    } catch {}
+    return this.storageFull() ? STORAGE_FULL_TEXT : null;
   }
 
   /** The spec an AppHost gets for one object of an app environment's
@@ -4109,7 +4260,8 @@ export class CompanyApps {
             : "Durable Objects besides the app's main one need the trial or subscription."
         };
       }
-      if (this.objectsFull(tier)) return { error: `This company's Durable Objects hold more than ${mb(APP_OBJECT_LIMITS[tier].total)} together, the limit: delete data first.` };
+      const full = this.objectsFullReason(tier);
+      if (full) return { error: full };
     }
     this.sql.exec(
       "INSERT OR REPLACE INTO app_object (app, env, cls, name, incarnation, bytes, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
@@ -4135,6 +4287,7 @@ export class CompanyApps {
     if (cls === MAIN_CLASS && objName === MAIN_OBJECT) this.noteDbBytes(a, env, bytes);
     this.storageChanged(name);
     if (this.objectsFull(tier) !== before) this.recordsChanged();
+    this.recheckStorage();
   }
 
   /** The AppHost of one object of an app environment. */
@@ -4220,6 +4373,9 @@ export class CompanyApps {
       this.usage.add(app, m, Number.isFinite(at) && at < now && at > now - 3600_000 ? at : now);
       extra += usageCost(m).total;
     }
+    // The files grew or shrank (files.ts, through usageBuffer.addFiles)
+    const filesDelta = Number(r?.files);
+    if (Number.isFinite(filesDelta) && filesDelta !== 0) this.noteFilesDelta(Math.max(-1e15, Math.min(1e15, filesDelta)));
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
     const n = k ? addDailyCount(this.sql, "app_request", k) : dailyCount(this.sql, "app_request");
     // Its id is kept in the same synchronous step as its counts (written
@@ -4259,7 +4415,7 @@ export class CompanyApps {
     // ... or may need a new hold from the wallet (within WALLET.lowWater of the limit)
     const crosses =
       !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
-    const st = await this.usageStatus(crosses ? true : metered.length > 0 ? "report" : false);
+    const st = await this.usageStatus(crosses ? true : metered.length > 0 || (Number.isFinite(filesDelta) && filesDelta !== 0) ? "report" : false);
     this.mirrorLater();
     return { overLimit: n >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
   }
@@ -6016,7 +6172,7 @@ export class CompanyApps {
       }
       if (from === "file") return { error: "From a file only KV namespaces are imported. Put R2 objects in the app's files at r2/<bucket>/<key> (uploadLink to apps/<app>/, then copyFile to production), or import them from Cloudflare." };
       if (!this.o.env.FILES) return { error: "Files aren't available right now." };
-      const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env } });
+      const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d) });
       const r = await importR2FromCloudflare({
         token,
         accountId: String(input.accountId),
@@ -6227,6 +6383,12 @@ export class CompanyApps {
             const others = this.objectBytes() - own;
             if (others > APP_OBJECT_LIMITS[tier].total) return `this company's Durable Objects hold more than ${mb(APP_OBJECT_LIMITS[tier].total)} together, the limit: delete data first.`;
             if (others + bytes > APP_OBJECT_LIMITS[tier].total) return `with its ${mb(bytes)} this company's Durable Objects would hold more than ${mb(APP_OBJECT_LIMITS[tier].total)}, the limit.`;
+            // The budget: these bytes kept to the month's end must fit what it can still pay
+            if (this.storageFull()) return STORAGE_FULL_TEXT.charAt(0).toLowerCase() + STORAGE_FULL_TEXT.slice(1);
+            const headroom = this.storageHeadroom();
+            const now = Date.now();
+            const grow = Math.max(0, bytes - own) * USAGE_PRICES.storage_byte_ms * (nextMonthStart(now) - now);
+            if (headroom !== null && grow > headroom) return `with its ${mb(bytes)} this company's storage would cost more this month than its budget can still pay (${usd(Math.max(0, headroom))} left): the founder tops up the wallet or raises its cap (wallet), or delete data first.`;
             return null;
           },
           state: (ref) => {

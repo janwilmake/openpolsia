@@ -20,7 +20,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { fakeCompany, sqlShim } from "./app-fakes";
-import { CompanyUsage, USAGE_CAPS, monthOf, dayOf } from "../src/platform/usage";
+import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, monthOf, dayOf, nextMonthStart } from "../src/platform/usage";
+import { ScopedFiles } from "../src/capabilities/files/files";
 import {
   WALLET,
   adjustWallet,
@@ -312,6 +313,11 @@ await test("CompanyApps: at $10 the wallet holds more as it is used; empty, the 
     assert.equal(mirrored.cap_usd, 10);
     assert.ok(Math.abs(mirrored.wallet_usd - heldNow / M) < 1e-6, "the wallet's part as booked");
     assert.ok(Math.abs(mirrored.counted_usd - 16.5) < 0.01, String(mirrored.counted_usd));
+    // The budget's stop, for the edge (files.ts: a paid company's files don't grow while set)
+    assert.equal(mirrored.budget_stopped, 1);
+    // The company's own database isn't billed before STORAGE_BILLING_FROM (unset here)
+    const own = c.sql.exec("SELECT bytes FROM usage_storage WHERE kind = 'sqlite' AND app = ''").toArray() as any[];
+    assert.equal(own.length, 0, JSON.stringify(own));
     // A month over: booked a last time, closed after WALLET.closeDays
     const month = monthOf(Date.now());
     const next = Date.parse(month + "-01T00:00:00Z") + 40 * 86400_000;
@@ -321,6 +327,113 @@ await test("CompanyApps: at $10 the wallet holds more as it is used; empty, the 
     assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'spend'")[0].n, 1, "all of the hold booked: nothing more");
   } finally {
     c.cleanup();
+  }
+});
+
+// ---------- Storage per MB-day (usage.ts, apps.ts guardStorage, files.ts) ----------
+
+/** R2 for ScopedFiles: put, head, delete */
+function tinyR2() {
+  const objects = new Map<string, number>();
+  const meta = (key: string) => ({ key, size: objects.get(key)!, uploaded: new Date(), httpMetadata: {} });
+  return {
+    objects,
+    head: async (key: string) => (objects.has(key) ? meta(key) : null),
+    put: async (key: string, value: any) => {
+      objects.set(key, value instanceof Uint8Array ? value.byteLength : new TextEncoder().encode(String(value)).byteLength);
+      return meta(key);
+    },
+    delete: async (key: string) => void objects.delete(key)
+  };
+}
+const flags = (db: DatabaseSync) =>
+  Object.fromEntries(
+    q(db, "SELECT metric, amount FROM company_usage WHERE company_id = 'c1' AND app = '' AND metric IN ('budget_stopped', 'storage_full') AND month = ?", monthOf(Date.now())).map((r) => [r.metric, r.amount])
+  );
+
+await test("storage end to end: over the budget the stop is in D1 at once, files can't grow (507, nothing deleted); a top-up lifts it; storage the budget can't pay to the month's end is refused before it is held, a top-up and a higher cap lift that too", async () => {
+  const { db, d1 } = freshDb();
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    c.workerEnv.DB = d1;
+    c.workerEnv.RECONCILE_OK = "true";
+    reconciledNow(db);
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    const r2 = tinyR2();
+    const files = new ScopedFiles({ bucket: r2 as any, db: d1 as any, companyId: "c1", tier: "paid", scope: { kind: "company" }, onSize: (d) => c.apps.noteFilesDelta(d) });
+    await files.put("keep.bin", new Uint8Array(1000));
+    assert.equal(c.apps.usage.storageBytes("r2", ""), 1000, "a put is billed from its size at once");
+    // Over the budget: the stop goes to D1 with the status, and the mirror keeps it
+    c.apps.usage.add("shop", { rows_written: 10.5e6 }); // $10.50, no wallet money
+    let s = await c.apps.usageStatus(true);
+    assert.equal(s.stop, "empty");
+    assert.equal(flags(db).budget_stopped, 1, "written at once");
+    await c.apps.mirrorUsageNow(true);
+    assert.equal(flags(db).budget_stopped, 1);
+    await assert.rejects(files.put("new.bin", new Uint8Array(10)), (e: any) => e.status === 507 && /monthly budget is used.*Nothing is deleted/.test(e.message));
+    assert.ok(r2.objects.has("c1/files/keep.bin"), "nothing deleted");
+    assert.equal(await files.delete("keep.bin"), true, "deleting works");
+    assert.equal(c.apps.usage.storageBytes("r2", ""), 0, "a delete is billed from its size at once");
+    // A top-up: the stop is lifted in D1 and files grow again
+    await credit(d1, 20);
+    s = await c.apps.walletChanged();
+    assert.equal(s.reached, false);
+    assert.equal(flags(db).budget_stopped, 0, "lifted at once");
+    await files.put("new.bin", new Uint8Array(10));
+    // The guard: storage that would cost more to the month's end than the
+    // included $10 and the wallet (its $20) can pay
+    const now = Date.now();
+    const pricey = Math.ceil(100 / (USAGE_PRICES.storage_byte_ms * (nextMonthStart(now) - now)));
+    c.apps.usage.noteStorage("sqlite", "shop", pricey);
+    s = await c.apps.usageStatus(true);
+    assert.equal(s.reached, false, "not stopped: only growth is refused");
+    assert.equal(c.apps.storageFull(), true);
+    assert.equal(flags(db).storage_full, 1, "written at once");
+    assert.equal((await c.apps.record("shop", "production")).full, true, "the apps' objects are full");
+    await assert.rejects(files.put("more.bin", new Uint8Array(10)), (e: any) => e.status === 507 && /storage can't grow this month/.test(e.message));
+    assert.match(String((await c.apps.usageReport()).storage), /Full for this month/);
+    // A top-up and a higher cap: the wallet can pay it, writes are allowed again
+    await credit(d1, 500);
+    await setCompanyCap(d1, "u1", "c1", 50_000);
+    s = await c.apps.walletChanged();
+    s = await c.apps.usageStatus(true);
+    assert.equal(c.apps.storageFull(), false, JSON.stringify(s.wallet));
+    assert.equal(flags(db).storage_full, 0);
+    await files.put("more.bin", new Uint8Array(10));
+    assert.equal(flags(db).budget_stopped, 0);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("storage of the company itself (app \"\"): priced like an app's, listed as the company; its own database only from STORAGE_BILLING_FROM, before that shown, not billed", async () => {
+  for (const from of ["", "2020-01-01T00:00:00Z"]) {
+    const { db, d1 } = freshDb();
+    const c = fakeCompany({ companyId: "c1" });
+    try {
+      c.workerEnv.DB = d1;
+      if (from) (c.workerEnv as any).STORAGE_BILLING_FROM = from;
+      await c.apps.mirrorUsageNow(true);
+      const db1 = q(db, "SELECT amount FROM company_usage WHERE company_id = 'c1' AND app = '' AND metric = 'storage_byte_ms'");
+      if (from) assert.equal(c.apps.usage.hasStorage("sqlite", ""), true, "billed: its size noted");
+      else {
+        assert.equal(c.apps.usage.hasStorage("sqlite", ""), false, "not billed before STORAGE_BILLING_FROM");
+        assert.equal(db1.length, 0);
+        assert.match(String((await c.apps.usageReport()).companyDatabase), /MB, not billed yet/);
+      }
+      // A GB of files held for a day: $0.015 / 30 at list price, the company's
+      const day = 86400_000;
+      c.apps.usage.noteStorage("r2", "", 1e9, Date.now() - day);
+      const s = await c.apps.usageStatus(true);
+      const mine = s.apps.find((a) => a.app === "");
+      assert.ok(mine && Math.abs(mine.usd - (0.015 / 30) * ((Date.now() - (Date.now() - day)) / day)) < 0.0002, JSON.stringify(s.apps));
+      const r = await c.apps.usageReport();
+      assert.ok((r.apps as any[]).some((a) => /^the company/.test(a.app)), JSON.stringify(r.apps));
+      assert.ok((r.uses as any[]).some((u) => u.price === "$0.015 per GB-month ($0.0000005 per MB-day)"), JSON.stringify(r.uses));
+    } finally {
+      c.cleanup();
+    }
   }
 });
 

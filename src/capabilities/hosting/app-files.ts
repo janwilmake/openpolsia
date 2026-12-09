@@ -27,7 +27,7 @@ export interface AppFilesProps {
 
 /** The ScopedFiles behind an app's env.FILES (throws when the props or the
  *  binding are missing). */
-export function appFilesFor(env: Pick<Env, "DB" | "FILES">, props: Partial<AppFilesProps> | undefined): ScopedFiles {
+export function appFilesFor(env: Pick<Env, "DB" | "FILES">, props: Partial<AppFilesProps> | undefined, onSize?: (delta: number) => void): ScopedFiles {
   if (!env.FILES) throw new FilesError(503, "Files aren't available here.");
   const p = props || {};
   if (!p.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) throw new FilesError(503, "Files aren't available for this app.");
@@ -36,7 +36,8 @@ export function appFilesFor(env: Pick<Env, "DB" | "FILES">, props: Partial<AppFi
     db: env.DB,
     companyId: p.companyId,
     tier: p.tier === "paid" ? "paid" : "free",
-    scope: { kind: "app", app: p.app, env: p.env }
+    scope: { kind: "app", app: p.app, env: p.env },
+    onSize
   });
 }
 
@@ -53,7 +54,9 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
 
 export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
   private files(): ScopedFiles {
-    return appFilesFor(this.env, this.ctx.props as AppFilesProps);
+    const p = (this.ctx.props || {}) as Partial<AppFilesProps>;
+    // Its size changes go to the company DO with the usage (billed at once)
+    return appFilesFor(this.env, p, (delta) => p.companyId && usageBuffer.addFiles(companySink(this.env), p.companyId, delta, (x) => this.ctx.waitUntil?.(x)));
   }
   /** One R2 operation, metered for the company's monthly budget (usage.ts:
    *  class A writes and listings, class B reads; deletes are free). */

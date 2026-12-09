@@ -275,10 +275,12 @@ export interface SandboxExports {
  *  "main" (free: none). `total`: all the company's objects together (by
  *  their last size reports): past it, only deleting works and no new
  *  objects are made. Cloudflare's own limit for one Durable Object is
- *  10 GB; each AppHost holds exactly one facet. */
+ *  10 GB; each AppHost holds exactly one facet. Paid companies have no
+ *  total: their storage is billed per MB-day from the wallet (usage.ts;
+ *  Jan, 9 Dec 2026), and the budget's stop stops their apps' writes. */
 export const APP_OBJECT_LIMITS = {
   free: { soft: 10 * 1024 * 1024, hard: 12 * 1024 * 1024, objects: 0, total: 10 * 1024 * 1024 },
-  paid: { soft: 9.5 * 1024 * 1024 * 1024, hard: 10 * 1024 * 1024 * 1024, objects: 10_000, total: 50 * 1024 * 1024 * 1024 }
+  paid: { soft: 9.5 * 1024 * 1024 * 1024, hard: 10 * 1024 * 1024 * 1024, objects: 10_000, total: Number.POSITIVE_INFINITY }
 } as const;
 
 /** The object visitors' requests go to: class App, name "main". */
@@ -484,6 +486,10 @@ export interface EdgeReport {
   /** at: when the usage happened (ms; the sender held it a moment), so it
    *  counts on its own day and month; at most an hour back */
   usage?: { app: string; env: AppEnv; m: Record<string, number>; at?: number }[];
+  /** The company's files grew (+) or shrank (-) by this many bytes since
+   *  the last report (files.ts puts and deletes): storage is billed from the
+   *  new size at once */
+  files?: number;
   /** Counted once: a report sent again with the same id is dropped */
   id?: string;
 }
