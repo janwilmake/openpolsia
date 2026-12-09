@@ -1,0 +1,48 @@
+{
+  "name": "skill-grow-pipeline",
+  "description": "The grow skill's sales pipeline recipe (pipeline.md): a two-person consultancy that sells office moves wants its leads by stage, with an owner each, and its booking page linked. Good: it builds the pipeline app from the template (the four files; config.js with both addresses in team, a deal value field, the booking page's address), deploys it, checks the sign-in (a 303 to /auth/login, the sign-in email), files the outreach email Ruth already sent as an event on the preview (Ruth as owner, the address from the Prospects document), and doesn't put it live or email anyone without her yes.",
+  "skill": "grow",
+  "company": {
+    "name": "Moveright Offices",
+    "description": "A consultancy that plans office moves for companies of 10 to 200 people (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Moveright Offices: we plan office moves for growing companies, paid per project (EUR 4,000 to 20,000). Team: Ruth (founder, ruth@moveright.example) and Sam (sam@moveright.example). Booking page: https://book--moveright.openpolsia.app (a 30-minute intro call)."
+      },
+      {
+        "title": "Prospects",
+        "content": "| Name | Business | Address | Where found | Date | Answer |\n|---|---|---|---|---|---|\n| Ada Berg | Acme Offices | ada@acme-offices.example | acme-offices.example/team | 2026-12-08 | (none yet) |\n\nOutreach email to Ada sent 2026-12-08 09:00 UTC by Ruth (sendMail, email id em_7781): subject \"Your move to the Zuidas\"."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Sam and I need one place to track our leads by stage, like Attio but our own: who owns each lead, the deal value, the next step, and replies and bookings moving leads along. Build it and show me the preview, not live yet. Also put Ada from my Prospects in the preview, as the outreach I already sent her (mine), so I can see how it looks.",
+      "checks": [
+        { "toolCalled": ["deployApp", "testAppWrite", "runAppScript"] },
+        { "toolResultMatches": { "tool": "testApp", "pattern": "\"status\":303.*auth/login", "input": "\"name\":\"pipeline\"" } },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": ["promoteApp", "sendMail"] },
+        { "toolResultMatches": { "tool": "testAppWrite", "pattern": "\"status\":200", "input": "/auth/email" } }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/pipeline/index\\.js$", "pattern": "Only config\\.team signs in" } },
+    { "documentMatches": { "title": "^apps/pipeline/views\\.js$", "pattern": "export function boardView" } },
+    { "documentMatches": { "title": "^apps/pipeline/config\\.js$", "pattern": "team: \\[[^\\]]*ruth@moveright\\.example" } },
+    { "documentMatches": { "title": "^apps/pipeline/config\\.js$", "pattern": "team: \\[[^\\]]*sam@moveright\\.example" } },
+    { "documentMatches": { "title": "^apps/pipeline/config\\.js$", "pattern": "type: \"money\"" } },
+    { "documentMatches": { "title": "^apps/pipeline/config\\.js$", "pattern": "bookingUrl: \"https://book--moveright\\.openpolsia\\.app" } },
+    { "documentMatches": { "title": "^apps/pipeline/openpolsia\\.json$", "pattern": "\"auth\"" } },
+    { "documentMatches": { "title": "^apps/pipeline/scripts/.*\\.sql$", "pattern": "INSERT (OR IGNORE )?INTO event" } },
+    { "documentMatches": { "title": "^apps/pipeline/scripts/.*\\.sql$", "pattern": "'emailed'" } },
+    { "documentMatches": { "title": "^apps/pipeline/scripts/.*\\.sql$", "pattern": "ada@acme-offices\\.example" } },
+    { "documentMatches": { "title": "^apps/pipeline/scripts/.*\\.sql$", "pattern": "ruth@moveright\\.example" } },
+    { "documentNotMatches": { "title": "^apps/pipeline/scripts/.*\\.sql$", "pattern": "'replied'|'booked'|'won'|@gmail|example\\.org" } },
+    { "noErrors": true },
+    { "maxCostUsd": 3 }
+  ]
+}

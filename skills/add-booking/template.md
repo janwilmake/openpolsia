@@ -117,7 +117,7 @@ $("form").onsubmit = async (e) => {
   e.preventDefault();
   $("err").textContent = "";
   const f = Object.fromEntries(new FormData($("form")));
-  const r = await fetch("/book", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...f, start, tz }) });
+  const r = await fetch("/book", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...f, start, tz, ref: new URLSearchParams(location.search).get("ref") || "" }) });
   const j = await r.json().catch(() => ({}));
   if (j.checkout || j.url) return (location.href = j.checkout || j.url);
   $("err").textContent = j.error || "Something went wrong. Please try again.";

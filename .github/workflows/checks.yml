@@ -69,7 +69,7 @@ jobs:
           - group: payments
             sets: stripe wallet ads usage reconcile funnel domain-sales catchall dns-move mail-domain plan-wake phone
           - group: recipes
-            sets: booking client-work meetings meet support brand-kit books shop customers waitlist survey short-links newsletter
+            sets: booking client-work meetings meet support brand-kit books shop customers pipeline waitlist survey short-links newsletter
           - group: account
             sets: admin ai-recommend analytics business-fit move members sign-in account trial trust notices connect-welcome weekly-review blog
     name: checks (${{ matrix.group }})

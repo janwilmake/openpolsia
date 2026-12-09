@@ -71,6 +71,7 @@ const TESTS = {
   books: ["books-test"], // the bookkeeping skill's app template, deployed and run (Stripe's balance transactions, expenses, the VAT overview, the CSV and its monthly email)
   shop: ["shop-test"], // the launch skill's shop recipe (physical goods), deployed and run (checkout, stock holds, the webhook, emails, the orders page)
   customers: ["customers-test"], // the grow skill's customer list recipe, deployed and run (sign-in, Stripe's payments by cron, imports, the Monday email)
+  pipeline: ["pipeline-test"], // the grow skill's sales pipeline recipe, deployed and run (team sign-in, the board and list, events filed by runAppScript, config changes, Forget, the weekday email)
   waitlist: ["waitlist-test"], // the grow skill's waitlist with referrals recipe, deployed and run (its invites cron too)
   survey: ["survey-test"], // the grow skill's forms and surveys recipe, deployed and run
   "short-links": ["short-links-test"], // the grow skill's short links + QR recipe (the go app and its QR encoder), deployed and run
