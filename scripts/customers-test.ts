@@ -45,8 +45,8 @@ async function signedIn(o: { digest?: boolean } = {}): Promise<Recipe & { cookie
 const post = (t: Recipe & { cookie: string }, path: string, fields: Record<string, string>, extra: { origin?: string } = {}) => t.req(path, { ...form(fields), cookie: t.cookie, ...extra });
 const get = async (t: Recipe & { cookie: string }, path: string) => (await t.req(path, { cookie: t.cookie })).text();
 
-await test("the skill serves the customer list's three files; its settings pass deployApp's checks", () => {
-  assert.deepEqual(Object.keys(FILES).sort(), ["config.js", "index.js", "openpolsia.json"]);
+await test("the skill serves the customer list's four files; its settings pass deployApp's checks", () => {
+  assert.deepEqual(Object.keys(FILES).sort(), ["config.js", "index.js", "openpolsia.json", "page.js"]);
   const s: any = parseAppSettings(FILES["openpolsia.json"]);
   assert.ok(!s.error, s.error);
   assert.equal(s.email, true);

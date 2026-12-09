@@ -14,7 +14,7 @@ Rules:
 
 ## Build and test
 
-1. Ask the founder in one message: who sells (their address from `whoami`, colleagues'), the stages if not the default, the fields they track (a deal's value, team size, anything), and the booking page's address if they have the app "book" (add-booking skill). Write the four files to apps/pipeline/ and fill in config.js.
+1. Ask the founder in one message: who sells (their address from `whoami`, colleagues'), the stages if not the default, the fields they track (a deal's value, team size, anything), and the booking page's address if they have the app "book" (add-booking skill). Write the four files to apps/pipeline/ and fill in config.js; its `brand` is the "Brand" document's (write that document first when there is none: grow's Recipes).
 2. `deployApp` "pipeline". `testApp` "/" gives a 303 to /auth/login (signed out). `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<a team address>`: `appEmailLog` env preview shows the sign-in email.
 3. File one test event on the preview (below, `runAppScript` env preview) and check it: `queryAppDb` env preview `SELECT title, stage, ref FROM lead`.
 4. Show the founder the preview (they sign in with the link). With their yes: `promoteApp` "pipeline", and give them the live address to bookmark.
@@ -74,6 +74,8 @@ In the weekly growth run: "3 replies, 2 calls booked; follow up these 5" (the fi
 // The pipeline's settings. Change them with the founder, then deployApp.
 export default {
   business: "Acme",
+  // The company's "Brand" document: its colors (hex), font stack and logo (https:// or /file); fontUrl: a web font's stylesheet, or ""
+  brand: { ink: "#1b1b1f", paper: "#fbfaf7", primary: "#2f5d50", accent: "#e8b04a", font: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif", logo: "", fontUrl: "" },
   // Who may sign in and own leads (lowercase)
   team: ["founder@example.com"],
   // The sign-in and due emails come from this name and address

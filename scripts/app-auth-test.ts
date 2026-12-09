@@ -662,6 +662,27 @@ await test("end to end: an unverified Google email isn't signed in; a cancel sho
   }
 });
 
+await test("end to end: the sign-in pages take the app's brand (colors, font, logo); only checked values reach the page", async () => {
+  const brand = { ink: "#252320", paper: "#f5f1e9", primary: "#a5523d", font: "Manrope, system-ui, sans-serif", logo: "https://example.com/logo.svg", fontUrl: "https://fonts.example/css?family=Manrope&display=swap" };
+  const evil = { ink: "red;}</style><script>alert(1)</script>", paper: "#fff", primary: "url(x)", font: "x;}body{display:none}", logo: "javascript:alert(1)", fontUrl: "http://evil.example/x.css" };
+  const t = await setup({ code: APP.replace("await handleAuth(request, env)", `await handleAuth(request, env, { name: "Acme", brand: new URL(request.url).searchParams.get("evil") ? ${JSON.stringify(evil)} : ${JSON.stringify(brand)} })`) });
+  try {
+    const origin = `https://${t.previewHost}`;
+    const login = await (await serve(t, "preview", `${origin}/auth/login?next=%2F`)).text();
+    assert.match(login, /background:#f5f1e9;color:#252320;font:16px\/1\.5 Manrope, system-ui, sans-serif/);
+    assert.match(login, /button\{border:1px solid #a5523d;background:#a5523d;color:#f5f1e9/);
+    assert.match(login, /<img class="logo" src="https:\/\/example\.com\/logo\.svg" alt="">/);
+    assert.match(login, /<link rel="stylesheet" href="https:\/\/fonts\.example\/css\?family=Manrope&amp;display=swap">/);
+    const msg = await (await serve(t, "preview", `${origin}/auth/email?t=nope`)).text();
+    assert.match(msg, /class="logo"/, "messages too");
+    const bad = await (await serve(t, "preview", `${origin}/auth/login?evil=1`)).text();
+    assert.ok(!bad.includes("<script") && !bad.includes("javascript:") && !bad.includes("evil.example") && !bad.includes("display:none") && !bad.includes("url(x)"), bad);
+    assert.match(bad, /background:#fff;color:#1b1b1f;font:16px\/1\.5 system-ui/, "the defaults instead");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 await test("end to end: allowed() decides who may sign in, by Google and by email, with the same answer for everyone", async () => {
   const t = await setup({ code: APP.replace("await handleAuth(request, env)", 'await handleAuth(request, env, { name: "Acme Portal", allowed: async (e) => e === "ada@example.com" })') });
   try {

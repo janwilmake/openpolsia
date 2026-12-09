@@ -1,6 +1,6 @@
 # Customer list: the app's code
 
-The third file of the customer list (customers.md has the steps and the other two). Copy it exactly.
+The third file of the customer list (customers.md has the steps and the other three). Copy it exactly.
 
 ## apps/customers/index.js
 
@@ -12,12 +12,12 @@ The third file of the customer list (customers.md has the steps and the other tw
 import { DurableObject } from "cloudflare:workers";
 import { handleAuth, getUser } from "./__openpolsia.js";
 import config from "./config.js";
+import { page, esc } from "./page.js";
 
 const ADMINS = config.admins.map((a) => a.trim().toLowerCase());
 const EMAIL = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]{2,}$/;
 const PAGES_PER_SYNC = 10;
 const OVERLAP_S = 7 * 86400; // refunds of the last week are picked up again
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const day = (iso) => (iso ? String(iso).slice(0, 10) : "");
 const money = (cents, cur) => (cents / 100).toFixed(2) + " " + String(cur || "").toUpperCase();
 const text = (v, max) => String(v ?? "").trim().slice(0, max);
@@ -26,13 +26,6 @@ const csvCell = (v) => {
   if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // no formulas in a spreadsheet
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
-
-function page(title, body, status = 200) {
-  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title>
-<style>body{font:15px/1.45 system-ui,sans-serif;max-width:64em;margin:1.5em auto;padding:0 1em;color:#222}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.35em .5em;border-bottom:1px solid #eee;vertical-align:top}th{font-weight:600}input,select,textarea{font:inherit;padding:.3em;border:1px solid #bbb;border-radius:4px}textarea{width:100%;box-sizing:border-box}button{font:inherit;padding:.3em .9em;border:0;border-radius:4px;background:#222;color:#fff;cursor:pointer}nav a{margin-right:1em}.due{color:#b00;font-weight:600}small,.muted{color:#666}form.inline{display:inline}</style>
-<body>${body}</body></html>`;
-  return new Response(html, { status, headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } });
-}
 
 function sameSite(request, url) {
   const origin = request.headers.get("origin");
@@ -59,7 +52,7 @@ CREATE TRIGGER IF NOT EXISTS payment_forgotten BEFORE INSERT ON payment WHEN EXI
   }
 
   async fetch(request) {
-    const auth = await handleAuth(request, this.env, { name: config.business, from: config.from, allowed: async (email) => ADMINS.includes(email) });
+    const auth = await handleAuth(request, this.env, { name: config.business, from: config.from, brand: config.brand, allowed: async (email) => ADMINS.includes(email) });
     if (auth) return auth;
     const url = new URL(request.url);
     const post = request.method === "POST";
@@ -114,8 +107,7 @@ ${synced ? `<p class="muted">${synced === "error" ? "Stripe couldn't be read now
 ${rows.map((r) => `<tr><td><a href="/p/${encodeURIComponent(r.email)}">${esc(r.name || r.email)}</a>${r.name ? `<br><small>${esc(r.email)}</small>` : ""}${r.company ? `<br><small>${esc(r.company)}</small>` : ""}</td><td>${esc(r.stage)}</td><td>${esc(r.source)}</td><td>${esc(r.paid || "")}</td><td>${day(r.last_contact)}</td><td${r.next_date && r.next_date <= today ? ' class="due"' : ""}>${esc(r.next_step || "")} ${day(r.next_date)}</td></tr>`).join("")}
 </table>${rows.length ? "" : "<p>Nobody here yet.</p>"}
 <h2>Add a person</h2><form method="post" action="/add"><input name="email" type="email" required placeholder="Email"> <input name="name" placeholder="Name"> <input name="company" placeholder="Company"> <input name="source" placeholder="Where you met"> <button>Add</button></form>
-${config.stripe ? `<form method="post" action="/refresh"><p><button>Read Stripe now</button> <small>Payments come in by themselves every hour.</small></p></form>` : ""}
-<form method="post" action="/auth/logout"><button>Sign out</button></form>`;
+${config.stripe ? `<form method="post" action="/refresh"><p><button>Read Stripe now</button> <small>Payments come in by themselves every hour.</small></p></form>` : ""}`;
     return page("Customers", body);
   }
 
