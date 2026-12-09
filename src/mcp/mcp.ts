@@ -721,7 +721,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       const ok = !("unknownTool" in answer) && !answer.isError;
       // The funnel: an app put live (the first one is "first site live")
       if (ok && companyId && (name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true))) {
-        const app = (args as Record<string, unknown>).name;
+        const app = (args as Record<string, unknown>).app;
         ctx.waitUntil(recordFunnel(env.DB, worked?.owner_id || grant.user_id, "site_live", { feature: typeof app === "string" ? app : "", companyId }));
       }
       ctx.waitUntil(

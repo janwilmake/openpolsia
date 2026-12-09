@@ -326,12 +326,12 @@ await test("deploy: env.RESEND_KEY is the placeholder only with \"email\"; the r
     const e = t.deployOut.email as any;
     assert.equal(e.from, "acme@openpolsia.app");
     assert.match(e.preview, /founder/);
-    const res = await appTools(t.c.apps, () => "acme").testApp.execute({ name: "site", path: "/key", method: "GET" }, {} as any);
+    const res = await appTools(t.c.apps, () => "acme").testApp.execute({ app: "site", path: "/key", method: "GET" }, {} as any);
     assert.equal(res.body, APP_MAIL_KEY);
     // Without "email" the app has no key
     t.c.write("apps/site/openpolsia.json", `{}`);
     await t.c.apps.deploy({ name: "site" }, "acme");
-    const res2 = await appTools(t.c.apps, () => "acme").testApp.execute({ name: "site", path: "/key", method: "GET" }, {} as any);
+    const res2 = await appTools(t.c.apps, () => "acme").testApp.execute({ app: "site", path: "/key", method: "GET" }, {} as any);
     assert.equal(res2.body, "undefined");
   } finally {
     t.c.cleanup();
@@ -438,7 +438,7 @@ await test("end to end: the app's own fetch from a sign-up form, testAppWrite li
   try {
     sandboxGateway = t.gateway("site", "preview");
     const tools = appTools(t.c.apps, () => "acme") as any;
-    const out = await tools.testAppWrite.execute({ name: "site", path: "/signup", method: "POST", body: "email=new%40visitor.example", contentType: "application/x-www-form-urlencoded" }, {} as any);
+    const out = await tools.testAppWrite.execute({ app: "site", path: "/signup", method: "POST", body: "email=new%40visitor.example", contentType: "application/x-www-form-urlencoded" }, {} as any);
     assert.equal(out.status, 200, JSON.stringify(out).slice(0, 300));
     assert.match(out.emails, /preview .*to new@visitor\.example \(copy to the founder\) "Confirm your sign-up"/);
     assert.deepEqual(lastCall().body.to, ["founder@acme.example"]);

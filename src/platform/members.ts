@@ -329,8 +329,9 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
  *  runAppScript, runAppCron and importAppData. */
 export function liveCodeApp(name: string, args: Record<string, unknown>): string | null {
   const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
-  if (name === "promoteApp" || name === "rollbackApp") return s(args.name);
-  if (name === "deployApp") return args.goLive === true ? s(args.name) : null;
+  // app; name: before 10 December 2026 (mcp-tools.ts ARG_ALIASES)
+  if (name === "promoteApp" || name === "rollbackApp") return s(args.app) ?? s(args.name);
+  if (name === "deployApp") return args.goLive === true ? (s(args.app) ?? s(args.name)) : null;
   if (name === "runAppScript" || name === "runAppCron" || name === "importAppData") return (args.env ?? "production") === "production" ? s(args.app) : null;
   return null;
 }

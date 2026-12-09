@@ -443,7 +443,7 @@ await test("testApp returns the request's logs wrapped as untrusted; appLogs too
   const c = await deployed({ "index.js": PLAIN_APP });
   try {
     const tools = appTools(c.apps, () => "acme") as any;
-    const t = await tools.testApp.execute({ name: "booking", path: "/boom", method: "GET" }, {} as any);
+    const t = await tools.testApp.execute({ app: "booking", path: "/boom", method: "GET" }, {} as any);
     assert.equal(t.status, 500);
     assert.match(t.logs, /^<<<UNTRUSTED INPUT id=\w+: log lines of the app booking \(preview\)/);
     assert.match(t.logs, /EXCEPTION/);

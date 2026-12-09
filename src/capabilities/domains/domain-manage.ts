@@ -327,7 +327,7 @@ export async function planDomainMove(
       if (t.off) return { error: `${h.toApp} in ${o.to.slug} is turned off: turn it on there first (setAppEnabled), then move ${h.hostname}.` };
       if (h.env === "production" ? !t.production : !t.preview) {
         return {
-          error: `${h.toApp} in ${o.to.slug} isn't ${h.env === "production" ? "live" : "deployed"} yet: ${h.env === "production" ? `promoteApp {name: "${h.toApp}"} there first` : `deployApp {name: "${h.toApp}"} there first`}, so ${h.hostname} never shows an empty page.`
+          error: `${h.toApp} in ${o.to.slug} isn't ${h.env === "production" ? "live" : "deployed"} yet: ${h.env === "production" ? `promoteApp {app: "${h.toApp}"} there first` : `deployApp {app: "${h.toApp}"} there first`}, so ${h.hostname} never shows an empty page.`
         };
       }
     }

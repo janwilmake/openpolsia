@@ -164,9 +164,9 @@ const q = noteValue;
  *  only asked the founder with a card. */
 const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
-  deployApp: (a) => `deployed ${q(a.name)} to preview${a.goLive ? " and put it live" : ""}`,
-  promoteApp: (a) => `put the preview of ${q(a.name)} live`,
-  rollbackApp: (a) => `rolled ${q(a.name)} back to its previous live version`,
+  deployApp: (a) => `deployed ${q(a.app ?? a.name)} to preview${a.goLive ? " and put it live" : ""}`,
+  promoteApp: (a) => `put the preview of ${q(a.app ?? a.name)} live`,
+  rollbackApp: (a) => `rolled ${q(a.app ?? a.name)} back to its previous live version`,
   runAppScript: (a, out) =>
     out?.waitingForFounder
       ? `proposed running ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)}) without a restore point: a card asks you`
@@ -188,7 +188,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   commitFolder: (a) => `committed to the repo ${q(a.repo)}: ${q(a.message)}`,
   setRepoPublic: (a, out) => `made the repo ${q(out?.repo || a.repo)} ${out?.public ? "public" : "private"}`,
   restoreFromRepo: (a) => `put the folder of the repo ${q(a.repo)} back to commit ${q(a.commit, 12)}`,
-  deleteApp: (a) => `deleted the app ${q(a.name)} (in the trash)`,
+  deleteApp: (a) => `deleted the app ${q(a.app ?? a.name)} (in the trash)`,
   deleteSignups: (a, out) => (out?.deleted ? `deleted ${Number(out.deleted)} sign-up${out.deleted === 1 ? "" : "s"} of ${q(a.app)} (${short(a.env || "production", 12)})` : null),
   deleteDocuments: (a, out) => `deleted ${Number(out?.count) || "some"} document${out?.count === 1 ? "" : "s"}${a.folder ? ` in ${q(a.folder)}` : ""} (in the trash)`,
   restoreFromTrash: (a, out) => `restored ${q(out?.restored || a.id)} from the trash`,
@@ -275,17 +275,64 @@ export const REMOVED_TOOLS: Record<string, string> = {
   generateImage: "This tool was removed: upload images with uploadFiles or uploadLink."
 };
 
+/** Arguments renamed, old name to new, still taken from chats with a
+ *  cached tool list (or a guess): the app is `app` everywhere. deployApp,
+ *  testApp, testAppWrite, promoteApp, rollbackApp and deleteApp took
+ *  `name` until 10 December 2026; the other app tools take it too (agents
+ *  mixed the two up). Not where `name` means something else (runAppCron). */
+const APP_NAME_ALIAS = { name: "app" };
+export const ARG_ALIASES: Record<string, Record<string, string>> = {
+  // A document's path, a repo's name: what agents guessed
+  readFile: { path: "id" },
+  writeFile: { path: "title" },
+  repoHistory: { name: "repo" },
+  ...Object.fromEntries(
+    [
+      "deployApp",
+      "testApp",
+      "testAppWrite",
+      "promoteApp",
+      "rollbackApp",
+      "deleteApp",
+      "queryAppDb",
+      "appLogs",
+      "appEmailLog",
+      "appScriptRuns",
+      "restoreAppDb",
+      "runAppScript",
+      "importAppData",
+      "deleteSignups",
+      "setAppEnabled",
+      "callApp",
+      "screenshotPage"
+    ].map((t) => [t, APP_NAME_ALIAS])
+  )
+};
+
+/** args with ARG_ALIASES' old names as the new ones (the new one wins). */
+export function withArgAliases(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  const map = Object.prototype.hasOwnProperty.call(ARG_ALIASES, name) ? ARG_ALIASES[name] : null;
+  if (!map || !Object.keys(map).some((k) => Object.prototype.hasOwnProperty.call(args, k))) return args;
+  const out = { ...args };
+  for (const [old, now] of Object.entries(map)) {
+    if (!Object.prototype.hasOwnProperty.call(out, old)) continue;
+    if (out[now] === undefined || out[now] === null) out[now] = out[old];
+    delete out[old];
+  }
+  return out;
+}
+
 /** Tools that left tools/list (or changed) but still answer tools/call,
  *  for chats with a cached tool list: the tool and arguments to run
  *  instead. testApp took every method before testAppWrite (6 December
- *  2026): a write method goes there. */
+ *  2026): a write method goes there. Renamed arguments: ARG_ALIASES. */
 export function toolAlias(name: string, args: Record<string, unknown>): { name: string; args: Record<string, unknown>; removed?: string } {
   if (name === "stripeRequest") return stripeRequestAlias(args);
   if (Object.prototype.hasOwnProperty.call(REMOVED_TOOLS, name)) return { name, args, removed: REMOVED_TOOLS[name] };
   if (name === "testApp" && typeof args.method === "string" && !["GET", "HEAD"].includes(args.method.toUpperCase())) {
-    return { name: "testAppWrite", args: { ...args, method: args.method.toUpperCase() } };
+    return { name: "testAppWrite", args: withArgAliases("testAppWrite", { ...args, method: args.method.toUpperCase() }) };
   }
-  return { name, args };
+  return { name, args: withArgAliases(name, args) };
 }
 
 /** tools/list: name, description and JSON schema of each tool (titles and
@@ -335,7 +382,8 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
   if (trialProblem) return text({ error: `${trialProblem} is locked in an agent trial until the founder claims the company (claimLink).` }, true);
   const t = tools[name];
   const schema = asSchema(t.inputSchema);
-  let input: unknown = args ?? {};
+  // Renamed arguments (mcp.ts does it too, before the role checks)
+  let input: unknown = args && typeof args === "object" && !Array.isArray(args) ? withArgAliases(name, args as Record<string, unknown>) : (args ?? {});
   if (schema.validate) {
     const v = await schema.validate(input);
     if (!v.success) {

@@ -142,7 +142,7 @@ import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotoc
 import worker from "../src/worker";
 import { pruneSessions } from "../src/platform/auth";
 import { fakeCompany } from "./app-fakes";
-import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp/mcp-tools";
+import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, toolAlias, type McpCaller } from "../src/mcp/mcp-tools";
 import { PAYWALL_WHY, PLAN_PRICE } from "../src/platform/paywall";
 import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
@@ -818,14 +818,19 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
   assert.equal(badArgs.isError, true, "bad arguments are isError");
   assert.match((badArgs.content as any)[0].text, /Invalid arguments for readFile: id: .*readFile takes: /, "says which argument and lists the tool's");
   // A wrong argument name: which one is missing, which isn't one, the right names
-  const wrongName = await client.callTool({ name: "deployApp", arguments: { app: "site" } });
+  const wrongName = await client.callTool({ name: "deployApp", arguments: { appName: "site" } });
   assert.equal(wrongName.isError, true);
   const wrongText = JSON.parse((wrongName.content as any)[0].text).error;
-  assert.match(wrongText, /^Invalid arguments for deployApp: "name" is missing; "app" is not one of its arguments\. deployApp takes: name \(required\): App name/, wrongText);
+  assert.match(wrongText, /^Invalid arguments for deployApp: "app" is missing; "appName" is not one of its arguments\. deployApp takes: app \(required\): App name/, wrongText);
   assert.match(wrongText, /folder: .*goLive: .*Call deployApp again with those names\.$/, wrongText);
-  // queryAppDb takes app, not name (the other way round)
-  const wrongDb = await client.callTool({ name: "queryAppDb", arguments: { name: "site", sql: "SELECT 1" } });
-  assert.match(JSON.parse((wrongDb.content as any)[0].text).error, /"app" is missing; "name" is not one of its arguments/);
+  // name for app (an old tool list, or a mix-up): taken as app
+  const nameDb = await client.callTool({ name: "queryAppDb", arguments: { name: "site", sql: "SELECT 1" } });
+  assert.doesNotMatch((nameDb.content as any)[0].text, /Invalid arguments/);
+  // path for a document's id (readFile) and title (writeFile), name for repoHistory's repo
+  assert.match(((await client.callTool({ name: "readFile", arguments: { path: doc.id } })).content as any)[0].text, /Acme sells things/);
+  assert.deepEqual(toolAlias("writeFile", { path: "a.md", content: "x" }).args, { title: "a.md", content: "x" });
+  assert.deepEqual(toolAlias("repoHistory", { name: "shop" }).args, { repo: "shop" });
+  assert.deepEqual(toolAlias("deployApp", { name: "old", app: "new" }).args, { app: "new" }, "app wins");
   // An account tool (mcp-account.ts): the same help
   const wrongAccount = await client.callTool({ name: "createCompany", arguments: { method: "idea", description: "x" } });
   assert.match(JSON.parse((wrongAccount.content as any)[0].text).error, /"description" is not one of its arguments\. createCompany takes: method \(required\): one of "idea", "existing", "surprise"; text: /);
@@ -853,7 +858,7 @@ await test("every tools/call is logged (secrets masked) and the grant shows as u
   assert.ok(rows.filter((r) => r.ok === 1).every((r) => r.error === null), "no error text on a call that worked");
   assert.ok(rows.filter((r) => r.ok === 0).every((r) => typeof r.error === "string" && r.error.length > 0 && r.error.length <= 301), "every failed call has its text");
   assert.equal(rows.find((r) => r.tool === "createTask")?.error, "Unknown tool");
-  assert.ok(rows.some((r) => r.tool === "deployApp" && r.ok === 0 && /^Invalid arguments for deployApp: "name" is missing/.test(r.error)), "the error line itself, not the JSON");
+  assert.ok(rows.some((r) => r.tool === "deployApp" && r.ok === 0 && /^Invalid arguments for deployApp: "app" is missing/.test(r.error)), "the error line itself, not the JSON");
   assert.equal(
     redactError("No subscriber jane.doe@x.com at +31 6 1234 5678; open https://x.example/confirm/9f8e7d6c5b4a39281706f5e4d3c2b1a0?token=abc and key sk_live_51Abc, Bearer eyJhbGciOi.x.y, id in_1UkAfeFwX7qkZ7bUpLr3X9GR on 2026-12-08"),
     "No subscriber <email> at <phone>; open https://x.example/confirm/…?… and key ***, Bearer ***, id … on 2026-12-08"
@@ -1570,6 +1575,11 @@ await test("a connection gets the full preface and every tool", async () => {
   assert.doesNotMatch(pre, /createTask|\bRead\b|\bBuild\b/);
   const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any;
   assert.deepEqual(list.result.tools.map((t: any) => t.name).sort(), ALL_TOOLS);
+  // One name for the app: app, never name
+  for (const t of list.result.tools.filter((t: any) => /App(Write)?$/.test(t.name) && t.name !== "callApp")) {
+    assert.ok(!("name" in (t.inputSchema.properties || {})), `${t.name}: no name argument`);
+  }
+  assert.deepEqual(list.result.tools.find((t: any) => t.name === "deployApp").inputSchema.required, ["app"]);
   const who = toolJson(await callTool(build.access_token, "whoami"));
   assert.equal(who.connection.access, "full");
   assert.equal(who.planSettings, ORIGIN + "/billing", "the founder's billing page");
@@ -1736,26 +1746,27 @@ await test("too large: over 25 MB sent, over 25 MB unpacked (a small .tar.gz), o
 
 await test("deployApp (static) to preview, testApp, promoteApp; each write is a chat note, a failed one isn't", async () => {
   const before = c1Notes().length;
-  const dep = await callTool(build.access_token, "deployApp", { name: "blog" });
+  const dep = await callTool(build.access_token, "deployApp", { app: "blog" });
   assert.equal(dep.result.isError, false, dep.result.content[0].text);
-  const t = toolJson(await callTool(build.access_token, "testApp", { name: "blog", path: "/" }));
+  const t = toolJson(await callTool(build.access_token, "testApp", { app: "blog", path: "/" }));
   assert.equal(t.status, 200);
   assert.match(t.body, /Blog/);
-  const head = toolJson(await callTool(build.access_token, "testApp", { name: "blog", path: "/", method: "HEAD" }));
+  const head = toolJson(await callTool(build.access_token, "testApp", { app: "blog", path: "/", method: "HEAD" }));
   assert.equal(head.status, 200, "testApp takes HEAD too");
   // testAppWrite: POST, PUT, PATCH, DELETE against the preview
-  const post = await callTool(build.access_token, "testAppWrite", { name: "blog", path: "/", method: "POST", body: "x", contentType: "text/plain" });
+  const post = await callTool(build.access_token, "testAppWrite", { app: "blog", path: "/", method: "POST", body: "x", contentType: "text/plain" });
   assert.equal(post.result.isError, false, post.result.content[0].text);
   assert.equal(typeof toolJson(post).status, "number", "the preview answered the POST");
   assert.match(toolJson(post).url, /\/$/);
-  assert.equal((await callTool(build.access_token, "testAppWrite", { name: "blog", path: "/", method: "GET" })).result.isError, true, "testAppWrite refuses GET");
-  // An old cached tool list: testApp with a write method runs as testAppWrite
+  assert.equal((await callTool(build.access_token, "testAppWrite", { app: "blog", path: "/", method: "GET" })).result.isError, true, "testAppWrite refuses GET");
+  // An old cached tool list: testApp with a write method runs as testAppWrite, name as app
   const old = await callTool(build.access_token, "testApp", { name: "blog", path: "/", method: "post", body: "x" });
   assert.equal(old.result.isError, false, old.result.content[0].text);
   assert.deepEqual(toolJson(old).status, toolJson(post).status, "the same request as testAppWrite");
+  assert.equal(toolJson(await callTool(build.access_token, "testApp", { name: "blog", path: "/" })).status, 200, "name: the old argument");
   const live = await callTool(build.access_token, "promoteApp", { name: "blog" });
   assert.equal(live.result.isError, false, live.result.content[0].text);
-  const nope = await callTool(build.access_token, "promoteApp", { name: "nothere" });
+  const nope = await callTool(build.access_token, "promoteApp", { app: "nothere" });
   assert.equal(nope.result.isError, true);
   const added = c1Notes().slice(before).map((m) => m.content);
   assert.deepEqual(added, ["(Note: An outside agent (MCP) deployed `blog` to preview.)", "(Note: An outside agent (MCP) put the preview of `blog` live.)"]);
@@ -1815,7 +1826,7 @@ await test("a free company's deployApp still takes static apps only, also on the
   const co = fakeCompany({ companyId: "c3", paid: false });
   co.write("apps/tool/index.js", "export default { fetch() { return new Response('hi') } }");
   const ctx3 = mcpContext({ sql: co.sql, db: DB, apps: co.apps, companyId: "c3", companySlug: "free", companyName: "Free", paid: false }, { userId: "u3", grantId: "g3", client: "x" });
-  const out = await mcpRunTool(ctx3, "deployApp", { name: "tool" });
+  const out = await mcpRunTool(ctx3, "deployApp", { app: "tool" });
   assert.equal((out as any).isError, true);
   const refused = JSON.parse((out as any).content[0].text);
   assert.match(refused.error, /^Apps with code \(index\.js\) need a saved card with a monthly top-up or auto-recharge\. Without a card, make it a static app/);
@@ -2241,7 +2252,7 @@ await test("notes: a fixed label, the agent's names in code spans, never links",
   assert.match(mcpWriteNote("runAppScript", { script: "apps/a/scripts/x.sql", app: "a", env: "production", withoutUndo: true }, { error: "card", waitingForFounder: true, cardId: "c" }, true)!, /^proposed running `apps\/a\/scripts\/x\.sql` on `a` \(production\) without a restore point/);
   assert.equal(mcpWriteNote("runAppScript", { script: "s", app: "a", env: "preview" }, { ok: false }, false), null);
   assert.match(mcpWriteNote("runAppScript", { script: "s", app: "a", env: "preview" }, { ok: true }, false)!, /^ran `s` on `a`/);
-  assert.equal(mcpWriteNote("deployApp", { name: "a" }, { error: "no" }, true), null);
+  assert.equal(mcpWriteNote("deployApp", { app: "a" }, { error: "no" }, true), null);
 });
 
 // ---------- One access level: mail, secrets, domains, company, live Stripe ----------
@@ -4549,7 +4560,7 @@ await test("setAppEnabled: the founder turns an app off and on; one OpenPolsia t
   const n = c1Notes().length;
   assert.equal((await s7("setAppEnabled", { app: "blog", enabled: false })).json.unchanged, true);
   assert.equal(c1Notes().length, n, "no note when nothing changed");
-  assert.match((await s7("deployApp", { name: "blog" })).json.error, /turned off by the founder \(setAppEnabled turns it back on\)/);
+  assert.match((await s7("deployApp", { app: "blog" })).json.error, /turned off by the founder \(setAppEnabled turns it back on\)/);
   const on = await s7("setAppEnabled", { app: "blog", enabled: true });
   assert.equal(on.isError, false);
   assert.equal(apps().find((a) => a.name === "blog").disabled, null);
@@ -4568,7 +4579,7 @@ await test("setAppEnabled: the founder turns an app off and on; one OpenPolsia t
   // c2's own app: not reachable from c1
   const c2 = c2Ctx();
   await mcpRunTool(c2, "writeFile", { title: "apps/c2only/index.html", content: "<h1>c2</h1>" });
-  assert.equal((await mcpRunTool(c2, "deployApp", { name: "c2only" })).isError, false);
+  assert.equal((await mcpRunTool(c2, "deployApp", { app: "c2only" })).isError, false);
   assert.match((await s7("setAppEnabled", { app: "c2only", enabled: false })).json.error, /No app named/);
   assert.equal(((companies.c2.apps as any).list("other") as any[]).find((a) => a.name === "c2only").disabled, null);
 });
@@ -6452,7 +6463,7 @@ await test("skills over MCP: the instructions and whoami name the skill for the 
   // A preview that never went live: whoami says so, and to put it live with the founder's OK
   const doc = await sessionTool(sk.access_token, s.sid, "writeFile", { title: "apps/site/index.html", content: "<!doctype html><h1>Hi</h1>" });
   assert.equal(doc.isError, false, JSON.stringify(doc.json));
-  const pre = await sessionTool(sk.access_token, s.sid, "deployApp", { name: "site" });
+  const pre = await sessionTool(sk.access_token, s.sid, "deployApp", { app: "site" });
   assert.equal(pre.isError, false, JSON.stringify(pre.json));
   const wp = (await sessionTool(sk.access_token, s.sid, "whoami")).json;
   assert.deepEqual(wp.stage, { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true });
@@ -6460,7 +6471,7 @@ await test("skills over MCP: the instructions and whoami name the skill for the 
   assert.match(wp.nextSkill.why, /preview, but nothing is live[^.]*\. Show the founder the preview and, with their OK, promoteApp "site"/);
   assert.deepEqual(wp.nextSkill, nextSkill(wp.stage));
   // The website goes live: grow (no sign-ups yet)
-  const dep = await sessionTool(sk.access_token, s.sid, "deployApp", { name: "site", goLive: true });
+  const dep = await sessionTool(sk.access_token, s.sid, "deployApp", { app: "site", goLive: true });
   assert.equal(dep.isError, false, JSON.stringify(dep.json));
   const w2 = (await sessionTool(sk.access_token, s.sid, "whoami")).json;
   assert.deepEqual(w2.stage, { liveWebsite: true, signUps: 0, livePayments: false });
@@ -6759,7 +6770,7 @@ await test("stage in the instructions: kept a minute per company (initialize doe
   const first = await initSession(g.access_token);
   assert.match(first.body.result.instructions.match(/(Now: |whoami says)[^\n]*/)?.[0] ?? "none", /Now: start-my-business \(The website isn't live yet\)/);
   await sessionTool(g.access_token, first.sid, "writeFile", { title: "apps/site/index.html", content: "<!doctype html><h1>Seventh</h1>" });
-  const dep = await sessionTool(g.access_token, first.sid, "deployApp", { name: "site", goLive: true });
+  const dep = await sessionTool(g.access_token, first.sid, "deployApp", { app: "site", goLive: true });
   assert.equal(dep.isError, false, JSON.stringify(dep.json));
   assert.match((await initSession(g.access_token)).body.result.instructions.match(/(Now: |whoami says)[^\n]*/)?.[0] ?? "none", /Now: start-my-business /, "the kept stage (within the minute)");
   assert.match((await modern(g.access_token, 1, "server/discover")).body.result.instructions.match(/(Now: |whoami says)[^\n]*/)?.[0] ?? "none", /Now: start-my-business /);
@@ -7110,7 +7121,7 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.equal(mailed.isError, false, mailed.text);
   assert.equal(([...companies.f1.sql.exec("SELECT from_addr FROM email WHERE to_addr = 'kit.customer@example.com'")] as any[])[0].from_addr, "kitco@firmkit.cloud");
   companies.f1.write("apps/site/index.html", "<h1>Kit</h1>");
-  const dep = await toolOn(FK, token, "deployApp", { name: "site" });
+  const dep = await toolOn(FK, token, "deployApp", { app: "site" });
   assert.equal(dep.isError, false, dep.text);
   assert.match(dep.text, /--kitco\.firmkit\.cloud/);
   const up = await toolOn(FK, token, "uploadLink", { folder: "apps/site" });
@@ -7133,10 +7144,10 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.equal(who.addresses.email, "oldco@openpolsia.app", "an OpenPolsia company's mail stays on openpolsia.app, whatever the connection");
   assert.equal(who.addresses.dashboard, undefined);
   companies.f2.write("apps/site/index.html", "<h1>Old</h1>");
-  const dep = await toolOn(FK, token, "deployApp", { name: "site" });
+  const dep = await toolOn(FK, token, "deployApp", { app: "site" });
   assert.equal(dep.isError, false, dep.text);
   assert.match(dep.json.previewUrl, /^https:\/\/site--preview-[a-z0-9]+--oldco\.firmkit\.cloud$/);
-  const prom = await toolOn(FK, token, "promoteApp", { name: "site" });
+  const prom = await toolOn(FK, token, "promoteApp", { app: "site" });
   assert.equal(prom.json.liveUrl, "https://oldco.firmkit.cloud");
   // shareLinks: the live address on the connection's apps domain, tagged per channel
   const share = await toolOn(FK, token, "shareLinks", { text: "We launched", path: "/pricing", channels: ["x", "ProductHunt", "x"] });
@@ -7175,7 +7186,7 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
     assert.match(r.text, re);
   }
   companies.f2.write("apps/shop/index.html", "<h1>Shop</h1>");
-  assert.equal((await toolOn(ORIGIN, op, "deployApp", { name: "shop" })).isError, false);
+  assert.equal((await toolOn(ORIGIN, op, "deployApp", { app: "shop" })).isError, false);
   const notLive = await toolOn(ORIGIN, op, "shareLinks", { app: "shop" });
   assert.equal(notLive.isError, true);
   assert.match(notLive.text, /shop isn't live yet: promoteApp first/);
@@ -7200,9 +7211,9 @@ await test("Firmkit: a company made over firmkit.cc is a Firmkit company (compan
   assert.equal(who.company.id, made.id);
   assert.equal(who.addresses.website, `https://${made.slug}.firmkit.cloud`);
   companies[made.id].write("apps/shop/index.html", "<h1>Shop</h1>");
-  const dep = await toolOn(FK, token, "deployApp", { name: "shop", company: made.id });
+  const dep = await toolOn(FK, token, "deployApp", { app: "shop", company: made.id });
   assert.match(dep.text, new RegExp(`shop--preview-[a-z0-9]+--${made.slug}\\.firmkit\\.cloud`));
-  const prom = await toolOn(FK, token, "promoteApp", { name: "shop", company: made.id });
+  const prom = await toolOn(FK, token, "promoteApp", { app: "shop", company: made.id });
   assert.match(prom.text, new RegExp(`https://shop--${made.slug}\\.firmkit\\.cloud`));
   const list = (await toolOn(FK, token, "listApps", { company: made.id })).text;
   assert.match(list, new RegExp(`https://shop--${made.slug}\\.firmkit\\.cloud`));
