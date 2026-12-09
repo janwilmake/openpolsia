@@ -209,7 +209,16 @@ const STEPS = [
   { op: "first", sql: "SELECT COUNT(*) AS n FROM pragma_table_info('users')" },
   { op: "run", sql: "DELETE FROM users WHERE email LIKE '%@x.io' AND id > 3" },
   { op: "run", sql: "CREATE TABLE IF NOT EXISTS users (x)" },
-  { op: "run", sql: "DROP TABLE IF EXISTS nothing_here" }
+  { op: "run", sql: "DROP TABLE IF EXISTS nothing_here" },
+  { op: "run", sql: "CREATE TRIGGER users_ai AFTER INSERT ON users BEGIN UPDATE users SET score = -1 WHERE id = NEW.id AND score IS NULL; END" },
+  { op: "exec", sql: "CREATE TRIGGER users_bu BEFORE UPDATE OF email ON users BEGIN SELECT CASE WHEN NEW.email = '' THEN RAISE(ABORT, 'empty email') END; END;" },
+  { op: "run", sql: "INSERT INTO users (email) VALUES ('trig@x.io')" },
+  { op: "first", sql: "SELECT score FROM users WHERE email = 'trig@x.io'" },
+  { op: "run", sql: "UPDATE users SET email = '' WHERE email = 'trig@x.io'" },
+  { op: "exec", sql: "-- a comment line\nSELECT 1" },
+  { op: "exec", sql: "SELECT 1;\n\n-- the end" },
+  { op: "run", sql: "SELECT 1; -- trailing" },
+  { op: "run", sql: "CREATE TRIGGER t_then AFTER INSERT ON users BEGIN SELECT 1; END; BEGIN" }
 ];
 // Refused by D1 (the texts can differ: D1's are SQLite's or the runtime's)
 const REFUSED = [

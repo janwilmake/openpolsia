@@ -41,7 +41,7 @@ export const FROZEN_SHA256: Record<string, string> = {
   r18: "ee2c593b44dff9f4a81df8ae81cc7e7501a0073b0abb7087650fde32bd2e95fb",
   r19: "e9459cd06aee507cae7580c191bf50cbafee45d6a7a08be1d8ebfa5997c1ba2c",
   r20: "2e5924d369cc9137c4d84a805095f2dd2897cbcdef8f1e89ae2d27704bd1f698",
-  r21: "dc21838c9a4a6e49f0faedc5ba380640e0f7b23b5d899bb8c4aadae626e2d080"
+  r21: "ac52f1d3128ac64c570cd089ba7720e068dc91aa3d8687161ed7f189ea9698d3"
 };
 // END FROZEN
 

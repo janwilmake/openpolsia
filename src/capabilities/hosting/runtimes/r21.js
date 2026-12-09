@@ -1,5 +1,5 @@
 // Frozen app runtime r21: wrapperSource and runtimeModuleSource of
-// app-runtime.ts as released (on top of 346ec3b), written by scripts/runtime-freeze.mjs.
+// app-runtime.ts as released (on top of 0f35751), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r21 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -1804,6 +1804,9 @@ class __D1Store extends __DO {
     const sql = this.ctx.storage.sql;
     const t0 = Date.now();
     const tc0 = __d1Num(sql, "SELECT total_changes() AS n");
+    const lr0 = __d1Num(sql, "SELECT last_insert_rowid() AS n");
+    let size0 = 0;
+    try { size0 = Number(sql.databaseSize) || 0; } catch (e) {}
     const cur = sql.exec(String(s.sql), ...(Array.isArray(s.params) ? s.params : []).map(__d1Param));
     const columns = (cur && cur.columnNames) || [];
     const rows = [];
@@ -1819,15 +1822,17 @@ class __D1Store extends __DO {
     }
     let read = 0, written = 0;
     try { read = Number(cur.rowsRead) || 0; written = Number(cur.rowsWritten) || 0; } catch (e) {}
-    const tc1 = __d1Num(sql, "SELECT total_changes() AS n");
-    const changes = tc1 > tc0 ? __d1Num(sql, "SELECT changes() AS n") : 0;
+    // As D1: changes counts what triggers changed too (total_changes);
+    // changed_db: rows changed, a new last row id or another size
+    const changes = __d1Num(sql, "SELECT total_changes() AS n") - tc0;
+    const lastRow = __d1Num(sql, "SELECT last_insert_rowid() AS n");
     let after = 0;
     try { after = Number(sql.databaseSize) || 0; } catch (e) {}
     const ms = Date.now() - t0;
     return {
       columns,
       rows,
-      meta: { served_by: "firmkit-d1", served_by_primary: true, timings: { sql_duration_ms: ms }, duration: ms, changes, last_row_id: __d1Num(sql, "SELECT last_insert_rowid() AS n"), changed_db: tc1 > tc0 || written > 0, size_after: after, rows_read: read, rows_written: written, total_attempts: 1 }
+      meta: { served_by: "firmkit-d1", served_by_primary: true, timings: { sql_duration_ms: ms }, duration: ms, changes, last_row_id: lastRow, changed_db: changes !== 0 || lastRow !== lr0 || after !== size0, size_after: after, rows_read: read, rows_written: written, total_attempts: 1 }
     };
   }
   /** prepare(...).run/all/first/raw and batch */
@@ -1851,11 +1856,13 @@ class __D1Store extends __DO {
     if (out.some((r) => r.meta.changed_db)) this.__bump();
     return { results: out, bookmark: this.__bm() };
   }
-  /** exec(query): each line on its own, no transaction; the first error stops */
+  /** exec(query): each line a statement (or several), all lines in one
+   *  transaction: the first error rolls them all back */
   async execLines(lines) {
     await this.__book();
     lines = Array.isArray(lines) ? lines.map(String) : [];
-    const run = lines.filter((l) => l.trim());
+    // Lines with only a -- comment are skipped, as on D1
+    const run = lines.filter((l) => l.trim() && !/^\\s*--/.test(l));
     const fail = (why) => ({ error: "D1_EXEC_ERROR: Error in line 1: " + (lines[0] || "") + ": " + why, bookmark: this.__bm() });
     if (!run.length) return fail("No SQL statements detected.");
     for (const line of run) {
