@@ -36,6 +36,21 @@ export class Room extends DurableObject {
       await this.ctx.storage.setAlarm(Date.now() + 3600000);
       return new Response("seeded");
     }
+    if (u.pathname === "/fts") {
+      // A full-text table with its text, one on another table (external
+      // content) kept by triggers, and a normal table
+      sql.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, txt TEXT)");
+      sql.exec("CREATE VIRTUAL TABLE docs USING fts5(title, body, tokenize = 'porter')");
+      sql.exec("CREATE VIRTUAL TABLE notes_fts USING fts5(txt, content = 'notes', content_rowid = 'id')");
+      sql.exec("CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, txt) VALUES (new.id, new.txt); END");
+      for (let i = 1; i <= 700; i++) sql.exec("INSERT INTO docs (rowid, title, body) VALUES (?, ?, ?)", i * 2, "title " + i, i % 7 === 0 ? "running foxes jump" : "plain words " + i);
+      sql.exec("INSERT INTO notes (id, txt) VALUES (3, 'a note about turtles'), (8, 'another note')");
+      return new Response("seeded");
+    }
+    if (u.pathname === "/fts-other") {
+      sql.exec(u.searchParams.get("kind") === "contentless" ? "CREATE VIRTUAL TABLE cl USING fts5(a, content = '')" : "CREATE VIRTUAL TABLE rt USING rtree(id, x0, x1)");
+      return new Response("seeded");
+    }
     if (u.pathname === "/add") {
       sql.exec("INSERT INTO msgs (body) VALUES ('one more')");
       return new Response("added");
@@ -57,6 +72,8 @@ export default withFirmkitMove({
       if (u.searchParams.get("big")) await env.MEDIA.put("big/x.bin", new Uint8Array(3000).fill(7));
       for (let i = 0; i < n; i++) await env.CACHE.put("k" + String(i).padStart(3, "0"), "v" + i);
       await env.CACHE.put("bin", new Uint8Array([0, 200, 255]), { metadata: { m: 1 }, expiration: Math.floor(Date.now() / 1000) + 3600 });
+      const big = Number(u.searchParams.get("bigkv") || 0);
+      for (let i = 0; i < big; i++) await env.CACHE.put("big" + i, new Uint8Array(3 * 1024 * 1024 + i).fill(i + 1), { metadata: { big: i } });
       return new Response("seeded");
     }
     const room = u.searchParams.get("room");
@@ -138,7 +155,7 @@ async function exportAll(w, ref, maxBytes = 10000) {
 const link = (origin, slug = "a".repeat(43)) => `${origin}/mcp/secret/opsl_${slug}`;
 
 test("the package: its exports, withFirmkitMove keeps the other handlers", async () => {
-  assert.equal(FIRMKIT_MOVE_VERSION, "1.4.1");
+  assert.equal(FIRMKIT_MOVE_VERSION, "1.5.0");
   assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, FIRMKIT_MOVE_VERSION, "the package's version is the kit's");
   assert.deepEqual([...FIRMKIT_ORIGINS], ["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
   assert.ok(Object.isFrozen(FIRMKIT_ORIGINS));
@@ -503,6 +520,78 @@ test("d1 (1.3): a D1 binding's schema in foreign key order, every row in pages (
     assert.equal(wrong.status, 400);
     assert.match(wrong.json.error, /No D1 binding "ROOMS" in this worker\. It has: DB\./);
     assert.equal((await d1({ op: "export" }, "wrong")).status, 404);
+  } finally {
+    await w.dispose();
+  }
+});
+
+test("full-text tables (1.5): fts5 by its rows, shadow tables left out, after the other tables; external content too; other virtual tables and contentless ones refused by name", async () => {
+  const w = await oldWorker();
+  try {
+    assert.equal(await (await w.call("/fts?room=search")).text(), "seeded");
+    const all = await exportAll(w, { name: "search" });
+    const s = all.first.schema;
+    assert.deepEqual(s.tables.map((t) => t.name), ["notes", "docs", "notes_fts"], "no shadow table; full-text tables last");
+    const docs = s.tables.find((t) => t.name === "docs");
+    assert.match(docs.sql, /^CREATE VIRTUAL TABLE docs USING fts5/);
+    assert.deepEqual(docs.cols, ["title", "body"], "not the hidden columns");
+    assert.equal(docs.rows, 700);
+    assert.equal(s.tables.find((t) => t.name === "notes_fts").rows, 2);
+    assert.deepEqual(s.others.map((o) => o.name), ["notes_ai"]);
+    assert.equal(all.rows.docs.length, 700);
+    assert.deepEqual(all.rows.docs[0], [2, "title 1", "plain words 1"]);
+    assert.deepEqual(all.rows.notes_fts, [[3, "a note about turtles"], [8, "another note"]]);
+    const d = await w.kit("export", { binding: "ROOMS", name: "search", op: "digest" });
+    assert.match(d.json.digest, /^[0-9a-f]{16}$/);
+    await w.call("/fts-other?room=r1&kind=rtree");
+    assert.match((await w.kit("export", { binding: "ROOMS", name: "r1", op: "export" })).json.error, /virtual table "rt" \(rtree\) can't be copied: only full-text tables \(fts5\)/);
+    await w.call("/fts-other?room=r2&kind=contentless");
+    assert.match((await w.kit("export", { binding: "ROOMS", name: "r2", op: "export" })).json.error, /"cl" is contentless/);
+  } finally {
+    await w.dispose();
+  }
+});
+
+test("ids (1.5): idFromName's ids for names; a wrong binding named", async () => {
+  const w = await oldWorker();
+  try {
+    const want = await (await w.call("/id?room=lobby")).text();
+    const r = await w.kit("export", { binding: "ROOMS", op: "ids", names: ["lobby", "user:a b", "", 7] });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.deepEqual(r.json.ids[0], ["lobby", want]);
+    assert.equal(r.json.ids.length, 2, "only non-empty names");
+    assert.match(r.json.ids[1][1], /^[0-9a-f]{64}$/);
+    assert.equal((await w.kit("export", { binding: "NOPE", op: "ids", names: ["a"] })).status, 400);
+    assert.equal((await w.kit("export", { binding: "ROOMS", op: "ids", names: ["a"] }, "wrong")).status, 404);
+  } finally {
+    await w.dispose();
+  }
+});
+
+test("kv large values (1.5): get with maxValue names them big instead of sending them; value streams one with its metadata; a deleted one 410", async () => {
+  const w = await oldWorker();
+  try {
+    await w.call("/seed-store?n=2&bigkv=2");
+    const g = await w.kit("kv", { binding: "CACHE", op: "get", keys: ["big0", "k000", "big1", "k001"], maxValue: 1000000, maxBytes: 4000000 });
+    assert.equal(g.status, 200, JSON.stringify(g.json));
+    const byKey = Object.fromEntries(g.json.values.map((v) => [v.key, v]));
+    assert.deepEqual(byKey.big0, { key: "big0", big: true });
+    assert.deepEqual(byKey.big1, { key: "big1", big: true });
+    assert.equal(Buffer.from(byKey.k001.value, "base64").toString(), "v1");
+    assert.deepEqual(g.json.rest, []);
+    const res = await w.call("/__firmkit/kv", { method: "POST", headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ binding: "CACHE", op: "value", key: "big1" }) });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-firmkit-move-version"), FIRMKIT_MOVE_VERSION);
+    assert.deepEqual(JSON.parse(decodeURIComponent(res.headers.get("x-firmkit-kv-value"))), { metadata: { big: 1 } });
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    assert.equal(bytes.length, 3 * 1024 * 1024 + 1);
+    assert.ok(bytes.every((b) => b === 2));
+    const gone = await w.kit("kv", { binding: "CACHE", op: "value", key: "nope" });
+    assert.equal(gone.status, 410);
+    assert.equal(gone.json.gone, true);
+    // Without maxValue (Firmkit before 1.5): as before, every value sent
+    const old = await w.kit("kv", { binding: "CACHE", op: "get", keys: ["big0"] });
+    assert.equal(Buffer.from(old.json.values[0].value, "base64").length, 3 * 1024 * 1024);
   } finally {
     await w.dispose();
   }

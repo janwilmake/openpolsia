@@ -25,7 +25,16 @@
 // worker reached by id (idFromString) has no name Cloudflare tells: the kit
 // reports ctx.id.name or what the founder's nameOf gives, else the object
 // is imported under its 64-hex id, which is what idFromString(id) reaches
-// here (the app stored those ids, so they keep working).
+// here (the app stored those ids, so they keep working). Cloudflare never
+// tells an object its name: importAppData's names (kit 1.5, idsOfNames)
+// asks the old worker which ids those names make, and an id among them is
+// imported under its name.
+//
+// Full-text tables (fts5, kit 1.5): exported by their rows like a table,
+// their shadow tables left out; made here with the same statement (the
+// wrapper's __createOne allows exactly the shadow tables and fts5's own
+// first rows), the rows inserted index them again. Runtime
+// IMPORT_FTS_RUNTIME or later (else the object fails, nothing emptied).
 //
 // What the old worker sends is checked before it is written, as another
 // party's input (the exportUrl and the kit's answers can be anyone's):
@@ -45,7 +54,7 @@
 // listed (wiped) for the activity.
 import { cfJson, CF_API, ImportError, HEX32 } from "./app-import";
 import { isOpenPolsiaHost } from "../../platform/hosts";
-import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_MAJOR, MOVE_KIT_VERSION_HEADER, moveKitVersionError } from "./move-kit";
+import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_MAJOR, MOVE_KIT_V15_MINOR, MOVE_KIT_VERSION_HEADER, moveKitVersionError } from "./move-kit";
 
 export const DO_IMPORT_LIMITS = {
   /** Objects named in one list (objects or ids) */
@@ -64,6 +73,8 @@ export const DO_IMPORT_LIMITS = {
   callMs: 20_000,
   /** Object ids per page of Cloudflare's listing */
   listPage: 200,
+  /** Names resolved to ids in one request to the old worker (the kit's own most) */
+  namesPerCall: 5000,
   /** One object's saved state (app_do_import.state) */
   stateBytes: 64 * 1024
 };
@@ -113,6 +124,40 @@ export function exportBaseError(raw: string): { base: string } | { error: string
 export type ObjectRef = { name: string } | { id: string };
 export const refKey = (r: ObjectRef) => ("name" in r ? `n:${r.name}` : `i:${r.id}`);
 
+/** Names checked (importAppData's names: idFromName's names of objects
+ *  listed by id), deduplicated, or why not */
+export function checkNames(names: unknown, max: number): string[] | { error: string } {
+  if (!Array.isArray(names)) return { error: "names is a list of the names the old code gives idFromName." };
+  if (names.some((n) => typeof n !== "string" || !n || n.length > 512)) return { error: "Each name is a non-empty string of at most 512 characters." };
+  const out = [...new Set(names as string[])];
+  if (out.length > max) return { error: `At most ${max.toLocaleString("en-US")} names.` };
+  return out;
+}
+
+/** The ids the old worker's idFromName gives these names (kit 1.5, export
+ *  op "ids"; nothing is reached or made there): id -> name. Cloudflare
+ *  never tells an object its name, so without this an object listed by id
+ *  is imported under its id, where idFromName(name) here doesn't find it. */
+export async function idsOfNames(remote: (body: Record<string, unknown>) => Promise<any>, names: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (let i = 0; i < names.length; i += DO_IMPORT_LIMITS.namesPerCall) {
+    let a: any;
+    try {
+      a = await remote({ op: "ids", names: names.slice(i, i + DO_IMPORT_LIMITS.namesPerCall) });
+    } catch (e) {
+      // A kit before 1.5 forwards op "ids" as an export without name or id
+      if (e instanceof ImportError && /Give name or id/.test(e.message)) a = null;
+      else throw e;
+    }
+    if (!a || a.ok !== true || !Array.isArray(a.ids)) throw new ImportError(`names need firmkit-move ${MOVE_KIT_MAJOR}.${MOVE_KIT_V15_MINOR} or later on the old worker (${MOVE_KIT_INSTALL}@latest, or ${MOVE_KIT_COPY}), deployed.${a?.error ? ` It answered: ${String(a.error).slice(0, 200)}` : ""}`);
+    for (const x of a.ids) if (Array.isArray(x) && typeof x[0] === "string" && typeof x[1] === "string" && /^[0-9a-f]{64}$/.test(x[1])) out.set(x[1], x[0]);
+  }
+  return out;
+}
+
+/** An id ref whose id is one of the names' becomes that name's ref */
+export const withNames = (refs: ObjectRef[], named: Map<string, string>): ObjectRef[] => refs.map((r) => ("id" in r && named.has(r.id) ? { name: named.get(r.id)! } : r));
+
 /** The refs of a call: names (objects) or ids, checked. */
 export function objectRefs(objects: unknown, ids: unknown): ObjectRef[] | { error: string } {
   const has = (x: unknown) => Array.isArray(x) && x.length > 0;
@@ -144,6 +189,14 @@ const KINDS: Record<string, RegExp> = {
   trigger: /^\s*CREATE\s+(TEMP\s+|TEMPORARY\s+)?TRIGGER\s/i
 };
 
+/** A full-text table (kit 1.5): copied by its rows into a table made with
+ *  the same statement, which indexes them again (its shadow tables stay
+ *  behind there and are made here; workerd refuses writes to them) */
+export const FTS5_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|`[^`]*`|\[[^\]]*\]|[^\s("'`[]+)\s+USING\s+fts5\s*\(/i;
+/** The app runtime from which the import makes full-text tables (and KV
+ *  takes a large value in parts: stage, commit) */
+export const IMPORT_FTS_RUNTIME = 26;
+
 export interface ExportSchema {
   tables: { name: string; sql: string; cols: string[]; rowid: boolean; rows: number; bytes: number }[];
   others: { type: string; name: string; sql: string }[];
@@ -158,7 +211,8 @@ export function checkSchema(s: any): ExportSchema | { error: string } {
   const sqlOk = (sql: unknown, kind: string) => typeof sql === "string" && sql.length <= 100_000 && KINDS[kind]?.test(sql) && !/_openpolsia_|\b_cf_/i.test(sql);
   for (const t of s.tables) {
     if (!t || typeof t.name !== "string" || !t.name || RESERVED.test(t.name)) return { error: `a table name the platform keeps: ${JSON.stringify(t?.name).slice(0, 60)}.` };
-    if (!sqlOk(t.sql, "table") || hasStatementBreak(t.sql) || /\bAS\s*\(?\s*(SELECT|WITH|VALUES)\b/i.test(sqlCode(t.sql))) return { error: `the table ${JSON.stringify(t.name).slice(0, 60)} isn't one CREATE TABLE statement with its columns.` };
+    const fts = typeof t.sql === "string" && FTS5_TABLE.test(t.sql);
+    if (!(fts || sqlOk(t.sql, "table")) || t.sql.length > 100_000 || /_openpolsia_|\b_cf_/i.test(t.sql) || hasStatementBreak(t.sql) || /\bAS\s*\(?\s*(SELECT|WITH|VALUES)\b/i.test(sqlCode(t.sql))) return { error: `the table ${JSON.stringify(t.name).slice(0, 60)} isn't one CREATE TABLE statement with its columns.` };
     if (!Array.isArray(t.cols) || !t.cols.every((c: unknown) => typeof c === "string")) return { error: `the table ${JSON.stringify(t.name).slice(0, 60)} has no column list.` };
     names.add(t.name);
   }
@@ -288,6 +342,8 @@ export interface DoImportPort {
   room(target: string, bytes: number): string | null;
   /** The most bytes one object may hold here */
   objectMax: number;
+  /** false: the app's runtime here can't make full-text tables (older than IMPORT_FTS_RUNTIME) */
+  fullText?: boolean;
   state(ref: ObjectRef): { state: ObjectState | null; lastDigest: string | null; lastTarget: string | null };
   /** Saved for the next call; throws when the state is too large */
   save(ref: ObjectRef, s: ObjectState): void;
@@ -448,6 +504,8 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       if (a.ok !== true) return fail(String(a.error || "the old object refused the export").slice(0, 400));
       const schema = checkSchema(a.schema);
       if ("error" in schema) return fail(schema.error);
+      const fts = schema.tables.find((t) => FTS5_TABLE.test(t.sql));
+      if (fts && port.fullText === false) return fail(`it has a full-text table (${JSON.stringify(fts.name).slice(0, 60)}), which this app's runtime can't make yet: deploy the app again (deployApp), then import.`);
       // Declared sizes only refuse early; the real ones are measured
       const declared = schema.tables.reduce((n, t) => n + t.bytes, 0);
       if (declared > port.objectMax) return fail(`it holds ${mb(declared)} of table data, more than an object may hold here (${mb(port.objectMax)}).`);

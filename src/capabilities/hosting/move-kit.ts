@@ -46,6 +46,13 @@
 // FIRMKIT_FREEZE_PATHS (path prefixes, commas) are frozen for GET too, for
 // an app that writes on GET (kit 1.1).
 //
+// Kit 1.5 (MOVE_KIT_V15_MINOR): the export route's op "ids" gives the ids
+// idFromName makes of names (Cloudflare never tells an object its name, so
+// objects listed by id are imported under the names importAppData's names
+// resolve to); KV get with maxValue names larger values instead of sending
+// them, op "value" streams one (import-jobs' KV steps hold a part at a
+// time, never a page of values); full-text tables (fts5) in the export.
+//
 // Each kit answer and secret value carries its format version
 // (MOVE_KIT_VERSION_HEADER); a major version other than MOVE_KIT_MAJOR is
 // refused (moveKitVersionError). scripts/do-import-test.ts runs the
@@ -80,6 +87,14 @@ export function moveKitStoreError(version: string | null): string | null {
   const m = version === null ? null : /^(\d{1,6})\.(\d{1,6})\.\d{1,6}$/.exec(version.trim());
   if (m && Number(m[1]) === MOVE_KIT_MAJOR && Number(m[2]) >= MOVE_KIT_STORE_MINOR) return null;
   return `the old worker runs firmkit-move ${version === null ? "without a version" : JSON.stringify(version.slice(0, 40))}: R2 buckets and KV namespaces need ${MOVE_KIT_MAJOR}.${MOVE_KIT_STORE_MINOR} or later there (${MOVE_KIT_INSTALL}@latest, or ${MOVE_KIT_COPY}), deployed, then call again.`;
+}
+/** Names to ids (export op "ids"), KV values streamed (kv op "value",
+ *  get with maxValue) and full-text tables from this minor on */
+export const MOVE_KIT_V15_MINOR = 5;
+/** Whether a kit of this version has those */
+export function moveKitIs15(version: string | null | undefined): boolean {
+  const m = typeof version === "string" ? /^(\d{1,6})\.(\d{1,6})\.\d{1,6}$/.exec(version.trim()) : null;
+  return !!m && Number(m[1]) === MOVE_KIT_MAJOR && Number(m[2]) >= MOVE_KIT_V15_MINOR;
 }
 /** R2 getMany (many objects in one answer) from this minor on */
 export const MOVE_KIT_MANY_MINOR = 4;
