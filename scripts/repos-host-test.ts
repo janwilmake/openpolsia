@@ -1228,10 +1228,17 @@ await test("pages escape names, folders, paths, messages, the company name and t
 
 // ---------- The repo tools ----------
 
-await test("repo tools: clone links point to the repo page and the permanent URL; no tool makes a repo public", async () => {
-  const { ctx } = setup();
+await test("repo tools: clone links point to the repo page and the permanent URL; setRepoPublic is the one tool that makes a repo public", async () => {
+  const { ctx, sql } = setup();
   const tools = repoTools(ctx) as any;
-  assert.ok(!Object.keys(tools).some((k) => /public/i.test(k)), "no tool flips the switch");
+  assert.deepEqual(Object.keys(tools).filter((k) => /public/i.test(k)), ["setRepoPublic"], "one tool flips the switch (repo-public-test.ts has the rest)");
+  const flag = (name: string) => Number(([...sql.exec("SELECT public FROM repo WHERE name = ?", name)][0] as any).public);
+  assert.equal((await tools.setRepoPublic.execute({ repo: "secret", public: true })).public, true);
+  assert.equal(flag("secret"), 1);
+  assert.equal((await tools.setRepoPublic.execute({ repo: "secret", public: false })).public, false);
+  assert.equal(flag("secret"), 0);
+  assert.match((await tools.setRepoPublic.execute({ repo: "everything", public: true })).error, /only the founder makes it public, on its page/);
+  assert.equal(flag("everything"), 0);
   const pub = await tools.repoCloneLink.execute({ repo: "open", for: "customer", customer: "Bob", readOnly: true });
   assert.equal(pub.cloneCommand, "git clone https://openpolsia.com/repo/acme/open.git");
   assert.equal(pub.page, "https://openpolsia.com/repo/acme/open");

@@ -16,10 +16,11 @@
 // repo. The founder's "Delete repository" on the repo page is immediate.
 //
 // Every repo has a page on the brand's site, https://<site>/repo/<slug>/<name>
-// (see repos-host.ts), private by default. Only the founder's team (an admin
-// or the owner) can make a repo public (the switch on its page; the AI has
-// no tool for it); a public repo can be cloned from there without a token,
-// through a read-only proxy that uses a server-side read token
+// (see repos-host.ts), private by default. The founder's team (an admin or
+// the owner) makes a repo public or private again with the switch on its
+// page, and the founder's agent with setRepoPublic (the same function; the
+// repo of all documents only on the page); a public repo can be cloned
+// from there without a token, through a read-only proxy that uses a server-side read token
 // (gitReadCredentials).
 //
 // One Artifacts namespace for OpenPolsia (the ARTIFACTS binding); repo names
@@ -1909,9 +1910,10 @@ export async function hostCommits(ctx: RepoCtx, name: string, owner: boolean): P
 }
 
 /** The Public switch on the repo page (an admin or the owner: the worker
- *  checks that; the AI has no tool for it). Making the repo of all documents public needs
- *  its name typed (confirmName). Going private revokes every read token
- *  the proxy minted, so the permanent clone address stops working at once. */
+ *  checks that) and the agent's setRepoPublic (an admin or the owner:
+ *  members.ts TOOL_ROLES). Making the repo of all documents public needs
+ *  its name typed (confirmName; the agent never sends it). Going private
+ *  revokes every read token the proxy minted, so the permanent clone address stops working at once. */
 export async function setRepoPublic(ctx: RepoCtx, name: string, isPublic: boolean, confirmName?: string): Promise<{ repo: HostRepo } | Err> {
   const row = findRepo(ctx.sql, name);
   if (!row) return fail("Repo not found.");
@@ -2337,9 +2339,35 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
       }
     }),
 
+    setRepoPublic: tool({
+      description:
+        "Make a repo public (anyone sees its page and clones it, no token) or private again (its public address stops at once). " +
+        "Before making code public, check it holds no secrets (.env, .dev.vars, keys), and tell the founder which repo went public.",
+      inputSchema: z.object({
+        repo: z.string().describe("Repo name"),
+        public: z.boolean().describe("true: public; false: private")
+      }),
+      execute: async ({ repo, public: isPublic }) => {
+        const row = getRow(ctx.sql, repo);
+        if (!row) return fail(`No repo named "${repo}".`);
+        const page = repoPageUrl(ctx.companySlug, row.name, ctx.site);
+        // No confirmName: the repo of all documents stays for the founder, typing its name on the page
+        const out = await setRepoPublic(ctx, row.name, isPublic);
+        if ("error" in out) return !row.folder ? fail(`${row.name} holds all of the company's documents: only the founder makes it public, on its page ${page}.`) : out;
+        onChange?.("repo");
+        return {
+          repo: row.name,
+          public: out.repo.public,
+          page,
+          ...(out.repo.public ? { cloneCommand: `git clone ${repoCloneUrl(ctx.companySlug, row.name, ctx.site)}` } : {}),
+          message: out.repo.public ? `${row.name} is public: anyone can see ${page} and clone it.` : `${row.name} is private: only the company's team sees it.`
+        };
+      }
+    }),
+
     repoCloneLink: tool({
       description:
-        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token, and you can't make a repo public (only the founder or an admin can, on the repo page).",
+        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token; setRepoPublic makes a repo public.",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
         for: z.enum(["founder", "customer"]).describe("Who the link is for"),
@@ -2363,7 +2391,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
         if (input.for === "founder") {
           return {
             page,
-            message: `Tell the founder to open ${page} (signed in on ${new URL(page).host}) and click "Clone": it shows a read-only git clone command that works for 7 days. The page also has "Share a read-only link" for a customer and the Public switch (only the founder or an admin decides to make a repo public).`
+            message: `Tell the founder to open ${page} (signed in on ${new URL(page).host}) and click "Clone": it shows a read-only git clone command that works for 7 days. The page also has "Share a read-only link" for a customer and the Public switch.`
           };
         }
         const out = proposeCloneLink(ctx, { repo: input.repo, customer: input.customer || "", expiresInDays: input.expiresInDays });

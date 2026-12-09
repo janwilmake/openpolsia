@@ -27,7 +27,10 @@
 //   member's tool);
 // - admins and the owner: also the settings (Public, Revoke all links,
 //   Delete) and Share a read-only link for a customer (members.ts: deleting
-//   repos and deciding what leaves the company are an admin's).
+//   repos and deciding what leaves the company are an admin's). Public is
+//   also the agent's setRepoPublic (repos.ts; an admin's tool there too).
+// Each action is in the company's activity (audit.ts) with who did it, as
+// the agent's calls are (mcp.ts).
 // A private repo answers exactly like a repo that doesn't exist (404), on
 // its pages, its raw files and to Git, unless the viewer is in the company.
 // The actions are JSON POSTs under /api/, so worker.ts isCrossSiteWrite
@@ -66,6 +69,7 @@
 
 import type { Env } from "../../platform/types";
 import { atLeast, roleOf, type Role } from "../../platform/members";
+import { recordAudit } from "../../platform/audit";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { brandOf, brandOfHost, faviconResponse } from "../../platform/brand";
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "../../platform/hosts";
@@ -774,6 +778,17 @@ async function repoAction(request: Request, env: Env, url: URL, deps: RepoSiteDe
   const res = await companyDO(env, company)(`action/${action}`, true, {
     name: repo,
     ...(action === "public" ? { public: b.public, confirmName: b.confirmName } : action === "delete" ? { confirmName: b.confirmName } : {})
+  });
+  // The company's activity: who did it, on the page (never a link's token)
+  await recordAudit(env.DB, {
+    companyId: company.id,
+    kind: "user",
+    actorId: viewer.userId,
+    label: viewer.email || null,
+    via: "page",
+    action: `repo.${action}`,
+    detail: JSON.stringify({ repo, ...(action === "public" ? { public: b.public === true } : {}) }),
+    ok: res.ok
   });
   return j(res.status, await res.json().catch(() => ({ error: "Something went wrong." })));
 }

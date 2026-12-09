@@ -279,7 +279,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
     }),
 
     listRepos: tool({
-      description: "The company's Git repos: name, folder, last commit, public or private, and its page (where the founder makes a repo public, revokes links or deletes it at once). repoHistory lists a repo's commits.",
+      description: "The company's Git repos: name, folder, last commit, public or private, and its page (where the founder revokes links or deletes it at once). repoHistory lists a repo's commits; setRepoPublic makes one public or private.",
       inputSchema: z.object({}),
       execute: async () => {
         const site = linkSite(ctx.mcp?.origin).brand.siteDomain;

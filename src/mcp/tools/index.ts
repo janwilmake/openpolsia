@@ -106,6 +106,7 @@ export const MCP_TOOL_NAMES = [
   "deleteRepo",
   "importRepo",
   "repoPushLink",
+  "setRepoPublic",
   ...MCP_DASHBOARD_TOOLS,
   "setRoutineTrigger",
   "listRoutineTriggers",
@@ -155,7 +156,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       assignDomain: info.assignDomain,
       getAnalytics: info.getAnalytics,
       updateCompany: info.updateCompany,
-      // Git repos: createRepo, importRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, repoPushLink, deleteRepo
+      // Git repos: createRepo, importRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, repoPushLink, setRepoPublic, deleteRepo
       ...repoTools(repoCtx, ctx.onDataChange, deleteBudget),
       // The trash: deleteDocuments, listTrash, restoreFromTrash (trash.ts)
       ...trashTools(
@@ -227,11 +228,11 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     out.repoCloneLink = {
       ...t,
       description:
-        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token, and you can\'t make a repo public (only the founder or an admin can, on the repo page).',
+        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token; setRepoPublic makes a repo public.',
       execute: async (input: { for?: string }, opts: unknown) =>
         input?.for === "founder"
           ? t.execute(input, opts)
-          : { error: `It works only for "founder" here: a link for a customer isn't made over this connection. The founder can make the repo public on its page (listRepos), or clone it and share a copy.` }
+          : { error: `It works only for "founder" here: a link for a customer isn't made over this connection. The founder clones it and shares a copy, or, when the founder wants the code public, setRepoPublic.` }
     };
   }
   return out;
