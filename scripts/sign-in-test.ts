@@ -21,7 +21,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { MICROSOFT_CONSUMER_TENANT, microsoftNonce, microsoftUserInfo, microsoftVerifiedEmail } from "../src/platform/auth";
-import { SIGN_IN_EMAILS_PER_ADDRESS_DAY, SIGN_IN_EMAILS_PER_IP_DAY, safeNext } from "../src/platform/sign-in";
+import { SIGN_IN_EMAILS_PER_ADDRESS_DAY, SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY, SIGN_IN_EMAILS_PER_IP_DAY, ipPrefix, linkNext, safeNext } from "../src/platform/sign-in";
+import { DAILY_CAPS } from "../src/platform/caps";
 import { googleSession } from "../src/platform/admin";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -82,7 +83,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT)`);
-for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0105_session_sign_in"]) {
+for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -182,7 +183,8 @@ const locOf = (res: Response, origin = ORIGIN) => new URL(res.headers.get("locat
 /** A new minute and a new day for the sign-in limits */
 const freshLimits = () => {
   rateHits.clear();
-  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'signin_link_%'`).run();
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'signin_%'`).run();
+  main.prepare(`DELETE FROM alert_log`).run();
 };
 const usersOf = (email: string) => q(`SELECT id, emailVerified FROM "user" WHERE lower(email) = ?`, email);
 const links = () => q(`SELECT COUNT(*) AS n FROM "verification" WHERE identifier LIKE 'magic-link:%'`)[0].n;
@@ -195,6 +197,31 @@ await test("next: a path on this site only (its query kept); anything else is /d
   for (const bad of ["", "dashboard", "//evil.example", "///evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example", "https://evil.example/", "https://openpolsia.com/dashboard", "javascript:alert(1)", "/sign-in?next=/x", "/sign-in/link?token=x", "/sign-out", null, undefined]) {
     assert.equal(safeNext(bad as any, ORIGIN), "/dashboard", JSON.stringify(bad));
   }
+  // Dot segments that parse to "//" (another host to a browser): refused after parsing
+  for (const bad of ["/.//evil.example/x", "/a/..//", "/a/..//evil.example", "/%2e//", "/%2e//evil.example", "/%2E%2E//evil.example", "/x/%2e%2e//evil.example"]) {
+    assert.equal(safeNext(bad, ORIGIN), "/dashboard", bad);
+  }
+  // Ones that stay on this site: fine, never "//"
+  assert.equal(safeNext("/../", ORIGIN), "/");
+  assert.equal(safeNext("/a/../dashboard", ORIGIN), "/dashboard");
+  for (const raw of ["/../", "/./", "/a/./../b", "/%2e/x"]) assert.ok(!safeNext(raw, ORIGIN).startsWith("//"), raw);
+});
+
+await test("next in an emailed link: only the dashboard, the account, an invite or a transfer (no query); anything else (an OAuth consent) is the dashboard", () => {
+  const invite = "/invite/opiv_" + "a".repeat(43);
+  const transfer = "/transfer/opxf_" + "b".repeat(43);
+  for (const ok of ["/dashboard", "/dashboard/c1", "/dashboard/c1/apps", "/account", invite, transfer]) assert.equal(linkNext(ok, ORIGIN), ok, ok);
+  for (const bad of ["/oauth/authorize?client_id=x&state=y", "/dashboard/c1?payments=connected", "/dashboard/a/b/c", "/billing", "/account/export/opex_x", "/account/delete/x", "/claim/x", "/invite/opiv_x", "/connect/x/opsc_y", "/.//evil.example", "//evil.example", "/approve/x"]) {
+    assert.equal(linkNext(bad, ORIGIN), "/dashboard", bad);
+  }
+});
+
+await test("IPs are counted by address, an IPv6 address by its /64", () => {
+  assert.equal(ipPrefix("203.0.113.9"), "203.0.113.9");
+  assert.equal(ipPrefix("2001:db8:1:2::1"), "2001:db8:1:2::/64");
+  assert.equal(ipPrefix("2001:0DB8:0001:0002:ffff:1:2:3"), "2001:db8:1:2::/64");
+  assert.equal(ipPrefix("2001:db8::1"), "2001:db8:0:0::/64");
+  assert.notEqual(ipPrefix("2001:db8:1:3::1"), ipPrefix("2001:db8:1:2::1"));
 });
 
 // ---------- The page ----------
@@ -580,60 +607,202 @@ await test("the link: expired, malformed, or for an account that started signing
   assert.ok(!linkIn(mails[0].text));
 });
 
-await test("asking for links: 5 a minute per address and per IP (the binding), then a day per address and per IP (D1, hashed keys); the same answer for any address", async () => {
-  // A minute, per address (from several IPs)
+const ask = (email: string, ip: string) => post("/sign-in", `via=email&email=${encodeURIComponent(email)}&next=%2Fdashboard`, undefined, ORIGIN, ip);
+const mailsTo = (email: string) => mails.filter((m) => m.to === email).length;
+
+await test("asking for links: the answer comes at once, before the account lookup, the link and the email (waitUntil); the same for every address", async () => {
   freshLimits();
-  mails.length = 0;
-  for (let i = 0; i < 5; i++) assert.equal((await post("/sign-in", "via=email&email=burst%40example.com", undefined, ORIGIN, `198.51.100.${i}`)).status, 200);
-  const burst = await post("/sign-in", "via=email&email=burst%40example.com", undefined, ORIGIN, "198.51.100.99");
+  for (const email of ["fresh@example.com", "olive@example.com", "never-seen@example.com"]) {
+    mails.length = 0;
+    const links0 = links();
+    const req = new Request(ORIGIN + "/sign-in", { method: "POST", redirect: "manual", headers: { ...FORM, "cf-connecting-ip": "198.51.100.7" }, body: `via=email&email=${encodeURIComponent(email)}&next=%2Fdashboard` });
+    const res = await worker.fetch(req, env, ctx);
+    assert.equal(res.status, 200, email);
+    assert.equal(mails.length, 0, "no email yet when the page answers");
+    assert.equal(links(), links0, "no link yet when the page answers");
+    assert.ok(pending.length > 0, "the rest runs after the answer");
+    await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+    assert.equal(mailsTo(email), 1, email);
+  }
+});
+
+await test("asking for links: nobody else can use up an address's emails; a minute and a day per IP (IPv6: its /64) and per address from that IP; over all IPs an address's ceiling only stops sending", async () => {
+  // A minute, per IP (several addresses)
+  freshLimits();
+  for (let i = 0; i < 5; i++) assert.equal((await ask(`ip${i}@example.com`, "192.0.2.50")).status, 200);
+  const burst = await ask("ip9@example.com", "192.0.2.50");
   assert.equal(burst.status, 429);
   assert.match(await burst.text(), /Wait a minute, then try again\./);
-  assert.equal(mails.length, 5);
-  // A minute, per IP (several addresses)
+  // ... an IPv6 /64 is one IP
+  freshLimits();
+  for (let i = 0; i < 5; i++) assert.equal((await ask(`v6-${i}@example.com`, `2001:db8:1:2::${i + 1}`)).status, 200);
+  assert.equal((await ask("v6-9@example.com", "2001:db8:1:2:ffff:ffff:ffff:ffff")).status, 429, "the same /64");
+  assert.equal((await ask("v6-9@example.com", "2001:db8:1:3::1")).status, 200, "another /64");
+  // An attacker asking for the address of Fresh (a link-only account) over and over, from one IP: 429 to them only
+  freshLimits();
+  mails.length = 0;
+  for (let i = 0; i < SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY; i++) {
+    rateHits.clear();
+    assert.equal((await ask("fresh@example.com", "192.0.2.66")).status, 200);
+  }
   rateHits.clear();
-  for (let i = 0; i < 5; i++) assert.equal((await post("/sign-in", `via=email&email=ip${i}%40example.com`, undefined, ORIGIN, "192.0.2.50")).status, 200);
-  assert.equal((await post("/sign-in", "via=email&email=ip9%40example.com", undefined, ORIGIN, "192.0.2.50")).status, 429);
-  // A day, per address: the same 429 for an account and for nobody
+  const day = await ask("fresh@example.com", "192.0.2.66");
+  assert.equal(day.status, 429);
+  assert.match(await day.text(), /Use the newest email, or try again tomorrow\./);
+  // ... Fresh, from her own IP: still a link
+  rateHits.clear();
+  const before = mailsTo("fresh@example.com");
+  assert.equal((await ask("fresh@example.com", "203.0.113.200")).status, 200);
+  assert.equal(mailsTo("fresh@example.com"), before + 1, "Fresh gets her link");
+  assert.ok(linkIn(mails[mails.length - 1].text));
+  // ... the same IPv6 /64 is the same asker
+  freshLimits();
+  for (let i = 0; i < SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY; i++) {
+    rateHits.clear();
+    assert.equal((await ask("fresh@example.com", `2001:db8:9:9::${i + 1}`)).status, 200);
+  }
+  rateHits.clear();
+  assert.equal((await ask("fresh@example.com", "2001:db8:9:9::abcd")).status, 429);
+  // Over all IPs: past an address's ceiling, the same page, nothing sent (an account or nobody alike)
   for (const email of ["olive@example.com", "nobody-yet@example.com"]) {
-    main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'signin_link_%'`).run();
+    freshLimits();
+    mails.length = 0;
     for (let i = 0; i < SIGN_IN_EMAILS_PER_ADDRESS_DAY; i++) {
       rateHits.clear();
-      assert.equal((await post("/sign-in", `via=email&email=${encodeURIComponent(email)}`, undefined, ORIGIN, `198.51.100.${10 + i}`)).status, 200, email);
+      assert.equal((await ask(email, `198.51.100.${10 + i}`)).status, 200, email);
     }
+    assert.equal(mailsTo(email), SIGN_IN_EMAILS_PER_ADDRESS_DAY);
     rateHits.clear();
-    const day = await post("/sign-in", `via=email&email=${encodeURIComponent(email)}`, undefined, ORIGIN, "198.51.100.200");
-    assert.equal(day.status, 429, email);
-    assert.match(await day.text(), /Use the newest email, or try again tomorrow\./);
+    const over = await ask(email, "198.51.100.250");
+    assert.equal(over.status, 200, "the same page");
+    assert.match(await over.text(), /Check your email/);
+    assert.equal(mailsTo(email), SIGN_IN_EMAILS_PER_ADDRESS_DAY, "nothing more sent");
   }
   // A day, per IP
-  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'signin_link_%'`).run();
+  freshLimits();
   for (let i = 0; i < SIGN_IN_EMAILS_PER_IP_DAY; i++) {
     rateHits.clear();
-    assert.equal((await post("/sign-in", `via=email&email=day${i}%40example.com`, undefined, ORIGIN, "192.0.2.77")).status, 200);
+    assert.equal((await ask(`day${i}@example.com`, "192.0.2.77")).status, 200);
   }
   rateHits.clear();
-  assert.equal((await post("/sign-in", "via=email&email=day99%40example.com", undefined, ORIGIN, "192.0.2.77")).status, 429);
+  assert.equal((await ask("day99@example.com", "192.0.2.77")).status, 429);
   // Neither an address nor an IP in the keys
-  const kinds = q(`SELECT kind FROM daily_cap WHERE kind LIKE 'signin_link_%'`).map((r: any) => r.kind);
-  assert.ok(kinds.length > 0 && kinds.every((k: string) => /^signin_link_(ip|to):[0-9a-f]{32}$/.test(k)), kinds.join(","));
-  assert.ok(![...rateHits.keys()].some((k) => k.includes("@") || k.includes("192.0.2")), "the binding's keys are hashed too");
+  const kinds = q(`SELECT kind FROM daily_cap WHERE kind LIKE 'signin_%'`).map((r: any) => r.kind);
+  assert.ok(kinds.includes("signin_email"));
+  assert.ok(kinds.filter((k: string) => k !== "signin_email").every((k: string) => /^signin_link_(ip|pair|to):[0-9a-f]{32}$/.test(k)), kinds.join(","));
+  assert.ok(![...rateHits.keys()].some((k) => k.includes("@") || k.includes("192.0.2") || k.includes("2001:")), "the binding's keys are hashed too");
+});
+
+await test("asking for links: the limiter fails closed (the binding erring or missing, D1 failing): nothing sent", async () => {
+  freshLimits();
+  mails.length = 0;
+  const saved = env.SIGNIN_RATE;
+  try {
+    env.SIGNIN_RATE = { limit: async () => { throw new Error("binding down"); } };
+    assert.equal((await ask("fresh@example.com", "203.0.113.31")).status, 429);
+    delete env.SIGNIN_RATE;
+    assert.equal((await ask("fresh@example.com", "203.0.113.31")).status, 429);
+  } finally {
+    env.SIGNIN_RATE = saved;
+  }
+  // D1's daily counts unreadable: refused
+  freshLimits();
+  main.exec(`ALTER TABLE daily_cap RENAME TO daily_cap_away`);
+  main.exec(`CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL)`);
+  try {
+    assert.equal((await ask("fresh@example.com", "203.0.113.32")).status, 429);
+  } finally {
+    main.exec(`DROP TABLE daily_cap`);
+    main.exec(`ALTER TABLE daily_cap_away RENAME TO daily_cap`);
+  }
+  assert.equal(mails.length, 0);
+});
+
+await test("asking for links: a daily cap over all addresses; 80% alerts the owner, reached: the page says to use Google or Microsoft (and the owner is told)", async () => {
+  const cap = DAILY_CAPS.signin_email;
+  const today = new Date().toISOString().slice(0, 10);
+  // Just under 80%: this one makes 80%: the alert, and the link
+  freshLimits();
+  mails.length = 0;
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'signin_email', ?)`).run(today, Math.ceil(cap * 0.8) - 1);
+  assert.equal((await ask("fresh@example.com", "203.0.113.41")).status, 200);
+  assert.equal(mailsTo("fresh@example.com"), 1);
+  assert.deepEqual(mails.filter((m) => m.to === "jan@example.com").map((m) => m.subject), ["Sign-in emails: 80% of today's cap"]);
+  // Once per 6 hours
+  rateHits.clear();
+  await ask("fresh@example.com", "203.0.113.42");
+  assert.equal(mails.filter((m) => m.to === "jan@example.com").length, 1);
+  // Reached
+  freshLimits();
+  mails.length = 0;
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'signin_email', ?)`).run(today, cap);
+  const full = await ask("fresh@example.com", "203.0.113.43");
+  assert.equal(full.status, 503);
+  assert.match(await full.text(), /Sign-in emails are paused until tomorrow\. Use Google or Microsoft\./);
+  assert.equal(mailsTo("fresh@example.com"), 0);
+  assert.deepEqual(mails.filter((m) => m.to === "jan@example.com").map((m) => m.subject), ["Sign-in emails: the daily cap is reached"]);
+  freshLimits();
+});
+
+await test("an emailed link carries only an allowed next: an OAuth consent asked for becomes the dashboard, in the email and when the link is opened with another", async () => {
+  freshLimits();
+  mails.length = 0;
+  const consent = "/oauth/authorize?client_id=evil&redirect_uri=https%3A%2F%2Fevil.example&state=x";
+  await post("/sign-in", `via=email&email=fresh%40example.com&next=${encodeURIComponent(consent)}`);
+  const link = linkIn(mails[0].text)!;
+  assert.ok(link.endsWith("&next=%2Fdashboard"), link);
+  const raw = new URL(link).searchParams.get("token")!;
+  // A link edited to carry the consent: the dashboard all the same
+  const page = await (await call(`${ORIGIN}/sign-in/link?token=${raw}&next=${encodeURIComponent(consent)}`)).text();
+  assert.match(page, /<input type="hidden" name="next" value="\/dashboard">/);
+  const res = await post("/sign-in/link", `token=${raw}&next=${encodeURIComponent(consent)}`);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), ORIGIN + "/dashboard");
+  // An invite: kept
+  mails.length = 0;
+  freshLimits();
+  const invite = "/invite/opiv_" + "c".repeat(43);
+  await post("/sign-in", `via=email&email=fresh%40example.com&next=${encodeURIComponent(invite)}`);
+  assert.ok(linkIn(mails[0].text)!.endsWith("&next=" + encodeURIComponent(invite)));
+});
+
+// ---------- How a session started ----------
+
+await test("a sign-in whose method can't be stored fails: no session left, no cookie (emailed link and Microsoft)", async () => {
+  freshLimits();
+  mails.length = 0;
+  await post("/sign-in", "via=email&email=marked%40example.com&next=%2Fdashboard");
+  const raw = new URL(linkIn(mails[0].text)!).searchParams.get("token")!;
+  const sessions = () => q(`SELECT COUNT(*) AS n FROM session`)[0].n;
+  main.exec(`CREATE TRIGGER no_mark BEFORE UPDATE OF sign_in ON session BEGIN SELECT RAISE(ABORT, 'D1 down'); END`);
+  try {
+    const n = sessions();
+    const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard`);
+    assert.equal(sessionTokenOf(res), null, "no cookie");
+    assert.equal(sessions(), n, "no session row");
+    const ms = await msCallback(await msStart(), (nonce) => ({ nonce, email: "unmarked@outlook.example", oid: "oid-unmarked" }));
+    assert.equal(sessionTokenOf(ms), null, "no cookie");
+    assert.equal(sessions(), n, "no session row");
+  } finally {
+    main.exec(`DROP TRIGGER no_mark`);
+  }
 });
 
 // ---------- The admin pages: Google only ----------
 
-await test("admin: only a Google session of an admin (or one from before sessions said how); a Microsoft or emailed-link session goes to Google", async () => {
+await test("admin: only a session that started with Google; one from before sessions said how (NULL), Microsoft's or an emailed link's goes to Google", async () => {
   const g = await sessionCookie("u9", "google");
   const legacy = await sessionCookie("u9", null);
   const ms = await sessionCookie("u9", "microsoft");
   const link = await sessionCookie("u9", "email-link");
   assert.equal(await googleSession(DB, g.id), true);
-  assert.equal(await googleSession(DB, legacy.id), true);
+  assert.equal(await googleSession(DB, legacy.id), false, "NULL: sign in with Google once more");
   assert.equal(await googleSession(DB, ms.id), false);
   assert.equal(await googleSession(DB, link.id), false);
   assert.equal(await googleSession(DB, "nope"), false);
   const page = await call(ORIGIN + "/admin/access", { headers: { cookie: g.cookie } });
   assert.equal(page.status, 200, "Google: the passkey page");
-  for (const s of [ms, link]) {
+  for (const s of [legacy, ms, link]) {
     const res = await call(ORIGIN + "/admin/access", { headers: { cookie: s.cookie } });
     assert.equal(res.status, 302);
     assert.equal(new URL(res.headers.get("location")!).host, "accounts.google.com", "on to Google, never the sign-in page");

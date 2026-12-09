@@ -83,20 +83,21 @@ async function googleAdmin(request: Request, env: Env, auth: Auth) {
   if (!session) return null;
   const email = (session.user.email || "").toLowerCase();
   if (!adminEmails(env).includes(email)) return null;
-  // Google sessions only (session.sign_in, migration 0105; NULL: from
-  // before it): not Microsoft's, not an emailed link's. Unreadable: no
+  // Google sessions only (session.sign_in, migration 0105): not
+  // Microsoft's, not an emailed link's, not one from before 0105 (NULL: an
+  // admin signs in with Google once more). Unreadable: no
   return (await googleSession(env.DB, session.session.id)) ? { userId: session.user.id, email } : null;
 }
 
-/** Whether this sign-in session started with Google (or before sessions
- *  said how: NULL). A failed read: false. */
+/** Whether this sign-in session started with Google (session.sign_in).
+ *  NULL (from before sessions said how) or a failed read: false. */
 export async function googleSession(db: D1Database, sessionId: string): Promise<boolean> {
   const row = await db
     .prepare(`SELECT sign_in AS s FROM "session" WHERE id = ?`)
     .bind(sessionId)
     .first<{ s: string | null }>()
     .catch(() => undefined);
-  return !!row && (row.s === null || row.s === "google");
+  return !!row && row.s === "google";
 }
 
 /** The bearer token of a device login: derived from the device code and our

@@ -24,11 +24,23 @@
 // - an account that signs in with Google or Microsoft is never opened by a
 //   link (the mailbox alone would skip that provider's 2-step checks): the
 //   email says which to use instead, and the link page refuses (unused).
-// Asking for a link: SIGNIN_RATE (a rate limiting binding, 5 a minute) per
-// IP and per address, then daily caps in D1 per IP and per address; the
-// page answers the same whether the address has an account or not.
+// - where it goes after: only a few pages (linkNext: the dashboard, the
+//   account, an invite, a transfer), never an OAuth consent or any other
+//   page a link someone else asked for could carry you to; an OAuth
+//   connection starts again from the AI app, signed in.
+// Asking for a link (all counted by IP, an IPv6 address by its /64; the
+// keys hashed): SIGNIN_RATE (a rate limiting binding, 5 a minute) per IP
+// and per address from that IP; a day, per IP and per address from that
+// IP (429: these count only the asker's own tries, so nobody else can use
+// up an address's), then in all (DAILY_CAPS.signin_email; 80% alerts the
+// owner). The limiter fails closed. Then the page answers at once, the
+// same for every address: whether it has an account, the link and the
+// email happen after (waitUntil), so neither the answer nor its time
+// tells. Per address over all IPs, SIGN_IN_EMAILS_PER_ADDRESS_DAY only
+// stops sending (the same page).
 import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signsInWithGoogle, type Auth } from "./auth";
-import { reserveDailyLimit } from "./caps";
+import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
+import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
 import { withFirstTouch } from "./signup-source";
@@ -38,10 +50,13 @@ import { CONSENT_HEADERS, signInPageHTML, teamPageHTML } from "../mcp/pages/mcp-
 
 export const SIGN_IN_PATH = "/sign-in";
 export const SIGN_IN_LINK_PATH = "/sign-in/link";
-/** Sign-in links (or "use Google" emails) one address gets a day from the sign-in page */
-export const SIGN_IN_EMAILS_PER_ADDRESS_DAY = 5;
-/** ... and one IP asks for a day, over all addresses */
+/** Sign-in emails (a link, or "use Google") one IP (IPv6: its /64) asks
+ *  for one address a day; more: 429, to that IP only */
+export const SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY = 5;
+/** ... one IP asks for a day, over all addresses */
 export const SIGN_IN_EMAILS_PER_IP_DAY = 20;
+/** ... one address gets a day, over all IPs; more: not sent, the same page */
+export const SIGN_IN_EMAILS_PER_ADDRESS_DAY = 20;
 const EMAIL = /^[^\s@<>(),;:"\[\]]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
 const HOME = "/dashboard";
 
@@ -55,11 +70,33 @@ export function safeNext(raw: string | null | undefined, origin: string): string
   if (!s.startsWith("/") || s.startsWith("//") || s.length > 4000 || /[\\\u0000-\u001f\u007f]/.test(s)) return HOME;
   try {
     const u = new URL(s, origin);
-    if (u.origin !== origin || u.pathname === SIGN_IN_PATH || u.pathname.startsWith(SIGN_IN_PATH + "/") || u.pathname.startsWith("/sign-out")) return HOME;
+    // After parsing too: dot segments can make "//" ("/.//evil.example",
+    // "/a/..//", "/%2e//"), which a browser takes as another host
+    if (u.origin !== origin || u.pathname.startsWith("//") || u.pathname === SIGN_IN_PATH || u.pathname.startsWith(SIGN_IN_PATH + "/") || u.pathname.startsWith("/sign-out")) return HOME;
     return u.pathname + u.search;
   } catch {
     return HOME;
   }
+}
+
+/** Where an emailed link may go after signing in: the dashboard (a
+ *  company's page), the account, an invite or a transfer, without a query;
+ *  anything else (an OAuth consent, an approval) is the dashboard. */
+const LINK_NEXT = [/^\/dashboard(?:\/[A-Za-z0-9_-]{1,80}){0,2}$/, /^\/account$/, /^\/invite\/opiv_[A-Za-z0-9_-]{43}$/, /^\/transfer\/opxf_[A-Za-z0-9_-]{43}$/];
+export function linkNext(raw: string | null | undefined, origin: string): string {
+  const next = safeNext(raw, origin);
+  return LINK_NEXT.some((re) => re.test(next)) ? next : HOME;
+}
+
+/** The key an IP is counted by: an IPv6 address by its /64 */
+export function ipPrefix(ip: string): string {
+  const v = ip.trim().toLowerCase().split("%")[0];
+  if (!v.includes(":")) return v;
+  const [head, tail] = v.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const full = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "") || "0").join(":") + "::/64";
 }
 
 /** A signed-out visitor of `next` (a path here): on to the sign-in page,
@@ -87,7 +124,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   const form = m === "POST" ? await readForm(request) : null;
   const next = safeNext(form ? form.get("next") : url.searchParams.get("next"), url.origin);
   const again = { label: "Sign in", action: SIGN_IN_PATH, fields: { next } };
-  if (p === SIGN_IN_LINK_PATH) return emailLinkPage(request, env, ctx, url, auth, form, next, again);
+  if (p === SIGN_IN_LINK_PATH) return emailLinkPage(request, env, ctx, url, auth, form, linkNext(next, url.origin), again);
 
   // --- The page ---
   if (m !== "POST") {
@@ -109,7 +146,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   if (via === "email") {
     const email = String(form?.get("email") || "").trim().toLowerCase();
     if (!EMAIL.test(email)) return new Response(signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error: "That isn't an email address.", email: email.slice(0, 254) }), { status: 400, headers: CONSENT_HEADERS });
-    return sendSignInEmail(request, env, url, email, next);
+    return sendSignInEmail(request, env, ctx, url, email, next);
   }
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
 }
@@ -119,21 +156,55 @@ async function readForm(request: Request): Promise<URLSearchParams> {
   return new URLSearchParams(body.length <= 8000 ? body : "");
 }
 
-/** "Email me a link": the rate limits, then one email to that address: a
- *  sign-in link, or (its account signs in with Google or Microsoft) which
- *  to use. The page says the same either way. */
-async function sendSignInEmail(request: Request, env: Env, url: URL, email: string, next: string): Promise<Response> {
-  const sentPage = () => pageOf("Check your email", `We emailed ${email} how to sign in. A link works ${EMAIL_LINK_MINUTES} minutes, once.`);
-  const ip = request.headers.get("cf-connecting-ip") || "unknown";
-  const ipKey = (await sha256Hex("signin-ip:" + ip)).slice(0, 32);
-  const toKey = (await sha256Hex("signin-to:" + email)).slice(0, 32);
-  // A burst, per IP first (it doesn't use up the address's), then per address
-  const burst = async (key: string) => !env.SIGNIN_RATE || (await env.SIGNIN_RATE.limit({ key }).catch(() => ({ success: true }))).success;
-  if (!(await burst("ip:" + ipKey)) || !(await burst("to:" + toKey))) return pageOf("Too many tries", "Wait a minute, then try again.", 429);
-  // A day (D1; both keys hashed: no address or IP stored)
-  const day = (await reserveDailyLimit(env.DB, `signin_link_ip:${ipKey}`, SIGN_IN_EMAILS_PER_IP_DAY)) && (await reserveDailyLimit(env.DB, `signin_link_to:${toKey}`, SIGN_IN_EMAILS_PER_ADDRESS_DAY));
+/** "Email me a link": the asker's limits, then the same page at once; the
+ *  email (a sign-in link, or, when its account signs in with Google or
+ *  Microsoft, which to use) goes out after the answer (waitUntil). */
+async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, email: string, next: string): Promise<Response> {
+  const ip = ipPrefix(request.headers.get("cf-connecting-ip") || "unknown");
+  const hash = async (s: string) => (await sha256Hex(s)).slice(0, 32);
+  const ipKey = await hash("signin-ip:" + ip);
+  const pairKey = await hash(`signin-to-from:${email}|${ip}`);
+  const toKey = await hash("signin-to:" + email);
+  // A burst (the binding; none, or an error: refused)
+  const burst = async (key: string) => {
+    if (!env.SIGNIN_RATE) return false;
+    try {
+      return (await env.SIGNIN_RATE.limit({ key })).success === true;
+    } catch (e) {
+      console.log("sign-in rate limit failed", String(e).slice(0, 120));
+      return false;
+    }
+  };
+  if (!(await burst("ip:" + ipKey)) || !(await burst("pair:" + pairKey))) return pageOf("Too many tries", "Wait a minute, then try again.", 429);
+  // A day, the asker's own tries (D1 fails: refused)
+  const day = (await reserveDailyLimit(env.DB, `signin_link_ip:${ipKey}`, SIGN_IN_EMAILS_PER_IP_DAY)) && (await reserveDailyLimit(env.DB, `signin_link_pair:${pairKey}`, SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY));
   if (!day) return pageOf("Too many emails", "Use the newest email, or try again tomorrow.", 429);
+  // In all
+  const cap = DAILY_CAPS.signin_email;
+  if (!(await reserveDailyLimit(env.DB, "signin_email", cap))) {
+    ctx.waitUntil(
+      alertOwner(env, "signin_email_cap", "Sign-in emails: the daily cap is reached", `<p>All ${cap} sign-in emails for today went out; the sign-in page says to use Google or Microsoft until tomorrow (UTC). Raise DAILY_CAPS.signin_email (src/platform/caps.ts) if this is real use.</p>`).catch(() => false)
+    );
+    return pageOf("Can't email now", "Sign-in emails are paused until tomorrow. Use Google or Microsoft.", 503, { button: { label: "Sign in", action: SIGN_IN_PATH, fields: { next } } });
+  }
+  ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin)).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
+  return pageOf("Check your email", `We emailed ${email} how to sign in. A link works ${EMAIL_LINK_MINUTES} minutes, once.`);
+}
 
+/** After the answer: the address's own daily limit (over it: nothing
+ *  sent), the 80% alert, then the email. */
+async function emailSignIn(env: Env, url: URL, email: string, toKey: string, next: string): Promise<void> {
+  if (!(await reserveDailyLimit(env.DB, `signin_link_to:${toKey}`, SIGN_IN_EMAILS_PER_ADDRESS_DAY))) return;
+  const cap = DAILY_CAPS.signin_email;
+  const used = Number(
+    await env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = 'signin_email'`)
+      .bind(capDay())
+      .first<number>("n")
+      .catch(() => 0)
+  );
+  if (used >= Math.ceil(cap * 0.8)) {
+    await alertOwner(env, "signin_email_80", "Sign-in emails: 80% of today's cap", `<p>${used} of ${cap} sign-in emails for today went out. At ${cap} the sign-in page says to use Google or Microsoft until tomorrow (UTC). Raise DAILY_CAPS.signin_email (src/platform/caps.ts) if this is real use.</p>`).catch(() => false);
+  }
   // The links on the brand's own site (authBaseURL: a fixed host, never the request's)
   const { baseURL: base, brand } = authBaseURL(env, url);
   const providers = await providerWords(env.DB, email);
@@ -145,7 +216,7 @@ async function sendSignInEmail(request: Request, env: Env, url: URL, email: stri
     await emailLinkAuth(env, url, (t) => (minted = t))
       .api.signInMagicLink({ body: { email }, headers: new Headers() })
       .catch((e: unknown) => console.log("sign-in link not made", String((e as Error)?.message || e).slice(0, 120)));
-    if (!minted) return pageOf("Not sent", "The email didn't go out. Try again in a minute.", 503);
+    if (!minted) return;
     text = [`Sign in as ${email}:`, `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}`, "", `The link works ${EMAIL_LINK_MINUTES} minutes, once.`];
   }
   const sent = await sendMail(env.RESEND_API_KEY, {
@@ -154,8 +225,7 @@ async function sendSignInEmail(request: Request, env: Env, url: URL, email: stri
     text: ["Hi,", "", ...text, "", "Didn't ask for it? Ignore this email.", "", "OpenPolsia"].join("\n"),
     brand
   }).catch(() => false);
-  if (!sent) return pageOf("Not sent", "The email didn't go out. Try again in a minute.", 503);
-  return sentPage();
+  if (!sent) console.log("sign-in email not sent");
 }
 
 /** The emailed link: GET shows whom it signs in (nothing used); the

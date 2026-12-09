@@ -138,8 +138,8 @@ function authOptions(env: Env, url?: URL | null, via?: SignInMethod) {
         }
       },
       // A sign-in: how it started (session.sign_in: the admin pages take
-      // only Google's, admin.ts; a session of another kind that can't be
-      // marked ends at once); the country, for a user from before it was
+      // only Google's, admin.ts; a session that can't be marked ends at
+      // once); the country, for a user from before it was
       // stored (founder-country.ts; first seen wins, so this changes
       // nothing later); with Google, the account's picture now (never
       // fails it)
@@ -152,7 +152,12 @@ function authOptions(env: Env, url?: URL | null, via?: SignInMethod) {
                 .run()
                 .then(() => true)
                 .catch((e) => (console.log("session sign-in not stored", String(e).slice(0, 120)), false));
-              if (!marked && signIn !== "google") await env.DB.prepare(`DELETE FROM "session" WHERE id = ?`).bind(session.id).run().catch(() => null);
+              if (!marked) {
+                // Unmarked, it would count as no method at all: it ends at
+                // once, and the sign-in fails (no cookie)
+                await env.DB.prepare(`DELETE FROM "session" WHERE id = ?`).bind(session.id).run().catch(() => null);
+                throw new Error("session sign-in not stored");
+              }
             }
             await recordCountry(env.DB, session.userId, ctx?.request);
             if (googlePicture !== undefined) {
