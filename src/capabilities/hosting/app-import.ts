@@ -31,6 +31,10 @@ export const IMPORT_LIMITS = {
   kvKeys: 1000,
   /** Keys per bulk get (Cloudflare's limit) */
   bulkKeys: 100,
+  /** KV keys per page from the move kit: a job's step copies a whole page,
+   *  and big values (350 keys of ~300 KB) made one page more than a step
+   *  can do, so the step was stopped every time and the job never moved */
+  kitKvKeys: 50,
   /** Entries per write to the namespace's object */
   writeBatch: 100,
   /** R2 objects per call (each streamed; a file holds at most 100 MB) */
@@ -520,12 +524,12 @@ export async function kitKvProbe(o: { base: string; token: string; binding: stri
 }
 
 /** One page of the old worker's KV namespace (its binding), by the kit:
- *  up to 1,000 keys with their values (bytes kept), metadata and
+ *  up to kitKvKeys keys with their values (bytes kept), metadata and
  *  expiration, keys expiring within a minute left out; then written. */
 export async function importKvFromKit(o: { base: string; token: string; binding: string; cursor?: string | null; write: (entries: KvEntry[]) => Promise<void>; now?: number }): Promise<{ imported: number; skipped: number; cursor: string | null; calls: number }> {
   const now = o.now ?? Math.floor(Date.now() / 1000);
   let calls = 1;
-  const page = await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "list", cursor: o.cursor || undefined });
+  const page = await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "list", limit: IMPORT_LIMITS.kitKvKeys, cursor: o.cursor || undefined });
   const keys: { name: string; expiration: number | null; metadata: unknown }[] = (Array.isArray(page.keys) ? page.keys : []).filter((k: any) => k && typeof k.name === "string");
   let skipped = 0;
   const live = keys.filter((k) => {
