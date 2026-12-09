@@ -7048,8 +7048,10 @@ export class CompanyApps {
         const target = await kit();
         const port = await this.doImportPort(a, env, v, found.cls, r.binding, target.base, target.token, companyId);
         const listName = params.listTokenSecret || "CLOUDFLARE_IMPORT_TOKEN";
+        // A retry: every failed object of the earlier job, a page at a time
         const keys = params.retryOf
-          ? retryRows(null, IMPORT_JOB_LIMITS.doNames).map((x) => x.item)
+          ? (at: number, n: number) =>
+              ([...this.sql.exec("SELECT item FROM app_import_failed WHERE job = ? ORDER BY rowid LIMIT ? OFFSET ?", params.retryOf!, n, at)] as { item: string }[]).map((x) => x.item)
           : params.objects?.length
             ? params.objects.map((n) => refKey({ name: n }))
             : null;

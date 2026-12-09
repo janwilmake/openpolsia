@@ -361,7 +361,7 @@ export async function r2Step(o: {
         return;
       }
       // A stalled or endless body is cut (then tried again)
-      got = { ...got, body: guardedBody(got.body) };
+      got = { ...got, size: got.size || x.size, body: guardedBody(got.body) };
       try {
         await o.put(x.key, got);
       } catch (e) {
@@ -433,7 +433,7 @@ export async function doStep(o: {
   budget: StepBudget;
   /** The refs to import (refKey: names given, or a retry's failed ones),
    *  or null: Cloudflare's listing */
-  keys: string[] | null;
+  keys: string[] | ((at: number, n: number) => string[]) | null;
   /** One page of Cloudflare's listing (ids with data); namespace: its id
    *  once found (kept, so the next pages don't look it up again) */
   list: (cursor: string | null, namespace: string | undefined) => Promise<{ ids: string[]; empty: number; cursor: string | null; namespace: string; calls: number }>;
@@ -487,10 +487,11 @@ export async function doStep(o: {
       }
       if (o.keys) {
         const at = s.nameIndex || 0;
-        const part = o.keys.slice(at, at + 200);
+        // A list, or pages of it (a retry's failed objects, all of them)
+        const part = typeof o.keys === "function" ? o.keys(at, 200) : o.keys.slice(at, at + 200);
         s.nameIndex = at + part.length;
         s.page = part;
-        if (s.nameIndex >= o.keys.length) s.listed = true;
+        if (typeof o.keys === "function" ? part.length < 200 : s.nameIndex >= o.keys.length) s.listed = true;
         if (!record({ ...zeroCounts(), listed: part.length }, [])) return { add: total, finished: false };
       } else {
         const r = await o.list(s.cursor, s.namespace);

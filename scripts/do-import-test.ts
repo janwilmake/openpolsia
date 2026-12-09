@@ -1502,5 +1502,43 @@ await test("importAppData durable-object bulk: the company's storage full (the b
   }
 });
 
+await test("importAppData durable-object bulk: retryFailed takes every failed object of the job, a page at a time (more than one page)", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const names = Array.from({ length: 230 }, (_, i) => `f${i}`);
+    for (const n of names) w.rooms.byName(n).storage.kv.set("x", n);
+    const withKit = globalThis.fetch;
+    let broken = true;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const req = new Request(input, init);
+      if (broken && new URL(req.url).origin === OLD) {
+        // Each object's own error (500 with the kit's JSON): it fails, the run goes on
+        return Response.json({ ok: false, error: "nope" }, { status: 500, headers: { "x-firmkit-move-version": "1.2.0" } });
+      }
+      return withKit(input, init);
+    }) as typeof fetch;
+    try {
+      await t.c.apps.importAppData({ ...base, bulk: true, objects: names });
+      await runJobs(t.c.apps, 500);
+      let job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.failed], ["done-with-failures", 230], JSON.stringify(job).slice(0, 300));
+      broken = false;
+      const again = (await t.c.apps.importAppData({ app: "rooms", env: "preview", binding: "ROOMS", retryFailed: true })) as any;
+      assert.deepEqual([again.started, again.retrying], [true, 230], JSON.stringify(again));
+      await runJobs(t.c.apps, 500);
+      job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.done, job.failed, job.listed], ["done", 230, 0, 230], JSON.stringify(job).slice(0, 300));
+      assert.deepEqual((await t.room("name=f229")).kv, { x: "f229" });
+    } finally {
+      globalThis.fetch = withKit;
+    }
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
