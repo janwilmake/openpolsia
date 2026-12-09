@@ -308,10 +308,18 @@ export function mcpDashboardTools(ctx: ToolContext) {
       description:
         "The domain page for one of the company's own domains, as text: each address on it (app, live or not, what is wrong), the records to add at the domain's provider (steps), what DNS shows now, the bare domain, \"*\" and email on it, and a Connect with Cloudflare link when the domain is at Cloudflare. Use it after setupDomain and whenever the founder asks how to connect a domain or why it isn't live.",
       inputSchema: z.object({
-        domain: z.string().describe("e.g. example.com or www.example.com"),
+        domain: z.string().optional().describe("e.g. example.com or www.example.com; leave out when the company has one domain"),
         share: z.boolean().default(false).describe("Also a link with only the steps, for whoever manages the domain")
       }),
-      execute: async ({ domain, share }) => (ctx.env ? stepsOf(ctx, domain, share) : noEnv)
+      execute: async ({ domain, share }) => {
+        if (!ctx.env) return noEnv;
+        if (domain) return stepsOf(ctx, domain, share);
+        // No domain: the company's only one, else which ones it has
+        const { results } = await ctx.db.prepare(`SELECT DISTINCT COALESCE(zone, hostname) AS d FROM custom_domain WHERE company_id = ? ORDER BY 1 LIMIT 20`).bind(ctx.companyId).all<{ d: string }>();
+        const zones = (results || []).map((r) => r.d);
+        if (zones.length === 1) return stepsOf(ctx, zones[0], share);
+        return { error: zones.length ? `Pass domain: one of ${zones.join(", ")}.` : "This company has no domain yet: setupDomain connects one." };
+      }
     }),
 
     setupDomain: tool({

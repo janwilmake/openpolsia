@@ -44,6 +44,8 @@ export const ADS = {
   /** A campaign's daily budget at the network (USD) */
   minDailyUsd: 1,
   maxDailyUsd: 200,
+  /** Up to this daily budget (USD) a campaign lets the network's AI pick the audience by default: Google Performance Max, Meta Advantage+ */
+  automatedMaxDailyUsd: 50,
   /** A campaign's total cap: the most the wallet pays for it, fee included (USD) */
   minTotalUsd: 10,
   maxTotalUsd: 2000,

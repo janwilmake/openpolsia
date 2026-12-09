@@ -24,7 +24,7 @@
 // or ScopedFiles (the files' quota and daily limits); nothing is deleted.
 // No platform imports beyond the move kit's constants, so tests can fake fetch.
 
-import { KitWithoutMany, MOVE_KIT_MAJOR, MOVE_KIT_STORE_MINOR, MOVE_KIT_VERSION_HEADER, moveKitHasMany, moveKitStoreError } from "./move-kit";
+import { KitWithoutMany, MOVE_KIT_MAJOR, MOVE_KIT_STORE_MINOR, MOVE_KIT_VERSION_HEADER, moveKitHasMany, moveKitIs15, moveKitStoreError } from "./move-kit";
 
 export const IMPORT_LIMITS = {
   /** KV keys per call (one list page of Cloudflare's API) */
@@ -35,6 +35,17 @@ export const IMPORT_LIMITS = {
    *  and big values (350 keys of ~300 KB) made one page more than a step
    *  can do, so the step was stopped every time and the job never moved */
   kitKvKeys: 50,
+  /** Kit 1.5: a KV value larger than this isn't in a get answer but comes
+   *  by itself as a stream, in parts of this size (KV_LIMITS.chunk), so a
+   *  value of 20 MB never sits in memory whole; a get answer at most
+   *  kitKvAnswer; parts per stage call */
+  kitKvInline: 1_000_000,
+  kitKvAnswer: 4_000_000,
+  kitKvPartsPerCall: 4,
+  /** A KV page stops after a large value past these (a job's step has
+   *  20 s), and goes on from there in the next step */
+  kitKvPageBytes: 100_000_000,
+  kitKvPageMs: 10_000,
   /** Entries per write to the namespace's object */
   writeBatch: 100,
   /** R2 objects per call (each streamed; a file holds at most 100 MB) */
@@ -523,15 +534,92 @@ export async function kitKvProbe(o: { base: string; token: string; binding: stri
   await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "list", limit: 1 });
 }
 
+/** A value too large for a KV value here (KV_LIMITS.valueBytes, as on
+ *  Cloudflare): never copied, listed as failed with why */
+export class KvValueTooLarge extends Error {}
+
+/** One large KV value streamed into the namespace's object a part at a
+ *  time (stage, then commit; kit 1.5): `chunk` bytes a part, `perCall`
+ *  parts a call, never the whole value in memory. More than `max` bytes:
+ *  KvValueTooLarge (what was staged is dropped by the next upload or the
+ *  object's sweep). Its size. */
+export async function stageKvValue(o: { body: ReadableStream<Uint8Array>; chunk: number; perCall: number; max: number; stage: (n: number, parts: Uint8Array[]) => Promise<void>; commit: (size: number) => Promise<void> }): Promise<number> {
+  const reader = o.body.getReader();
+  let part = new Uint8Array(o.chunk);
+  let fill = 0;
+  let parts: Uint8Array[] = [];
+  let n = 0;
+  let total = 0;
+  const send = async () => {
+    if (!parts.length) return;
+    await o.stage(n, parts);
+    n += parts.length;
+    parts = [];
+  };
+  try {
+    for (;;) {
+      const r = await reader.read();
+      if (r.done) break;
+      let c = r.value as Uint8Array;
+      total += c.byteLength;
+      if (total > o.max) throw new KvValueTooLarge(`its value is more than ${Math.floor(o.max / 1048576)} MiB, more than a KV value may hold (here as on Cloudflare): not copied.`);
+      while (c.byteLength) {
+        const take = Math.min(c.byteLength, o.chunk - fill);
+        part.set(c.subarray(0, take), fill);
+        fill += take;
+        c = c.subarray(take);
+        if (fill === o.chunk) {
+          parts.push(part);
+          part = new Uint8Array(o.chunk);
+          fill = 0;
+          if (parts.length >= o.perCall) await send();
+        }
+      }
+    }
+  } catch (e) {
+    reader.cancel().catch(() => {});
+    throw e;
+  }
+  // The last part (an empty value: one empty part)
+  if (fill || (!parts.length && n === 0)) parts.push(part.subarray(0, fill));
+  await send();
+  await o.commit(total);
+  return total;
+}
+
 /** One page of the old worker's KV namespace (its binding), by the kit:
  *  up to kitKvKeys keys with their values (bytes kept), metadata and
- *  expiration, keys expiring within a minute left out; then written. */
-export async function importKvFromKit(o: { base: string; token: string; binding: string; cursor?: string | null; write: (entries: KvEntry[]) => Promise<void>; now?: number }): Promise<{ imported: number; skipped: number; cursor: string | null; calls: number }> {
+ *  expiration, keys expiring within a minute left out; then written.
+ *  Kit 1.5 with writeLarge: values over kitKvInline come one by one as a
+ *  stream (writeLarge), never in a page's answer; one over the KV limit is
+ *  listed in failed. A page past kitKvPageBytes or kitKvPageMs stops after
+ *  a key: `after` is that key, and the same cursor with it goes on there. */
+export async function importKvFromKit(o: {
+  base: string;
+  token: string;
+  binding: string;
+  cursor?: string | null;
+  /** The page's last key done (a page stopped early) */
+  after?: string | null;
+  write: (entries: KvEntry[]) => Promise<void>;
+  writeLarge?: (key: string, body: ReadableStream<Uint8Array>, expiration: number | null, metadata: string | null) => Promise<number>;
+  now?: number;
+}): Promise<{ imported: number; skipped: number; cursor: string | null; after?: string; calls: number; failed: { item: string; error: string }[] }> {
   const now = o.now ?? Math.floor(Date.now() / 1000);
+  const started = Date.now();
   let calls = 1;
-  const page = await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "list", limit: IMPORT_LIMITS.kitKvKeys, cursor: o.cursor || undefined });
-  const keys: { name: string; expiration: number | null; metadata: unknown }[] = (Array.isArray(page.keys) ? page.keys : []).filter((k: any) => k && typeof k.name === "string");
+  const listed = await kitFetch(o.base, o.token, "kv", { binding: o.binding, op: "list", limit: IMPORT_LIMITS.kitKvKeys, cursor: o.cursor || undefined });
+  const v15 = moveKitIs15(listed.headers.get(MOVE_KIT_VERSION_HEADER)) && !!o.writeLarge;
+  let page: any = null;
+  try {
+    page = await listed.json();
+  } catch {}
+  if (!page || page.ok !== true) throw new RetryLater(`The old worker's kv list: ${String(page?.error || `HTTP ${listed.status}`).slice(0, 300)}`);
+  const all: { name: string; expiration: number | null; metadata: unknown }[] = (Array.isArray(page.keys) ? page.keys : []).filter((k: any) => k && typeof k.name === "string");
+  // A page stopped early: on after its last key done (not found: all again, puts replace)
+  const keys = o.after == null ? all : all.slice(all.findIndex((k) => k.name === o.after) + 1);
   let skipped = 0;
+  const failed: { item: string; error: string }[] = [];
   const live = keys.filter((k) => {
     const ok = !(typeof k.expiration === "number" && k.expiration < now + 60);
     if (!ok) skipped++;
@@ -539,6 +627,8 @@ export async function importKvFromKit(o: { base: string; token: string; binding:
   });
   const byName = new Map(live.map((k) => [k.name, k]));
   let imported = 0;
+  let bytes = 0;
+  const metaOf = (m: unknown) => (m === null || m === undefined ? null : JSON.stringify(m));
   // Each answer's values written before the next is asked (a page's
   // values together could be far more than an object's memory)
   const write = async (entries: KvEntry[]) => {
@@ -548,29 +638,82 @@ export async function importKvFromKit(o: { base: string; token: string; binding:
     }
     imported += entries.length;
   };
+  const large = async (k: { name: string; expiration: number | null; metadata: unknown }) => {
+    calls++;
+    const res = await kitFetch(o.base, o.token, "kv", { binding: o.binding, op: "value", key: k.name }, true);
+    if (res.status === 410) {
+      res.body?.cancel().catch(() => {});
+      skipped++;
+      return;
+    }
+    if (res.status !== 200 || !res.body) {
+      let j: any = null;
+      try {
+        j = await res.json();
+      } catch {}
+      throw new RetryLater(`The old worker's kv value: ${String(j?.error || `HTTP ${res.status}`).slice(0, 300)}`);
+    }
+    let meta: unknown = k.metadata;
+    try {
+      const h = JSON.parse(decodeURIComponent(res.headers.get("x-firmkit-kv-value") || "%7B%7D"));
+      if (h && "metadata" in h) meta = h.metadata;
+    } catch {}
+    try {
+      const n = await o.writeLarge!(k.name, res.body, typeof k.expiration === "number" ? k.expiration : null, metaOf(meta));
+      bytes += n;
+      imported++;
+      // Its parts and commit
+      calls += Math.ceil(n / (IMPORT_LIMITS.kitKvInline * IMPORT_LIMITS.kitKvPartsPerCall)) + 1;
+    } catch (e) {
+      if (!(e instanceof KvValueTooLarge)) throw e;
+      failed.push({ item: k.name, error: e.message });
+    }
+  };
+  const full = () => bytes >= IMPORT_LIMITS.kitKvPageBytes || Date.now() - started >= IMPORT_LIMITS.kitKvPageMs;
   for (let i = 0; i < live.length; i += IMPORT_LIMITS.bulkKeys) {
     let ask = live.slice(i, i + IMPORT_LIMITS.bulkKeys).map((k) => k.name);
     // The kit answers a few MB at a time and names the rest
     for (let rounds = 0; ask.length && rounds < 200; rounds++) {
       calls++;
-      const j = await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "get", keys: ask });
+      const j = await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "get", keys: ask, ...(v15 ? { maxValue: IMPORT_LIMITS.kitKvInline, maxBytes: IMPORT_LIMITS.kitKvAnswer } : {}) });
       const entries: KvEntry[] = [];
+      const big: string[] = [];
       for (const v of Array.isArray(j.values) ? j.values : []) {
         const k = byName.get(v?.key);
         if (!k) continue;
+        if (v.big === true && v15) {
+          big.push(k.name);
+          continue;
+        }
         // Deleted since the listing
         if (v.value === null || typeof v.value !== "string") {
           skipped++;
           continue;
         }
-        const meta = v.metadata ?? k.metadata;
-        entries.push([k.name, Uint8Array.from(atob(v.value), (c) => c.charCodeAt(0)), typeof k.expiration === "number" ? k.expiration : null, meta === null || meta === undefined ? null : JSON.stringify(meta)]);
+        const value = b64Bytes(v.value);
+        bytes += value.byteLength;
+        entries.push([k.name, value, typeof k.expiration === "number" ? k.expiration : null, metaOf(v.metadata ?? k.metadata)]);
       }
       const rest: string[] = Array.isArray(j.rest) ? j.rest.filter((x: unknown) => typeof x === "string") : [];
       if (rest.length >= ask.length) throw new RetryLater("The old worker's KV get gave no values.");
       await write(entries);
+      // The large ones in the page's order; the page may stop after one:
+      // every key before it is done (the kit answers a prefix of ask, rest
+      // is the remainder), the ones after it again later (puts replace)
+      for (const name of big) {
+        await large(byName.get(name)!);
+        if (full()) return { imported, skipped, cursor: o.cursor || null, after: name, calls, failed };
+      }
       ask = rest;
     }
   }
-  return { imported, skipped, cursor: typeof page.cursor === "string" && page.cursor ? page.cursor : null, calls };
+  return { imported, skipped, cursor: typeof page.cursor === "string" && page.cursor ? page.cursor : null, calls, failed };
+}
+
+/** base64 to bytes (a loop: no array of a char per byte) */
+function b64Bytes(s: string): Uint8Array {
+  const b = atob(s);
+  const u = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  return u;
 }

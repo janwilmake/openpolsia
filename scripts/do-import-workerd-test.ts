@@ -5,12 +5,16 @@
 // AUTOINCREMENT go through MOVE_IMPORT_OP's phases (workerd counts their
 // schema rows in rowsWritten, which must not refuse them); a CREATE that
 // writes rows, makes more than itself or makes a table from a query is
-// refused and rolled back (__createOne).
+// refused and rolled back (__createOne). Full-text tables (fts5): the kit
+// in workerd, importObjects and the phases end to end, MATCH after.
 // Run: npm run check:do-import-workerd (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
-import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
+import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, USAGE_HEADER, OBJECT_MODE_HEADER, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
 import { APP_COMPAT_DATE } from "../src/capabilities/hosting/app-serve";
+import { importObjects, checkSchema, type DoImportPort, type ObjectState } from "../src/capabilities/hosting/do-import";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 let passed = 0;
 let failed = 0;
@@ -134,6 +138,121 @@ try {
       assert.equal(r.ok, true, `${args[0]}: ${r.error}`);
     }
   });
+  await test("full-text tables (fts5): made with their shadow tables and fts5's own first rows; other virtual tables, a second statement and another name refused and rolled back", async () => {
+    await sql("vt", "CREATE TABLE t1 (x)");
+    const bad: [string[], RegExp][] = [
+      [["CREATE VIRTUAL TABLE rt USING rtree(id, x0, x1)", "table", "rt"], /only full-text tables \(fts5\)/],
+      [["CREATE VIRTUAL TABLE f1 USING fts5(a); INSERT INTO t1 VALUES (1)", "table", "f1"], /writes rows/],
+      [["CREATE VIRTUAL TABLE f2 USING fts5(a); CREATE TABLE t2 (y)", "table", "f2"], /makes just itself/],
+      [["CREATE VIRTUAL TABLE f3 USING fts5(a)", "table", "f4"], /writes rows|makes just itself/]
+    ];
+    for (const [args, why] of bad) {
+      const r = await call("vt", "createOne", args);
+      assert.equal(r.ok, false, args[0]);
+      assert.match(r.error, why, args[0]);
+    }
+    assert.deepEqual((await sql("vt", "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")).rows, [{ name: "t1" }]);
+    assert.equal((await sql("vt", "SELECT COUNT(*) AS n FROM t1")).rows[0].n, 0);
+    const ok = await call("vt", "createOne", ["CREATE VIRTUAL TABLE \"my docs\" USING fts5(a, b, tokenize = 'porter')", "table", "my docs"]);
+    assert.equal(ok.ok, true, ok.error);
+  });
+
+  await test("full-text tables end to end (kit 1.5 in workerd -> importObjects -> MOVE_IMPORT_OP in workerd): fts5 with its text and one with external content, indexed again; MATCH finds the same rows; a trigger keeps it going; imported again over itself", async () => {
+    const KIT = readFileSync(join(process.env.OP_ROOT || ".", "packages/firmkit-move/index.js"), "utf8");
+    const host = "old.example.workers.dev";
+    const token = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c1.${host}.${"ab".repeat(32)}`;
+    const oldWorker = `import { DurableObject } from "cloudflare:workers";
+import { withFirmkitMove, firmkitObject } from "firmkit-move";
+export class Room extends DurableObject {
+  async fetch(request) {
+    const moved = await firmkitObject(this.ctx, this.env, request);
+    if (moved) return moved;
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, txt TEXT)");
+    sql.exec("CREATE VIRTUAL TABLE docs USING fts5(title, body, tokenize = 'porter')");
+    sql.exec("CREATE VIRTUAL TABLE notes_fts USING fts5(txt, content = 'notes', content_rowid = 'id')");
+    sql.exec("CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, txt) VALUES (new.id, new.txt); END");
+    for (let i = 1; i <= 1200; i++) sql.exec("INSERT INTO docs (rowid, title, body) VALUES (?, ?, ?)", i * 2, "title " + i, i % 7 === 0 ? "running foxes jump" : "plain words " + i);
+    sql.exec("INSERT INTO notes (id, txt) VALUES (3, 'a note about turtles'), (8, 'another note')");
+    return new Response("seeded");
+  }
+}
+export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.get(env.ROOMS.idFromName("search")).fetch(request); } });`;
+    const old = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: "old",
+            compatibilityDate: "2025-04-01",
+            manifest: { mainModule: "index.js", modules: { "index.js": { type: "esm", contents: oldWorker }, "firmkit-move": { type: "esm", contents: KIT } } },
+            env: { ROOMS: { type: "durable-object", worker: "old", exportName: "Room" }, FIRMKIT_EXPORT_TOKEN: { type: "text", value: token } },
+            exports: { Room: { type: "durable-object", storage: "sqlite" } }
+          }
+        }
+      ]
+    } as any);
+    try {
+      assert.equal(await (await old.dispatchFetch(`https://${host}/seed`)).text(), "seeded");
+      const states = new Map<string, ObjectState>();
+      const port: DoImportPort = {
+        objectMax: 1e9,
+        fullText: true,
+        remote: async (body) => (await old.dispatchFetch(`https://${host}/__firmkit/export`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ binding: "ROOMS", ...body }) })).json(),
+        local: async (target, body) => {
+          const answer = await op(target, body);
+          return answer.ok ? { answer, bytes: 1 } : { error: String(answer.error) };
+        },
+        done: async () => null,
+        room: () => null,
+        state: (ref) => ({ state: states.get(JSON.stringify(ref)) || null, lastDigest: null, lastTarget: null }),
+        save: (ref, st) => void states.set(JSON.stringify(ref), st),
+        wrote: () => {}
+      };
+      const run = async (replace: boolean) => {
+        let cursor: string | undefined;
+        for (let i = 0; i < 50; i++) {
+          const r = await importObjects({ refs: [{ name: "search" }], cursor, onlyChanged: false, replace, port, newRun: () => "run" + i + "abc" });
+          assert.deepEqual(r.failed, [], JSON.stringify(r.failed));
+          if (!r.cursor) return r;
+          cursor = r.cursor;
+        }
+        throw new Error("no end");
+      };
+      const r = await run(false);
+      assert.equal(r.imported.length, 1, JSON.stringify(r));
+      assert.equal(r.imported[0].rows, 1200 + 2 + 2);
+      const match = async (q: string, t = "docs") => (await sql("search", `SELECT rowid AS r FROM ${t} WHERE ${t} MATCH '${q}' ORDER BY rowid`)).rows.map((x: any) => x.r);
+      const runs = await match("run");
+      assert.equal(runs.length, 171, "the porter tokenizer: running matches run");
+      assert.deepEqual(runs.slice(0, 2), [14, 28]);
+      assert.deepEqual(await match("turtles", "notes_fts"), [3]);
+      assert.equal((await sql("search", "SELECT COUNT(*) AS n FROM docs")).rows[0].n, 1200);
+      assert.deepEqual((await sql("search", "SELECT title FROM docs WHERE rowid = 2400")).rows, [{ title: "title 1200" }]);
+      // The trigger (made after the rows) indexes new notes
+      await sql("search", "INSERT INTO notes (id, txt) VALUES (20, 'a zebra')");
+      assert.deepEqual(await match("zebra", "notes_fts"), [20]);
+      // Imported again over itself: the full-text tables dropped with their shadow tables, made again
+      const again = await run(true);
+      assert.equal(again.imported.length, 1, JSON.stringify(again));
+      assert.deepEqual(await match("zebra", "notes_fts"), []);
+      assert.equal((await match("run")).length, 171);
+      const names = (await sql("search", "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'docs%' ORDER BY name")).rows.map((x: any) => x.name);
+      assert.deepEqual(names, ["docs", "docs_config", "docs_content", "docs_data", "docs_docsize", "docs_idx"]);
+      // The schema check here takes the full-text tables, not another virtual table or a tail
+      const first = await port.remote({ name: "search", op: "export", cursor: null });
+      assert.ok(!("error" in checkSchema(first.schema)));
+      assert.match((checkSchema({ ...first.schema, tables: [{ name: "rt", sql: "CREATE VIRTUAL TABLE rt USING rtree(id, a, b)", cols: ["id"], rowid: true }] }) as any).error, /isn't one CREATE TABLE/);
+      assert.match((checkSchema({ ...first.schema, tables: [{ name: "f", sql: "CREATE VIRTUAL TABLE f USING fts5(a); DROP TABLE x", cols: ["a"], rowid: true }] }) as any).error, /isn't one CREATE TABLE/);
+      // An app on a runtime before IMPORT_FTS_RUNTIME: refused by name, nothing emptied
+      states.clear();
+      const older = await importObjects({ refs: [{ name: "search" }], onlyChanged: false, replace: true, port: { ...port, fullText: false }, newRun: () => "older12345" });
+      assert.match(older.failed[0]?.error || "", /full-text table \("docs"\).*deploy the app again/);
+      assert.equal((await match("run")).length, 171);
+    } finally {
+      await old.dispose();
+    }
+  });
+
   // The whole wrapper (app-runtime.ts wrapperSource) around an app class
   // whose constructor stores rows and, in a blockConcurrencyWhile after an
   // await, a key: workerd's own constructor and input gate
@@ -151,10 +270,12 @@ export class Room extends DurableObject {
     const u = new URL(request.url);
     if (u.searchParams.get("abort")) this.ctx.abort("restart");
     if (u.searchParams.get("put")) await this.ctx.storage.put("own", 1);
+    if (u.searchParams.get("kvput")) this.ctx.storage.kv.put("k", u.searchParams.get("kvput"));
+    if (u.searchParams.get("kvdel")) this.ctx.storage.kv.delete("k");
     const sql = this.ctx.storage.sql;
     const has = sql.exec("SELECT 1 FROM sqlite_master WHERE name = '${IMPORT_MARK_TABLE}'").toArray().length > 0;
     const mark = has ? sql.exec("SELECT dirty FROM ${IMPORT_MARK_TABLE}").toArray()[0] : null;
-    return Response.json({ dirty: mark ? mark.dirty : null, bootedAt: (await this.ctx.storage.get("bootedAt")) || null });
+    return Response.json({ dirty: mark ? mark.dirty : null, bootedAt: (await this.ctx.storage.get("bootedAt")) || null, k: this.ctx.storage.kv.get("k") ?? null });
   }
 }
 export default { fetch() { return new Response("app"); } };`;
@@ -214,6 +335,23 @@ export default { async fetch(request, env) { const o = new URL(request.url).sear
       assert.equal(after.bootedAt, 1, JSON.stringify(after));
       assert.equal(after.dirty, 0, "the constructor's setup isn't the app's write");
       assert.equal((await get("b", "&put=1")).dirty, 1, "a request's put is");
+    });
+
+    await test("workerd, the wrapper (B2): ctx.storage.kv's put and delete mark an imported object written, count as rows written, and pass the write guard", async () => {
+      assert.equal((await begin("kv", { fresh: true })).ok, true);
+      await get("kv", "&abort=1");
+      assert.equal((await get("kv")).dirty, 0);
+      const res = await app.dispatchFetch("http://x/?o=kv&kvput=a");
+      const body = (await res.json()) as any;
+      assert.deepEqual([body.dirty, body.k], [1, "a"], "kv.put is a write");
+      assert.ok(Number(String(res.headers.get(USAGE_HEADER) || "").split(",")[1]) >= 1, "counted: " + res.headers.get(USAGE_HEADER));
+      assert.equal((await get("kv2", "&kvput=a")).k, "a");
+      // Read-only (the guard): both refused, nothing changed
+      const ro = { headers: { [OBJECT_MODE_HEADER]: "ro" } };
+      assert.equal((await app.dispatchFetch("http://x/?o=kv2&kvput=b", ro)).status, 500);
+      assert.equal((await app.dispatchFetch("http://x/?o=kv2&kvdel=1", ro)).status, 500);
+      assert.equal((await get("kv2")).k, "a");
+      assert.equal((await get("kv2", "&kvdel=1")).k, null, "kv.delete works");
     });
   } finally {
     await app.dispose();

@@ -21,7 +21,7 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
-import { isImageTitle, imageBytes, imageBytesResponse } from "../files/images";
+import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
 
 export type NotFoundHandling = "none" | "404-page" | "single-page-application";
@@ -187,9 +187,9 @@ export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
       if (content === null) return new Response(null, { status: 404 });
       remember(key, content);
     }
-    const bytes = isImageTitle(file) ? imageBytes(content) : null;
-    if (isImageTitle(file) && (bytes || !wasTextBefore(file))) {
-      const res = imageBytesResponse(bytes, file);
+    const bytes = isBase64Title(file) ? imageBytes(content) : null;
+    if (isBase64Title(file) && (bytes || !wasTextBefore(file))) {
+      const res = imageBytesResponse(bytes, file, status === 200 ? request.headers.get("Range") : null);
       return status === 200 ? res : new Response(res.body, { status, headers: res.headers });
     }
     return new Response(request.method === "HEAD" ? null : content, { status, headers: { "Content-Type": assetContentType(file), "Cache-Control": "public, max-age=60" } });

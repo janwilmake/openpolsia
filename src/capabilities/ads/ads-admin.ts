@@ -4,7 +4,8 @@
 //   GET  /admin/api/ads                     networks, switches, every open campaign, accounts
 //   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
-//        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
+//        launch, validate (Google's validateOnly: the network checks it, nothing made), pause, resume, stop,
+//        read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
 //        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason, ref};
@@ -36,6 +37,7 @@ import {
   draftCampaign,
   getCampaign,
   launchCampaign,
+  validateCampaign,
   networksView,
   recordSuspension,
   endCompanyAds,
@@ -308,6 +310,11 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         const out = await launchCampaign(e, row.company_id, row.id);
         return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }
+      if (action === "validate") {
+        // The network checks it as it would be made (Google's validateOnly): nothing is made or spent
+        const out = await validateCampaign(e, row);
+        return json(out.ok ? { valid: true } : { valid: false, error: out.error });
+      }
       if (action === "launch") {
         const out = await launchCampaign(e, row.company_id, row.id);
         return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
@@ -329,7 +336,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         if (row.status !== "closed") return json({ error: "Only a closed campaign is purged" }, 400);
         const r = await env.DB.prepare(`DELETE FROM ad_campaign WHERE id = ? AND status = 'closed'`).bind(row.id).run();
         return json({ purged: r.meta?.changes || 0 });
-      } else return json({ error: "action: draft, approve, launch, pause, resume, stop, read, sync, close, purge, forget-account, suspended" }, 400);
+      } else return json({ error: "action: draft, approve, launch, validate, pause, resume, stop, read, sync, close, purge, forget-account, suspended" }, 400);
     } catch (err) {
       return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
     }

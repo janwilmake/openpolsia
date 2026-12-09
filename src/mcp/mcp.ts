@@ -695,7 +695,11 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       } catch (e) {
         thrown = String((e as Error)?.message || e).slice(0, 200);
         console.error("mcp call failed", name, thrown);
-        answer = { content: [{ type: "text", text: JSON.stringify({ error: "Something went wrong on our side. Try again in a minute." }) }], isError: true };
+        // Out of memory (a big query, import or file): asking for less works
+        const error = /exceeded its memory limit/.test(thrown)
+          ? "This ran out of memory: ask for less at once (a LIMIT, a narrower WHERE, smaller pages), then try again."
+          : "Something went wrong on our side. Try again in a minute.";
+        answer = { content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true };
       }
       const companyId = (named ?? state.company)?.id ?? "";
       // The plan is the company's owner's: a member is told to ask them
@@ -721,7 +725,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       const ok = !("unknownTool" in answer) && !answer.isError;
       // The funnel: an app put live (the first one is "first site live")
       if (ok && companyId && (name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true))) {
-        const app = (args as Record<string, unknown>).name;
+        const app = (args as Record<string, unknown>).app;
         ctx.waitUntil(recordFunnel(env.DB, worked?.owner_id || grant.user_id, "site_live", { feature: typeof app === "string" ? app : "", companyId }));
       }
       ctx.waitUntil(
@@ -763,7 +767,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
             }))()
         );
       }
-      if ("unknownTool" in answer) return reply(rpcError(id, -32602, `Unknown tool: ${name.slice(0, 64)}`));
+      if ("unknownTool" in answer) return reply(rpcError(id, -32602, `Unknown tool: ${name.slice(0, 64)}. tools/list has the tools; a chat's list can be out of date: start a new chat.`));
       return done(answer);
     }
     default:

@@ -11,7 +11,7 @@ import { makeApprovalLink } from "../payments/stripe-approval-link";
 import { docImage } from "../social/social-meta";
 import { linkSite } from "../../platform/brand";
 import { money } from "../payments/wallet";
-import { ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS, ADS_SELLER, AD_BALANCE } from "./ads-const";
+import { ADS, ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS, ADS_SELLER, AD_BALANCE } from "./ads-const";
 import { balanceView, createTopUp, refundTopUps, setBusinessNumbers, type BalanceEnv } from "./ads-balance";
 import { startKyc } from "./ads-kyc";
 import type { AdsEnv } from "./ad-network";
@@ -77,7 +77,7 @@ export function adsTools(ctx: ToolContext) {
 
     adCampaign: tool({
       description:
-        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), image from the company's files (Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
+        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), images from the company's files (Google Performance Max, Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
       inputSchema: z.object({
         action: z.enum(["draft", "propose", "launch", "discard"]),
         campaign: z.string().optional().describe("draft (to change one), propose, launch, discard: the campaign's id"),
@@ -85,10 +85,14 @@ export function adsTools(ctx: ToolContext) {
         name: z.string().optional().describe("draft: a short name for the founder"),
         countries: z.array(z.string()).optional().describe("draft: two-letter country codes it shows in, e.g. [\"NL\", \"BE\"]"),
         landingUrl: z.string().optional().describe("draft: the https page people land on (the company's site)"),
-        headlines: z.array(z.string()).optional().describe("draft: Google 3 to 15 of up to 30 characters; Meta 1 to 5 of up to 40 (the first shows); Snapchat 1 of up to 34"),
-        descriptions: z.array(z.string()).optional().describe("draft: Google 2 to 4 of up to 90 characters; Meta the ad's text (the first shows, up to 500); Snapchat none or 1"),
-        keywords: z.array(z.string()).optional().describe("draft, Google: 1 to 50 phrases people search for"),
-        image: z.string().optional().describe("draft, Meta and Snapchat: a JPEG or PNG, a company file (listFiles) or an uploaded image (uploadLink); Snapchat 1080x1920"),
+        automated: z.boolean().optional().describe(`draft, Google and Meta: the network's AI picks who sees it (Google Performance Max: Search, YouTube, Gmail, Display, Maps; Meta Advantage+ audience). Default: true up to $${ADS.automatedMaxDailyUsd} a day (Meta: youngest age 25 at most). false: Google Search on the keywords; Meta everyone in the countries from ageMin`),
+        headlines: z.array(z.string()).optional().describe("draft: Google 3 to 15 of up to 30 characters; Meta 1 to 3 of up to 40 (one ad per variation); Snapchat 1 of up to 34"),
+        longHeadlines: z.array(z.string()).optional().describe("draft, Google Performance Max: 1 to 5 of up to 90 characters"),
+        descriptions: z.array(z.string()).optional().describe("draft: Google 2 to 4 of up to 90 characters (Performance Max 2 to 5, one of at most 60); Meta 1 to 3 ad texts (up to 500; 125 show before 'more'); Snapchat none or 1"),
+        keywords: z.array(z.string()).optional().describe("draft, Google: Search 1 to 50 phrases people search for; Performance Max up to 25, optional (search themes)"),
+        images: z.array(z.string()).optional().describe("draft: JPEG or PNG company files (listFiles) or uploaded images (uploadLink). Google Performance Max: a landscape 1.91:1 (1200x628) and a square 1:1 (1200x1200), up to 10, portrait 4:5 too; Meta 1 to 3, one ad each (1080x1080, 1080x1350, 1200x628); Snapchat 1 (1080x1920)"),
+        logo: z.string().optional().describe("draft, Google Performance Max: the business's square logo (at least 128x128), a company file"),
+        image: z.string().optional().describe("draft: one image (as images with one)"),
         dailyBudgetUsd: z.number().optional().describe(`draft: what the network may spend a day (USD); the company pays network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies`),
         totalCapUsd: z.number().optional().describe("draft: the most the campaign costs in total, fee and VAT included (USD); reserved from the ad balance at launch, the unused part goes back"),
         startDate: z.string().optional().describe("draft: YYYY-MM-DD (default: at launch)"),

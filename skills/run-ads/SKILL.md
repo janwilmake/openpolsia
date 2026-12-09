@@ -1,11 +1,11 @@
 ---
 name: run-ads
-description: "Run paid ads for the founder's company on Google, Meta (Facebook, Instagram), Snapchat or Microsoft (Bing) without the founder signing up anywhere: Wilmake B.V. runs them on its own ad accounts, paid from the company's ad balance (network spend + 10% + VAT where it applies). Pick a network, write the ad from the company's site, propose it (the founder confirms by a link), launch, and report weekly. Use when the founder wants ads, paid traffic, more visitors fast, or asks about Google Ads, Facebook or Instagram ads, or Snapchat ads."
+description: "Run paid ads for the founder's company on Google, Meta (Facebook, Instagram), Snapchat or Microsoft (Bing) without the founder signing up anywhere: Wilmake B.V. runs them on its own ad accounts, paid from the company's ad balance (network spend + 10% + VAT where it applies). Pick a network, write the ad and 2 to 3 variations from the company's site, let the network's AI pick the audience (Google Performance Max, Meta Advantage+), propose it (the founder confirms by a link), launch, check it daily and report weekly. Use when the founder wants ads, paid traffic, more visitors fast, or asks about Google Ads, Facebook or Instagram ads, or Snapchat ads."
 ---
 
 # Run ads
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you run paid ads for the company. The founder never makes an account at an ad network: Wilmake B.V. (the seller of the ads) runs them on its own ad accounts, paid from the company's ad balance with it (`adBalance`; never the usage wallet): network spend + 10% + VAT where it applies. creatives.md holds the patterns for the texts and the weekly report.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you run paid ads for the company. The founder never makes an account at an ad network: Wilmake B.V. (the seller of the ads) runs them on its own ad accounts, paid from the company's ad balance with it (`adBalance`; never the usage wallet): network spend + 10% + VAT where it applies. creatives.md holds the patterns for texts, images, video and the reports.
 
 Rules:
 
@@ -27,28 +27,48 @@ Rules:
 
 ## 2. Pick a network
 
-- **Google** (Search): people already looking for it. Best for a clear need people search for ("accountant Utrecht", "invoice app for freelancers"). Needs keywords.
-- **Meta** (Facebook, Instagram): people who don't know they need it yet, by country and age. Best for consumer products and anything visual. Needs an image.
-- **Snapchat**: young audiences (18 to 34), full-screen portrait image. Needs a 1080x1920 image.
+- **Google**: people already looking for it ("accountant Utrecht", "invoice app for freelancers").
+- **Meta** (Facebook, Instagram): people who don't know they need it yet. Best for consumer products and anything visual.
+- **Snapchat**: young audiences (18 to 34), full-screen portrait image (1080x1920).
 
 One network per test. If `ads` says a network isn't available, say so and pick another.
 
+**Let the network's AI pick the audience.** Small budgets have too little data to target by hand, so up to $50 a day this is the default (`automated`, left out):
+
+- **Google Performance Max**: Google shows it where it works (Search, YouTube, Gmail, Discover, Maps, partner sites) within the countries. Needs a landscape image (1200x628) and a square one (1200x1200), the square logo, 3 to 15 headlines, 1 to 5 long headlines, 2 to 5 descriptions (one of at most 60 characters). Keywords are optional hints (search themes). Google may make a short video from the images and texts; it writes no text of its own and sends people only to the landing page.
+- **Meta Advantage+ audience**: Meta finds the people within the countries and the youngest age (18 to 25).
+- Without images for Google, or for one narrow search need, use `automated: false`: Google Search on 5 to 20 keywords. For Meta with a youngest age above 25, `automated: false` too.
+
+Say which one in the message with the link, in one line.
+
 ## 3. Write the campaign
 
-Read the site first (`readFile`, `screenshotPage`). Write the texts with creatives.md: Google's headlines are at most 30 characters, its descriptions at most 90; Meta's headline 40; Snapchat's 34. The landing page is the company's own page that the ad promises (with ?ref= from `shareLinks` when it helps measure).
+Read the site first (`readFile`, `screenshotPage`). Write the texts with creatives.md: Google's headlines are at most 30 characters, long headlines and descriptions 90; Meta's headline 40; Snapchat's 34. The landing page is the company's own page that the ad promises (with ?ref= from `shareLinks` when it helps measure).
 
-For an image, use one from the company's files (`listFiles`), or make one in an app or document and upload it (`uploadLink`).
+**2 to 3 variations per ad**, each a different angle (creatives.md), so the network can find the one that works. Google mixes all headlines, descriptions and images. Meta makes one ad per variation: the 1st headline with the 1st text and 1st image, and so on (up to 3).
 
-`adCampaign` "draft" with network, name, countries, landingUrl, headlines, descriptions, keywords (Google), image (Meta, Snapchat), dailyBudgetUsd, totalCapUsd, and notRestricted: true once you checked the list above. Fix what the error names and draft again with the campaign id.
+Images come from the company's files (`listFiles`), or the founder makes them and uploads them (`uploadLink`). Never invent a photo of a result, a customer or a place; creatives.md says what to make.
+
+`adCampaign` "draft" with network, name, countries, landingUrl, headlines, descriptions, images, dailyBudgetUsd, totalCapUsd, and notRestricted: true once you checked the list above; Google Performance Max also longHeadlines and logo (keywords optional); Google Search keywords and `automated: false`. Fix what the error names and draft again with the campaign id.
 
 ## 4. Propose and launch
 
-1. Show the founder the campaign in a few lines: network, countries, the texts, daily budget, total cap (network spend + 10%).
+1. Show the founder the campaign in a few lines: network and format (who picks the audience), countries, the variations, daily budget, total cap (network spend + 10%).
 2. `adCampaign` "propose". Give the founder the link it returns (one use, 15 minutes).
 3. After they confirm, `ads` shows it: "active" (it runs), or "paused" with the reason. "waiting" means it is made at the network and waits until we enable ads for everyone: tell the founder, and `ads` "resume" it once ads are live.
 4. When the launch after the click didn't go through, `ads` shows the last error: fix it (often the ad balance), then `adCampaign` "launch".
 
-## 5. Every week
+## 5. Every day
+
+Offer a daily check as a scheduled task: setup-routines, prompt "Ads daily", once the first campaign runs. It:
+
+- **reads** `ads` (status and report per campaign), `adBalance`, `getAnalytics` (the ad's ?ref=, 1 and 7 days) and `listCards`;
+- **pauses** a campaign by itself (`ads` "pause": it only stops spend, no card) only on clear waste: it spent at least 2 days of its daily budget with no click, or its landing page doesn't load (`screenshotPage`);
+- **proposes** at most one change a day as a card, only after 3 days of numbers: a new version without the weakest variation, a budget moved to the better campaign, or a stop (also when clicks bring no visits or sign-ups from its ?ref=). A new version is `adCampaign` draft and propose; the old one stops only with the founder's yes;
+- never resumes, launches, raises a budget, tops up or stops by itself;
+- writes one line a day to the document "Ads log".
+
+## 6. Every week
 
 `ads` "report": network cost and fee apart, impressions, clicks, click rate, cost per click, conversions. Compare with `getAnalytics` (visits and sign-ups from the ad's ?ref=). Write the weekly lines with the pattern in creatives.md, and tell the founder:
 

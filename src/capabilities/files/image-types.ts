@@ -6,6 +6,9 @@
 // .ico is here for favicon.ico: browsers ask every site for /favicon.ico,
 // and a site moved from elsewhere usually has one. An .ico may hold a PNG
 // (many favicon tools write that), so both pass the check.
+//
+// Other binary files an app serves (fonts, PDFs, audio: BINARY_TYPES) are
+// base64 documents too, in an app folder, up to a document's size.
 
 /** Extension (lower case, no dot) → content type */
 export const IMAGE_TYPES: Record<string, string> = {
@@ -73,4 +76,63 @@ export const kindLabel = (k: ImageKind) => KIND_LABEL[k];
 /** Extensions that were text documents before they became images (9 Dec
  *  2026): a document saved then (an SVG named favicon.ico, say) isn't
  *  base64, so it is still served as the text it is. */
-export const wasTextBefore = (path: string) => /\.(gif|ico|avif)$/i.test(path);
+export const wasTextBefore = (path: string) => /\.(gif|ico|avif|woff2?|ttf|otf|pdf|mp3|wav|ogg|m4a)$/i.test(path);
+
+// ---------- Other binary files of an app ----------
+
+/** Extension → content type: fonts, PDFs and audio an app serves from its
+ *  folder (base64 documents, as images) */
+export const BINARY_TYPES: Record<string, string> = {
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  pdf: "application/pdf",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  m4a: "audio/mp4"
+};
+
+const BINARY_EXT_RE = /\.(woff2?|ttf|otf|pdf|mp3|wav|ogg|m4a)$/i;
+
+export const isBinaryPath = (path: string) => BINARY_EXT_RE.test(path);
+
+export const BINARY_EXTS_LABEL = Object.keys(BINARY_TYPES).map((e) => "." + e).join("/");
+
+/** A document kept as base64: an image or another binary file */
+export const isBase64Path = (path: string) => IMAGE_EXT_RE.test(path) || BINARY_EXT_RE.test(path);
+
+/** The content type of a base64 document's path */
+export function base64TypeOf(path: string): string {
+  const ext = (path.match(BINARY_EXT_RE)?.[1] || "").toLowerCase();
+  return BINARY_TYPES[ext] || imageTypeOf(path);
+}
+
+/** Whether these bytes start like the binary file the path's extension says */
+export function binaryFitsPath(path: string, b: Uint8Array): boolean {
+  const ext = (path.match(BINARY_EXT_RE)?.[1] || "").toLowerCase();
+  const ascii = (from: number, to: number) => (b.length >= to ? String.fromCharCode(...b.subarray(from, to)) : "");
+  const sfnt = ascii(0, 4) === "\0\x01\0\0" || ascii(0, 4) === "OTTO" || ascii(0, 4) === "true";
+  switch (ext) {
+    case "woff":
+      return ascii(0, 4) === "wOFF";
+    case "woff2":
+      return ascii(0, 4) === "wOF2";
+    case "ttf":
+    case "otf":
+      return sfnt;
+    case "pdf":
+      return ascii(0, 5) === "%PDF-";
+    case "mp3":
+      // An ID3 tag, or an MPEG audio frame
+      return ascii(0, 3) === "ID3" || (b.length > 2 && b[0] === 0xff && (b[1] & 0xe0) === 0xe0);
+    case "wav":
+      return ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE";
+    case "ogg":
+      return ascii(0, 4) === "OggS";
+    case "m4a":
+      return ascii(4, 8) === "ftyp";
+  }
+  return false;
+}

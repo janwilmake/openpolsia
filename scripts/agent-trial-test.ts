@@ -138,7 +138,7 @@ const COMPANY_DO = {
       doCalls.push({ company: id, name, args, caller });
       const c = q(`SELECT id, slug, name FROM "company" WHERE id = ?`, id)[0];
       // A worker app on the free plan: the paywall's marker (paywall.ts)
-      if (name === "deployApp" && args?.name === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.", paywall: "server_code" }, null, 1) }], isError: true };
+      if (name === "deployApp" && args?.app === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.", paywall: "server_code" }, null, 1) }], isError: true };
       return { content: [{ type: "text", text: JSON.stringify(name === "whoami" ? { company: c, nextSkill: { skill: "start-my-business", why: "No website yet." } } : { ok: true, tool: name }) }], isError: false };
     },
     mcpAccountNote: async () => {},
@@ -389,20 +389,20 @@ await test("a locked tool: one line and the claim link, nothing reaches the comp
 });
 
 await test("allowed tools reach the DO; updateCompany without the slug; whoami and claimLink carry the trial", async () => {
-  const deploy = await toolCall(first.token, "deployApp", { name: "site" });
+  const deploy = await toolCall(first.token, "deployApp", { app: "site" });
   assert.equal(deploy.isError, false);
   assert.equal(doCalls.at(-1)!.name, "deployApp");
   assert.equal(doCalls.at(-1)!.caller.trial, true, "the DO is told it is a trial (it checks again)");
   // goLive would put it live: refused here, never sent
   const before = doCalls.length;
   for (const goLive of [true, "yes", 1]) {
-    const live = await toolCall(first.token, "deployApp", { name: "site", goLive });
+    const live = await toolCall(first.token, "deployApp", { app: "site", goLive });
     assert.equal(live.isError, true);
     assert.match(live.data.error, /goLive.*locked in an agent trial/);
     assert.equal(live.data.claimUrl, first.claimUrl);
   }
   assert.equal(doCalls.length, before);
-  assert.equal((await toolCall(first.token, "deployApp", { name: "site", goLive: false })).isError, false, "goLive false is a preview");
+  assert.equal((await toolCall(first.token, "deployApp", { app: "site", goLive: false })).isError, false, "goLive false is a preview");
   const slug = await toolCall(first.token, "updateCompany", { slug: "paypal-login" });
   assert.equal(slug.isError, true);
   assert.match(slug.data.error, /slug/i);
@@ -419,7 +419,7 @@ await test("allowed tools reach the DO; updateCompany without the slug; whoami a
   assert.equal(claim.data.expiresAt, first.expiresAt);
   // Not for a founder's connection: no claimLink there (checked below too)
   // A paywall in a trial (paywall.ts): the claim link first, never a billing or trial link
-  const wall = await toolCall(first.token, "deployApp", { name: "worker" });
+  const wall = await toolCall(first.token, "deployApp", { app: "worker" });
   assert.equal(wall.isError, true);
   assert.deepEqual(Object.keys(wall.data.paywall), ["feature", "why", "claim"]);
   assert.equal(wall.data.paywall.claim.link, first.claimUrl);
@@ -758,14 +758,14 @@ await test("addresses: an unclaimed trial's apps are shown on firmkit.dev (any b
 await test("the company DO checks again: a trial caller's locked tool or goLive is refused in mcpRunTool; an unclaimed trial's app never goes live (liveLocked), whoever asks", async () => {
   const stub = { sql: { exec: () => [] }, db: {} as D1Database, companyId: "c", companySlug: "s", companyName: "n", resendApiKey: "", apps: { shownOn: () => ({}) } as any };
   const ctxOf = (trial: boolean) => mcpContext(stub as any, { userId: "u", grantId: "g", client: "x", origin: ORIGIN, ...(trial ? { trial: true } : {}) });
-  for (const [name, args] of [["promoteApp", { name: "site" }], ["sendMail", { to: "a@example.com", subject: "s", body: "b" }], ["deployApp", { name: "site", goLive: true }], ["updateCompany", { slug: "x" }]] as const) {
+  for (const [name, args] of [["promoteApp", { app: "site" }], ["sendMail", { to: "a@example.com", subject: "s", body: "b" }], ["deployApp", { app: "site", goLive: true }], ["updateCompany", { slug: "x" }]] as const) {
     const a: any = await mcpRunTool(ctxOf(true), name, args);
     assert.equal(a.isError, true, name);
     assert.match(a.content[0].text, /locked in an agent trial/, name);
   }
-  assert.equal(trialArgsProblem("deployApp", { name: "site" }), null);
-  assert.equal(trialArgsProblem("deployApp", { name: "site", goLive: false }), null);
-  assert.match(trialArgsProblem("deployApp", { name: "site", goLive: true })!, /goLive/);
+  assert.equal(trialArgsProblem("deployApp", { app: "site" }), null);
+  assert.equal(trialArgsProblem("deployApp", { app: "site", goLive: false }), null);
+  assert.match(trialArgsProblem("deployApp", { app: "site", goLive: true })!, /goLive/);
   assert.equal(trialArgsProblem("promoteApp", {}), "promoteApp");
   // A real company's apps: goLive and promote refused while it is an unclaimed trial
   let isTrial = true;
@@ -778,7 +778,7 @@ await test("the company DO checks again: a trial caller's locked tool or goLive 
     assert.equal(preview.error, undefined, String(preview.error));
     assert.match(String(await co.apps.liveLocked()), /agent trial/);
     const tools = companyTools({ ...stub, sql: co.sql, apps: co.apps, companySlug: "co-12345678" } as any);
-    const promoted = await tools.promoteApp.execute({ name: "site" }, { toolCallId: "t", messages: [] });
+    const promoted = await tools.promoteApp.execute({ app: "site" }, { toolCallId: "t", messages: [] });
     assert.match(String(promoted.error), /agent trial/);
     assert.equal((co.sql.exec("SELECT production_version FROM app WHERE name = 'site'")[0] as any).production_version, null, "nothing live");
     // A check that fails refuses too

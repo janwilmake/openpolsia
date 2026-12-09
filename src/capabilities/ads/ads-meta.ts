@@ -15,12 +15,13 @@
 // our credit line; nothing else here changes (research/ads-build.md).
 //
 // A campaign: campaign (traffic, no special categories, PAUSED), ad set
-// (daily budget, countries, ages; the DSA fields: dsa_beneficiary is the
-// founder's business, dsa_payor us), then, with a Facebook Page
-// (META_ADS_PAGE_ID), the image, a link creative and the ad. Without a
-// Page the campaign and ad set are made and the ad waits (a note).
+// (daily budget, countries, ages, Advantage+ audience when automated; the
+// DSA fields: dsa_beneficiary is the founder's business, dsa_payor us),
+// then, with a Facebook Page (META_ADS_PAGE_ID), per variation (1 to 3) an
+// image, a link creative and an ad, so Meta favours the one that works.
+// Without a Page the campaign and ad set are made and the ads wait (a note).
 import type { AdNetwork, AdsEnv, AdExt } from "./ad-network";
-import { adFetch, microsOfAmount, sharedAccountFor } from "./ad-network";
+import { adFetch, metaVariations, microsOfAmount, sharedAccountFor } from "./ad-network";
 import { ADS_PAYOR } from "./ads-const";
 
 /** Graph API version (Dec 2026); META_API_VERSION overrides it, as for social. */
@@ -57,6 +58,8 @@ const idOf = (v: string | undefined, what: string) => {
   if (!/^\d+$/.test(v || "")) throw new Error(`Meta: no ${what} id`);
   return v as string;
 };
+/** The campaign's ads (ad, ad2, ad3: one per variation) */
+const adsOf = (ext: AdExt) => ["ad", "ad2", "ad3"].map((k) => ext[k]).filter(Boolean);
 const b64 = (bytes: Uint8Array) => {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -75,7 +78,7 @@ export const metaAds: AdNetwork = {
   },
   notes(env) {
     return [
-      "Link ads on Facebook and Instagram: a headline (40 characters), the text, an image from the company's files (1080x1080 or 1200x628).",
+      "Link ads on Facebook and Instagram, Advantage+ audience by default (Meta's AI picks who sees it within the countries; youngest age 18 to 25): 1 to 3 headlines (40 characters), texts and images (1080x1080, 1080x1350 or 1200x628), one ad per variation.",
       env.META_ADS_PAGE_ID ? "Each ad names the business it is for and who paid (EU)." : "Our Facebook Page isn't set up yet: campaigns are made without their ad until it is.",
       "Runs in our Meta ad account for now (an ad account per company once Meta gives us 2-tier access)."
     ];
@@ -114,7 +117,8 @@ export const metaAds: AdNetwork = {
         optimization_goal: "LINK_CLICKS",
         bid_strategy: "LOWEST_COST_WITHOUT_CAP",
         destination_type: "WEBSITE",
-        targeting: { geo_locations: { countries: c.spec.countries }, age_min: c.spec.ageMin, targeting_automation: { advantage_audience: 0 } },
+        // Advantage+ audience (automated): Meta's AI finds the people, within the countries and the youngest age (both hard limits)
+        targeting: { geo_locations: { countries: c.spec.countries }, age_min: c.spec.ageMin, targeting_automation: { advantage_audience: c.spec.automated ? 1 : 0 } },
         status: "PAUSED",
         ...(c.startDate ? { start_time: `${c.startDate}T00:00:00+0000` } : {}),
         ...(c.endDate ? { end_time: `${c.endDate}T23:59:59+0000` } : {}),
@@ -130,27 +134,39 @@ export const metaAds: AdNetwork = {
       notes.push("The ad itself waits for our Facebook Page (being set up); the campaign and ad set are made.");
       return { ext, notes };
     }
-    if (!ext.creative) {
-      const img = await image();
-      if (!img) throw new Error("Meta: the image couldn't be read from the company's files");
-      const up = await meta(env, "POST", `${act}/adimages`, { bytes: b64(img.bytes) });
-      const first: any = Object.values(up?.images || {})[0];
-      const hash = String(first?.hash || "");
-      if (!hash) throw new Error("Meta: no image hash came back");
-      const r = await meta(env, "POST", `${act}/adcreatives`, {
-        name,
-        object_story_spec: {
-          page_id: page,
-          link_data: { link: c.spec.landingUrl, message: c.spec.descriptions[0] || "", name: c.spec.headlines[0], image_hash: hash, call_to_action: { type: "LEARN_MORE", value: { link: c.spec.landingUrl } } }
+    // One ad per variation: the i-th image, headline and text (the first where there are fewer)
+    const s = c.spec;
+    const hashes = new Map<string, string>();
+    for (let i = 0; i < metaVariations(s); i++) {
+      const k = i ? String(i + 1) : "";
+      if (!ext[`creative${k}`]) {
+        const ref = s.images?.[i] || s.images?.[0];
+        let hash = ref ? hashes.get(ref.path) : undefined;
+        if (!hash) {
+          const img = await image(ref);
+          if (!img) throw new Error("Meta: the image couldn't be read from the company's files");
+          const up = await meta(env, "POST", `${act}/adimages`, { bytes: b64(img.bytes) });
+          const first: any = Object.values(up?.images || {})[0];
+          hash = String(first?.hash || "");
+          if (!hash) throw new Error("Meta: no image hash came back");
+          if (ref) hashes.set(ref.path, hash);
         }
-      });
-      ext = { ...ext, creative: idOf(r?.id, "creative") };
-      await save(ext);
-    }
-    if (!ext.ad) {
-      const r = await meta(env, "POST", `${act}/ads`, { name, adset_id: ext.adset, creative: { creative_id: ext.creative }, status: "PAUSED" });
-      ext = { ...ext, ad: idOf(r?.id, "ad") };
-      await save(ext);
+        const link = c.spec.landingUrl;
+        const r = await meta(env, "POST", `${act}/adcreatives`, {
+          name: `${name}${k ? ` v${k}` : ""}`.slice(0, 250),
+          object_story_spec: {
+            page_id: page,
+            link_data: { link, message: s.descriptions[i] ?? s.descriptions[0] ?? "", name: s.headlines[i] ?? s.headlines[0], image_hash: hash, call_to_action: { type: "LEARN_MORE", value: { link } } }
+          }
+        });
+        ext = { ...ext, [`creative${k}`]: idOf(r?.id, "creative") };
+        await save(ext);
+      }
+      if (!ext[`ad${k}`]) {
+        const r = await meta(env, "POST", `${act}/ads`, { name: `${name}${k ? ` v${k}` : ""}`.slice(0, 250), adset_id: ext.adset, creative: { creative_id: ext[`creative${k}`] }, status: "PAUSED" });
+        ext = { ...ext, [`ad${k}`]: idOf(r?.id, "ad") };
+        await save(ext);
+      }
     }
     return { ext, notes };
   },
@@ -159,7 +175,7 @@ export const metaAds: AdNetwork = {
     // On: the ad and ad set first (made paused), then the campaign. Off: the campaign stops them all
     if (on) {
       if (!ext.ad) throw new Error("Meta: the campaign has no ad yet (our Facebook Page is being set up)");
-      await meta(env, "POST", idOf(ext.ad, "ad"), { status });
+      for (const ad of adsOf(ext)) await meta(env, "POST", idOf(ad, "ad"), { status });
       await meta(env, "POST", idOf(ext.adset, "ad set"), { status });
     }
     await meta(env, "POST", idOf(ext.campaign, "campaign"), { status });
@@ -183,8 +199,13 @@ export const metaAds: AdNetwork = {
   async review(env, _account, ext) {
     // effective_status DISAPPROVED, its review feedback says why. (While the campaign is paused it says
     // CAMPAIGN_PAUSED: a rejection shows once it runs. Old feedback can stay after an appeal, so it alone isn't one.)
-    const r = await meta(env, "GET", idOf(ext.ad, "ad"), { fields: "effective_status,ad_review_feedback" });
-    const why = Object.values(r?.ad_review_feedback?.global || {}).map(String).join("; ");
-    return { rejected: r?.effective_status === "DISAPPROVED", ...(why ? { reason: why.slice(0, 200) } : {}) };
+    // Each variation's ad: one disapproved is a rejection
+    for (const ad of adsOf(ext)) {
+      const r = await meta(env, "GET", idOf(ad, "ad"), { fields: "effective_status,ad_review_feedback" });
+      if (r?.effective_status !== "DISAPPROVED") continue;
+      const why = Object.values(r?.ad_review_feedback?.global || {}).map(String).join("; ");
+      return { rejected: true, ...(why ? { reason: why.slice(0, 200) } : {}) };
+    }
+    return { rejected: false };
   }
 };

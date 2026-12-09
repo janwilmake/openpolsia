@@ -17,7 +17,7 @@ import { moveKitVersionError, moveTokenCommand, moveTokenError, MOVE_COMPANY_HEA
 // The package as founders install it (npm i firmkit-move): a change here
 // that it doesn't follow (the token, the headers, the format) fails these tests
 import * as firmkitMove from "../packages/firmkit-move/index.js";
-import { DO_IMPORT_LIMITS, checkSchema, exportBaseError, importObjects, objectNameOf, objectRefs } from "../src/capabilities/hosting/do-import";
+import { DO_IMPORT_LIMITS, checkSchema, exportBaseError, idsOfNames, importObjects, objectNameOf, objectRefs } from "../src/capabilities/hosting/do-import";
 import { ImportError } from "../src/capabilities/hosting/app-import";
 import { APP_OBJECT_LIMITS } from "../src/capabilities/hosting/app-serve";
 import { hasDefaultExport } from "../src/capabilities/hosting/app-runtime";
@@ -610,6 +610,17 @@ await test("importAppData durable-object by ids: under the name the kit reports 
     assert.deepEqual(out.objects.map((o: any) => o.as), ["named-room", anon], JSON.stringify(out));
     assert.deepEqual((await t.room("name=named-room")).kv, { who: "named" });
     assert.deepEqual((await t.room(`id=${anon}`)).kv, { who: "anon" });
+    // names (kit 1.5): an id that idFromName(name) makes there comes under that name
+    const odd = "user:ann b";
+    w.rooms.byName(odd).storage.kv.set("who", "ann");
+    const byName = (await t.c.apps.importAppData({ ...base, ids: [w.rooms.hexOf(odd), anon], names: [odd, "nobody"], replace: true })) as any;
+    assert.equal(byName.byName, 1, JSON.stringify(byName));
+    assert.deepEqual(byName.objects.map((o: any) => o.object), [odd, anon]);
+    assert.deepEqual((await t.room(`name=${encodeURIComponent(odd)}`)).kv, { who: "ann" });
+    assert.match((await t.c.apps.importAppData({ ...base, objects: ["x"], names: ["x"] })).error as string, /objects are names already/);
+    assert.match((await t.c.apps.importAppData({ ...base, names: ["x"] })).error as string, /names go with ids/);
+    // A kit before 1.5 (op "ids" reaches the object without a name): named
+    await assert.rejects(idsOfNames(async () => { throw new ImportError("The old worker: Give name or id."); }, ["a"]), /names need firmkit-move 1\.5 or later/);
   } finally {
     w.restore();
     t.cleanup();
@@ -1360,6 +1371,17 @@ await test("importAppData durable-object bulk: by names, the alarm imports every
     assert.deepEqual([job.status, job.done, job.listed, job.skipped], ["done", 3, 3, 1], JSON.stringify(job));
     assert.equal(nsLookups, 1, "the namespace looked up once, kept for the next pages");
     assert.ok(seen.length && seen.every((h) => h === `Bearer ${CF}`), "only Cloudflare's token to Cloudflare");
+    // The listing with names (kit 1.5): the ids they make there come under the name
+    const before = w.calls.length;
+    assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, accountId: ACCOUNT, script: "rooms", names: ["a1", "a3", "never"] })) as any).started, true);
+    await runJobs(t.c.apps);
+    job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+    assert.deepEqual([job.status, job.done], ["done", 3], JSON.stringify(job));
+    assert.deepEqual((await t.room("name=a1")).kv, { from: "a1" });
+    assert.deepEqual((await t.room("name=a3")).kv, { from: "a3" });
+    assert.deepEqual((await t.room("name=a2")).kv, {}, "a2 isn't one of the names: under its id");
+    assert.deepEqual((await t.room(`id=${w.rooms.hexOf("a2")}`)).kv, { from: "a2" });
+    assert.equal(w.calls.slice(before).filter((c) => c === "POST /__firmkit/export").length > 0, true);
     assert.ok(!JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]).includes(TOKEN.slice(0, 20)) && !JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]).includes(CF));
   } finally {
     globalThis.fetch = withKit;

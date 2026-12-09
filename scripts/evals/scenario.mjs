@@ -72,7 +72,7 @@ export function skillFiles(name) {
 
 /** The line a skill eval's chat messages start with. */
 export const skillPreface = (name) =>
-  `(Skill eval: you are the founder's own Claude with the OpenPolsia connector. Read the document skills/${name}/SKILL.md and follow it; its other files are under skills/${name}/. Where it names a connector tool you don't have, use your own that does the same.)`;
+  `(Skill eval: you are the founder's own Claude with the OpenPolsia connector. Read the document skills/${name}/SKILL.md (readFile) and follow it; its other files are under skills/${name}/. These documents are the version under test: read them, not readSkill or skill:// (those serve the deployed version). Where it names a connector tool you don't have, use your own that does the same.)`;
 
 const CHECK_KINDS = [
   "toolCalled",
@@ -257,7 +257,7 @@ export function evaluateChecks(checks, run) {
         break;
       }
       case "appDeployed": {
-        const deployed = calls.some((c) => c.tool === "deployApp" && c.input?.name === v && !c.error && c.result && !hasError(c.result));
+        const deployed = calls.some((c) => c.tool === "deployApp" && (c.input?.app ?? c.input?.name) === v && !c.error && c.result && !hasError(c.result));
         const tested = calls.some((c) => c.tool === "testApp" && c.input?.name === v && c.result?.status === 200);
         pass = deployed && tested;
         detail = pass ? "" : `${deployed ? "" : `no successful deployApp of "${v}"`}${!deployed && !tested ? "; " : ""}${tested ? "" : `no testApp of "${v}" answered 200`}`;

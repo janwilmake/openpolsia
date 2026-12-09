@@ -84,7 +84,7 @@ function makeSource(dir: string, opts: { head?: string; binary?: boolean } = {})
       writeFileSync(join(dir, "run.sh"), "#!/bin/sh\necho hi\n");
       chmodSync(join(dir, "run.sh"), 0o755);
     }
-    if (i === 3 && opts.binary !== false) writeFileSync(join(dir, "font.woff"), Buffer.from([0x77, 0x4f, 0x46, 0x46, 0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28]));
+    if (i === 3 && opts.binary !== false) writeFileSync(join(dir, "data.bin"), Buffer.from([0x77, 0x4f, 0x46, 0x46, 0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28]));
     git(dir, ["add", "-A"]);
     git(dir, ["commit", "-q", "-m", `Commit ${i}`]);
     if (i === 1) git(dir, ["tag", "v0"]);
@@ -347,7 +347,7 @@ await test("importRepo url: every branch and tag with the whole history, no pull
   assert.equal(row.last_commit, out(SRC, ["rev-parse", "main"]));
   assert.equal(row.docs_commit, "");
   assert.equal(row.folder, "repos/shop");
-  assert.deepEqual(Object.keys(JSON.parse(row.files)).sort(), ["README.md", "font.woff", "run.sh", "src/index.js"]);
+  assert.deepEqual(Object.keys(JSON.parse(row.files)).sort(), ["README.md", "data.bin", "run.sh", "src/index.js"]);
   // The import's own token is revoked
   assert.ok(ART.repos.get(`${companyId}--shop`)!.tokens.every((t) => t.state !== "active"));
   const page = await hostRepoPage(ctx, "shop", true);
@@ -439,7 +439,7 @@ await test("commitFolder won't build on what came in by git after an import into
   assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "the branch didn't move");
   assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/shop/%'")].length, 1, "nothing was written");
   const bin = await restoreFromRepo(ctx, { repo: "shop", commit: head });
-  assert.ok(isErr(bin) && /font\.woff/.test(bin.error), JSON.stringify(bin));
+  assert.ok(isErr(bin) && /data\.bin/.test(bin.error), JSON.stringify(bin));
   assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "nothing was committed");
 
   // A text-only repo: restore its head into the documents, then commitFolder works on top
@@ -460,6 +460,31 @@ await test("commitFolder won't build on what came in by git after an import into
   assert.equal(out(textDir, ["log", "-1", "--format=%s", "main"]), "Edit README");
   assert.equal(out(textDir, ["rev-parse", "main~1"]), textHead, "on top of the imported history");
   assert.match(out(textDir, ["ls-tree", "main", "run.sh"]), /^100755 /, "run.sh stays executable");
+});
+
+await test("restoreFromRepo: a small PDF from git becomes a base64 document; an audio file larger than a document holds is refused before anything is written", async () => {
+  const { ctx, sql } = company();
+  const dir = join(ROOT, "src-media");
+  mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(dir, "index.html"), "<h1>Hi</h1>\n");
+  const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.from([0xe2, 0xe3, 0xcf, 0xd3, 0x0a])]);
+  writeFileSync(join(dir, "guide.pdf"), pdf);
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "Small"]);
+  const small = out(dir, ["rev-parse", "HEAD"]);
+  writeFileSync(join(dir, "song.mp3"), Buffer.concat([Buffer.from("ID3"), Buffer.alloc(1_500_000, 0x55)]));
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "Large"]);
+  SOURCES.set("git.example.com/acme/media", dir);
+  assert.ok(!isErr(await importRepo(ctx, { name: "media", url: "https://git.example.com/acme/media", folder: "apps/media" })));
+  const big = await restoreFromRepo(ctx, { repo: "media", commit: rowOf(sql, "media").last_commit });
+  assert.ok(isErr(big) && /too large/.test(big.error) && /song\.mp3/.test(big.error), JSON.stringify(big));
+  assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/media/%'")].length, 0, "nothing was written");
+  const ok = await restoreFromRepo(ctx, { repo: "media", commit: small });
+  assert.ok(!isErr(ok), JSON.stringify(ok));
+  const doc = [...sql.exec("SELECT content FROM document WHERE title = 'apps/media/guide.pdf'")][0] as { content: string } | undefined;
+  assert.equal(doc?.content, pdf.toString("base64"));
 });
 
 await test("restoreFromRepo refuses a commit with a symlink (documents can't hold one)", async () => {
