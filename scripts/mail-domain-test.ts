@@ -1925,6 +1925,12 @@ await test("copies: To/Cc without any company address is a copy; with one (any c
   assert.equal(b.needs_reply, false);
   assert.equal(b.origin, "external");
   assert.equal(b.contact, undefined);
+  // Mail from the mailbox to itself (a test), the company only the envelope recipient: a copy, sent from it
+  b = await deliver(["From: You <you@theirco.com>", "To: you@theirco.com", "Subject: Copy test"], "you@theirco.com");
+  assert.deepEqual(b.copy?.recipients, ["you@theirco.com"]);
+  assert.equal(b.to_addr, "acme@openpolsia.app", "to_addr stays the envelope address");
+  assert.equal(b.needs_reply, false);
+  assert.deepEqual(copyOf(b.from_addr, b.copy.recipients, b.copy.team, b.copy.domains), { of: "you@theirco.com", sent: true });
   for (const lines of [
     ["From: buyer@shop.example", "To: you@theirco.com", "Cc: ACME@OpenPolsia.app", "Subject: x"],
     ["From: buyer@shop.example", "To: hello@acme.com", "Subject: x"],
