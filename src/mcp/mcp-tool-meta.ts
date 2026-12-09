@@ -133,6 +133,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // A forward emails the outside address a confirmation link
   setMailRoute: write("Set Email Routing Rule", true, true),
   removeMailRoute: destructive("Remove Email Routing Rule", true),
+  setReplyCopy: write("Copy Replies to Own Mailbox", true),
   getAnalytics: read("Website Analytics"),
   // Only builds links: the founder posts
   shareLinks: read("Share Links"),

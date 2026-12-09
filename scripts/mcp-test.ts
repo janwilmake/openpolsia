@@ -604,7 +604,7 @@ async function rpc(token: string, body: unknown, headers: Record<string, string>
 
 const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
-const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "listFiles", "fileLink", "copyFile", "deleteFile"];
+const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "setReplyCopy", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains", "move"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help

@@ -38,9 +38,13 @@
 // the email is a first contact (to someone the company doesn't know). A
 // first contact takes a place of the outreach budget too, goes out with the
 // opt-out line, List-Unsubscribe and the outreach tags, and is remembered.
+// A follow-up (followUpOf) goes the same way, in the earlier email's
+// thread. A follow-up, and a paying company's first contact from its own
+// domain, take no place of the daily limit here: the outreach caps count
+// them (outreach.ts).
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
-import { COMPANY_MAIL_KIND, countCompanyMailSent, outreachExtras, outreachGate, recordOutreach, releaseOutreach } from "./outreach";
+import { COMPANY_MAIL_KIND, countCompanyMailSent, followUpSource, followUpSubject, outreachDailyLimit, outreachExtras, outreachGate, recordOutreach, releaseOutreach, threadHeaders, type FollowUpSource } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
@@ -233,12 +237,65 @@ export type SendResult =
   | { sent: true; resend_id: string; email_id: string; dryRun?: true; outreach?: OutreachNote }
   | { error: string; details?: string };
 
-/** A sent first contact (outreach.ts), for the AI. */
+/** A sent first contact or follow-up (outreach.ts), for the AI. */
 export interface OutreachNote {
-  firstContact: true;
+  firstContact: boolean;
+  followUp?: true;
   today: number;
   limit: number;
   note: string;
+}
+
+// ---------- Replies also to the sender's own mailbox ----------
+//
+// An own domain that keeps its own mail (its MX at Google or Microsoft,
+// not receiving here) gets Reply-To the company's brand address, so replies
+// reach the company inbox (and outreach sees an answer). With the option
+// on for one address (setReplyCopy), mail from it has two Reply-To
+// addresses: the brand address and the address itself, so a reply lands in
+// the company inbox and in that person's own mailbox. Only the sending
+// address itself can be added: it is on the company's DNS-verified domain,
+// so no confirmation is needed and no outside address gets the replies.
+
+export const REPLY_COPY_SQL = `CREATE TABLE IF NOT EXISTS mail_reply_copy (address TEXT PRIMARY KEY, at TEXT NOT NULL)`;
+
+/** Whether replies to mail from this address also go to the address itself. */
+export function replyCopyOn(sql: any, address: string): boolean {
+  try {
+    sql.exec(REPLY_COPY_SQL);
+    return [...sql.exec("SELECT 1 AS ok FROM mail_reply_copy WHERE address = ?", String(address || "").toLowerCase())].length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The addresses with the option on. */
+export function replyCopyList(sql: any): string[] {
+  sql.exec(REPLY_COPY_SQL);
+  return ([...sql.exec("SELECT address FROM mail_reply_copy ORDER BY address LIMIT 200")] as { address: string }[]).map((r) => r.address);
+}
+
+/** Turn the option on or off for one address on a verified own domain that
+ *  doesn't receive here; or why not. */
+export function setReplyCopy(
+  sql: any,
+  slug: string,
+  rows: MailDomainIdentityRow[],
+  address: string,
+  on: boolean,
+  brand: Brand = DEFAULT_BRAND
+): { address: string; on: boolean; replyTo: string[] } | { error: string } {
+  const r = resolveFrom(slug, rows, address, brand);
+  if ("error" in r) return r;
+  const domain = r.address.slice(r.address.lastIndexOf("@") + 1);
+  if (isSharedMailDomain(domain)) return { error: `${r.address} is the company's shared address: replies to it already reach the company inbox. Use an address on the company's own email domain.` };
+  if (!r.replyTo) {
+    return { error: `Mail to ${r.address} already comes to the company inbox (${domain} receives here). To get a copy elsewhere, forward it: setMailRoute with forward.` };
+  }
+  sql.exec(REPLY_COPY_SQL);
+  if (on) sql.exec("INSERT INTO mail_reply_copy (address, at) VALUES (?, ?) ON CONFLICT(address) DO NOTHING", r.address, new Date().toISOString());
+  else sql.exec("DELETE FROM mail_reply_copy WHERE address = ?", r.address);
+  return { address: r.address, on, replyTo: on ? [r.replyTo, r.address] : [r.replyTo] };
 }
 
 const ADDR = "[^\\s<>@,;\"']+@[^\\s<>@,;\"']+\\.[^\\s<>@,;\"']+";
@@ -378,32 +435,57 @@ export async function shortHash(text: string): Promise<string> {
   return (await sha256Hex(text)).slice(0, 24);
 }
 
+/** A follow-up's to, from and subject, filled in from the earlier outreach
+ *  email when left out (followUpSource), or why not. */
+export function withFollowUp<T extends { to?: string; subject?: string; from?: string; followUpOf?: string }>(
+  sql: any,
+  mail: T
+): { mail: T & { to: string; subject: string }; source: FollowUpSource | null } | { error: string } {
+  const source = mail.followUpOf ? followUpSource(sql, mail.followUpOf) : null;
+  if (source && "error" in source) return source;
+  const filled = source ? { ...mail, to: mail.to || source.to, subject: mail.subject || followUpSubject(source.subject), from: mail.from || source.from } : mail;
+  if (!filled.to || !filled.subject) return { error: "Not sent: give to and subject (or followUpOf for a follow-up)." };
+  return { mail: filled as T & { to: string; subject: string }, source };
+}
+
 /** Send one email from the company. mail.from: the address to send from
  *  (resolveFrom), refused when the company may not use it; with
  *  opts.fromFallback (a reply) the default address instead. mail.outreach:
- *  the caller says it is outreach (outreach.ts also finds out by itself). */
+ *  the caller says it is outreach (outreach.ts also finds out by itself).
+ *  mail.followUpOf: the email id of an earlier outreach email to the same
+ *  person: a follow-up in its thread (outreach.ts), from the same address. */
 export async function sendCompanyEmail(
   from: MailSender,
-  mail: { to: string; subject: string; body: string; from?: string; outreach?: boolean },
+  mailIn: { to?: string; subject?: string; body: string; from?: string; outreach?: boolean; followUpOf?: string },
   opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
+  const filled = withFollowUp(sql, mailIn);
+  if ("error" in filled) return filled;
+  const { mail, source } = filled;
   const rows = await verifiedMailDomains(from.db, from.companyId);
   const brand = from.brand || (await companyBrand(from.db, from.companyId));
   let identity = resolveFrom(from.companySlug, rows, mail.from, brand);
   if ("error" in identity && opts.fromFallback) identity = resolveFrom(from.companySlug, rows, undefined, brand);
   if ("error" in identity) return { error: `Not sent: ${identity.error}` };
+  if (source && identity.address !== source.from) return { error: `Not sent: a follow-up goes from the address of the earlier email (${source.from}).` };
   let fromAddr = identity.address;
   if (identity.custom) await recordSentFrom(from.db, from.companyId, fromAddr);
+  const ownDomain = !isSharedMailDomain(fromAddr.slice(fromAddr.lastIndexOf("@") + 1));
 
   const to = singleAddress(mail.to);
   if (!to) return { error: "Not sent: give exactly one valid recipient address." };
   if (undeliverable(to)) return { error: "Not sent: this address can't receive email." };
-  // A first contact (outreach.ts): its own caps first
-  const gate = await outreachGate(from, to, mail.outreach === true);
+  if (source && addressKey(to) !== addressKey(singleAddress(source.to) || source.to)) return { error: `Not sent: a follow-up goes to the person of the earlier email (${source.to}).` };
+  // A first contact or a follow-up (outreach.ts): its own caps first
+  const gate = await outreachGate(from, to, mail.outreach === true, { ownDomain, ...(source ? { followUp: { root: source.root, rootAt: source.rootAt } } : {}) });
   if ("error" in gate) return { error: gate.error };
-  if (!reserveMailQuota(sql)) {
-    if (gate.firstContact) releaseOutreach(sql, from.db, gate);
+  const isOutreach = gate.firstContact || gate.followUp === true;
+  // A follow-up, and a paying company's first contact from its own domain,
+  // count by the outreach caps only, not the company's daily email limit
+  const ownCap = gate.followUp === true || (gate.firstContact && gate.ownCap === true);
+  if (!ownCap && !reserveMailQuota(sql)) {
+    if (isOutreach) releaseOutreach(sql, from.db, gate);
     return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
   }
   let body = mail.body;
@@ -418,21 +500,33 @@ export async function sendCompanyEmail(
     : undefined;
   let outreach: OutreachNote | undefined;
   const giveBack = () => {
-    releaseDailyCount(sql, "mail");
-    if (gate.firstContact) releaseOutreach(sql, from.db, gate);
+    if (!ownCap) releaseDailyCount(sql, "mail");
+    if (isOutreach) releaseOutreach(sql, from.db, gate);
   };
-  if (gate.firstContact) {
+  if (isOutreach) {
     const extras = await outreachExtras(from, to, mail.body);
     body = extras.body;
     headers = { ...(headers || {}), ...extras.headers };
     tags = extras.tags;
-    outreach = {
-      firstContact: true,
-      today: dailyCount(sql, "outreach"),
-      limit: gate.limit,
-      note: `A first email to someone who never wrote to the company (outreach): OpenPolsia added the opt-out line; at most ${gate.limit} a day and one per address in 30 days. Their reply lands in the inbox; a "no" stops all mail to them.`
-    };
+    outreach = gate.firstContact
+      ? {
+          firstContact: true,
+          today: dailyCount(sql, "outreach"),
+          limit: gate.limit,
+          note: `A first email to someone who never wrote to the company (outreach): OpenPolsia added the opt-out line; at most ${gate.limit} a day and one per address in 30 days${ownDomain ? "; follow-ups in its thread go with followUpOf (this email_id)" : ""}. Their reply lands in the inbox; a "no" stops all mail to them.`
+        }
+      : {
+          firstContact: false,
+          followUp: true,
+          today: dailyCount(sql, "outreach"),
+          limit: outreachDailyLimit(from.env),
+          note: "A follow-up in the thread of an outreach email: OpenPolsia added the opt-out line again. Follow-ups stop by themselves once they answer, say no, bounce or complain."
+        };
   }
+  // The earlier emails of a follow-up's thread (In-Reply-To, References)
+  if (source && gate.followUp && !from.mailDryRun) headers = { ...(headers || {}), ...(await threadHeaders(sql, from.resendApiKey, source.root, source.emailId)) };
+  // Replies also to the sender's own mailbox (setReplyCopy)
+  const replyTo: string | string[] | null = identity.replyTo && replyCopyOn(sql, fromAddr) ? [identity.replyTo, fromAddr] : identity.replyTo;
   const store = async (emailId: string, resendId: string | null) => {
     sql.exec(
       "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
@@ -443,7 +537,7 @@ export async function sendCompanyEmail(
       to,
       new Date().toISOString()
     );
-    if (gate.firstContact) await recordOutreach(sql, from.mailDryRun ? undefined : from.db, gate, emailId, resendId);
+    if (isOutreach) await recordOutreach(sql, from.mailDryRun ? undefined : from.db, gate, emailId, resendId);
     else if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db);
   };
 
@@ -453,7 +547,7 @@ export async function sendCompanyEmail(
     return { sent: true, resend_id: "dry-run", email_id: emailId, dryRun: true, ...(outreach ? { outreach } : {}) };
   }
 
-  const send = (address: string, replyTo: string | null, idempotencyKey: string | undefined) =>
+  const send = (address: string, replyTo: string | string[] | null, idempotencyKey: string | undefined) =>
     fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
@@ -476,7 +570,7 @@ export async function sendCompanyEmail(
   // The refused answer's body, once read (a body can be read only once)
   let err: string | null = null;
   try {
-    resendRes = await send(fromAddr, identity.replyTo, opts.idempotencyKey);
+    resendRes = await send(fromAddr, replyTo, opts.idempotencyKey);
     // A brand address whose mail domain isn't (any more) verified at
     // Resend: from <slug>@openpolsia.app instead (it receives too, so no
     // Reply-To)

@@ -224,6 +224,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   removeMailDomain: "admin",
   setMailRoute: "admin",
   removeMailRoute: "admin",
+  setReplyCopy: "admin",
   restoreAppDb: "admin",
   deleteRepo: "admin",
   // Its token can force-push and delete branches

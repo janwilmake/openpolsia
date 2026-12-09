@@ -20,6 +20,8 @@
 //   the default), each by its domain.
 // - listMailRoutes, setMailRoute, removeMailRoute: where inbound mail to
 //   each address on them goes (mail-routes.ts): inbox, forward or drop.
+// - setReplyCopy: on an own domain that keeps its own mailbox, replies to
+//   mail from one address also go to that address (mail.ts).
 // Files (listFiles, fileLink, copyFile, deleteFile) are in mcp-files.ts.
 //
 // The domain and email tools need the Company plan and an active company,
@@ -42,7 +44,7 @@ import { getDomain } from "tldts";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
 import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
-import { ownDomainAddress } from "../capabilities/email/mail";
+import { ownDomainAddress, replyCopyList, setReplyCopy, verifiedMailDomains } from "../capabilities/email/mail";
 import { companyAddress } from "../platform/hosts";
 import { companyBrand, linkSite } from "../platform/brand";
 import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
@@ -66,6 +68,7 @@ export const MCP_DASHBOARD_TOOLS = [
   "listMailRoutes",
   "setMailRoute",
   "removeMailRoute",
+  "setReplyCopy",
   "listFiles",
   "fileLink",
   "copyFile",
@@ -91,6 +94,7 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
   removeMailDomain: (_a, out) => (out?.removed ? `removed email on ${noteValue(out.removed)}` : null),
   setMailRoute: (_a, out) => (out?.rule ? `set mail to ${noteValue(out.rule)} to ${noteValue(out.forwardTo ? `forward to ${out.forwardTo}` : out.action)}` : null),
   removeMailRoute: (_a, out) => (out?.removed ? `removed the mail rule of ${noteValue(out.removed)}` : null),
+  setReplyCopy: (_a, out) => (out?.address ? (out.on ? `replies to mail from ${noteValue(out.address)} also go to that mailbox` : `replies to mail from ${noteValue(out.address)} go only to the company inbox`) : null),
   copyFile: (a, out) => (out?.copied && !out.unchanged ? `copied the ${out.copied.kind === "document" ? "document" : "file"} ${noteValue(a.from)} to ${noteValue(a.to)}` : null),
   deleteFile: (a, out) => `deleted the ${out?.kind === "document" ? "document" : "file"} ${noteValue(a.path)} (in the trash)`,
   // The tools the company AI had, now over MCP too
@@ -504,6 +508,21 @@ export function mcpDashboardTools(ctx: ToolContext) {
         if (!r.ok) return { error: r.error };
         const { ok: _ok, ...rest } = r;
         return rest;
+      }
+    }),
+
+    setReplyCopy: tool({
+      description:
+        "For an address on an own email domain that keeps its own mailbox (not receiving here, e.g. Google Workspace or Microsoft 365, such as each salesperson's lisa@example.com): replies to mail sent from it also go to that mailbox itself, besides the company inbox (two Reply-To addresses; the recipient sees both). The company inbox keeps the reply, so outreach still stops follow-ups once someone answers. Off by default.",
+      inputSchema: z.object({
+        address: z.string().describe("The sending address, e.g. lisa@example.com"),
+        on: z.boolean().describe("true: replies also to this address; false: only the company inbox")
+      }),
+      execute: async ({ address, on }) => {
+        const p = await planOf(ctx);
+        if (!p.eligible) return p.refusal;
+        const r = setReplyCopy(ctx.sql, ctx.companySlug, await verifiedMailDomains(ctx.db, ctx.companyId), address, on, await companyBrand(ctx.db, ctx.companyId));
+        return "error" in r ? r : { ...r, all: replyCopyList(ctx.sql) };
       }
     }),
 
