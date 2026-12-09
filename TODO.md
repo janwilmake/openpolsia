@@ -7,7 +7,7 @@ What's left, by owner. Done items are deleted (git history and `research/` hold 
 1. **Finish moving Jan's own Cloudflare account** into Firmkit. Done: the uithub/forgithub long tail, screenless, 89 domain registrations (auto-renew kept per domain). Running (Claude): the 17 zones a Worker still serves, then the githus.com and shufflesite.com registrations; wilmake.com and janwilmake.com last. Clean-up: screenless's old worker, D1 and R2 after 10 Dec 22:00 UTC; the emptied R2 buckets (uithub-cache, chatcompletions, chatcompletions2) from 11 Dec. Staying on Cloudflare by choice: uithub.com, googllm.com, test.ambsearch.com (own live Stripe), the platform's own domains and workers; domains under 60 days old move once they may.
 2. **Organise Jan's companies**: stale ones up for sale; add Hyre and Wilmake as companies, properly installed (repos, domains, apps).
 3. **Generate leads for a client** (details in Jan's private notes).
-4. **Agency partners** (/for/agencies): 29 builders who serve SMBs in Firmkit's `crm/leads/ai-native-builders.md`, nobody contacted. Jan picks who; Claude drafts the first message for his OK.
+4. **Agency partners** (/for/agencies), not now: 29 builders who serve SMBs in Firmkit's `crm/leads/ai-native-builders.md`, nobody contacted.
 
 ## Ads (top priority): live on Google, Microsoft, Snapchat, Meta, TikTok by 31 Dec
 
@@ -50,9 +50,6 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 ## Jan
 
-- [ ] Look at firmkit.ai/for/smb and /for/agencies (live since 9 Dec); are the tool prices in the savings table right?
-- [ ] uithub: its readproxy has 0 GitHub tokens (empty on Cloudflare too), so cache misses and /issues fail. Add a token (Claude sends an upload link) or leave it.
-- [ ] screenless runs on Firmkit since 9 Dec 22:05 UTC: OK one test `screenless call` to Jan?
 - [ ] **firmkit.ai** ([#417](https://github.com/janwilmake/openpolsia/pull/417)): Search Console (Domain property firmkit.ai, then Change of address from firmkit.cc); the networks' callbacks `https://firmkit.ai/connect/<network>/callback` at LinkedIn, X, Meta (Facebook, Instagram, Threads), Google (YouTube), Reddit and Pinterest; then Claude adds firmkit.ai to `SOCIAL_SITES`. Stores stay on firmkit.cc/mcp.
 - [ ] ⏳ **Combined notice by 22 Dec** ([notice-mailer.md](research/notice-mailer.md)): text approved 8 Dec, stored as `terms-2027-02`, terms version `2027-02-01` published (readable at /terms/2027-02-01 and /privacy/2027-02-01), dry run done. Re-published in place on 9 Dec with sign-in by Google, Microsoft or an emailed link (0 notified, 0 accepted). Jan says "send"; Claude re-runs the dry run (trials that turned paid or past due since) and sends with its hash.
 - [ ] **Move W to the BV** by 1 Feb 2027 ([move-to-bv.md](research/move-to-bv.md)): this week, say whether W has other activity, book a tax adviser, send Stripe the entity-change question (Claude drafts); voorovereenkomst signed before 31 Dec.
@@ -74,7 +71,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 ## Claude
 
-- [ ] Kit 1.5 (in the repo, npm still has 1.4.1): Jan runs `cd packages/firmkit-move && npm publish` (npm's 2FA); then Claude puts it in the old workers still to move and resumes the Roost KV job (values up to 23.6 MB) as a new job. (Jan, then Claude)
+- [ ] Kit 1.5 is on npm: put it in the old workers still to move; resume the Roost KV job (values up to 23.6 MB) as a new job. (Claude)
 - [ ] ⏳ Ads: the effective fee ($10 vs $25 per $100) on /vs/polsia, once Jan OKs the public text ([ads-competitors.md](research/ads-competitors.md)). (Claude, S)
 - [ ] Ads (#436 is live): admin `validate` (Google `validateOnly`) on a Performance Max draft of Firmkit with real images; Meta Advantage+ and 3 ads in the next paused live test. (Claude, S)
 - [ ] www redirect apps ([www-apps-to-hostnames.md](scripts/www-apps-to-hostnames.md)): 58 of 60 moved onto their main app, 34 deleted; 26 left to delete through the unlock links in Jan's Chrome (Jan asked Claude to open them). (Claude, S)
