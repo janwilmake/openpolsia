@@ -520,9 +520,10 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     return json(await rollupFounderActivity(env.DB));
   }
-  // POST {after?, limit?}: each company's repo names to D1 (company_repo,
-  // repo-index.ts) from its DO, for the DOs that haven't written theirs
-  // since (they do after any request). By id; "next" for the next page.
+  // POST {after?, limit?}: each company's repo names and live apps to D1
+  // (company_repo, company_app: repo-index.ts) from its DO, for the DOs
+  // that haven't written theirs since (they do after any request). By id;
+  // "next" for the next page.
   if (path === "/admin/api/repo-index/backfill" && method === "POST") {
     await audit(env, actor, request);
     const b = jsonObject(await request.text());
@@ -531,17 +532,20 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
     const ids = (results || []).map((r) => r.id);
     let repos = 0;
+    let apps = 0;
     const failed: string[] = [];
     for (const id of ids) {
       try {
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { repoIndexBackfill(): Promise<{ repos: number }> };
-        repos += (await stub.repoIndexBackfill()).repos;
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { repoIndexBackfill(): Promise<{ repos: number; apps?: number }> };
+        const out = await stub.repoIndexBackfill();
+        repos += out.repos;
+        apps += out.apps || 0;
       } catch (e) {
         failed.push(id);
         console.error("repo index backfill failed", id, String(e).slice(0, 200));
       }
     }
-    return json({ companies: ids.length, repos, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
+    return json({ companies: ids.length, repos, apps, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
   }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one

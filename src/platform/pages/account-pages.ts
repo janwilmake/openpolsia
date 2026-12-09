@@ -3,14 +3,15 @@
 //   its live own domains as links, each pending one with the address the
 //   app runs at meanwhile (its apps-domain address when it has neither),
 //   the domains it holds without an app (parked: dim, with when they renew
-//   or end) and its repos, each to its page (/repo/<slug>/<repo>);
-//   Add to Claude.
+//   or end), its live apps (each to its live address) and its repos, each
+//   to its page (/repo/<slug>/<repo>); Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
-//   address, the email address), its repos and its domain pages; for
-//   admins and the owner its secrets with their level and Move to… (the
-//   owner's account secrets and their switch here: the owner only).
+//   address, the email address), its live apps (each to its live
+//   address), its repos and its domain pages; for admins and the owner
+//   its secrets with their level and Move to… (the owner's account
+//   secrets and their switch here: the owner only).
 // - /account: Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
@@ -159,8 +160,8 @@ ul.rows{list-style:none}
 .doms .to{display:inline-block;color:var(--muted)}
 .runs{color:var(--muted);font-size:14px;min-width:0;overflow-wrap:anywhere}
 .runs a{color:var(--forest)}
-.repos a{color:var(--ink)}
-.repos svg{width:14px;height:14px;color:var(--muted);flex:none;align-self:center}
+.repos a,.apps a{color:var(--ink)}
+.repos svg,.apps svg{width:14px;height:14px;color:var(--muted);flex:none;align-self:center}
 .rows.adr li{flex-wrap:wrap}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -188,6 +189,9 @@ ${ACCOUNT_NAV_CSS}${ALSO_CSS}`;
 
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
+
+/** An app (four tiles) */
+const APP_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-label="Apps" role="img"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>`;
 
 const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
 
@@ -242,7 +246,7 @@ function people(c: OverviewCompany): string {
  *  first), each pending one (dim, to the company's page) with where its
  *  app runs meanwhile, else its apps-domain address; its parked domains
  *  (dim, to the domains bought here for the owner, else the company's
- *  page) with when they renew; its repos. */
+ *  page) with when they renew; its live apps; its repos. */
 function companyRow(c: OverviewCompany): string {
   const live = c.domains.filter((d) => d.live && d.env === "production");
   const pending = c.domains.filter((d) => !d.live && d.runsAt);
@@ -255,8 +259,9 @@ function companyRow(c: OverviewCompany): string {
   const parked = c.parked
     .map((p) => `<span><a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}</span>`)
     .join("");
+  const apps = c.apps.length ? `<span class="doms apps">${APP_ICON}${c.apps.map((a) => `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${escapeHtml(a.name)}</a>`).join("")}</span>` : "";
   const repos = c.repos.length ? `<span class="doms repos">${REPO_ICON}${c.repos.map((r) => `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.name)}</a>`).join("")}</span>` : "";
-  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="addr"><span class="doms">${doms}${parked}</span>${repos}</span></li>`;
+  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="addr"><span class="doms">${doms}${parked}</span>${apps}${repos}</span></li>`;
 }
 
 function siteFooter(brand: Brand): string {
@@ -306,9 +311,9 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
 
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
-/** /dashboard/<company>: its addresses and domain pages. Settings for
- *  admins and the owner (the domain page's role, worker.ts); the domains
- *  bought here for the owner (domain-sales-routes.ts). */
+/** /dashboard/<company>: its addresses, live apps and domain pages.
+ *  Settings for admins and the owner (the domain page's role, worker.ts);
+ *  the domains bought here for the owner (domain-sales-routes.ts). */
 export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
@@ -332,6 +337,12 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
 <div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
+    c.apps.length
+      ? `<div class="card"><h2>Apps</h2><ul class="rows">${c.apps
+          .map((a) => `<li><a class="name" href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${escapeHtml(a.name)}</a><span class="end">${escapeHtml(a.url.replace(/^https:\/\//, ""))}</span></li>`)
+          .join("")}</ul></div>`
+      : ""
+  }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
   }${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""

@@ -10,7 +10,9 @@
 //   landing's "Also works in" row, the menu (the brand to /, Billing,
 //   Agents, Account, Log out); a notice only from the fixed list; no
 //   paragraphs of explanation; their inline scripts parse. A company's
-//   repos (escaped, to their pages) on /dashboard and its page; a pending
+//   repos (escaped, to their pages) and live apps (escaped, each to its
+//   live address in a new tab; none: no row, no card) on /dashboard and
+//   its page; a pending
 //   domain with the address its app runs at meanwhile; its parked domains
 //   (dim, with when they renew or end); its people as a small stack of
 //   pictures (only Google's, no referrer, lazy; else the initial) when it
@@ -92,7 +94,8 @@ const check = (name, ok, detail) => {
       { name: 'Bo "<b>"', email: "bo@example.com", image: "https://evil.example/bo.png" },
       { name: "", email: "cy@example.com", image: null }
     ],
-    repos: [{ name: "booking", url: "https://openpolsia.com/repo/acme/booking" }, { name: 'x"<y>', url: 'https://openpolsia.com/repo/acme/x"<y>' }]
+    repos: [{ name: "booking", url: "https://openpolsia.com/repo/acme/booking" }, { name: 'x"<y>', url: 'https://openpolsia.com/repo/acme/x"<y>' }],
+    apps: [{ name: "crm", url: "https://crm.acme.test" }, { name: "pipeline", url: "https://pipeline--acme.openpolsia.app" }, { name: 'a"<b>', url: 'https://a"<b>--acme.openpolsia.app' }]
   };
   const email = "ada<b>@example.com";
   const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
@@ -121,6 +124,19 @@ const check = (name, ok, detail) => {
       companyHtml.includes('<h2>Repos</h2>') && companyHtml.includes('>openpolsia.com/repo/acme/booking</a>') && !companyHtml.includes('x"<y>') &&
       !m.companyPageHTML({ email, company: { ...company, repos: [] } }).includes("<h2>Repos</h2>") &&
       !m.dashboardHTML({ email, companies: [{ ...company, repos: [] }] }).includes('class="doms repos"')
+  );
+  check(
+    "dashboard and company page: the live apps, each to its live address in a new tab, escaped; none: no row, no card",
+    html.includes('<span class="doms apps"><svg') &&
+      html.includes('</svg><a href="https://crm.acme.test" target="_blank" rel="noopener">crm</a><a href="https://pipeline--acme.openpolsia.app" target="_blank" rel="noopener">pipeline</a>') &&
+      html.indexOf('class="doms apps"') < html.indexOf('class="doms repos"') &&
+      html.includes(">a&quot;&lt;b&gt;</a>") && !html.includes('a"<b>') &&
+      companyHtml.includes('<h2>Apps</h2><ul class="rows"><li><a class="name" href="https://crm.acme.test" target="_blank" rel="noopener">crm</a><span class="end">crm.acme.test</span></li>') &&
+      companyHtml.includes('<li><a class="name" href="https://pipeline--acme.openpolsia.app" target="_blank" rel="noopener">pipeline</a><span class="end">pipeline--acme.openpolsia.app</span></li>') &&
+      !companyHtml.includes('a"<b>') &&
+      m.companyPageHTML({ email, company: { ...company, role: "member" } }).includes(">pipeline</a>") &&
+      !m.companyPageHTML({ email, company: { ...company, apps: [] } }).includes("<h2>Apps</h2>") &&
+      !m.dashboardHTML({ email, companies: [{ ...company, apps: [] }] }).includes('class="doms apps"')
   );
   check(
     "dashboard and company page: parked domains dim (to the domains bought here for the owner, the company's page for a member), with renews or ends, escaped",
