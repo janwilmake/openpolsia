@@ -242,8 +242,12 @@ await test("founder pages signed out: on to the sign-in page, back after; the pa
   assert.equal(page.headers.get("cache-control"), "no-store");
   const html = await page.text();
   assert.match(html, /<h1>Sign in<\/h1>/);
-  assert.match(html, /<button type="submit" class="primary" name="via" value="google">Continue with Google<\/button><button type="submit" name="via" value="microsoft">Continue with Microsoft<\/button>/);
+  assert.match(html, /<button type="submit" class="google" name="via" value="google"><svg[^]*?<\/svg><span>Sign in with Google<\/span><\/button><button type="submit" class="microsoft" name="via" value="microsoft"><svg[^]*?<\/svg><span>Sign in with Microsoft<\/span><\/button>/);
+  // The emailed link: second, folded away (no script), its form as it was
+  assert.match(html, /<details><summary>Sign in with email instead<\/summary>\s*<form method="post" action="\/sign-in">/);
   assert.match(html, /<input type="email" name="email" required[^>]*><button type="submit" name="via" value="email">Email me a link<\/button>/);
+  assert.match(html, /<span>OpenPolsia<\/span>/, "the brand's name at the top");
+  assert.match(await (await call(FIRMKIT + "/sign-in")).text(), /<span>Firmkit<\/span>/, "firmkit's own name");
   assert.equal((html.match(/<input type="hidden" name="next" value="\/dashboard\/c1">/g) || []).length, 2, "both forms come back to the page");
   assert.ok(!/<script/i.test(html), "no script");
   // A next that isn't ours: the dashboard
@@ -265,7 +269,7 @@ await test("Microsoft off (its secrets unset): no button, and its POST starts no
   try {
     const html = await (await call(ORIGIN + "/sign-in")).text();
     assert.doesNotMatch(html, /Microsoft/);
-    assert.match(html, /value="google">Continue with Google/);
+    assert.match(html, /value="google"><svg[^]*?<span>Sign in with Google/);
     const res = await post("/sign-in", "via=microsoft&next=%2Fdashboard");
     assert.equal(res.status, 503);
     assert.equal(res.headers.get("location"), null);
@@ -499,6 +503,7 @@ await test("email me a link: the same page whether the address has an account or
   // Not an address: said, nothing sent
   const bad = await post("/sign-in", "via=email&email=nope&next=%2Fdashboard");
   assert.equal(bad.status, 400);
+  assert.match(await bad.text(), /<details open><summary>[^]*value="nope"/, "the email form open, the address kept");
   assert.equal(mails.length, 3);
   // Better Auth's own magic-link routes don't exist (only our page asks for links)
   for (const p of ["/api/auth/sign-in/magic-link", "/api/auth/magic-link/verify?token=" + raw]) {
