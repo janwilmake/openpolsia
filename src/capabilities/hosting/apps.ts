@@ -1183,7 +1183,7 @@ export function parseAppSettings(
 export const MAIL_ENV_NAME = "RESEND_KEY";
 
 /** deployApp's note for an app with "auth" (app-auth.ts). */
-function authDeployNote(auth: { google: boolean }, email: boolean): Record<string, unknown> {
+function authDeployNote(auth: { google: boolean }, email: boolean, brand: string): Record<string, unknown> {
   return {
     env: auth.google ? ["AUTH_SECRET", "AUTH_URL"] : ["AUTH_SECRET"],
     how: 'import { handleAuth, getUser } from "./__openpolsia.js"; first in fetch: const a = await handleAuth(request, env, { name: "<the app name>" }); if (a) return a; then const user = await getUser(request, env) (null, or {id, email, name, picture, via}). Only some people may sign in: add allowed: async (email) => true or false. Key your users by user.email (always verified). A POST counts as signed in only from the app\'s own pages.',
@@ -1194,7 +1194,7 @@ function authDeployNote(auth: { google: boolean }, email: boolean): Record<strin
       "POST /auth/logout?next=/: signs out (a form button)"
     ],
     signOutEveryone: 'setAppEnabled with signOutUsers "production" or "preview"',
-    ...(auth.google ? { google: "Google's screen names our brand (the sign-in service); our page before it says \"Sign in to <company>\". Only the email address, name and picture are asked for." } : {}),
+    ...(auth.google ? { google: `Google's screen names ${brand}, the sign-in service. Only the email address, name and picture are asked for.` } : {}),
     recipe: "skill start-my-business, customer-login.md",
     check: auth.google
       ? "testApp /auth/google answers 302 to the broker; sign in yourself on the preview address to try the whole flow."
@@ -3147,7 +3147,7 @@ export class CompanyApps {
       ...scriptsNote(scripts),
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
-      ...(appAuth ? { auth: authDeployNote(appAuth, appEmail) } : {}),
+      ...(appAuth ? { auth: authDeployNote(appAuth, appEmail, (await companyBrand(this.o.env?.DB, await this.o.companyId())).name) } : {}),
       ...(appPhone ? { phone: await this.phoneDeployNote(name, appPhone) } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
