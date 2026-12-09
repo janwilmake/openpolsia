@@ -251,7 +251,7 @@ await test("apps: deleteApp needs no card: offline at once, its data, versions a
     const host = c.hosts.storages.get("c1:shop:production:App:main");
     assert.ok(host, "its AppHost");
     const tools = appTools(c.apps, () => "acme") as any;
-    const out = await tools.deleteApp.execute({ name: "shop" });
+    const out = await tools.deleteApp.execute({ app: "shop" });
     assert.equal(out.error, undefined, String(out.error));
     assert.equal(out.trashed[0].line, "Deleted app shop");
     assert.match(out.note, /restoreFromTrash/);
@@ -502,14 +502,14 @@ await test("one budget deletes at most 3 apps, 1 repo, 100 documents and 20 file
     }
     const tools = companyTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps }) as any;
     assert.match(tools.deleteApp.description, /At most 3 a day \(UTC\) per connection/);
-    for (const n of ["a1", "a2", "a3"]) assert.equal((await tools.deleteApp.execute({ name: n }, {})).error, undefined);
-    const fourth = await tools.deleteApp.execute({ name: "a4" }, {});
+    for (const n of ["a1", "a2", "a3"]) assert.equal((await tools.deleteApp.execute({ app: n }, {})).error, undefined);
+    const fourth = await tools.deleteApp.execute({ app: "a4" }, {});
     assert.match(fourth.error, /at most 3 apps a day \(UTC\).*after 00:00 UTC/);
     assert.ok(c.apps.hasApp("a4"), "not deleted");
     // A failed delete doesn't use the budget
     const fresh = companyTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps }) as any;
-    for (let i = 0; i < 4; i++) assert.match((await fresh.deleteApp.execute({ name: "nope" }, {})).error, /No app/);
-    assert.equal((await fresh.deleteApp.execute({ name: "a4" }, {})).error, undefined, "a new budget");
+    for (let i = 0; i < 4; i++) assert.match((await fresh.deleteApp.execute({ app: "nope" }, {})).error, /No app/);
+    assert.equal((await fresh.deleteApp.execute({ app: "a4" }, {})).error, undefined, "a new budget");
     assert.match(fresh.deleteRepo.description, /At most 1 a day \(UTC\) per connection/);
   } finally {
     c.cleanup();
@@ -819,7 +819,7 @@ await test("the delete limit's unlock link: blocked after 3, the owner's confirm
       assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
     }
     const ctx: any = { sql: c.sql, db, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps, deleteBudgetId: "mcp:g1:today", mcp: { grantId: "g1", userId: "u1", origin: "https://openpolsia.com" } };
-    const del = async (name: string) => JSON.parse((await mcpRunTool(ctx, "deleteApp", { name }) as any).content[0].text);
+    const del = async (name: string) => JSON.parse((await mcpRunTool(ctx, "deleteApp", { app: name }) as any).content[0].text);
     for (const n of ["a1", "a2", "a3"]) assert.equal((await del(n)).error, undefined);
     const blocked = await del("a4");
     assert.match(blocked.error, /at most 3 apps a day/);
@@ -848,7 +848,7 @@ await test("the delete limit's unlock link: blocked after 3, the owner's confirm
     assert.equal((await del("a4")).error, undefined, "unlocked: deleted");
     assert.ok(!c.apps.hasApp("a4") && inTrash(c.sql, "app", "a4"), "to the trash");
     // Another connection isn't unlocked
-    assert.match(JSON.parse((await mcpRunTool({ ...ctx, deleteBudgetId: "mcp:g9:today", mcp: { ...ctx.mcp, grantId: "g9" } }, "deleteApp", { name: "nope" }) as any).content[0].text).error, /No app/);
+    assert.match(JSON.parse((await mcpRunTool({ ...ctx, deleteBudgetId: "mcp:g9:today", mcp: { ...ctx.mcp, grantId: "g9" } }, "deleteApp", { app: "nope" }) as any).content[0].text).error, /No app/);
     // 30 minutes later: the day's count again, and a new link (an admin may confirm it)
     db.raw.prepare(`UPDATE delete_unlock SET unlocked_until = ? WHERE grant_id = 'g1'`).run(Date.now() - 1);
     const again = await del("a5");
