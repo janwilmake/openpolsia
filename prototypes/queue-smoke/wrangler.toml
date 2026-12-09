@@ -1,0 +1,22 @@
+main = "index.js"
+
+[[durable_objects.bindings]]
+name = "LOG"
+class_name = "Log"
+
+[[queues.producers]]
+binding = "JOBS"
+queue = "smoke"
+
+[[queues.consumers]]
+queue = "smoke"
+max_batch_size = 10
+max_batch_timeout = 1
+max_retries = 2
+retry_delay = 2
+dead_letter_queue = "smoke-dlq"
+
+[[queues.consumers]]
+queue = "smoke-dlq"
+max_batch_size = 10
+max_batch_timeout = 1
