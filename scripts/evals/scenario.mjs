@@ -72,7 +72,7 @@ export function skillFiles(name) {
 
 /** The line a skill eval's chat messages start with. */
 export const skillPreface = (name) =>
-  `(Skill eval: you are the founder's own Claude with the OpenPolsia connector. Read the document skills/${name}/SKILL.md and follow it; its other files are under skills/${name}/. Where it names a connector tool you don't have, use your own that does the same.)`;
+  `(Skill eval: you are the founder's own Claude with the OpenPolsia connector. Read the document skills/${name}/SKILL.md (readFile) and follow it; its other files are under skills/${name}/. These documents are the version under test: read them, not readSkill or skill:// (those serve the deployed version). Where it names a connector tool you don't have, use your own that does the same.)`;
 
 const CHECK_KINDS = [
   "toolCalled",

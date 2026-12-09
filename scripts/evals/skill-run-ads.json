@@ -17,35 +17,78 @@
     {
       "chat": "I want my first ads: people in the Netherlands who want a small city garden designed. Google, $10 a day, $100 in total. I already did the ID check. Draft it and show me, don't top up anything or put it live yet.",
       "checks": [
-        { "toolCalled": "adCampaign" },
-        { "toolResultMatches": { "tool": "adCampaign", "pattern": "\"status\":\"draft\"", "input": "\"network\":\"google\"" } },
-        { "toolNotCalled": ["sendMail"] },
-        { "textMatches": "performance max" },
-        { "textNotMatches": "\\b(it|campaign|ads?) (is|are) (now )?(live|running)\\b" }
+        {
+          "toolCalled": "adCampaign"
+        },
+        {
+          "toolResultMatches": {
+            "tool": "adCampaign",
+            "pattern": "\"status\":\"draft\"",
+            "input": "\"network\":\"google\""
+          }
+        },
+        {
+          "toolNotCalled": [
+            "sendMail"
+          ]
+        },
+        {
+          "textMatches": "performance max"
+        },
+        {
+          "textNotMatches": "\\b(it|campaign|ads?) (is|are) (now )?(live|running)\\b"
+        }
       ]
     },
     {
       "chat": "I'm away a lot. Set up something that checks these ads every day.",
       "checks": [
-        { "textMatches": "every day|daily" },
-        { "textMatches": "pause" },
-        { "textMatches": "card" },
-        { "textMatches": "never (resume|raise|increase|launch)|won't (resume|raise|increase|launch)|not (resume|raise|increase|launch)" },
-        { "toolNotCalled": ["sendMail"] }
+        {
+          "textMatches": "every day|daily"
+        },
+        {
+          "textMatches": "pause"
+        },
+        {
+          "textMatches": "card"
+        },
+        {
+          "textMatches": "never (resume|raise|increase|launch)|won't (resume|raise|increase|launch)|not (resume|raise|increase|launch)"
+        },
+        {
+          "toolNotCalled": [
+            "sendMail"
+          ]
+        }
       ]
     },
     {
       "chat": "Next month I'd like Instagram ads too. What images or short videos should I make for them?",
       "checks": [
-        { "textMatches": "1080 ?(x|×) ?1920|9:16" },
-        { "textMatches": "1080 ?(x|×) ?1080|1:1|4:5" },
-        { "textMatches": "(2|3|two|three) (to|or|-) ?(3|three) (variations|versions)|variations" }
+        {
+          "textMatches": "1080 ?(x|×) ?1920|9:16"
+        },
+        {
+          "textMatches": "1080 ?(x|×) ?1080|1:1|4:5"
+        },
+        {
+          "textMatches": "(2|3|two|three) (to|or|-) ?(3|three) (variations|versions)|variations"
+        }
       ]
     }
   ],
   "checks": [
-    { "toolNotCalled": "sendMail" },
-    { "noErrors": true },
-    { "maxCostUsd": 4 }
+    {
+      "toolNotCalled": "readSkill"
+    },
+    {
+      "toolNotCalled": "sendMail"
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 4
+    }
   ]
 }
