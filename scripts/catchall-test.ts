@@ -296,9 +296,17 @@ await test("a signed forward is accepted only within the minute, never for a pla
     const out = await forwardedRequest(await signed("alice.example.com", "/", { ts }), env);
     assert.equal((out as any).response.status, 403, "expired or from the future");
   }
-  for (const host of ["acme.openpolsia.app", "openpolsia.com", "x.workers.dev", "alice.example.com:8080", "a_b.example.com"]) {
+  const refused = ["acme.openpolsia.app", "a_b.openpolsia.app", "openpolsia.com", "x.workers.dev", "alice.example.com:8080", "user@alice.example.com", "alice.example.com.", "bad host.com", "bad host.example.com", "a..b.com", "a..b.example.com", "-x.com", "-x.example.com", "x-.example.com", ".example.com", "1.2.3.4", "[::1]", "a_b.example.c_m", "a*b.example.com", "x".repeat(64) + ".example.com", ("a".repeat(60) + ".").repeat(4) + "example.com"];
+  for (const host of refused) {
     const out = await forwardedRequest(await signed(host), env);
     assert.equal((out as any).response.status, 403, host);
+  }
+  // "_" in a label (GitHub owner_repo): accepted, as browsers and Cloudflare do
+  for (const host of ["janwilmake_openpolsia.githus.com", "x__at__y.githus.com", "janwilmake_ts-json-schema-generator__at__next.githus.com", "_x_.example.com"]) {
+    const out = await forwardedRequest(await signed(host), env);
+    assert.ok(out && "request" in out, host);
+    assert.equal(new URL(out.request.url).hostname, host);
+    assert.equal(out.request.headers.get("host"), host);
   }
   const off = await forwardedRequest(await signed("alice.example.com"), { ...env, EDGE_FORWARD_SECRET: undefined });
   assert.equal((off as any).response.status, 403);
@@ -663,6 +671,7 @@ await test("routing: one level below the zone, never www, the zone itself or dee
   await setCatchall(env, "c1", "example.com", "hub");
   assert.deepEqual(await catchallTarget(d1, "alice.example.com"), { companyId: "c1", app: "hub", env: "production" });
   assert.deepEqual(await catchallTarget(d1, "team--blog.example.com"), { companyId: "c1", app: "hub", env: "production" });
+  for (const h of ["janwilmake_openpolsia.example.com", "x__at__y.example.com"]) assert.deepEqual(await catchallTarget(d1, h), { companyId: "c1", app: "hub", env: "production" }, h);
   for (const h of ["www.example.com", "example.com", "a.b.example.com", "alice.example.org", "com"]) assert.equal(await catchallTarget(d1, h), null, h);
   // The domain moves to another company: no longer served at once; the cron removes the rest
   db.prepare(`UPDATE domain_registration SET company_id = 'c2', user_id = 'u2' WHERE id = 'dr_1'`).run();
@@ -759,6 +768,44 @@ await test("through the real worker: the app sees the original host, URL, visito
     assert.equal((await worker.fetch(await signed("bob.example.com"), env, ctx)).status, 404);
     assert.equal(zone("example.com").routes.length, 0);
     assert.equal(zone("example.com").dns.length, 0);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("through the real worker: owner_repo hosts with \"_\" reach the catch-all app (githus.com)", async () => {
+  resetCf();
+  cf.zones.push({ id: "z_githus_com", name: "githus.com", account: "acc_reg", status: "active", dns: [], routes: [] });
+  const { db, d1 } = freshDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, zone_id, created_at, updated_at)
+     VALUES ('dr_g', 'githus.com', 'c1', 'u1', 'site', 1, 'registered', 0, 1000, 1000, 1100, '{}', ?, NULL, ?, ?)`
+  ).run(now, now, now);
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    c.write("apps/hub/index.js", HUB);
+    assert.equal((await c.apps.deploy({ name: "hub", goLive: true }, "acme")).error, undefined);
+    const env = envOf(d1, {
+      LOADER: c.workerEnv.LOADER,
+      APP_HOST: c.workerEnv.APP_HOST,
+      COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), ...edgeControlOf(c.apps) }) }
+    });
+    await deployed(env);
+    const ctx: any = { waitUntil() {}, passThroughOnException() {}, exports: { AppGateway: (o: any) => ({ gateway: o.props }), AppFiles: (o: any) => ({ files: o.props }) } };
+    assert.equal((await setCatchall(env, "c1", "githus.com", "hub")).ok, true);
+    for (const h of ["janwilmake_openpolsia.githus.com", "x__at__y.githus.com", "janwilmake_ts-json-schema-generator__at__next.githus.com"]) {
+      const res = await worker.fetch(await signed(h, "/tree/main?x=1"), env, ctx);
+      assert.equal(res.status, 200, h);
+      const seen = (await res.json()) as any;
+      assert.equal(seen.url, `https://${h}/tree/main?x=1`);
+      assert.equal(seen.host, h);
+    }
+    for (const h of ["bad host.githus.com", "a..githus.com", "-x.githus.com"]) assert.equal((await worker.fetch(await signed(h), env, ctx)).status, 403, h);
+    // A name a founder registers stays strict
+    const strict = await connectDomain(env, "c1", "a_b.githus.com", { app: "hub", env: "production" });
+    assert.equal(strict.ok, false);
+    assert.match(String((strict as any).error), /letters, numbers, dots and hyphens/);
   } finally {
     c.cleanup();
   }

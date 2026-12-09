@@ -92,7 +92,8 @@ export async function forwardedRequest(request: Request, env: Pick<Env, "EDGE_FO
   const t = /^\d{9,11}$/.test(ts) ? Number(ts) : NaN;
   if (!Number.isFinite(t) || Math.abs(nowMs / 1000 - t) > FORWARD_MAX_SKEW_S) return { response: refuse("Expired or missing timestamp.") };
   const rawHost = (h.get(EDGE_HEADERS.host) || "").toLowerCase();
-  const n = normalizeHostname(rawHost);
+  // "_" too: a catch-all serves owner_repo.example.com like Cloudflare does
+  const n = normalizeHostname(rawHost, { underscore: true });
   if ("error" in n || n.hostname !== rawHost || isPlatformHost(n.hostname, env as Env)) return { response: refuse("Bad host.") };
   const proto = h.get(EDGE_HEADERS.proto) === "http:" ? "http:" : "https:";
   const ip = (h.get(EDGE_HEADERS.ip) || "").slice(0, 64);
