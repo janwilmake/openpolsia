@@ -15,6 +15,7 @@ import { brandOf, type Brand } from "./brand";
 import { siteHostOf } from "./hosts";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { repoPageUrl } from "../capabilities/git/repos";
+import { SITE_NONE } from "../capabilities/git/repo-index";
 
 export interface OverviewDomain {
   hostname: string;
@@ -95,6 +96,10 @@ export interface OverviewCompany {
   repos: OverviewRepo[];
   /** A to Z */
   apps: OverviewApp[];
+  /** The website ("site", at appsHost): null until it is deployed (its
+   *  address says "Not live yet"); only a preview: to the preview. Not
+   *  indexed yet (repo-index.ts): live (shown, never hidden). */
+  site: OverviewApp | null;
   /** /dashboard only (companyOverview: none, its page shows no people) */
   people: OverviewPerson[];
   /** /dashboard only: its level under the companies this user put it
@@ -102,7 +107,7 @@ export interface OverviewCompany {
   depth?: number;
 }
 
-type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; apps: string | null; people: string | null };
+type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; apps: string | null; site?: number | null; people: string | null };
 
 /** The people column (PEOPLE): JSON, [{n, e, i, o}] (o: the owner) */
 function peopleOf(json: string | null): OverviewPerson[] {
@@ -183,8 +188,18 @@ function companyOf(c: CompanyRow, rows: DomainRow[], site?: string): OverviewCom
         const own = rows.filter((d) => d.company_id === c.id && !d.parked && d.app_name === name && d.env !== "preview" && isLive(d)).sort((a, b) => a.hostname.localeCompare(b.hostname))[0];
         return { name, url: own ? `https://${own.hostname}` : home, home, live: true, redirect: mark === "!" };
       }),
+    site: siteOf(c),
     people: peopleOf(c.people)
   };
+}
+
+/** The website from its company_app row (SITE: repo-index.ts) */
+function siteOf(c: CompanyRow): OverviewApp | null {
+  const live = c.site == null ? 1 : Number(c.site);
+  if (live === SITE_NONE) return null;
+  if (live === 0) return { name: "site", url: appPreviewPath(c.id, "site"), home: appPreviewPath(c.id, "site"), live: false, redirect: false };
+  const home = `https://${siteHostOf(c.slug, brandOf(c.brand).appsDomain)}`;
+  return { name: "site", url: home, home, live: true, redirect: false };
 }
 
 /** The company's repos in one column, space-separated, each "<name>><app>"
@@ -193,8 +208,10 @@ function companyOf(c: CompanyRow, rows: DomainRow[], site?: string): OverviewCom
 const REPOS = `(SELECT group_concat(r.name || '>' || COALESCE(r.app, ''), ' ') FROM company_repo r WHERE r.company_id = c.id) AS repos`;
 
 /** Its apps' names the same way, "?" after one with only a preview, "!"
- *  after a redirect (company_app.live: repo-index.ts) */
-const APPS = `(SELECT group_concat(a.name || CASE a.live WHEN 0 THEN '?' WHEN 2 THEN '!' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id) AS apps`;
+ *  after a redirect (company_app.live: repo-index.ts); the website's row
+ *  on its own (site: NULL not indexed yet, SITE_NONE none deployed) */
+const APPS = `(SELECT group_concat(a.name || CASE a.live WHEN 0 THEN '?' WHEN 2 THEN '!' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id AND a.name <> 'site') AS apps,
+  (SELECT s.live FROM company_app s WHERE s.company_id = c.id AND s.name = 'site') AS site`;
 
 /** The company's people in one column (JSON): its owner and its members */
 const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', u.id = c.user_id)) FROM "user" u

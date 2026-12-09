@@ -123,7 +123,8 @@ const check = (name, ok, detail) => {
       { name: "pipeline", url: "https://pipeline--acme.openpolsia.app", home: "https://pipeline--acme.openpolsia.app", live: true },
       { name: "shop", url: "https://shop--acme.openpolsia.app", home: "https://shop--acme.openpolsia.app", live: true },
       { name: 'a"<b>', url: 'https://a"<b>--acme.openpolsia.app', home: 'https://a"<b>--acme.openpolsia.app', live: true }
-    ]
+    ],
+    site: { name: "site", url: "https://acme.openpolsia.app", home: "https://acme.openpolsia.app", live: true, redirect: false }
   };
   const email = "ada<b>@example.com";
   const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
@@ -205,7 +206,7 @@ const check = (name, ok, detail) => {
   const dom = (hostname, app) => ({ hostname, app, env: "production", live: true, alias: null, runsAt: null });
   const app = (name, o = {}) => ({ name, url: `https://${name}--cotwo.openpolsia.app`, home: `https://${name}--cotwo.openpolsia.app`, live: true, redirect: false, ...o });
   const two = {
-    ...company, id: "c2", name: "Co Two", slug: "cotwo", appsHost: "cotwo.openpolsia.app", parked: [], people: [],
+    ...company, id: "c2", name: "Co Two", slug: "cotwo", appsHost: "cotwo.openpolsia.app", parked: [], people: [], site: app("site", { url: "https://cotwo.openpolsia.app", home: "https://cotwo.openpolsia.app" }),
     domains: [dom("shopper.test", "shopper"), dom("www.shopper.test", "www-shopper"), dom("cotwo.test", "site"), dom("www.cotwo.test", "www")],
     apps: [app("shopper"), app("www"), app("www-shopper")],
     repos: [{ name: "shopper", url: "https://openpolsia.com/repo/cotwo/shopper", app: null }, { name: "cotwo", url: "https://openpolsia.com/repo/cotwo/cotwo", app: null }]
@@ -274,6 +275,34 @@ const check = (name, ok, detail) => {
       !companyHtml.includes('a"<b>') &&
       m.companyPageHTML({ email, company: { ...company, role: "member" } }).includes(">pipeline</a>") &&
       !m.companyPageHTML({ email, company: { ...company, apps: [] } }).includes("<h2>Apps</h2>")
+  );
+  // The website only once deployed (overview.ts site: null until then,
+  // its address says "Not live yet"; not indexed yet: live)
+  const bare = { ...company, domains: [], parked: [], repos: [], apps: [], site: null };
+  check(
+    "dashboard: no website deployed: no website entry and no website address on its page",
+    !m.dashboardHTML({ email, companies: [bare] }).includes("acme.openpolsia.app") && !m.companyPageHTML({ email, company: bare }).includes(">website<") && companyHtml.includes(">website<")
+  );
+  check(
+    "dashboard: no website deployed: a domain on it dim (No live app), the website's repo its own entry",
+    (() => {
+      const r = rowOf({ ...bare, domains: [dom("bare.test", "site")], repos: [{ name: "site", url: "https://openpolsia.com/repo/acme/site", app: "site" }] });
+      return r.includes('<a class="dim" href="/dashboard/c1" title="No live app">bare.test</a>') && r.includes(`<span class="rp">`) && r.includes(">site</a>");
+    })()
+  );
+  check(
+    "dashboard: a static website live on its own domain: the domain links to it, with its repo",
+    (() => {
+      const r = rowOf({ ...bare, slug: "ryf", appsHost: "ryf.openpolsia.app", domains: [dom("runyourfirm.test", "site")], repos: [{ name: "site", url: "https://openpolsia.com/repo/ryf/site", app: "site" }], site: { name: "site", url: "https://ryf.openpolsia.app", home: "https://ryf.openpolsia.app", live: true, redirect: false } });
+      return r.startsWith(`<span class="doms"><span><a href="https://runyourfirm.test"${T}>runyourfirm.test</a><a class="ri" href="https://openpolsia.com/repo/ryf/site"`) && !r.includes("No live app") && (r.match(/<span>/g) || []).length === 1;
+    })()
+  );
+  check(
+    "dashboard: a website with only a preview: dim, to its preview; no website address on its page",
+    (() => {
+      const pv = { ...bare, site: { name: "site", url: "/dashboard/app/c1/site/preview", home: "/dashboard/app/c1/site/preview", live: false, redirect: false } };
+      return rowOf(pv).includes('<a class="dim" title="Preview" href="/dashboard/app/c1/site/preview">site</a>') && !m.companyPageHTML({ email, company: pv }).includes(">website<");
+    })()
   );
   const many = { ...company, people: Array.from({ length: 8 }, (_, k) => ({ name: `P${k}`, email: `p${k}@example.com`, image: null })) };
   check(
