@@ -5,8 +5,7 @@ import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
 import { SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
-import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, underError, type SecretsCardView } from "./platform/pages/account-pages";
-import { parentChoices, setCompanyParent } from "./platform/company-tree";
+import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -685,31 +684,6 @@ const worker = {
       return auditPage(request, env, url, auth, ctx, Response.json(out, { status: "error" in out ? 400 : 200 }));
     }
 
-    // --- The company page's "Under" select (account-pages.ts): the signed-in
-    // person's own placement of the company under another of theirs
-    // (company-tree.ts), a form POST, same origin only (above); back to the
-    // company's page, a refusal as a code from a fixed list. Not in the
-    // company's activity: nobody else sees anyone's structure ---
-    const parentMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/parent$/);
-    if (parentMatch && request.method === "POST") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      let companyId = "";
-      try {
-        companyId = decodeURIComponent(parentMatch[1]);
-      } catch {}
-      const back = (code?: string) => new Response(null, { status: 303, headers: { Location: `${url.origin}/dashboard/${encodeURIComponent(companyId)}${code ? `?under=${code}` : ""}`, "Cache-Control": "no-store" } });
-      if (!session) return back();
-      const form = await request.formData().catch(() => null);
-      const parent = form?.get("parent");
-      if (parent !== null && parent !== undefined && typeof parent !== "string") return back("error");
-      const out = await setCompanyParent(env.DB, session.user.id, companyId, parent ?? "").catch((e) => {
-        console.error("company parent not saved", String(e).slice(0, 160));
-        return { error: "", code: "error" as const };
-      });
-      if ("error" in out && out.code === "company") return new Response(null, { status: 303, headers: { Location: `${url.origin}/dashboard`, "Cache-Control": "no-store" } });
-      return back("error" in out ? out.code : undefined);
-    }
-
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
     const mailRes = await handleMailDomainRoutes(request, env, url, auth);
     if (mailRes) return auditPage(request, env, url, auth, ctx, mailRes);
@@ -899,9 +873,7 @@ const worker = {
                 .then(() => (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { secretsCard(userId: string): Promise<SecretsCardView> }).secretsCard(session.user.id))
                 .catch(() => null)
             : null;
-        // Its "Under" select: this person's own placement (company-tree.ts)
-        const choices = await parentChoices(env.DB, session.user.id, company.id).catch(() => null);
-        return html(companyPageHTML({ ...page, company, secrets, under: choices && { ...choices, error: underError(url.searchParams) } }));
+        return html(companyPageHTML({ ...page, company, secrets }));
       }
       return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id) }));
     }

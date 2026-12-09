@@ -26,8 +26,7 @@
 //   has more than one; the signed-in person's picture in the menu. A
 //   company under another (company-tree.ts): its row indented a step per
 //   level (d1 to d3, a └ to its parent, less on a phone), its content as
-//   at the top; its page's small "Under" select (escaped, the current one
-//   selected, an error line only from a fixed list, none without choices).
+//   at the top; its page has no "Under" select (Claude sets the placement).
 // - The domain page (domain-page.ts) and its panel renderer
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
@@ -65,7 +64,7 @@ writeFileSync(
     `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-panel.ts"))};`,
     `export { domainPageHTML } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-page.ts"))};`,
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
-    `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, underError, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
+    `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
@@ -313,23 +312,8 @@ const check = (name, ok, detail) => {
         /@media \(max-width:640px\)\{[\s\S]*\.rows\.cos li\.d1\{margin-left:12px\}[\s\S]*\.rows\.cos li\.d3\{margin-left:36px\}/.test(treeHtml) &&
         !html.includes('<li class="d')
     );
-    const under = (u, extra = {}) => m.companyPageHTML({ email, company, under: u, ...extra });
-    const chosen = under({ parentId: 'p"2', options: [{ id: "p1", name: "Agency <b>" }, { id: 'p"2', name: "Client" }], error: null });
-    check(
-      "company page: a small Under select (a form POST to its own path, — for none, the current one selected, escaped); none without choices",
-      chosen.includes('<form class="under" method="post" action="/api/company/c1/parent"><label>Under <select name="parent" onchange="this.form.submit()"><option value="">—</option><option value="p1">Agency &lt;b&gt;</option><option value="p&quot;2" selected>Client</option></select></label><noscript><button type="submit">Save</button></noscript></form>') &&
-        under({ parentId: null, options: [{ id: "p1", name: "A" }] }).includes('<option value="" selected>—</option>') &&
-        !under({ parentId: null, options: [] }).includes('class="under"') &&
-        !m.companyPageHTML({ email, company }).includes('class="under"')
-    );
-    check(
-      "company page: a refusal inline, only from the fixed list",
-      under({ parentId: null, options: [{ id: "p1", name: "A" }], error: m.underError(new URLSearchParams("under=depth")) }).includes('<span class="err" role="alert">Too deep: at most 3 levels.</span></form>') &&
-        m.underError(new URLSearchParams("under=<script>")) === null &&
-        m.underError(new URLSearchParams("under=toString")) === null &&
-        m.underError(new URLSearchParams("")) === null
-    );
-    pages.push(chosen, treeHtml);
+    check("company page: no Under select (the placement is set through Claude)", !m.companyPageHTML({ email, company }).includes('class="under"'));
+    pages.push(m.companyPageHTML({ email, company }), treeHtml);
   }
   check("agents: the landing page's \"Also works in\" row, the same markup", agents.includes(m.alsoWorksIn()) && m.landingHTML(landing).includes(m.alsoWorksIn()));
   check(
