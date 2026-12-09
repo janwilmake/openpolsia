@@ -6,9 +6,11 @@
 // each repo's app, repo-index.ts), and its
 // people (the owner and the members, with their pictures: only of
 // companies the user is in).
-// Two D1 reads for the whole account, nothing from the company DOs: fast
-// with dozens of companies.
+// Two D1 reads for the whole account (and the user's own placements,
+// company-tree.ts: /dashboard shows a company under the one they put it
+// under), nothing from the company DOs: fast with dozens of companies.
 import { accessSql, roleSql, withMembers, type Role } from "./members";
+import { effectiveParents, placementRows, treeOrder } from "./company-tree";
 import { brandOf, type Brand } from "./brand";
 import { siteHostOf } from "./hosts";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
@@ -92,6 +94,9 @@ export interface OverviewCompany {
   apps: OverviewApp[];
   /** /dashboard only (companyOverview: none, its page shows no people) */
   people: OverviewPerson[];
+  /** /dashboard only: its level under the companies this user put it
+   *  under (0: the top; company-tree.ts) */
+  depth?: number;
 }
 
 type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; apps: string | null; people: string | null };
@@ -203,10 +208,11 @@ const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NU
     AND NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = g.company_id AND (o.hostname = g.domain OR substr(o.hostname, -length(g.domain) - 1) = '.' || g.domain))
     AND NOT EXISTS (SELECT 1 FROM domain_wildcard w WHERE w.company_id = g.company_id AND w.zone = g.domain)`;
 
-/** All of the user's companies (A to Z) with their own domains and repos. */
+/** All of the user's companies (A to Z, each followed by the ones this
+ *  user put under it, A to Z: depth) with their own domains and repos. */
 export async function accountOverview(db: D1Database, userId: string): Promise<OverviewCompany[]> {
   const order = `ORDER BY LOWER(c.name), c.id`;
-  const [companies, domains] = await Promise.all([
+  const [companies, domains, placed] = await Promise.all([
     withMembers(
       () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?1")} AS role, ${REPOS}, ${APPS}, ${PEOPLE} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<CompanyRow>(),
       () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS}, ${APPS}, ${OWNER_ONLY} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<CompanyRow>()
@@ -221,10 +227,13 @@ export async function accountOverview(db: D1Database, userId: string): Promise<O
     ).catch((e) => {
       console.error("overview domains not read", String(e).slice(0, 200));
       return { results: [] as DomainRow[] };
-    })
+    }),
+    placementRows(db, userId)
   ]);
   const rows = domains.results || [];
-  return (companies.results || []).map((c) => companyOf(c, rows));
+  const list = (companies.results || []).map((c) => companyOf(c, rows));
+  const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
+  return treeOrder(list, parents).map(({ item, depth }) => ({ ...item, depth }));
 }
 
 /** One company of the user's (any role), with its own and parked domains and repos; null when it isn't theirs. */

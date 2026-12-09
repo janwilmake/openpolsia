@@ -243,6 +243,9 @@ export function isAuditedCall(name: string, args: Record<string, unknown> = {}):
   if (name === "members") return args.action !== "list" && args.action !== "activity";
   if (name === "domains") return args.action !== "list" && args.action !== "dns";
   if (name === "move") return args.dryRun !== true;
+  // Only where the caller's own dashboard shows the company
+  // (company-tree.ts): nobody else's business, not in the company's activity
+  if (name === "updateCompany" && args.parent !== undefined && Object.keys(args).every((k) => k === "parent" || k === "company")) return false;
   const meta = Object.prototype.hasOwnProperty.call(TOOL_META, name) ? TOOL_META[name] : null;
   return !meta?.annotations.readOnlyHint;
 }

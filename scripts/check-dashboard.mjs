@@ -20,7 +20,11 @@
 //   the arrow to where an app runs only for a domain not live yet. Its
 //   people as a small stack of
 //   pictures (only Google's, no referrer, lazy; else the initial) when it
-//   has more than one; the signed-in person's picture in the menu.
+//   has more than one; the signed-in person's picture in the menu. A
+//   company under another (company-tree.ts): its row indented a step per
+//   level (d1 to d3, a └ to its parent, less on a phone), its content as
+//   at the top; its page's small "Under" select (escaped, the current one
+//   selected, an error line only from a fixed list, none without choices).
 // - The domain page (domain-page.ts) and its panel renderer
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
@@ -58,7 +62,7 @@ writeFileSync(
     `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-panel.ts"))};`,
     `export { domainPageHTML } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-page.ts"))};`,
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
-    `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
+    `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, underError, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
@@ -232,6 +236,45 @@ const check = (name, ok, detail) => {
     m.dashboardHTML({ email: "ada@example.com", me: { name: "Ada", image: "https://lh3.googleusercontent.com/a/fake-ada=s96-c" }, companies: [] }).includes('<div class="opn-me"><img class="av" src="https://lh3.googleusercontent.com/a/fake-ada=s96-c" alt="Ada"') &&
       m.accountPageHTML({ email: "ada@example.com" }).includes('<div class="opn-me"><span class="av" title="ada@example.com" role="img" aria-label="ada@example.com">a</span>')
   );
+  {
+    // A tree: depths 0 to 3 (a 4th level shows at 3), names escaped
+    const at = (id, name, depth) => ({ ...company, id, name, depth, people: [] });
+    const treeHtml = m.dashboardHTML({ email, companies: [at("t0", "Top <i>", 0), at("t1", "Child", 1), at("t2", 'Grand"child', 2), at("t3", "Great", 3), at("t4", "Deeper", 4), at("t5", "Next top", undefined)] });
+    const rows = [...treeHtml.matchAll(/<li(?: class="(d\d)")?><span class="co"><a class="name" href="\/dashboard\/(t\d)">([^<]*)<\/a>/g)].map((r) => `${r[2]}:${r[1] || "d0"}:${r[3]}`);
+    check(
+      "dashboard tree: a row per level indented (d1 to d3, deeper shown at d3), names escaped, each row's list as at the top",
+      JSON.stringify(rows) === JSON.stringify(["t0:d0:Top &lt;i&gt;", "t1:d1:Child", "t2:d2:Grand&quot;child", "t3:d3:Great", "t4:d3:Deeper", "t5:d0:Next top"]) &&
+        !treeHtml.includes("Top <i>") &&
+        (treeHtml.match(/<span class="doms">/g) || []).length === 6 &&
+        (treeHtml.match(/>pipeline<\/a>/g) || []).length === 6,
+      JSON.stringify(rows)
+    );
+    check(
+      "dashboard tree: about 20px a level with a └ to the parent, the name column shorter by as much; on a phone 12px",
+      /\.rows\.cos li\.d1\{margin-left:20px;grid-template-columns:minmax\(100px,220px\) 1fr\}/.test(treeHtml) &&
+        /\.rows\.cos li\.d3\{margin-left:60px;/.test(treeHtml) &&
+        /li\.d3::before\{content:"";position:absolute;[^}]*border-left:[^}]*border-bottom:/.test(treeHtml) &&
+        /@media \(max-width:640px\)\{[\s\S]*\.rows\.cos li\.d1\{margin-left:12px\}[\s\S]*\.rows\.cos li\.d3\{margin-left:36px\}/.test(treeHtml) &&
+        !html.includes('<li class="d')
+    );
+    const under = (u, extra = {}) => m.companyPageHTML({ email, company, under: u, ...extra });
+    const chosen = under({ parentId: 'p"2', options: [{ id: "p1", name: "Agency <b>" }, { id: 'p"2', name: "Client" }], error: null });
+    check(
+      "company page: a small Under select (a form POST to its own path, — for none, the current one selected, escaped); none without choices",
+      chosen.includes('<form class="under" method="post" action="/api/company/c1/parent"><label>Under <select name="parent" onchange="this.form.submit()"><option value="">—</option><option value="p1">Agency &lt;b&gt;</option><option value="p&quot;2" selected>Client</option></select></label><noscript><button type="submit">Save</button></noscript></form>') &&
+        under({ parentId: null, options: [{ id: "p1", name: "A" }] }).includes('<option value="" selected>—</option>') &&
+        !under({ parentId: null, options: [] }).includes('class="under"') &&
+        !m.companyPageHTML({ email, company }).includes('class="under"')
+    );
+    check(
+      "company page: a refusal inline, only from the fixed list",
+      under({ parentId: null, options: [{ id: "p1", name: "A" }], error: m.underError(new URLSearchParams("under=depth")) }).includes('<span class="err" role="alert">Too deep: at most 3 levels.</span></form>') &&
+        m.underError(new URLSearchParams("under=<script>")) === null &&
+        m.underError(new URLSearchParams("under=toString")) === null &&
+        m.underError(new URLSearchParams("")) === null
+    );
+    pages.push(chosen, treeHtml);
+  }
   check("agents: the landing page's \"Also works in\" row, the same markup", agents.includes(m.alsoWorksIn()) && m.landingHTML(landing).includes(m.alsoWorksIn()));
   check(
     "agents: one compact row per agent, escaped, with Revoke",

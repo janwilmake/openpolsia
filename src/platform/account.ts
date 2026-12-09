@@ -673,6 +673,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM account_secret WHERE user_id = ?`,
     `DELETE FROM account_secret_retired WHERE user_id = ?`,
     `DELETE FROM account_delete_link WHERE user_id = ?`,
+    // Where they placed companies (company-tree.ts): their own structure
+    `DELETE FROM company_parent WHERE user_id = ?`,
     // Notices we sent stay (proof a contractual notice went out), without the
     // address; which terms they accepted (user_terms) stays as it is
     `UPDATE notice_send SET email = 'deleted account' WHERE user_id = ?`

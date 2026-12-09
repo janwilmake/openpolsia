@@ -1,5 +1,7 @@
 // The signed-in founder's pages, each with the menu (account-nav.ts):
-// - /dashboard: every company they own or are a member of, A to Z, with
+// - /dashboard: every company they own or are a member of, A to Z (each
+//   followed by the ones this person put under it, indented with a └ per
+//   level: company-tree.ts), with
 //   its live own domains as links, each pending one with the address the
 //   app runs at meanwhile (its apps-domain address when it has neither),
 //   the domains it holds without an app (parked: dim, with when they renew
@@ -11,7 +13,9 @@
 //   address, the email address), its live apps (each to its live
 //   address), its repos and its domain pages; for admins and the owner
 //   its secrets with their level and Move to… (the owner's account
-//   secrets and their switch here: the owner only).
+//   secrets and their switch here: the owner only); for everyone a small
+//   "Under" select (this person's own placement, a form POST to
+//   /api/company/<id>/parent, worker.ts; a refusal from a fixed list).
 // - /account: Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
@@ -184,10 +188,25 @@ button.red{background:var(--red);border-color:var(--red);color:#fff}
 button.red:hover{border-color:var(--red);filter:brightness(1.08)}
 footer{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:var(--muted);padding:8px 0 36px}
 footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
+/* a company under another (company-tree.ts): indented, the name column
+   shorter by as much so the lists stay aligned, a └ to its parent */
+.rows.cos li.d1,.rows.cos li.d2,.rows.cos li.d3{position:relative}
+.rows.cos li.d1{margin-left:20px;grid-template-columns:minmax(100px,220px) 1fr}
+.rows.cos li.d2{margin-left:40px;grid-template-columns:minmax(80px,200px) 1fr}
+.rows.cos li.d3{margin-left:60px;grid-template-columns:minmax(60px,180px) 1fr}
+.rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{content:"";position:absolute;left:-13px;top:-1px;width:8px;height:21px;border-left:1.5px solid var(--leaf-line);border-bottom:1.5px solid var(--leaf-line);border-bottom-left-radius:5px}
+.under{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;color:var(--muted);flex-wrap:wrap}
+.under select{max-width:200px}
+.under .err{color:var(--red)}
 @media (max-width:640px){
   .wrap{padding:0 18px}
   .card{padding:4px 16px}
   .rows.cos li{grid-template-columns:1fr;gap:4px}
+  .rows.cos li.d1,.rows.cos li.d2,.rows.cos li.d3{grid-template-columns:1fr}
+  .rows.cos li.d1{margin-left:12px}
+  .rows.cos li.d2{margin-left:24px}
+  .rows.cos li.d3{margin-left:36px}
+  .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{left:-9px;width:5px}
 }
 ${ACCOUNT_NAV_CSS}${ALSO_CSS}`;
 
@@ -320,9 +339,11 @@ function companyEntries(c: OverviewCompany): Entry[] {
 }
 
 /** A company's row on /dashboard: its name, role and people, then its
- *  one list (companyEntries). */
+ *  one list (companyEntries); under another company (depth 1 to 3):
+ *  indented one step per level. */
 function companyRow(c: OverviewCompany): string {
-  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
+  const depth = Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
+  return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
     .map((e) => e.html)
     .join("")}</span></li>`;
 }
@@ -372,12 +393,41 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
   return `<div class="card" id="secrets" data-company="${escapeHtml(companyId)}"><h2>Secrets</h2><ul class="rows">${rows || `<li><span class="muted">None yet.</span></li>`}${account}</ul></div>`;
 }
 
+/** The company page's "Under" select (company-tree.ts parentChoices): this
+ *  person's parent of the company and their other companies it may go
+ *  under; error: a line from UNDER_ERRORS */
+export type UnderView = { parentId: string | null; options: { id: string; name: string }[]; error?: string | null };
+
+/** ?under=<code> after the form's POST (worker.ts): a fixed line per code,
+ *  nothing from the URL shown */
+const UNDER_ERRORS: Record<string, string> = {
+  self: "Not under itself.",
+  loop: "That one is under this company.",
+  depth: "Too deep: at most 3 levels.",
+  parent: "Not one of your companies.",
+  company: "Not one of your companies.",
+  off: "Not available yet.",
+  error: "Try again."
+};
+export const underError = (params: URLSearchParams): string | null => {
+  const v = params.get("under");
+  return v !== null && Object.prototype.hasOwnProperty.call(UNDER_ERRORS, v) ? UNDER_ERRORS[v] : null;
+};
+
+function underForm(companyId: string, u: UnderView): string {
+  if (!u.options.length && !u.parentId) return "";
+  const opts = u.options.map((o) => `<option value="${escapeHtml(o.id)}"${o.id === u.parentId ? " selected" : ""}>${escapeHtml(o.name)}</option>`).join("");
+  return `<form class="under" method="post" action="/api/company/${encodeURIComponent(companyId)}/parent"><label>Under <select name="parent" onchange="this.form.submit()"><option value=""${u.parentId ? "" : " selected"}>—</option>${opts}</select></label><noscript><button type="submit">Save</button></noscript>${
+    u.error ? `<span class="err" role="alert">${escapeHtml(u.error)}</span>` : ""
+  }</form>`;
+}
+
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; under?: UnderView | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -396,7 +446,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     c.role === "owner" ? `<a href="/billing?company=${encodeURIComponent(c.slug)}">Billing</a>` : ""
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
-<div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
+<div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${i.under ? underForm(c.id, i.under) : ""}</div>
 <div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${

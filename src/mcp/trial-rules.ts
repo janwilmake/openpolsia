@@ -66,6 +66,7 @@ export function trialArgsProblem(name: string, args: unknown): string | null {
     const other = Object.keys(a).filter((k) => !TRIAL_UPDATE_COMPANY_ARGS.includes(k));
     if (other.some((k) => k === "identity" || k === "clearIdentity")) return "Saving the company's details";
     if (other.includes("postalAddress")) return "Setting the postal address";
+    if (other.includes("parent")) return "Putting the company under another one";
     if (other.length) return "Changing the slug";
   }
   return null;

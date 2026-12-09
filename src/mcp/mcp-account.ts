@@ -77,6 +77,7 @@ import { billingState, statementOf } from "../capabilities/payments/billing-cycl
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
+import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
@@ -275,7 +276,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "listCompanies",
     description:
-      "The founder's companies: id, slug, name, whether each is active and paid, and which one this session works on (current). Also the plan: subscribed or free, how many companies it covers, when the next swap of active companies is possible.",
+      "The founder's companies: id, slug, name, whether each is active and paid, which one this session works on (current) and under (the slug of the company the founder put it under: updateCompany parent). Also the plan: subscribed or free, how many companies it covers, when the next swap of active companies is possible.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
@@ -295,13 +296,14 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "createCompany",
     description:
-      'Create a new company for the founder; this MCP session works on it from then on (other chats keep theirs; a chat without a session passes its id as company to each call). method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): when it is ready, members invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). On a paid plan with every company slot taken the new company is inactive: see activateCompany and billing.',
+      'Create a new company for the founder; this MCP session works on it from then on (other chats keep theirs; a chat without a session passes its id as company to each call). method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): parent (the founder\'s agency company) shows it under that one on their own dashboard; when it is ready, members invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). On a paid plan with every company slot taken the new company is inactive: see activateCompany and billing.',
     inputSchema: {
       type: "object",
       properties: {
         method: { type: "string", enum: ["idea", "existing", "surprise"] },
         text: { type: "string", description: '"idea" and "existing": the founder\'s words' },
-        link: { type: "string", description: '"surprise": a page about the founder (optional)' }
+        link: { type: "string", description: '"surprise": a page about the founder (optional)' },
+        parent: { type: "string", description: "Optional: another company of the founder's (id or slug) to show the new one under on their own dashboard, e.g. their agency's for a client's company" }
       },
       required: ["method"],
       additionalProperties: false
@@ -388,7 +390,7 @@ export const accountTools = (chatgpt = false, v3 = false): McpToolDef[] =>
 const ACCOUNT_TOOLS_V3: Record<string, Partial<McpToolDef>> = {
   createCompany: {
     description:
-      'Create a new company for the founder and switch this session to it. method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Companies are free and unlimited.'
+      'Create a new company for the founder and switch this session to it. method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. For a client: parent (the founder\'s agency company) shows it under that one on their own dashboard. Companies are free and unlimited.'
   },
   activateCompany: {
     description: "Companies are free and every company is active: there are no plan slots. Kept for older chats; it changes nothing."
@@ -576,10 +578,15 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         () => db.prepare(`SELECT ${COMPANY_COLUMNS}, ${ownerPlan} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<Row>(),
         () => db.prepare(`SELECT ${OWNER_COLUMNS}, ${ownerPlan} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<Row>()
       );
+      // Where the founder put each one (company-tree.ts): the parent's slug
+      const all = results ?? [];
+      const parents = effectiveParents(await placementRows(db, userId), new Set(all.map((c) => c.id)));
+      const slugOf = new Map(all.map((c) => [c.id, c.slug]));
       return answer({
         // (an eval run's grant: only its eval company)
-        companies: (results ?? []).filter((c) => !isEvalGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
+        companies: all.filter((c) => !isEvalGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
           ...companyView(c),
+          ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
           active: plan.free || !(c.owner_subscribed && c.active !== 1),
           ...(plan.free ? {} : { paid: !!c.owner_subscribed && c.active === 1 }),
           current: c.id === state.company?.id,
@@ -640,6 +647,10 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if ((method === "idea" || method === "existing") && !text) return fail(`method "${method}" needs the argument text (the founder's words), e.g. createCompany {"method": "${method}", "text": "<${method === "idea" ? "the idea" : "the business and its website"} in their words>"}.`);
       if (text.length > 2000 || link.length > 500) return fail("text: at most 2,000 characters; link: at most 500.");
       if (link && !/^https?:\/\/\S+$/i.test(link)) return fail("link: an http(s) address.");
+      // Under another company of theirs (company-tree.ts): checked before it is made
+      if (a.parent !== undefined && a.parent !== null && typeof a.parent !== "string") return fail("parent: the id or slug of another company of the founder's.");
+      const placed = a.parent ? await checkPlacement(db, userId, null, a.parent) : null;
+      if (placed && "error" in placed) return fail(placed.error);
       const user = await founder(env, userId);
       if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
       const paid = await isPaidAccount(db, userId);
@@ -651,6 +662,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const site = linkSite(state.origin).brand;
       const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id);
       const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active, role: "owner", owner_id: userId };
+      const under = placed?.parent ? await savePlacement(db, userId, c.id, placed.parent.id).catch((e) => ({ error: String(e).slice(0, 120) })) : null;
       // The first company the founder chose when they connected is made now
       await clearOnboarding(db, userId).catch((e) => console.error("onboarding not cleared", String(e).slice(0, 120)));
       // This session only (a new session starts on it: the latest made);
@@ -662,6 +674,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const plan = await getPlan(env, userId);
       return answer({
         company: companyView(c),
+        ...(placed?.parent ? (under && "error" in under ? { parentError: `Not put under "${placed.parent.name}": ${under.error}` } : { parent: { id: placed.parent.id, name: placed.parent.name, slug: placed.parent.slug } }) : {}),
         workingOn: state.sessionHash
           ? "This session works on it now; other chats keep their company."
           : stays
