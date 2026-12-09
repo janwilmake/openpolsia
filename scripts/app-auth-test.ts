@@ -337,6 +337,9 @@ await test("the page: 'Sign in to <company>', where you return to, powered by th
     assert.match(html, /Continue with Google/);
     assert.equal(res.headers.get("x-frame-options"), "DENY");
     assert.match(res.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
+    // The Continue button posts here and is answered with a 303 to Google:
+    // browsers apply form-action to that redirect, so Google must be in it
+    assert.match(res.headers.get("content-security-policy")!, /form-action 'self' https:\/\/accounts\.google\.com;/);
     const fk = await start(t, CB("portal--acme.openpolsia.app"), "s".repeat(43), "firmkit.cc");
     assert.match(await fk.text(), /powered by Firmkit/);
   } finally {
