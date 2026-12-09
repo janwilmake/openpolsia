@@ -36,7 +36,8 @@
 //    default address of each of its own domains) starts no routine and
 //    never waits for a reply, so nothing can loop.
 // 4. A copy of someone's own mailbox (copied-mail.ts: the company is not in
-//    To or Cc, a mail admin added it as an extra envelope recipient) is
+//    To or Cc, a known mailbox is From, To or Cc; a mail admin added the
+//    company as an extra envelope recipient) is
 //    stored with the mailbox it is of (email.copy_of). It is never the
 //    founder's instruction, never waits for a reply and starts no routine.
 //
@@ -75,7 +76,7 @@ import { companyBrand } from "../../platform/brand";
 import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
-import { copyRecipients } from "./copied-mail";
+import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
 import { addressKey } from "./mail";
 
 export interface HeaderGetter {
@@ -533,7 +534,7 @@ export async function handleInboundMail(
         // A copy's sender wrote to someone else: not a contact
         auth: authSummary(mail),
         ...(!automated && !fromFounder && !fromMember && !copy && fromAuthenticated(mail) ? { contact: fromAuthenticated(mail) } : {}),
-        // The company's DO decides whose mailbox it is (copyOf)
+        // Whose mailbox it is a copy of (email.copy_of)
         ...(copy ? { copy } : {})
       })
     })
@@ -568,35 +569,32 @@ export async function handleInboundMail(
   return { fromFounder, automated, ...(copy ? { copy: true as const } : {}) };
 }
 
-/** What the company's DO needs to store a copy (copied-mail.ts): its To/Cc
- *  addresses, the team's sign-in emails and the company's email domains
- *  (any state); null when the email is not a copy. The company's addresses:
- *  the one it was delivered to, its own (ownAddresses) and any on its
- *  verified own email domains. */
+/** The copy of someone's own mailbox this email is (copied-mail.ts), or
+ *  null: none of its To/Cc addresses is the company's (the one it was
+ *  delivered to, its own (ownAddresses), any on its verified own email
+ *  domains), and its From or a To/Cc address is a known mailbox (the
+ *  owner's and members' sign-in emails, pending member invites, an address
+ *  on one of its email domains in any state). */
 export async function copiedFrom(
   db: D1Database,
   company: Pick<Company, "id" | "user_id">,
-  mail: Pick<InboundMail, "to" | "headers">,
+  mail: Pick<InboundMail, "to" | "from" | "envelopeFrom" | "headers">,
   own: string[]
-): Promise<{ recipients: string[]; team: string[]; domains: string[] } | null> {
+): Promise<CopyInfo | null> {
   const domains = await listMailDomains(db, company.id).catch(() => []);
   const verified = domains.filter((d) => d.status === "verified").map((d) => d.domain.toLowerCase());
   const ownKeys = new Set([mail.to, ...own].map((a) => addressKey(addressIn(a) || a)));
   const recipients = copyRecipients(mail.headers, (a) => ownKeys.has(addressKey(a)) || verified.includes(a.slice(a.lastIndexOf("@") + 1)));
   if (!recipients) return null;
-  const owner = await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string | null }>().catch(() => null);
-  const members = await withMembers(
-    async () =>
-      (
-        await db
-          .prepare(`SELECT lower(u.email) AS email FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?`)
-          .bind(company.id)
-          .all<{ email: string | null }>()
-      ).results ?? [],
-    () => []
-  ).catch(() => [] as { email: string | null }[]);
-  const team = [owner?.email, ...members.map((m) => m.email)].filter((e): e is string => !!e);
-  return { recipients, team, domains: domains.map((d) => d.domain.toLowerCase()) };
+  // (A failed read, or no members tables yet: none from it)
+  const rows = async (query: string, ...args: unknown[]) =>
+    ((await db.prepare(query).bind(...args).all<{ email: string | null }>().catch(() => ({ results: [] as { email: string | null }[] }))).results ?? []).map((r) => r.email);
+  const known = [
+    ...(await rows(`SELECT lower(email) AS email FROM "user" WHERE id = ?`, company.user_id)),
+    ...(await rows(`SELECT lower(u.email) AS email FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?`, company.id)),
+    ...(await rows(`SELECT lower(email) AS email FROM company_invite WHERE company_id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`, company.id, Date.now()))
+  ].filter((e): e is string => !!e);
+  return copyOf(addressIn(mail.from) || mail.envelopeFrom || "", recipients, known, domains.map((d) => d.domain.toLowerCase()));
 }
 
 // --- Cloudflare Email Routing ---

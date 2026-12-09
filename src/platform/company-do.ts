@@ -17,8 +17,7 @@ import {
   clearAnalytics
 } from "../capabilities/analytics/analytics";
 import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
-import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
-import { copyOf } from "../capabilities/email/copied-mail";
+import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { includedForPrice, usd, usageAppLabel, type CloudAnswer, type UsageStatus } from "./usage";
@@ -1652,21 +1651,12 @@ export class CompanyDO extends DurableObject<Env> {
         /** The authenticated From of a person (fromAuthenticated) */
         contact?: string;
         /** A copy of someone's own mailbox (inbound-mail.ts copiedFrom) */
-        copy?: { recipients?: unknown; team?: unknown; domains?: unknown };
+        copy?: { of?: unknown; sent?: unknown };
       }>();
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
-      // Whose mailbox: the team's sign-in emails, the company's email
-      // domains and the mailboxes of earlier copies are known (copyOf)
-      const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 100) : []);
-      const copy = body.copy
-        ? copyOf(
-            body.from_addr,
-            strs(body.copy.recipients),
-            [...strs(body.copy.team), ...([...sql.exec("SELECT DISTINCT copy_of FROM email WHERE copy_of IS NOT NULL LIMIT 100")] as { copy_of: string }[]).map((r) => r.copy_of)],
-            strs(body.copy.domains)
-          )
-        : null;
+      const copyAddr = typeof body.copy?.of === "string" ? addressIn(body.copy.of) : "";
+      const copy = copyAddr ? { of: copyAddr, sent: body.copy?.sent === true } : null;
       sql.exec(
         "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person, copy_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
