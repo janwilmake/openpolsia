@@ -14,12 +14,20 @@
 //   "list" (a page of keys with expiration and metadata) and op "get" (up
 //   to 100 values, base64, a few MB an answer; the rest named to ask again).
 //   Through the worker's own bindings: no API token, no API rate limit.
+//   1.5: get with maxValue names larger values (big) instead of sending
+//   them; op "value" streams one value, never held in memory.
 // - POST /__firmkit/d1 (1.3): one page of one D1 database of the worker, read
 //   through its own binding, in the same format, or a digest of it.
+// - POST /__firmkit/export {"op": "ids", "names"} (1.5): the ids
+//   idFromName gives these names (Cloudflare never tells an object its
+//   name), so objects listed by id are imported under their names.
 // - POST /__firmkit/secrets: the worker's own secret values, each PUT
 //   server to server to a one-time secret link on FIRMKIT_ORIGINS only,
 //   never following a redirect; the answer says saved, missing or the
 //   link's error per name, never a value.
+//
+// - Full-text tables (1.5, export and D1): fts5 by its rows, after the
+//   other tables, its shadow tables left out; Firmkit indexes them again.
 //
 // All need the token FIRMKIT_EXPORT_TOKEN,
 // "fkm1.<expiry, unix seconds>.<company id>.<the old worker's host>.<64 hex>":
@@ -37,7 +45,7 @@
 // any worker, also older classes with this.state.
 /** The kit's format version, sent with each answer and each secret value
  *  (x-firmkit-move-version): Firmkit refuses a major version it doesn't know */
-export const FIRMKIT_MOVE_VERSION = "1.4.1";
+export const FIRMKIT_MOVE_VERSION = "1.5.0";
 /** Firmkit's own sites: secret values go to one-time links there, nowhere else */
 export const FIRMKIT_ORIGINS = Object.freeze(["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
 const FIRMKIT_LINK = /^(https:\/\/[a-z0-9.-]+)\/mcp\/secret\/opsl_[A-Za-z0-9_-]{43}$/;
@@ -46,6 +54,8 @@ const FIRMKIT_MAX_DAYS = 7;
 const FIRMKIT_ROWS = 500;
 /** A KV get answer's values, about (base64) */
 const FIRMKIT_KV_BYTES = 8000000;
+/** Names one ids request resolves */
+const FIRMKIT_NAMES = 5000;
 
 function firmkitJson(body, status) {
   return new Response(JSON.stringify(body), { status: status || 200, headers: { "content-type": "application/json", "cache-control": "no-store", "x-firmkit-move-version": FIRMKIT_MOVE_VERSION } });
@@ -118,6 +128,13 @@ export async function firmkitRoute(request, env) {
   if (!ns || typeof ns.get !== "function" || typeof ns.idFromName !== "function") {
     const have = Object.keys(env).filter((k) => env[k] && typeof env[k].idFromName === "function");
     return firmkitJson({ ok: false, error: "No Durable Object binding " + JSON.stringify(String(body.binding || "")).slice(0, 80) + " in this worker. It has: " + (have.join(", ") || "none") + "." }, 400);
+  }
+  // Names to ids (1.5): no object is reached or made
+  if (body.op === "ids") {
+    const names = Array.isArray(body.names) ? body.names.filter((n) => typeof n === "string" && n).slice(0, FIRMKIT_NAMES) : [];
+    try {
+      return firmkitJson({ ok: true, ids: names.map((n) => [n, ns.idFromName(n).toString()]) });
+    } catch (e) { return firmkitError(e); }
   }
   let id;
   if (typeof body.id === "string") {
@@ -287,17 +304,24 @@ async function firmkitKv(env, body) {
         cursor: r.list_complete ? null : r.cursor || null
       });
     }
-    if (body.op !== "get") return firmkitJson({ ok: false, error: "op is list or get." }, 400);
+    if (body.op === "value") return firmkitKvValue(b, body);
+    if (body.op !== "get") return firmkitJson({ ok: false, error: "op is list, get or value." }, 400);
     const keys = Array.isArray(body.keys) ? body.keys.filter((k) => typeof k === "string").slice(0, 100) : [];
+    // 1.5: a value over maxValue isn't sent (big: ask "value"), and the
+    // answer stays near maxBytes; each value read as a stream, so one
+    // large value is never held whole
+    const maxValue = Number(body.maxValue) > 0 ? Math.floor(Number(body.maxValue)) : 0;
+    const maxBytes = maxValue ? Math.min(Math.max(Math.floor(Number(body.maxBytes)) || FIRMKIT_KV_BYTES, 1), FIRMKIT_KV_BYTES) : FIRMKIT_KV_BYTES;
     const values = [];
     let bytes = 0;
     let i = 0;
     // Six at a time (the worker's open connections); a few MB an answer
-    while (i < keys.length && bytes < FIRMKIT_KV_BYTES) {
-      const part = keys.slice(i, i + 6);
-      const got = await Promise.all(part.map((k) => b.getWithMetadata(k, { type: "arrayBuffer" })));
+    while (i < keys.length && bytes < maxBytes) {
+      const part = keys.slice(i, maxValue ? i + Math.max(1, Math.min(6, Math.floor((maxBytes - bytes) / maxValue))) : i + 6);
+      const got = await Promise.all(part.map((k) => (maxValue ? firmkitKvUpTo(b, k, maxValue) : b.getWithMetadata(k, { type: "arrayBuffer" }))));
       for (let j = 0; j < part.length; j++) {
         const g = got[j];
+        if (g.big) { values.push({ key: part[j], big: true }); continue; }
         values.push({ key: part[j], value: g.value === null ? null : firmkitB64(g.value), metadata: g.metadata === undefined ? null : g.metadata });
         bytes += g.value ? Math.ceil(g.value.byteLength / 3) * 4 : 0;
       }
@@ -305,6 +329,36 @@ async function firmkitKv(env, body) {
     }
     return firmkitJson({ ok: true, values, rest: keys.slice(i) });
   } catch (e) { return firmkitError(e); }
+}
+/** One value as bytes if it is at most max bytes, else {big: true} (read
+ *  as a stream, cut at max) */
+async function firmkitKvUpTo(b, key, max) {
+  const g = await b.getWithMetadata(key, { type: "stream" });
+  if (g.value === null) return { value: null, metadata: g.metadata };
+  const r = g.value.getReader();
+  const parts = [];
+  let n = 0;
+  for (;;) {
+    const c = await r.read();
+    if (c.done) break;
+    n += c.value.byteLength;
+    if (n > max) { r.cancel().catch(() => {}); return { big: true }; }
+    parts.push(c.value);
+  }
+  const all = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return { value: all.buffer, metadata: g.metadata };
+}
+/** One value streamed as it is (1.5), its metadata in a header; 410:
+ *  deleted since the listing */
+async function firmkitKvValue(b, body) {
+  if (typeof body.key !== "string") return firmkitJson({ ok: false, error: "Give key." }, 400);
+  const g = await b.getWithMetadata(body.key, { type: "stream" });
+  if (g.value === null) return firmkitJson({ ok: false, gone: true, error: "No such key (deleted since the listing?)." }, 410);
+  return new Response(g.value, {
+    headers: { "content-type": "application/octet-stream", "cache-control": "no-store", "x-firmkit-move-version": FIRMKIT_MOVE_VERSION, "x-firmkit-kv-value": encodeURIComponent(JSON.stringify({ metadata: g.metadata === undefined ? null : g.metadata })) }
+  });
 }
 
 /** A path under one of FIRMKIT_FREEZE_PATHS (prefixes separated by commas):
@@ -384,9 +438,35 @@ function firmkitObjects(sql) {
   if (!sql) return [];
   return sql.exec("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND substr(tbl_name, 1, 4) != '_cf_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid").toArray();
 }
+/** A full-text table's shadow tables (fts5 makes these; PRAGMA table_list
+ *  names them "shadow" too) */
+const FIRMKIT_FTS5_SHADOW = ["_data", "_idx", "_content", "_docsize", "_config"];
+const FIRMKIT_VT = /^\s*CREATE\s+VIRTUAL\s+TABLE\s/i;
+/** The virtual tables (1.5: full-text tables, fts5 with their text stored:
+ *  copied by their rows, indexed again on Firmkit) and the names of the
+ *  shadow tables that stay behind. list: PRAGMA table_list's rows or null. */
+function firmkitVirtuals(objs, list) {
+  const vts = objs.filter((o) => o.type === "table" && FIRMKIT_VT.test(String(o.sql || "")));
+  const shadows = new Set();
+  for (const v of vts) {
+    const m = /\bUSING\s+([A-Za-z0-9_]+)/i.exec(v.sql);
+    const mod = m ? m[1].toLowerCase() : "?";
+    if (mod !== "fts5") throw new Error("the virtual table " + JSON.stringify(v.name).slice(0, 80) + " (" + mod + ") can't be copied: only full-text tables (fts5) can.");
+    if (/\bcontent\s*=\s*(''|"")/i.test(v.sql)) throw new Error("the full-text table " + JSON.stringify(v.name).slice(0, 80) + " is contentless (content = ''): its text isn't stored, so it can't be copied. Fill it again after the move from where its text comes from.");
+    for (const x of FIRMKIT_FTS5_SHADOW) shadows.add(v.name + x);
+  }
+  for (const r of list || []) if (r && r.type === "shadow") shadows.add(String(r.name));
+  return { names: new Set(vts.map((v) => v.name)), shadows };
+}
+/** Tables first by foreign keys, full-text tables last (an external
+ *  content table exists before its index) */
+function firmkitVirtualLast(tables, vt) {
+  return tables.filter((t) => !vt.names.has(t.name)).concat(tables.filter((t) => vt.names.has(t.name)));
+}
 function firmkitColumns(sql, table) {
   try {
-    return sql.exec("PRAGMA table_xinfo(" + firmkitQ(table) + ")").toArray().filter((c) => !(Number(c.hidden) >= 2)).map((c) => String(c.name));
+    // Stored columns: not generated (2, 3), not a virtual table's hidden ones (1)
+    return sql.exec("PRAGMA table_xinfo(" + firmkitQ(table) + ")").toArray().filter((c) => !(Number(c.hidden) >= 1)).map((c) => String(c.name));
   } catch (e) {
     return sql.exec("SELECT * FROM " + firmkitQ(table) + " LIMIT 0").columnNames || [];
   }
@@ -418,9 +498,12 @@ function firmkitOrder(sql, tables) {
   return out;
 }
 function firmkitSchema(sql) {
-  const objs = firmkitObjects(sql);
-  if (objs.some((o) => /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(o.sql))) throw new Error("this database has a virtual table (full-text search), which can't be copied yet.");
-  const tables = firmkitOrder(sql, objs.filter((o) => o.type === "table")).map((o) => {
+  let objs = firmkitObjects(sql);
+  let list = null;
+  if (sql && objs.some((o) => FIRMKIT_VT.test(String(o.sql || "")))) { try { list = sql.exec("PRAGMA table_list").toArray(); } catch (e) {} }
+  const vt = firmkitVirtuals(objs, list);
+  objs = objs.filter((o) => !vt.shadows.has(o.name) && !vt.shadows.has(o.tbl_name));
+  const tables = firmkitVirtualLast(firmkitOrder(sql, objs.filter((o) => o.type === "table")), vt).map((o) => {
     const cols = firmkitColumns(sql, o.name);
     const st = firmkitStats(sql, o.name, cols);
     return { name: o.name, sql: o.sql, cols, rowid: !/\bWITHOUT\s+ROWID\b/i.test(String(o.sql || "")), rows: st.rows, bytes: st.bytes };
@@ -571,14 +654,17 @@ async function firmkitD1Raw(db, sql, ...params) {
   return (await db.prepare(sql).bind(...params).raw()) || [];
 }
 async function firmkitD1Schema(db) {
-  const objs = await firmkitD1All(db, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND substr(tbl_name, 1, 4) != '_cf_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid");
-  if (objs.some((o) => /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(o.sql))) throw new Error("this database has a virtual table (full-text search), which can't be copied yet.");
+  let objs = await firmkitD1All(db, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND substr(tbl_name, 1, 4) != '_cf_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid");
+  let list = null;
+  if (objs.some((o) => FIRMKIT_VT.test(String(o.sql || "")))) { try { list = await firmkitD1All(db, "PRAGMA table_list"); } catch (e) {} }
+  const vt = firmkitVirtuals(objs, list);
+  objs = objs.filter((o) => !vt.shadows.has(o.name) && !vt.shadows.has(o.tbl_name));
   const raw = objs.filter((o) => o.type === "table");
   const tables = [];
   for (const o of raw) {
     let cols;
     try {
-      cols = (await firmkitD1All(db, "PRAGMA table_xinfo(" + firmkitD1Q(o.name) + ")")).filter((c) => !(Number(c.hidden) >= 2)).map((c) => String(c.name));
+      cols = (await firmkitD1All(db, "PRAGMA table_xinfo(" + firmkitD1Q(o.name) + ")")).filter((c) => !(Number(c.hidden) >= 1)).map((c) => String(c.name));
     } catch (e) {
       cols = (await firmkitD1All(db, "PRAGMA table_info(" + firmkitD1Q(o.name) + ")")).map((c) => String(c.name));
     }
@@ -598,7 +684,7 @@ async function firmkitD1Schema(db) {
     done.add(t.name);
     out.push(t);
   };
-  tables.forEach(visit);
+  firmkitVirtualLast(tables, vt).forEach(visit);
   let seq = [];
   if ((await firmkitD1All(db, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'")).length) {
     try { seq = (await firmkitD1All(db, "SELECT name, seq FROM sqlite_sequence")).map((r) => ({ name: r.name, seq: r.seq })); } catch (e) {}

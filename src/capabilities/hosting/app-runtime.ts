@@ -74,7 +74,7 @@ import { IMAGE_EXT_RE } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r26";
+export const RUNTIME_VERSION = "r27";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -416,6 +416,14 @@ function __userObjects(sql) {
 function __exists(sql, name) {
   return sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", name).toArray().length > 0;
 }
+/** Tables a virtual table keeps its data in (fts5's _data, _idx, ...):
+ *  made and dropped with it, never written or dropped by themselves */
+function __shadows(sql) {
+  const out = new Set();
+  try { for (const r of sql.exec("PRAGMA table_list").toArray()) if (r.type === "shadow") out.add(String(r.name)); } catch (e) {}
+  return out;
+}
+const __VTABLE = /^\\s*CREATE\\s+VIRTUAL\\s+TABLE\\s/i;
 function __changes(sql) {
   try { return Number(sql.exec("SELECT total_changes() AS n").toArray()[0].n); } catch (e) { return null; }
 }
@@ -427,10 +435,10 @@ function __dropBackup(sql, row) {
   sql.exec("DELETE FROM ${BACKUP_LIST_TABLE} WHERE id = ?", row.id);
 }
 /** The stored columns of a table (generated columns left out: they can't
- *  be inserted and are computed again). */
+ *  be inserted and are computed again; a virtual table's hidden ones too). */
 function __columns(sql, table) {
   try {
-    return sql.exec("PRAGMA table_xinfo(" + __q(table) + ")").toArray().filter((c) => !(Number(c.hidden) >= 2)).map((c) => String(c.name));
+    return sql.exec("PRAGMA table_xinfo(" + __q(table) + ")").toArray().filter((c) => !(Number(c.hidden) >= 1)).map((c) => String(c.name));
   } catch (e) {
     return sql.exec("SELECT * FROM " + __q(table) + " LIMIT 0").columnNames || [];
   }
@@ -701,10 +709,15 @@ function __decVal(v) {
  *  RENAME after it). Not the cursor's rowsWritten: workerd counts the
  *  schema's own rows there (CREATE TABLE 3, an index one per row); it is
  *  returned, as the work it was (an index over the rows). Else it throws,
- *  and the phase's transaction is rolled back. */
+ *  and the phase's transaction is rolled back. A full-text table (fts5, a
+ *  virtual table) also makes its shadow tables, and fts5 writes their
+ *  first rows: those rows and nothing else. */
 function __createOne(sql, stmt, type, name) {
   const key = (o) => o.type + ":" + o.name;
   const all = () => new Set(sql.exec("SELECT type, name FROM sqlite_master").toArray().map(key));
+  const virtual = type === "table" && __VTABLE.test(String(stmt));
+  const what = "the " + type + " " + JSON.stringify(String(name || "")).slice(0, 60);
+  if (virtual && !/^\\s*CREATE\\s+VIRTUAL\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|\\x60[^\\x60]*\\x60|\\[[^\\]]*\\]|[^\\s("'\\x60\\[]+)\\s+USING\\s+fts5\\s*\\(/i.test(String(stmt))) throw new Error("NO_MOVE: " + what + " is a virtual table: only full-text tables (fts5) are made.");
   const had = all();
   const before = new Set(__userObjects(sql).map(key));
   const tc = __changes(sql);
@@ -713,10 +726,17 @@ function __createOne(sql, stmt, type, name) {
   let written = 0;
   try { written = Number(cur.rowsWritten) || 0; } catch (e) {}
   const after = __changes(sql);
-  const made = __userObjects(sql).filter((o) => !before.has(key(o)));
+  let made = __userObjects(sql).filter((o) => !before.has(key(o)));
   const now = all();
-  const what = "the " + type + " " + JSON.stringify(String(name || "")).slice(0, 60);
-  if (tc !== null && after !== null && after !== tc) throw new Error("NO_MOVE: " + what + " writes rows: only CREATE statements are copied.");
+  // fts5's own rows in its new shadow tables (its config)
+  let own = 0;
+  if (virtual) {
+    const sh = __shadows(sql);
+    const shadow = made.filter((o) => o.type === "table" && sh.has(o.name) && o.name.startsWith(String(name) + "_"));
+    for (const o of shadow) own += __count(sql, o.name);
+    made = made.filter((o) => !shadow.includes(o));
+  }
+  if (tc !== null && after !== null && after - tc !== own) throw new Error("NO_MOVE: " + what + " writes rows: only CREATE statements are copied.");
   if ([...had].some((k) => !now.has(k))) throw new Error("NO_MOVE: " + what + " removes or renames another schema object: only CREATE statements are copied.");
   if (made.length !== 1 || made[0].type !== type || (typeof name === "string" && made[0].name !== name)) throw new Error("NO_MOVE: " + what + " isn't one CREATE " + type.toUpperCase() + " statement that makes just itself.");
   if (type === "table" && sql.exec("SELECT 1 FROM " + __q(made[0].name) + " LIMIT 1").toArray().length) throw new Error("NO_MOVE: " + what + " is made with rows (from a query): only empty tables are made, the rows come apart.");
@@ -761,8 +781,9 @@ function __kvCount(storage) {
 }
 function __tableCounts(sql) {
   const out = {};
+  const sh = __shadows(sql);
   for (const o of __userObjects(sql)) {
-    if (o.type !== "table") continue;
+    if (o.type !== "table" || sh.has(o.name)) continue;
     const cols = __columns(sql, o.name);
     out[o.name] = { rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
   }
@@ -847,7 +868,9 @@ async function __moveOp(ctx, op, request, info) {
         const fresh = body.fresh === true && !(info && info.served) && !__exists(sql, "${IMPORT_MARK_TABLE}") && !__exists(sql, "${SERVED_MARK_TABLE}");
         let had = false;
         if (body.guard) {
-          had = !fresh && ((await ctx.storage.list({ limit: 1 })).size > 0 || __userObjects(sql).some((o) => o.type === "table" && sql.exec("SELECT 1 FROM " + __q(o.name) + " LIMIT 1").toArray().length > 0));
+          const sh = __shadows(sql);
+          const rows = (o) => { try { return sql.exec("SELECT 1 FROM " + __q(o.name) + " LIMIT 1").toArray().length > 0; } catch (e) { return true; } };
+          had = !fresh && ((await ctx.storage.list({ limit: 1 })).size > 0 || __userObjects(sql).some((o) => o.type === "table" && !sh.has(o.name) && rows(o)));
           if (had && !body.replace) {
             const mark = __exists(sql, "${IMPORT_MARK_TABLE}") ? sql.exec("SELECT dirty FROM ${IMPORT_MARK_TABLE} WHERE id = 1").toArray()[0] : null;
             if (body.emptySource) return json({ ok: false, kept: true, error: "the old worker has no data for this object, and the object here has data: check the name. replace: true empties it." });
@@ -861,9 +884,12 @@ async function __moveOp(ctx, op, request, info) {
         ctx.storage.transactionSync(() => {
           try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
           const now = __userObjects(sql);
+          // A full-text table first: its shadow tables go with it (never by themselves)
+          const sh = __shadows(sql);
           for (const o of now) if (o.type === "trigger") sql.exec("DROP TRIGGER IF EXISTS " + __q(o.name));
           for (const o of now) if (o.type === "view") sql.exec("DROP VIEW IF EXISTS " + __q(o.name));
-          for (const o of now) if (o.type === "table") sql.exec("DROP TABLE IF EXISTS " + __q(o.name));
+          for (const o of now) if (o.type === "table" && __VTABLE.test(String(o.sql))) sql.exec("DROP TABLE IF EXISTS " + __q(o.name));
+          for (const o of now) if (o.type === "table" && !sh.has(o.name) && !__VTABLE.test(String(o.sql))) sql.exec("DROP TABLE IF EXISTS " + __q(o.name));
           try { if (__exists(sql, "sqlite_sequence")) sql.exec("DELETE FROM sqlite_sequence"); } catch (e) {}
         });
         for (;;) {
@@ -1724,8 +1750,9 @@ export const KV_LIMITS = { keyBytes: 512, valueBytes: 25 * 1024 * 1024, metadata
 /**
  * A KV namespace's object (inside the app's sandbox, wrapped like the app's
  * own classes: the write guard, rows and size counted). Tables kv (key,
- * value as TEXT or BLOB, metadata JSON, expiration in seconds, chunks) and
- * kv_chunk (the pieces of a large value). Expired keys are never read and
+ * value as TEXT or BLOB, metadata JSON, expiration in seconds, chunks),
+ * kv_chunk (the pieces of a large value) and kv_part (an import's large
+ * value while it comes in parts: stage, then commit). Expired keys are never read and
  * are deleted on later writes, 500 at a time, at most hourly per instance.
  * Its methods get checked arguments from the binding (KV_CLIENT_JS) and
  * check the sizes again. Methods starting with "_" can't be called by RPC.
@@ -1783,19 +1810,23 @@ class __KVStore extends __DO {
       return [value, metadata];
     });
   }
+  /** The key, size and metadata against the limits: the metadata (text or null) */
+  __check(key, size, metadata) {
+    const keyBytes = __te.encode(key).byteLength;
+    if (keyBytes > __KVL.keyBytes) throw new Error("KV PUT failed: 414 UTF-8 encoded length of " + keyBytes + " exceeds key length limit of " + __KVL.keyBytes + ".");
+    if (size > __KVL.valueBytes) throw new Error("KV PUT failed: 413 Value length of " + size + " exceeds limit of " + __KVL.valueBytes + ".");
+    if (metadata === null || metadata === undefined) return null;
+    metadata = String(metadata);
+    const n = __te.encode(metadata).byteLength;
+    if (n > __KVL.metadataBytes) throw new Error("KV PUT failed: 413 Metadata length of " + n + " exceeds limit of " + __KVL.metadataBytes + ".");
+    return metadata;
+  }
   write(key, value, expiration, metadata) {
     key = String(key);
     const text = typeof value === "string";
     const bytes = text ? null : __bytes(value);
     const size = text ? __te.encode(value).byteLength : bytes.byteLength;
-    const keyBytes = __te.encode(key).byteLength;
-    if (keyBytes > __KVL.keyBytes) throw new Error("KV PUT failed: 414 UTF-8 encoded length of " + keyBytes + " exceeds key length limit of " + __KVL.keyBytes + ".");
-    if (size > __KVL.valueBytes) throw new Error("KV PUT failed: 413 Value length of " + size + " exceeds limit of " + __KVL.valueBytes + ".");
-    if (metadata !== null && metadata !== undefined) {
-      metadata = String(metadata);
-      const n = __te.encode(metadata).byteLength;
-      if (n > __KVL.metadataBytes) throw new Error("KV PUT failed: 413 Metadata length of " + n + " exceeds limit of " + __KVL.metadataBytes + ".");
-    } else metadata = null;
+    metadata = this.__check(key, size, metadata);
     const sql = this.__init();
     this.__sweep(sql);
     this.ctx.storage.transactionSync(() => {
@@ -1853,11 +1884,52 @@ class __KVStore extends __DO {
     for (const e of Array.isArray(entries) ? entries.slice(0, 1000) : []) { this.write(e[0], e[1], e[2], e[3]); n++; }
     return n;
   }
-  /** Expired keys go, 500 at a time, at most once an hour per instance. */
+  /** A large value in parts (data import, importAppData: one value never
+   *  held whole): parts[i] is part n + i, each at most chunk bytes; n = 0
+   *  starts the upload again. Then commit. */
+  stage(upload, n, parts) {
+    upload = String(upload);
+    n = Math.floor(Number(n));
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(upload) || !(n >= 0) || !Array.isArray(parts) || parts.length > 8) throw new Error("KV stage: bad arguments.");
+    const sql = this.__init();
+    sql.exec("CREATE TABLE IF NOT EXISTS kv_part (upload TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (upload, n))");
+    const at = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      if (n === 0) sql.exec("DELETE FROM kv_part WHERE upload = ?", upload);
+      parts.forEach((p, i) => {
+        const b = __bytes(p);
+        if (b.byteLength > __KVL.chunk) throw new Error("KV stage: a part is at most " + __KVL.chunk + " bytes.");
+        sql.exec("INSERT OR REPLACE INTO kv_part (upload, n, data, at) VALUES (?, ?, ?, ?)", upload, n + i, __blob(b), at);
+      });
+    });
+    return n + parts.length;
+  }
+  /** The staged parts become the key's value (as write would store it in chunks) */
+  commit(upload, key, expiration, metadata) {
+    upload = String(upload);
+    key = String(key);
+    const sql = this.__init();
+    const has = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kv_part'").toArray().length > 0;
+    const r = has ? sql.exec("SELECT COUNT(*) AS c, COALESCE(SUM(length(data)), 0) AS b, MAX(n) AS m FROM kv_part WHERE upload = ?", upload).toArray()[0] : { c: 0, b: 0, m: null };
+    const count = Number(r.c);
+    if (!count || Number(r.m) !== count - 1) throw new Error("KV commit: the value's parts aren't all there.");
+    metadata = this.__check(key, Number(r.b), metadata);
+    this.__sweep(sql);
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM kv_chunk WHERE key = ?", key);
+      sql.exec("INSERT INTO kv_chunk (key, n, data) SELECT ?, n, data FROM kv_part WHERE upload = ? ORDER BY n", key, upload);
+      sql.exec("INSERT INTO kv (key, value, metadata, expiration, chunks) VALUES (?, NULL, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, metadata = excluded.metadata, expiration = excluded.expiration, chunks = excluded.chunks", key, metadata, expiration ? Math.floor(Number(expiration)) : null, count);
+      sql.exec("DELETE FROM kv_part WHERE upload = ?", upload);
+    });
+    return Number(r.b);
+  }
+  /** Expired keys go, 500 at a time, at most once an hour per instance;
+   *  parts of an upload never committed, after a day. */
   __sweep(sql) {
     const now = Date.now();
     if (this.__swept && now - this.__swept < 3600000) return;
     this.__swept = now;
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kv_part'").toArray().length) sql.exec("DELETE FROM kv_part WHERE at < ?", now - 86400000);
     const gone = sql.exec("SELECT key, chunks FROM kv WHERE expiration <= ? LIMIT 500", Math.floor(now / 1000)).toArray();
     if (!gone.length) return;
     this.ctx.storage.transactionSync(() => {

@@ -30,7 +30,11 @@
 //   unreachable) is never skipped: the step stops and the page goes on
 //   later from that object. One whose copy fails again and again
 //   (stopsPerObject) counts as failed, so it can't block the job.
-// - KV: pages of keys with their values, as importAppData's own page.
+// - KV: pages of keys with their values, as importAppData's own page; with
+//   kit 1.5 a value over IMPORT_LIMITS.kitKvInline comes by itself as a
+//   stream, staged into the namespace's object a part at a time (never a
+//   page of large values in memory); a page stops after one past
+//   kitKvPageBytes or kitKvPageMs (state.after). One over 25 MiB fails.
 // - Durable Objects: the names given, or Cloudflare's listing of the
 //   namespace, IMPORT_JOB_LIMITS.doConcurrency objects at a time, each by
 //   do-import.ts's importObjects with all its checks: digest, export pages,
@@ -139,6 +143,9 @@ export interface ImportJobParams {
   script?: string;
   /** Durable Objects: names (idFromName) instead of the listing */
   objects?: string[];
+  /** Durable Objects listed on Cloudflare: names whose objects (by the
+   *  old worker's idFromName, kit 1.5) are imported under the name */
+  names?: string[];
   /** The secret with the token: Cloudflare's (R2, KV) or the move kit's */
   tokenSecret?: string;
   /** Durable Objects: the secret with Cloudflare's token for the listing */
@@ -162,6 +169,8 @@ export interface ImportJobState {
   cursor: string | null;
   /** The listing is at its end */
   listed?: boolean;
+  /** KV: the current page stopped after this key (large values) */
+  after?: string;
   /** R2: the listed page's objects still to copy */
   r2?: R2Listed[];
   /** R2: how often an object stopped its page */
@@ -642,8 +651,10 @@ export async function copyR2Page(w: R2Work, port: R2PagePort, slot: number): Pro
 
 // ---------- KV ----------
 
-/** One KV page: copied and written by the source (the kit, or the REST API) */
-export type KvPage = (cursor: string | null) => Promise<{ imported: number; skipped: number; cursor: string | null; calls: number }>;
+/** One KV page: copied and written by the source (the kit, or the REST
+ *  API). after: the page stopped early after that key (the same cursor
+ *  with it goes on there); failed: values too large to copy */
+export type KvPage = (cursor: string | null, after: string | null) => Promise<{ imported: number; skipped: number; cursor: string | null; after?: string; calls: number; failed?: Failure[] }>;
 
 export async function kvStep(o: { page: KvPage; state: ImportJobState; budget: StepBudget; save: SaveStep; gapMs: number; pauses: (e: unknown) => boolean }): Promise<StepOutcome> {
   const total = zeroCounts();
@@ -651,19 +662,21 @@ export async function kvStep(o: { page: KvPage; state: ImportJobState; budget: S
     const started = Date.now();
     let r;
     try {
-      r = await o.page(o.state.cursor);
+      r = await o.page(o.state.cursor, o.state.after ?? null);
     } catch (e) {
       if (e instanceof RetryLater) throw new JobRetry(e.message, e.afterMs);
       if (o.pauses(e)) throw new JobPause(errText(e));
       throw e;
     }
     o.budget.spend(r.calls);
-    const add = { ...zeroCounts(), done: r.imported, skipped: r.skipped };
+    const failed = r.failed || [];
+    const add = { ...zeroCounts(), done: r.imported, skipped: r.skipped, failed: failed.length };
     o.state.cursor = r.cursor;
-    if (!r.cursor) o.state.listed = true;
+    o.state.after = r.after;
+    if (!r.cursor && !r.after) o.state.listed = true;
     addTo(total, add);
-    if (!o.save(o.state, add, [])) return { add: total, finished: false };
-    if (!r.cursor) return { add: total, finished: true };
+    if (!o.save(o.state, add, failed)) return { add: total, finished: false };
+    if (!r.cursor && !r.after) return { add: total, finished: true };
     // A page takes up to about 25 calls
     if (o.budget.spent() || o.budget.left() < 25) return { add: total, finished: false };
     // Cloudflare's API: under its rate (the kit has none)
@@ -686,7 +699,7 @@ export async function doStep(o: {
   keys: string[] | ((at: number, n: number) => string[]) | null;
   /** One page of Cloudflare's listing (ids with data); namespace: its id
    *  once found (kept, so the next pages don't look it up again) */
-  list: (cursor: string | null, namespace: string | undefined) => Promise<{ ids: string[]; empty: number; cursor: string | null; namespace: string; calls: number }>;
+  list: (cursor: string | null, namespace: string | undefined) => Promise<{ ids: string[]; empty: number; cursor: string | null; namespace: string; calls: number; named?: Map<string, string> }>;
   /** The import's port (do-import.ts); its calls are counted here */
   port: DoImportPort;
   onlyChanged: boolean;
@@ -749,7 +762,8 @@ export async function doStep(o: {
         s.namespace = r.namespace;
         s.cursor = r.cursor;
         if (!r.cursor) s.listed = true;
-        s.page = r.ids.map((id) => refKey({ id }));
+        // An id that is a known name's: imported under the name
+        s.page = r.ids.map((id) => refKey(r.named?.has(id) ? { name: r.named.get(id)! } : { id }));
         if (!record({ ...zeroCounts(), listed: r.ids.length, skipped: r.empty }, [])) return { add: total, finished: false };
       }
       continue;

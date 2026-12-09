@@ -178,19 +178,21 @@ import {
   r2BucketUsage,
   r2RestGet,
   r2RestList,
+  stageKvValue,
   RetryLater,
   ImportError,
   HEX32,
   IMPORT_LIMITS,
   type KvEntry
 } from "./app-import";
-import { DO_IMPORT_LIMITS, exportBaseError, exportRequest, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, type DoImportPort, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
+import { DO_IMPORT_LIMITS, IMPORT_FTS_RUNTIME, checkNames, exportBaseError, exportRequest, idsOfNames, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, withNames, type DoImportPort, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
 import {
   IMPORT_JOB_LIMITS,
   JobPause,
   JobRetry,
   StepBudget,
   doStep,
+  guardedBody,
   kvStep,
   r2Step,
   refLabel,
@@ -1053,7 +1055,7 @@ interface ImportJobRow {
   finished_at: string | null;
 }
 /** importAppData's input for from "durable-object" */
-type DoImportInput = { bulk?: boolean; listTokenSecret?: string; exportUrl?: string; objects?: string[]; ids?: string[]; list?: boolean; script?: string; onlyChanged?: boolean; replace?: boolean; tokenSecret?: string; accountId?: string; cursor?: string; origin?: string };
+type DoImportInput = { bulk?: boolean; listTokenSecret?: string; exportUrl?: string; objects?: string[]; ids?: string[]; names?: string[]; list?: boolean; script?: string; onlyChanged?: boolean; replace?: boolean; tokenSecret?: string; accountId?: string; cursor?: string; origin?: string };
 /** Later columns of app_db_move: the old facet kept (retired) after a
  *  move, until when, and when deleted. */
 const APP_OBJECT_COLUMNS: [string, string][] = [["missing_since", "TEXT"]];
@@ -6419,6 +6421,9 @@ export class CompanyApps {
     exportUrl?: string;
     objects?: string[];
     ids?: string[];
+    /** Durable Objects by ids or listed: the names the old code gives
+     *  idFromName, so those objects keep their names here (kit 1.5) */
+    names?: string[];
     list?: boolean;
     script?: string;
     onlyChanged?: boolean;
@@ -6662,6 +6667,7 @@ export class CompanyApps {
         | undefined;
     return {
       objectMax: APP_OBJECT_LIMITS[tier].soft,
+      fullText: (Number(this.runtimeOf(v).id.replace(/^\D+/, "")) || 0) >= IMPORT_FTS_RUNTIME,
       remote: (body) => exportRequest(base, token, { binding, ...body }, path),
       local: async (target, body) => {
         if (!validObjectName(target)) return { error: `${JSON.stringify(target).slice(0, 80)} can't be an object's name here.` };
@@ -6761,7 +6767,7 @@ export class CompanyApps {
           error: `The ${env} version of ${a.name} has no D1 database ${JSON.stringify(binding).slice(0, 70)}. It has: ${(config?.d1 || []).join(", ") || "none"} (d1_databases of its wrangler config, or "d1" in ${this.settingsName(v)}). Deploy the old worker's code with its wrangler config first.`
         };
       }
-      if (input.list || (input.objects && input.objects.length) || (input.ids && input.ids.length)) return { error: 'from "d1" copies the whole database of the binding: leave out list, objects and ids.' };
+      if (input.list || (input.objects && input.objects.length) || (input.ids && input.ids.length) || (input.names && input.names.length)) return { error: 'from "d1" copies the whole database of the binding: leave out list, objects, ids and names.' };
       if (input.bulk) return { error: 'from "d1" runs page by page in the call (no bulk job): leave out bulk, and call again with the cursor until done.' };
     }
     const found = d1 ? { cls: D1_CLASS } : this.doClassOf(a, env, v, config, binding);
@@ -6791,7 +6797,7 @@ export class CompanyApps {
           ids: r.ids,
           ...(r.empty ? { withoutData: r.empty } : {}),
           ...(r.cursor ? { cursor: r.cursor } : { done: true }),
-          next: `Import them: importAppData {"from": "durable-object", "binding": "${binding}", "exportUrl": "<the old worker>", "ids": [...]} (at most ${DO_IMPORT_LIMITS.listObjects} a list). Each is imported under the name the kit reports (ctx.id.name, or firmkitObject's nameOf), else under its id (what idFromString(id) reaches here).${r.cursor ? " More ids wait: list again with this cursor." : ""}`
+          next: `Import them: importAppData {"from": "durable-object", "binding": "${binding}", "exportUrl": "<the old worker>", "ids": [...]} (at most ${DO_IMPORT_LIMITS.listObjects} a list). Cloudflare doesn't tell an object its name: add "names": [the names the old code gives idFromName] (kit 1.5), and the ids those names make there are imported under their names (else the name the kit reports: firmkitObject's nameOf, or under the id, what idFromString(id) reaches here).${r.cursor ? " More ids wait: list again with this cursor." : ""}`
         };
       } catch (e) {
         if (e instanceof ImportError) return { error: e.message };
@@ -6833,18 +6839,34 @@ export class CompanyApps {
     if ("error" in target) return target;
     const { base, token, tokenName } = target;
     if (input.bulk && input.ids?.length) return { error: "bulk: true takes names (objects), or lists the ids on Cloudflare itself (accountId, script): leave ids out." };
-    if (input.bulk) return this.startImportJob(a, env, binding, "do", { exportUrl: base, objects: input.objects, script: input.script, accountId: input.accountId, tokenSecret: tokenName, listTokenSecret: input.listTokenSecret, onlyChanged: !!input.onlyChanged, replace: input.replace === true });
+    let names: string[] = [];
+    if (input.names?.length) {
+      if (input.objects?.length) return { error: "names go with ids (or a bulk import that lists the objects): objects are names already." };
+      if (!input.bulk && !input.ids?.length) return { error: 'names go with ids: the listed objects (list: true) whose ids these names make on the old worker are imported under their names.' };
+      const n = checkNames(input.names, IMPORT_JOB_LIMITS.doNames);
+      if ("error" in n) return n;
+      names = n;
+    }
+    if (input.bulk) return this.startImportJob(a, env, binding, "do", { exportUrl: base, objects: input.objects, ...(names.length ? { names } : {}), script: input.script, accountId: input.accountId, tokenSecret: tokenName, listTokenSecret: input.listTokenSecret, onlyChanged: !!input.onlyChanged, replace: input.replace === true });
     // D1: the one database of the binding, by the binding's name (the kit reads env[binding])
-    const refs = d1 ? [{ name: binding }] : objectRefs(input.objects, input.ids);
+    let refs = d1 ? [{ name: binding }] : objectRefs(input.objects, input.ids);
     if ("error" in refs) return refs;
     try {
+      const port = await this.doImportPort(a, env, v, cls, binding, base, token, companyId, d1 ? "d1" : "export");
+      // Ids that are the names' on the old worker: imported under the name
+      let named = 0;
+      if (names.length) {
+        const before = refs;
+        refs = withNames(refs, await idsOfNames(port.remote, names));
+        named = refs.filter((x, i) => x !== before[i]).length;
+      }
       const r = await importObjects({
         refs,
         cursor,
         onlyChanged: !!input.onlyChanged,
         replace: input.replace === true,
         newRun: () => crypto.randomUUID().replace(/-/g, "").slice(0, 16),
-        port: await this.doImportPort(a, env, v, cls, binding, base, token, companyId, d1 ? "d1" : "export")
+        port
       });
       if (r.imported.length || r.wiped.length) this.storageChanged(a.name);
       if (r.error) {
@@ -6859,6 +6881,7 @@ export class CompanyApps {
       return {
         ...head,
         imported: r.imported.length,
+        ...(names.length ? { byName: named } : {}),
         ...(r.wiped.length ? { wiped: r.wiped.slice(0, 50) } : {}),
         ...(r.imported.length ? { objects: r.imported.slice(0, 50) } : {}),
         ...(r.unchanged.length ? { unchanged: r.unchanged.length } : {}),
@@ -7256,7 +7279,50 @@ export class CompanyApps {
         let gapMs = 0;
         if (params.source === "move-kit") {
           const t = await kit();
-          page = (cursor) => importKvFromKit({ base: t.base, token: t.token, binding: r.binding, cursor, write });
+          // A large value (kit 1.5) a part at a time (the namespace's object
+          // takes parts from runtime IMPORT_FTS_RUNTIME on), else whole
+          const parts = (Number(this.runtimeOf(v).id.replace(/^\D+/, "")) || 0) >= IMPORT_FTS_RUNTIME;
+          const stub = () => hostStub(this.o.env, spec, KV_CLASS, r.binding);
+          const writeLarge = async (key: string, body: ReadableStream<Uint8Array>, expiration: number | null, metadata: string | null): Promise<number> => {
+            const upload = crypto.randomUUID().replace(/-/g, "");
+            let whole: Uint8Array[] = [];
+            let staged = false;
+            let size: number;
+            try {
+              size = await stageKvValue({
+                body: guardedBody(body),
+                chunk: KV_LIMITS.chunk,
+                perCall: IMPORT_LIMITS.kitKvPartsPerCall,
+                max: KV_LIMITS.valueBytes,
+                stage: async (n, list) => {
+                  staged = parts;
+                  if (parts) await stub().call(spec, "stage", [upload, n, list]);
+                  else whole.push(...list);
+                },
+                commit: async () => {
+                  if (parts) await stub().call(spec, "commit", [upload, key, expiration, metadata]);
+                }
+              });
+            } catch (e) {
+              // Its parts go at once (stage from 0 with none), not a day later
+              // by the sweep: a value over 25 MiB leaves up to 25 MiB, again
+              // each time its page is done again
+              if (staged) await stub().call(spec, "stage", [upload, 0, []]).catch(() => {});
+              throw e;
+            }
+            if (!parts) {
+              const all = new Uint8Array(size);
+              let at = 0;
+              for (const p of whole) {
+                all.set(p, at);
+                at += p.byteLength;
+              }
+              whole = [];
+              await write([[key, all, expiration, metadata]]);
+            }
+            return size;
+          };
+          page = (cursor, after) => importKvFromKit({ base: t.base, token: t.token, binding: r.binding, cursor, after, write, writeLarge });
         } else {
           const token = await readToken(params.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN", `a read-only Cloudflare API token (Account > Workers KV Storage > Read) with uploadSecretLink {"name": "${params.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN"}"}, or the move kit (from "move-kit")`);
           gapMs = CF_API_GAP_MS;
@@ -7301,15 +7367,24 @@ export class CompanyApps {
           state,
           budget,
           keys,
-          list: async (cursor, namespace) =>
-            listCloudflareObjects({
+          list: async (cursor, namespace) => {
+            const page = await listCloudflareObjects({
               token: await readToken(listName, `a read-only Cloudflare API token (Account > Workers Scripts > Read) with uploadSecretLink {"name": "${listName}"}`),
               accountId: String(params.accountId),
               script: String(params.script),
               cls: found.cls,
               cursor: cursor || undefined,
               namespaceId: namespace
-            }),
+            });
+            if (!params.names?.length) return page;
+            // The names' ids on the old worker, once per job (kept in memory)
+            let named = this.importNamed.get(r.id);
+            if (!named) {
+              named = await idsOfNames(port.remote, params.names);
+              this.importNamed.set(r.id, named);
+            }
+            return { ...page, named, calls: page.calls + 1 };
+          },
           port,
           onlyChanged: !!params.onlyChanged,
           replace: params.replace === true,
@@ -7349,6 +7424,9 @@ export class CompanyApps {
 
   // ----- R2 jobs copied by runners (app-import-runner.ts, import-jobs.ts copyR2Page) -----
 
+  /** A Durable Object job's names by the ids they make on the old worker
+   *  (ImportJobParams.names), per job */
+  private importNamed = new Map<string, Map<string, string>>();
   /** When the runner last asked, per job and slot (the company DO starts
    *  the ones that went quiet) */
   private importBeats = new Map<string, number>();
@@ -8200,6 +8278,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         exportUrl: z.string().optional().describe("move-kit and durable-object: the old worker's https address where the move kit runs"),
         objects: z.array(z.string()).optional().describe(`durable-object: object names (as given to idFromName), at most ${DO_IMPORT_LIMITS.listObjects} (bulk: ${IMPORT_JOB_LIMITS.doNames.toLocaleString("en-US")})`),
         ids: z.array(z.string()).optional().describe("durable-object: object ids (64 hex) instead of names"),
+        names: z.array(z.string()).optional().describe("durable-object with ids, or bulk without objects: the names the old code gives idFromName; an id one of them makes on the old worker is imported under that name, so idFromName finds it here (Cloudflare never tells an object its name; kit 1.5)"),
         list: z.boolean().optional().describe("durable-object: list the binding's object ids on Cloudflare (with accountId and script)"),
         script: z.string().optional().describe("durable-object list: the old worker's name on Cloudflare"),
         onlyChanged: z.boolean().optional().describe("durable-object: skip objects unchanged since their last import (the final delta)"),
