@@ -8106,7 +8106,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         app: z.string().describe("App name"),
         env: z.enum(["preview", "production"]).optional().describe("Which environment's data (all calls but status)"),
         binding: z.string().optional().describe('The KV namespace, R2 bucket or Durable Object binding, e.g. "CACHE" (all calls but status; cancel without it: all the env\'s jobs)'),
-        from: z.enum(["move-kit", "cloudflare", "file", "durable-object"]).optional().describe("Where from (all calls but status, cancel and retryFailed)"),
+        from: z.enum(["move-kit", "cloudflare", "file", "durable-object", "d1"]).optional().describe("Where from (all calls but status, cancel and retryFailed); d1: a D1 database through the move kit (binding: its D1 binding)"),
         accountId: z.string().optional().describe("from cloudflare (and durable-object list): the account id (32 hex)"),
         namespaceId: z.string().optional().describe("from cloudflare, KV: the namespace id (32 hex)"),
         bucket: z.string().optional().describe("from cloudflare, R2: the bucket's name there (default: the config's bucket_name)"),
