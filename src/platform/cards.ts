@@ -5,7 +5,8 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, replyFromFor, type MailSender } from "../capabilities/email/mail";
-import { SITES_DOMAIN, SITES_DOMAINS, siteHostOf } from "./hosts";
+import { SITES_DOMAIN, SITES_DOMAINS, companyAddress, siteHostOf } from "./hosts";
+import { copyMarker, copyRefusal, repliedCopy } from "../capabilities/email/copied-mail";
 import { knownTimeZone, parseScheduledAt, scheduleLabel, validTimeZone } from "../capabilities/social/post-schedule";
 import { NAMED_ONLY, morePostSettings, moreShareLink, postsFromAccount } from "../capabilities/social/post-settings";
 
@@ -679,6 +680,11 @@ export function createCard(
   const checked = normalizePayload(sql, kind, input.payload);
   if ("error" in checked) return checked;
   const p = checked.payload as any;
+  // A reply to a copy of someone's own mailbox: never from the company (copied-mail.ts)
+  if (kind === "email_reply") {
+    const copy = repliedCopy(sql, p.to, p.subject, p.inReplyToEmailId);
+    if (copy) return { error: copyRefusal(copy, companyAddress(typeof slug === "string" ? slug : slug.slug)) };
+  }
   // A reply to mail from outside is always a customer_email card, however it
   // was made: only the founder can approve it
   if (origin === "operator" && p.inReplyToEmailId) {
@@ -876,7 +882,11 @@ export async function decideCard(
       const original = p.inReplyToEmailId ? ([...sql.exec("SELECT to_addr FROM email WHERE id = ?", String(p.inReplyToEmailId))][0] as { to_addr?: string } | undefined) : undefined;
       const from = replyFromFor(original?.to_addr);
       // (Outreach, outreach.ts: payload.outreach, or found by itself)
-      sent = await sendCompanyEmail(sender, { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}), ...(p.outreach === true ? { outreach: true } : {}) }, { idempotencyKey: key, fromFallback: true });
+      sent = await sendCompanyEmail(
+        sender,
+        { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}), ...(p.outreach === true ? { outreach: true } : {}) },
+        { idempotencyKey: key, fromFallback: true, ...(p.inReplyToEmailId ? { inReplyToEmailId: String(p.inReplyToEmailId) } : {}) }
+      );
     } catch (e) {
       sent = { error: "Failed to send email", details: String(e).slice(0, 300) };
     }
@@ -1462,7 +1472,9 @@ export function emailMeta(row: any) {
     // From someone in the company's team (inbound-mail.ts memberSender)
     ...(row.origin === "member" ? { from_team: true } : {}),
     // An answer to the company's cold outreach (outreach.ts)
-    ...(row.outreach === "reply" || row.outreach === "said_no" ? { outreach: row.outreach } : {})
+    ...(row.outreach === "reply" || row.outreach === "said_no" ? { outreach: row.outreach } : {}),
+    // A copy of someone's own mailbox: never answered from the company (copied-mail.ts)
+    ...copyMarker(row)
   };
 }
 

@@ -25,7 +25,8 @@ export function mailTools(ctx: ToolContext) {
       description:
         "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address. " +
         "A first email to someone who never wrote to the company (outreach) has its own limits: business contacts only, one personal email each, at most 20 a day, one per address in 30 days, never to anyone who said no; OpenPolsia adds an opt-out line and finds such mail by itself. " +
-        "A follow-up to someone who hasn't answered a first email: followUpOf with that email's email_id (or the last follow-up's); to and from come from it and the subject is always Re: <the first email's subject>, so give only body. It goes in the same thread from the same address, without the 30-day wait. From the company's own verified email domain: no limit per thread, and for a paying company no daily limit either (a free company's follow-ups count in its daily limits). From the shared address (whoami's, on firmkit.cloud or openpolsia.app): at most 3 per thread, 24 hours apart, within the daily limits. Refused once they answered (answer their email instead), said no, bounced or complained.",
+        "A follow-up to someone who hasn't answered a first email: followUpOf with that email's email_id (or the last follow-up's); to and from come from it and the subject is always Re: <the first email's subject>, so give only body. It goes in the same thread from the same address, without the 30-day wait. From the company's own verified email domain: no limit per thread, and for a paying company no daily limit either (a free company's follow-ups count in its daily limits). From the shared address (whoami's, on firmkit.cloud or openpolsia.app): at most 3 per thread, 24 hours apart, within the daily limits. Refused once they answered (answer their email instead), said no, bounced or complained. " +
+        "A reply to a copy (listMail copy) is refused: OpenPolsia can't send as that mailbox.",
       inputSchema: z.object({
         to: z.string().optional().describe("Recipient email address (with followUpOf: leave out)"),
         subject: z.string().optional().describe("Email subject (with followUpOf: leave out; it is always Re: <the first email's subject>)"),
@@ -86,7 +87,7 @@ export function mailTools(ctx: ToolContext) {
 
     listMail: tool({
       description:
-        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; readMail has the text. outreach \"reply\": an answer to the company's first email to them (cold outreach); \"said_no\": they said no (never write to them again).",
+        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; readMail has the text. outreach \"reply\": an answer to the company's first email to them (cold outreach); \"said_no\": they said no (never write to them again). copy \"received\" or \"sent\": a copy of mail to or from copy_of's own mailbox (not to the company): never answered from the company, never waits for a reply.",
       inputSchema: z.object({
         limit: z.number().default(20).describe("Max emails to return"),
         needsReply: z.boolean().optional().describe("Only customer emails waiting for a reply (oldest first)")
@@ -228,7 +229,7 @@ export function mailTools(ctx: ToolContext) {
 
     draftReply: tool({
       description:
-        "Draft a reply to a customer email that waits for one (needs_reply in listMail). It becomes an email_reply card in pendingApprovals; the founder edits and sends it. It goes out from the address the customer wrote to when that is on one of the company's verified own email domains, else from the default address.",
+        "Draft a reply to a customer email that waits for one (needs_reply in listMail). It becomes an email_reply card in pendingApprovals; the founder edits and sends it. It goes out from the address the customer wrote to when that is on one of the company's verified own email domains, else from the default address. Not for a copy (listMail copy): the answer says what to do instead.",
       inputSchema: z.object({
         emailId: z.string().describe("Id of the email you answer"),
         body: z.string().describe("The full draft reply (plain text). Leave a clear placeholder for anything you can't answer from the website or documents."),
