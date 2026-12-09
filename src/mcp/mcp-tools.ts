@@ -202,8 +202,11 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}${out.level ? ` (${short(out.level, 40)})` : ""}` : null),
   moveSecret: (_a, out) => (out?.name ? `${out.copied ? "copied" : "moved"} the secret ${q(out.name)} from ${short(out.from, 40)} to ${short(out.to, 40)}` : null),
   assignDomain: (_a, out) => (out?.catchAll ? `sent every subdomain of ${q(String(out.catchAll).slice(2))} to ${q(out?.app)}` : `put ${q(out?.app)} (${short(out?.env, 12)}) on ${q(out?.hostname)}`),
-  updateCompany: (a) =>
-    `changed the company's ${[a.name ? `name to ${q(a.name)}` : "", a.slug ? `slug to ${q(a.slug)}` : "", a.description ? "description" : ""].filter(Boolean).join(", ")}`,
+  // (parent, the caller's own dashboard, and the details: no note)
+  updateCompany: (a) => {
+    const what = [a.name ? `name to ${q(a.name)}` : "", a.slug ? `slug to ${q(a.slug)}` : "", a.description ? "description" : ""].filter(Boolean);
+    return what.length ? `changed the company's ${what.join(", ")}` : null;
+  },
   // Method and path only: never the body or the query (stripeRead changes
   // nothing: no note)
   stripeWrite: (a, out) =>

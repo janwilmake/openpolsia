@@ -47,4 +47,4 @@ When customers should find their orders, downloads, bookings or invoices themsel
 
 ## A business for a client to own
 
-When the founder starts a whole business for a client and hands it over: the start-my-business skill (its part "For someone else").
+When the founder starts a whole business for a client and hands it over: the start-my-business skill (its part "For someone else"). Make it with `createCompany` `parent` set to the founder's agency company (`listCompanies`), so it shows under that one on their dashboard; an existing client's company: `updateCompany` `parent`.

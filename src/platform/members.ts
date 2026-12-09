@@ -293,6 +293,9 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   if ((name === "uploadSecretLink" || name === "deleteSecret") && account(args.level)) return "owner";
   if (name === "moveSecret" && (account(args.from) || account(args.to))) return "owner";
   if (name === "updateCompany" && args.accountSecrets !== undefined) return "owner";
+  // Where the company shows on the caller's own dashboard (company-tree.ts):
+  // theirs alone, so any member
+  if (name === "updateCompany" && args.parent !== undefined && Object.keys(args).every((k) => k === "parent")) return "member";
   return Object.prototype.hasOwnProperty.call(TOOL_ROLES, name) ? TOOL_ROLES[name] : "owner";
 }
 

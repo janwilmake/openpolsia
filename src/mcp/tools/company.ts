@@ -40,6 +40,7 @@ import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
+import { MAX_NESTING, checkPlacement, savePlacement } from "../../platform/company-tree";
 import { paywall, trialFirstDay, trialEndsIn, trialLink, subscribeLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
 import { planPriceText } from "../../capabilities/payments/stripe";
 
@@ -263,7 +264,8 @@ export function companyInfoTools(ctx: ToolContext) {
         "Update the company's name, slug (URL handle), description and/or postal address (every newsletter's footer shows it). " +
         `The slug must be unique across all companies (lowercase letters and digits, words joined by single hyphens like "acme-bakery", max ${MAX_CHOSEN_SLUG_LENGTH} chars; no underscores). It changes the website's address and the email address at once; the old ones stop working. ` +
         "If the requested slug is already taken, the tool returns all existing slugs containing the requested slug so you can pick an alternative. " +
-        "identity: the company's details (the registrant of domains bought here; later ads and invoices): fields given replace the saved ones; the result must be complete (name, email, phone with country code, street, city, postalCode, state or province, two-letter country). Only from what the founder told you. clearIdentity deletes them.",
+        "identity: the company's details (the registrant of domains bought here; later ads and invoices): fields given replace the saved ones; the result must be complete (name, email, phone with country code, street, city, postalCode, state or province, two-letter country). Only from what the founder told you. clearIdentity deletes them. " +
+        `parent: put this company under another of the founder's (a client under their agency, a sub-company; id or slug; null or "": the top) on their own dashboard only, up to ${MAX_NESTING} levels deep; any member may, for themselves.`,
       inputSchema: z.object({
         name: z.string().optional().describe("New company name"),
         slug: z
@@ -295,9 +297,39 @@ export function companyInfoTools(ctx: ToolContext) {
         accountSecrets: z
           .boolean()
           .optional()
-          .describe("The owner only, given alone: true lets the owner's account secrets reach this company's apps although others are or were in it, or it changed owner (everyone who can deploy here can then read the ones an app lists); false: only in a company the owner made and always had alone")
+          .describe("The owner only, given alone: true lets the owner's account secrets reach this company's apps although others are or were in it, or it changed owner (everyone who can deploy here can then read the ones an app lists); false: only in a company the owner made and always had alone"),
+        parent: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Another company of the founder\'s (id or slug) to show this one under on their dashboard; null or "": at the top. Only the calling founder\'s view')
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, parent }) => {
+        // Under another company (company-tree.ts): the calling founder's own
+        // dashboard only; checked before anything else changes, saved last
+        let placement: { parent: { id: string; name: string; slug: string } | null } | null = null;
+        if (parent !== undefined) {
+          if (accountSecrets !== undefined) return { error: "Give accountSecrets alone." };
+          const userId = ctx.mcp?.userId;
+          if (!userId) return { error: "parent is set over the founder's own connection only." };
+          const checked = await checkPlacement(ctx.db, userId, ctx.companyId, parent);
+          if ("error" in checked) return { error: checked.error };
+          placement = checked;
+        }
+        const applyPlacement = async (): Promise<Record<string, unknown>> => {
+          if (!placement || !ctx.mcp?.userId) return {};
+          const saved = await savePlacement(ctx.db, ctx.mcp.userId, ctx.companyId, placement.parent?.id ?? null);
+          if ("error" in saved) return { parentError: saved.error };
+          return {
+            parent: placement.parent ? { id: placement.parent.id, name: placement.parent.name, slug: placement.parent.slug } : null,
+            parentNote: placement.parent ? `Under "${placement.parent.name}" on your dashboard (only you see this).` : "At the top of your dashboard."
+          };
+        };
+        if (placement && !name && !slug && !description && !postalAddress && !identity && !clear) {
+          const out = await applyPlacement();
+          if (out.parentError) return { error: out.parentError };
+          return { updated: true, companyId: ctx.companyId, ...out };
+        }
         if (accountSecrets !== undefined) {
           if (name || slug || description || postalAddress || identity || clear) return { error: "Give accountSecrets alone." };
           const account = await accountOf(ctx);
@@ -315,7 +347,7 @@ export function companyInfoTools(ctx: ToolContext) {
           };
         }
         if (!name && !slug && !description && !postalAddress && !identity && !clear) {
-          return { error: "At least one of name, slug, description, postalAddress, identity or clearIdentity is required" };
+          return { error: "At least one of name, slug, description, postalAddress, identity, clearIdentity or parent is required" };
         }
         // The company identity (company-identity.ts): the founder's session only (this tool), never an app
         // Checked now, saved only once the other changes went through (a taken slug saves nothing)
@@ -336,7 +368,7 @@ export function companyInfoTools(ctx: ToolContext) {
           }
           return {};
         };
-        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()) };
+        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()), ...(await applyPlacement()) };
         let postal: string | undefined;
         if (postalAddress) {
           const p = postalAddressOf(postalAddress);
@@ -416,6 +448,7 @@ export function companyInfoTools(ctx: ToolContext) {
         if (name) ctx.companyName = name;
         ctx.onDataChange?.("company");
         const identityOut = await applyIdentity();
+        const placementOut = await applyPlacement();
 
         return {
           updated: true,
@@ -424,7 +457,8 @@ export function companyInfoTools(ctx: ToolContext) {
           slug: slug || ctx.companySlug,
           description: description || undefined,
           ...(postal ? { postalAddress: postal } : {}),
-          ...identityOut
+          ...identityOut,
+          ...placementOut
         };
       }
     }),
