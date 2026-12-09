@@ -325,10 +325,12 @@ export const googleAds: AdNetwork = {
   async review(env, account, ext) {
     const cid = customerOf(ext, account);
     if (ext.assetGroup) {
-      // Performance Max: the asset group disapproved is rejected; its disapproved assets' topics say why
+      // Performance Max: the asset group disapproved is rejected; its disapproved assets' topics say why.
+      // Only ASSET_GROUP_DISAPPROVED: NOT_ELIGIBLE alone is also a paused, pending or ended campaign
+      // (CAMPAIGN_PAUSED etc.), which every campaign waiting to go live is, and isn't a rejection
       const g = await gads(env, `customers/${cid}/googleAds:search`, { query: `SELECT asset_group.id, asset_group.primary_status, asset_group.primary_status_reasons FROM asset_group WHERE asset_group.id = ${idOf(ext.assetGroup)}` });
       const group = g?.results?.[0]?.assetGroup;
-      const rejected = group?.primaryStatus === "NOT_ELIGIBLE" || (group?.primaryStatusReasons || []).includes("ASSET_GROUP_DISAPPROVED");
+      const rejected = (group?.primaryStatusReasons || []).includes("ASSET_GROUP_DISAPPROVED");
       if (!rejected) return { rejected: false };
       const a = await gads(env, `customers/${cid}/googleAds:search`, {
         query: `SELECT asset_group_asset.policy_summary.approval_status, asset_group_asset.policy_summary.policy_topic_entries FROM asset_group_asset WHERE asset_group.id = ${idOf(ext.assetGroup)} AND asset_group_asset.policy_summary.approval_status = 'DISAPPROVED'`

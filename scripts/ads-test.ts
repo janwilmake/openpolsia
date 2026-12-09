@@ -172,7 +172,7 @@ function zipOf(name: string, text: string): Uint8Array {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(cdOffset, 16);
   return new Uint8Array(Buffer.concat([local, n, comp, central, n, end]));
 }
-let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; msEditorial?: string; googleMutates: any[]; googleInvalid?: string; metaCreatives: number; metaAds: number; metaDisapproved?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false, googleMutates: [], metaCreatives: 0, metaAds: 0 };
+let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; googleCampaignPaused?: boolean; msEditorial?: string; googleMutates: any[]; googleInvalid?: string; metaCreatives: number; metaAds: number; metaDisapproved?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false, googleMutates: [], metaCreatives: 0, metaAds: 0 };
 const reset = () => {
   calls = [];
   net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false, googleMutates: [], metaCreatives: 0, metaAds: 0 };
@@ -207,7 +207,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
     if (url.pathname.endsWith("/googleAds:search")) {
       if (String(j.query).includes("FROM asset_group_asset")) return Response.json({ results: [{ assetGroupAsset: { policySummary: { approvalStatus: "DISAPPROVED", policyTopicEntries: [{ topic: "TRADEMARKS_IN_AD_TEXT" }] } } }] });
-      if (String(j.query).includes("FROM asset_group")) return Response.json({ results: [{ assetGroup: { id: "95", primaryStatus: net.googleApproval === "DISAPPROVED" ? "NOT_ELIGIBLE" : "ELIGIBLE", primaryStatusReasons: net.googleApproval === "DISAPPROVED" ? ["ASSET_GROUP_DISAPPROVED"] : [] } }] });
+      if (String(j.query).includes("FROM asset_group")) return Response.json({ results: [{ assetGroup: { id: "95", primaryStatus: net.googleApproval === "DISAPPROVED" || net.googleCampaignPaused ? "NOT_ELIGIBLE" : "ELIGIBLE", primaryStatusReasons: [...(net.googleCampaignPaused ? ["CAMPAIGN_PAUSED"] : []), ...(net.googleApproval === "DISAPPROVED" ? ["ASSET_GROUP_DISAPPROVED"] : [])] } }] });
       if (String(j.query).includes("FROM ad_group_ad")) return Response.json({ results: [{ adGroupAd: { policySummary: { approvalStatus: net.googleApproval || "APPROVED", policyTopicEntries: net.googleApproval === "DISAPPROVED" ? [{ topic: "MISLEADING" }] : [] } } }] });
       if (String(j.query).includes("FROM customer")) return Response.json({ results: [{ customer: { currencyCode: net.googleCurrency } }] });
       return Response.json({ results: [{ metrics: { costMicros: String(net.googleSpend), impressions: "1000", clicks: "40", conversions: 2 } }] });
@@ -851,6 +851,13 @@ await test("Google Performance Max: one atomic Mutate, everything PAUSED, Maximi
   assert.deepEqual(review, { rejected: true, reason: "TRADEMARKS_IN_AD_TEXT" });
   net.googleApproval = "APPROVED";
   assert.deepEqual(await NETWORKS.google.review!(e, { external_id: "6154542647" } as any, JSON.parse(c.ext)), { rejected: false });
+  // A paused campaign (waiting to go live) makes its asset group NOT_ELIGIBLE (CAMPAIGN_PAUSED): not a rejection, no strike
+  net.googleCampaignPaused = true;
+  assert.deepEqual(await NETWORKS.google.review!(e, { external_id: "6154542647" } as any, JSON.parse(c.ext)), { rejected: false });
+  net.googleApproval = "DISAPPROVED";
+  assert.deepEqual(await NETWORKS.google.review!(e, { external_id: "6154542647" } as any, JSON.parse(c.ext)), { rejected: true, reason: "TRADEMARKS_IN_AD_TEXT" });
+  net.googleApproval = "APPROVED";
+  net.googleCampaignPaused = false;
   // A changed image after the approval: not made
   reset();
   const d2 = fresh(500);
