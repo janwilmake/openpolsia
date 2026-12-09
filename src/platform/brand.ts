@@ -30,8 +30,8 @@
 // <slug>@firmkit.cloud are one inbox); only the default From differs.
 //
 // Not a brand's: the internal names (the worker, D1, R2, KV, the
-// openpolsia.json settings file, x-openpolsia-* headers, ui://openpolsia/
-// views), fallback.openpolsia.com (founders' own domains point there),
+// openpolsia.json settings file (or firmkit.json), x-openpolsia-* headers,
+// ui://openpolsia/ views), fallback.openpolsia.com (founders' own domains point there),
 // <slug>-repos.openpolsia.com and stripe.openpolsia.com.
 //
 // No imports: hosts.ts, the pages and the checks use it as it is.

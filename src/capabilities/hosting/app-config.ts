@@ -438,8 +438,10 @@ function at(o: Record<string, any>, key: string): unknown {
 export function appConfigOf(
   have: Map<string, string>,
   settings: Record<string, unknown> | null,
-  opts: { worker: boolean }
+  opts: { worker: boolean; settingsFile?: string }
 ): { config: AppConfig; notes: string[]; file: string | null } | { error: string } {
+  // The settings file's name, for messages (openpolsia.json or firmkit.json)
+  const sf = opts.settingsFile || "openpolsia.json";
   const notes: string[] = [];
   const config: AppConfig = {};
   const w = readWrangler(have);
@@ -492,7 +494,7 @@ export function appConfigOf(
       const list = at(d, key);
       for (const b of Array.isArray(list) ? list : []) other.push(`${what} ${String(b?.binding || b?.name || b?.queue || "?")}`);
     }
-    for (const key of ["ai", "browser"]) if (isPlainObject(d[key]) && d[key].binding) other.push(`${key} ${String(d[key].binding)} (use "${key}": true in openpolsia.json: env.${key.toUpperCase()})`);
+    for (const key of ["ai", "browser"]) if (isPlainObject(d[key]) && d[key].binding) other.push(`${key} ${String(d[key].binding)} (use "${key}": true in ${sf}: env.${key.toUpperCase()})`);
     if (other.length) notes.push(`${w.file}: not set up here, so not in env: ${other.join(", ")}. Service bindings don't exist here yet.`);
     if (at(d, "triggers.crons") !== undefined) {
       const c = wranglerCrons(at(d, "triggers.crons"), w.file);
@@ -503,28 +505,28 @@ export function appConfigOf(
   }
   if (settings) {
     if (settings.assets !== undefined) {
-      const a = parseAssets(settings.assets, "openpolsia.json");
+      const a = parseAssets(settings.assets, sf);
       if ("error" in a) return a;
       config.assets = a;
     }
     if (settings.objects !== undefined) {
-      const o = parseObjects(settings.objects, "openpolsia.json", false);
+      const o = parseObjects(settings.objects, sf, false);
       if ("error" in o) return o;
       config.objects = { ...config.objects, ...o.value };
     }
     if (settings.vars !== undefined) {
-      const v = parseVars(settings.vars, "openpolsia.json");
+      const v = parseVars(settings.vars, sf);
       if ("error" in v) return v;
       config.vars = { ...config.vars, ...v.value };
     }
     if (settings.kv !== undefined) {
-      const k = parseKv(settings.kv, "openpolsia.json", false);
+      const k = parseKv(settings.kv, sf, false);
       if ("error" in k) return k;
       config.kv = [...new Set([...(config.kv || []), ...k.value])];
       if (config.kv.length > MAX_KV_NAMESPACES) return { error: `The app binds ${config.kv.length} KV namespaces; at most ${MAX_KV_NAMESPACES}.` };
     }
     if (settings.d1 !== undefined) {
-      const r = parseD1(settings.d1, "openpolsia.json", false);
+      const r = parseD1(settings.d1, sf, false);
       if ("error" in r) return r;
       config.d1 = [...new Set([...(config.d1 || []), ...r.value])];
       if (config.d1.length > MAX_D1_DATABASES) return { error: `The app binds ${config.d1.length} D1 databases; at most ${MAX_D1_DATABASES}.` };
@@ -532,7 +534,7 @@ export function appConfigOf(
     // openpolsia.json's own crons replace the wrangler config's
     if (Array.isArray(settings.crons) && settings.crons.length) delete config.crons;
     if (settings.redirect !== undefined) {
-      const r = parseRedirect(settings.redirect, "openpolsia.json");
+      const r = parseRedirect(settings.redirect, sf);
       if ("error" in r) return r;
       config.redirect = r.value;
     }

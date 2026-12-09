@@ -37,7 +37,7 @@
 // secret); nothing adds to it since the AI is gone.
 
 import { b64url, fromB64url } from "./encode";
-import { APP_SETTINGS_FILE } from "../capabilities/hosting/app-runtime";
+import { APP_SETTINGS_FILES } from "../capabilities/hosting/app-runtime";
 import { membersMissing } from "./members";
 
 export const SECRET_TABLE_SQL = `CREATE TABLE IF NOT EXISTS company_secret (
@@ -540,8 +540,8 @@ function listedByApp(sql: any): Map<string, string[]> {
     rows = [...sql.exec(
       `SELECT a.name AS app, f.content AS content FROM app a
        JOIN app_version v ON v.id IN (a.preview_version, a.production_version)
-       JOIN app_file f ON f.version_id = COALESCE(v.source_version, v.id) AND f.path = ?`,
-      APP_SETTINGS_FILE
+       JOIN app_file f ON f.version_id = COALESCE(v.source_version, v.id) AND f.path IN (${APP_SETTINGS_FILES.map(() => "?").join(", ")})`,
+      ...APP_SETTINGS_FILES
     )];
   } catch {
     return out;

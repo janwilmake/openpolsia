@@ -3362,14 +3362,28 @@ export function isServerModule(path: string, content: string): boolean {
 }
 
 /** An app's settings for OpenPolsia (which secrets it gets, see apps.ts):
- *  read at deploy and run time, never served to visitors. */
+ *  read at deploy and run time, never served to visitors. It may also be
+ *  named firmkit.json (same content, same rules); an app has one of the
+ *  two (deployApp refuses both). */
 export const APP_SETTINGS_FILE = "openpolsia.json";
+export const APP_SETTINGS_FILES: readonly string[] = [APP_SETTINGS_FILE, "firmkit.json"];
+
+/** The settings file among an app's files, by `get` (a path's content or
+ *  row): its name and value, openpolsia.json first, or undefined. Every
+ *  reader of the settings goes through this, so both names work. */
+export function findSettingsFile<T>(get: (path: string) => T | undefined): { name: string; value: T } | undefined {
+  for (const name of APP_SETTINGS_FILES) {
+    const value = get(name);
+    if (value !== undefined) return { name, value };
+  }
+  return undefined;
+}
 
 /** A file that is never served as a file: the settings file, and a worker
  *  repo's own files at the folder's root (wrangler's config, its .dev.vars
  *  and .env files with keys, package.json, tsconfig.json). */
 export const isPrivateFile = (path: string) =>
-  path === APP_SETTINGS_FILE || /^(\.dev\.vars.*|\.env(\..*)?|wrangler\.(toml|jsonc?)|package(-lock)?\.json|tsconfig\.json)$/.test(path);
+  APP_SETTINGS_FILES.includes(path) || /^(\.dev\.vars.*|\.env(\..*)?|wrangler\.(toml|jsonc?)|package(-lock)?\.json|tsconfig\.json)$/.test(path);
 
 /** Files serveFiles may serve: everything except server modules, the
  *  settings file and images (the DO serves an app's images itself, before
