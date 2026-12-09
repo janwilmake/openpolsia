@@ -17,7 +17,8 @@
 // (stripe-approval-link.ts), a tool call can't tell the founder's own
 // words from the model's, so what raises how much money can move waits for
 // a click. Hidden from ChatGPT connections like billing (mcp-chatgpt.ts).
-import { googleSignInRedirect, type Auth } from "../../platform/auth";
+import { type Auth } from "../../platform/auth";
+import { signInRedirect } from "../../platform/sign-in";
 import { reserveDailyLimit } from "../../platform/caps";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { liveGrant } from "../../mcp/mcp-oauth";
@@ -343,7 +344,7 @@ export async function handleWalletLink(request: Request, env: Env, url: URL, aut
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-    return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    return signInRedirect(request, url.pathname);
   }
   const userId = session.user.id;
   const hash = await hashOf(token);

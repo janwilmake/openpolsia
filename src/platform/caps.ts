@@ -75,7 +75,12 @@ export const DAILY_CAPS = {
   /** Notices to every account (notices.ts: terms, prices, who runs the
    *  service; an admin call per batch, one a second). A day takes about
    *  this many accounts; the rest goes the next day */
-  notice_email: 3000
+  notice_email: 3000,
+  /** Sign-in emails from the sign-in page, all addresses (sign-in.ts: a
+   *  link, or which provider to use; also per IP, per address and IP, and
+   *  per address). 80% alerts the owner; reached, the page says to use
+   *  Google or Microsoft */
+  signin_email: 3000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

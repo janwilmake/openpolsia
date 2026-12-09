@@ -96,6 +96,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
 for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
@@ -297,7 +298,7 @@ await test("Mastodon works at once (no app of ours to wait for): the link opens 
   assert.equal(page.headers.get("cache-control"), "no-store");
   const out = await call(link, { headers: browser });
   assert.equal(out.status, 302);
-  assert.match(out.headers.get("location") || "", /^https:\/\/accounts\.google\.com\//);
+  assert.match(out.headers.get("location") || "", /^https:\/\/openpolsia\.com\/sign-in\?next=%2Fconnect%2Fmastodon%2F/, "the sign-in page, back to the link");
   assert.equal((await submit(link, "mastodon.social", other)).status, 403, "another account can't use it");
   assert.equal(seen.length, 0, "nothing asked of any server");
 });

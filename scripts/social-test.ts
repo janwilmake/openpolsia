@@ -133,6 +133,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
 for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
@@ -326,7 +327,7 @@ await test("X: the link for the owner only: signed out to Google's sign-in and b
   // Signed out in a browser: straight to the sign-in, which comes back to this link
   const out = await call(xLink, { headers: browser });
   assert.equal(out.status, 302);
-  assert.match(out.headers.get("location") || "", /^https:\/\/accounts\.google\.com\//);
+  assert.match(out.headers.get("location") || "", /^https:\/\/openpolsia\.com\/sign-in\?next=%2Fconnect%2Fx%2Fopsc_/, "the sign-in page, back to the link");
   assert.equal(out.headers.get("referrer-policy"), "no-referrer");
   // The page's link starts it too
   assert.equal((await call(`${xLink}?signin=1`)).status, 302);
@@ -1189,7 +1190,11 @@ await test("TikTok: the link is on firmkit.cc for an openpolsia.com connection (
   // On firmkit.cc: the owner only, signed in there (one user table, one Google client: the same user)
   const out = await call(ttLink, { headers: browser });
   assert.equal(out.status, 302);
-  const google = new URL(out.headers.get("location")!);
+  const signInPage = new URL(out.headers.get("location")!);
+  assert.equal(signInPage.origin + signInPage.pathname, "https://firmkit.cc/sign-in", "firmkit.cc's own sign-in page");
+  assert.equal(signInPage.searchParams.get("next"), path, "then back to the link");
+  const viaGoogle = await call(signInPage.origin + "/sign-in", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, body: "via=google&next=" + encodeURIComponent(path) });
+  const google = new URL(viaGoogle.headers.get("location")!);
   assert.equal(google.host, "accounts.google.com");
   assert.equal(google.searchParams.get("redirect_uri"), "https://firmkit.cc/api/auth/callback/google", "firmkit.cc's own sign-in, then back to the link");
   assert.equal((await call(ttLink, { headers: { cookie: other } })).status, 403);

@@ -52,7 +52,11 @@ const STYLE = `
   .seg .l-surprise, .seg .l-existing { display: none; }
   #ob-surprise:checked ~ label.line .l-idea, #ob-existing:checked ~ label.line .l-idea { display: none; }
   #ob-surprise:checked ~ label.line .l-surprise, #ob-existing:checked ~ label.line .l-existing { display: inline; }
-  fieldset.start .note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }`;
+  fieldset.start .note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .stack { display: flex; flex-direction: column; gap: 8px; margin: 0 0 16px; }
+  main > h1 + form, main > h1 + .box { margin-top: 20px; }
+  .stack button { width: 100%; padding: 10px 16px; }
+  .stack input { font: inherit; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }`;
 
 function page(title: string, body: string): string {
   return `<!doctype html>
@@ -262,10 +266,11 @@ export function teamPageHTML(v: {
   line: string;
   points?: string[];
   box?: string;
-  button?: { label: string; action: string; intent?: string; fields?: Record<string, string>; also?: { label: string; intent: string } };
+  button?: { label: string; action: string; intent?: string; fields?: Record<string, string>; also?: { label: string; intent: string } | { label: string; intent: string }[] };
 }): string {
   const intent = (i?: string) => (i ? ` name="intent" value="${escapeHtml(i)}"` : "");
   const b = v.button;
+  const also = b?.also ? (Array.isArray(b.also) ? b.also : [b.also]) : [];
   return page(
     v.title,
     `<h1>${escapeHtml(v.title)}</h1>
@@ -276,11 +281,29 @@ ${
   b
     ? `<form method="post" action="${escapeHtml(b.action)}">${Object.entries(b.fields || {})
         .map(([k, val]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(val)}">`)
-        .join("")}<div class="actions"><button type="submit" class="primary"${intent(b.intent)}>${escapeHtml(b.label)}</button>${
-        b.also ? `<button type="submit"${intent(b.also.intent)}>${escapeHtml(b.also.label)}</button>` : ""
-      }</div></form>`
+        .join("")}<div class="actions"><button type="submit" class="primary"${intent(b.intent)}>${escapeHtml(b.label)}</button>${also
+        .map((a) => `<button type="submit"${intent(a.intent)}>${escapeHtml(a.label)}</button>`)
+        .join("")}</div></form>`
     : ""
 }`
+  );
+}
+
+/** The sign-in page (/sign-in, sign-in.ts): Google, Microsoft (when on),
+ *  or an emailed link. Two same-origin forms (worker.ts isCrossSiteWrite),
+ *  each carrying where to go after (next, already checked). No script. */
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string }): string {
+  const next = `<input type="hidden" name="next" value="${escapeHtml(v.next)}">`;
+  return page(
+    "Sign in",
+    `<h1>Sign in</h1>
+${v.signedInAs ? `<p class="muted">You're signed in as ${escapeHtml(v.signedInAs)}.</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
+<form method="post" action="${escapeHtml(v.action)}">${next}<div class="stack"><button type="submit" class="primary" name="via" value="google">Continue with Google</button>${
+      v.microsoft ? '<button type="submit" name="via" value="microsoft">Continue with Microsoft</button>' : ""
+    }</div></form>
+<form method="post" action="${escapeHtml(v.action)}">${next}<div class="stack"><input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="Email" value="${escapeHtml(
+      v.email ?? ""
+    )}"><button type="submit" name="via" value="email">Email me a link</button></div></form>`
   );
 }
 

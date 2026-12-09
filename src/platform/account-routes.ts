@@ -3,7 +3,8 @@
 // link and the deletion's confirm link: both emailed to the account's
 // address, and both opened signed in as that account (the founder's browser
 // session, as deleteCompany's link).
-import { googleSignInRedirect, type Auth } from "./auth";
+import { type Auth } from "./auth";
+import { signInRedirect } from "./sign-in";
 import type { Env } from "./types";
 import { brandOfHost } from "./brand";
 import { DELETE_PATH, EXPORT_PATH, deleteAccount, deletionPlan, handleExportDownload, liveDeleteLink, releaseDeleteLink, requestDeleteLink, requestExport, sameEmail, useDeleteLink } from "./account";
@@ -32,7 +33,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
   if (p.startsWith(EXPORT_PATH)) {
     if (request.method !== "GET") return pageOf("Not here", "Open the link in your browser.", 405);
     const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) return (await googleSignInRedirect(auth, request, p)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    if (!session) return signInRedirect(request, p);
     return handleExportDownload(request, env, url, session.user.id);
   }
 
@@ -53,7 +54,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-    return (await googleSignInRedirect(auth, request, p)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    return signInRedirect(request, p);
   }
   const now = Date.now();
   const link = await liveDeleteLink(env.DB, token, now);

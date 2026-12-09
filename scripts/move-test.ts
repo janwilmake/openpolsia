@@ -99,6 +99,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, task_credits INTEGER DEFAULT 50, tasks_used INTEGER DEFAULT 0, subscription_status TEXT DEFAULT 'none',
@@ -168,6 +169,18 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
   const res = await worker.fetch(req, env, ctx);
   await Promise.all(pending.splice(0));
   return res;
+}
+/** A signed-out page's redirect: to the sign-in page (sign-in.ts) with
+ *  where to come back; its Google button then: Google's redirect */
+async function viaGoogle(res: Response, cookie?: string): Promise<Response> {
+  assert.equal(res.status, 302);
+  const to = new URL(res.headers.get("location")!);
+  assert.equal(to.pathname, "/sign-in", "to the sign-in page");
+  return call(to.origin + "/sign-in", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin", ...(cookie ? { cookie } : {}) },
+    body: "via=google&next=" + encodeURIComponent(to.searchParams.get("next") || "")
+  });
 }
 // No outside requests in these checks
 globalThis.fetch = (async (input: any) => {
@@ -418,7 +431,7 @@ await test("/account: Export my data and Delete my account, each a button for th
   // Signed out: Google sign-in, back to /account
   const out = await call("/account");
   assert.equal(out.status, 302);
-  assert.match(String(out.headers.get("location")), /^https:\/\/accounts\.google\.com\//);
+  assert.match(String((await viaGoogle(out)).headers.get("location")), /^https:\/\/accounts\.google\.com\//);
   assert.ok(String(q(`SELECT value FROM verification`).at(-1).value).includes('"/account"'));
   // Its POSTs (account-routes.ts): signed out 401, cross-site 403; nothing sent or deleted
   for (const path of ["/api/account/export", "/api/account/delete-link"]) {
@@ -458,10 +471,13 @@ await test("the billing page and the domain pages carry the same menu (Billing /
   assert.ok(menuOf(msg).includes('<a class="opn-l" href="/billing" aria-current="page">Billing</a>') && !msg.includes("Log out"));
 });
 
-await test("signed out: /dashboard pages go to Google sign-in, which comes back to the same address (query kept)", async () => {
+await test("signed out: /dashboard pages go to the sign-in page, whose Google sign-in comes back to the same address (query kept)", async () => {
   for (const path of ["/dashboard", "/dashboard/c1?payments=connected", "/dashboard/c1/domain?app=site&domain_cf=done"]) {
     const before = q(`SELECT value FROM verification`).length;
-    const res = await call(path);
+    const out = await call(path);
+    assert.equal(new URL(out.headers.get("location")!).searchParams.get("next"), path, "the sign-in page keeps where to come back to");
+    assert.equal(q(`SELECT value FROM verification`).length, before, "no sign-in state before a button is clicked");
+    const res = await viaGoogle(out);
     assert.equal(res.status, 302, path);
     assert.match(String(res.headers.get("location")), /^https:\/\/accounts\.google\.com\//, path);
     const rows = q(`SELECT value FROM verification`);
@@ -501,7 +517,7 @@ await test("Stripe's onboarding return and refresh (/api/company/:id/stripe/onbo
   // Signed out (the onboarding reminder's link): on to Google's sign-in, back here after; a POST stays 401
   const out = await call("/api/company/c1/stripe/onboard");
   assert.equal(out.status, 302);
-  assert.equal(new URL(out.headers.get("location") || "").hostname, "accounts.google.com");
+  assert.equal(new URL((await viaGoogle(out)).headers.get("location") || "").hostname, "accounts.google.com");
   assert.equal((await call("/api/company/c1/stripe/onboard", { method: "POST", body: "{}" })).status, 401);
 });
 
@@ -514,7 +530,7 @@ await test("Connect with Cloudflare: an expired or unknown state comes back to /
   // Signed out on Connect with Cloudflare's start: sign in, then back to the same start (its query kept)
   const before = q(`SELECT value FROM verification`).length;
   const out = await call("/api/domains/cloudflare/start?company=c1&app=site&env=production");
-  assert.match(String(out.headers.get("location")), /^https:\/\/accounts\.google\.com\//);
+  assert.match(String((await viaGoogle(out)).headers.get("location")), /^https:\/\/accounts\.google\.com\//);
   const rows = q(`SELECT value FROM verification`);
   assert.equal(rows.length, before + 1);
   assert.ok(String(rows.at(-1).value).includes("/api/domains/cloudflare/start?company=c1&app=site&env=production"), "the state keeps the start's address");
@@ -808,6 +824,9 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
     ownDomains: async () => ({}),
     knownOwnDomains: () => ({}),
     stripe: {},
+    // No bulk import running (import-jobs.ts)
+    importJobTick: async () => {},
+    importJobNextAt: () => null,
     // No newsletter being sent (newsletter.ts)
     newsletter: { tick: async () => {}, nextAt: () => null }
   };
@@ -1056,6 +1075,12 @@ const b64u = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url"
  *  callback with a code; Google's token endpoint answers an id token (with
  *  picture, when given). The user's id. */
 async function googleSignUp(toGoogle: Response, cookie: string, email: string, site = "", picture?: string): Promise<string> {
+  // A page's redirect to the sign-in page: on with its Google button (the
+  // cookies so far go along)
+  if (new URL(toGoogle.headers.get("location") || "", ORIGIN).pathname === "/sign-in") {
+    cookie = jar(cookie, toGoogle);
+    toGoogle = await viaGoogle(toGoogle, cookie);
+  }
   const loc = new URL(toGoogle.headers.get("location") || "");
   assert.equal(loc.hostname, "accounts.google.com", "on to Google");
   const realFetch = globalThis.fetch;
@@ -1245,14 +1270,15 @@ await test("Firmkit: the signed-in pages on firmkit.cc say Firmkit (menu, Add to
   assert.ok(agents.includes('value="https://firmkit.cc/mcp"') && agents.includes("<span>Firmkit</span>"));
   const out = await call(FK + "/dashboard?x=1");
   assert.equal(out.status, 302);
-  const google = new URL(out.headers.get("location")!);
+  assert.equal(new URL(out.headers.get("location")!).origin, FK, "firmkit.cc's own sign-in page");
+  const google = new URL((await viaGoogle(out)).headers.get("location")!);
   assert.equal(google.searchParams.get("redirect_uri"), FK + "/api/auth/callback/google");
 });
 
 await test("Firmkit: a founder who signs up on firmkit.cc (Google sign-in there, back there) is a Firmkit user (user.brand) with the sign-up source; on openpolsia.com an OpenPolsia one", async () => {
   for (const [site, email, brand] of [[FK, "kit@example.com", "firmkit"], [ORIGIN, "op@example.com", "openpolsia"]]) {
     const cookie = jar("", await call(site + "/"));
-    const toGoogle = await call(site + "/dashboard", { headers: { cookie } });
+    const toGoogle = await viaGoogle(await call(site + "/dashboard", { headers: { cookie } }), cookie);
     assert.equal(new URL(toGoogle.headers.get("location")!).searchParams.get("redirect_uri"), site + "/api/auth/callback/google");
     const id = await googleSignUp(toGoogle, cookie, email, site);
     assert.equal(q(`SELECT brand FROM "user" WHERE id = ?`, id)[0].brand, brand, site);

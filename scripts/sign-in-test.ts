@@ -1,0 +1,813 @@
+// Checks for sign-in (src/platform/sign-in.ts, src/platform/auth.ts):
+// node scripts/check.mjs sign-in. The real worker (src/worker.ts) with D1 on
+// Node's SQLite; Google's and Microsoft's token endpoints and Resend faked.
+// Covered: the sign-in page (Google, Microsoft only when its secrets are
+// set, "email me a link"); founder pages send a signed-out visitor there,
+// back after (the next allow-list); Microsoft: state, PKCE S256, the nonce,
+// scopes, no ID-token sign-in, which email counts as verified (personal
+// accounts, work accounts with xms_edov, nothing else), linking to an
+// existing user by verified email only; the emailed link: one email
+// whether or not the address has an account, hashed at rest, 15 minutes,
+// once, a button before it signs in, any browser, the old session ended,
+// never into an account that signs in with Google or Microsoft, a new
+// account as a first Google sign-in makes one; the rate limits (per IP and
+// per address, a minute and a day); same-origin POSTs only; how each
+// session started (session.sign_in) and the admin pages taking only
+// Google's.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { MICROSOFT_CONSUMER_TENANT, microsoftNonce, microsoftUserInfo, microsoftVerifiedEmail } from "../src/platform/auth";
+import { SIGN_IN_EMAILS_PER_ADDRESS_DAY, SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY, SIGN_IN_EMAILS_PER_IP_DAY, ipPrefix, linkNext, safeNext } from "../src/platform/sign-in";
+import { DAILY_CAPS } from "../src/platform/caps";
+import { googleSession } from "../src/platform/admin";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite (as in members-test.ts) ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+function d1(db: DatabaseSync): D1Database {
+  const meta = () => ({ changes: Number((db.prepare("SELECT changes() AS n").get() as any).n), last_row_id: 0 });
+  const stmt = (q: string, args: any[] = []): any => ({
+    bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+    first: async (col?: string) => {
+      const r = (db.prepare(q).all(...args) as any[])[0];
+      if (!r) return null;
+      return col ? r[col] : { ...r };
+    },
+    all: async () => ({ results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: meta() }),
+    run: async () => {
+      const r = db.prepare(q).run(...args);
+      return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    },
+    _exec: () => {
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(q) && !/\bRETURNING\b/i.test(q)) {
+        const r = db.prepare(q).run(...args);
+        return { results: [], meta: { changes: Number(r.changes), last_row_id: 0 } };
+      }
+      return { results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), meta: meta() };
+    }
+  });
+  return {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (q: string) => db.exec(q)
+  } as unknown as D1Database;
+}
+
+const main = new DatabaseSync(":memory:");
+main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT)`);
+for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in"]) {
+  main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+}
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const nowIso = new Date().toISOString();
+// Olive signs in with Google; Lena with emailed links only; Uma's address was never verified; Jan is the admin
+for (const [id, email, verified] of [["u1", "olive@example.com", 1], ["u2", "lena@example.com", 1], ["u3", "uma@example.com", 0], ["u9", "jan@example.com", 1]] as const) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)`).run(id, email.split("@")[0], email, verified, nowIso, nowIso);
+}
+for (const [id, sub] of [["u1", "g-olive"], ["u9", "g-jan"]]) {
+  main.prepare(`INSERT INTO "account" (id, "accountId", "providerId", "userId", "createdAt", "updatedAt") VALUES (?, ?, 'google', ?, ?, ?)`).run("acc_" + id, sub, id, nowIso, nowIso);
+}
+
+const SECRET = "test-better-auth-secret-0123456789abcdef";
+const ORIGIN = "https://openpolsia.com";
+const FIRMKIT = "https://firmkit.cc";
+
+/** A session row and its cookie (sign_in: how it started; NULL: from before migration 0105) */
+async function sessionCookie(userId: string, signIn: string | null = "google"): Promise<{ cookie: string; token: string; id: string }> {
+  const token = "sess_" + userId + "_" + crypto.randomUUID().replace(/-/g, "");
+  const id = crypto.randomUUID();
+  const exp = new Date(Date.now() + 7 * 86400_000).toISOString();
+  main.prepare(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId, sign_in) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, exp, token, nowIso, nowIso, userId, signIn);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)))));
+  return { cookie: `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`, token, id };
+}
+
+// The sign-in burst limit (the SIGNIN_RATE binding): 5 a minute per key
+const rateHits = new Map<string, number>();
+const env: any = {
+  DB,
+  BETTER_AUTH_URL: ORIGIN,
+  BETTER_AUTH_SECRET: SECRET,
+  GOOGLE_CLIENT_ID: "google-client",
+  GOOGLE_CLIENT_SECRET: "google-secret",
+  MICROSOFT_CLIENT_ID: "ms-client",
+  MICROSOFT_CLIENT_SECRET: "ms-secret",
+  RESEND_API_KEY: "re_test",
+  ADMIN_EMAILS: "jan@example.com",
+  SIGNIN_RATE: {
+    limit: async ({ key }: { key: string }) => {
+      const n = (rateHits.get(key) || 0) + 1;
+      rateHits.set(key, n);
+      return { success: n <= 5 };
+    }
+  }
+};
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+async function call(input: string, init: RequestInit = {}, ip = "203.0.113.9"): Promise<Response> {
+  const req = new Request(input, { redirect: "manual", ...init });
+  if (!req.headers.has("cf-connecting-ip")) req.headers.set("cf-connecting-ip", ip);
+  const res = await worker.fetch(req, env, ctx);
+  await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+  return res;
+}
+
+// Email to a fake Resend; Google's and Microsoft's token endpoints; nothing else leaves
+const mails: { to: string; subject: string; text: string }[] = [];
+let googleIdToken = "";
+let msIdToken = "";
+const msTokenRequests: URLSearchParams[] = [];
+globalThis.fetch = (async (input: any, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url === "https://api.resend.com/emails") {
+    const b = JSON.parse(String(init?.body));
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text });
+    return Response.json({ id: "em_" + mails.length });
+  }
+  if (url === "https://oauth2.googleapis.com/token" && googleIdToken) {
+    return Response.json({ access_token: "ya29.test", id_token: googleIdToken, token_type: "Bearer", expires_in: 3600, scope: "openid email profile" });
+  }
+  if (url === "https://login.microsoftonline.com/common/oauth2/v2.0/token" && msIdToken) {
+    msTokenRequests.push(new URLSearchParams(String(init?.body ?? "")));
+    return Response.json({ access_token: "eyJ.ms.at", id_token: msIdToken, token_type: "Bearer", expires_in: 3600, scope: "openid email profile" });
+  }
+  throw new Error("no network in checks: " + url);
+}) as typeof fetch;
+
+const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const FORM = { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" };
+const post = (path: string, body: string, cookie?: string, origin = ORIGIN, ip?: string) => call(origin + path, { method: "POST", headers: { ...FORM, ...(cookie ? { cookie } : {}) }, body }, ip);
+/** The cookies a response sets, as a Cookie header (cleared ones left out) */
+const cookiesOf = (res: Response) =>
+  res.headers
+    .getSetCookie()
+    .filter((c) => !/Max-Age=0/i.test(c))
+    .map((c) => c.split(";")[0])
+    .join("; ");
+const sessionTokenOf = (res: Response) => {
+  const c = res.headers.getSetCookie().find((x) => /better-auth\.session_token=/.test(x) && !/Max-Age=0/i.test(x));
+  return c ? decodeURIComponent(c.split(";")[0].split("=")[1]).split(".")[0] : null;
+};
+/** Where a redirect goes, absolute (Better Auth's callbacks answer the path as given) */
+const locOf = (res: Response, origin = ORIGIN) => new URL(res.headers.get("location")!, origin).href;
+/** A new minute and a new day for the sign-in limits */
+const freshLimits = () => {
+  rateHits.clear();
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'signin_%'`).run();
+  main.prepare(`DELETE FROM alert_log`).run();
+};
+const usersOf = (email: string) => q(`SELECT id, emailVerified FROM "user" WHERE lower(email) = ?`, email);
+const links = () => q(`SELECT COUNT(*) AS n FROM "verification" WHERE identifier LIKE 'magic-link:%'`)[0].n;
+const linkIn = (text: string) => (text.match(/https:\/\/[a-z.]+\/sign-in\/link\?token=[A-Za-z]{32}&next=[^\s]*/) || [])[0];
+
+// ---------- The allow-list of where to go after ----------
+
+await test("next: a path on this site only (its query kept); anything else is /dashboard", () => {
+  for (const ok of ["/dashboard", "/dashboard/c1?payments=connected", "/oauth/authorize?client_id=x&state=y", "/invite/opiv_x", "/%2F%2Fevil.example"]) assert.equal(safeNext(ok, ORIGIN), ok, ok);
+  for (const bad of ["", "dashboard", "//evil.example", "///evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example", "https://evil.example/", "https://openpolsia.com/dashboard", "javascript:alert(1)", "/sign-in?next=/x", "/sign-in/link?token=x", "/sign-out", null, undefined]) {
+    assert.equal(safeNext(bad as any, ORIGIN), "/dashboard", JSON.stringify(bad));
+  }
+  // Dot segments that parse to "//" (another host to a browser): refused after parsing
+  for (const bad of ["/.//evil.example/x", "/a/..//", "/a/..//evil.example", "/%2e//", "/%2e//evil.example", "/%2E%2E//evil.example", "/x/%2e%2e//evil.example"]) {
+    assert.equal(safeNext(bad, ORIGIN), "/dashboard", bad);
+  }
+  // Ones that stay on this site: fine, never "//"
+  assert.equal(safeNext("/../", ORIGIN), "/");
+  assert.equal(safeNext("/a/../dashboard", ORIGIN), "/dashboard");
+  for (const raw of ["/../", "/./", "/a/./../b", "/%2e/x"]) assert.ok(!safeNext(raw, ORIGIN).startsWith("//"), raw);
+});
+
+await test("next in an emailed link: only the dashboard, the account, an invite or a transfer (no query); anything else (an OAuth consent) is the dashboard", () => {
+  const invite = "/invite/opiv_" + "a".repeat(43);
+  const transfer = "/transfer/opxf_" + "b".repeat(43);
+  for (const ok of ["/dashboard", "/dashboard/c1", "/dashboard/c1/apps", "/account", invite, transfer]) assert.equal(linkNext(ok, ORIGIN), ok, ok);
+  for (const bad of ["/oauth/authorize?client_id=x&state=y", "/dashboard/c1?payments=connected", "/dashboard/a/b/c", "/billing", "/account/export/opex_x", "/account/delete/x", "/claim/x", "/invite/opiv_x", "/connect/x/opsc_y", "/.//evil.example", "//evil.example", "/approve/x"]) {
+    assert.equal(linkNext(bad, ORIGIN), "/dashboard", bad);
+  }
+});
+
+await test("IPs are counted by address, an IPv6 address by its /64", () => {
+  assert.equal(ipPrefix("203.0.113.9"), "203.0.113.9");
+  assert.equal(ipPrefix("2001:db8:1:2::1"), "2001:db8:1:2::/64");
+  assert.equal(ipPrefix("2001:0DB8:0001:0002:ffff:1:2:3"), "2001:db8:1:2::/64");
+  assert.equal(ipPrefix("2001:db8::1"), "2001:db8:0:0::/64");
+  assert.notEqual(ipPrefix("2001:db8:1:3::1"), ipPrefix("2001:db8:1:2::1"));
+});
+
+// ---------- The page ----------
+
+await test("founder pages signed out: on to the sign-in page, back after; the page: Google, Microsoft, an email field; signed in: straight on", async () => {
+  for (const path of ["/dashboard", "/dashboard/c1?payments=connected", "/account", "/billing", "/transfer/opxf_" + "a".repeat(43)]) {
+    const res = await call(ORIGIN + path);
+    assert.equal(res.status, 302, path);
+    const to = new URL(res.headers.get("location")!);
+    assert.equal(to.origin + to.pathname, ORIGIN + "/sign-in", path);
+    assert.equal(to.searchParams.get("next"), path, path);
+  }
+  // On firmkit.cc: firmkit.cc's own page
+  assert.equal(new URL((await call(FIRMKIT + "/dashboard")).headers.get("location")!).origin, FIRMKIT);
+  const page = await call(ORIGIN + "/sign-in?next=%2Fdashboard%2Fc1");
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
+  assert.equal(page.headers.get("cache-control"), "no-store");
+  const html = await page.text();
+  assert.match(html, /<h1>Sign in<\/h1>/);
+  assert.match(html, /<button type="submit" class="primary" name="via" value="google">Continue with Google<\/button><button type="submit" name="via" value="microsoft">Continue with Microsoft<\/button>/);
+  assert.match(html, /<input type="email" name="email" required[^>]*><button type="submit" name="via" value="email">Email me a link<\/button>/);
+  assert.equal((html.match(/<input type="hidden" name="next" value="\/dashboard\/c1">/g) || []).length, 2, "both forms come back to the page");
+  assert.ok(!/<script/i.test(html), "no script");
+  // A next that isn't ours: the dashboard
+  assert.match(await (await call(ORIGIN + "/sign-in?next=%2F%2Fevil.example")).text(), /name="next" value="\/dashboard"/);
+  // Signed in: on to next, no page
+  const olive = await sessionCookie("u1");
+  const on = await call(ORIGIN + "/sign-in?next=%2Faccount", { headers: { cookie: olive.cookie } });
+  assert.equal(on.status, 303);
+  assert.equal(on.headers.get("location"), ORIGIN + "/account");
+  // ... unless a page asked to switch accounts: the page, saying who is signed in
+  const sw = await call(ORIGIN + "/sign-in?next=%2Faccount&switch=1", { headers: { cookie: olive.cookie } });
+  assert.equal(sw.status, 200);
+  assert.match(await sw.text(), /You&#39;re signed in as olive@example\.com\.|You're signed in as olive@example\.com\./);
+});
+
+await test("Microsoft off (its secrets unset): no button, and its POST starts nothing", async () => {
+  const saved = env.MICROSOFT_CLIENT_SECRET;
+  delete env.MICROSOFT_CLIENT_SECRET;
+  try {
+    const html = await (await call(ORIGIN + "/sign-in")).text();
+    assert.doesNotMatch(html, /Microsoft/);
+    assert.match(html, /value="google">Continue with Google/);
+    const res = await post("/sign-in", "via=microsoft&next=%2Fdashboard");
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("location"), null);
+  } finally {
+    env.MICROSOFT_CLIENT_SECRET = saved;
+  }
+});
+
+await test("the page's POSTs and the link's button: same-origin only", async () => {
+  const before = mails.length;
+  for (const headers of [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }, { origin: "https://evil.example" }]) {
+    const res = await call(ORIGIN + "/sign-in", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: "via=email&email=olive%40example.com" });
+    assert.equal(res.status, 403, JSON.stringify(headers));
+    assert.equal((await call(ORIGIN + "/sign-in/link", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: "token=" + "a".repeat(32) })).status, 403);
+    assert.equal((await call(ORIGIN + "/sign-in", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: "via=google" })).status, 403);
+  }
+  assert.equal(mails.length, before, "no email from another site's form");
+});
+
+// ---------- Google: the same session model, marked ----------
+
+await test("Google from the page: state cookie, PKCE S256, back to next; the session is a fresh token marked google", async () => {
+  const lena = await sessionCookie("u2", "email-link");
+  const start = await post("/sign-in", "via=google&next=%2Fdashboard%2Fc1", lena.cookie);
+  assert.equal(start.status, 302);
+  const g = new URL(start.headers.get("location")!);
+  assert.equal(g.host, "accounts.google.com");
+  assert.equal(g.searchParams.get("code_challenge_method"), "S256");
+  assert.ok(g.searchParams.get("state"));
+  assert.equal(g.searchParams.get("redirect_uri"), ORIGIN + "/api/auth/callback/google");
+  googleIdToken = `${b64({ alg: "none", typ: "JWT" })}.${b64({ iss: "https://accounts.google.com", sub: "g-olive", email: "olive@example.com", email_verified: true, name: "Olive", aud: "google-client", exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
+  const back = await call(`${ORIGIN}/api/auth/callback/google?code=c&state=${encodeURIComponent(g.searchParams.get("state")!)}`, { headers: { cookie: `${lena.cookie}; ${cookiesOf(start)}` } });
+  googleIdToken = "";
+  assert.equal(back.status, 302);
+  assert.equal(locOf(back), ORIGIN + "/dashboard/c1");
+  const token = sessionTokenOf(back);
+  assert.ok(token && token !== lena.token, "a new session token, never the one the browser had");
+  assert.equal(q(`SELECT sign_in, userId FROM session WHERE token = ?`, token)[0].sign_in, "google");
+  assert.equal(q(`SELECT userId FROM session WHERE token = ?`, token)[0].userId, "u1");
+});
+
+// ---------- Microsoft ----------
+
+/** The page's Microsoft button: the redirect, its URL, the cookies */
+async function msStart(next = "/dashboard", origin = ORIGIN) {
+  const res = await post("/sign-in", `via=microsoft&next=${encodeURIComponent(next)}`, undefined, origin);
+  assert.equal(res.status, 302);
+  return { res, url: new URL(res.headers.get("location")!), cookies: cookiesOf(res) };
+}
+const now = () => Math.floor(Date.now() / 1000);
+/** An ID token as Microsoft's token endpoint returns it (claims over the defaults) */
+const msToken = (claims: Record<string, unknown>) => {
+  const tid = (claims.tid as string) ?? MICROSOFT_CONSUMER_TENANT;
+  return `${b64({ alg: "RS256", typ: "JWT", kid: "k" })}.${b64({ aud: "ms-client", iss: `https://login.microsoftonline.com/${tid}/v2.0`, tid, oid: "oid-" + crypto.randomUUID(), iat: now(), nbf: now(), exp: now() + 3600, name: "Someone", ...claims })}.sig`;
+};
+/** Microsoft's callback for a start, with this ID token (made with the start's real nonce unless given) */
+async function msCallback(start: Awaited<ReturnType<typeof msStart>>, claims: (nonce: string) => Record<string, unknown>, cookie = start.cookies, origin = ORIGIN) {
+  msIdToken = msToken(claims(start.url.searchParams.get("nonce")!));
+  try {
+    return await call(`${origin}/api/auth/callback/microsoft?code=ms-code&state=${encodeURIComponent(start.url.searchParams.get("state")!)}`, { headers: { cookie } });
+  } finally {
+    msIdToken = "";
+  }
+}
+const msAccounts = () => q(`SELECT "userId" AS u, "accountId" AS a FROM "account" WHERE "providerId" = 'microsoft' ORDER BY "createdAt"`);
+
+await test("Microsoft: common tenant, only openid email profile, select_account, state, PKCE S256 and a nonce bound to the state; the code goes with its verifier", async () => {
+  const s = await msStart("/dashboard/c1");
+  assert.equal(s.url.origin + s.url.pathname, "https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
+  assert.equal(s.url.searchParams.get("client_id"), "ms-client");
+  assert.equal(s.url.searchParams.get("scope"), "openid email profile");
+  assert.equal(s.url.searchParams.get("response_type"), "code");
+  assert.equal(s.url.searchParams.get("response_mode"), null, "query, the default");
+  assert.equal(s.url.searchParams.get("prompt"), "select_account");
+  assert.equal(s.url.searchParams.get("redirect_uri"), ORIGIN + "/api/auth/callback/microsoft");
+  assert.equal(s.url.searchParams.get("code_challenge_method"), "S256");
+  const state = s.url.searchParams.get("state")!;
+  assert.equal(s.url.searchParams.get("nonce"), await microsoftNonce(SECRET, state));
+  assert.ok(s.cookies.length > 0, "the state cookie goes with the redirect");
+  // A personal account: signs up, back to next
+  msTokenRequests.length = 0;
+  const back = await msCallback(s, (nonce) => ({ nonce, email: "Petra@Outlook.example", oid: "oid-petra" }));
+  assert.equal(back.status, 302, await back.clone().text());
+  assert.equal(locOf(back), ORIGIN + "/dashboard/c1");
+  const verifier = msTokenRequests[0]?.get("code_verifier") || "";
+  assert.equal(createHash("sha256").update(verifier).digest("base64url"), s.url.searchParams.get("code_challenge"), "PKCE: the verifier of the challenge");
+  assert.equal(msTokenRequests[0].get("client_secret"), "ms-secret");
+  const [petra] = usersOf("petra@outlook.example");
+  assert.ok(petra, "a new user, as a first Google sign-in makes one");
+  assert.equal(petra.emailVerified, 1);
+  assert.deepEqual(msAccounts().filter((a) => a.u === petra.id).map((a) => a.a), ["oid-petra"]);
+  assert.equal(q(`SELECT sign_in FROM session WHERE token = ?`, sessionTokenOf(back))[0].sign_in, "microsoft");
+  assert.equal(q(`SELECT accessToken, refreshToken, idToken FROM "account" WHERE "accountId" = 'oid-petra'`)[0].idToken, null, "no tokens kept");
+  // Again: the same user (by the account's oid)
+  const again = await msCallback(await msStart(), (nonce) => ({ nonce, email: "petra@outlook.example", oid: "oid-petra" }));
+  assert.equal(again.status, 302);
+  assert.equal(usersOf("petra@outlook.example").length, 1);
+});
+
+await test("Microsoft: a work account's email counts only with xms_edov; then it is the existing user of that verified email (linked), never a second one", async () => {
+  const tid = "11111111-2222-3333-4444-555555555555";
+  const accounts = msAccounts().length;
+  // No xms_edov (an admin could have typed any address): refused, nothing made or linked
+  const no = await msCallback(await msStart(), (nonce) => ({ nonce, tid, email: "olive@example.com", oid: "oid-evil" }));
+  assert.equal(no.status, 302);
+  const to = new URL(locOf(no));
+  assert.equal(to.pathname, "/sign-in");
+  assert.equal(to.searchParams.get("failed"), "microsoft");
+  assert.equal(sessionTokenOf(no), null, "no session");
+  assert.equal(msAccounts().length, accounts, "nothing linked");
+  assert.match(await (await call(to.toString())).text(), /Microsoft didn&#39;t confirm an email address|Microsoft didn't confirm an email address/);
+  for (const edov of [false, "false", 0, null]) {
+    const r = await msCallback(await msStart(), (nonce) => ({ nonce, tid, email: "olive@example.com", xms_edov: edov }));
+    assert.equal(sessionTokenOf(r), null, String(edov));
+  }
+  // Nor the UPN or preferred_username
+  const upn = await msCallback(await msStart(), (nonce) => ({ nonce, tid, preferred_username: "olive@example.com", upn: "olive@example.com" }));
+  assert.equal(sessionTokenOf(upn), null, "no email claim: no sign-in");
+  // xms_edov true: Olive's own account (she signs in with Google too)
+  const yes = await msCallback(await msStart("/account"), (nonce) => ({ nonce, tid, email: "olive@example.com", xms_edov: true, oid: "oid-olive" }));
+  assert.equal(yes.status, 302);
+  assert.equal(locOf(yes), ORIGIN + "/account");
+  assert.deepEqual(usersOf("olive@example.com").map((u) => u.id), ["u1"], "no second account");
+  assert.deepEqual(msAccounts().filter((a) => a.u === "u1").map((a) => a.a), ["oid-olive"]);
+  assert.equal(q(`SELECT userId FROM session WHERE token = ?`, sessionTokenOf(yes))[0].userId, "u1");
+  // A user whose own address was never verified: not linked by Microsoft's word alone
+  const uma = await msCallback(await msStart(), (nonce) => ({ nonce, email: "uma@example.com", oid: "oid-uma" }));
+  assert.equal(sessionTokenOf(uma), null);
+  assert.equal(msAccounts().filter((a) => a.u === "u3").length, 0);
+});
+
+await test("Microsoft: a token for another request (nonce), another app (aud), a tenant it doesn't name (iss), expired, or without a state cookie: no sign-in", async () => {
+  const users = q(`SELECT COUNT(*) AS n FROM "user"`)[0].n;
+  const cases: [string, (nonce: string) => Record<string, unknown>][] = [
+    ["another nonce", () => ({ nonce: "x".repeat(43), email: "nina@outlook.example" })],
+    ["no nonce", () => ({ email: "nina@outlook.example" })],
+    ["another app", (nonce) => ({ nonce, aud: "someone-else", email: "nina@outlook.example" })],
+    ["issuer of another tenant", (nonce) => ({ nonce, email: "nina@outlook.example", iss: "https://login.microsoftonline.com/99999999-9999-9999-9999-999999999999/v2.0" })],
+    ["expired", (nonce) => ({ nonce, email: "nina@outlook.example", exp: now() - 3600 })],
+    ["no oid", (nonce) => ({ nonce, email: "nina@outlook.example", oid: "" })]
+  ];
+  for (const [name, claims] of cases) {
+    const r = await msCallback(await msStart(), claims);
+    assert.equal(sessionTokenOf(r), null, name);
+  }
+  // The other start's nonce with this start's state: refused (the nonce is the state's)
+  const a = await msStart();
+  const b = await msStart();
+  const swapped = await msCallback(a, () => ({ nonce: b.url.searchParams.get("nonce"), email: "nina@outlook.example" }));
+  assert.equal(sessionTokenOf(swapped), null, "a nonce of another state");
+  // Without the state cookie (another browser finishing the flow): refused
+  const c = await msStart();
+  const noCookie = await msCallback(c, (nonce) => ({ nonce, email: "nina@outlook.example" }), "");
+  assert.equal(sessionTokenOf(noCookie), null, "no state cookie");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "user"`)[0].n, users, "nobody made");
+});
+
+await test("Microsoft: only through the page: an ID token posted to Better Auth is refused, and a sign-in started there (no nonce) fails at the callback", async () => {
+  const headers = { "content-type": "application/json", origin: ORIGIN, "sec-fetch-site": "same-origin" };
+  const idt = await call(ORIGIN + "/api/auth/sign-in/social", { method: "POST", headers, body: JSON.stringify({ provider: "microsoft", idToken: { token: msToken({ email: "ida@outlook.example" }) } }) });
+  assert.ok(idt.status >= 400, String(idt.status));
+  assert.equal(usersOf("ida@outlook.example").length, 0);
+  const direct = await call(ORIGIN + "/api/auth/sign-in/social", { method: "POST", headers, body: JSON.stringify({ provider: "microsoft", callbackURL: "/dashboard", disableRedirect: true }) });
+  assert.equal(direct.status, 200);
+  const u = new URL(((await direct.json()) as any).url);
+  assert.equal(u.searchParams.get("nonce"), null);
+  const r = await msCallback({ res: direct, url: u, cookies: cookiesOf(direct) }, () => ({ email: "ida@outlook.example" }));
+  assert.equal(sessionTokenOf(r), null);
+  assert.equal(usersOf("ida@outlook.example").length, 0);
+});
+
+await test("Microsoft on firmkit.cc: firmkit.cc's own callback", async () => {
+  const s = await msStart("/dashboard", FIRMKIT);
+  assert.equal(s.url.searchParams.get("redirect_uri"), FIRMKIT + "/api/auth/callback/microsoft");
+  const back = await msCallback(s, (nonce) => ({ nonce, email: "kit@outlook.example" }), s.cookies, FIRMKIT);
+  assert.equal(locOf(back, FIRMKIT), FIRMKIT + "/dashboard");
+  assert.equal(q(`SELECT brand FROM "user" WHERE email = 'kit@outlook.example'`)[0].brand, "firmkit");
+});
+
+await test("which Microsoft email counts as verified (unit)", () => {
+  assert.equal(microsoftVerifiedEmail({ tid: MICROSOFT_CONSUMER_TENANT, email: "A@Outlook.com" }), "a@outlook.com");
+  assert.equal(microsoftVerifiedEmail({ tid: "t", email: "a@corp.example", xms_edov: true }), "a@corp.example");
+  assert.equal(microsoftVerifiedEmail({ tid: "t", email: "a@corp.example", xms_edov: "1" }), "a@corp.example");
+  assert.equal(microsoftVerifiedEmail({ tid: "t", email: "a@corp.example" }), null);
+  assert.equal(microsoftVerifiedEmail({ tid: "t", email: "a@corp.example", email_verified: true }), null, "only xms_edov speaks for a tenant's address");
+  assert.equal(microsoftVerifiedEmail({ tid: MICROSOFT_CONSUMER_TENANT, preferred_username: "a@outlook.com" }), null);
+  assert.equal(microsoftVerifiedEmail({ tid: "t", upn: "a@corp.example", xms_edov: true }), null);
+  assert.equal(microsoftVerifiedEmail({ tid: MICROSOFT_CONSUMER_TENANT, email: "not an address" }), null);
+  assert.equal(microsoftUserInfo("garbage", { clientId: "ms-client", nonce: "n" }), null);
+  assert.equal(microsoftUserInfo(undefined, { clientId: "ms-client", nonce: "n" }), null);
+  assert.equal(microsoftUserInfo(msToken({ nonce: "n", email: "a@b.example" }), { clientId: "ms-client", nonce: "" }), null, "no expected nonce: no sign-in");
+});
+
+// ---------- The emailed link ----------
+
+let lenaLink = "";
+await test("email me a link: the same page whether the address has an account or not; a link to a link-only or new address, the provider's name to one that signs in with Google", async () => {
+  mails.length = 0;
+  freshLimits();
+  const pageFor = async (email: string) => {
+    const res = await post("/sign-in", `via=email&email=${encodeURIComponent(email)}&next=%2Fdashboard%2Fc1`);
+    assert.equal(res.status, 200, email);
+    return (await res.text()).replaceAll(email, "ADDRESS");
+  };
+  const known = await pageFor("lena@example.com");
+  const google = await pageFor("olive@example.com");
+  const nobody = await pageFor("newbie@example.com");
+  assert.equal(google, known, "an account with Google: the same page");
+  assert.equal(nobody, known, "no account: the same page");
+  assert.match(known, /We emailed ADDRESS how to sign in\. A link works 15 minutes, once\./);
+  assert.deepEqual(mails.map((m) => m.to), ["lena@example.com", "olive@example.com", "newbie@example.com"]);
+  assert.ok(mails.every((m) => m.subject === "Sign in to OpenPolsia"));
+  lenaLink = linkIn(mails[0].text)!;
+  assert.ok(lenaLink.startsWith(ORIGIN + "/sign-in/link?token="), mails[0].text);
+  assert.ok(lenaLink.endsWith("&next=%2Fdashboard%2Fc1"));
+  assert.match(mails[0].text, /The link works 15 minutes, once\./);
+  // Olive signs in with Google: no link in hers (a mailbox alone never opens it)
+  assert.ok(!mails[1].text.includes("/sign-in/link"), "no sign-in link");
+  // (Olive linked Microsoft above: both named)
+  assert.match(mails[1].text, /olive@example\.com signs in with Google or Microsoft here, not with an emailed link\. Choose Google or Microsoft on the sign-in page:\nhttps:\/\/openpolsia\.com\/sign-in\?next=%2Fdashboard%2Fc1/);
+  assert.ok(linkIn(mails[2].text), "a new address gets a link");
+  assert.equal(usersOf("newbie@example.com").length, 0, "nobody made by asking");
+  // Stored hashed, bound to the address, 15 minutes
+  const raw = new URL(lenaLink).searchParams.get("token")!;
+  const row = q(`SELECT identifier, value, expiresAt FROM "verification" WHERE identifier = ?`, "magic-link:" + createHash("sha256").update(raw).digest("base64url"))[0];
+  assert.ok(row, "the token's hash is the key");
+  assert.ok(!q(`SELECT identifier, value FROM "verification"`).some((r: any) => String(r.identifier).includes(raw) || String(r.value).includes(raw)), "the token itself isn't stored");
+  assert.equal(JSON.parse(row.value).email, "lena@example.com");
+  const minutes = (Date.parse(row.expiresAt) - Date.now()) / 60_000;
+  assert.ok(minutes > 14 && minutes <= 15, String(minutes));
+  // Not an address: said, nothing sent
+  const bad = await post("/sign-in", "via=email&email=nope&next=%2Fdashboard");
+  assert.equal(bad.status, 400);
+  assert.equal(mails.length, 3);
+  // Better Auth's own magic-link routes don't exist (only our page asks for links)
+  for (const p of ["/api/auth/sign-in/magic-link", "/api/auth/magic-link/verify?token=" + raw]) {
+    assert.equal((await call(ORIGIN + p, { method: p.includes("verify") ? "GET" : "POST", headers: { "content-type": "application/json", origin: ORIGIN, "sec-fetch-site": "same-origin" }, body: p.includes("verify") ? undefined : JSON.stringify({ email: "lena@example.com" }) })).status, 404, p);
+  }
+});
+
+await test("the link: opening it shows whom it signs in and uses nothing; its button signs in (any browser), once; the session is marked email-link", async () => {
+  const before = links();
+  const open = await call(lenaLink);
+  assert.equal(open.status, 200);
+  const html = await open.text();
+  assert.match(html, /<h1>Sign in\?<\/h1>/);
+  assert.match(html, /As lena@example\.com\./);
+  const raw = new URL(lenaLink).searchParams.get("token")!;
+  assert.match(html, new RegExp(`<form method="post" action="/sign-in/link"><input type="hidden" name="token" value="${raw}"><input type="hidden" name="next" value="/dashboard/c1"><div class="actions"><button type="submit" class="primary">Sign in</button>`));
+  assert.equal(links(), before, "nothing used by opening it (a mail scanner)");
+  // The button, in a browser with no cookies at all (not the one that asked): signs in
+  const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard%2Fc1`);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), ORIGIN + "/dashboard/c1");
+  const token = sessionTokenOf(res)!;
+  const s = q(`SELECT userId, sign_in FROM session WHERE token = ?`, token)[0];
+  assert.deepEqual([s.userId, s.sign_in], ["u2", "email-link"]);
+  assert.equal(links(), before - 1, "used up");
+  // Replay: refused
+  const twice = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard%2Fc1`);
+  assert.equal(twice.status, 410);
+  assert.equal(sessionTokenOf(twice), null);
+  assert.match(await twice.text(), /This sign-in link was used or is too old\./);
+  assert.equal((await call(lenaLink)).status, 410, "and opening it again");
+});
+
+await test("the link for a new address: a new user with the address verified (as a first Google sign-in), back to a checked next", async () => {
+  mails.length = 0;
+  await post("/sign-in", `via=email&email=fresh%40example.com&next=${encodeURIComponent("//evil.example")}`);
+  const link = linkIn(mails[0].text)!;
+  assert.ok(link.endsWith("&next=%2Fdashboard"), "the page's next was checked before it went out");
+  const raw = new URL(link).searchParams.get("token")!;
+  const res = await post("/sign-in/link", `token=${raw}&next=${encodeURIComponent("https://evil.example/x")}`);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), ORIGIN + "/dashboard", "a next that isn't ours: the dashboard");
+  const [fresh] = usersOf("fresh@example.com");
+  assert.equal(fresh.emailVerified, 1);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "account" WHERE "userId" = ?`, fresh.id)[0].n, 0, "no provider account");
+  assert.equal(q(`SELECT brand FROM "user" WHERE id = ?`, fresh.id)[0].brand, "openpolsia", "the sign-up hooks ran");
+});
+
+await test("the link opened where someone else is signed in: the page says whom it signs out; the click ends that session and starts a fresh one", async () => {
+  mails.length = 0;
+  freshLimits();
+  await post("/sign-in", "via=email&email=lena%40example.com&next=%2Faccount");
+  const link = linkIn(mails[0].text)!;
+  const raw = new URL(link).searchParams.get("token")!;
+  const fresh = await sessionCookie("u3", "email-link");
+  const html = await (await call(link, { headers: { cookie: fresh.cookie } })).text();
+  assert.match(html, /As lena@example\.com\. You(&#39;|')re signed in as uma@example\.com: this signs you out\./);
+  const res = await post("/sign-in/link", `token=${raw}&next=%2Faccount`, fresh.cookie);
+  assert.equal(res.status, 303);
+  const token = sessionTokenOf(res)!;
+  assert.notEqual(token, fresh.token, "never the session the browser had");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM session WHERE id = ?`, fresh.id)[0].n, 0, "the other session ended");
+  assert.equal(q(`SELECT userId FROM session WHERE token = ?`, token)[0].userId, "u2");
+  // Signed in as that address already: on, the link left for later (unused)
+  mails.length = 0;
+  freshLimits();
+  await post("/sign-in", "via=email&email=lena%40example.com&next=%2Faccount");
+  const again = linkIn(mails[0].text)!;
+  const n = links();
+  const lena = await sessionCookie("u2", "email-link");
+  const on = await call(again, { headers: { cookie: lena.cookie } });
+  assert.equal(on.status, 303);
+  assert.equal(on.headers.get("location"), ORIGIN + "/account");
+  assert.equal(links(), n);
+});
+
+await test("the link: expired, malformed, or for an account that started signing in with Google or Microsoft since: refused, and the last one not used up", async () => {
+  mails.length = 0;
+  freshLimits();
+  await post("/sign-in", "via=email&email=lena%40example.com&next=%2Fdashboard");
+  const raw = new URL(linkIn(mails[0].text)!).searchParams.get("token")!;
+  const id = "magic-link:" + createHash("sha256").update(raw).digest("base64url");
+  main.prepare(`UPDATE "verification" SET expiresAt = ? WHERE identifier = ?`).run(new Date(Date.now() - 60_000).toISOString(), id);
+  const old = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard`);
+  assert.equal(old.status, 410);
+  assert.equal(sessionTokenOf(old), null);
+  assert.equal((await call(`${ORIGIN}/sign-in/link?token=${raw}`)).status, 410);
+  for (const bad of ["", "short", "A".repeat(31) + "1", "A".repeat(33), "a".repeat(32)]) {
+    assert.equal((await post("/sign-in/link", `token=${encodeURIComponent(bad)}&next=%2Fdashboard`)).status, 410, bad);
+  }
+  // Lena adds Microsoft: her links stop working (not used up), and her next email names Microsoft
+  mails.length = 0;
+  await post("/sign-in", "via=email&email=lena%40example.com&next=%2Fdashboard");
+  const raw2 = new URL(linkIn(mails[0].text)!).searchParams.get("token")!;
+  main.prepare(`INSERT INTO "account" (id, "accountId", "providerId", "userId", "createdAt", "updatedAt") VALUES ('acc_lena_ms', 'oid-lena', 'microsoft', 'u2', ?, ?)`).run(nowIso, nowIso);
+  const n = links();
+  for (const res of [await call(`${ORIGIN}/sign-in/link?token=${raw2}&next=%2Fdashboard`), await post("/sign-in/link", `token=${raw2}&next=%2Fdashboard`)]) {
+    assert.equal(res.status, 403);
+    assert.match(await res.text(), /lena@example\.com signs in with Microsoft here\./);
+    assert.equal(sessionTokenOf(res), null);
+  }
+  assert.equal(links(), n, "not used up");
+  mails.length = 0;
+  await post("/sign-in", "via=email&email=lena%40example.com&next=%2Fdashboard");
+  assert.match(mails[0].text, /lena@example\.com signs in with Microsoft here, not with an emailed link\./);
+  assert.ok(!linkIn(mails[0].text));
+});
+
+const ask = (email: string, ip: string) => post("/sign-in", `via=email&email=${encodeURIComponent(email)}&next=%2Fdashboard`, undefined, ORIGIN, ip);
+const mailsTo = (email: string) => mails.filter((m) => m.to === email).length;
+
+await test("asking for links: the answer comes at once, before the account lookup, the link and the email (waitUntil); the same for every address", async () => {
+  freshLimits();
+  for (const email of ["fresh@example.com", "olive@example.com", "never-seen@example.com"]) {
+    mails.length = 0;
+    const links0 = links();
+    const req = new Request(ORIGIN + "/sign-in", { method: "POST", redirect: "manual", headers: { ...FORM, "cf-connecting-ip": "198.51.100.7" }, body: `via=email&email=${encodeURIComponent(email)}&next=%2Fdashboard` });
+    const res = await worker.fetch(req, env, ctx);
+    assert.equal(res.status, 200, email);
+    assert.equal(mails.length, 0, "no email yet when the page answers");
+    assert.equal(links(), links0, "no link yet when the page answers");
+    assert.ok(pending.length > 0, "the rest runs after the answer");
+    await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+    assert.equal(mailsTo(email), 1, email);
+  }
+});
+
+await test("asking for links: nobody else can use up an address's emails; a minute and a day per IP (IPv6: its /64) and per address from that IP; over all IPs an address's ceiling only stops sending", async () => {
+  // A minute, per IP (several addresses)
+  freshLimits();
+  for (let i = 0; i < 5; i++) assert.equal((await ask(`ip${i}@example.com`, "192.0.2.50")).status, 200);
+  const burst = await ask("ip9@example.com", "192.0.2.50");
+  assert.equal(burst.status, 429);
+  assert.match(await burst.text(), /Wait a minute, then try again\./);
+  // ... an IPv6 /64 is one IP
+  freshLimits();
+  for (let i = 0; i < 5; i++) assert.equal((await ask(`v6-${i}@example.com`, `2001:db8:1:2::${i + 1}`)).status, 200);
+  assert.equal((await ask("v6-9@example.com", "2001:db8:1:2:ffff:ffff:ffff:ffff")).status, 429, "the same /64");
+  assert.equal((await ask("v6-9@example.com", "2001:db8:1:3::1")).status, 200, "another /64");
+  // An attacker asking for the address of Fresh (a link-only account) over and over, from one IP: 429 to them only
+  freshLimits();
+  mails.length = 0;
+  for (let i = 0; i < SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY; i++) {
+    rateHits.clear();
+    assert.equal((await ask("fresh@example.com", "192.0.2.66")).status, 200);
+  }
+  rateHits.clear();
+  const day = await ask("fresh@example.com", "192.0.2.66");
+  assert.equal(day.status, 429);
+  assert.match(await day.text(), /Use the newest email, or try again tomorrow\./);
+  // ... Fresh, from her own IP: still a link
+  rateHits.clear();
+  const before = mailsTo("fresh@example.com");
+  assert.equal((await ask("fresh@example.com", "203.0.113.200")).status, 200);
+  assert.equal(mailsTo("fresh@example.com"), before + 1, "Fresh gets her link");
+  assert.ok(linkIn(mails[mails.length - 1].text));
+  // ... the same IPv6 /64 is the same asker
+  freshLimits();
+  for (let i = 0; i < SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY; i++) {
+    rateHits.clear();
+    assert.equal((await ask("fresh@example.com", `2001:db8:9:9::${i + 1}`)).status, 200);
+  }
+  rateHits.clear();
+  assert.equal((await ask("fresh@example.com", "2001:db8:9:9::abcd")).status, 429);
+  // Over all IPs: past an address's ceiling, the same page, nothing sent (an account or nobody alike)
+  for (const email of ["olive@example.com", "nobody-yet@example.com"]) {
+    freshLimits();
+    mails.length = 0;
+    for (let i = 0; i < SIGN_IN_EMAILS_PER_ADDRESS_DAY; i++) {
+      rateHits.clear();
+      assert.equal((await ask(email, `198.51.100.${10 + i}`)).status, 200, email);
+    }
+    assert.equal(mailsTo(email), SIGN_IN_EMAILS_PER_ADDRESS_DAY);
+    rateHits.clear();
+    const over = await ask(email, "198.51.100.250");
+    assert.equal(over.status, 200, "the same page");
+    assert.match(await over.text(), /Check your email/);
+    assert.equal(mailsTo(email), SIGN_IN_EMAILS_PER_ADDRESS_DAY, "nothing more sent");
+  }
+  // A day, per IP
+  freshLimits();
+  for (let i = 0; i < SIGN_IN_EMAILS_PER_IP_DAY; i++) {
+    rateHits.clear();
+    assert.equal((await ask(`day${i}@example.com`, "192.0.2.77")).status, 200);
+  }
+  rateHits.clear();
+  assert.equal((await ask("day99@example.com", "192.0.2.77")).status, 429);
+  // Neither an address nor an IP in the keys
+  const kinds = q(`SELECT kind FROM daily_cap WHERE kind LIKE 'signin_%'`).map((r: any) => r.kind);
+  assert.ok(kinds.includes("signin_email"));
+  assert.ok(kinds.filter((k: string) => k !== "signin_email").every((k: string) => /^signin_link_(ip|pair|to):[0-9a-f]{32}$/.test(k)), kinds.join(","));
+  assert.ok(![...rateHits.keys()].some((k) => k.includes("@") || k.includes("192.0.2") || k.includes("2001:")), "the binding's keys are hashed too");
+});
+
+await test("asking for links: the limiter fails closed (the binding erring or missing, D1 failing): nothing sent", async () => {
+  freshLimits();
+  mails.length = 0;
+  const saved = env.SIGNIN_RATE;
+  try {
+    env.SIGNIN_RATE = { limit: async () => { throw new Error("binding down"); } };
+    assert.equal((await ask("fresh@example.com", "203.0.113.31")).status, 429);
+    delete env.SIGNIN_RATE;
+    assert.equal((await ask("fresh@example.com", "203.0.113.31")).status, 429);
+  } finally {
+    env.SIGNIN_RATE = saved;
+  }
+  // D1's daily counts unreadable: refused
+  freshLimits();
+  main.exec(`ALTER TABLE daily_cap RENAME TO daily_cap_away`);
+  main.exec(`CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL)`);
+  try {
+    assert.equal((await ask("fresh@example.com", "203.0.113.32")).status, 429);
+  } finally {
+    main.exec(`DROP TABLE daily_cap`);
+    main.exec(`ALTER TABLE daily_cap_away RENAME TO daily_cap`);
+  }
+  assert.equal(mails.length, 0);
+});
+
+await test("asking for links: a daily cap over all addresses; 80% alerts the owner, reached: the page says to use Google or Microsoft (and the owner is told)", async () => {
+  const cap = DAILY_CAPS.signin_email;
+  const today = new Date().toISOString().slice(0, 10);
+  // Just under 80%: this one makes 80%: the alert, and the link
+  freshLimits();
+  mails.length = 0;
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'signin_email', ?)`).run(today, Math.ceil(cap * 0.8) - 1);
+  assert.equal((await ask("fresh@example.com", "203.0.113.41")).status, 200);
+  assert.equal(mailsTo("fresh@example.com"), 1);
+  assert.deepEqual(mails.filter((m) => m.to === "jan@example.com").map((m) => m.subject), ["Sign-in emails: 80% of today's cap"]);
+  // Once per 6 hours
+  rateHits.clear();
+  await ask("fresh@example.com", "203.0.113.42");
+  assert.equal(mails.filter((m) => m.to === "jan@example.com").length, 1);
+  // Reached
+  freshLimits();
+  mails.length = 0;
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'signin_email', ?)`).run(today, cap);
+  const full = await ask("fresh@example.com", "203.0.113.43");
+  assert.equal(full.status, 503);
+  assert.match(await full.text(), /Sign-in emails are paused until tomorrow\. Use Google or Microsoft\./);
+  assert.equal(mailsTo("fresh@example.com"), 0);
+  assert.deepEqual(mails.filter((m) => m.to === "jan@example.com").map((m) => m.subject), ["Sign-in emails: the daily cap is reached"]);
+  freshLimits();
+});
+
+await test("an emailed link carries only an allowed next: an OAuth consent asked for becomes the dashboard, in the email and when the link is opened with another", async () => {
+  freshLimits();
+  mails.length = 0;
+  const consent = "/oauth/authorize?client_id=evil&redirect_uri=https%3A%2F%2Fevil.example&state=x";
+  await post("/sign-in", `via=email&email=fresh%40example.com&next=${encodeURIComponent(consent)}`);
+  const link = linkIn(mails[0].text)!;
+  assert.ok(link.endsWith("&next=%2Fdashboard"), link);
+  const raw = new URL(link).searchParams.get("token")!;
+  // A link edited to carry the consent: the dashboard all the same
+  const page = await (await call(`${ORIGIN}/sign-in/link?token=${raw}&next=${encodeURIComponent(consent)}`)).text();
+  assert.match(page, /<input type="hidden" name="next" value="\/dashboard">/);
+  const res = await post("/sign-in/link", `token=${raw}&next=${encodeURIComponent(consent)}`);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), ORIGIN + "/dashboard");
+  // An invite: kept
+  mails.length = 0;
+  freshLimits();
+  const invite = "/invite/opiv_" + "c".repeat(43);
+  await post("/sign-in", `via=email&email=fresh%40example.com&next=${encodeURIComponent(invite)}`);
+  assert.ok(linkIn(mails[0].text)!.endsWith("&next=" + encodeURIComponent(invite)));
+});
+
+// ---------- How a session started ----------
+
+await test("a sign-in whose method can't be stored fails: no session left, no cookie (emailed link and Microsoft)", async () => {
+  freshLimits();
+  mails.length = 0;
+  await post("/sign-in", "via=email&email=marked%40example.com&next=%2Fdashboard");
+  const raw = new URL(linkIn(mails[0].text)!).searchParams.get("token")!;
+  const sessions = () => q(`SELECT COUNT(*) AS n FROM session`)[0].n;
+  main.exec(`CREATE TRIGGER no_mark BEFORE UPDATE OF sign_in ON session BEGIN SELECT RAISE(ABORT, 'D1 down'); END`);
+  try {
+    const n = sessions();
+    const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard`);
+    assert.equal(sessionTokenOf(res), null, "no cookie");
+    assert.equal(sessions(), n, "no session row");
+    const ms = await msCallback(await msStart(), (nonce) => ({ nonce, email: "unmarked@outlook.example", oid: "oid-unmarked" }));
+    assert.equal(sessionTokenOf(ms), null, "no cookie");
+    assert.equal(sessions(), n, "no session row");
+  } finally {
+    main.exec(`DROP TRIGGER no_mark`);
+  }
+});
+
+// ---------- The admin pages: Google only ----------
+
+await test("admin: only a session that started with Google; one from before sessions said how (NULL), Microsoft's or an emailed link's goes to Google", async () => {
+  const g = await sessionCookie("u9", "google");
+  const legacy = await sessionCookie("u9", null);
+  const ms = await sessionCookie("u9", "microsoft");
+  const link = await sessionCookie("u9", "email-link");
+  assert.equal(await googleSession(DB, g.id), true);
+  assert.equal(await googleSession(DB, legacy.id), false, "NULL: sign in with Google once more");
+  assert.equal(await googleSession(DB, ms.id), false);
+  assert.equal(await googleSession(DB, link.id), false);
+  assert.equal(await googleSession(DB, "nope"), false);
+  const page = await call(ORIGIN + "/admin/access", { headers: { cookie: g.cookie } });
+  assert.equal(page.status, 200, "Google: the passkey page");
+  for (const s of [legacy, ms, link]) {
+    const res = await call(ORIGIN + "/admin/access", { headers: { cookie: s.cookie } });
+    assert.equal(res.status, 302);
+    assert.equal(new URL(res.headers.get("location")!).host, "accounts.google.com", "on to Google, never the sign-in page");
+  }
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

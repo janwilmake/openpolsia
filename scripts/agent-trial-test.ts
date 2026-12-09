@@ -8,7 +8,7 @@
 // connection's instructions, tool list (claimLink, the trial's tools only),
 // locked tools answered with the claim link and never sent to the DO,
 // updateCompany without the slug, whoami with the trial, the daily call
-// limit; both brands; the claim link (signed out: Google; a forged token;
+// limit; both brands; the claim link (signed out: the sign-in page; a forged token;
 // another site's post; the page; the click moves the company, tells the
 // DO, revokes the trial token and deletes the placeholder user; twice;
 // another founder); expiry (everything deleted, the row kept); no mail to
@@ -95,6 +95,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
@@ -475,11 +476,11 @@ await test("Firmkit: the same trial on firmkit.cc, the token only there, the sam
 
 // ---------- The claim ----------
 
-await test("claim link: signed out goes to Google; a forged or malformed token is unknown", async () => {
+await test("claim link: signed out goes to the sign-in page; a forged or malformed token is unknown", async () => {
   const path = new URL(first.claimUrl).pathname;
   const out = await call(ORIGIN + path);
   assert.equal(out.status, 302);
-  assert.match(out.headers.get("location") || "", /accounts\.google\.com/);
+  assert.match(out.headers.get("location") || "", /^https:\/\/openpolsia\.com\/sign-in\?next=%2Fclaim%2F/);
   const cookie = await sessionCookie("u1");
   const [id] = path.slice(CLAIM_PATH.length).split(".");
   for (const bad of [`${id}.${"A".repeat(43)}`, id, "x"]) {

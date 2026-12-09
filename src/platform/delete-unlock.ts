@@ -12,7 +12,8 @@
 //   SHA-256 is stored (delete_unlock, migration 0102).
 // - A member, another company's owner, or a revoked connection: refused.
 import { recordAudit } from "./audit";
-import { googleSignInRedirect, type Auth } from "./auth";
+import { type Auth } from "./auth";
+import { signInRedirect } from "./sign-in";
 import { reserveDailyLimit } from "./caps";
 import { b64url, sha256Hex } from "./encode";
 import { companyWithRole } from "./members";
@@ -84,7 +85,7 @@ export async function handleDeleteUnlockLink(request: Request, env: Env, url: UR
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-    return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    return signInRedirect(request, url.pathname);
   }
   const userId = session.user.id;
   const hash = await hashOf(token);

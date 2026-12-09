@@ -87,6 +87,7 @@ function d1(db: DatabaseSync): D1Database {
 const main = new DatabaseSync(":memory:");
 main.exec("PRAGMA foreign_keys = ON");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES "user"("id"), name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
@@ -296,8 +297,8 @@ await test("exportAccount: the link goes only to the founder's own email, never 
 
 await test("the file: only signed in as that account; the account, own companies with their data, memberships, wallet, calls; no secrets", async () => {
   const out = await call(exportLink);
-  assert.equal(out.status, 302, "signed out: on to Google sign-in, the link alone isn't enough");
-  assert.match(out.headers.get("location") || "", /accounts\.google\.com/);
+  assert.equal(out.status, 302, "signed out: on to the sign-in page, the link alone isn't enough");
+  assert.match(out.headers.get("location") || "", /^https:\/\/openpolsia\.com\/sign-in\?next=%2Faccount%2Fexport%2Fopex_/);
   const daves = await call(exportLink, { headers: { cookie: await sessionCookie("u2") } });
   assert.equal(daves.status, 410, "another account");
   assert.equal(q(`SELECT downloads FROM account_export`)[0].downloads, 0, "not counted");
@@ -385,8 +386,8 @@ await test("the page: signed in as that account only; what goes; a wrong address
   await tool(olive.token, "deleteAccount");
   deleteLink = linkIn(lastMailTo("olive@example.com").text, "/account/delete/");
   const out = await call(deleteLink);
-  assert.equal(out.status, 302, "signed out: on to Google sign-in");
-  assert.match(out.headers.get("location") || "", /accounts\.google\.com/);
+  assert.equal(out.status, 302, "signed out: on to the sign-in page");
+  assert.match(out.headers.get("location") || "", /^https:\/\/openpolsia\.com\/sign-in\?next=%2Faccount%2Fdelete%2F/);
   assert.equal((await call(deleteLink, form(null, "confirm=olive%40example.com"))).status, 401, "the link alone deletes nothing");
   const other = await call(deleteLink, { headers: { cookie: await sessionCookie("u2") } });
   assert.equal(other.status, 410, "another account's session");

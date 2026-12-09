@@ -9,9 +9,9 @@
 // owner). Every write is noted in the company's log with who did it.
 //
 // /invite/<token>: an invite's link, emailed to the person (the answer has
-// it too: only an account of that email can use it). Signed out: Google
-// sign-in, or a sign-in link emailed to that address (no Google account
-// needed; handleInviteLink), then back. Join (a same-origin POST, worker.ts) makes
+// it too: only an account of that email can use it). Signed out: Google or
+// Microsoft sign-in, or a sign-in link emailed to that address (no Google
+// account needed; handleInviteLink), then back. Join (a same-origin POST, worker.ts) makes
 // them a member, while the inviter is still owner or admin and a seat is
 // free. Their own agent then sees the company in listCompanies.
 //
@@ -58,7 +58,8 @@
 // - The company's own emails (weekly review, alerts) go to the new owner.
 import { PAID_THINGS, autoChargeOf, pricingV3On, usesPaidThings } from "../platform/pricing";
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
-import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, signsInWithGoogle, switchGoogleAccount, type Auth } from "../platform/auth";
+import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signOutThen, signsInWithGoogle, switchGoogleAccount, type Auth } from "../platform/auth";
+import { signInRedirect } from "../platform/sign-in";
 import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
@@ -561,7 +562,7 @@ async function signedIn(request: Request, url: URL, auth: Auth): Promise<{ id: s
   const session = await auth.api.getSession({ headers: request.headers });
   if (session) return { id: session.user.id, email: String(session.user.email || ""), name: session.user.name ?? null };
   if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-  return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+  return signInRedirect(request, url.pathname);
 }
 
 /** Sign-in links one invite may email a day (the invite page's "Email me a
@@ -613,6 +614,8 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   const what = owner ? `take over ${row.name}` : `join ${row.name}`;
   const google = { label: "Sign in with Google", action: url.pathname, intent: "google" };
   const emailMe = { label: "Email me a sign-in link", intent: "email-link" };
+  // Sign in with Microsoft, when it is on (auth.ts microsoftOn)
+  const microsoft = microsoftOn(env) ? [{ label: "Sign in with Microsoft", intent: "microsoft" }] : [];
 
   // --- The emailed sign-in link: send it, show it, use it ---
   const link = request.method === "GET" ? url.searchParams.get("link") : intent === "email-signin" ? String(form?.get("link") || "") : null;
@@ -623,9 +626,12 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
     const again = { box: `Sign-in links work ${EMAIL_LINK_MINUTES} minutes, once.`, button: { label: "Email me a new link", action: url.pathname, intent: "email-link" } };
     if (!link || !EMAIL_LINK_TOKEN.test(link)) return pageOf("Link expired", "This sign-in link doesn't work.", 410, again);
     // Only a link made for this invite's address, and never into an
-    // account that signs in with Google (checked before it is used up)
+    // account that signs in with Google or Microsoft (checked before it is used up)
     if ((await emailLinkAddress(env.DB, link)) !== row.email.toLowerCase()) return pageOf("Link expired", "This sign-in link was used, is too old or isn't for this invite.", 410, again);
-    if (await signsInWithGoogle(env.DB, row.email)) return pageOf("Sign in with Google", `${row.email} signs in with Google here.`, 403, { button: google });
+    if (await signsInWithGoogle(env.DB, row.email)) {
+      const words = (await providerWords(env.DB, row.email)) || "Google";
+      return pageOf(`Sign in with ${words}`, `${row.email} signs in with ${words} here.`, 403, { button: { ...google, also: microsoft } });
+    }
     // The link as opened from the email: a button, nothing used yet. The
     // whole address, and who it signs out: a link someone forwarded can't
     // quietly swap the account in this browser
@@ -653,15 +659,17 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
     return res;
   }
 
-  // --- Signed out: Google or an emailed link, both for the invited address ---
+  // --- Signed out: Google, Microsoft or an emailed link, all for the invited address ---
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
+    const unavailable = () => pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    if (request.method === "POST" && intent === "microsoft") return (await microsoftSignInRedirect(auth, env, request, url.pathname, { loginHint: row.email, errorCallbackURL: url.pathname })) || unavailable();
     if (request.method === "POST" && intent !== "google") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-    if (row.accepted_at || intent === "google") return (await googleSignInRedirect(auth, request, url.pathname, { loginHint: row.email })) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    if (row.accepted_at || intent === "google") return (await googleSignInRedirect(auth, request, url.pathname, { loginHint: row.email })) || unavailable();
     const closed = shut();
     if (closed) return closed;
     return pageOf(`${owner ? "Take over" : "Join"} ${row.name}?`, `${row.inviter || "Its owner"} invited ${mask(row.email)}. Sign in as that address to ${what}.`, 200, {
-      button: { ...google, also: emailMe }
+      button: { ...google, also: [...microsoft, emailMe] }
     });
   }
   return proceed({ id: session.user.id, email: String(session.user.email || ""), name: session.user.name ?? null }, request.method === "POST" && intent === "", "google");
@@ -676,12 +684,15 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
     if (closed) return closed;
     // Signed in as someone else: the "Sign in as" button (a same-origin POST,
     // intent=switch, never the Join button) signs out and opens Google's
-    // account chooser for the invited address, back to here; or a sign-in
-    // link emailed to the invited address
+    // account chooser for the invited address, back to here; or Microsoft's
+    // (intent=switch-microsoft, when it is on); or a sign-in link emailed
+    // to the invited address
     const switchPage = (title: string, line: string) =>
       intent === "switch"
         ? switchGoogleAccount(auth, request, url.pathname, r.email).then((x) => x || pageOf("Can't sign in", "Sign-in isn't available right now.", 503))
-        : pageOf(title, line, 403, { button: { label: `Sign in as ${mask(r.email)}`, action: url.pathname, intent: "switch", also: emailMe } });
+        : intent === "switch-microsoft" && microsoft.length
+          ? signOutThen(auth, request, () => microsoftSignInRedirect(auth, env, request, url.pathname, { loginHint: r.email, errorCallbackURL: url.pathname })).then((x) => x || pageOf("Can't sign in", "Sign-in isn't available right now.", 503))
+          : pageOf(title, line, 403, { button: { label: `Sign in as ${mask(r.email)}`, action: url.pathname, intent: "switch", also: [...(microsoft.length ? [{ label: "Sign in with Microsoft", intent: "switch-microsoft" }] : []), emailMe] } });
     if (r.email.toLowerCase() !== user.email.toLowerCase()) {
       return switchPage("Another account", `This invite is for ${mask(r.email)}. You're signed in as ${user.email}.`);
     }
@@ -749,7 +760,8 @@ async function emailSignInLink(env: Env, url: URL, token: string, row: { id: str
   const base = authBaseURL(env, url).baseURL;
   let text: string[];
   if (await signsInWithGoogle(env.DB, row.email)) {
-    text = [`${row.email} signs in with Google here. To ${what}, open the invite and choose Sign in with Google:`, base + INVITE_PATH + token];
+    const words = (await providerWords(env.DB, row.email)) || "Google";
+    text = [`${row.email} signs in with ${words} here. To ${what}, open the invite and choose Sign in with ${words}:`, base + INVITE_PATH + token];
   } else {
     let minted = "";
     await emailLinkAuth(env, url, (t) => (minted = t))

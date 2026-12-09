@@ -107,7 +107,7 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
     subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT, trial_ends_at TEXT);
 `);
-for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0081_ads"]) {
+for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0081_ads", "0105_session_sign_in"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -393,6 +393,36 @@ await test("invite page: signed out, Google or an emailed link; another account 
   assert.equal(cross.status, 403);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_member`)[0].n, 0);
   assert.equal((await call(ORIGIN + INVITE_PATH + "opiv_" + "A".repeat(43), { headers: { cookie: bobCookie } })).status, 404, "a forged token");
+});
+
+await test("invite page with Microsoft on: its button too, to Microsoft for the invited address (state, PKCE, nonce); in another account, Microsoft after signing out", async () => {
+  env.MICROSOFT_CLIENT_ID = "ms-client";
+  env.MICROSOFT_CLIENT_SECRET = "ms-secret";
+  try {
+    const path = new URL(bobInvite).pathname;
+    const html = await (await call(ORIGIN + path)).text();
+    assert.match(html, new RegExp(`<form method="post" action="${path}">.*value="google">Sign in with Google</button><button type="submit" name="intent" value="microsoft">Sign in with Microsoft</button><button type="submit" name="intent" value="email-link">Email me a sign-in link</button>`, "s"));
+    const go = await call(ORIGIN + path, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: "intent=microsoft" });
+    assert.equal(go.status, 302);
+    const ms = new URL(go.headers.get("location") || "");
+    assert.equal(ms.origin + ms.pathname, "https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
+    assert.equal(ms.searchParams.get("login_hint"), "bob@example.com");
+    assert.equal(ms.searchParams.get("code_challenge_method"), "S256");
+    assert.ok(ms.searchParams.get("state") && ms.searchParams.get("nonce"));
+    assert.match(go.headers.getSetCookie().join("\n"), /better-auth\.state=/);
+    // Signed in as carol: "Sign in with Microsoft" signs her out first
+    const carol = await sessionCookie("u3");
+    const wrongHtml = await (await call(ORIGIN + path, { headers: { cookie: carol } })).text();
+    assert.match(wrongHtml, /value="switch">Sign in as b\*\*\*@example\.com<\/button><button type="submit" name="intent" value="switch-microsoft">Sign in with Microsoft<\/button><button type="submit" name="intent" value="email-link">/);
+    const sw = await call(ORIGIN + path, { method: "POST", headers: sameSite(carol), body: "intent=switch-microsoft" });
+    assert.equal(sw.status, 302);
+    assert.equal(new URL(sw.headers.get("location") || "").searchParams.get("login_hint"), "bob@example.com");
+    assert.match(sw.headers.getSetCookie().join("\n"), /better-auth\.session_token=;.*Max-Age=0/i, "signed out");
+    assert.equal(q(`SELECT COUNT(*) AS n FROM company_member`)[0].n, 0, "nothing joined");
+  } finally {
+    delete env.MICROSOFT_CLIENT_ID;
+    delete env.MICROSOFT_CLIENT_SECRET;
+  }
 });
 
 await test("invite page: Join makes them a member, once; the log says so", async () => {

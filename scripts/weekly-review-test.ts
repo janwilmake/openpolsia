@@ -79,6 +79,7 @@ function d1(db: DatabaseSync): D1Database {
   return { prepare: (q: string) => stmt(q) } as unknown as D1Database;
 }
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, method TEXT, created_at TEXT, active INTEGER, activated_at TEXT, last_used_at TEXT);
   CREATE TABLE eval_company (id TEXT PRIMARY KEY, tier TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
