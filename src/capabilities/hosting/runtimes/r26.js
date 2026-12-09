@@ -1,5 +1,5 @@
 // Frozen app runtime r26: wrapperSource and runtimeModuleSource of
-// app-runtime.ts as released (on top of fe86d399), written by scripts/runtime-freeze.mjs.
+// app-runtime.ts as released (on top of 80a03907), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r26 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
