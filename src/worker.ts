@@ -861,7 +861,7 @@ const worker = {
       const html = (s: string) => new Response(s, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
       // /dashboard/<company>: one company of theirs (any role), else the list
       if (dashboardMatch[1]) {
-        const company = await companyOverview(env.DB, session.user.id, dashboardMatch[1]);
+        const company = await companyOverview(env.DB, session.user.id, dashboardMatch[1], page.brand.siteDomain);
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         // Its secrets' names and levels, for admins and the owner (members.ts)
         const secrets =
@@ -872,7 +872,7 @@ const worker = {
             : null;
         return html(companyPageHTML({ ...page, company, secrets }));
       }
-      return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id) }));
+      return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id, page.brand.siteDomain) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same
