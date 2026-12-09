@@ -70,7 +70,7 @@
 // runtimes were recorded).
 
 import type { AppConfig } from "./app-config";
-import { IMAGE_EXT_RE } from "../files/image-types";
+import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
@@ -3360,8 +3360,6 @@ ${classes.map((c) => `export const ${c} = __wrapObject(${own(c)}, ${JSON.stringi
 `;
 }
 
-const IMAGE_RE = IMAGE_EXT_RE;
-
 /** A .js file that is server code (it uses import or export), not a
  *  browser script: serveFiles never serves it. */
 export function isServerModule(path: string, content: string): boolean {
@@ -3397,11 +3395,11 @@ export const isPrivateFile = (path: string) =>
   APP_SETTINGS_FILES.includes(path) || /^(\.dev\.vars.*|\.env(\..*)?|wrangler\.(toml|jsonc?)|package(-lock)?\.json|tsconfig\.json)$/.test(path);
 
 /** Files serveFiles may serve: everything except server modules, the
- *  settings file and images (the DO serves an app's images itself, before
- *  the app runs). */
+ *  settings file and base64 files (images, fonts, PDFs, audio: the DO
+ *  serves them itself, before the app runs). */
 export function servableFiles(files: { path: string; content: string }[]): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const f of files) if (!IMAGE_RE.test(f.path) && !isServerModule(f.path, f.content) && !isPrivateFile(f.path)) out[f.path] = f.content;
+  for (const f of files) if (!isBase64Path(f.path) && !isServerModule(f.path, f.content) && !isPrivateFile(f.path)) out[f.path] = f.content;
   return out;
 }
 

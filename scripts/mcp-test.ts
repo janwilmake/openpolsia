@@ -1621,7 +1621,7 @@ await test("upload: a tar.gz with text, an image, a binary file, long names; tra
   assert.equal(saved["index.html"].kind, "text");
   assert.equal(saved["index.html"].title, "apps/blog/index.html");
   assert.equal(saved["images/hero.png"].kind, "image");
-  assert.equal(saved["fonts/a.woff2"].kind, "file");
+  assert.equal(saved["fonts/a.woff2"].kind, "binary", "an app's font: a document, served live too");
   assert.equal(saved["posts/über-pax.md"].kind, "text", "pax path");
   assert.equal(saved[longName].kind, "text", "GNU long name");
   assert.equal(saved["posts/first.md"].kind, "text", "ustar prefix");
@@ -1636,11 +1636,8 @@ await test("upload: a tar.gz with text, an image, a binary file, long names; tra
   assert.equal(c1Doc("apps/blog/index.html").content, "<!doctype html><h1>Blog</h1>");
   assert.equal(c1Doc("apps/blog/images/hero.png").content, Buffer.from(PNG).toString("base64"));
   assert.ok(!([...companies.c1.sql.exec("SELECT title FROM document")] as any[]).some((d) => /evil|passwd|up\.txt|ignored-name|short$|\._/.test(d.title)), "nothing outside the folder or refused");
-  assert.deepEqual(r2.objects.get(`c1/apps/blog/preview/fonts/a.woff2`)?.bytes, WOFF, "the binary in the preview's app files");
-  assert.equal(r2.objects.get(`c1/apps/blog/production/fonts/a.woff2`), undefined, "never in the live app's files");
-  assert.match(saved["fonts/a.woff2"].where, /preview files.*not copied to the live app/);
-  assert.match(out.note, /preview files only/);
-  assert.ok([...r2.objects.keys()].every((k) => k.startsWith("c1/apps/blog/")), "nothing else in R2");
+  assert.equal(c1Doc("apps/blog/fonts/a.woff2").content, Buffer.from(WOFF).toString("base64"));
+  assert.ok(![...r2.objects.keys()].some((k) => k.endsWith("/a.woff2")), "not a preview file");
   const n = c1Notes().filter((m) => m.source === "mcp");
   assert.equal(n.length, 1, "one chat note for the upload");
   assert.equal(n[0].content, "(Note: An outside agent (MCP) uploaded 6 files to `apps/blog/`.)");
@@ -1781,12 +1778,12 @@ await test("replace: the folder's documents not in the upload go to the trash as
   const entry = rows.find((r) => r.id === out.trashed[0].id);
   assert.equal(entry.kind, "document");
   const inIt = ([...companies.c1.sql.exec("SELECT title FROM trash_document WHERE trash_id = ? ORDER BY title", entry.id)] as any[]).map((r) => r.title);
-  assert.deepEqual(inIt, ["apps/blog/deep/" + "n".repeat(120) + ".txt", "apps/blog/index.html", "apps/blog/old.txt", "apps/blog/posts/first.md", "apps/blog/posts/über-pax.md"], "the earlier index.html too");
+  assert.deepEqual(inIt, ["apps/blog/deep/" + "n".repeat(120) + ".txt", "apps/blog/fonts/a.woff2", "apps/blog/index.html", "apps/blog/old.txt", "apps/blog/posts/first.md", "apps/blog/posts/über-pax.md"], "the earlier index.html too");
   assert.equal(c1Doc("apps/blog/old.txt"), undefined);
   assert.equal(c1Doc("apps/blog/index.html").content, "<!doctype html><h1>Blog 2</h1>");
   assert.equal(
     c1Notes().at(-1).content,
-    "(Note: An outside agent (MCP) uploaded 1 file to `apps/blog/` and moved 1 earlier version and 4 documents that weren't in the upload to the trash.)"
+    "(Note: An outside agent (MCP) uploaded 1 file to `apps/blog/` and moved 1 earlier version and 5 documents that weren't in the upload to the trash.)"
   );
   // Undo with one call: the folder as before the upload
   const undo = await callTool(build.access_token, "restoreFromTrash", { id: entry.id });
@@ -2053,11 +2050,24 @@ await test("a file an upload replaces goes to the trash first (company files and
   assert.deepEqual([row.kind, row.name, row.deleted_by], ["file", "reports/q3.bin", "mcp"]);
   assert.deepEqual(r2.objects.get(`c1/trash/${second.out.trashed[0].id}`)?.bytes, BIN1, "the earlier bytes kept");
   // An app's binary file: the preview's files, the earlier one in the trash
-  const app = await send("apps/blog", "fonts/a.woff2", BIN2);
+  await send("apps/blog", "fonts/a.bin", BIN1);
+  const app = await send("apps/blog", "fonts/a.bin", BIN2);
   assert.equal(app.status, 200, JSON.stringify(app.out));
   assert.equal(app.out.trashed.length, 1);
-  assert.deepEqual(r2.objects.get("c1/apps/blog/preview/fonts/a.woff2")?.bytes, BIN2);
-  assert.equal(r2.objects.get("c1/apps/blog/production/fonts/a.woff2"), undefined);
+  assert.deepEqual(r2.objects.get("c1/apps/blog/preview/fonts/a.bin")?.bytes, BIN2);
+  assert.equal(r2.objects.get("c1/apps/blog/production/fonts/a.bin"), undefined);
+  assert.match(app.out.saved[0].where, /preview files.*not copied to the live app/);
+  // A PDF that is a preview file already (a product the app sells) stays one: not a public document
+  const PDF1 = new Uint8Array([...enc("%PDF-1.7 "), 0xe2, 1]);
+  const PDF2 = new Uint8Array([...enc("%PDF-1.7 "), 0xe2, 2]);
+  await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "blog", env: "preview" } }).put("products/guide.pdf", PDF1);
+  const kept = await send("apps/blog", "products/guide.pdf", PDF2);
+  assert.equal(kept.out.saved[0].kind, "file", JSON.stringify(kept.out));
+  assert.match(kept.out.saved[0].line, /kept private/);
+  assert.deepEqual(r2.objects.get("c1/apps/blog/preview/products/guide.pdf")?.bytes, PDF2);
+  assert.equal(c1Doc("apps/blog/products/guide.pdf"), undefined);
+  const fresh = await send("apps/blog", "docs/menu.pdf", PDF1);
+  assert.equal(fresh.out.saved[0].kind, "binary", "a new one: a document, served live");
   // The new file can't be stored after the earlier one went to the trash: said, with its trash id
   r2.failPut = "/reports/q3.bin";
   const failed = await send("reports", "q3.bin", BIN1);
@@ -2217,6 +2227,16 @@ await test("routing: by size before decoding; tar meta headers count toward the 
   assert.equal((planEntry("a.avif", "apps/x/a.avif", avif) as any).kind, "image");
   assert.match((planEntry("a.gif", "apps/x/a.gif", img(100)) as any).reason, /this is a PNG image, not \.gif/);
   assert.match((planEntry("favicon.ico", "apps/x/favicon.ico", enc("<html>error</html>")) as any).reason, /not a valid \.ico image/);
+  // An app's fonts, PDFs and audio: base64 documents (served live); a larger one a preview file; elsewhere files as before
+  const pdf = new Uint8Array([...enc("%PDF-1.7\n"), 0xe2, 0xe3, 0xcf, 0xd3]);
+  assert.equal((planEntry("r.pdf", "apps/x/r.pdf", pdf) as any).kind, "binary");
+  assert.equal((planEntry("r.pdf", "reports/r.pdf", pdf) as any).to, "file", "outside an app folder: a file");
+  assert.equal((planEntry("a.ttf", "apps/x/a.ttf", new Uint8Array([0, 1, 0, 0, 0, 9])) as any).kind, "binary");
+  assert.equal((planEntry("a.mp3", "apps/x/a.mp3", enc("ID3\x04xxxx")) as any).kind, "binary");
+  assert.match((planEntry("a.woff2", "apps/x/a.woff2", enc("<html>error</html>")) as any).reason, /not a valid \.woff2 file \(it is text/);
+  const bigPdf = new Uint8Array(1_500_000);
+  bigPdf.set(enc("%PDF-1.7"));
+  assert.match((planEntry("big.pdf", "apps/x/big.pdf", bigPdf) as any).why, /an app serves from its folder/);
   // 40 pax headers of 60 KB and no file: over a 2 MB limit
   const stream = (b: Uint8Array) => new Response(b).body!;
   const paxes = Array.from({ length: 40 }, () => paxEntry({ comment: "x".repeat(60_000) }));

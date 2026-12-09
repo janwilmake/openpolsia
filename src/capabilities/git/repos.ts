@@ -45,7 +45,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, pushRefs, type GitObject } from "./git-pack";
 import { IMPORT_LIMITS, ImportError, bundleSource, pickDefaultBranch, remoteSource, sourceUrl, type ImportSource } from "./git-import";
-import { isImageTitle } from "../files/images";
+import { isBase64Title } from "../files/images";
 import { FilesError, ScopedFiles } from "../files/files";
 import { strictUtf8 } from "../../platform/doc-store";
 import { companyAddress } from "../../platform/hosts";
@@ -303,7 +303,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function docBytes(title: string, content: string): Uint8Array {
-  if (isImageTitle(title)) {
+  if (isBase64Title(title)) {
     try {
       return base64ToBytes(content);
     } catch {}
@@ -1019,7 +1019,7 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
         const bytes = new Uint8Array(await blob.arrayBuffer());
         total += bytes.length;
         if (total > MAX_COMMIT_BYTES) throw new Error("The changes are too large to bring into the documents.");
-        if (!isImageTitle(titleFor(row.folder, path)) && strictUtf8(bytes) === null) binary.push(path);
+        if (!isBase64Title(titleFor(row.folder, path)) && strictUtf8(bytes) === null) binary.push(path);
         contents.set(path, bytes);
       }
     });
@@ -1434,7 +1434,7 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
         const bytes = new Uint8Array(await blob.arrayBuffer());
         total += bytes.length;
         if (total > MAX_COMMIT_BYTES) throw new Error("That version is too large to restore.");
-        if (!isImageTitle(titleFor(row.folder, path)) && strictUtf8(bytes) === null) binary.push(path);
+        if (!isBase64Title(titleFor(row.folder, path)) && strictUtf8(bytes) === null) binary.push(path);
         contents.set(path, bytes);
       }
     });
@@ -1503,7 +1503,7 @@ function writeFolder(
   const replaced = new Set<string>();
   for (const [path, bytes] of contents) {
     const title = titleFor(row.folder, path);
-    writes.push({ id: crypto.randomUUID(), title, content: isImageTitle(title) ? bytesToBase64(bytes) : dec.decode(bytes) });
+    writes.push({ id: crypto.randomUUID(), title, content: isBase64Title(title) ? bytesToBase64(bytes) : dec.decode(bytes) });
     if (titlesNow.has(path)) replaced.add(title);
   }
   let removed = 0;

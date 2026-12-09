@@ -84,7 +84,7 @@ function makeSource(dir: string, opts: { head?: string; binary?: boolean } = {})
       writeFileSync(join(dir, "run.sh"), "#!/bin/sh\necho hi\n");
       chmodSync(join(dir, "run.sh"), 0o755);
     }
-    if (i === 3 && opts.binary !== false) writeFileSync(join(dir, "font.woff"), Buffer.from([0x77, 0x4f, 0x46, 0x46, 0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28]));
+    if (i === 3 && opts.binary !== false) writeFileSync(join(dir, "data.bin"), Buffer.from([0x77, 0x4f, 0x46, 0x46, 0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28]));
     git(dir, ["add", "-A"]);
     git(dir, ["commit", "-q", "-m", `Commit ${i}`]);
     if (i === 1) git(dir, ["tag", "v0"]);
@@ -347,7 +347,7 @@ await test("importRepo url: every branch and tag with the whole history, no pull
   assert.equal(row.last_commit, out(SRC, ["rev-parse", "main"]));
   assert.equal(row.docs_commit, "");
   assert.equal(row.folder, "repos/shop");
-  assert.deepEqual(Object.keys(JSON.parse(row.files)).sort(), ["README.md", "font.woff", "run.sh", "src/index.js"]);
+  assert.deepEqual(Object.keys(JSON.parse(row.files)).sort(), ["README.md", "data.bin", "run.sh", "src/index.js"]);
   // The import's own token is revoked
   assert.ok(ART.repos.get(`${companyId}--shop`)!.tokens.every((t) => t.state !== "active"));
   const page = await hostRepoPage(ctx, "shop", true);
@@ -439,7 +439,7 @@ await test("commitFolder won't build on what came in by git after an import into
   assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "the branch didn't move");
   assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/shop/%'")].length, 1, "nothing was written");
   const bin = await restoreFromRepo(ctx, { repo: "shop", commit: head });
-  assert.ok(isErr(bin) && /font\.woff/.test(bin.error), JSON.stringify(bin));
+  assert.ok(isErr(bin) && /data\.bin/.test(bin.error), JSON.stringify(bin));
   assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "nothing was committed");
 
   // A text-only repo: restore its head into the documents, then commitFolder works on top

@@ -226,6 +226,46 @@ await test("favicon: an app without its own gets OpenPolsia's mark (no 404 in it
   }
 });
 
+await test("fonts, PDFs and audio of an app are served live as their bytes (content type, byte ranges); in a worker app before its code; a legacy text one as text", async () => {
+  const t = setup();
+  try {
+    const woff2 = Buffer.from("wOF2\x00\x01\x02\x03", "latin1");
+    const pdf = Buffer.from("%PDF-1.7\nfake");
+    const mp3 = Buffer.from("ID3\x04\x00\x00abcdefgh", "latin1");
+    const b64 = (b: Buffer) => b.toString("base64");
+    await t.deploy("site2", { "index.html": "x", "fonts/a.woff2": b64(woff2), "menu.pdf": b64(pdf), "a.mp3": b64(mp3), "old.pdf": "plain text" });
+    let res = await t.visit("site2", "/fonts/a.woff2");
+    assert.equal(res.headers.get("content-type"), "font/woff2");
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), woff2);
+    res = await t.visit("site2", "/menu.pdf");
+    assert.equal(res.headers.get("content-type"), "application/pdf");
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), pdf);
+    res = await t.visit("site2", "/a.mp3", { init: { headers: { Range: "bytes=3-5" } } });
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get("content-type"), "audio/mpeg");
+    assert.equal(res.headers.get("content-range"), `bytes 3-5/${mp3.length}`);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), mp3.subarray(3, 6));
+    res = await t.visit("site2", "/a.mp3", { init: { headers: { Range: "bytes=-2" } } });
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), mp3.subarray(-2));
+    res = await t.visit("site2", "/a.mp3", { init: { headers: { Range: "bytes=999-" } } });
+    assert.equal(res.status, 416);
+    await res.arrayBuffer();
+    res = await t.visit("site2", "/a.mp3");
+    assert.equal(res.headers.get("accept-ranges"), "bytes");
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), mp3);
+    assert.equal(await (await t.visit("site2", "/old.pdf")).text(), "plain text", "saved as text before: served as before");
+    // A worker app: served before its code runs
+    await t.deploy("wk", { "index.js": "export default { fetch() { return new Response('code') } }", "menu.pdf": b64(pdf) });
+    res = await t.visit("wk", "/menu.pdf");
+    assert.equal(res.headers.get("content-type"), "application/pdf");
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), pdf);
+    assert.equal(await (await t.visit("wk", "/")).text(), "code");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
 await test("deploy, promote, rollback, turn-off and delete reach visitors within freshMs", async () => {
   const t = setup();
   try {

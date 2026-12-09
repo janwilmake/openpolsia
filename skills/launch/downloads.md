@@ -4,11 +4,11 @@ A PDF, a zip of templates, a course file, software with a licence key. The buyer
 
 ## 1. Agree on it
 
-With the founder: the product's name, the price, the file (their own; never one they may not sell), whether each order gets a licence key, and the downloads and days (default 5 and 7). A text file (.md, .txt, .csv, .html) or an image in an app folder becomes one of its public pages: zip it first. PDF, zip, epub, mp3, mp4 and the like stay files.
+With the founder: the product's name, the price, the file (their own; never one they may not sell), whether each order gets a licence key, and the downloads and days (default 5 and 7). Anything in an app folder that is text, an image, a font, a PDF or audio becomes one of its public pages: never upload the product there.
 
 ## 2. The file
 
-It goes into the app's preview files: `uploadLink` for apps/shop/ and `curl -sS -T guide.pdf '<url>?path=products/guide.pdf'` (or `uploadFiles`: the founder drops it). `listFiles` "apps/shop/preview/products/" shows it.
+It goes into the company files first: `uploadLink` for products/ and `curl -sS -T guide.pdf '<url>?path=guide.pdf'` (or `uploadFiles` for products/: the founder drops it). Then `copyFile` from products/guide.pdf to apps/shop/preview/products/guide.pdf. `listFiles` "apps/shop/preview/products/" shows it.
 
 ## 3. The app
 
@@ -267,4 +267,4 @@ The thank-you page is always the delivery: the buyer sees the link, the licence 
 
 - A buyer who used all downloads: `runAppScript` with apps/shop/scripts/more.sql, `UPDATE orders SET downloads = 0 WHERE email = 'buyer@example.com'` (preview first, then production).
 - A refund is the founder's decision (`stripeWrite`, live: their confirm link). After it, stop the downloads the same way with `downloads = 1000`.
-- A new version of the file: upload it again (the preview), then `copyFile` to production. Buyers get the new one with their next download.
+- A new version of the file: upload it again to products/, then `copyFile` to the preview and production. Buyers get the new one with their next download.
