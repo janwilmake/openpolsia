@@ -1,4 +1,4 @@
-// /terms, /privacy, /security, /dpa and /docs in the site's look
+// /terms, /privacy, /security, /dpa and /docs (and its guides) in the site's look
 // (site-kit.ts: its menu, footer, paper and ink, light or dark), as a
 // reading page: one column of comfortable width, tables and code styled,
 // and on /docs a list of its sections ("On this page").
@@ -21,7 +21,9 @@ export const INFO_PAGES: Record<string, { toc?: boolean }> = {
   "/privacy": {},
   "/security": {},
   "/dpa": {},
-  "/docs": { toc: true }
+  "/docs": { toc: true },
+  "/docs/google-workspace-mail": {},
+  "/docs/microsoft-365-mail": {}
 };
 
 const CSS = `
@@ -34,9 +36,9 @@ const CSS = `
 .doc>:first-child{margin-top:0}
 .doc .updated{color:var(--muted);font-size:15px;margin-top:10px}
 .doc h3{font-size:clamp(21px,2.2vw,24px);line-height:1.25;margin-top:44px;scroll-margin-top:20px}
-.doc p,.doc ul,.doc pre{margin-top:14px}
-.doc h3+p,.doc h3+ul,.doc h3+.tbl{margin-top:10px}
-.doc ul{padding-left:22px;display:grid;gap:8px}
+.doc p,.doc ul,.doc ol,.doc pre{margin-top:14px}
+.doc h3+p,.doc h3+ul,.doc h3+ol,.doc h3+.tbl{margin-top:10px}
+.doc ul,.doc ol{padding-left:22px;display:grid;gap:8px}
 .doc li::marker{color:var(--forest)}
 .doc a{color:var(--forest)}
 .doc strong{font-weight:650}

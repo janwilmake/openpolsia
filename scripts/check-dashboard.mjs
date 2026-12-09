@@ -518,9 +518,9 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
   // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "security", "dpa", "docs"]) {
+  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "security", "dpa", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
     const src = readFileSync(join(root, `public/${f}.html`), "utf8");
-    const out = m.inSiteLook(src, `/${f}`, { toc: f === "docs" });
+    const out = m.inSiteLook(src, `/${f.replace(/^docs-/, "docs/")}`, { toc: f === "docs" });
     const own = src.slice(src.indexOf("</div>", src.indexOf('<div class="header">')) + 6, src.lastIndexOf('<hr class="divider" />'));
     const kept = out.slice(out.indexOf("<main>"), out.indexOf("</main>")).replace(/<nav class="toc"[\s\S]*?<\/nav>/, "");
     const ids = [...src.matchAll(/ id="([^"]+)"/g)].map((x) => x[1]);
@@ -539,6 +539,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: links to our own pages are relative", ownLinks.length === 0, ownLinks.join(", "));
   for (const f of ["public/mcp.html", "public/pricing.html", "public/terms.html", "public/privacy.html", "public/docs.html"]) {
     check(`${f}: the footer links /docs`, readFileSync(join(root, f), "utf8").includes('<a href="/docs">Docs</a>'));
+  }
+  // The mail guides (Gmail or Outlook keeps the mail; a routing rule copies it): linked from /docs, in the sitemap, no real addresses
+  const mailGuides = ["/docs/google-workspace-mail", "/docs/microsoft-365-mail"];
+  check("docs: links the mail guides, the sitemap lists them", mailGuides.every((p) => docs.includes(`href="${p}"`) && m.SITE_PATHS.includes(p)));
+  for (const p of mailGuides) {
+    const g = readFileSync(join(root, `public${p.replace("/docs/", "/docs-")}.html`), "utf8");
+    const addrs = [...g.matchAll(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g)].map((x) => x[0]);
+    check(`${p}: copy and send steps, only the example addresses, the footer links /docs`, g.includes('id="copy"') && g.includes('id="send"') && g.includes('href="/dpa"') && addrs.every((a) => a === "you@yourcompany.com" || a === "yourcompany@openpolsia.app" || a === "support@firmkit.cc") && g.includes('<a href="/docs">Docs</a>'), addrs.join(", "));
   }
   check("dashboard: the footer links /docs", m.dashboardHTML({ email: "a@example.com", companies: [] }).includes('<a href="/docs">Docs</a>'));
 }
