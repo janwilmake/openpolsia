@@ -18,7 +18,7 @@ import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSee
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
-import { checkMailDomains, sweepMailDomains } from "./capabilities/email/mail-domain";
+import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import {
   isPlatformHost,
@@ -329,7 +329,7 @@ const worker = {
       ctx.waitUntil(pruneVerifications(env.DB).catch((e) => console.log("verification prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
-      // ... and email domains (mail-domain.ts), and old inbound webhook ids
+      // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
       // Expired bounces off the platform list, old first contacts (outreach.ts)
@@ -412,6 +412,8 @@ const worker = {
       if (registrarConfigured(env)) ctx.waitUntil(domainSalesTick(env).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)
       ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
+      // ... and email on own domains paused or back with the owner's gate
+      ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)

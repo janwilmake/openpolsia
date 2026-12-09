@@ -30,7 +30,7 @@
 //   as an empty wallet; a deleted company: closed at once.
 import type { Env } from "../../platform/types";
 import { getPlan, passesGate } from "../../platform/plan";
-import { CARD_GATE } from "../../platform/pricing";
+import { CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
 import { seal, open } from "../../platform/secrets";
 import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
 import { companyBrand, brandOf, ALL_BRANDS } from "../../platform/brand";
@@ -64,7 +64,7 @@ export const PHONE = {
   buysPerDay: 3,
   searchesPerDay: 200,
   /** Unpaid (wallet empty, plan left) this long: the subaccount is closed */
-  graceDays: 14,
+  graceDays: GATE_GRACE_DAYS,
   /** Usage records read again for this many past days (Twilio's numbers settle late) */
   meterDays: 3,
   /** Accounts checked per 15-minute tick (today's spend) */

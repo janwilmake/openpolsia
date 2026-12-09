@@ -48,6 +48,7 @@
 // inReplyToEmailId is a copy.
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
+import { GATE_GRACE_DAYS } from "../../platform/pricing";
 import { COMPANY_MAIL_KIND, countCompanyMailSent, followUpSource, followUpSubject, outreachDailyLimit, outreachExtras, outreachGate, recordOutreach, releaseOutreach, threadHeaders, outreachRecheck, type FollowUpSource } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
@@ -93,6 +94,15 @@ export interface MailDomainIdentityRow {
   status: string;
   receiving: number;
 }
+
+/** verifiedMailDomains' answer: the rows, and when the company's email is
+ *  paused (the owner lost the gate: mail-domain.ts mailDomainGate) the
+ *  verified domains it holds back and the day they are removed (then the
+ *  rows are []). */
+export type VerifiedMailDomains = MailDomainIdentityRow[] & { paused?: { domains: string[]; removeOn: string } };
+
+/** Days paused email on own domains waits before it is removed (pricing.ts GATE_GRACE_DAYS). */
+const PAUSE_DAYS_MS = GATE_GRACE_DAYS * 86_400_000;
 
 /** The From address and Reply-To for a company: the own domain only once
  *  verified, else the address on the brand's mail domain; Reply-To (the
@@ -147,7 +157,7 @@ export function isSharedMailDomain(domain: string): boolean {
  *  custom: a `from` was asked for and is used. */
 export function resolveFrom(
   slug: string,
-  rows: MailDomainIdentityRow[],
+  rows: VerifiedMailDomains,
   from?: string | null,
   brand: Brand = DEFAULT_BRAND
 ): { address: string; replyTo: string | null; custom: boolean } | { error: string } {
@@ -167,6 +177,11 @@ export function resolveFrom(
     return { error: `On ${domain} the company sends only from ${own || platform}: other addresses need the company's own domain (setupMailDomain).` };
   }
   const row = verified.find((r) => r.domain === domain);
+  if (!row && rows.paused?.domains.includes(domain)) {
+    return {
+      error: `Email from ${domain} is paused: the account has no saved card with auto-recharge or a monthly top-up. The founder adds one on /billing and sending from ${domain} resumes within 15 minutes; otherwise email on ${domain} is removed on ${rows.paused.removeOn.slice(0, 10)}. Leave out \`from\` to send from ${platform} meanwhile.`
+    };
+  }
   if (!row) {
     const own = verified.map((r) => r.domain);
     return { error: `${domain} isn't a verified email domain of this company${own.length ? ` (verified: ${own.join(", ")})` : ""}. mailDomainStatus shows them; setupMailDomain adds one.` };
@@ -177,9 +192,10 @@ export function resolveFrom(
 }
 
 /** The company's verified own domains, the default first (the default
- *  domain, then the oldest verified); [] when none, no table yet, or D1
- *  failed (then the openpolsia.app address is used). */
-export async function verifiedMailDomains(db: D1Database | undefined, companyId: string | undefined): Promise<MailDomainIdentityRow[]> {
+ *  domain, then the oldest verified); [] when none, paused (the owner lost
+ *  the gate: mail-domain.ts mailDomainGate), no table yet, or D1 failed
+ *  (then the openpolsia.app address is used). */
+export async function verifiedMailDomains(db: D1Database | undefined, companyId: string | undefined): Promise<VerifiedMailDomains> {
   if (!db || !companyId) return [];
   try {
     const { results } = await db
@@ -189,10 +205,23 @@ export async function verifiedMailDomains(db: D1Database | undefined, companyId:
       )
       .bind(companyId)
       .all<MailDomainIdentityRow>();
+    const pausedAt = results?.length ? await mailPausedAt(db, companyId) : null;
+    if (pausedAt) return Object.assign([] as MailDomainIdentityRow[], { paused: { domains: results.map((r) => r.domain), removeOn: new Date(Date.parse(pausedAt) + PAUSE_DAYS_MS).toISOString() } });
     return results || [];
   } catch {
     return [];
   }
+}
+
+/** When email on the company's own domains was paused (mail_domain_pause),
+ *  or null: not paused, or the table isn't there yet (migration 0109). */
+export async function mailPausedAt(db: D1Database, companyId: string): Promise<string | null> {
+  const r = await db
+    .prepare(`SELECT paused_at FROM mail_domain_pause WHERE company_id = ?`)
+    .bind(companyId)
+    .first<{ paused_at: string }>()
+    .catch(() => null);
+  return r?.paused_at || null;
 }
 
 /** The company's default verified email domain row, or null (none, not

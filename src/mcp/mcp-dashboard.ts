@@ -42,7 +42,7 @@ import { catchallView, companyCatchalls, removeCatchall } from "../capabilities/
 import { dnsMoveView, getDnsMove, startDnsMove } from "../capabilities/domains/domain-dns-move";
 import { getDomain } from "tldts";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
-import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
+import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, mailRemoveOn, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
 import { ownDomainAddress, replyCopyList, setReplyCopy, verifiedMailDomains } from "../capabilities/email/mail";
 import { companyAddress } from "../platform/hosts";
@@ -235,13 +235,14 @@ async function ownDomainAddressOf(ctx: ToolContext): Promise<string> {
 }
 
 async function mailView(ctx: ToolContext, row: MailDomainRow) {
-  const v = await mailDomainView(row, ctx.companySlug);
+  const v = await mailDomainView(row, ctx.companySlug, await mailRemoveOn(ctx.db, ctx.companyId));
   return {
     domain: v.domain,
     address: v.address,
     default: v.isDefault,
-    status:
-      v.status === "verified"
+    status: v.removeOn
+      ? `paused: no saved card with auto-recharge or a monthly top-up, so the company sends from its shared address; back within 15 minutes once the founder adds one on /billing, else removed on ${v.removeOn.slice(0, 10)}`
+      : v.status === "verified"
         ? `verified: the company sends from any address at ${v.domain}${v.isDefault ? `, by default from ${v.address}` : ""}`
         : v.status === "pending"
           ? "waiting for the records"

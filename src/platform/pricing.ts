@@ -52,6 +52,10 @@ export const pricingV3BillingOn = (env: { PRICING_V3_BILLING_FROM?: string } | n
  *  that charges (trialing, active, past_due; not paused: nothing charges then; monthly-topup.ts): the gate. */
 export const AUTO_CHARGE_READY_SQL = (u: string) =>
   `EXISTS (SELECT 1 FROM wallet w WHERE w.user_id = ${u} AND w.payment_method_id IS NOT NULL AND (w.auto_on = 1 OR EXISTS (SELECT 1 FROM monthly_topup m WHERE m.user_id = w.user_id AND m.status IN ('trialing', 'active', 'past_due'))))`;
+/** Days a paid thing stays paused after its owner lost the gate (or the
+ *  wallet ran empty) before it is let go: phone numbers released
+ *  (phone.ts), email on own domains removed (mail-domain.ts). */
+export const GATE_GRACE_DAYS = 14;
 /** SQL: user ?u has an active subscription (trial or paid, as before). */
 export const SUBSCRIBED_SQL = (u: string) => `EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = ${u} AND b.subscription_status = 'active')`;
 /** SQL: user ?u passes the v3 gate: a subscription still running, or auto-charge ready. */

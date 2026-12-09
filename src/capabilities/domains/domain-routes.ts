@@ -69,7 +69,7 @@ import {
 import { domainStepsNotFound, domainStepsPage } from "./pages/domain-steps";
 import { domainPageHTML } from "./pages/domain-page";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView } from "../email/mail-domain";
+import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView, mailRemoveOn } from "../email/mail-domain";
 import { mailPanelHTML } from "../email/pages/mail-panel";
 import { DEFAULT_BRAND, brandOfHost, companyBrand, siteBrandOf } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
@@ -336,7 +336,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
       cloudflare: cloudflareConnectAvailable(env),
       // Suggested: the domain of the website's own address
       suggest: production?.zone || null,
-      view: row ? await mailDomainView(row, company.slug) : null,
+      view: row ? await mailDomainView(row, company.slug, await mailRemoveOn(env.DB, company.id)) : null,
       result: url.searchParams.get("mail_cf"),
     });
   }

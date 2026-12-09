@@ -159,6 +159,28 @@ await test("webhook and the trial funnel (paywall.ts): the trial's end kept whil
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM funnel_event WHERE user_id = 'u1' AND kind = 'cancelled'").get()!.n, 1);
 });
 
+await test("webhook: subscription.deleted pauses email on the owner's own domains (the grace, mail-domain.ts) instead of removing it; a card with auto-recharge keeps it; other owners untouched", async () => {
+  const { db, env } = setup();
+  const root = process.env.OP_ROOT || process.cwd();
+  db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+    CREATE TABLE wallet (user_id TEXT PRIMARY KEY, payment_method_id TEXT, auto_on INTEGER DEFAULT 0);
+    CREATE TABLE monthly_topup (user_id TEXT PRIMARY KEY, status TEXT);`);
+  for (const f of ["0026_mail_domain", "0064_mail_domains", "0109_mail_domain_pause"]) db.exec(readFileSync(join(root, `migrations/${f}.sql`), "utf8"));
+  const ins = db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES (?, ?, ?, 'hello', 'verified', 1, '2026-11-01')`);
+  ins.run("a", "a.dev", "rd-a");
+  ins.run("other", "other.dev", "rd-o");
+  const sub1 = { ...sub("canceled", 1) };
+  await webhook(env, "customer.subscription.deleted", sub1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM mail_domain").get()!.n, 2, "nothing removed");
+  assert.deepEqual(db.prepare("SELECT company_id FROM mail_domain_pause").all().map((r: any) => r.company_id), ["a"]);
+  // With a card and auto-recharge: not paused
+  db.exec(`DELETE FROM mail_domain_pause`);
+  db.prepare("UPDATE user_billing SET subscription_status = 'active', stripe_subscription_id = 'sub_1' WHERE user_id = 'u1'").run();
+  db.prepare("INSERT INTO wallet (user_id, payment_method_id, auto_on) VALUES ('u1', 'pm_1', 1)").run();
+  await webhook(env, "customer.subscription.deleted", sub1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM mail_domain_pause").get()!.n, 0);
+});
+
 /** Stripe's API faked on the SDK's resources (no network): subscriptions
  *  (cancel, retrieve), invoices and refunds, with refunds idempotent per key. */
 function fakeStripeApi(invoice: Record<string, unknown> | null) {
