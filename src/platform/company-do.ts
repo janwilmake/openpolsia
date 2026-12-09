@@ -27,6 +27,8 @@ import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type Repor
 import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
 import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
 import type { CronReport } from "../capabilities/hosting/app-cron-runner";
+import type { ImportClaim } from "../capabilities/hosting/app-import-runner";
+import type { R2Report } from "../capabilities/hosting/import-jobs";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
 
 /** Emails about scheduled posts that didn't go out, per company and UTC day */
@@ -316,6 +318,20 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return;
     await this.ensureInit();
     await this.apps.cronDone(report);
+  }
+
+  /** A runner of a bulk R2 import asks for a page (app-import-runner.ts). */
+  async appImportClaim(job: string, slot: number): Promise<ImportClaim> {
+    if (!this.hasApps()) return { stop: "This company has no apps." };
+    await this.ensureInit();
+    return this.apps.importClaim(String(job), Number(slot));
+  }
+
+  /** A runner of a bulk R2 import reports a page (app-import-runner.ts). */
+  async appImportReport(report: R2Report & { id: string; lease: string }): Promise<{ go: boolean }> {
+    if (!this.hasApps()) return { go: false };
+    await this.ensureInit();
+    return this.apps.importReport(report);
   }
 
   /** An object is used for the first time (the limits count it). */

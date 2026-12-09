@@ -20,6 +20,9 @@
 // the objects since the last save, which are copied again (puts replace).
 // A step the platform kills (time, CPU, memory) counts as an attempt: after
 // IMPORT_JOB_LIMITS.retries in a row the job pauses.
+// - R2 through the move kit (not a retry): copied by runners, several
+//   pages at once, the company DO only hands out pages ("R2 by runners"
+//   below, app-import-runner.ts). The rest, in the alarm's steps:
 // - R2: a page of keys, then its objects, IMPORT_JOB_LIMITS.r2Concurrency
 //   at a time (each holds two connections: the source's body and the put;
 //   a worker has six), through ScopedFiles (the files' size checks, limits
@@ -75,6 +78,27 @@ export const IMPORT_JOB_LIMITS = {
   objectMs: 5 * 60_000,
   /** Objects copied between two saves of the job */
   saveEvery: 25,
+  /** A move-kit R2 job: runners copying pages at once (copyR2Page), and
+   *  at most this many for all of a company's jobs together */
+  r2Runners: 8,
+  r2RunnersPerCompany: 8,
+  /** Keys the company DO lists at once (then cut into r2Page pages) */
+  r2ListPage: 1000,
+  /** A runner's alarm: its subrequests (counted as the step's are) and
+   *  wall time; then it goes on in its next alarm */
+  runnerCalls: 900,
+  runnerMs: 60_000,
+  /** R2 puts of one runner at once */
+  putConcurrency: 6,
+  /** A page a runner hasn't reported in this long goes back (the runner
+   *  died: a restart, a crash); one that goes back `retries` times in a
+   *  row pauses the job */
+  leaseMs: 10 * 60_000,
+  /** A page copied for at most about this long (the rest of it goes back
+   *  with the report), well within its lease */
+  pageMs: 2 * 60_000,
+  /** The company DO's look at a job copied by runners (leases, runners) */
+  coordinatorMs: 5_000,
   /** The same object stopping its page this often: counted as failed */
   stopsPerObject: 3,
   /** Durable Objects imported at once */
@@ -133,6 +157,10 @@ export interface ImportJobState {
   r2?: R2Listed[];
   /** R2: how often an object stopped its page */
   stops?: Record<string, number>;
+  /** R2 by runners (copyR2Page): the pages are in app_import_page; the
+   *  kit's version (getMany from 1.4); the same size counts as the same
+   *  object (a job begun before the runners, or onlyChanged) */
+  runners?: { kit: string | null; sameSize: boolean };
   /** Durable Objects: the next index in the names */
   nameIndex?: number;
   /** Durable Objects: the namespace's id on Cloudflare, once found */
@@ -388,6 +416,205 @@ export async function r2Step(o: {
     // The page isn't done: the step's time, calls or bytes are
     if (s.r2?.length) return { add: total, finished: false };
   }
+}
+
+// ---------- R2 by runners (the move kit): pages copied in parallel ----------
+//
+// A move-kit R2 job (not a retry) is copied by IMPORT_JOB_LIMITS.r2Runners
+// runners at once (app-import-runner.ts, Durable Objects of their own, each
+// with its own subrequests and connections), the company DO only hands out
+// pages and keeps the counts (apps.ts importClaim, importReport):
+//
+//   company DO: lists the kit's keys (r2ListPage at a time), cut into pages
+//     of r2Page keys (app_import_page), each leased to one runner
+//   runner: claim a page -> copyR2Page -> report -> claim the next ...
+//
+// copyR2Page: the objects already here as they are there are left (the
+// same etag; or the same size when the job says sameSize: a job resumed
+// from before the runners, or onlyChanged), the others come in one kit
+// answer for many (getMany, kit 1.4; one get each from an older kit) and
+// are stored with ScopedFiles.putMany (the bookkeeping once per batch).
+// Never skipped: an object not given now goes back to its page (again),
+// and counts as failed after stopsPerObject strikes; a refused token, the
+// kit gone, the files' limits or storage full stop the job (paused).
+
+/** One listed R2 object: its etag when the source gave one */
+export type R2PageKey = R2Listed & { etag?: string };
+
+/** A page as the company DO hands it to a runner (no state kept there) */
+export interface R2Work {
+  job: string;
+  page: number;
+  keys: R2PageKey[];
+  /** The old worker's kit (its token read from the secret at each claim) */
+  kit: { base: string; token: string; binding: string; many: boolean };
+  target: { companyId: string; app: string; env: "preview" | "production"; bucket: string };
+  /** The same size here counts as the same object */
+  sameSize: boolean;
+}
+
+/** What a runner did with a page (to CompanyDO.appImportReport) */
+export interface R2Report {
+  job: string;
+  slot: number;
+  page: number;
+  done: string[];
+  unchanged: string[];
+  gone: string[];
+  failed: Failure[];
+  /** Not now: back to the page; strike: it counts toward stopsPerObject */
+  again: { key: string; error: string; strike: boolean }[];
+  /** Copied bytes; the files' size change (billing); R2 writes */
+  bytes: number;
+  sizeDelta: number;
+  puts: number;
+  /** The job pauses (pause) or the page waits (afterMs) */
+  stop?: { pause: boolean; error: string; afterMs?: number };
+}
+
+/** The runner's ends of a page (app-import-runner.ts; fakes in tests) */
+export interface R2PagePort {
+  /** What these keys hold here now (size, etag), for the ones held */
+  existing(keys: string[]): Promise<Map<string, { size: number; etag?: string }>>;
+  /** Kit 1.4: many objects in one answer */
+  getMany(keys: string[]): Promise<{
+    objects: { key: string; size: number; contentType?: string; bytes: Uint8Array }[];
+    gone: string[];
+    big: { key: string; size: number }[];
+    errors: { key: string; error: string }[];
+    rest: string[];
+    cut: string | null;
+  }>;
+  /** One object, streamed (an older kit, or one too big for getMany) */
+  get(key: string): Promise<{ body: ReadableStream; size: number; contentType?: string } | "gone">;
+  putMany(items: { path: string; body: Uint8Array | ReadableStream; size: number; contentType?: string }[]): Promise<({ ok: true; size: number; old: number | null } | { ok: false; error: unknown })[]>;
+  /** The files' size change of the puts so far (the billing) */
+  delta(): number;
+  /** The files' errors: "pause" (limits, storage), "failed" (this object's own), "retry" */
+  verdict(e: unknown): PutVerdict;
+  /** ImportError and the like: the job pauses */
+  pauses(e: unknown): boolean;
+  /** Subrequests this runner may still make */
+  left(): number;
+  spend(n: number): void;
+}
+
+const bareEtag = (e: string | undefined) => (e ? e.replace(/^W\//, "").replace(/"/g, "") : "");
+
+/** Copy one page (see above). The report names every key of the page
+ *  once, unless the runner's subrequests ran out (those stay leased: they
+ *  go back to the page with the report). */
+export async function copyR2Page(w: R2Work, port: R2PagePort, slot: number): Promise<R2Report> {
+  const L = IMPORT_JOB_LIMITS;
+  const r: R2Report = { job: w.job, slot, page: w.page, done: [], unchanged: [], gone: [], failed: [], again: [], bytes: 0, sizeDelta: 0, puts: 0 };
+  const until = Date.now() + L.pageMs;
+  const path = (key: string) => `r2/${w.target.bucket}/${key}`;
+  const listed = new Map(w.keys.map((x) => [x.key, x]));
+  const settled = new Set<string>();
+  const mark = (key: string, to: "done" | "unchanged" | "gone") => {
+    settled.add(key);
+    r[to].push(key);
+  };
+  const again = (key: string, error: string, strike: boolean) => {
+    settled.add(key);
+    r.again.push({ key, error: error.slice(0, 300), strike });
+  };
+  const stopWith = (e: unknown, keys: string[]) => {
+    const msg = errText(e);
+    if (e instanceof RetryLater) r.stop ??= { pause: false, error: msg, afterMs: e.afterMs };
+    else if (port.pauses(e)) r.stop ??= { pause: true, error: msg };
+    else r.stop ??= { pause: false, error: msg };
+    for (const k of keys) if (!settled.has(k)) again(k, msg, false);
+  };
+  const stored = (key: string, res: { ok: true; size: number; old: number | null } | { ok: false; error: unknown }) => {
+    if (res.ok) {
+      mark(key, "done");
+      r.bytes += res.size;
+      r.puts++;
+      return;
+    }
+    const v = port.verdict(res.error);
+    if (v === "pause") stopWith(new JobPause(errText(res.error)), [key]);
+    else if (v === "failed") {
+      settled.add(key);
+      r.failed.push({ item: key, error: errText(res.error) });
+    } else again(key, errText(res.error), true);
+  };
+  // 1. What is here already as it is there
+  let todo = w.keys.map((x) => x.key);
+  try {
+    port.spend(2);
+    const here = await port.existing(todo);
+    for (const k of todo) {
+      const h = here.get(k);
+      const x = listed.get(k)!;
+      if (h && ((x.etag && bareEtag(h.etag) === bareEtag(x.etag)) || (w.sameSize && h.size === x.size))) mark(k, "unchanged");
+    }
+  } catch (e) {
+    stopWith(e, todo);
+    return r;
+  }
+  todo = todo.filter((k) => !settled.has(k));
+  // 2. One object by itself (an older kit, or too big for getMany), streamed
+  const single = async (key: string) => {
+    port.spend(L.r2CallsPerObject);
+    let got;
+    try {
+      got = await port.get(key);
+    } catch (e) {
+      if (e instanceof RetryLater) again(key, errText(e), !e.busy);
+      else if (port.pauses(e)) stopWith(e, [key]);
+      else again(key, errText(e), true);
+      return;
+    }
+    if (got === "gone") return mark(key, "gone");
+    const body = guardedBody(got.body);
+    const [res] = await port.putMany([{ path: path(key), body, size: got.size || listed.get(key)!.size, contentType: got.contentType }]);
+    stored(key, res);
+  };
+  const pool = async (keys: string[], n: number, fn: (k: string) => Promise<void>) => {
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.max(1, Math.min(n, keys.length)) }, async () => {
+        while (next < keys.length && !r.stop && Date.now() < until) {
+          if (port.left() < L.r2CallsPerObject) return;
+          await fn(keys[next++]);
+        }
+      })
+    );
+  };
+  if (!w.kit.many) {
+    await pool(todo, L.r2Concurrency, single);
+  } else {
+    // 3. Many in one answer, until all came (the rest asked again)
+    let ask = todo;
+    while (ask.length && !r.stop && port.left() >= ask.length + 4 && Date.now() < until) {
+      let got;
+      try {
+        port.spend(1);
+        got = await port.getMany(ask);
+      } catch (e) {
+        stopWith(e, ask);
+        break;
+      }
+      for (const k of got.gone) mark(k, "gone");
+      for (const x of got.errors) again(x.key, `The old worker: ${x.error}`, true);
+      if (got.objects.length) {
+        port.spend(got.objects.length + 2);
+        const res = await port.putMany(got.objects.map((o) => ({ path: path(o.key), body: o.bytes, size: o.size, contentType: o.contentType })));
+        got.objects.forEach((o, i) => stored(o.key, res[i]));
+      }
+      if (got.big.length) await pool(got.big.map((b) => b.key), L.r2Concurrency, single);
+      if (got.cut) {
+        // The answer stopped: the one it was sending counts, the rest not
+        for (const k of got.rest) if (!settled.has(k)) again(k, "The old worker's answer was cut.", k === got.cut);
+        break;
+      }
+      ask = got.rest.filter((k) => !settled.has(k));
+    }
+  }
+  r.sizeDelta = port.delta();
+  return r;
 }
 
 // ---------- KV ----------

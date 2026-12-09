@@ -176,6 +176,7 @@ import {
   r2BucketUsage,
   r2RestGet,
   r2RestList,
+  RetryLater,
   ImportError,
   HEX32,
   IMPORT_LIMITS,
@@ -192,6 +193,9 @@ import {
   r2Step,
   refLabel,
   retryDelayMs,
+  zeroCounts,
+  type R2PageKey,
+  type R2Report,
   type KvPage,
   type R2Source,
   type ImportJobKind,
@@ -201,7 +205,8 @@ import {
   type SaveStep,
   type StepOutcome
 } from "./import-jobs";
-import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_WIRING, MOVE_TOKEN_SECRET, moveTokenCommand, moveTokenError } from "./move-kit";
+import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_WIRING, MOVE_TOKEN_SECRET, moveKitHasMany, moveTokenCommand, moveTokenError } from "./move-kit";
+import { importRunnerName, type ImportClaim } from "./app-import-runner";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
   MAIN_APP,
@@ -892,7 +897,10 @@ const APP_DO_IMPORT_SQL = `
  *  (running or paused). params: the source (no tokens); state: where it
  *  is; the counts for its status; attempts: steps begun since the last
  *  that ended (one the platform stopped never ends). app_import_failed:
- *  every failed object of a job (retryFailed copies them again). */
+ *  every failed object of a job (retryFailed copies them again).
+ *  app_import_page: the keys of an R2 job copied by runners still to copy,
+ *  each page leased to one runner at a time (app-import-runner.ts);
+ *  app_import_report: the runners' reports taken (each once). */
 const APP_IMPORT_JOB_SQL = `
   CREATE TABLE IF NOT EXISTS app_import_job (
     id TEXT PRIMARY KEY,
@@ -928,6 +936,22 @@ const APP_IMPORT_JOB_SQL = `
     at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS app_import_failed_job ON app_import_failed (job);
+  CREATE TABLE IF NOT EXISTS app_import_page (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job TEXT NOT NULL,
+    keys TEXT NOT NULL,
+    stops TEXT,
+    lease TEXT,
+    slot INTEGER,
+    lease_until INTEGER,
+    not_before INTEGER NOT NULL DEFAULT 0,
+    deaths INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS app_import_page_job ON app_import_page (job);
+  CREATE TABLE IF NOT EXISTS app_import_report (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+  );
 `;
 /** A row of app_import_job */
 interface ImportJobRow {
@@ -3606,6 +3630,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_object WHERE app = ?", name);
     this.sql.exec("DELETE FROM app_do_import WHERE app = ?", name);
     this.sql.exec("DELETE FROM app_import_failed WHERE job IN (SELECT id FROM app_import_job WHERE app = ?)", name);
+    this.sql.exec("DELETE FROM app_import_page WHERE job IN (SELECT id FROM app_import_job WHERE app = ?)", name);
     this.sql.exec("DELETE FROM app_import_job WHERE app = ?", name);
     // Its own secrets (kept masked a while): a later app of the name never gets them
     forgetAppSecrets(this.sql, name);
@@ -3733,6 +3758,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_object");
     this.sql.exec("DELETE FROM app_do_import");
     this.sql.exec("DELETE FROM app_import_failed");
+    this.sql.exec("DELETE FROM app_import_page");
     this.sql.exec("DELETE FROM app_import_job");
     this.sql.exec("DELETE FROM app_db_move");
     this.mail.destroy();
@@ -6289,7 +6315,9 @@ export class CompanyApps {
       } catch (e) {
         return { error: String((e as Error)?.message || e).slice(0, 500) };
       }
-      return this.startImportJob(a, env, binding, kv ? "kv" : "r2", { source: "move-kit", exportUrl: target.base, tokenSecret: target.tokenName });
+      // R2 with onlyChanged: an object here of the same size counts as the
+      // same (the final pass); the same etag always does
+      return this.startImportJob(a, env, binding, kv ? "kv" : "r2", { source: "move-kit", exportUrl: target.base, tokenSecret: target.tokenName, ...(!kv && input.onlyChanged ? { onlyChanged: true } : {}) });
     }
     const from = input.from === "file" ? "file" : input.from === "cloudflare" ? "cloudflare" : null;
     if (!from) return { error: 'from is "move-kit" (the old worker\'s own R2 bucket or KV namespace through the move kit, a job), "cloudflare" (the founder\'s Cloudflare account, with a token), "file" (KV: a JSON file in wrangler\'s `kv bulk put` format), "durable-object" (a Durable Object binding, by the move kit) or "d1" (a D1 database, by the move kit).' };
@@ -6742,6 +6770,8 @@ export class CompanyApps {
       }
       if (open.status === "running") return { ...this.importJobView(open), already: true, next };
       this.sql.exec("UPDATE app_import_job SET status = 'running', errors_in_row = 0, attempts = 0, last_error = NULL, next_at = 0, updated_at = ? WHERE id = ?", now, open.id);
+      // Pages of runners: free again (their runners start with the next step)
+      this.sql.exec("UPDATE app_import_page SET lease = NULL, slot = NULL, lease_until = NULL, deaths = 0, not_before = 0 WHERE job = ?", open.id);
       this.o.onImportQueued?.();
       return { ...this.importJobView(this.importJobRow(open.id)!), resumed: true, next };
     }
@@ -6829,12 +6859,13 @@ export class CompanyApps {
       done: r.done,
       ...(r.kind === "r2" ? { bytes: r.bytes } : {}),
       listed: r.listed,
-      ...(r.kind === "do" ? { unchanged: r.unchanged } : {}),
+      ...(r.kind === "do" || r.unchanged ? { unchanged: r.unchanged } : {}),
       ...(r.skipped ? { skipped: r.skipped } : {}),
       failed: r.failed,
       ...(total ? { total, percent: Math.min(100, Math.round((1000 * r.done) / total) / 10) } : {}),
       ...(r.total_bytes ? { totalBytes: r.total_bytes } : {}),
       perSecond: Math.round(rate * 10) / 10,
+      ...(r.status === "running" && state?.runners ? { runners: this.importRunnerCount() } : {}),
       ...(r.status === "running" && total && rate > 0 ? { minutesLeft: Math.ceil((total - r.done) / rate / 60) } : {}),
       ...(r.last_error ? { lastError: r.last_error } : {}),
       ...(failures.length ? { failures, ...(r.failed > failures.length ? { failuresShown: `${failures.length} of ${r.failed}: status with job "${r.id}" lists up to 1,000` } : {}) } : {}),
@@ -6873,7 +6904,10 @@ export class CompanyApps {
         binding
       )
     ] as { id: string }[];
-    for (const r of rows) this.sql.exec("UPDATE app_import_job SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?", now, now, r.id);
+    for (const r of rows) {
+      this.sql.exec("UPDATE app_import_job SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?", now, now, r.id);
+      this.importForgetPages(r.id);
+    }
     const views = rows.map((r) => this.importJobView(this.importJobRow(r.id)!));
     const half = views.flatMap((v) => (Array.isArray(v.halfCopied) ? (v.halfCopied as string[]) : []));
     return {
@@ -6991,6 +7025,15 @@ export class CompanyApps {
       };
       // A refused token, the kit missing or too old, no such binding there: the founder fixes it
       const pauses = (e: unknown) => e instanceof ImportError || e instanceof JobPause;
+      if (r.kind === "r2" && this.importByRunners(params)) {
+        // Runners copy it (app-import-runner.ts): this step only looks after them
+        if (!(this.configOf(v)?.r2 || {})[r.binding]) throw new JobPause(`The ${env} version of ${a.name} has no R2 bucket ${r.binding} now.`);
+        if (!this.o.env.FILES) throw new Error("Files aren't available right now.");
+        const finished = await this.importCoordinate(r, state, params, companyId, await kit());
+        this.sql.exec("UPDATE app_import_job SET steps = steps + 1, attempts = 0, next_at = ? WHERE id = ?", Date.now() + IMPORT_JOB_LIMITS.coordinatorMs, r.id);
+        if (finished) this.importFinish(r.id);
+        return;
+      }
       if (r.kind === "r2") {
         const bucket = (this.configOf(v)?.r2 || {})[r.binding];
         if (!bucket) throw new JobPause(`The ${env} version of ${a.name} has no R2 bucket ${r.binding} now.`);
@@ -7140,6 +7183,313 @@ export class CompanyApps {
     } finally {
       if (doBusy) this.doImportBusy.delete(a.name);
     }
+  }
+
+  // ----- R2 jobs copied by runners (app-import-runner.ts, import-jobs.ts copyR2Page) -----
+
+  /** When the runner last asked, per job and slot (the company DO starts
+   *  the ones that went quiet) */
+  private importBeats = new Map<string, number>();
+  /** A runner quiet this long is started again (tests: 0) */
+  importQuietMs = 20_000;
+  /** The listing of a job in progress (one at a time) */
+  private importListing = new Map<string, Promise<void>>();
+  /** The kit's address and token per job, read from the secret at most
+   *  this often (each claim needs them) */
+  private importKits = new Map<string, { at: number; base: string; token: string }>();
+
+  /** A move-kit R2 job (not a retry) is copied by runners, where they run */
+  private importByRunners(params: ImportJobParams): boolean {
+    return params.source === "move-kit" && !params.retryOf && !!this.o.env.APP_IMPORT;
+  }
+
+  /** Runners per job now: r2Runners, shared under the company's ceiling */
+  private importRunnerCount(): number {
+    const n = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_import_job WHERE status = 'running' AND kind = 'r2' AND json_extract(state, '$.runners') IS NOT NULL")][0] as any)?.n) || 1;
+    return Math.max(1, Math.min(IMPORT_JOB_LIMITS.r2Runners, Math.floor(IMPORT_JOB_LIMITS.r2RunnersPerCompany / Math.max(1, n))));
+  }
+
+  private importSetStatus(id: string, status: ImportJobStatus, error: string | null) {
+    const at = new Date().toISOString();
+    this.sql.exec(
+      "UPDATE app_import_job SET status = ?, last_error = ?, updated_at = ?, finished_at = ? WHERE id = ? AND status = 'running'",
+      status,
+      error,
+      at,
+      status === "running" || status === "paused" ? null : at,
+      id
+    );
+  }
+
+  /** A job copied to the end: done, its pages and reports gone */
+  private importFinish(id: string) {
+    this.importSetStatus(id, "done", null);
+    this.importForgetPages(id);
+  }
+
+  private importForgetPages(id: string) {
+    this.sql.exec("DELETE FROM app_import_page WHERE job = ?", id);
+    this.importKits.delete(id);
+  }
+
+  /** Cut listed keys into pages (r2Page each) */
+  private importAddPages(job: string, keys: R2PageKey[], stops: Record<string, number> = {}) {
+    for (let i = 0; i < keys.length; i += IMPORT_JOB_LIMITS.r2Page) {
+      const part = keys.slice(i, i + IMPORT_JOB_LIMITS.r2Page);
+      const s: Record<string, number> = {};
+      for (const k of part) if (stops[k.key]) s[k.key] = stops[k.key];
+      this.sql.exec("INSERT INTO app_import_page (job, keys, stops) VALUES (?, ?, ?)", job, JSON.stringify(part), Object.keys(s).length ? JSON.stringify(s) : null);
+    }
+  }
+
+  /** The alarm's step of a job copied by runners: a job begun before the
+   *  runners goes on where it was (its page's objects left become a page;
+   *  the same size counts as the same object), pages whose runner went
+   *  quiet go back, and each runner that went quiet is started again while
+   *  there is a page to copy. True: every page is copied. */
+  private async importCoordinate(r: ImportJobRow, state: ImportJobState, params: ImportJobParams, companyId: string, kit: { base: string; token: string }): Promise<boolean> {
+    const L = IMPORT_JOB_LIMITS;
+    if (!state.runners) {
+      // The kit's version first (getMany or not): its pages may come before a listing
+      const probe = await kitR2List({ base: kit.base, token: kit.token, binding: r.binding, limit: 1 });
+      const cur = this.importJobRow(r.id);
+      if (!cur || cur.status !== "running") return false;
+      state = JSON.parse(cur.state);
+      if (!state.runners) {
+        this.importAddPages(r.id, state.r2 || [], state.stops || {});
+        state.runners = { kit: probe.version, sameSize: !!params.onlyChanged || cur.done > 0 || cur.listed > 0 };
+        delete state.r2;
+        delete state.stops;
+        this.sql.exec("UPDATE app_import_job SET state = ? WHERE id = ?", JSON.stringify(state), r.id);
+      }
+    }
+    const now = Date.now();
+    // A runner that died with a page (a restart, a crash): the page goes back
+    for (const p of [...this.sql.exec("SELECT id, deaths FROM app_import_page WHERE job = ? AND lease IS NOT NULL AND lease_until < ?", r.id, now)] as { id: number; deaths: number }[]) {
+      this.sql.exec("UPDATE app_import_page SET lease = NULL, slot = NULL, deaths = deaths + 1 WHERE id = ?", p.id);
+      if (p.deaths + 1 >= L.retries) throw new JobPause(`A page of this job wasn't copied ${p.deaths + 1} times in a row (its runner was stopped by the platform: its time, CPU or memory). Resume to try again.`);
+    }
+    const pages = [...this.sql.exec("SELECT COUNT(*) AS n, SUM(lease IS NULL AND not_before <= ?) AS free FROM app_import_page WHERE job = ?", now, r.id)][0] as { n: number; free: number | null };
+    if (state.listed && !Number(pages.n)) return true;
+    if (!state.listed || Number(pages.free) > 0) {
+      const ns = this.o.env.APP_IMPORT!;
+      const k = this.importRunnerCount();
+      for (let slot = 0; slot < k; slot++) {
+        const key = `${r.id}:${slot}`;
+        if (now - (this.importBeats.get(key) || 0) < this.importQuietMs) continue;
+        this.importBeats.set(key, now);
+        try {
+          await (ns.get(ns.idFromName(importRunnerName(companyId, r.id, slot))) as unknown as { start(o: unknown): Promise<unknown> }).start({ companyId, job: r.id, slot });
+        } catch (e) {
+          console.error("apps: import runner not started", String(e).slice(0, 200));
+        }
+      }
+    }
+    return false;
+  }
+
+  /** The kit's address and token for a job's runners (checked as each step
+   *  checks them; read again after a minute) */
+  private async importKit(a: AppRow, r: ImportJobRow, params: ImportJobParams, companyId: string): Promise<{ base: string; token: string }> {
+    const hit = this.importKits.get(r.id);
+    if (hit && Date.now() - hit.at < 60_000) return hit;
+    const target = await this.doExportTarget(a, companyId, params.exportUrl, params.tokenSecret);
+    if ("error" in target) throw new JobPause(target.error);
+    const kit = { at: Date.now(), base: target.base, token: target.token };
+    this.importKits.set(r.id, kit);
+    return kit;
+  }
+
+  /** The next keys of the kit's listing, as pages (one listing at a time) */
+  private async importList(job: string, kit: { base: string; token: string }, binding: string): Promise<void> {
+    let p = this.importListing.get(job);
+    if (!p) {
+      p = (async () => {
+        const row = this.importJobRow(job);
+        if (!row || row.status !== "running") return;
+        const state = JSON.parse(row.state) as ImportJobState;
+        if (state.listed) return;
+        const page = await kitR2List({ base: kit.base, token: kit.token, binding, cursor: state.cursor, limit: IMPORT_JOB_LIMITS.r2ListPage });
+        const cur = this.importJobRow(job);
+        if (!cur || cur.status !== "running") return;
+        const s = JSON.parse(cur.state) as ImportJobState;
+        if (s.cursor !== state.cursor || s.listed) return;
+        this.importAddPages(job, page.objects);
+        s.cursor = page.cursor;
+        if (!page.cursor) s.listed = true;
+        s.runners = { kit: page.version, sameSize: !!s.runners?.sameSize };
+        this.sql.exec("UPDATE app_import_job SET state = ?, listed = listed + ?, updated_at = ? WHERE id = ?", JSON.stringify(s), page.objects.length, new Date().toISOString(), job);
+      })().finally(() => this.importListing.delete(job));
+      this.importListing.set(job, p);
+    }
+    await p;
+  }
+
+  /** An error of the job's runners (or its listing): retried with a
+   *  growing wait (the page waits), the job paused after retries in a row */
+  private importError(r: ImportJobRow, msg: string, afterMs = 0): number {
+    const n = (Number(([...this.sql.exec("SELECT errors_in_row AS n FROM app_import_job WHERE id = ?", r.id)][0] as any)?.n) || 0) + 1;
+    this.sql.exec("UPDATE app_import_job SET errors_in_row = ?, last_error = ?, updated_at = ? WHERE id = ?", n, msg.slice(0, 400), new Date().toISOString(), r.id);
+    if (n >= IMPORT_JOB_LIMITS.retries) this.importSetStatus(r.id, "paused", `${msg.slice(0, 400)} (${n} times in a row)`);
+    return Math.max(retryDelayMs(n), afterMs);
+  }
+
+  /** A runner asks for a page (CompanyDO.appImportClaim). */
+  async importClaim(job: string, slot: number): Promise<ImportClaim> {
+    const L = IMPORT_JOB_LIMITS;
+    const r = this.importJobRow(String(job));
+    if (!r || r.status !== "running" || r.kind !== "r2") return { stop: "The job isn't running." };
+    slot = Number(slot);
+    this.importBeats.set(`${r.id}:${slot}`, Date.now());
+    if (!(slot >= 0 && slot < this.importRunnerCount())) return { stop: "Fewer runners now." };
+    let state: ImportJobState;
+    let params: ImportJobParams;
+    try {
+      state = JSON.parse(r.state);
+      params = JSON.parse(r.params);
+    } catch {
+      return { stop: "The job's state can't be read." };
+    }
+    if (!state.runners || !this.importByRunners(params)) return { wait: L.coordinatorMs };
+    const a = this.app(r.app);
+    if (!a || a.created_at !== r.incarnation) return { stop: "The app was deleted." };
+    // A page this slot held and never reported: its runner stopped midway
+    this.sql.exec("UPDATE app_import_page SET lease = NULL, slot = NULL, deaths = deaths + 1 WHERE job = ? AND slot = ? AND lease IS NOT NULL", r.id, slot);
+    const stopped = await this.importStorageStop();
+    if (stopped) {
+      this.importSetStatus(r.id, "paused", stopped);
+      return { stop: stopped };
+    }
+    const v = this.version(r.env === "preview" ? a.preview_version : a.production_version);
+    const bucket = v ? (this.configOf(v)?.r2 || {})[r.binding] : undefined;
+    if (!bucket) return { wait: L.coordinatorMs };
+    const companyId = await this.o.companyId();
+    let kit: { base: string; token: string };
+    try {
+      kit = await this.importKit(a, r, params, companyId);
+    } catch (e) {
+      this.importSetStatus(r.id, "paused", String((e as Error)?.message || e).slice(0, 400));
+      return { stop: "paused" };
+    }
+    for (let tries = 0; tries < 3; tries++) {
+      const now = Date.now();
+      const p = [...this.sql.exec("SELECT id, keys FROM app_import_page WHERE job = ? AND lease IS NULL AND not_before <= ? ORDER BY id LIMIT 1", r.id, now)][0] as { id: number; keys: string } | undefined;
+      if (p) {
+        const lease = crypto.randomUUID();
+        this.sql.exec("UPDATE app_import_page SET lease = ?, slot = ?, lease_until = ? WHERE id = ?", lease, slot, now + L.leaseMs, p.id);
+        const st = JSON.parse(this.importJobRow(r.id)!.state) as ImportJobState;
+        return {
+          work: {
+            job: r.id,
+            page: p.id,
+            lease,
+            keys: JSON.parse(p.keys),
+            kit: { base: kit.base, token: kit.token, binding: r.binding, many: moveKitHasMany(st.runners?.kit) },
+            target: { companyId, app: a.name, env: r.env as AppEnv, bucket },
+            sameSize: !!st.runners?.sameSize
+          }
+        };
+      }
+      const cur = JSON.parse(this.importJobRow(r.id)!.state) as ImportJobState;
+      if (cur.listed) break;
+      try {
+        await this.importList(r.id, kit, r.binding);
+      } catch (e) {
+        const msg = String((e as Error)?.message || e);
+        if (e instanceof ImportError) {
+          this.importSetStatus(r.id, "paused", msg.slice(0, 400));
+          return { stop: "paused" };
+        }
+        return { wait: this.importError(r, msg, e instanceof RetryLater ? e.afterMs : 0) };
+      }
+      if (this.importJobRow(r.id)?.status !== "running") return { stop: "The job isn't running." };
+    }
+    const later = Number(([...this.sql.exec("SELECT MIN(not_before) AS t FROM app_import_page WHERE job = ? AND lease IS NULL", r.id)][0] as any)?.t);
+    if (later) return { wait: Math.max(500, later - Date.now()) };
+    const left = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_import_page WHERE job = ?", r.id)][0] as any)?.n) || 0;
+    if (!left && JSON.parse(this.importJobRow(r.id)!.state).listed) this.importFinish(r.id);
+    return { stop: "No page to copy now." };
+  }
+
+  /** A runner's report of a page (CompanyDO.appImportReport): taken once
+   *  (its id). The files' size change and R2 writes count whatever became
+   *  of the job; the page's keys it settled leave the page; the rest stay
+   *  (again: a strike each, failed after stopsPerObject). */
+  async importReport(rep: R2Report & { id: string; lease: string }): Promise<{ go: boolean }> {
+    const L = IMPORT_JOB_LIMITS;
+    const running = () => this.importJobRow(String(rep.job))?.status === "running";
+    if (!rep || typeof rep.id !== "string") return { go: false };
+    if ([...this.sql.exec("SELECT 1 FROM app_import_report WHERE id = ?", rep.id)].length) return { go: running() };
+    const now = Date.now();
+    this.sql.exec("INSERT INTO app_import_report (id, at) VALUES (?, ?)", rep.id, now);
+    this.sql.exec("DELETE FROM app_import_report WHERE at < ?", now - 24 * 3600_000);
+    if (Number(rep.sizeDelta)) this.noteFilesDelta(Number(rep.sizeDelta));
+    const r = this.importJobRow(String(rep.job));
+    if (!r) return { go: false };
+    if (Number(rep.puts) > 0) this.usage.add(r.app, { r2_class_a: Number(rep.puts) });
+    this.importBeats.set(`${r.id}:${rep.slot}`, now);
+    const add = zeroCounts();
+    const failures: { item: string; error: string }[] = [];
+    const p = [...this.sql.exec("SELECT id, keys, stops, lease FROM app_import_page WHERE id = ? AND job = ?", Number(rep.page), r.id)][0] as { id: number; keys: string; stops: string | null; lease: string | null } | undefined;
+    let wait = 0;
+    if (p) {
+      const keys = JSON.parse(p.keys) as R2PageKey[];
+      const stops = (p.stops ? JSON.parse(p.stops) : {}) as Record<string, number>;
+      const inPage = new Map(keys.map((k) => [k.key, k]));
+      const gone = new Set<string>();
+      const take = (k: string) => inPage.has(k) && !gone.has(k) && (gone.add(k), true);
+      for (const k of rep.done || []) if (take(k)) (add.done++, (add.bytes += inPage.get(k)!.size));
+      for (const k of rep.unchanged || []) if (take(k)) add.unchanged++;
+      for (const k of rep.gone || []) if (take(k)) add.skipped++;
+      for (const f of rep.failed || []) if (take(f.item)) (add.failed++, failures.push({ item: f.item, error: f.error }));
+      for (const x of rep.again || []) {
+        if (!inPage.has(x.key) || gone.has(x.key)) continue;
+        wait = Math.max(wait, 1_000);
+        if (!x.strike) continue;
+        stops[x.key] = (stops[x.key] || 0) + 1;
+        if (stops[x.key] >= L.stopsPerObject && take(x.key)) (add.failed++, failures.push({ item: x.key, error: `${x.error} (${stops[x.key]} times)` }));
+      }
+      for (const k of gone) delete stops[k];
+      const rest = keys.filter((k) => !gone.has(k.key));
+      const mine = p.lease === rep.lease;
+      if (rep.stop && !rep.stop.pause) wait = Math.max(wait, this.importError(r, rep.stop.error, rep.stop.afterMs || 0));
+      if (!rest.length) this.sql.exec("DELETE FROM app_import_page WHERE id = ?", p.id);
+      else if (mine) {
+        this.sql.exec(
+          "UPDATE app_import_page SET keys = ?, stops = ?, lease = NULL, slot = NULL, lease_until = NULL, deaths = 0, not_before = ? WHERE id = ?",
+          JSON.stringify(rest),
+          Object.keys(stops).length ? JSON.stringify(stops) : null,
+          wait ? now + wait : 0,
+          p.id
+        );
+      } else this.sql.exec("UPDATE app_import_page SET keys = ?, stops = ? WHERE id = ?", JSON.stringify(rest), Object.keys(stops).length ? JSON.stringify(stops) : null, p.id);
+    } else if (rep.stop && !rep.stop.pause) this.importError(r, rep.stop.error, rep.stop.afterMs || 0);
+    let room = Math.max(0, L.failuresKept - Number(r.failed || 0));
+    const stamp = new Date().toISOString();
+    for (const f of failures) {
+      if (room-- <= 0) break;
+      this.sql.exec("INSERT INTO app_import_failed (job, item, error, at) VALUES (?, ?, ?, ?)", r.id, f.item.slice(0, 1100), f.error.slice(0, 300), stamp);
+    }
+    this.sql.exec(
+      `UPDATE app_import_job SET done = done + ?, bytes = bytes + ?, failed = failed + ?, skipped = skipped + ?, unchanged = unchanged + ?, updated_at = ?${!rep.stop && add.done + add.unchanged + add.skipped > 0 ? ", errors_in_row = 0" : ""} WHERE id = ?`,
+      add.done,
+      add.bytes,
+      add.failed,
+      add.skipped,
+      add.unchanged,
+      stamp,
+      r.id
+    );
+    if (rep.stop?.pause) this.importSetStatus(r.id, "paused", rep.stop.error.slice(0, 400));
+    if (running()) {
+      const left = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_import_page WHERE job = ?", r.id)][0] as any)?.n) || 0;
+      let listed = false;
+      try {
+        listed = !!JSON.parse(this.importJobRow(r.id)!.state).listed;
+      } catch {}
+      if (!left && listed) this.importFinish(r.id);
+    }
+    return { go: running() };
   }
 
   /** The text of a file to import: a document by its title (path), else a

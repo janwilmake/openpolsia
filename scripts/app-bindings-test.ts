@@ -11,6 +11,7 @@
 // (scripts/app-fakes.ts).
 // Run: npm run check:app-wrangler (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { fakeCompany } from "./app-fakes";
 import { capsD1 } from "./recipe-app";
 import { appConfigOf } from "../src/capabilities/hosting/app-config";
@@ -32,11 +33,13 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 }
 
 type Files = Record<string, string>;
+/** R2's etag of a single put: the MD5 of the bytes */
+const md5 = (b: Uint8Array) => createHash("md5").update(b).digest("hex");
 
 /** env.FILES in memory, with list by prefix, delimiter and cursor */
 function bucket() {
   const objects = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: Date }>();
-  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date }) => ({ key, size: o.bytes.byteLength, uploaded: o.uploaded, httpEtag: `"e${o.bytes.byteLength}"`, httpMetadata: { contentType: o.contentType } });
+  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date }) => ({ key, size: o.bytes.byteLength, uploaded: o.uploaded, etag: md5(o.bytes), httpEtag: `"${md5(o.bytes)}"`, httpMetadata: { contentType: o.contentType } });
   return {
     objects,
     async head(key: string) {
@@ -609,6 +612,8 @@ const runJobs = async (apps: any, most = 200) => {
   let steps = 0;
   while (apps.importJobNextAt() !== null && steps < most) {
     await apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    // The runners of an R2 job copy its pages (app-import-runner.ts)
+    await apps.o.env.APP_IMPORT?.settle?.();
     steps++;
   }
   return steps;
@@ -622,7 +627,7 @@ const KIT_TOKEN = `fkm1.${Math.floor(Date.now() / 1000) + 172800}.c1.old.example
 
 /** The old worker's own R2 bucket and KV namespace bindings, as the kit
  *  sees them; `hook` may answer a kit request first (failures) */
-function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type?: string }>; kv?: Record<string, { value: Uint8Array | string; metadata?: unknown; expiration?: number }>; version?: string } = {}) {
+function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type?: string }>; kv?: Record<string, { value: Uint8Array | string; metadata?: unknown; expiration?: number }>; version?: string; failGet?: (key: string) => Error | null } = {}) {
   const r2 = new Map(Object.entries(o.r2 || {}).map(([k, v]) => [k, { body: typeof v.body === "string" ? new TextEncoder().encode(v.body) : v.body, type: v.type }]));
   const kv = new Map(Object.entries(o.kv || {}).map(([k, v]) => [k, { ...v, value: typeof v.value === "string" ? new TextEncoder().encode(v.value) : v.value }]));
   const MEDIA = {
@@ -634,9 +639,11 @@ function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type
       const n = opt.limit || 1000;
       const page = keys.slice(start, start + n);
       const truncated = start + n < keys.length;
-      return { objects: page.map((key) => ({ key, size: r2.get(key)!.body.byteLength, etag: "e" + key.length, uploaded: new Date(0) })), truncated, cursor: truncated ? String(start + n) : undefined };
+      return { objects: page.map((key) => ({ key, size: r2.get(key)!.body.byteLength, etag: md5(r2.get(key)!.body), uploaded: new Date(0) })), truncated, cursor: truncated ? String(start + n) : undefined };
     },
     get: async (key: string) => {
+      const bad = failGet?.(key);
+      if (bad) throw bad;
       const x = r2.get(key);
       if (!x) return null;
       return { key, size: x.body.byteLength, etag: "e", uploaded: new Date(0), httpMetadata: x.type ? { contentType: x.type } : {}, customMetadata: {}, body: new Response(x.body).body };
@@ -657,7 +664,8 @@ function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type
     }
   };
   const env: any = { FIRMKIT_EXPORT_TOKEN: KIT_TOKEN, MEDIA, CACHE };
-  const calls: { route: string; op: string; key?: string }[] = [];
+  let failGet = o.failGet || null;
+  const calls: { route: string; op: string; key?: string; keys?: string[] }[] = [];
   let hook: ((route: string, body: any) => Response | null) | null = null;
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: any, init?: any) => {
@@ -665,7 +673,7 @@ function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type
     const u = new URL(req.url);
     if (u.origin !== OLD) return real(input, init);
     const body = await req.clone().json().catch(() => ({}));
-    calls.push({ route: u.pathname, op: body.op, key: body.key });
+    calls.push({ route: u.pathname, op: body.op, key: body.key, keys: body.keys });
     const early = hook?.(u.pathname, body);
     if (early) return early;
     const res = (await firmkitMove.firmkitRoute(req, env)) || new Response("old app", { status: 404 });
@@ -676,7 +684,7 @@ function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type
     }
     return res;
   }) as typeof fetch;
-  return { r2, kv, calls, setHook: (h: typeof hook) => (hook = h), restore: () => (globalThis.fetch = real) };
+  return { r2, kv, calls, setHook: (h: typeof hook) => (hook = h), setFailGet: (f: typeof failGet) => (failGet = f), restore: () => (globalThis.fetch = real) };
 }
 
 await test("importAppData move-kit R2: a job through the old worker's own binding (no API token); objects that fail now are retried, never skipped; one that keeps failing is kept as failed; done-with-failures says so; retryFailed copies it again", async () => {
@@ -688,6 +696,8 @@ await test("importAppData move-kit R2: a job through the old worker's own bindin
   r2["bad.txt"] = { body: "bad" };
   const w = oldKitWorker({ r2 });
   const t = await deployed(R2_APP, "demo", { files: true });
+  // The alarm's own steps (retries, and where no runners run): runners off
+  t.c.workerEnv.APP_IMPORT = undefined;
   try {
     const args = { app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD };
     assert.match((await t.c.apps.importAppData(args)).error as string, /No secret FIRMKIT_EXPORT_TOKEN/);
@@ -743,6 +753,8 @@ await test("importAppData move-kit R2: an older kit (1.1) is named before the jo
   for (let i = 0; i < 300; i++) r2[`k${String(i).padStart(3, "0")}`] = { body: `v${i}` };
   const old = oldKitWorker({ r2, version: "1.1.0" });
   const t = await deployed(R2_APP, "demo", { files: true });
+  // The alarm's own steps (retries, and where no runners run): runners off
+  t.c.workerEnv.APP_IMPORT = undefined;
   try {
     await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
     const args = { app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD };
@@ -852,6 +864,8 @@ await test("importAppData move-kit R2 and #377's storage: the copied bytes are b
   for (let i = 0; i < 120; i++) r2[`k${String(i).padStart(3, "0")}`] = { body: "x".repeat(1000) };
   const w = oldKitWorker({ r2 });
   const t = await deployed(R2_APP, "demo", { files: true });
+  // The alarm's own steps (retries, and where no runners run): runners off
+  t.c.workerEnv.APP_IMPORT = undefined;
   const month = new Date().toISOString().slice(0, 7);
   try {
     await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
@@ -888,6 +902,207 @@ await test("importAppData move-kit R2 and #377's storage: the copied bytes are b
   } finally {
     w.restore();
     t.cleanup();
+  }
+});
+
+// ---------- R2 jobs copied by runners (app-import-runner.ts) ----------
+
+/** The kit's requests by op */
+const ops = (w: { calls: { op: string }[] }, op: string) => w.calls.filter((c) => c.op === op);
+const rowsOf = async (t: any, q: string) => ((await t.c.workerEnv.DB.prepare(q).bind().all()) as any).results as any[];
+
+await test("move-kit R2 by runners: pages copied by several runners at once, many objects per kit answer (getMany); one failing now is retried (a 429 for the whole answer doesn't count), one that keeps failing is kept as failed; billed at once; the token never kept; a second job finds everything here (the same etag) and copies nothing", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const { COMPANY_STORAGE_APP } = await import("../src/platform/usage");
+  const r2: Record<string, { body: string; type?: string }> = {};
+  for (let i = 0; i < 950; i++) r2[`o/${String(i).padStart(3, "0")}.txt`] = { body: `object ${i}` };
+  r2["img.png"] = { body: "png!", type: "image/png" };
+  r2["flaky.txt"] = { body: "flaky" };
+  r2["bad.txt"] = { body: "bad" };
+  const seen: Record<string, number> = {};
+  const w = oldKitWorker({
+    r2,
+    failGet: (key) => {
+      seen[key] = (seen[key] || 0) + 1;
+      if (key === "bad.txt" || (key === "flaky.txt" && seen[key] <= 2)) return new Error("boom");
+      return null;
+    }
+  });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const args = { app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD };
+    let busy = 1;
+    w.setHook((route, body) => (body.op === "getMany" && busy-- > 0 ? new Response("slow down", { status: 429, headers: { "retry-after": "1" } }) : null));
+    const before = t.c.apps.usage.storageBytes("r2", COMPANY_STORAGE_APP);
+    const start = (await t.c.apps.importAppData(args)) as any;
+    assert.equal(start.started, true, JSON.stringify(start));
+    w.calls.length = 0;
+    await runJobs(t.c.apps);
+    const job = (await jobs(t))[0];
+    assert.deepEqual([job.status, job.done, job.failed, job.listed], ["done-with-failures", 952, 1, 953], JSON.stringify(job));
+    assert.equal(job.failures[0].item, "bad.txt");
+    assert.match(job.failures[0].error, /The old worker: boom \(3 times\)/);
+    assert.equal(seen["flaky.txt"], 3, "flaky: twice not now, then copied");
+    assert.ok(new Set(t.c.imports.started).size >= 2, `several runners (${new Set(t.c.imports.started).size})`);
+    assert.equal(ops(w, "get").length, 0, "no object by itself");
+    assert.ok(ops(w, "getMany").length <= 15, `a kit answer per page, not per object (${ops(w, "getMany").length})`);
+    assert.ok(ops(w, "list").length <= 2, "the company DO lists 1,000 keys at a time");
+    assert.equal((await t.req("/o/949.txt")).text, "object 949");
+    assert.equal((await t.req("/flaky.txt")).text, "flaky");
+    const img = await t.c.apps.serve("demo", "preview", new Request("https://demo--acme.openpolsia.app/img.png"));
+    assert.equal(img.response.headers.get("x-type"), "image/png");
+    // Billed from the new sizes at once; one row per file
+    const bytes = Object.entries(r2).filter(([k]) => k !== "bad.txt").reduce((n, [, v]) => n + v.body.length, 0);
+    assert.equal(t.c.apps.usage.storageBytes("r2", COMPANY_STORAGE_APP) - before, bytes);
+    assert.equal(job.bytes, bytes);
+    assert.equal(Number((await rowsOf(t, "SELECT COUNT(*) AS n FROM file_object"))[0].n), 952);
+    assert.equal(Number(([...t.c.sql.exec("SELECT COUNT(*) AS n FROM app_import_page")][0] as any).n), 0, "no pages left");
+    const kept = JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]) + JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_failed")]);
+    assert.ok(!kept.includes(KIT_TOKEN) && !JSON.stringify(job).includes(KIT_TOKEN), "the token is read at each claim, never kept or answered");
+    // Again: everything here already (the same etag) is unchanged, only bad.txt comes
+    w.setFailGet(null);
+    w.calls.length = 0;
+    const second = (await t.c.apps.importAppData(args)) as any;
+    assert.equal(second.started, true);
+    await runJobs(t.c.apps);
+    const again = (await jobs(t))[0];
+    assert.deepEqual([again.status, again.done, again.unchanged, again.failed], ["done", 1, 952, 0], JSON.stringify(again));
+    assert.deepEqual(ops(w, "getMany").flatMap((c) => c.keys), ["bad.txt"]);
+    assert.equal((await t.req("/bad.txt")).text, "bad");
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("move-kit R2 by runners from a kit before 1.4 (no getMany): each object by itself, still several at once", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const r2: Record<string, { body: string }> = {};
+  for (let i = 0; i < 300; i++) r2[`k${String(i).padStart(3, "0")}`] = { body: `v${i}` };
+  const w = oldKitWorker({ r2, version: "1.2.0" });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD });
+    await runJobs(t.c.apps);
+    const job = (await jobs(t))[0];
+    assert.deepEqual([job.status, job.done], ["done", 300], JSON.stringify(job));
+    assert.equal(ops(w, "getMany").length, 0);
+    assert.equal(ops(w, "get").length, 300);
+    assert.equal((await t.req("/k299")).text, "v299");
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("a move-kit R2 job begun before the runners goes on in place: the same job, from its cursor; its page's objects left come first, the ones already here (the same size) unchanged; nothing before is read again", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const r2: Record<string, { body: string }> = {};
+  for (let i = 0; i < 1200; i++) r2[`k${String(i).padStart(4, "0")}`] = { body: `v${i}` };
+  const w = oldKitWorker({ r2 });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  const ns = t.c.workerEnv.APP_IMPORT;
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const args = { app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD };
+    // The step of before (one step: about 75 objects of the first page of 200)
+    t.c.workerEnv.APP_IMPORT = undefined;
+    const start = (await t.c.apps.importAppData(args)) as any;
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const old = (await jobs(t))[0];
+    assert.ok(old.done > 0 && old.done < 200, JSON.stringify(old));
+    // Copied but not saved yet when it stopped: back in its page
+    const row = [...t.c.sql.exec("SELECT state FROM app_import_job WHERE id = ?", start.job)][0] as any;
+    const state = JSON.parse(row.state);
+    const back = ["k0000", "k0001", "k0002"].map((key) => ({ key, size: r2[key].body.length }));
+    state.r2 = [...back, ...state.r2];
+    t.c.sql.exec("UPDATE app_import_job SET state = ? WHERE id = ?", JSON.stringify(state), start.job);
+    const cursorBefore = state.cursor;
+    // Deployed with the runners: the same job goes on
+    t.c.workerEnv.APP_IMPORT = ns;
+    w.calls.length = 0;
+    await runJobs(t.c.apps);
+    const job = (await jobs(t))[0];
+    assert.equal(job.job, start.job, "the same job");
+    assert.deepEqual([job.status, job.done, job.unchanged, job.listed, job.failed], ["done", 1200, 3, 1200, 0], JSON.stringify(job));
+    const asked = ops(w, "getMany").flatMap((c) => c.keys);
+    assert.ok(!asked.includes("k0000") && !asked.includes("k0010"), "copied before: not read again");
+    assert.ok(asked.includes("k0199") && asked.includes("k1199"), JSON.stringify([old.done, asked.length, asked.slice(0, 3), asked.slice(-3), ops(w, "list").length]));
+    assert.ok(cursorBefore && ops(w, "list").length === 2, "the kit's version, then the listing goes on from its cursor: 1,000 keys left in one list");
+    assert.equal((await t.req("/k1199")).text, "v1199");
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("move-kit R2 by runners: a runner that dies with a page gives it back after its lease (8 times in a row pauses the job, resumed it goes on); storage full pauses at the next claim, nothing read; cancel stops the runners and drops the pages", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const r2: Record<string, { body: string }> = {};
+  for (let i = 0; i < 500; i++) r2[`k${String(i).padStart(3, "0")}`] = { body: `v${i}` };
+  const w = oldKitWorker({ r2 });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  const month = new Date().toISOString().slice(0, 7);
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const args = { app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD };
+    const start = (await t.c.apps.importAppData(args)) as any;
+    // The first step converts it; a claim by hand takes a page and never reports
+    const realGet = t.c.workerEnv.APP_IMPORT.get;
+    t.c.workerEnv.APP_IMPORT.get = () => ({ start: async () => ({ ok: true }) });
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const c = (await t.c.apps.importClaim(start.job, 0)) as any;
+    assert.ok(c.work && c.work.keys.length === 200 && c.work.kit.many === true, JSON.stringify(c).slice(0, 200));
+    assert.equal(JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_page")]).includes(KIT_TOKEN), false);
+    t.c.sql.exec("UPDATE app_import_page SET lease_until = 1 WHERE id = ?", c.work.page);
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    assert.deepEqual({ ...([...t.c.sql.exec("SELECT lease, deaths FROM app_import_page WHERE id = ?", c.work.page)][0] as any) }, { lease: null, deaths: 1 });
+    t.c.sql.exec("UPDATE app_import_page SET lease = 'x', slot = 3, lease_until = 1, deaths = 7 WHERE id = ?", c.work.page);
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const stuck = (await jobs(t))[0];
+    assert.equal(stuck.status, "paused");
+    assert.match(stuck.lastError, /A page of this job wasn't copied 8 times in a row/);
+    // Resumed with the runners
+    t.c.workerEnv.APP_IMPORT.get = realGet;
+    assert.equal(((await t.c.apps.importAppData(args)) as any).resumed, true);
+    await runJobs(t.c.apps);
+    const done = (await jobs(t))[0];
+    assert.deepEqual([done.status, done.done, done.failed], ["done", 500, 0], JSON.stringify(done));
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+  // A fresh company: storage full, then cancel
+  const w2 = oldKitWorker({ r2 });
+  const t2 = await deployed(R2_APP, "demo", { files: true });
+  try {
+    await saveSecret(t2.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const args = { app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD };
+    await t2.c.apps.importAppData(args);
+    await t2.c.apps.usageStatus();
+    t2.c.apps.usage.setStorageValue("storage_full", month);
+    await t2.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    await t2.c.imports.settle();
+    const full = (await jobs(t2))[0];
+    assert.deepEqual([full.status, full.done, full.failed], ["paused", 0, 0], JSON.stringify(full));
+    assert.match(full.lastError, /storage can't grow this month/);
+    assert.equal(ops(w2, "getMany").length, 0, "nothing read from the old worker");
+    t2.c.apps.usage.setStorageValue("storage_full", "");
+    assert.equal(((await t2.c.apps.importAppData(args)) as any).resumed, true);
+    await t2.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const c = (await t2.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", cancel: true })) as any;
+    assert.equal(c.cancelled, 1);
+    await t2.c.imports.settle();
+    const gone = (await jobs(t2))[0];
+    assert.equal(gone.status, "cancelled");
+    assert.ok(gone.done < 500, "stopped before the end");
+    assert.equal(Number(([...t2.c.sql.exec("SELECT COUNT(*) AS n FROM app_import_page")][0] as any).n), 0);
+    assert.equal(t2.c.apps.importJobNextAt(), null);
+  } finally {
+    w2.restore();
+    t2.cleanup();
   }
 });
 

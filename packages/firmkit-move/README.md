@@ -85,6 +85,10 @@ A D1 database (`[[d1_databases]]` in the wrangler config) becomes `env.<binding>
 
 `POST /__firmkit/d1 {"binding": "DB", "op": "export" | "digest", "cursor", "maxBytes"}` with `Authorization: Bearer <token>` is the route Firmkit calls; a binding that isn't D1 gets a 400 naming the worker's D1 bindings.
 
+## Many R2 objects in one answer (1.4)
+
+`POST /__firmkit/r2 {"binding": "MEDIA", "op": "getMany", "keys": [...]}` sends up to 500 objects in one streamed answer, in the order asked, about 8 MB at most (`maxBytes`). Each object is one line of JSON (`key`, `size`, `etag`, `contentType`, `customMetadata`) followed by exactly `size` bytes of its body. A deleted object gets `{"key", "gone": true}`, one larger than 4 MB gets `{"key", "big": true, "size"}` (fetch it with `get`), and one that failed gets `{"key", "error"}`. The last line is `{"end": true, "rest": [...]}`, which lists the keys that didn't fit. An answer without that line was cut off. Firmkit uses this for buckets of many small objects: one request per few hundred objects instead of one per object. With 1.2 or 1.3 Firmkit fetches each object by itself.
+
 ## Secrets
 
 `POST /__firmkit/secrets {"secrets": [{"env": "NAME", "url": "<a link from uploadSecretLink names>"}]}` with `Authorization: Bearer <token>`. Each value goes from the worker straight to its link. Only one-time links on `https://firmkit.cc` and `https://openpolsia.com` are accepted. Redirects are not followed, and the answer never contains a value.

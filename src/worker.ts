@@ -142,6 +142,9 @@ export { AppHost, AppObjects } from "./capabilities/hosting/app-host";
 // The runners of apps' cron runs: one per app, environment, cron and slot,
 // each runs a run from its own alarm (app-cron-runner.ts)
 export { AppCronRunner } from "./capabilities/hosting/app-cron-runner";
+// The runners of bulk R2 imports through the move kit: pages copied in
+// parallel, each runner from its own alarm (app-import-runner.ts)
+export { AppImportRunner } from "./capabilities/hosting/app-import-runner";
 export type { Env } from "./platform/types";
 
 /**

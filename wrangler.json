@@ -22,6 +22,10 @@
       {
         "name": "APP_CRON",
         "class_name": "AppCronRunner"
+      },
+      {
+        "name": "APP_IMPORT",
+        "class_name": "AppImportRunner"
       }
     ]
   },
@@ -37,6 +41,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["AppCronRunner"]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["AppImportRunner"]
     }
   ],
   "d1_databases": [
@@ -170,6 +178,10 @@
           {
             "name": "APP_CRON",
             "class_name": "AppCronRunner"
+          },
+          {
+            "name": "APP_IMPORT",
+            "class_name": "AppImportRunner"
           }
         ]
       },
@@ -185,6 +197,10 @@
         {
           "tag": "v3",
           "new_sqlite_classes": ["AppCronRunner"]
+        },
+        {
+          "tag": "v4",
+          "new_sqlite_classes": ["AppImportRunner"]
         }
       ]
     }

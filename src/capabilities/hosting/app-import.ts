@@ -324,10 +324,140 @@ async function kitJson(base: string, token: string, route: "r2" | "kv", body: Re
 }
 
 /** One page of the old worker's R2 bucket (its binding), by the kit. */
-export async function kitR2List(o: { base: string; token: string; binding: string; cursor?: string | null; limit?: number }): Promise<{ objects: { key: string; size: number }[]; cursor: string | null }> {
-  const j = await kitJson(o.base, o.token, "r2", { binding: o.binding, op: "list", limit: o.limit ?? 200, cursor: o.cursor || undefined });
-  const objects = (Array.isArray(j.objects) ? j.objects : []).filter((x: any) => x && typeof x.key === "string" && x.key).map((x: any) => ({ key: x.key as string, size: Number(x.size) || 0 }));
-  return { objects, cursor: typeof j.cursor === "string" && j.cursor ? j.cursor : null };
+export async function kitR2List(o: { base: string; token: string; binding: string; cursor?: string | null; limit?: number }): Promise<{ objects: { key: string; size: number; etag?: string }[]; cursor: string | null; version: string | null }> {
+  const res = await kitFetch(o.base, o.token, "r2", { binding: o.binding, op: "list", limit: o.limit ?? 200, cursor: o.cursor || undefined });
+  let j: any = null;
+  try {
+    j = await res.json();
+  } catch {}
+  if (!j || j.ok !== true) throw new RetryLater(`The old worker's r2 list: ${String(j?.error || `HTTP ${res.status}`).slice(0, 300)}`);
+  const objects = (Array.isArray(j.objects) ? j.objects : [])
+    .filter((x: any) => x && typeof x.key === "string" && x.key)
+    .map((x: any) => ({ key: x.key as string, size: Number(x.size) || 0, ...(typeof x.etag === "string" && x.etag ? { etag: x.etag as string } : {}) }));
+  return { objects, cursor: typeof j.cursor === "string" && j.cursor ? j.cursor : null, version: res.headers.get(MOVE_KIT_VERSION_HEADER) };
+}
+
+/** What one getMany gave (kit 1.4): the objects' bytes (each checked
+ *  against its size), the ones gone, too big for it (get each by itself),
+ *  failed there now, and the keys it didn't get to (ask again). cut: the
+ *  answer stopped before its end line; the first key of rest was being
+ *  sent then. */
+export interface KitMany {
+  objects: { key: string; size: number; etag?: string; contentType?: string; customMetadata?: Record<string, string>; bytes: Uint8Array }[];
+  gone: string[];
+  big: { key: string; size: number }[];
+  errors: { key: string; error: string }[];
+  rest: string[];
+  cut: string | null;
+}
+
+/** Between two parts of a getMany answer at most this long */
+const KIT_MANY_IDLE_MS = 30_000;
+
+/** Many objects of the old worker's R2 bucket in one answer (kit 1.4,
+ *  getMany): the frames read as they come, held in memory (the kit sends
+ *  about maxBytes; one body at most maxObject). Errors of the request as
+ *  kitFetch; a cut answer keeps what came whole. */
+export async function kitR2GetMany(o: { base: string; token: string; binding: string; keys: string[]; maxBytes?: number; maxObject?: number }): Promise<KitMany> {
+  const res = await kitFetch(o.base, o.token, "r2", { binding: o.binding, op: "getMany", keys: o.keys, ...(o.maxBytes ? { maxBytes: o.maxBytes } : {}), ...(o.maxObject ? { maxObject: o.maxObject } : {}) }, true);
+  if (res.status !== 200 || !res.body) {
+    let j: any = null;
+    try {
+      j = await res.json();
+    } catch {}
+    throw new RetryLater(`The old worker's R2 getMany: ${String(j?.error || `HTTP ${res.status}`).slice(0, 300)}`);
+  }
+  const out: KitMany = { objects: [], gone: [], big: [], errors: [], rest: [], cut: null };
+  const asked = new Set(o.keys);
+  const seen = new Set<string>();
+  const reader = res.body.getReader();
+  let buf: Uint8Array = new Uint8Array(0);
+  let ended = false;
+  let head: any = null;
+  const dec = new TextDecoder();
+  const append = (c: Uint8Array) => {
+    if (!buf.length) return (buf = c);
+    const n = new Uint8Array(buf.length + c.length);
+    n.set(buf);
+    n.set(c, buf.length);
+    buf = n;
+  };
+  const read = async (): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("idle")), KIT_MANY_IDLE_MS)));
+    try {
+      const r = await Promise.race([reader.read(), late]);
+      if (r.done) return false;
+      append(r.value as Uint8Array);
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    for (;;) {
+      if (!head) {
+        const nl = buf.indexOf(10);
+        if (nl < 0) {
+          if (!(await read())) break;
+          continue;
+        }
+        head = JSON.parse(dec.decode(buf.subarray(0, nl)));
+        buf = buf.subarray(nl + 1);
+        if (!head || typeof head !== "object") throw new Error("not a getMany frame");
+        if (head.end) {
+          out.rest = (Array.isArray(head.rest) ? head.rest : []).filter((k: unknown) => typeof k === "string" && asked.has(k as string));
+          ended = true;
+          break;
+        }
+        const key = String(head.key || "");
+        if (!asked.has(key) || seen.has(key)) throw new Error("a key that wasn't asked for");
+        seen.add(key);
+        if (head.gone) out.gone.push(key);
+        else if (head.big) out.big.push({ key, size: Number(head.size) || 0 });
+        else if (typeof head.error === "string") out.errors.push({ key, error: head.error.slice(0, 300) });
+        else if (!(Number.isInteger(head.size) && head.size >= 0)) throw new Error("a frame without its size");
+        else continue;
+        head = null;
+        continue;
+      }
+      // The body of `head`: exactly its size, read into its own array
+      const bytes = new Uint8Array(head.size);
+      let have = Math.min(buf.length, head.size);
+      bytes.set(buf.subarray(0, have));
+      buf = buf.subarray(have);
+      while (have < head.size) {
+        buf = new Uint8Array(0);
+        if (!(await read())) break;
+        const take = Math.min(buf.length, head.size - have);
+        bytes.set(buf.subarray(0, take), have);
+        have += take;
+        buf = buf.subarray(take);
+      }
+      if (have < head.size) break;
+      const custom = head.customMetadata && typeof head.customMetadata === "object" ? (head.customMetadata as Record<string, string>) : undefined;
+      out.objects.push({
+        key: String(head.key),
+        size: head.size,
+        bytes,
+        ...(typeof head.etag === "string" ? { etag: head.etag } : {}),
+        ...(typeof head.contentType === "string" ? { contentType: head.contentType } : {}),
+        ...(custom && Object.keys(custom).length ? { customMetadata: custom } : {})
+      });
+      head = null;
+    }
+  } catch {
+    // Cut below: what came whole stays
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  if (!ended) {
+    // Cut: the one being sent first, then the rest not seen
+    const missing = o.keys.filter((k) => !seen.has(k) || (head && head.key === k && !head.gone && !head.big && head.error === undefined));
+    out.rest = missing;
+    out.cut = missing[0] ?? null;
+  }
+  return out;
 }
 
 /** One object of the old worker's R2 bucket, by the kit: its body

@@ -44,7 +44,7 @@
 // it is empty, so an interrupted cleanup is resumed by the cron. A new app
 // can't take the name of one whose folder is still being deleted.
 
-import { reserveDailyLimit } from "../../platform/caps";
+import { reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { readCapped } from "../../platform/net-guard";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
@@ -403,6 +403,9 @@ export interface FileInfo {
 export interface FileBody extends FileInfo {
   body: ReadableStream;
 }
+/** One path of putMany: stored (its size, and what the path held before:
+ *  null when it held nothing or isn't known), or why not */
+export type PutManyResult = { path: string; ok: true; size: number; old: number | null } | { path: string; ok: false; error: FilesError };
 export interface FileList {
   files: FileInfo[];
   /** With folders: true, the subfolders directly in the prefix ("a/b/") */
@@ -555,6 +558,159 @@ export class ScopedFiles {
     }
     this.sized(b.size - (r.old?.size ?? 0));
     return this.info(stored);
+  }
+
+  /** Many files at once (bulk imports, app-import-runner.ts), with the
+   *  checks of put but its bookkeeping once for all of them: the storage
+   *  guard read once, what the paths held read in one D1 batch, the bodies
+   *  put `concurrency` at a time, then their rows written in one D1 batch
+   *  (after the puts: a put that failed leaves its row as it was; a crash
+   *  between a put and the rows is corrected by reconcileFileUsage), and
+   *  one size change for the billing. The daily write count: lifted for a
+   *  paid company (not counted), else reserved for all at once. Where put
+   *  would check a limit (free files, the budget stopped, storage full)
+   *  each file goes through put itself. Never throws: each path's result. */
+  async putMany(items: { path: string; body: Uint8Array | ReadableStream; size: number; contentType?: string }[], o: { concurrency?: number } = {}): Promise<PutManyResult[]> {
+    const out: PutManyResult[] = items.map((x) => ({ path: x.path, ok: false, error: new FilesError(500, "Not stored.") }));
+    const fail = (i: number, e: unknown) => {
+      const x = items[i];
+      if (x.body instanceof ReadableStream) x.body.cancel().catch(() => {});
+      out[i] = { path: x.path, ok: false, error: e instanceof FilesError ? e : new FilesError(500, `The file couldn't be stored: ${String((e as Error)?.message || e).slice(0, 200)}`) };
+    };
+    const one = async (i: number) => {
+      try {
+        const info = await this.put(items[i].path, items[i].body, { size: items[i].size, contentType: contentTypeFor(items[i].path, items[i].contentType, false) });
+        out[i] = { path: items[i].path, ok: true, size: info.size, old: null };
+      } catch (e) {
+        fail(i, e);
+      }
+    };
+    const pool = async (idx: number[], fn: (i: number) => Promise<void>) => {
+      let next = 0;
+      const n = Math.max(1, Math.min(o.concurrency ?? 4, idx.length));
+      await Promise.all(Array.from({ length: n }, async () => {
+        while (next < idx.length) await fn(idx[next++]);
+      }));
+    };
+    if (!items.length) return out;
+    let blocked: Blocked;
+    let paid = false;
+    try {
+      blocked = await storageBlocked(this.o.db, this.o.companyId);
+      if (!blocked && fileQuotaBytes(this.o.tier) === null) paid = await isPaidCompany(this.o.db, this.o.companyId);
+    } catch (e) {
+      items.forEach((_, i) => fail(i, new FilesError(503, "The files couldn't be stored right now. Try again.")));
+      return out;
+    }
+    // A limit to check: each by itself, as put does it
+    if (blocked || fileQuotaBytes(this.o.tier) !== null) {
+      await pool(items.map((_, i) => i), one);
+      return out;
+    }
+    const keys: (string | null)[] = items.map((x, i) => {
+      try {
+        if (!(Number.isInteger(x.size) && x.size >= 0)) throw new FilesError(411, "A file needs its size.");
+        if (x.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
+        return this.key(x.path);
+      } catch (e) {
+        fail(i, e);
+        return null;
+      }
+    });
+    const todo = keys.map((k, i) => (k ? i : -1)).filter((i) => i >= 0);
+    if (!todo.length) return out;
+    if (!paid && !(await reserveDailyAmount(this.o.db, `files_write:${this.o.companyId}`, todo.length, dailyLimit(FILE_DAILY_OPS[this.o.tier].write, false)))) {
+      todo.forEach((i) => fail(i, new FilesError(429, `The daily limit of ${FILE_DAILY_OPS[this.o.tier].write} file writes is reached. Try again tomorrow.${payLifts()}`)));
+      return out;
+    }
+    // What the paths held (the size change), one batch
+    const old = new Map<string, number>();
+    try {
+      const want = [...new Set(todo.map((i) => keys[i]!))];
+      const stmts = [];
+      for (let j = 0; j < want.length; j += 90) {
+        const part = want.slice(j, j + 90);
+        stmts.push(this.o.db.prepare(`SELECT key, size FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part));
+      }
+      for (const r of await this.o.db.batch<{ key: string; size: number }>(stmts)) for (const row of r.results || []) old.set(String(row.key), Number(row.size) || 0);
+    } catch (e) {
+      console.error("files: putMany read failed", String(e).slice(0, 200));
+      todo.forEach((i) => fail(i, new FilesError(503, "The files couldn't be stored right now. Try again.")));
+      return out;
+    }
+    const stored: number[] = [];
+    await pool(todo, async (i) => {
+      const x = items[i];
+      try {
+        const b = toBody(x.body, x.size);
+        await this.o.bucket.put(keys[i]!, b.value as any, { httpMetadata: { contentType: contentTypeFor(x.path, x.contentType, false) } });
+        out[i] = { path: x.path, ok: true, size: b.size, old: old.has(keys[i]!) ? old.get(keys[i]!)! : null };
+        stored.push(i);
+      } catch (e) {
+        fail(i, e);
+      }
+    });
+    if (!stored.length) return out;
+    // Their rows, one batch (the last put of a key wins)
+    const now = new Date().toISOString();
+    const rows = new Map<string, number>();
+    for (const i of stored) rows.set(keys[i]!, items[i].size);
+    const list = [...rows];
+    const stmts = [];
+    for (let j = 0; j < list.length; j += 20) {
+      const part = list.slice(j, j + 20);
+      stmts.push(
+        this.o.db
+          .prepare(
+            `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ${part.map(() => "(?, ?, ?, ?, ?)").join(", ")}
+             ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at`
+          )
+          .bind(...part.flatMap(([k, size]) => [k, this.o.companyId, size, newVer(), now]))
+      );
+    }
+    try {
+      await this.o.db.batch(stmts);
+    } catch (e) {
+      console.error("files: putMany rows not written (reconcileFileUsage corrects them)", String(e).slice(0, 200));
+    }
+    let delta = 0;
+    for (const [k, size] of rows) delta += size - (old.get(k) ?? 0);
+    this.sized(delta);
+    return out;
+  }
+
+  /** Which of these paths hold a file of the size given (bulk imports:
+   *  what is here already): their rows in one D1 batch, then R2's head of
+   *  each row of that size (its etag; a row without its file isn't held).
+   *  heads: R2 calls made. Throws when D1 fails. */
+  async held(items: { path: string; size: number }[], concurrency = 6): Promise<{ files: Map<string, { size: number; etag?: string }>; heads: number }> {
+    const files = new Map<string, { size: number; etag?: string }>();
+    const byKey = new Map<string, { path: string; size: number }>();
+    for (const x of items) {
+      try {
+        byKey.set(this.key(x.path), x);
+      } catch {}
+    }
+    const want = [...byKey.keys()];
+    if (!want.length) return { files, heads: 0 };
+    const stmts = [];
+    for (let j = 0; j < want.length; j += 90) {
+      const part = want.slice(j, j + 90);
+      stmts.push(this.o.db.prepare(`SELECT key, size FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part));
+    }
+    const same: string[] = [];
+    for (const r of await this.o.db.batch<{ key: string; size: number }>(stmts)) for (const row of r.results || []) if (Number(row.size) === byKey.get(String(row.key))?.size) same.push(String(row.key));
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.max(1, Math.min(concurrency, same.length)) }, async () => {
+        while (next < same.length) {
+          const key = same[next++];
+          const o = await this.o.bucket.head(key);
+          if (o) files.set(byKey.get(key)!.path, { size: o.size, ...(o.etag || o.httpEtag ? { etag: o.etag || o.httpEtag } : {}) });
+        }
+      })
+    );
+    return { files, heads: same.length };
   }
 
   /** Tell the billing of a size change (never fails the operation). */
