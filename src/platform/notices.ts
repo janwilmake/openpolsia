@@ -271,9 +271,12 @@ export function renderNotice(n: Pick<Draft, "subject" | "body">, r: Recipient): 
   return { subject, text, html: fill(mail.html, true), variant, unfilled: unfilled(`${subject}\n${text}`) };
 }
 
-/** What a send must confirm: the text as stored. */
-export async function noticeHash(n: Draft): Promise<string> {
-  return (await sha256Hex(JSON.stringify([n.subject, n.body, n.reply_to || "", n.terms_version || ""]))).slice(0, 16);
+/** What a send must confirm: the text as stored, and the pages of its
+ *  terms version as published (a version can be published again in place
+ *  until a send is claimed, terms-versions.ts: that needs a new dry run). */
+export async function noticeHash(db: D1Database, n: Draft): Promise<string> {
+  const v = n.terms_version ? await getVersion(db, n.terms_version) : null;
+  return (await sha256Hex(JSON.stringify([n.subject, n.body, n.reply_to || "", n.terms_version || "", v?.terms_hash || "", v?.privacy_hash || ""]))).slice(0, 16);
 }
 
 // ---------- Recipients ----------
@@ -386,7 +389,7 @@ export async function saveNotice(db: D1Database, b: Record<string, any>, by: str
     .bind(id, d.subject, d.body, d.reply_to, d.terms_version, iso, by, iso)
     .run();
   const notice = (await getNotice(db, id))!;
-  return { notice, hash: await noticeHash(notice) };
+  return { notice, hash: await noticeHash(db, notice) };
 }
 
 /** The dry run: who would get it (counts per brand and variant, and the
@@ -425,7 +428,7 @@ export async function dryRun(
   return {
     dryRun: true,
     ...(n.id ? { id: n.id } : {}),
-    hash: await noticeHash(n),
+    hash: await noticeHash(env.DB, n),
     recipients: recipients.length,
     perBrand,
     perVariant,
@@ -482,8 +485,8 @@ export async function sendNotice(
   if (!n) return { status: 404, body: { error: "No such notice" } };
   if (!env.RESEND_API_KEY) return { status: 400, body: { error: "RESEND_API_KEY isn't set" } };
   if (n.status === "paused") return { status: 409, body: { error: `Paused: ${n.pause_reason || "by the admin"}. Resume first.` } };
-  const hash = await noticeHash(n);
-  if (opts.confirm !== hash) return { status: 409, body: { error: "confirm: the hash from this notice's dry run (the text changed, or none was given)", hash } };
+  const hash = await noticeHash(env.DB, n);
+  if (opts.confirm !== hash) return { status: 409, body: { error: "confirm: the hash from this notice's dry run (the text or its terms version changed, or none was given)", hash } };
   if (await breakerTripped(env.DB)) return { status: 409, body: { error: "The email circuit breaker is tripped (GET /admin/api/app-mail): nothing goes out until it is reset" } };
   const reason = stopReason(n);
   if (reason) {

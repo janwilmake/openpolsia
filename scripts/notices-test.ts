@@ -414,9 +414,22 @@ await test("a notice: saved as a draft (checked), the dry run counts per brand a
   assert.equal(count(`SELECT COUNT(*) AS n FROM notice WHERE id <> 'terms-2027-02'`), 0);
 });
 
-await test("send: refused without the dry run's hash, with brackets left, or while the breaker is tripped", async () => {
+await test("send: refused without the dry run's hash, after its terms version was published again, with brackets left, or while the breaker is tripped", async () => {
   const r1 = await sendNotice(env, "terms-2027-02", { confirm: "nope" });
   assert.equal(r1.status, 409);
+  // The terms version published again in place after the dry run: the old hash is refused, a new dry run gives a new one
+  const version = { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", url: "/terms", note: "ads, the BV, prices" };
+  assert.ok("version" in (await publishVersion(env, { ...version, texts: { terms: "new terms, edited", privacy: "new privacy" } }, "test", NOW)));
+  const stale = await sendNotice(env, "terms-2027-02", { confirm: hash });
+  assert.equal(stale.status, 409);
+  assert.match(String(stale.body.error), /terms version changed/);
+  const fresh: any = await dryRun(env, (await DB.prepare(`SELECT * FROM notice WHERE id = 'terms-2027-02'`).first<any>())!);
+  assert.notEqual(fresh.hash, hash);
+  assert.equal(stale.body.hash, fresh.hash);
+  assert.equal(resend.length, 0);
+  // Back to the text the dry run saw: its hash holds again
+  assert.ok("version" in (await publishVersion(env, { ...version, texts: { terms: "new terms", privacy: "new privacy" } }, "test", NOW)));
+  assert.equal(((await dryRun(env, (await DB.prepare(`SELECT * FROM notice WHERE id = 'terms-2027-02'`).first<any>())!)) as any).hash, hash);
   main.prepare(`INSERT INTO app_mail_breaker (id, tripped_at, reason) VALUES (1, ?, 'test')`).run(iso(NOW));
   const r2 = await sendNotice(env, "terms-2027-02", { confirm: hash });
   assert.equal(r2.status, 409);
@@ -428,7 +441,7 @@ await test("send: refused without the dry run's hash, with brackets left, or whi
   const dNoKey: any = await dryRun({ ...env, OUTREACH_HASH_KEY: undefined }, { subject: "x", body: "y", reply_to: null, terms_version: null });
   assert.match(dNoKey.warning, /couldn't be checked/);
   await saveNotice(DB, { id: "brackets", subject: "x", body: "On [move date]." }, "test", NOW);
-  const bh = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'brackets'`).first<any>())!);
+  const bh = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'brackets'`).first<any>())!);
   const r3 = await sendNotice(env, "brackets", { confirm: bh });
   assert.equal(r3.status, 400);
   assert.match(String(r3.body.error), /Unfilled: \[move date\]/);
@@ -476,7 +489,7 @@ await test("a new account later: the next run sends to it only", async () => {
 
 await test("failures: a 5xx is tried again within a day with the same key, a 4xx always, at most 3 tries; a claim older than 23 hours never by itself", async () => {
   await saveNotice(DB, { id: "retry-test", subject: "x {{brand}}", body: "Hi {{first_name}}" }, "test", NOW);
-  const h = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'retry-test'`).first<any>())!);
+  const h = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'retry-test'`).first<any>())!);
   resend = [];
   answer = (b) => (b.to[0] === "bob@example.com" ? new Response(JSON.stringify({ message: "down" }), { status: 500 }) : b.to[0] === "cy@example.com" ? new Response(JSON.stringify({ message: "invalid" }), { status: 422 }) : Response.json({ id: "re_ok" }));
   const a = await sendNotice(env, "retry-test", { confirm: h, limit: 50 }, () => NOW);
@@ -520,7 +533,7 @@ await test("failures: a 5xx is tried again within a day with the same key, a 4xx
   assert.equal(stale.body.done, true);
   // Resend's rate limit twice: not a try of the email
   await saveNotice(DB, { id: "rate-test", subject: "x", body: "y" }, "test", NOW);
-  const rh = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'rate-test'`).first<any>())!);
+  const rh = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'rate-test'`).first<any>())!);
   answer = () => new Response(JSON.stringify({ message: "slow down" }), { status: 429, headers: { "retry-after": "1" } });
   const rl = await sendNotice(env, "rate-test", { confirm: rh }, () => NOW);
   assert.match(String(rl.body.stopped), /rate limit/);
@@ -535,7 +548,7 @@ await test("the stop: the webhook marks delivered and bounced rows; at 5 hard bo
   // Nine users more, so a spike notice has 15 sends
   for (let i = 0; i < 9; i++) user(`s${i}`, `s${i}@example.com`, "S", null, NOW);
   await saveNotice(DB, { id: "spike", subject: "x", body: "Hi" }, "test", NOW);
-  const h = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'spike'`).first<any>())!);
+  const h = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'spike'`).first<any>())!);
   let n = 0;
   answer = () => Response.json({ id: `re_spike_${++n}` });
   resend = [];
