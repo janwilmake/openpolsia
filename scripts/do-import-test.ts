@@ -403,7 +403,7 @@ await test("importAppData durable-object: without exportUrl the steps (the kit's
   try {
     const setup = (await t.c.apps.importAppData({ ...base, exportUrl: undefined })) as any;
     assert.equal(setup.class, "Room");
-    assert.match(setup.setup[0], /^In the old worker's repo: npm i firmkit-move\. Wire it in its entry file: import \{ withFirmkitMove, firmkitObject \} from "firmkit-move"; export default withFirmkitMove\(/);
+    assert.match(setup.setup[0], /^In the old worker's repo: npm i firmkit-move \(or without npm: curl -fsSL https:\/\/raw\.githubusercontent\.com\/janwilmake\/openpolsia\/main\/packages\/firmkit-move\/index\.js -o src\/firmkit-move\.js.*\)\. Wire it in its entry file: import \{ withFirmkitMove, firmkitObject \} from "firmkit-move"; export default withFirmkitMove\(/);
     assert.match(setup.setup[0], /firmkitObject\(this\.ctx, this\.env, request\) first in the fetch of class Room/);
     assert.ok(setup.setup.some((s: string) => /FIRMKIT_FREEZE/.test(s) && /onlyChanged/.test(s)));
     assert.match(setup.secrets, /uploadSecretLink \{"names"/);
@@ -1281,6 +1281,259 @@ await test("review4 T3: an object the app served keeps a mark of it: without its
     assert.match(r.failed?.[0]?.error || r.error || "", /has data that wasn't imported/, JSON.stringify(r));
     assert.equal(r.wiped, undefined);
     assert.equal((await t.room("name=lobby")).kv.own, 1, "the app's data is kept");
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+// ---------- Bulk jobs (import-jobs.ts): the alarm imports them all ----------
+
+const runJobs = async (apps: any, most = 100) => {
+  let steps = 0;
+  while (apps.importJobNextAt() !== null && steps < most) {
+    await apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    steps++;
+  }
+  return steps;
+};
+
+await test("importAppData durable-object bulk: by names, the alarm imports every object with all the checks; pages refused meanwhile; onlyChanged as a job; by Cloudflare's listing (ids with data), the tokens each to their own host", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  const ACCOUNT = "f".repeat(32);
+  const CF = "cf-scripts-read-token-123456";
+  const withKit = globalThis.fetch;
+  const seen: string[] = [];
+  let nsLookups = 0;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    const u = new URL(req.url);
+    if (u.hostname !== "api.cloudflare.com") {
+      // The kit's token, never Cloudflare's, to the old worker
+      if (u.origin === OLD) assert.ok(!JSON.stringify([...req.headers]).includes(CF));
+      return withKit(input, init);
+    }
+    seen.push(req.headers.get("authorization") || "");
+    if (u.pathname === `/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces`) {
+      nsLookups++;
+      return Response.json({ success: true, result: [{ id: "ns2", script: "rooms", class: "Room" }] });
+    }
+    if (u.pathname === `/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces/ns2/objects`) {
+      const first = !u.searchParams.get("cursor");
+      const ids = first ? ["a1", "a2"] : ["a3"];
+      return Response.json({
+        success: true,
+        result: [...ids.map((n) => ({ id: w.rooms.hexOf(n), hasStoredData: true })), ...(first ? [{ id: "9".repeat(64), hasStoredData: false }] : [])],
+        result_info: { cursor: first ? "c2" : "" }
+      });
+    }
+    return Response.json({ success: false, errors: [{ code: 7003, message: "no route" }] }, { status: 404 });
+  }) as typeof fetch;
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const names = Array.from({ length: 30 }, (_, i) => `room-${i}`);
+    for (const [i, n] of names.entries()) w.rooms.byName(n).storage.kv.set("n", i);
+    assert.match((await t.c.apps.importAppData({ ...base, bulk: true, objects: names, ids: ["1".repeat(64)] })).error as string, /leave ids out/);
+    const start = (await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any;
+    assert.equal(start.started, true, JSON.stringify(start));
+    assert.match((await t.c.apps.importAppData({ ...base, objects: ["room-1"] })).error as string, /A bulk import into rooms \(preview, ROOMS\) is running/);
+    await runJobs(t.c.apps);
+    let job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+    assert.deepEqual([job.status, job.done, job.listed, job.failed, job.kind], ["done", 30, 30, 0, "Durable Objects"], JSON.stringify(job));
+    assert.deepEqual((await t.room("name=room-7")).kv, { n: 7 });
+    // The final delta as a job: nothing changed but room-3
+    w.rooms.byName("room-3").storage.kv.set("n", 333);
+    await t.c.apps.importAppData({ ...base, bulk: true, objects: names, onlyChanged: true });
+    await runJobs(t.c.apps);
+    job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+    assert.deepEqual([job.status, job.done, job.unchanged], ["done", 1, 29], JSON.stringify(job));
+    assert.deepEqual((await t.room("name=room-3")).kv, { n: 333 });
+    // By the listing: without objects, Cloudflare's ids of objects with data
+    for (const n of ["a1", "a2", "a3"]) w.rooms.byName(n).storage.kv.set("from", n);
+    assert.match((await t.c.apps.importAppData({ ...base, bulk: true })).error as string, /give accountId/);
+    assert.match((await t.c.apps.importAppData({ ...base, bulk: true, accountId: ACCOUNT, script: "rooms" })).error as string, /No secret CLOUDFLARE_IMPORT_TOKEN.*Workers Scripts > Read/);
+    await t.secret("CLOUDFLARE_IMPORT_TOKEN", CF);
+    assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, accountId: ACCOUNT, script: "rooms" })) as any).started, true);
+    await runJobs(t.c.apps);
+    job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+    assert.deepEqual([job.status, job.done, job.listed, job.skipped], ["done", 3, 3, 1], JSON.stringify(job));
+    assert.equal(nsLookups, 1, "the namespace looked up once, kept for the next pages");
+    assert.ok(seen.length && seen.every((h) => h === `Bearer ${CF}`), "only Cloudflare's token to Cloudflare");
+    assert.ok(!JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]).includes(TOKEN.slice(0, 20)) && !JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]).includes(CF));
+  } finally {
+    globalThis.fetch = withKit;
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData durable-object bulk: the old worker unreachable is retried with a growing wait, then pauses the job; resumed, it goes on where it was", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const names = Array.from({ length: 6 }, (_, i) => `r${i}`);
+    for (const n of names) w.rooms.byName(n).storage.kv.set("x", n);
+    const withKit = globalThis.fetch;
+    let down = true;
+    globalThis.fetch = (async (input: any, init?: any) => (down && new URL(new Request(input, init).url).origin === OLD ? Promise.reject(new Error("connection refused")) : withKit(input, init))) as typeof fetch;
+    try {
+      await t.c.apps.importAppData({ ...base, bulk: true, objects: names });
+      const before = Date.now();
+      await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+      const next = t.c.apps.importJobNextAt()!;
+      assert.ok(next >= before + 1500, "a wait after an error");
+      for (let i = 0; i < 10; i++) await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+      const job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.equal(job.status, "paused");
+      assert.match(job.lastError, /didn't answer.*8 times in a row/);
+      down = false;
+      assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any).resumed, true);
+      await runJobs(t.c.apps);
+      const done = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([done.status, done.done], ["done", 6], JSON.stringify(done));
+      assert.deepEqual((await t.room("name=r5")).kv, { x: "r5" });
+    } finally {
+      globalThis.fetch = withKit;
+    }
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData durable-object bulk: the old worker failing mid-object keeps that object's place (saved, not emptied again); a cancelled job names the objects copied in part", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    // big: several export pages (6 MB of rows); small: one
+    const big = w.rooms.byName("big").storage;
+    big.sql.exec("CREATE TABLE blobs (b BLOB)");
+    big.sql.exec("INSERT INTO blobs " + GEN);
+    w.rooms.byName("small").storage.kv.set("x", 1);
+    const withKit = globalThis.fetch;
+    let pages = 0;
+    let down = false;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const req = new Request(input, init);
+      if (new URL(req.url).origin === OLD) {
+        const body = await req.clone().json().catch(() => ({}));
+        // Only big's requests fail (small finishes beside it)
+        if (down && body.name === "big") return Promise.reject(new Error("connection refused"));
+        if (body.name === "big" && body.op === "export" && body.cursor && ++pages === 2) {
+          down = true;
+          return Promise.reject(new Error("connection refused"));
+        }
+      }
+      return withKit(input, init);
+    }) as typeof fetch;
+    try {
+      const start = (await t.c.apps.importAppData({ ...base, bulk: true, objects: ["big", "small"] })) as any;
+      await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+      const row = [...t.c.sql.exec("SELECT state, last_error FROM app_import_job WHERE id = ?", start.job)][0] as any;
+      const state = JSON.parse(row.state);
+      assert.ok(state.doing["n:big"], `big keeps its place: ${row.state.slice(0, 200)}`);
+      assert.match(row.last_error, /didn't answer/);
+      const c = (await t.c.apps.importAppData({ app: "rooms", env: "preview", binding: "ROOMS", cancel: true })) as any;
+      assert.deepEqual(c.halfCopied, ["big"], JSON.stringify(c));
+      const job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.halfCopied], ["cancelled", ["big"]]);
+    } finally {
+      globalThis.fetch = withKit;
+    }
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData durable-object bulk: the company's storage full (the budget, #377) mid-job pauses it, no object counted as failed (one in progress is kept to do); lifted and resumed, every object comes", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  const month = new Date().toISOString().slice(0, 7);
+  const full = (on: boolean) => t.c.apps.usage.setStorageValue("storage_full", on ? month : "");
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const names = Array.from({ length: 12 }, (_, i) => `s${i}`);
+    for (const n of names) w.rooms.byName(n).storage.kv.set("x", n);
+    const withKit = globalThis.fetch;
+    let exports = 0;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const req = new Request(input, init);
+      if (new URL(req.url).origin === OLD) {
+        const body = await req.clone().json().catch(() => ({}));
+        // Storage turns full while the fifth object is being copied
+        if (body.op === "export" && ++exports === 5) full(true);
+      }
+      return withKit(input, init);
+    }) as typeof fetch;
+    try {
+      const start = (await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any;
+      assert.equal(start.started, true, JSON.stringify(start));
+      await runJobs(t.c.apps);
+      let job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.equal(job.status, "paused", JSON.stringify(job));
+      assert.match(job.lastError, /storage can't grow this month/);
+      assert.equal(job.failed, 0, "nothing counted as failed");
+      assert.ok(job.done < 12, JSON.stringify(job));
+      // Still full: a resume pauses again at once, nothing copied
+      assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any).resumed, true);
+      const before = job.done;
+      await runJobs(t.c.apps);
+      job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.done, job.failed], ["paused", before, 0], JSON.stringify(job));
+      assert.match(job.lastError, /Then resume: the same importAppData call with bulk: true/);
+      // Lifted (a top-up): resumed, the rest comes
+      full(false);
+      assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any).resumed, true);
+      await runJobs(t.c.apps);
+      job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.done, job.failed], ["done", 12, 0], JSON.stringify(job));
+      for (const n of names) assert.deepEqual((await t.room(`name=${n}`)).kv, { x: n });
+    } finally {
+      globalThis.fetch = withKit;
+    }
+  } finally {
+    full(false);
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData durable-object bulk: retryFailed takes every failed object of the job, a page at a time (more than one page)", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const names = Array.from({ length: 230 }, (_, i) => `f${i}`);
+    for (const n of names) w.rooms.byName(n).storage.kv.set("x", n);
+    const withKit = globalThis.fetch;
+    let broken = true;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const req = new Request(input, init);
+      if (broken && new URL(req.url).origin === OLD) {
+        // Each object's own error (500 with the kit's JSON): it fails, the run goes on
+        return Response.json({ ok: false, error: "nope" }, { status: 500, headers: { "x-firmkit-move-version": "1.2.0" } });
+      }
+      return withKit(input, init);
+    }) as typeof fetch;
+    try {
+      await t.c.apps.importAppData({ ...base, bulk: true, objects: names });
+      await runJobs(t.c.apps, 500);
+      let job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.failed], ["done-with-failures", 230], JSON.stringify(job).slice(0, 300));
+      broken = false;
+      const again = (await t.c.apps.importAppData({ app: "rooms", env: "preview", binding: "ROOMS", retryFailed: true })) as any;
+      assert.deepEqual([again.started, again.retrying], [true, 230], JSON.stringify(again));
+      await runJobs(t.c.apps, 500);
+      job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.done, job.failed, job.listed], ["done", 230, 0, 230], JSON.stringify(job).slice(0, 300));
+      assert.deepEqual((await t.room("name=f229")).kv, { x: "f229" });
+    } finally {
+      globalThis.fetch = withKit;
+    }
   } finally {
     w.restore();
     t.cleanup();

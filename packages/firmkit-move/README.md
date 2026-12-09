@@ -1,6 +1,6 @@
 # firmkit-move
 
-Moves an old Cloudflare Worker's Durable Object data and its own secrets to [Firmkit](https://firmkit.cc). Add it for the move, then remove it.
+Moves an old Cloudflare Worker's data and its own secrets to [Firmkit](https://firmkit.cc): its Durable Objects, and (1.2) its R2 buckets and KV namespaces through the worker's own bindings, so no Cloudflare API token is needed and no API rate limit applies. Add it for the move, then remove it.
 
 ## Steps
 
@@ -23,10 +23,21 @@ The order that works: on Firmkit, `deployApp` the worker's code first (with its 
    npm i firmkit-move
    ```
 
+   Without npm (a version that isn't published yet): the kit is one file without imports. Copy it into the worker and import it from there:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/janwilmake/openpolsia/main/packages/firmkit-move/index.js -o src/firmkit-move.js
+   # or from a local checkout: cp <openpolsia>/packages/firmkit-move/index.js src/firmkit-move.js
+   ```
+
+   Then import from `"./firmkit-move.js"` instead of `"firmkit-move"`.
+
    ```js
    import { withFirmkitMove, firmkitObject } from "firmkit-move";
    export default withFirmkitMove(app); // app: the worker's default export as before
    ```
+
+   R2 buckets and KV namespaces need nothing more: the kit reads them through the worker's bindings, by binding name.
 
    In each Durable Object class whose data moves, put this first in its `fetch` (add a `fetch` if the class has none; older classes use `this.state`):
 
@@ -45,7 +56,9 @@ The order that works: on Firmkit, `deployApp` the worker's code first (with its 
 
 4. List the objects before the first import: `importAppData {"from": "durable-object", "list": true, "accountId": "...", "script": "<the old worker's name>"}`. It needs a Cloudflare API token with **Account > Workers Scripts > Read**, set with `uploadSecretLink {"name": "CLOUDFLARE_IMPORT_TOKEN"}`. A token with only KV or R2 read access gets "Authentication error". The names in the code (`idFromName("main")`) can miss objects that were made another way, and `objects: [...]` alone copies only those.
 
-5. Import into the preview with `objects` (the names) or `ids` (from the list). Don't open or test the new app on Firmkit before its first import: what its constructor stores then makes the import need `"replace": true`. An import into production needs the app live: `promoteApp`, then the same import with `"env": "production"`.
+5. Import into the preview with `objects` (the names) or `ids` (from the list). Many objects (hundreds or thousands): add `"bulk": true` and Firmkit runs the import by itself to the end, also after the chat. Without `objects`, it lists the objects on Cloudflare (`accountId`, `script`, the token of step 4: a worker can't list its own Durable Objects). `importAppData {"app": "...", "status": true}` shows where it is. The final delta (step 6) can be a bulk job too.
+
+   R2 buckets and KV namespaces: `importAppData {"from": "move-kit", "binding": "<binding>", "exportUrl": "<the old worker>"}` starts a job that copies them through the worker's own binding. Objects the worker doesn't give right away are retried, never skipped. Objects that keep failing are listed, and `"retryFailed": true` copies them again. Don't open or test the new app on Firmkit before its first import: what its constructor stores then makes the import need `"replace": true`. An import into production needs the app live: `promoteApp`, then the same import with `"env": "production"`.
 
 6. The last changes:
    - `setupDomain` the domain to the app. In move mode the domain keeps reaching the old worker until its record changes, so it can stay the `exportUrl` until then.
@@ -57,6 +70,10 @@ The order that works: on Firmkit, `deployApp` the worker's code first (with its 
 7. After the switch: `npm rm firmkit-move`, undo the wiring, `echo y | npx wrangler secret delete FIRMKIT_EXPORT_TOKEN` (it has no `--force`), and delete `~/.firmkit-move-token`. On Firmkit, `deleteSecret` the token (and the Cloudflare token).
 
    **Deploying the old worker again** (to remove the kit, or to restore it): its wrangler config still lists the domain under `routes` or `custom_domains`, so a plain `npx wrangler deploy` takes the domain back from Firmkit. Deploy it with a config without `routes` and `custom_domains`, and with `workers_dev` set as needed (`true` to keep reaching it on workers.dev, else `false`).
+
+## R2 and KV (1.2)
+
+`POST /__firmkit/r2 {"binding": "MEDIA", "op": "list", "limit": 200, "cursor": "..."}` gives a page of keys, sizes and etags. `{"op": "get", "key": "..."}` streams one object's body, with its metadata in `x-firmkit-r2-object`; a deleted one gets 410. `POST /__firmkit/kv {"binding": "CACHE", "op": "list"}` gives a page of keys with expiration and metadata, and `{"op": "get", "keys": [...]}` gives up to 100 values in base64, a few MB per answer, with the rest named in `rest`. Same token as the export. A binding of another kind or name gets 400, naming the bindings the worker has.
 
 ## Secrets
 

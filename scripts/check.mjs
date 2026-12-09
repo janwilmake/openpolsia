@@ -20,6 +20,7 @@ const TESTS = {
   "app-build-survey": ["app-build-survey"], // not a check: deployApp over a folder of worker repos (OP_SURVEY_DIR), a table of what fails and why
   "app-wrangler": ["app-wrangler-test", "app-bindings-test", "app-queues-test", "do-import-test"], // a Cloudflare Worker repo as it is: wrangler assets, Durable Object bindings, vars, "redirect", IndexNow and the own domain; app-bindings-test: KV namespaces, R2 buckets on env.FILES, cron triggers; app-queues-test: queues (producers, consumers, retries, the dead-letter queue); do-import-test: the move kit on the old worker, Durable Object data and secrets moved here
   "app-queues": ["app-queues-test"], // also in app-wrangler
+  "app-bindings": ["app-bindings-test"], // KV, R2, wrangler crons, importAppData pages and bulk jobs; also in app-wrangler
   "do-import-workerd": ["do-import-workerd-test"], // the import's schema checks and MOVE_IMPORT_OP's phases in workerd itself (Miniflare, headless)
   "firmkit-move": ["packages/firmkit-move"], // the move kit's npm package, its own tests in workerd (Miniflare): the token, the export pages and types, the digest, the freeze, secrets only to Firmkit's sites
   "do-import": ["do-import-test"], // the move kit (packages/firmkit-move) run as the old worker; importAppData from "durable-object" (do-import.ts): names, ids, pages, the delta, the checks, the token, the freeze, the secrets' handoff, Cloudflare's listing; also in app-wrangler

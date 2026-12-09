@@ -15,11 +15,16 @@
 //
 // - from "durable-object": do-import.ts (the old worker runs the move kit,
 //   packages/firmkit-move, since Durable Object storage isn't readable from outside).
+// - from "move-kit" (bulk jobs, import-jobs.ts): R2 and KV through the old
+//   worker's own bindings, by the kit's r2 and kv routes (kit 1.2): no API
+//   token, no API rate limit (kitR2List, kitR2Get, importKvFromKit).
 //
 // Each answer has `cursor` while there is more: call again with it. Writes
 // go through the namespace's object (its write guard, limits and metering)
 // or ScopedFiles (the files' quota and daily limits); nothing is deleted.
-// This file has no platform imports beyond types, so tests can fake fetch.
+// No platform imports beyond the move kit's constants, so tests can fake fetch.
+
+import { MOVE_KIT_MAJOR, MOVE_KIT_STORE_MINOR, MOVE_KIT_VERSION_HEADER, moveKitStoreError } from "./move-kit";
 
 export const IMPORT_LIMITS = {
   /** KV keys per call (one list page of Cloudflare's API) */
@@ -51,6 +56,8 @@ export async function cfJson(url: string, token: string, init: RequestInit = {},
   } catch {}
   if (!res.ok || !j || j.success === false) {
     const msg = (j?.errors || []).map((e: any) => `${e.code}: ${e.message}`).join("; ") || `HTTP ${res.status}`;
+    // Busy or failing now: again later (a bulk job waits, never skips)
+    if (res.status === 429 || res.status >= 500) throw new RetryLater(`Cloudflare's API: ${msg.slice(0, 300)}`, retryAfterMs(res), res.status === 429);
     // Code 10000 ("Authentication error"): a token without the permission, whatever the status
     const refused = res.status === 401 || res.status === 403 || (Array.isArray(j?.errors) && j.errors.some((e: any) => e?.code === 10000));
     throw new ImportError(refused ?`Cloudflare refused the token (${msg}). It needs read access to this account's ${need ? need : url.includes("/r2/") ? "R2 (Workers R2 Storage Read)" : "KV (Workers KV Storage Read)"}.` : `Cloudflare's API: ${msg.slice(0, 300)}`);
@@ -147,7 +154,68 @@ export async function importKvFromFile(o: {
   return { imported: entries.length, skipped, cursor: end < list.length ? String(end) : null, total: list.length };
 }
 
-/** One page of a Cloudflare R2 bucket, each object streamed to `put`. */
+/** Cloudflare's REST API, a few requests a second at most (it allows
+ *  about 1,200 in 5 minutes for a user): bulk jobs on the token wait this
+ *  long between requests */
+export const CF_API_GAP_MS = 300;
+
+/** A failed object fetch that isn't the object's own fault: the page runs
+ *  again later (after afterMs), never skipped */
+export class RetryLater extends Error {
+  constructor(
+    message: string,
+    public afterMs = 0,
+    /** 429: the source is busy, not this object */
+    public busy = false
+  ) {
+    super(message);
+  }
+}
+
+/** Retry-After (seconds or a date) in ms, or 0 */
+export function retryAfterMs(res: Response): number {
+  const h = res.headers.get("retry-after");
+  if (!h) return 0;
+  const s = Number(h);
+  if (Number.isFinite(s)) return Math.max(0, Math.min(3600, s)) * 1000;
+  const at = Date.parse(h);
+  return Number.isFinite(at) ? Math.max(0, Math.min(3600_000, at - Date.now())) : 0;
+}
+
+/** One page of R2 keys and sizes from Cloudflare's REST API. */
+export async function r2RestList(o: { token: string; accountId: string; bucket: string; cursor?: string | null; perPage?: number }): Promise<{ objects: { key: string; size: number }[]; cursor: string | null }> {
+  const base = `${CF_API}/accounts/${o.accountId}/r2/buckets/${encodeURIComponent(o.bucket)}/objects`;
+  const page = await cfJson(`${base}?per_page=${o.perPage ?? IMPORT_LIMITS.r2Objects}${o.cursor ? `&cursor=${encodeURIComponent(o.cursor)}` : ""}`, o.token);
+  const objects: { key: string; size?: number | string }[] = Array.isArray(page.result) ? page.result : Array.isArray(page.result?.objects) ? page.result.objects : [];
+  const info = page.result_info || {};
+  const more = typeof info.cursor === "string" && info.cursor && info.is_truncated !== false && objects.length ? info.cursor : null;
+  return { objects: objects.map((x) => ({ key: String(x.key), size: Number(x.size) || 0 })), cursor: more };
+}
+
+/** One R2 object from Cloudflare's REST API: its body, "gone" (deleted
+ *  since the listing); a refused token throws ImportError; 429 and 5xx
+ *  throw RetryLater (the object is never skipped for those). */
+export async function r2RestGet(o: { token: string; accountId: string; bucket: string; key: string }): Promise<{ body: ReadableStream; size: number; contentType?: string } | "gone"> {
+  const url = `${CF_API}/accounts/${o.accountId}/r2/buckets/${encodeURIComponent(o.bucket)}/objects/${o.key.split("/").map(encodeURIComponent).join("/")}`;
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: { authorization: `Bearer ${o.token}` } });
+  } catch (e) {
+    throw new RetryLater(`Cloudflare's API didn't answer (${String((e as Error)?.message || e).slice(0, 120)}).`);
+  }
+  if (res.ok && res.body) return { body: res.body, size: Number(res.headers.get("content-length")) || 0, contentType: res.headers.get("content-type") || undefined };
+  res.body?.cancel().catch(() => {});
+  if (res.status === 404) return "gone";
+  if (res.status === 401 || res.status === 403) throw new ImportError(`Cloudflare refused the token (HTTP ${res.status}). It needs read access to this account's R2 (Workers R2 Storage Read).`);
+  if (res.status === 429) throw new RetryLater("Cloudflare's API is rate limiting (429).", retryAfterMs(res), true);
+  throw new RetryLater(`Cloudflare's API: HTTP ${res.status} for an object.`);
+}
+
+/** One page of a Cloudflare R2 bucket (importAppData without bulk), each
+ *  object streamed to `put`. An object that Cloudflare doesn't give (429,
+ *  5xx) stops the page with an error: the same cursor again copies it
+ *  (puts replace). Only an object's own error (deleted since the listing,
+ *  refused here) is listed in failed. */
 export async function importR2FromCloudflare(o: {
   token: string;
   accountId: string;
@@ -155,28 +223,190 @@ export async function importR2FromCloudflare(o: {
   cursor?: string;
   put: (key: string, body: ReadableStream, size: number, contentType: string | undefined) => Promise<void>;
 }): Promise<{ imported: number; bytes: number; failed: { key: string; error: string }[]; cursor: string | null }> {
-  const base = `${CF_API}/accounts/${o.accountId}/r2/buckets/${encodeURIComponent(o.bucket)}/objects`;
-  const page = await cfJson(`${base}?per_page=${IMPORT_LIMITS.r2Objects}${o.cursor ? `&cursor=${encodeURIComponent(o.cursor)}` : ""}`, o.token);
-  const objects: { key: string; size?: number | string }[] = Array.isArray(page.result) ? page.result : Array.isArray(page.result?.objects) ? page.result.objects : [];
+  const page = await r2RestList({ ...o, cursor: o.cursor });
   let imported = 0;
   let bytes = 0;
   const failed: { key: string; error: string }[] = [];
-  for (const obj of objects) {
-    const res = await fetch(`${base}/${obj.key.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${o.token}` } });
-    if (!res.ok || !res.body) {
-      failed.push({ key: obj.key, error: `HTTP ${res.status}` });
+  for (const obj of page.objects) {
+    let got;
+    try {
+      got = await r2RestGet({ ...o, key: obj.key });
+    } catch (e) {
+      if (e instanceof RetryLater) {
+        throw new ImportError(`${e.message} Nothing of this page is skipped: call again with the same cursor${o.cursor ? ` (${o.cursor})` : " (none)"} in a minute${imported ? ` (its first ${imported} objects are copied again, which is harmless)` : ""}.`);
+      }
+      throw e;
+    }
+    if (got === "gone") {
+      failed.push({ key: obj.key, error: "deleted since the listing" });
       continue;
     }
-    const size = Number(res.headers.get("content-length") ?? obj.size);
     try {
-      await o.put(obj.key, res.body, size, res.headers.get("content-type") || undefined);
+      await o.put(obj.key, got.body, got.size || obj.size, got.contentType);
       imported++;
-      bytes += size;
+      bytes += got.size || obj.size;
     } catch (e) {
+      got.body.cancel().catch(() => {});
       failed.push({ key: obj.key, error: String((e as Error)?.message || e).slice(0, 200) });
     }
   }
-  const info = page.result_info || {};
-  const next = typeof info.cursor === "string" && info.cursor && info.is_truncated !== false && objects.length ? info.cursor : null;
-  return { imported, bytes, failed, cursor: next };
+  return { imported, bytes, failed, cursor: page.cursor };
+}
+
+/** A bucket's object count and bytes (Cloudflare's usage endpoint), or
+ *  null when it doesn't tell: a bulk import's total, best effort. */
+export async function r2BucketUsage(o: { token: string; accountId: string; bucket: string }): Promise<{ objects: number; bytes: number } | null> {
+  try {
+    const j = await cfJson(`${CF_API}/accounts/${o.accountId}/r2/buckets/${encodeURIComponent(o.bucket)}/usage`, o.token);
+    const objects = Number(j.result?.objectCount);
+    const bytes = Number(j.result?.payloadSize);
+    return Number.isFinite(objects) && objects >= 0 ? { objects, bytes: Number.isFinite(bytes) && bytes >= 0 ? bytes : 0 } : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- The move kit's R2 and KV routes (kit 1.2, on the old worker) ----------
+
+/** The kit's JSON calls: answers within this long */
+const KIT_FETCH_MS = 30_000;
+
+/** One request to the kit's r2 or kv route on the old worker. Its own
+ *  failures: 404 (no kit, an older one, another token) and 400 (no such
+ *  binding) throw ImportError (the job pauses); unreachable, 429 and 5xx
+ *  throw RetryLater. The version must be 1.2 or later. */
+async function kitFetch(base: string, token: string, route: "r2" | "kv", body: Record<string, unknown>, stream = false): Promise<Response> {
+  const url = `${base}/__firmkit/${route}`;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(new Error(`no answer in ${KIT_FETCH_MS / 1000} s`)), KIT_FETCH_MS);
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body), redirect: "manual", signal: ctl.signal });
+  } catch (e) {
+    clearTimeout(timer);
+    throw new RetryLater(`The old worker didn't answer at ${url} (${String((e as Error)?.message || e).slice(0, 120)}).`);
+  }
+  // A streamed body has its own time; a JSON answer is read within the limit
+  if (stream) clearTimeout(timer);
+  else res = new Response(await res.arrayBuffer().finally(() => clearTimeout(timer)), res);
+  if (res.status === 404) {
+    res.body?.cancel().catch(() => {});
+    throw new ImportError(`${url} answered 404: the move kit (${MOVE_KIT_MAJOR}.${MOVE_KIT_STORE_MINOR} or later, for R2 and KV) isn't deployed there, or its FIRMKIT_EXPORT_TOKEN isn't the one here (or it expired).`);
+  }
+  if (res.status >= 300 && res.status < 400) throw new ImportError(`${url} redirects (${res.status}): give exportUrl the worker's own address.`);
+  if (res.status === 429 || res.status >= 502) {
+    res.body?.cancel().catch(() => {});
+    throw new RetryLater(`The old worker answered ${res.status}.`, retryAfterMs(res), res.status === 429);
+  }
+  const old = moveKitStoreError(res.headers.get(MOVE_KIT_VERSION_HEADER));
+  if (old) {
+    res.body?.cancel().catch(() => {});
+    throw new ImportError(old);
+  }
+  if (res.status === 400) {
+    let j: any = null;
+    try {
+      j = await res.json();
+    } catch {}
+    throw new ImportError(`The old worker: ${String(j?.error || "HTTP 400").slice(0, 300)}`);
+  }
+  return res;
+}
+
+async function kitJson(base: string, token: string, route: "r2" | "kv", body: Record<string, unknown>): Promise<any> {
+  const res = await kitFetch(base, token, route, body);
+  let j: any = null;
+  try {
+    j = await res.json();
+  } catch {}
+  if (!j || j.ok !== true) throw new RetryLater(`The old worker's ${route} ${String(body.op)}: ${String(j?.error || `HTTP ${res.status}`).slice(0, 300)}`);
+  return j;
+}
+
+/** One page of the old worker's R2 bucket (its binding), by the kit. */
+export async function kitR2List(o: { base: string; token: string; binding: string; cursor?: string | null; limit?: number }): Promise<{ objects: { key: string; size: number }[]; cursor: string | null }> {
+  const j = await kitJson(o.base, o.token, "r2", { binding: o.binding, op: "list", limit: o.limit ?? 200, cursor: o.cursor || undefined });
+  const objects = (Array.isArray(j.objects) ? j.objects : []).filter((x: any) => x && typeof x.key === "string" && x.key).map((x: any) => ({ key: x.key as string, size: Number(x.size) || 0 }));
+  return { objects, cursor: typeof j.cursor === "string" && j.cursor ? j.cursor : null };
+}
+
+/** One object of the old worker's R2 bucket, by the kit: its body
+ *  (streamed) and metadata, or "gone" (deleted since the listing). */
+export async function kitR2Get(o: { base: string; token: string; binding: string; key: string }): Promise<{ body: ReadableStream; size: number; contentType?: string; customMetadata?: Record<string, string> } | "gone"> {
+  const res = await kitFetch(o.base, o.token, "r2", { binding: o.binding, op: "get", key: o.key }, true);
+  if (res.status === 410) {
+    res.body?.cancel().catch(() => {});
+    return "gone";
+  }
+  if (res.status !== 200 || !res.body) {
+    let j: any = null;
+    try {
+      j = await res.json();
+    } catch {}
+    throw new RetryLater(`The old worker's R2 get: ${String(j?.error || `HTTP ${res.status}`).slice(0, 300)}`);
+  }
+  let meta: any = {};
+  try {
+    meta = JSON.parse(decodeURIComponent(res.headers.get("x-firmkit-r2-object") || "%7B%7D"));
+  } catch {}
+  const size = Number(res.headers.get("content-length") ?? meta.size) || 0;
+  const custom = meta.customMetadata && typeof meta.customMetadata === "object" ? meta.customMetadata : undefined;
+  return { body: res.body, size, contentType: typeof meta.httpMetadata?.contentType === "string" ? meta.httpMetadata.contentType : undefined, ...(custom && Object.keys(custom).length ? { customMetadata: custom } : {}) };
+}
+
+/** The kit's KV route answers for this binding (a job's first check). */
+export async function kitKvProbe(o: { base: string; token: string; binding: string }): Promise<void> {
+  await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "list", limit: 1 });
+}
+
+/** One page of the old worker's KV namespace (its binding), by the kit:
+ *  up to 1,000 keys with their values (bytes kept), metadata and
+ *  expiration, keys expiring within a minute left out; then written. */
+export async function importKvFromKit(o: { base: string; token: string; binding: string; cursor?: string | null; write: (entries: KvEntry[]) => Promise<void>; now?: number }): Promise<{ imported: number; skipped: number; cursor: string | null; calls: number }> {
+  const now = o.now ?? Math.floor(Date.now() / 1000);
+  let calls = 1;
+  const page = await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "list", cursor: o.cursor || undefined });
+  const keys: { name: string; expiration: number | null; metadata: unknown }[] = (Array.isArray(page.keys) ? page.keys : []).filter((k: any) => k && typeof k.name === "string");
+  let skipped = 0;
+  const live = keys.filter((k) => {
+    const ok = !(typeof k.expiration === "number" && k.expiration < now + 60);
+    if (!ok) skipped++;
+    return ok;
+  });
+  const byName = new Map(live.map((k) => [k.name, k]));
+  let imported = 0;
+  // Each answer's values written before the next is asked (a page's
+  // values together could be far more than an object's memory)
+  const write = async (entries: KvEntry[]) => {
+    for (let j = 0; j < entries.length; j += IMPORT_LIMITS.writeBatch) {
+      calls++;
+      await o.write(entries.slice(j, j + IMPORT_LIMITS.writeBatch));
+    }
+    imported += entries.length;
+  };
+  for (let i = 0; i < live.length; i += IMPORT_LIMITS.bulkKeys) {
+    let ask = live.slice(i, i + IMPORT_LIMITS.bulkKeys).map((k) => k.name);
+    // The kit answers a few MB at a time and names the rest
+    for (let rounds = 0; ask.length && rounds < 200; rounds++) {
+      calls++;
+      const j = await kitJson(o.base, o.token, "kv", { binding: o.binding, op: "get", keys: ask });
+      const entries: KvEntry[] = [];
+      for (const v of Array.isArray(j.values) ? j.values : []) {
+        const k = byName.get(v?.key);
+        if (!k) continue;
+        // Deleted since the listing
+        if (v.value === null || typeof v.value !== "string") {
+          skipped++;
+          continue;
+        }
+        const meta = v.metadata ?? k.metadata;
+        entries.push([k.name, Uint8Array.from(atob(v.value), (c) => c.charCodeAt(0)), typeof k.expiration === "number" ? k.expiration : null, meta === null || meta === undefined ? null : JSON.stringify(meta)]);
+      }
+      const rest: string[] = Array.isArray(j.rest) ? j.rest.filter((x: unknown) => typeof x === "string") : [];
+      if (rest.length >= ask.length) throw new RetryLater("The old worker's KV get gave no values.");
+      await write(entries);
+      ask = rest;
+    }
+  }
+  return { imported, skipped, cursor: typeof page.cursor === "string" && page.cursor ? page.cursor : null, calls };
 }

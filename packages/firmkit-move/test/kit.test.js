@@ -50,6 +50,14 @@ export class Plain extends DurableObject {
 export default withFirmkitMove({
   async fetch(request, env) {
     const u = new URL(request.url);
+    if (u.pathname === "/seed-store") {
+      const n = Number(u.searchParams.get("n") || 5);
+      for (let i = 0; i < n; i++) await env.MEDIA.put("docs/" + String(i).padStart(3, "0") + ".txt", "doc " + i);
+      await env.MEDIA.put("img/a b+é.bin", new Uint8Array([0, 1, 2, 255]), { httpMetadata: { contentType: "image/png", cacheControl: "max-age=60" }, customMetadata: { owner: "ann" } });
+      for (let i = 0; i < n; i++) await env.CACHE.put("k" + String(i).padStart(3, "0"), "v" + i);
+      await env.CACHE.put("bin", new Uint8Array([0, 200, 255]), { metadata: { m: 1 }, expiration: Math.floor(Date.now() / 1000) + 3600 });
+      return new Response("seeded");
+    }
     const room = u.searchParams.get("room");
     if (room && u.pathname === "/id") return new Response(env.ROOMS.idFromName(room).toString());
     if (room) return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch("http://room" + u.pathname + u.search, { method: "POST" });
@@ -62,7 +70,9 @@ async function oldWorker(vars = {}) {
   const links = [];
   const env = {
     ROOMS: { type: "durable-object", worker: "old", exportName: "Room" },
-    PLAIN: { type: "durable-object", worker: "old", exportName: "Plain" }
+    PLAIN: { type: "durable-object", worker: "old", exportName: "Plain" },
+    MEDIA: { type: "r2", name: "media" },
+    CACHE: { type: "kv" }
   };
   for (const [k, v] of Object.entries({ FIRMKIT_EXPORT_TOKEN: TOKEN, API_SECRET: "s3cret-value-123", OTHER_SECRET: "other-value-456", ...vars })) if (v !== undefined) env[k] = { type: "text", value: v };
   const mf = new Miniflare({
@@ -118,7 +128,7 @@ async function exportAll(w, ref, maxBytes = 10000) {
 const link = (origin, slug = "a".repeat(43)) => `${origin}/mcp/secret/opsl_${slug}`;
 
 test("the package: its exports, withFirmkitMove keeps the other handlers", async () => {
-  assert.equal(FIRMKIT_MOVE_VERSION, "1.1.0");
+  assert.equal(FIRMKIT_MOVE_VERSION, "1.2.0");
   assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, FIRMKIT_MOVE_VERSION, "the package's version is the kit's");
   assert.deepEqual([...FIRMKIT_ORIGINS], ["https://firmkit.cc", "https://openpolsia.com"]);
   assert.ok(Object.isFrozen(FIRMKIT_ORIGINS));
@@ -329,6 +339,61 @@ test("secrets: each value PUT to its link on Firmkit's own sites only, with the 
     const before = w.links.length;
     assert.equal((await w.kit("secrets", { secrets: secrets.slice(0, 1) }, "wrong")).status, 404);
     assert.equal(w.links.length, before);
+  } finally {
+    await w.dispose();
+  }
+});
+
+test("r2 (1.2): pages of keys, sizes and etags with a cursor; one object's body streamed with its metadata; a deleted one 410; a wrong binding named; the token as for export", async () => {
+  const w = await oldWorker();
+  try {
+    assert.equal(await (await w.call("/seed-store?n=5")).text(), "seeded");
+    const p1 = await w.kit("r2", { binding: "MEDIA", op: "list", limit: 4 });
+    assert.equal(p1.status, 200, JSON.stringify(p1.json));
+    assert.equal(p1.version, FIRMKIT_MOVE_VERSION);
+    assert.deepEqual(p1.json.objects.map((o) => [o.key, o.size]), [["docs/000.txt", 5], ["docs/001.txt", 5], ["docs/002.txt", 5], ["docs/003.txt", 5]]);
+    assert.ok(p1.json.objects.every((o) => typeof o.etag === "string" && o.etag && typeof o.uploaded === "number"));
+    assert.ok(p1.json.cursor);
+    const p2 = await w.kit("r2", { binding: "MEDIA", op: "list", limit: 4, cursor: p1.json.cursor });
+    assert.deepEqual(p2.json.objects.map((o) => o.key), ["docs/004.txt", "img/a b+é.bin"]);
+    assert.equal(p2.json.cursor, null);
+    const res = await w.call("/__firmkit/r2", { method: "POST", headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ binding: "MEDIA", op: "get", key: "img/a b+é.bin" }) });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-firmkit-move-version"), FIRMKIT_MOVE_VERSION);
+    assert.equal(res.headers.get("content-length"), "4");
+    const meta = JSON.parse(decodeURIComponent(res.headers.get("x-firmkit-r2-object")));
+    assert.deepEqual([meta.key, meta.size, meta.httpMetadata.contentType, meta.httpMetadata.cacheControl, meta.customMetadata.owner], ["img/a b+é.bin", 4, "image/png", "max-age=60", "ann"]);
+    assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], [0, 1, 2, 255]);
+    const gone = await w.kit("r2", { binding: "MEDIA", op: "get", key: "nope" });
+    assert.deepEqual([gone.status, gone.json.gone], [410, true]);
+    const bad = await w.kit("r2", { binding: "CACHE", op: "list" });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.error, /No R2 bucket binding "CACHE" in this worker\. It has: MEDIA\./);
+    assert.equal((await w.kit("r2", { binding: "MEDIA", op: "list" }, "wrong")).status, 404);
+  } finally {
+    await w.dispose();
+  }
+});
+
+test("kv (1.2): pages of keys with expiration and metadata; values base64 (bytes kept), the rest named past the answer's size; a wrong binding named", async () => {
+  const w = await oldWorker();
+  try {
+    await w.call("/seed-store?n=5");
+    const l = await w.kit("kv", { binding: "CACHE", op: "list" });
+    assert.equal(l.status, 200, JSON.stringify(l.json));
+    assert.deepEqual(l.json.keys.map((k) => k.name), ["bin", "k000", "k001", "k002", "k003", "k004"]);
+    assert.deepEqual(l.json.keys[0].metadata, { m: 1 });
+    assert.ok(l.json.keys[0].expiration > Date.now() / 1000);
+    assert.equal(l.json.cursor, null);
+    const g = await w.kit("kv", { binding: "CACHE", op: "get", keys: ["bin", "k004", "missing"] });
+    assert.deepEqual(g.json.rest, []);
+    const byKey = Object.fromEntries(g.json.values.map((v) => [v.key, v]));
+    assert.deepEqual([...Buffer.from(byKey.bin.value, "base64")], [0, 200, 255]);
+    assert.deepEqual(byKey.bin.metadata, { m: 1 });
+    assert.equal(Buffer.from(byKey.k004.value, "base64").toString(), "v4");
+    assert.equal(byKey.missing.value, null);
+    const bad = await w.kit("kv", { binding: "MEDIA", op: "list" });
+    assert.match(bad.json.error, /No KV namespace binding "MEDIA" in this worker\. It has: CACHE\./);
   } finally {
     await w.dispose();
   }
