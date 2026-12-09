@@ -419,8 +419,22 @@ const STOP_PER_RUN = 500;
 /** Databases of apps' Durable Objects: APP_OBJECT_LIMITS (app-serve.ts). */
 export { APP_OBJECT_LIMITS } from "./app-serve";
 
-const OUTBOUND_TIMEOUT_MS = 10_000;
-const OUTBOUND_MAX_BODY = 1024 * 1024;
+/** An app's fetch() through AppGateway behaves like a Worker's subrequest
+ *  (developers.cloudflare.com/workers/platform/limits/):
+ *  - No time limit of ours: Cloudflare sets none on a subrequest ("no set
+ *    time limit on individual subrequests"), so a 30 s or 2 minute AI call
+ *    just works. What ends a hung one is what ends it on Workers: the app's
+ *    own invocation ending (a visitor gone, a cron or queue run or alarm
+ *    stopped after its 15 minutes) cancels the gateway call with it, and
+ *    the gateway's wall time costs nothing (Workers bill CPU).
+ *  - The request body streams through, up to maxBodyBytes: 100 MiB,
+ *    Cloudflare's cap on an outbound body from a Durable Object (where
+ *    most app code runs), and the request body limit of a Free or Pro zone.
+ *    The gateway is called over a binding, not through a zone, so that
+ *    limit wouldn't apply by itself. A declared Content-Length over it is
+ *    refused up front; a chunked body is counted while it streams.
+ *  - The response streams back as it comes, of any size. */
+export const OUTBOUND_LIMITS = { maxBodyBytes: 100 * 1024 * 1024 };
 /** At most one app_failed metric per app and environment per minute. */
 const FAILURE_RECORD_INTERVAL_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
@@ -633,9 +647,10 @@ export function outboundBlockReason(raw: string): string | null {
 /**
  * Every fetch() of an app arrives here (globalOutbound). Only public https
  * hosts, a daily number of fetches per company, a request body of at most
- * 1 MB, a 10 second timeout, and redirects are handed back to the app (so
- * each hop is checked again). How many fetches one request may make is the
- * app's subRequests limit.
+ * 100 MiB (streamed), no timeout of ours (OUTBOUND_LIMITS: like a Worker's
+ * subrequest), and redirects are handed back to the app (so each hop is
+ * checked again). How many fetches one request may make is the app's
+ * subRequests limit.
  */
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
   async fetch(request: Request): Promise<Response> {
@@ -726,16 +741,35 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     }
     // Metered for the company's monthly budget (usage.ts), in batches to D1
     usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));
-    let body: ArrayBuffer | undefined;
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      if (Number(request.headers.get("content-length") || 0) > OUTBOUND_MAX_BODY) {
-        log("too_large");
-        return new Response("Blocked by OpenPolsia: request body over 1 MB.", { status: 413 });
-      }
-      body = await request.arrayBuffer();
-      if (body.byteLength > OUTBOUND_MAX_BODY) {
-        log("too_large");
-        return new Response("Blocked by OpenPolsia: request body over 1 MB.", { status: 413 });
+    // The body streams through (OUTBOUND_LIMITS), never held here
+    const max = OUTBOUND_LIMITS.maxBodyBytes;
+    const tooLarge = () => {
+      log("too_large");
+      return new Response(`Blocked by OpenPolsia: request body over ${max / 1024 / 1024} MB.`, { status: 413 });
+    };
+    let body: ReadableStream<Uint8Array> | null = null;
+    let overCap = false;
+    if (request.method !== "GET" && request.method !== "HEAD" && request.body) {
+      const declared = request.headers.get("content-length");
+      if (declared !== null && Number(declared) > max) return tooLarge();
+      if (declared !== null && Number.isFinite(Number(declared))) {
+        // Its length is known and held to: passed on as it is (it stays a
+        // fixed-length body, not chunked)
+        body = request.body;
+      } else {
+        // Chunked: counted on the way, cut past the cap
+        let sent = 0;
+        body = request.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, ctl) {
+              sent += chunk.byteLength;
+              if (sent > max) {
+                overCap = true;
+                ctl.error(new Error(`request body over ${max / 1024 / 1024} MB`));
+              } else ctl.enqueue(chunk);
+            }
+          })
+        );
       }
     }
     try {
@@ -744,11 +778,13 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
         headers: request.headers,
         body,
         redirect: "manual",
-        signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS)
-      });
+        // A streamed body (required by Node's fetch, accepted by workerd's)
+        ...(body ? { duplex: "half" } : {})
+      } as RequestInit);
       log(res.status);
       return res;
     } catch (e) {
+      if (overCap) return tooLarge();
       log("error");
       return new Response(`Request failed: ${String((e as Error)?.message || e).slice(0, 200)}`, { status: 502 });
     }
