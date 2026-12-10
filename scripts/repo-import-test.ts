@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { TRASH_SQL, DOCUMENT_TRASH, trashRow, type DeleteBudget } from "../src/platform/trash";
@@ -537,6 +537,41 @@ await test("repoPushLink: a write URL for git push; the pages follow the push, c
   assert.equal([...sql.exec("SELECT content FROM document WHERE title = 'apps/text/pushed.md'")].map((d: any) => d.content).join(), "from git\n");
   assert.equal(rowOf(sql, "text").docs_commit, pushed);
   assert.equal(out(artDir(companyId, "text"), ["rev-parse", "main"]), pushed);
+});
+
+await test("listRepos shows the last commit of a git push into a new repo (refreshRepos), and fills it in for a repo whose head was never read", async () => {
+  const { ctx, sql, companyId } = company();
+  assert.ok(!isErr(await createRepo(ctx, { name: "pushed", folder: "apps/pushed" })));
+  assert.ok(!isErr(await pushLink(ctx, { repo: "pushed" })));
+  const work = join(ROOT, "list-" + companyId);
+  git(ROOT, ["clone", "-q", artDir(companyId, "pushed"), work]);
+  writeFileSync(join(work, "index.html"), "<h1>Hi</h1>\n");
+  git(work, ["add", "-A"]);
+  git(work, ["commit", "-q", "-m", "First push"]);
+  git(work, ["push", "-q", "origin", "HEAD:main"]);
+  const pushed = out(work, ["rev-parse", "HEAD"]);
+  assert.equal(listRepos(sql)[0].last_commit, null, "nothing read the branch yet");
+  await refreshRepos(ctx);
+  const r = listRepos(sql).find((x) => x.name === "pushed")!;
+  assert.equal(r.last_commit, pushed);
+  assert.equal(r.last_message, "First push");
+  assert.ok(r.last_commit_at);
+  // The repos page's list reads it the same way (the MCP tool: mcp-dashboard.ts)
+  const page = await handleRepoHostRoute(ctx, new Request("https://do/repos-host/list", { headers: { "x-repos-owner": "1" } }), new URL("https://do/repos-host/list"));
+  assert.equal(((await page.json()) as any).repos[0].last_commit, pushed);
+
+  // Backfill: a row from before, pushed to with no push link on record and never read back
+  assert.ok(!isErr(await createRepo(ctx, { name: "old", folder: "apps/old" })));
+  const oldWork = join(ROOT, "list-old-" + companyId);
+  git(ROOT, ["clone", "-q", artDir(companyId, "old"), oldWork]);
+  writeFileSync(join(oldWork, "a.txt"), "a\n");
+  git(oldWork, ["add", "-A"]);
+  git(oldWork, ["commit", "-q", "-m", "Old push"]);
+  git(oldWork, ["push", "-q", "origin", "HEAD:main"]);
+  assert.equal(rowOf(sql, "old").push_until, null);
+  assert.equal(rowOf(sql, "old").last_commit, null);
+  await refreshRepos(ctx);
+  assert.equal(rowOf(sql, "old").last_commit, out(oldWork, ["rev-parse", "HEAD"]));
 });
 
 await test("commitFolder after a git push: git's changes and the documents' edits merge; a file changed on both sides refuses and names the safe way out", async () => {

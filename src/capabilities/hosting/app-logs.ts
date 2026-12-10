@@ -403,6 +403,19 @@ export interface AppLogRow {
   text: string;
 }
 
+/** Text as appLogs' search compares it: what the AI was shown (the level
+ *  label, then the text as wrapUntrusted gives it: NFKC, so a masked query
+ *  value's "…" reads "...", invisible characters gone), lowercased for any
+ *  script, whitespace runs as one space (the padded label, line breaks). */
+export function foldForSearch(text: string): string {
+  return String(text ?? "")
+    .normalize("NFKC")
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** Lines of one app environment, newest first. */
 export function readAppLogs(sql: LogSql, q: AppLogQuery): AppLogRow[] {
   const where = ["app = ?", "env = ?"];
@@ -412,13 +425,23 @@ export function readAppLogs(sql: LogSql, q: AppLogQuery): AppLogRow[] {
     args.push(Math.round(q.since));
   }
   if (q.level === "error") where.push("(level IN ('error', 'exception') OR (level = 'request' AND status >= 500))");
-  const search = String(q.search ?? "").trim().slice(0, 200);
-  if (search) {
-    where.push("instr(lower(text), lower(?)) > 0");
-    args.push(search);
-  }
   const limit = Math.max(1, Math.min(200, Math.floor(Number(q.limit) || 50)));
-  return (sql.exec(`SELECT at, level, status, text FROM app_log WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`, ...args, limit).toArray() as any[]).map((r) => ({
+  const search = foldForSearch(String(q.search ?? "").slice(0, 200));
+  let rows: any[];
+  if (search) {
+    // Matched in code against the line as appLogs shows it (see
+    // foldForSearch), over the same lines as without search (at most
+    // linesPerEnv per app environment), newest first until `limit` match
+    rows = [];
+    for (const r of sql.exec(`SELECT at, level, status, text FROM app_log WHERE ${where.join(" AND ")} ORDER BY id DESC`, ...args)) {
+      if (!foldForSearch(`${r.level} ${r.text}`).includes(search)) continue;
+      rows.push(r);
+      if (rows.length >= limit) break;
+    }
+  } else {
+    rows = sql.exec(`SELECT at, level, status, text FROM app_log WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`, ...args, limit).toArray();
+  }
+  return rows.map((r) => ({
     at: new Date(Number(r.at)).toISOString(),
     level: r.level as AppLogLevel,
     status: r.status === null || r.status === undefined ? null : Number(r.status),

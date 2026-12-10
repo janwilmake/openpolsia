@@ -1268,6 +1268,33 @@ async function syncIfPushed(ctx: RepoCtx, name: string): Promise<RepoRow | undef
   }
 }
 
+/** Repos refreshRepos reads at most per call (each is one log read) */
+const REFRESH_MAX = 20;
+/** Repos with no last commit whose branch was read once by this DO */
+const checkedEmpty = new Set<string>();
+
+/** Before listing repos (listRepos, the repos page): the branch head of
+ *  every repo git may have moved without a commitFolder: a push link in
+ *  use (syncIfPushed), or no last commit yet, read once per DO start (a
+ *  push or an import whose read-back failed, from before push links kept
+ *  push_until). commitFolder and syncRow are what set last_commit; this
+ *  is the lazy fill for what came in by git. */
+export async function refreshRepos(ctx: RepoCtx): Promise<void> {
+  if (!ctx.artifacts) return;
+  const rows = [...ctx.sql.exec("SELECT name, artifact_name, last_commit, push_until FROM repo WHERE push_until IS NOT NULL OR last_commit IS NULL ORDER BY created_at ASC")] as RepoRow[];
+  // A repo under its lock (an import, a commit) is skipped: that reads it back itself
+  const due = rows.filter((r) => !locks.has(r.artifact_name) && (r.push_until || !checkedEmpty.has(r.artifact_name))).slice(0, REFRESH_MAX);
+  await Promise.all(
+    due.map((r) =>
+      serialized(r.artifact_name, async () => {
+        if (r.push_until) return syncIfPushed(ctx, r.name);
+        await syncRow(ctx, r.name);
+        checkedEmpty.add(r.artifact_name);
+      }).catch((e) => console.log("repo sync failed", errText(e)))
+    )
+  );
+}
+
 /** For the pages and repoHistory: the row, after syncIfPushed. */
 async function freshRow(ctx: RepoCtx, row: RepoRow): Promise<RepoRow> {
   if (!row.push_until) return row;
@@ -2193,7 +2220,10 @@ export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: U
   const route = url.pathname.slice("/repos-host/".length);
   const notFound = () => Response.json({ error: "Not found" }, { status: 404 });
   const body = async () => (await request.json<Record<string, unknown>>().catch(() => ({}))) as Record<string, unknown>;
-  if (route === "list" && request.method === "GET") return Response.json({ repos: hostRepoList(sql, owner) });
+  if (route === "list" && request.method === "GET") {
+    await refreshRepos(ctx);
+    return Response.json({ repos: hostRepoList(sql, owner) });
+  }
   const q = (k: string) => url.searchParams.get(k) || "";
   if (route === "repo" && request.method === "GET") {
     const page = await hostRepoPage(ctx, q("name"), owner, q("path"));

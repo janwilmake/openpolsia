@@ -1306,8 +1306,11 @@ await test("Delete repository: an admin, with its name typed; gone everywhere af
   assert.equal((await del({ confirmName: "open" })).status, 404, "a second delete: not found");
   // Its history isn't served from memory to a new repo with the same name
   sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, files, public) VALUES ('open', 'c1--open', '', '', '2026-11-30', ?, '{}', 1)", "b".repeat(40));
+  // (The list pages above read the "empty" repo's branch: refreshRepos)
+  const before = fa.calls.log;
   await site(env, "/repo/acme/open");
-  assert.equal(fa.calls.log, logs + 1, "history read again");
+  assert.ok(before >= logs);
+  assert.equal(fa.calls.log, before + 1, "history read again");
 
   // The AI deletes repos only into the trash (scripts/trash-test.ts)
   assert.deepEqual(Object.keys(repoTools(ctx) as any).filter((k) => /delete|remove/i.test(k)), ["deleteRepo"], "its one delete tool");

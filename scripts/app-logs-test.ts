@@ -267,6 +267,35 @@ await test("readAppLogs: newest first, error level, since, search, limit", () =>
   assert.ok(typeof parseSince("yesterday-ish", now) === "object");
 });
 
+await test("readAppLogs search: finds what appLogs showed (console, request and exception lines), any case, past the first page", () => {
+  const { sql } = logDb();
+  const b = new AppLogBuffer();
+  const t0 = Date.parse("2026-11-30T10:00:00Z");
+  const req = requestLogText("GET", "https://a.example/api/Subscribe?email=x@y.z&ref=abc", 200, 12);
+  b.add({ app: "a", env: "production", at: t0, level: "log", text: "subscribe: Ünïcode Straße\nsecond line" });
+  b.add({ app: "a", env: "production", at: t0 + 1, level: "request", status: 200, text: req });
+  b.add({ app: "a", env: "production", at: t0 + 2, level: "exception", text: "TypeError: Invalid URL: favicon.ico\n    at getResponse (index.js:850:26)" });
+  // Newer lines that don't match: more than one page of `limit`
+  for (let i = 0; i < 300; i++) b.add({ app: "a", env: "production", at: t0 + 10 + i, level: "log", text: `tick ${i}` });
+  b.flush(sql as any, t0 + 60_000);
+  const find = (search: string, limit = 50) => readAppLogs(sql as any, { app: "a", env: "production", search, limit }).map((r) => r.level);
+  // The request line as appLogs shows it (wrapUntrusted makes "…" "...")
+  const shownReq = formatLogLines([{ at: new Date(t0).toISOString(), level: "request", status: 200, text: req }]).normalize("NFKC");
+  assert.ok(shownReq.includes("email=...&ref=..."), shownReq);
+  assert.deepEqual(find("email=...&ref=..."), ["request"], "the masked query as it was shown");
+  assert.deepEqual(find("email=…"), ["request"], "and as it is stored");
+  assert.deepEqual(find("SUBSCRIBE"), ["request", "log"], "any case, in the URL and the message");
+  assert.deepEqual(find("REQUEST GET /api/subscribe"), ["request"], "the level label as shown (its padding is one space)");
+  assert.deepEqual(find("ünïcode strasse".replace("ss", "ß")), ["log"], "non-ASCII case");
+  assert.deepEqual(find("invalid url: FAVICON"), ["exception"]);
+  assert.deepEqual(find("getResponse (index.js"), ["exception"], "the stack");
+  assert.deepEqual(find("straße second"), ["log"], "across a line break");
+  assert.deepEqual(find("subscribe", 1), ["request"], "limit: the newest matches");
+  assert.deepEqual(find("nothing like it"), []);
+  assert.equal(readAppLogs(sql as any, { app: "a", env: "production", search: "subscribe", since: t0 + 1 }).length, 1, "since still applies");
+  assert.equal(readAppLogs(sql as any, { app: "a", env: "production", search: "subscribe", level: "error" }).length, 0, "level still applies");
+});
+
 // ---------- The wrappers, really running, through CompanyApps ----------
 
 await test("plain app: console lines and a request line, response unchanged", async () => {
