@@ -18,9 +18,13 @@
 // political ads in the EU, its countries. Performance Max (spec.automated,
 // the default for small budgets): Maximize conversions, one asset group
 // with the approved texts, images and logo, keywords as search themes, and
-// Google's own text, landing pages and image edits opted out. Search: an
-// ad group with phrase keywords and a responsive search ad (Maximize
-// clicks). validate() sends the same Mutate with validateOnly.
+// Google's own text, landing pages and image edits opted out. Its headlines
+// and descriptions are text assets made in a request of their own just
+// before (Google counts no headline made in the same request: "Headline
+// asset for a valid asset group is not enough"). Search: an ad group with
+// phrase keywords and a responsive search ad (Maximize clicks). validate()
+// sends the same Mutate with validateOnly (for Performance Max after making
+// those text assets: they never serve or cost anything on their own).
 // Google shows the advertiser's verified name on ads (advertiser
 // verification, in the Ads UI; no API).
 import type { AdNetwork, AdsEnv, AdExt, AdCampaignInput, AdImage, AdImageRef } from "./ad-network";
@@ -117,8 +121,21 @@ const idOf = (v: string) => {
  *  images stay (the card says so). */
 const PMAX_OPT_OUT = ["TEXT_ASSET_AUTOMATION", "FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION", "GENERATE_IMAGE_ENHANCEMENT", "GENERATE_ENHANCED_YOUTUBE_VIDEOS"];
 
-/** The campaign as one atomic Mutate (temporary ids): Search, or Performance Max when the spec is automated. */
-async function operations(cid: string, c: AdCampaignInput, image: (ref?: AdImageRef) => Promise<AdImage | null>): Promise<any[]> {
+/** Performance Max's headlines and descriptions as text assets, made before its Mutate: Google
+ *  doesn't count headlines made in the same request as the asset group (its own example makes
+ *  these "repeated assets" first). Text to the asset's resource name. */
+async function textAssets(env: AdsEnv, cid: string, c: AdCampaignInput): Promise<Map<string, string>> {
+  if (!c.spec.automated) return new Map();
+  const list = [...new Set([...c.spec.headlines, ...c.spec.descriptions])];
+  const r = await gads(env, `customers/${cid}/assets:mutate`, { operations: list.map((text) => ({ create: { textAsset: { text } } })) });
+  const names: string[] = (r?.results || []).map((x: any) => String(x?.resourceName || ""));
+  if (names.length !== list.length || names.some((n) => !new RegExp(`^customers/${cid}/assets/\\d+$`).test(n))) throw new Error("Google Ads: the text assets didn't come back");
+  return new Map(list.map((t, i) => [t, names[i]]));
+}
+
+/** The campaign as one atomic Mutate (temporary ids): Search, or Performance Max when the spec is
+ *  automated (made: its headlines and descriptions, made before: textAssets). */
+async function operations(cid: string, c: AdCampaignInput, image: (ref?: AdImageRef) => Promise<AdImage | null>, made = new Map<string, string>()): Promise<any[]> {
   const rn = (kind: string, n: number) => `customers/${cid}/${kind}/-${n}`;
   const name = `fk:${c.companySlug} ${c.name} ${c.id}`.slice(0, 255);
   const geos = c.spec.countries.map(googleCountryId);
@@ -184,8 +201,8 @@ async function operations(cid: string, c: AdCampaignInput, image: (ref?: AdImage
   ];
   let n = 10;
   const link = (asset: string, fieldType: string) => ops.push({ assetGroupAssetOperation: { create: { assetGroup: group, asset, fieldType } } });
-  // One text asset per text, linked as each field it is used for
-  const texts = new Map<string, string>();
+  // One text asset per text, linked as each field it is used for (headlines and descriptions made before)
+  const texts = new Map<string, string>(made);
   const text = (t: string, fieldType: string) => {
     let a = texts.get(t);
     if (!a) {
@@ -268,7 +285,7 @@ export const googleAds: AdNetwork = {
   async create(env, account, c, ext, _save, image) {
     if (ext.campaign) return { ext, notes: [] };
     const cid = customerOf(ext, account);
-    const r = await gads(env, `customers/${cid}/googleAds:mutate`, { mutateOperations: await operations(cid, c, image) });
+    const r = await gads(env, `customers/${cid}/googleAds:mutate`, { mutateOperations: await operations(cid, c, image, await textAssets(env, cid, c)) });
     const res: any[] = r?.mutateOperationResponses || [];
     const pick = (k: string) => String(res.find((x) => x?.[k])?.[k]?.resourceName || "").split("/").pop() || "";
     const campaign = pick("campaignResult");
@@ -283,10 +300,10 @@ export const googleAds: AdNetwork = {
     };
   },
   async validate(env, account, c, image) {
-    // validateOnly: Google checks every operation and makes nothing
+    // validateOnly: Google checks every operation and makes nothing (Performance Max: only its text assets, made first)
     const cid = customerOf({}, account);
     try {
-      await gads(env, `customers/${cid}/googleAds:mutate`, { mutateOperations: await operations(cid, c, image), validateOnly: true });
+      await gads(env, `customers/${cid}/googleAds:mutate`, { mutateOperations: await operations(cid, c, image, await textAssets(env, cid, c)), validateOnly: true });
       return null;
     } catch (e) {
       return String((e as Error)?.message || e);
