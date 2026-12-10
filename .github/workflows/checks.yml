@@ -50,7 +50,7 @@ jobs:
             const sets = [...tests.matchAll(/^\s+"?([a-z-]+)"?:/gm)].map((m) => m[1]);
             const wf = fs.readFileSync(".github/workflows/checks.yml", "utf8");
             const here = new Set([...wf.matchAll(/^\s+sets: (.+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/)));
-            const out = ["domains", "social", "social-team", "seo", "outreach", "payments-reminder", "pricing", "app-build-survey", "app-queues", "app-bindings", "do-import", "app-d1", "call-app"];
+            const out = ["domains", "social", "social-team", "seo", "outreach", "payments-reminder", "pricing", "app-build-survey", "queue-sim", "app-queues", "app-bindings", "do-import", "app-d1", "call-app"];
             const missing = sets.filter((s) => !here.has(s) && !out.includes(s));
             if (missing.length) { console.error("Not in .github/workflows/checks.yml: " + missing.join(", ")); process.exit(1); }
           '

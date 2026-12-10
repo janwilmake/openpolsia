@@ -608,5 +608,66 @@
       "wrapper": "00da2c789f80c42a11930a360d647a4dc7355e27a158bc6c7c9c8fab2356623b",
       "helper": null
     }
+  },
+  "r28": {
+    "helper": {
+      "compatibilityDate": "2026-11-01",
+      "mainModule": "__openpolsia_main.js",
+      "modules": [
+        "about/index.html text",
+        "app.js js",
+        "data.json json",
+        "index.html text",
+        "index.js js",
+        "lib.mjs js",
+        "logo.svg text",
+        "notes.md text",
+        "openpolsia.json json",
+        "photo.png text",
+        "style.css text",
+        "tsconfig.json text",
+        "util.js js",
+        "__openpolsia.js js",
+        "__openpolsia_main.js js"
+      ],
+      "assets": null,
+      "wrapper": "3fe54fb11ce83dfdfa4ed94e76f3883a16593c147f9e7c41dc487fe63915a5ad",
+      "helper": "1dc1c34e9528ec97c904abf2a733bc08e016e838739c1f34dff21dd4976b43d3"
+    },
+    "app": {
+      "compatibilityDate": "2026-11-01",
+      "mainModule": "__openpolsia_main.js",
+      "modules": [
+        "index.js js",
+        "page.html text",
+        "__openpolsia_main.js js"
+      ],
+      "assets": null,
+      "wrapper": "e42b9f073b57727d025f6390ae1c6865ad0581d22f0db5be870775fd7b975094",
+      "helper": null
+    },
+    "wrangler": {
+      "compatibilityDate": "2026-11-01",
+      "mainModule": "__openpolsia_main.js",
+      "modules": [
+        "__openpolsia/entry.js js",
+        "public/index.html text",
+        "src/index.js js",
+        "src/util.js js",
+        "wrangler.toml text",
+        "__openpolsia_main.js js"
+      ],
+      "assets": {
+        "dir": "public",
+        "binding": "ASSETS",
+        "paths": [
+          "public/app.js",
+          "public/index.html",
+          "public/z.js"
+        ]
+      },
+      "wrapper": "cac7e627715232bcdd7f26eccb335bffe0e40435b9ac89fbb03b92cada0a2c34",
+      "helper": null
+    }
   }
 }
