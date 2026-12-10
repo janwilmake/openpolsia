@@ -14,7 +14,8 @@ import {
   MAX_HITS_PER_BATCH,
   FLUSH_MS,
   analyticsTotals,
-  clearAnalytics
+  clearAnalytics,
+  trafficDays
 } from "../capabilities/analytics/analytics";
 import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
@@ -36,6 +37,8 @@ import { submitIndexNow } from "../capabilities/hosting/app-seo";
 const SOCIAL_EMAILS_PER_DAY = 3;
 /** The alarm runs its upkeep at least this often while a company has apps. */
 const UPKEEP_MS = 24 * 3600_000;
+/** How often counted visits are copied to D1 for /dashboard (syncTraffic): fresh enough for a monthly number, two writes per company at most */
+const TRAFFIC_SYNC_MS = 5 * 60_000;
 import { removeAppDomain } from "../capabilities/domains/domains";
 import {
   REPO_TABLE_SQL,
@@ -1130,7 +1133,48 @@ export class CompanyDO extends DurableObject<Env> {
       this.analyticsBuffer.flush(this.ctx.storage.sql);
     } catch (e) {
       console.error("analytics flush failed", String(e).slice(0, 200));
+      return;
     }
+    this.syncTraffic();
+  }
+
+  private trafficSyncedAt = 0;
+  private trafficBackfilled = false;
+  private trafficRun: Promise<void> | null = null;
+
+  /** /dashboard's visitors and sign-ups (migration 0112): the production
+   *  daily totals copied to D1 after counting, at most every
+   *  TRAFFIC_SYNC_MS; yesterday and today, the first time since the DO
+   *  started every day since the start of last month (older rows go).
+   *  Never throws; a failed copy is tried again next time. */
+  private syncTraffic(now = Date.now()) {
+    if (!this.env.DB || this.trafficRun || now - this.trafficSyncedAt < TRAFFIC_SYNC_MS) return;
+    this.trafficSyncedAt = now;
+    const first = !this.trafficBackfilled;
+    this.trafficRun = (async () => {
+      const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+      if (!companyId) return;
+      const d = new Date(now);
+      const lastMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+      const days = trafficDays(this.ctx.storage.sql, first ? lastMonth : new Date(now - 86_400_000).toISOString().slice(0, 10));
+      const at = d.toISOString();
+      const db = this.env.DB;
+      const writes = days.map((r) =>
+        db
+          .prepare(
+            `INSERT INTO company_traffic_day (company_id, day, visitors, signups, updated_at) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(company_id, day) DO UPDATE SET visitors = excluded.visitors, signups = excluded.signups, updated_at = excluded.updated_at`
+          )
+          .bind(companyId, r.day, r.visitors, r.forms, at)
+      );
+      if (first) writes.push(db.prepare(`DELETE FROM company_traffic_day WHERE company_id = ? AND day < ?`).bind(companyId, lastMonth));
+      if (writes.length) await db.batch(writes);
+      this.trafficBackfilled = true;
+    })()
+      .catch((e) => console.error("traffic not copied", String(e).slice(0, 200)))
+      .finally(() => {
+        this.trafficRun = null;
+      });
   }
 
   /** Set up the tables and recover from restarts. */

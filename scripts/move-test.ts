@@ -109,7 +109,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -962,6 +962,45 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
 const sqlRows = (st: ReturnType<typeof doStorage>, qs: string, ...a: any[]) => [...st.sql.exec(qs, ...a)] as any[];
 const doReq = (d: any, path: string, method = "POST", body: unknown = {}) =>
   d.fetch(new Request("https://do" + path, { method, headers: { "content-type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) }));
+
+await test("the company DO copies its production visitors and form posts per day to D1 for /dashboard (since last month's 1st the first time, then yesterday and today), at most every few minutes", async () => {
+  const st = doStorage();
+  const { d } = makeDO(st);
+  await doReq(d, "/init", "POST", { method: "describe", companyId: "c1", companyName: "Acme", companySlug: "acme" });
+  d.ensureAnalyticsReady();
+  const now = Date.now();
+  const day = (ago: number) => new Date(now - ago * 86_400_000).toISOString().slice(0, 10);
+  const lastMonth = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+  const before = new Date(Date.parse(lastMonth) - 86_400_000).toISOString().slice(0, 10);
+  st.sql.exec("DELETE FROM an_day");
+  st.sql.exec("INSERT INTO an_day (app, env, day, visitors, forms) VALUES ('site', 'production', ?, 10, 1)", day(0));
+  st.sql.exec("INSERT INTO an_day (app, env, day, visitors, forms) VALUES ('shop', 'production', ?, 5, 0)", day(0));
+  st.sql.exec("INSERT INTO an_day (app, env, day, visitors, forms) VALUES ('site', 'preview', ?, 99, 9)", day(0));
+  st.sql.exec("INSERT INTO an_day (app, env, day, visitors, forms) VALUES ('site', 'production', ?, 7, 2)", lastMonth);
+  st.sql.exec("INSERT INTO an_day (app, env, day, visitors, forms) VALUES ('site', 'production', ?, 70, 20)", before);
+  main.prepare(`INSERT INTO company_traffic_day (company_id, day, visitors, signups, updated_at) VALUES ('c1', ?, 1, 1, 'x')`).run(before);
+  try {
+    d.flushAnalytics();
+    await d.trafficRun;
+    const rows = () => q(`SELECT day, visitors, signups FROM company_traffic_day WHERE company_id = 'c1' ORDER BY day`);
+    assert.deepEqual(rows(), [
+      { day: lastMonth, visitors: 7, signups: 2 },
+      { day: day(0), visitors: 15, signups: 1 }
+    ], "production only, summed over the apps; older than last month's 1st gone");
+    // Within a few minutes: not again
+    st.sql.exec("UPDATE an_day SET visitors = 20 WHERE app = 'site' AND env = 'production' AND day = ?", day(0));
+    d.flushAnalytics();
+    assert.equal(d.trafficRun, null);
+    assert.equal(rows()[1].visitors, 15);
+    // Later: yesterday and today
+    d.trafficSyncedAt = 0;
+    d.flushAnalytics();
+    await d.trafficRun;
+    assert.equal(rows()[1].visitors, 25);
+  } finally {
+    main.exec(`DELETE FROM company_traffic_day`);
+  }
+});
 
 await test("the company DO: no chat, admin chat turns, support tasks, founder emails or task retries (404); nothing is stored", async () => {
   const st = doStorage();

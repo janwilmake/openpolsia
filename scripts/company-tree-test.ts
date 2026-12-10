@@ -16,7 +16,10 @@
 // before migration 0108 nothing breaks. Also /dashboard's social accounts
 // per company (overview.ts, account-pages.ts): one read for all companies,
 // only those the viewer is in, each to its profile (new tab), escaped,
-// never a token; none: nothing.
+// never a token; none: nothing. And its numbers (overview-numbers.ts):
+// visitors with a trend, sign-ups, revenue, cost and phone numbers, one
+// read per kind, each only past its threshold, this UTC month only, money
+// for the owner only.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -27,6 +30,8 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { MAX_NESTING, effectiveParents, forgetCompanyParents, parentChoices, placementProblem, setCompanyParent, treeOrder } from "../src/platform/company-tree";
 import { accountOverview } from "../src/platform/overview";
+import { MIN_COST_MICROS, MIN_SIGNUPS, MIN_TREND_VISITORS, MIN_VISITORS, companyExtras, monthOf, trafficShown } from "../src/platform/overview-numbers";
+import { formatPhone } from "../src/capabilities/phone/phone-format";
 import { toolRole } from "../src/platform/members";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
 
@@ -84,7 +89,8 @@ for (const m of [
   "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0105_session_sign_in",
   "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard",
   "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0072_members", "0085_company_audit", "0108_company_parent",
-  "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"
+  "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
+  "0028_stripe_revenue", "0035_stripe_fee_refunded", "0073_client_name", "0080_phone", "0081_ads", "0083_ads_balance", "0089_ads_risk", "0090_ads_landing_notice", "0099_domain_payment_payer", "0110_domain_hostnames", "0112_company_traffic"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -471,6 +477,203 @@ await test("/dashboard: each company's social accounts (logo and handle, to the 
     assert.ok(bobs.includes("@agency_hq") && !bobs.includes("carol_co"));
   } finally {
     main.exec(`DELETE FROM social_account`);
+  }
+});
+
+// ---------- /dashboard: traffic, phones, revenue, cost ----------
+
+const traffic = (company: string, day: string, visitors: number, signups = 0) =>
+  main.prepare(`INSERT INTO company_traffic_day (company_id, day, visitors, signups, updated_at) VALUES (?, ?, ?, ?, ?)`).run(company, day, visitors, signups, nowIso);
+const charge = (id: string, company: string, at: string, captured: number, refunded = 0, mode = "live", currency = "eur") =>
+  main
+    .prepare(`INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, company, mode, currency, captured, refunded, at, at);
+let ledgerRef = 0;
+const spend = (user: string, company: string, kind: string, micros: number, at: string) =>
+  main
+    .prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(user, kind, -micros, company, `t${++ledgerRef}`, at);
+const phone = (sid: string, company: string, number: string, country: string, released: string | null = null) =>
+  main
+    .prepare(
+      `INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, released_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'local', 'site', 1000000, ?, ?, ?, ?)`
+    )
+    .run(sid, company, number, country, nowIso, released, nowIso, nowIso);
+const domainPaid = (id: string, company: string, kind: string, cents: number, at: string, pi = `pi_${id}`) => {
+  main
+    .prepare(
+      `INSERT OR IGNORE INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'u1', 1, 'active', 1000, 1000, 1100, '{}', ?, ?, ?)`
+    )
+    .run(`dr_${company}`, `${company}.com`, company, at, at, at);
+  main
+    .prepare(`INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, payment_intent_id, user_id, created_at) VALUES (?, ?, ?, 'succeeded', ?, ?, 'u1', ?)`)
+    .run(id, `dr_${company}`, kind, cents, pi, at);
+};
+const campaign = (id: string, company: string, chargedMicros: number, launched: string, closed: string | null = null) =>
+  main
+    .prepare(
+      `INSERT INTO ad_campaign (id, company_id, user_id, network, name, status, spec, spec_hash, daily_budget_cents, total_cap_cents, fee_bps, funding, charged_micros, launched_at, closed_at, created_at, updated_at)
+       VALUES (?, ?, 'u1', 'google', 'C', 'active', '{}', 'h', 1000, 100000, 1000, 'balance', ?, ?, ?, ?, ?)`
+    )
+    .run(id, company, chargedMicros, launched, closed, launched, launched);
+const monthEnd = (campaignId: string, period: string, chargedMicros: number, hasNumbers = 1) =>
+  main
+    .prepare(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros, charged_micros, has_numbers) VALUES (?, ?, 0, ?, ?)`)
+    .run(campaignId, period, chargedMicros, hasNumbers);
+const clearNumbers = () =>
+  main.exec(`DELETE FROM company_traffic_day; DELETE FROM stripe_charge; DELETE FROM wallet_ledger; DELETE FROM phone_number; DELETE FROM domain_payment; DELETE FROM domain_registration; DELETE FROM ad_campaign; DELETE FROM ad_campaign_period;`);
+
+await test("monthOf: the UTC calendar month; the same days of last month end on today's day, or last month's last day", () => {
+  const m = monthOf(Date.parse("2026-03-15T12:00:00Z"));
+  assert.deepEqual(m, { from: "2026-03-01T00:00:00.000Z", to: "2026-04-01T00:00:00.000Z", month: "2026-03", today: "2026-03-15", prevFrom: "2026-02-01", prevTo: "2026-02-15" });
+  assert.equal(monthOf(Date.parse("2026-03-31T23:59:59Z")).prevTo, "2026-02-28", "a shorter last month: its last day");
+  assert.equal(monthOf(Date.parse("2026-01-01T00:00:00Z")).prevFrom, "2025-12-01", "January: last December");
+  assert.equal(monthOf(Date.parse("2026-02-28T23:59:59.999Z")).month, "2026-02");
+});
+
+await test("trafficShown: each number only past its threshold; a trend only with enough visitors in both periods and a change of 10% or more", () => {
+  assert.deepEqual(trafficShown(MIN_VISITORS - 1, 0, 0), {}, "a few visitors, no sign-ups: nothing");
+  assert.deepEqual(trafficShown(MIN_VISITORS, 0, 0), { visitors: MIN_VISITORS });
+  assert.deepEqual(trafficShown(3, MIN_SIGNUPS, 0), { signups: MIN_SIGNUPS }, "a sign-up shows without the visitors");
+  assert.deepEqual(trafficShown(30, 0, MIN_TREND_VISITORS - 1), { visitors: 30 }, "too few last month: no trend");
+  assert.deepEqual(trafficShown(22, 0, 20), { visitors: 22, trend: "up" }, "+10%: up");
+  assert.deepEqual(trafficShown(21, 0, 20), { visitors: 21 }, "+5%: no trend");
+  assert.deepEqual(trafficShown(27, 0, 30), { visitors: 27, trend: "down" }, "-10%: down");
+});
+
+await test("formatPhone: E.164 in the country's groups; else in groups from the end; not E.164: as stored", () => {
+  assert.equal(formatPhone("+31201234567", "NL"), "+31 20 123 4567");
+  assert.equal(formatPhone("+31612345678", "NL"), "+31 6 1234 5678");
+  assert.equal(formatPhone("+31582345678", "NL"), "+31 58 234 5678");
+  assert.equal(formatPhone("+31341234567", "NL"), "+31 341 234 567");
+  assert.equal(formatPhone("+14155550123", "US"), "+1 415 555 0123");
+  assert.equal(formatPhone("+442079460000", "GB"), "+44 20 7946 0000");
+  assert.equal(formatPhone("+447700900123", "GB"), "+44 7700 900123");
+  assert.equal(formatPhone("+4915112345678", "DE"), "+49 151 1234 5678");
+  assert.equal(formatPhone("+3225551234", null), "+32 2 555 1234", "no country: the calling code from the number");
+  assert.equal(formatPhone("020 123 4567", "NL"), "020 123 4567");
+});
+
+await test("company numbers: this month only (UTC), one read per kind for all companies; zero, noise and nothing: not there", async () => {
+  clearNumbers();
+  const now = Date.parse("2026-03-15T12:00:00Z");
+  try {
+    // Visitors and sign-ups. k1: 25 this month (the 1st and today), 20 on the same days of last month (+25%: up), last month after the 15th and its last day not counted
+    traffic("k1", "2026-02-01", 12);
+    traffic("k1", "2026-02-15", 8);
+    traffic("k1", "2026-02-16", 500);
+    traffic("k1", "2026-02-28", 500, 9);
+    traffic("k1", "2026-03-01", 10);
+    traffic("k1", "2026-03-15", 15);
+    traffic("k2", "2026-03-02", MIN_VISITORS - 1, 1); // too few visitors; one sign-up
+    traffic("k3", "2026-03-03", 30); // +7% on last month: no trend
+    traffic("k3", "2026-02-03", 28);
+    traffic("x1", "2026-03-03", 999, 5); // Carol's
+    // Revenue: k1 €40 (€50 less a €10 refund) on the 1st at midnight; the last second of February, test mode and another currency's full refund not
+    charge("ch_feb", "k1", "2026-02-28T23:59:59.999Z", 7000);
+    charge("ch_mar", "k1", "2026-03-01T00:00:00.000Z", 5000, 1000);
+    charge("ch_test", "k1", "2026-03-05T00:00:00.000Z", 9000, 0, "test");
+    charge("ch_usd", "k1", "2026-03-05T00:00:00.000Z", 3000, 3000, "live", "usd");
+    charge("ch_k2", "k2", "2026-03-05T00:00:00.000Z", 2500, 2500); // all refunded
+    charge("ch_x1", "x1", "2026-03-05T00:00:00.000Z", 100000);
+    // Cost of k1: wallet (apps $1.50, phone $2.00), a domain by card ($11 less a $1 refund), ads ($30 now less $5 at February's end); February's not
+    spend("u1", "k1", "spend", 1_500_000, "2026-03-01T00:00:00.000Z");
+    spend("u1", "k1", "phone", 2_000_000, "2026-03-10T00:00:00.000Z");
+    spend("u1", "k1", "spend", 9_000_000, "2026-02-28T23:59:59.999Z");
+    spend("u1", "k1", "topup", -50_000_000, "2026-03-10T00:00:00.000Z"); // a top-up isn't a cost
+    domainPaid("dp1", "k1", "purchase", 1100, "2026-03-02T00:00:00.000Z");
+    domainPaid("dp2", "k1", "refund", 100, "2026-03-03T00:00:00.000Z", "pi_dp1");
+    domainPaid("dp3", "k1", "renewal", 1100, "2026-03-04T00:00:00.000Z", "wallet:dp3"); // from the wallet: counted in the wallet
+    campaign("ad1", "k1", 30_000_000, "2026-01-10T00:00:00.000Z");
+    monthEnd("ad1", "2026-01", 1_000_000);
+    monthEnd("ad1", "2026-02", 5_000_000);
+    campaign("ad2", "k1", 70_000_000, "2026-01-10T00:00:00.000Z"); // February's end without numbers: unknown, left out
+    monthEnd("ad2", "2026-02", 0, 0);
+    campaign("ad3", "k1", 40_000_000, "2026-01-10T00:00:00.000Z", "2026-02-20T00:00:00.000Z"); // closed in February
+    // k2: 90 cents of AI: noise
+    spend("u1", "k2", "spend", MIN_COST_MICROS - 100_000, "2026-03-05T00:00:00.000Z");
+    // Phones: k1's; a released one not
+    phone("PN1", "k1", "+31201234567", "NL");
+    phone("PN2", "k1", "+14155550123", "US", "2026-03-01T00:00:00.000Z");
+
+    let reads = 0;
+    const counted = { ...DB, prepare: (sql: string) => ((reads += 1), DB.prepare(sql)) } as D1Database;
+    const x = await companyExtras(counted, "u1", now);
+    assert.equal(reads, 6, "one read per kind: traffic, phones, revenue, wallet, domains, ads");
+    const k1 = x.get("k1")!;
+    assert.deepEqual(k1.traffic, { visitors: 25, trend: "up" });
+    assert.deepEqual(k1.phones, [{ number: "+31201234567", text: "+31 20 123 4567" }]);
+    assert.deepEqual(k1.money.revenue, [{ currency: "eur", amount: 4000 }]);
+    assert.deepEqual(k1.money.costParts, [
+      { what: "Ads", micros: 25_000_000 },
+      { what: "Domains", micros: 10_000_000 },
+      { what: "Phone", micros: 2_000_000 },
+      { what: "Apps and AI", micros: 1_500_000 }
+    ]);
+    assert.equal(k1.money.costMicros, 38_500_000);
+    assert.deepEqual(x.get("k2")?.traffic, { signups: 1 }, "19 visitors: hidden; 1 sign-up: shown");
+    assert.deepEqual(x.get("k2")?.money, { revenue: [], costMicros: 0, costParts: [] }, "refunded revenue and under $1 of cost: nothing");
+    assert.deepEqual(x.get("k3")?.traffic, { visitors: 30 });
+    assert.ok(!x.has("k5") && !x.has("x1"), "nothing: no entry; Carol's company: never");
+
+    // The 1st of April (March's end written for the ads): March is last month; only the phone is left
+    monthEnd("ad1", "2026-03", 30_000_000);
+    monthEnd("ad2", "2026-03", 70_000_000);
+    const april = await companyExtras(DB, "u1", Date.parse("2026-04-01T00:00:00Z"));
+    assert.deepEqual(april.get("k1"), {
+      traffic: {},
+      phones: [{ number: "+31201234567", text: "+31 20 123 4567" }],
+      money: { revenue: [], costMicros: 0, costParts: [] }
+    });
+    assert.ok(!april.has("k2") && !april.has("k3"));
+  } finally {
+    clearNumbers();
+  }
+});
+
+await test("/dashboard: visitors (with the trend), sign-ups, revenue, cost (its parts in the title) and phones on the company's line; money for the owner only; a company with nothing: no line", async () => {
+  clearNumbers();
+  const m = monthOf(Date.now());
+  try {
+    traffic("k1", m.today, 1234, 3);
+    traffic("k1", m.prevFrom, 900);
+    charge("ch_now", "k1", m.from, 4000);
+    spend("u1", "k1", "spend", 1_500_000, m.from);
+    spend("u1", "k1", "phone", 2_000_000, m.from);
+    phone("PN1", "k1", "+31201234567", "NL");
+    const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
+    const row = (page: string, id: string) => {
+      const at = page.indexOf(`<a class="name" href="/dashboard/${id}">`);
+      return at < 0 ? "" : page.slice(at, page.indexOf("</li>", at));
+    };
+    const k1 = row(html, "k1");
+    assert.match(k1, /<span title="Visitors this month, up on the same days last month"><svg[^>]*>[\s\S]*?<\/svg>1,234<span class="up">↑<\/span><\/span>/);
+    assert.match(k1, /<span title="Sign-ups this month"><svg[^>]*>[\s\S]*?<\/svg>3<\/span>/);
+    assert.match(k1, /<span class="rev" title="Revenue this month"><svg[^>]*>[\s\S]*?<\/svg>€40\.00<\/span>/);
+    assert.match(k1, /<span title="Cost this month: Phone \$2\.00 · Apps and AI \$1\.50"><svg[^>]*>[\s\S]*?<\/svg>\$3\.50<\/span>/);
+    assert.match(k1, /<span title="Phone"><svg[^>]*>[\s\S]*?<\/svg>\+31 20 123 4567<\/span>/);
+    assert.ok(!/Visitors|Revenue|Cost|Phone|class="soc"/.test(row(html, "k5")), "nothing: no line");
+    assert.ok(!/\$0|€0|>0</.test(html), "never a zero");
+    // Bob (an admin of Client One): its visitors and phone; not the owner's money
+    const bobs = row(await (await call("/dashboard", { headers: { cookie: bobCookie } })).text(), "k1");
+    assert.ok(bobs.includes("1,234") && bobs.includes("+31 20 123 4567"));
+    assert.ok(!bobs.includes("€40.00") && !bobs.includes("Cost this month"), "money: the owner's only");
+  } finally {
+    clearNumbers();
+  }
+});
+
+await test("before migration 0112 (or any numbers table missing): /dashboard works without that kind", async () => {
+  main.exec(`ALTER TABLE company_traffic_day RENAME TO company_traffic_day_off`);
+  try {
+    phone("PN1", "k1", "+31201234567", "NL");
+    const res = await call("/dashboard", { headers: { cookie: adaCookie } });
+    assert.equal(res.status, 200);
+    assert.ok((await res.text()).includes("+31 20 123 4567"), "the other kinds still there");
+  } finally {
+    main.exec(`ALTER TABLE company_traffic_day_off RENAME TO company_traffic_day`);
+    clearNumbers();
   }
 });
 

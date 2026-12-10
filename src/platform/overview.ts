@@ -8,7 +8,8 @@
 // companies the user is in).
 // /dashboard also shows each company's connected social accounts (each to
 // its profile on the network: social.ts accountProfile; never a token).
-// Three D1 reads for the whole account (and the user's own placements,
+// Its traffic, phone numbers and this month's revenue and cost: overview-numbers.ts.
+// A few D1 reads for the whole account (and the user's own placements,
 // company-tree.ts: /dashboard shows a company under the one they put it
 // under), nothing from the company DOs: fast with dozens of companies.
 import { accessSql, roleSql, withMembers, type Role } from "./members";
@@ -19,6 +20,7 @@ import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { repoPageUrl } from "../capabilities/git/repos";
 import { SITE_NONE } from "../capabilities/git/repo-index";
 import { NETWORK_LABEL, accountProfile, isSocialNetwork } from "../capabilities/social/social";
+import { companyExtras, type OverviewMoney, type OverviewPhone, type OverviewTraffic } from "./overview-numbers";
 
 export interface OverviewDomain {
   hostname: string;
@@ -123,6 +125,12 @@ export interface OverviewCompany {
   depth?: number;
   /** /dashboard only: its connected social accounts, in the order connected */
   socials?: OverviewSocial[];
+  /** /dashboard only: this month's visitors, trend and sign-ups, each when worth showing (overview-numbers.ts) */
+  traffic?: OverviewTraffic;
+  /** /dashboard only: its phone numbers (overview-numbers.ts) */
+  phones?: OverviewPhone[];
+  /** /dashboard only, the owner's own: this month's revenue and cost (overview-numbers.ts) */
+  money?: OverviewMoney;
 }
 
 type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; apps: string | null; site?: number | null; people: string | null };
@@ -277,9 +285,9 @@ export function socialOf(r: SocialRow): OverviewSocial | null {
 
 /** All of the user's companies (A to Z, each followed by the ones this
  *  user put under it, A to Z: depth) with their own domains and repos. */
-export async function accountOverview(db: D1Database, userId: string, site?: string): Promise<OverviewCompany[]> {
+export async function accountOverview(db: D1Database, userId: string, site?: string, now = Date.now()): Promise<OverviewCompany[]> {
   const order = `ORDER BY LOWER(c.name), c.id`;
-  const [companies, domains, placed, socials] = await Promise.all([
+  const [companies, domains, placed, socials, extras] = await Promise.all([
     withMembers(
       () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?1")} AS role, ${REPOS}, ${APPS}, ${PEOPLE} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<CompanyRow>(),
       () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS}, ${APPS}, ${OWNER_ONLY} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<CompanyRow>()
@@ -302,7 +310,8 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
     ).catch((e) => {
       console.error("overview socials not read", String(e).slice(0, 200));
       return { results: [] as SocialRow[] };
-    })
+    }),
+    companyExtras(db, userId, now)
   ]);
   const rows = domains.results || [];
   const byCompany = new Map<string, OverviewSocial[]>();
@@ -310,7 +319,10 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
     const s = socialOf(r);
     if (s) byCompany.set(r.company_id, [...(byCompany.get(r.company_id) || []), s]);
   }
-  const list = (companies.results || []).map((c) => ({ ...companyOf(c, rows, site), socials: byCompany.get(c.id) || [] }));
+  const list = (companies.results || []).map((c) => {
+    const x = extras.get(c.id);
+    return { ...companyOf(c, rows, site), socials: byCompany.get(c.id) || [], ...(x ? { traffic: x.traffic, phones: x.phones, money: x.money } : {}) };
+  });
   const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
   return treeOrder(list, parents).map(({ item, depth }) => ({ ...item, depth }));
 }
