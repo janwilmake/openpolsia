@@ -135,6 +135,10 @@ export default {
       if (mode === "ackAll") batch.ackAll();
       if (mode === "later") ctx.waitUntil(Promise.reject(new Error("late work failed")));
       if (mode === "laterSpent") ctx.waitUntil(Promise.reject(new Error("Too many subrequests by single Worker invocation.")));
+      if (mode === "throwLaterSpent") {
+        ctx.waitUntil(Promise.reject(new Error("Too many subrequests by single Worker invocation.")));
+        fail = true;
+      }
       if (mode === "hang") await new Promise(() => {});
       // As Cloudflare says it when an object made 1,000 subrequests (once;
       // heavy: every time, a batch that needs more than 1,000)
@@ -982,6 +986,51 @@ await test("shards: deleting the app deletes every shard of its queues", async (
     for (let i = 0; i < 100 && shards().length; i++) await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual(shards(), []);
     assert.equal(t.c.sql.exec("SELECT COUNT(*) AS n FROM app_object WHERE app = 'demo'").toArray()[0].n, 0);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a handler that throws its own error while its waitUntil runs out of subrequests: both said (the error as an exception, the subrequests as the clear line), the object marked and restarted, the next batch not run in it, the batch a failed attempt", async () => {
+  const t = await deployed();
+  try {
+    // Batch 1 (3): fails both ways; batch 2 (1 left, due): must wait for the restart
+    await t.req("/modes?m=throwLaterSpent,ok,ok,ok");
+    later(2100);
+    t.c.facets.aborted.length = 0;
+    await hostAlarm(t).deleteAlarm();
+    await t.fire();
+    const seen = (await t.req("/seen")).json;
+    assert.equal(seen.length, 3, "only the first batch ran in the spent object");
+    assert.deepEqual(t.rows().map((r) => r.attempts), [1, 1, 1, 0], "the batch a failed attempt; the last one untouched");
+    const at = await t.alarmOf("jobs");
+    assert.ok(at !== null && at <= Date.now() + HOST_LIMITS.spentAlarmMs, "the AppHost set the alarm");
+    await t.c.hosts.settle();
+    assert.deepEqual(t.c.facets.aborted, [`demo:preview:${QUEUE_CLASS}:jobs`], "marked spent, restarted once idle");
+    const lines = await t.logs();
+    assert.ok(lines.some((l) => /queue jobs: .*consumer failed on purpose/.test(l)), lines.join("\n"));
+    assert.ok(lines.some((l) => /queue jobs: the queue handler ran out of subrequests in a fresh object/.test(l)), lines.join("\n"));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("shards: the backlog a shard reports is its ready messages, not the span of its seqs (a message delayed an hour, the gaps of deleted ones)", async () => {
+  const t = await deployed();
+  try {
+    await t.req("/send?body={}&delay=3600");
+    await t.req("/batch?n=100");
+    // An hour of messages sent and consumed since the delayed one: its seq far below
+    const st = t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)!;
+    st.sql.exec("UPDATE msg SET seq = seq + 300000 WHERE seq > 1");
+    await t.fire();
+    later(1100);
+    // 30 in, 30 delivered in 1.1 s (27 a second each), 70 ready: 2 objects
+    // (the span, ~300,000, would have asked for 5)
+    await t.req("/batch?n=30");
+    await t.fire();
+    assert.equal(widthOf(t), 2);
+    assert.ok((await t.logs()).some((l) => /queue jobs: a backlog \(about 27 messages a second come in; one object delivers about 27\): new messages go to 2 objects \(was 1\)/.test(l)));
   } finally {
     t.cleanup();
   }

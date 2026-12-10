@@ -74,7 +74,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r28";
+export const RUNTIME_VERSION = "r29";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -2537,7 +2537,8 @@ export const QUEUE_CLASS = "__Queue";
  *  so to the first object at most every `reportGapMs`, with what it
  *  measured; the width goes straight to what the inflow needs (each
  *  object at its measured rate, `growHeadroom` to spare, the reporter's
- *  backlog drained within `drainMs`; r28: before, it doubled) at most
+ *  backlog drained within `drainMs`, counting its ready messages up to
+ *  `backlogCountMax`; r28: before, it doubled) at most
  *  every `growGapMs`, and halves after `shrinkAfterMs` with no shard
  *  behind. An object out of subrequests delivers nothing more until it
  *  restarts (AppHost restarts it once idle and sets its alarm). */
@@ -2572,6 +2573,7 @@ export const QUEUE_LIMITS = {
   growHeadroom: 1.25,
   drainMs: 20_000,
   backoffMaxS: 60,
+  backlogCountMax: 100_000,
   shrinkAfterMs: 180_000
 } as const;
 
@@ -2866,7 +2868,8 @@ class __QueueStore extends __DO {
     this.__reportedAt = now;
     const more = (this.__inflow || 0) > 0;
     const secs = Math.max(now - (this.__windowAt || this.__behindSince), 1) / 1000;
-    const info = { inflow: (this.__inflow || 0) / secs, rate: (this.__handled || 0) / secs, backlog: this.__backlog(sql) };
+    const rate = (this.__handled || 0) / secs;
+    const info = { inflow: (this.__inflow || 0) / secs, rate, backlog: this.__backlog(sql, now, c, rate) };
     this.__inflow = 0;
     this.__handled = 0;
     this.__windowAt = now;
@@ -2882,11 +2885,15 @@ class __QueueStore extends __DO {
       console.warn("queue " + this.__label() + ": couldn't tell the queue's first object about its backlog (" + text.slice(0, 200) + ").");
     }
   }
-  /** The messages this shard holds, about (the span of their seqs: no
-   *  rows read for each) */
-  __backlog(sql) {
-    const r = sql.exec("SELECT MIN(seq) AS a, MAX(seq) AS b FROM msg").toArray()[0];
-    return r && r.a !== null && r.a !== undefined ? Number(r.b) - Number(r.a) + 1 : 0;
+  /** The messages ready on this shard (r29: before, the span of all
+   *  seqs, delayed messages and deleted ones' gaps too), counted only up to
+   *  where more no longer changes __qTarget (its spare rate at the floor:
+   *  backlog / drain >= 3/4 of the rate), at least 2 batches, at most
+   *  backlogCountMax rows read. */
+  __backlog(sql, now, c, rate) {
+    const need = Math.ceil((Number(rate) || 0) * (__QL.drainMs / 1000) * 0.75) + 1;
+    const limit = Math.min(Math.max(need, 2 * c.batchSize), __QL.backlogCountMax);
+    return this.__due(sql, now, limit).n;
   }
   /** The consumer's settings (null: none in this app), and whether this
    *  sandbox's code has a handler (this.__handler). */
@@ -3064,8 +3071,11 @@ class __QueueStore extends __DO {
     });
     let error = null;
     // Out of subrequests in the handler or its waitUntil work (r28: also
-    // there; before, a waitUntil's was only an exception and the batch acked)
+    // there; before, a waitUntil's was only an exception and the batch
+    // acked). ranOut: a waitUntil's, also next to the handler's own error
+    // (r29: before, that one was neither logged nor marked)
     let outOfCalls = false;
+    let ranOut = false;
     if (items.length) {
       const pending = [];
       const ctx = { waitUntil(p) { pending.push(Promise.resolve(p)); }, passThroughOnException() {}, props: {} };
@@ -3083,7 +3093,7 @@ class __QueueStore extends __DO {
           for (const r of await Promise.allSettled(pending.splice(0))) {
             if (r.status !== "rejected") continue;
             const text = __qText(r.reason);
-            if (__outOfCalls(text)) { if (!error) error = r.reason; continue; }
+            if (__outOfCalls(text)) { ranOut = true; if (!error) error = r.reason; continue; }
             try { __push("exception", "queue " + label + ": waitUntil: " + text); } catch (x) {}
           }
         }
@@ -3093,9 +3103,11 @@ class __QueueStore extends __DO {
       const late = await __qDeadline(work, __QL.handlerMs);
       closed = true;
       if (late && !error) error = new Error("the queue handler (with its waitUntil work) didn't finish within " + __QL.handlerMs / 60000 + " minutes: the batch counts as a failed attempt.");
-      outOfCalls = !!error && __outOfCalls(__qText(error));
-      // (out of subrequests: the line below says it, not an exception)
-      if (error && !outOfCalls) { try { __push("exception", "queue " + label + ": " + __qText(error)); } catch (x) {} }
+      const errorOutOfCalls = !!error && __outOfCalls(__qText(error));
+      outOfCalls = ranOut || errorOutOfCalls;
+      // (out of subrequests: the line below says it, not an exception; the
+      // handler's own other error still is one)
+      if (error && !errorOutOfCalls) { try { __push("exception", "queue " + label + ": " + __qText(error)); } catch (x) {} }
     }
     const now = Date.now();
     const gone = [], again = [], spent = [...broken];

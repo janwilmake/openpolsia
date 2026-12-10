@@ -229,10 +229,11 @@ it closer to Cloudflare's price if that matters.
 
 ## Left
 
-- Measure r28 on production once it is deployed (`prototypes/queue-bench`,
-  the three runs below; the simulation's numbers are in "Growth to the
-  inflow"). A behind shard handing its ready messages to the new shards
-  would cut the rest of the ramp's tail; not needed at these numbers.
+- q10 at 2,000/s on production (r28, below): 8 objects deliver ~1,700-1,800
+  a second there, so the queue falls behind by ~200 a second for the whole
+  run and that backlog is the p95, not the ramp. Past 8 objects takes
+  `max_concurrency`; a default of 8 is Cloudflare-like but low for batch 10
+  at this rate. q10s and q100 not yet re-measured on r28.
 - A partial batch waits its full `max_batch_timeout`, also as the tail of a
   backlog just drained (a moved worker with batch 6 / 30 s: requests up to
   ~32 s, 1.5-9 s on Cloudflare, whose docs don't say what it does there).
@@ -291,10 +292,24 @@ the queue is at 8 a second or two after the first shard is behind; what
 shard 0 stored meanwhile (~5,000 at q10, 2,000/s, where 8 objects only
 just keep up) is the rest of the tail.
 
-Production on r27 again, 10 December (q10, 2,000/s for 60 s, app
-qcurve4): width 2 / 4 / 8 at 10 / 20 / 30 s, 185 / 525 / 973 delivered a
-second there, p50 24 s, p95 136 s, p99 149 s, ~146 s to drain after the
-sends, 0 refused, $0.42.
+Production, 10 December, q10 at 2,000/s for 60 s, 0 refused, $0.42 each:
+
+| runtime (app) | width 8 at | delivered a second at 10 / 20 / 30 s | p50 / p95 / p99 | drain after the sends |
+|---|---|---|---|---|
+| r27 (qcurve4) | 30 s (2, 4, 8 at 10, 20, 30 s) | 185 / 525 / 973 | 24 / 136 / 149 s | ~146 s |
+| r28 (qcurve5) | by 10 s (the first sample) | 624 / 1,700 / 1,803 | 3.3 / 70 / 70 s | ~70 s |
+
+On r28 the ramp is gone; the tail is the steady shortfall above (8
+objects deliver less than the 2,000 sent there). The bench's latency
+histogram has 10% buckets, so p95 and p99 fall in one (~70 s).
+
+r29 fixes two things r28's review found: the backlog a shard reports is
+its ready messages (counted up to where more changes nothing, at most
+100,000 rows), not the span of its seqs (one message delayed an hour
+made it hundreds of thousands, and the queue ~5x too wide); and a
+handler's own error next to a `waitUntil` out of subrequests now logs
+both and marks the object spent (on r28 neither, so the next batch ran
+in an object with no calls left).
 
 ## Shard curve (production, 9 December 2026)
 
