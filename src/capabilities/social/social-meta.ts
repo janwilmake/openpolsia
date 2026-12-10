@@ -529,6 +529,8 @@ interface MediaLinkData {
   k: "doc" | "file" | "any";
   /** expires (ms) */
   e: number;
+  /** Only this version of the file (its etag), when set: a file replaced since isn't served */
+  t?: string;
 }
 const mediaOrigin = (env: Partial<Env>) => {
   try {
@@ -542,8 +544,8 @@ const mediaSig = async (secret: string, payload: string) => b64url(await hmac(se
 /** A link Meta can fetch the file from, for MEDIA_LINK_TTL_MS. The
  *  approvals view's links (mcp-apps.ts): kind any, on the connection's own
  *  origin, for less time (o). */
-export async function mediaLink(env: Env, companyId: string, m: { path: string; kind: MediaLinkData["k"] }, o: { origin?: string; ttlMs?: number } = {}): Promise<string> {
-  const payload = b64url(new TextEncoder().encode(JSON.stringify({ c: companyId, p: m.path, k: m.kind, e: Date.now() + (o.ttlMs ?? MEDIA_LINK_TTL_MS) } satisfies MediaLinkData)));
+export async function mediaLink(env: Env, companyId: string, m: { path: string; kind: MediaLinkData["k"]; etag?: string }, o: { origin?: string; ttlMs?: number } = {}): Promise<string> {
+  const payload = b64url(new TextEncoder().encode(JSON.stringify({ c: companyId, p: m.path, k: m.kind, e: Date.now() + (o.ttlMs ?? MEDIA_LINK_TTL_MS), ...(m.etag ? { t: m.etag } : {}) } satisfies MediaLinkData)));
   return `${o.origin || mediaOrigin(env)}${META_MEDIA_PATH}${payload}.${await mediaSig(env.BETTER_AUTH_SECRET, payload)}`;
 }
 
@@ -609,13 +611,14 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
     const f =
       request.method === "HEAD"
         ? await files.head(t.path)
-        : await files.get(t.path, range ? { range } : {}).catch((e) => {
+        : await files.get(t.path, { ...(range ? { range } : {}), ...(d.t ? { ifMatch: d.t } : {}) }).catch((e) => {
             if (!range) throw e;
             unsatisfiable = true;
             return null;
           });
     if (unsatisfiable) return new Response(null, { status: 416, headers: { "Cache-Control": "no-store" } });
-    if (!f || !media(f.contentType.split(";")[0].trim().toLowerCase())) return fail(404);
+    // A link made for one version of the file (an approved ad video): only that version
+    if (!f || (d.t && f.etag !== d.t) || !media(f.contentType.split(";")[0].trim().toLowerCase())) return fail(404);
     const res = download(f, {});
     if (range) {
       const start = "suffix" in range ? Math.max(0, f.size - range.suffix) : range.offset;

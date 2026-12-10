@@ -30,10 +30,12 @@ import {
   pauseCampaign,
   resumeCampaign,
   stopCampaign,
-  endCompanyAds
+  endCompanyAds,
+  videoSpecText
 } from "./ads";
 
 const noEnv = { error: "Ads aren't available here." };
+const VIDEO_HINT = `Each video is its own ad. Meta 1 to 3: ${videoSpecText("meta")}. Snapchat 1, full screen: ${videoSpecText("snapchat")}. A wrong format, size, length or shape is refused with the reason.`;
 
 export function adsTools(ctx: ToolContext) {
   // The company's image documents are read here, in its DO (loadImage)
@@ -77,7 +79,7 @@ export function adsTools(ctx: ToolContext) {
 
     adCampaign: tool({
       description:
-        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), images from the company's files (Google Performance Max, Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
+        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), images from the company's files (Google Performance Max, Meta, Snapchat) or videos instead (Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
       inputSchema: z.object({
         action: z.enum(["draft", "propose", "launch", "discard"]),
         campaign: z.string().optional().describe("draft (to change one), propose, launch, discard: the campaign's id"),
@@ -91,6 +93,7 @@ export function adsTools(ctx: ToolContext) {
         descriptions: z.array(z.string()).optional().describe("draft: Google 2 to 4 of up to 90 characters (Performance Max 2 to 5, one of at most 60); Meta 1 to 3 ad texts (up to 500; 125 show before 'more'); Snapchat none or 1"),
         keywords: z.array(z.string()).optional().describe("draft, Google: Search 1 to 50 phrases people search for; Performance Max up to 25, optional (search themes)"),
         images: z.array(z.string()).optional().describe("draft: JPEG or PNG company files (listFiles) or uploaded images (uploadLink). Google Performance Max: a landscape 1.91:1 (1200x628) and a square 1:1 (1200x1200), up to 10, portrait 4:5 too; Meta 1 to 3, one ad each (1080x1080, 1080x1350, 1200x628); Snapchat 1 (1080x1920)"),
+        videos: z.array(z.string()).optional().describe(`draft, Meta and Snapchat, instead of images: MP4 or MOV company files (listFiles) or uploaded videos (uploadLink). ${VIDEO_HINT}`),
         logo: z.string().optional().describe("draft, Google Performance Max: the business's square logo (at least 128x128), a company file"),
         image: z.string().optional().describe("draft: one image (as images with one)"),
         dailyBudgetUsd: z.number().optional().describe(`draft: what the network may spend a day (USD); the company pays network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies`),

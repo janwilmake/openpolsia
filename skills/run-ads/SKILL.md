@@ -29,7 +29,7 @@ Rules:
 
 - **Google**: people already looking for it ("accountant Utrecht", "invoice app for freelancers").
 - **Meta** (Facebook, Instagram): people who don't know they need it yet. Best for consumer products and anything visual.
-- **Snapchat**: young audiences (18 to 34), full-screen portrait image (1080x1920).
+- **Snapchat**: young audiences (18 to 34), a full-screen portrait image or video (1080x1920).
 
 One network per test. If `ads` says a network isn't available, say so and pick another.
 
@@ -45,11 +45,13 @@ Say which one in the message with the link, in one line.
 
 Read the site first (`readFile`, `screenshotPage`). Write the texts with creatives.md: Google's headlines are at most 30 characters, long headlines and descriptions 90; Meta's headline 40; Snapchat's 34. The landing page is the company's own page that the ad promises (with ?ref= from `shareLinks` when it helps measure).
 
-**2 to 3 variations per ad**, each a different angle (creatives.md), so the network can find the one that works. Google mixes all headlines, descriptions and images. Meta makes one ad per variation: the 1st headline with the 1st text and 1st image, and so on (up to 3).
+**2 to 3 variations per ad**, each a different angle (creatives.md), so the network can find the one that works. Google mixes all headlines, descriptions and images. Meta makes one ad per variation: the 1st headline with the 1st text and 1st image or video, and so on (up to 3).
 
 Images come from the company's files (`listFiles`), or the founder makes them and uploads them (`uploadLink`). Never invent a photo of a result, a customer or a place; creatives.md says what to make.
 
-`adCampaign` "draft" with network, name, countries, landingUrl, headlines, descriptions, images, dailyBudgetUsd, totalCapUsd, and notRestricted: true once you checked the list above; Google Performance Max also longHeadlines and logo (keywords optional); Google Search keywords and `automated: false`. Fix what the error names and draft again with the campaign id.
+Videos work on Meta and Snapchat, instead of images (`videos`). Each video is its own ad. Meta takes 1 to 3; Snapchat takes 1, full screen. The founder uploads them with `uploadLink`. They must be MP4 or MOV, at most 100 MB. Meta takes H.264 or HEVC; Snapchat takes only H.264, so a phone's HEVC video needs an export as MP4 (H.264) first. If the network refuses a video after the upload, the campaign stops by itself, its money goes back, and the owner gets an email with the network's reason. The draft refuses a wrong format, size, length or shape and says why; tell the founder what to change.
+
+`adCampaign` "draft" with network, name, countries, landingUrl, headlines, descriptions, images (or videos), dailyBudgetUsd, totalCapUsd, and notRestricted: true once you checked the list above; Google Performance Max also longHeadlines and logo (keywords optional); Google Search keywords and `automated: false`. Fix what the error names and draft again with the campaign id.
 
 ## 4. Propose and launch
 
@@ -57,6 +59,7 @@ Images come from the company's files (`listFiles`), or the founder makes them an
 2. `adCampaign` "propose". Give the founder the link it returns (one use, 15 minutes).
 3. After they confirm, `ads` shows it: "active" (it runs), or "paused" with the reason. "waiting" means it is made at the network and waits until we enable ads for everyone: tell the founder, and `ads` "resume" it once ads are live.
 4. When the launch after the click didn't go through, `ads` shows the last error: fix it (often the ad balance), then `adCampaign` "launch".
+5. A video ad waits until the network has processed the video. Meanwhile `ads` shows it "approved", with "still processing". It launches by itself within 15 minutes. Don't launch it again yourself.
 
 ## 5. Every day
 

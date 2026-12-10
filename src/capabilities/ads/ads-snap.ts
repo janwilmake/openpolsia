@@ -13,14 +13,18 @@
 // budget, countries, ages), PAUSED. Every ad creative needs a Public
 // Profile (since Feb 2024), and Snap's Public Profile API is allowlist-only:
 // with SNAP_ADS_PROFILE_ID set (our profile, once allowlisted or made by
-// hand) the image, creative (brand_name: the founder's business) and ad are
-// made too; without it the campaign waits for its ad (a note), and ads on
-// Snapchat can't go live yet.
-import type { AdNetwork, AdsEnv, AdExt } from "./ad-network";
-import { adFetch } from "./ad-network";
+// hand) the image or video, creative (brand_name: the founder's business)
+// and ad are made too; without it the campaign waits for its ad (a note),
+// and ads on Snapchat can't go live yet. A video is sent in one upload up
+// to 32 MB, else in 32 MB parts (multipart-upload-v2), its last part only
+// if the bytes are the approved ones; the creative waits until its media
+// is READY (past the launch's wait the tick goes on, ads.ts).
+import type { AdNetwork, AdsEnv, AdExt, AdVideo, VideoRules } from "./ad-network";
+import { AdRefused, adFetch, waitProcessed } from "./ad-network";
 import { open, seal } from "../../platform/secrets";
 
-const API = "https://adsapi.snapchat.com/v1";
+const HOST = "https://adsapi.snapchat.com";
+const API = `${HOST}/v1`;
 export const SNAP_AUTH_URL = "https://accounts.snapchat.com/login/oauth2/authorize";
 export const SNAP_TOKEN_URL = "https://accounts.snapchat.com/login/oauth2/access_token";
 export const SNAP_DEFAULT_ORG = "810cbe8c-6bab-449e-8d40-9d060cda6782";
@@ -80,10 +84,42 @@ async function token(env: AdsEnv, now = Date.now()): Promise<string> {
   return access.value;
 }
 
+/** One call: path under /v1, or a path Snap gave from its host on ("/us/v1/..."). */
 async function snap(env: AdsEnv, method: string, path: string, body?: unknown, raw?: BodyInit): Promise<any> {
   const headers: Record<string, string> = { authorization: `Bearer ${await token(env)}` };
   if (body !== undefined) headers["content-type"] = "application/json";
-  return adFetch("Snapchat", `${API}/${path}`, { method, headers, body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined), timeoutMs: 60_000 });
+  const url = path.startsWith("/") ? `${HOST}${path}` : `${API}/${path}`;
+  return adFetch("Snapchat", url, { method, headers, body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined), timeoutMs: 120_000 });
+}
+const form = (fields: Record<string, string | Blob>, fileName?: string) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(fields)) typeof v === "string" ? f.append(k, v) : f.append(k, v, fileName);
+  return f;
+};
+
+const MB = 1024 * 1024;
+/** Snap's Top Snap video specs (businesshelp.snapchat.com top-snap-specs,
+ *  developers.snap.com Ads-API media, Dec 2026): MP4 or MOV, H.264, 9:16
+ *  full screen at 1080x1920, 3 to 180 seconds, up to 1 GB. */
+export const SNAP_VIDEO: VideoRules = { codecs: ["avc1", "avc3"], maxBytes: 1024 * MB, minSeconds: 3, maxSeconds: 180, shapes: [{ name: "9:16 (1080x1920)", min: 9 / 16, max: 9 / 16 }], minWidth: 1080, minHeight: 1920 };
+/** One upload call takes up to 32 MB; a bigger video goes in parts of
+ *  that size (multipart-upload-v2, at most 32 parts). Tests make it small. */
+export const snapUpload = { partBytes: 32_000_000 };
+
+/** A video sent as Snap media: one upload, or in parts (INIT, ADD each, FINALIZE). Its last part goes only if the bytes are the approved ones. */
+async function uploadVideo(env: AdsEnv, mid: string, v: AdVideo): Promise<void> {
+  const part = snapUpload.partBytes;
+  if (v.size <= part) {
+    for await (const b of v.parts(part)) await snap(env, "POST", `media/${mid}/upload`, undefined, form({ file: new Blob([b], { type: v.contentType }) }, v.name));
+    return;
+  }
+  const count = Math.ceil(v.size / part);
+  const init = await snap(env, "POST", `media/${mid}/multipart-upload-v2?action=INIT`, undefined, form({ file_name: v.name, file_size: String(v.size), number_of_parts: String(count) }));
+  const { upload_id: uploadId, add_path: add, finalize_path: fin } = init || {};
+  if (!uploadId || !/^\/[\w/.-]+(\?[\w=&-]*)?$/.test(add || "") || !/^\/[\w/.-]+(\?[\w=&-]*)?$/.test(fin || "")) throw new Error("Snapchat: the video's upload couldn't start");
+  let n = 0;
+  for await (const b of v.parts(part)) await snap(env, "POST", add, undefined, form({ file: new Blob([b], { type: v.contentType }), part_number: String(++n), upload_id: String(uploadId) }, v.name));
+  await snap(env, "POST", fin, undefined, form({ upload_id: String(uploadId) }));
 }
 
 /** The one object of a Snap list answer ({campaigns: [{sub_request_status, campaign}]}), or why not. */
@@ -108,13 +144,14 @@ async function putStatus(env: AdsEnv, kind: "campaigns" | "adsquads" | "ads", id
 export const snapAds: AdNetwork = {
   id: "snapchat",
   label: "Snapchat",
+  video: SNAP_VIDEO,
   unavailable(env) {
     if (!env.SNAP_ADS_CLIENT_ID || !env.SNAP_ADS_CLIENT_SECRET || !UUID.test(org(env))) return "not set up yet (Snapchat keys pending).";
     return null;
   },
   notes(env) {
     return [
-      "Full-screen ads: a headline (34 characters) and a portrait image from the company's files (1080x1920, up to 5 MB); the ad shows the business's name.",
+      "Full-screen ads: a headline (34 characters) and a portrait image (1080x1920, up to 5 MB) or video (MP4 or MOV, H.264, 1080x1920, 3 to 180 seconds) from the company's files; the ad shows the business's name.",
       env.SNAP_ADS_PROFILE_ID ? "" : "Snap still has to allow our Public Profile: campaigns are made without their ad until then, and can't go live."
     ].filter(Boolean);
   },
@@ -144,7 +181,7 @@ export const snapAds: AdNetwork = {
     const a = one(r, "adaccounts", "adaccount");
     return { externalId: idOf(a?.id, "ad account"), shared: false, currency: String(a?.currency || "USD") };
   },
-  async create(env, account, c, ext0, save, image) {
+  async create(env, account, c, ext0, save, image, video) {
     let ext: AdExt = { ...ext0 };
     const acct = idOf(account.external_id, "ad account");
     const name = `${c.name} ${c.id}`.slice(0, 375);
@@ -198,16 +235,49 @@ export const snapAds: AdNetwork = {
     }
     const profile = String(env.SNAP_ADS_PROFILE_ID || "").trim();
     if (!profile) return { ext, notes: ["The ad itself waits for Snap to allow our Public Profile; the campaign and ad squad are made."] };
+    const vid = c.spec.videos?.[0];
     if (!ext.media) {
-      const img = await image();
-      if (!img) throw new Error("Snapchat: the image couldn't be read from the company's files");
-      const m = one(await snap(env, "POST", `adaccounts/${acct}/media`, { media: [{ name, type: "IMAGE", ad_account_id: acct }] }), "media", "media");
-      const mid = idOf(m?.id, "media");
-      const form = new FormData();
-      form.append("file", new Blob([img.bytes], { type: img.contentType }), img.name);
-      await snap(env, "POST", `media/${mid}/upload`, undefined, form);
-      ext = { ...ext, media: mid };
+      if (vid) {
+        // The approved video (read in parts, its last part only if unchanged)
+        const v = await video(vid);
+        const m = one(await snap(env, "POST", `adaccounts/${acct}/media`, { media: [{ name, type: "VIDEO", ad_account_id: acct }] }), "media", "media");
+        const mid = idOf(m?.id, "media");
+        await uploadVideo(env, mid, v);
+        ext = { ...ext, media: mid };
+      } else {
+        const img = await image();
+        if (!img) throw new Error("Snapchat: the image couldn't be read from the company's files");
+        const m = one(await snap(env, "POST", `adaccounts/${acct}/media`, { media: [{ name, type: "IMAGE", ad_account_id: acct }] }), "media", "media");
+        const mid = idOf(m?.id, "media");
+        await snap(env, "POST", `media/${mid}/upload`, undefined, form({ file: new Blob([img.bytes], { type: img.contentType }) }, img.name));
+        ext = { ...ext, media: mid };
+      }
       await save(ext);
+    }
+    // A video: Snap has it once its media is READY (no creative before that)
+    if (vid && !ext.creative) {
+      await waitProcessed(
+        () => snap(env, "GET", `media/${idOf(ext.media, "media")}`),
+        (r) => {
+          const x = r?.media?.[0];
+          const st = String(x?.media?.media_status || "");
+          if (st === "READY") return true;
+          if (x?.sub_request_status && x.sub_request_status !== "SUCCESS") return `Snapchat refused the video ${vid.path}: ${String(x.sub_request_error_reason || "it couldn't take it").slice(0, 300)}.`;
+          return false;
+        },
+        `Snapchat is still processing the video ${vid.path}.`,
+        env.adsPollMs
+      ).catch(async (e) => {
+        // Snap refused it: forgotten (a new launch, after a fix, uploads it again). Snap's API has no
+        // delete for media (Ads-API media: create, upload, copy, get, preview, thumbnail), so it stays
+        // in the company's ad account, unused
+        if (e instanceof AdRefused) {
+          const { media: _gone, ...rest } = ext;
+          ext = rest;
+          await save(ext);
+        }
+        throw e;
+      });
     }
     if (!ext.creative) {
       const x = one(
