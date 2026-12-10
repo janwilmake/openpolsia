@@ -109,7 +109,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -402,7 +402,8 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     const many = await sessionCookie("u30");
     const before = doFetches.length;
     const { html } = await page("/dashboard", many);
-    const overview = reads.filter((s) => /custom_domain|company_repo|FROM "company" c WHERE/.test(s));
+    // (the MCP calls' read, overview-numbers.ts, names the companies too: not one of these)
+    const overview = reads.filter((s) => /custom_domain|company_repo|FROM "company" c WHERE/.test(s) && !/FROM mcp_call/.test(s));
     assert.equal(overview.length, 2, overview.join("\n"));
     assert.equal(doFetches.length, before, "no company DO call");
     assert.match(html, /<h1>Companies<small>31<\/small><\/h1>/);

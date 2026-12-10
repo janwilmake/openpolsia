@@ -35,6 +35,13 @@
 //       adsReport counts a month), our fee and VAT included; a campaign
 //       whose month start isn't known is left out, never counted from zero.
 //   One number, its parts in the title.
+// - MCP calls (anyone in the company): how busy the founder's AI is, per
+//   UTC day for the last MCP_DAYS days ending today, from mcp_call (every
+//   tools/call, logged with the company it named, else the connection's;
+//   kept 30 days, mcp.ts; index mcp_call_company, migration 0113). Failed
+//   calls count; a link's use logged there (NOT_TOOL_CALLS: an upload, a
+//   pasted secret, a connected account) doesn't. Shown only when the days
+//   hold any call.
 import { SPEND_KINDS_SQL } from "./pricing";
 import { accessSql, withMembers } from "./members";
 import { formatPhone } from "../capabilities/phone/phone-format";
@@ -62,6 +69,8 @@ export interface OverviewTraffic {
 }
 export interface OverviewExtras {
   traffic: OverviewTraffic;
+  /** MCP calls per UTC day, MCP_DAYS of them, oldest first, ending today; only when any is above 0 */
+  mcpCalls?: number[];
   phones: OverviewPhone[];
   money: OverviewMoney;
 }
@@ -79,6 +88,25 @@ export const MIN_TREND_CHANGE = 0.1;
 export const MIN_REVENUE = 1;
 /** Under $1 a month (cents of AI, storage) is noise next to what a company costs */
 export const MIN_COST_MICROS = 1_000_000;
+
+/** Days of MCP calls on the dashboard (a week: how active a company is now) */
+export const MCP_DAYS = 7;
+/** Rows of mcp_call that are a link's use, not a tool call the AI made
+ *  (mcp-upload.ts, mcp-upload-files.ts, mcp-secret.ts, social-connect.ts) */
+export const NOT_TOOL_CALLS = ["upload", "upload-files", "secretLink", "routineLink", "socialConnect"];
+
+/** The last `n` UTC days (YYYY-MM-DD), oldest first, ending on `now`'s day */
+export function lastDays(now: number, n = MCP_DAYS): string[] {
+  const d = new Date(now);
+  const today = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return Array.from({ length: n }, (_, i) => new Date(today - (n - 1 - i) * 86_400_000).toISOString().slice(0, 10));
+}
+
+/** A company's calls on each of `days` (0 on a day without), or undefined when they add up to 0 */
+export function mcpShown(days: string[], perDay: Map<string, number> | undefined): number[] | undefined {
+  const calls = days.map((d) => perDay?.get(d) || 0);
+  return calls.some((n) => n > 0) ? calls : undefined;
+}
 
 /** The calendar month (UTC) `now` is in: [from, to) as ISO and as YYYY-MM;
  *  today (YYYY-MM-DD); the same days of last month: its 1st up to today's
@@ -133,7 +161,19 @@ export async function companyExtras(db: D1Database, userId: string, now = Date.n
        FROM company_traffic_day t JOIN "company" c ON c.id = t.company_id
       WHERE ${where} AND t.day >= ?3 AND t.day <= ?5 AND (t.day >= ?2 OR t.day <= ?4) GROUP BY t.company_id`;
   const days = [from.slice(0, 10), prevFrom, prevTo, today] as const;
-  const [traffic, phones, revenue, uses, domains, ads] = await Promise.all([
+  type Mcp = { company_id: string; day: string; calls: number };
+  const week = lastDays(now);
+  const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+  // The company first: mcp_call_company (0113) reads only these companies' calls
+  const mcpSql = (where: string) =>
+    `SELECT m.company_id, substr(m.at, 1, 10) AS day, COUNT(*) AS calls FROM mcp_call m
+      WHERE m.company_id IN (SELECT c.id FROM "company" c WHERE ${where}) AND m.at >= ?2 AND m.at < ?3
+        AND m.tool NOT IN (${NOT_TOOL_CALLS.map((t) => `'${t}'`).join(", ")}) GROUP BY m.company_id, day`;
+  const [mcp, traffic, phones, revenue, uses, domains, ads] = await Promise.all([
+    withMembers(
+      () => db.prepare(mcpSql(accessSql("?1"))).bind(userId, week[0], tomorrow).all<Mcp>(),
+      () => db.prepare(mcpSql("c.user_id = ?1")).bind(userId, week[0], tomorrow).all<Mcp>()
+    ).catch(none<Mcp>("mcp calls")),
     withMembers(
       () => db.prepare(trafficSql(accessSql("?1"))).bind(userId, ...days).all<Traffic>(),
       () => db.prepare(trafficSql("c.user_id = ?1")).bind(userId, ...days).all<Traffic>()
@@ -194,6 +234,16 @@ export async function companyExtras(db: D1Database, userId: string, now = Date.n
   for (const t of traffic.results || []) {
     const shown = trafficShown(Number(t.visitors) || 0, Number(t.signups) || 0, Number(t.prev) || 0);
     if (Object.keys(shown).length) of(t.company_id).traffic = shown;
+  }
+  const perDay = new Map<string, Map<string, number>>();
+  for (const r of mcp.results || []) {
+    const m = perDay.get(r.company_id) || new Map<string, number>();
+    m.set(r.day, Number(r.calls) || 0);
+    perDay.set(r.company_id, m);
+  }
+  for (const [id, m] of perDay) {
+    const calls = mcpShown(week, m);
+    if (calls) of(id).mcpCalls = calls;
   }
   for (const p of phones.results || []) of(p.company_id).phones.push({ number: p.number, text: formatPhone(p.number, p.country) });
   for (const r of revenue.results || []) if (Number(r.amount) >= MIN_REVENUE) of(r.company_id).money.revenue.push({ currency: String(r.currency).toLowerCase(), amount: Number(r.amount) });

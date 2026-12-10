@@ -7,10 +7,10 @@
 //   the domains it holds without an app (parked: dim, with when they renew
 //   or end), its live apps (each to its live address) and its repos, each
 //   to its page (/repo/<slug>/<repo>), and one line of what is there:
-//   this month's visitors (with a trend) and sign-ups, revenue and cost
-//   (the owner's), its phone numbers, its
-//   connected social accounts (the network's logo and the handle, to the
-//   profile); Add to Claude.
+//   its MCP calls a day this week as a sparkline (when any), this month's
+//   visitors (with a trend) and sign-ups, revenue and cost (the owner's),
+//   its phone numbers, its connected social accounts (the network's logo
+//   and the handle, to the profile); Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
@@ -182,6 +182,7 @@ ul.rows{list-style:none}
 .soc .rev svg{color:var(--forest)}
 .soc .up{color:var(--forest)}
 .soc .down{color:var(--amber)}
+.soc .spark svg{width:60px;height:16px;color:var(--forest)}
 .rows.adr li{flex-wrap:wrap}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -392,16 +393,33 @@ const COST_ICON = stroke(`<rect x="3" y="5.5" width="18" height="13" rx="2"/><pa
 const PHONE_ICON = stroke(
   `<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>`
 );
+/** MCP calls a day (oldest first, the last today) as a 60x16 line, no
+ *  labels: the numbers in the title. None, or all 0: nothing. */
+export function sparkHtml(calls: number[] | undefined): string {
+  if (!calls?.length || !calls.some((n) => n > 0)) return "";
+  const max = Math.max(...calls);
+  const step = calls.length > 1 ? 58 / (calls.length - 1) : 0;
+  const pts = calls.map((n, i) => [+(1 + i * step).toFixed(1), +(15 - (Math.max(0, n) / max) * 14).toFixed(1)]);
+  const [lx, ly] = pts[pts.length - 1];
+  const total = calls.reduce((a, b) => a + b, 0);
+  const title = `MCP calls, last ${calls.length} days: ${calls.map((n) => n.toLocaleString("en-US")).join(" · ")} (${total.toLocaleString("en-US")} in all)`;
+  return `<span class="spark" title="${escapeHtml(title)}"><svg viewBox="0 0 60 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="${pts
+    .map((p) => p.join(","))
+    .join(" ")}"/><circle cx="${lx}" cy="${ly}" r="1.5" fill="currentColor" stroke="none"/></svg></span>`;
+}
+
 /** USD micros as cents (rounded) */
 const cents = (micros: number) => Math.round(micros / 10_000);
 
-/** One line under the company: this month's revenue and cost (the
+/** One line under the company: its MCP calls this week (sparkHtml), this month's revenue and cost (the
  *  owner's), its phone numbers, its social accounts (the network's logo
  *  and the handle, else the account's name, each to its profile in a new
  *  tab; one to connect again dim). Only what is there: zero revenue, zero
  *  cost, no number, no account: not shown; nothing at all: no line. */
 function extrasHtml(c: OverviewCompany): string {
   const items: string[] = [];
+  const spark = sparkHtml(c.mcpCalls);
+  if (spark) items.push(spark);
   const t = c.traffic || {};
   if (t.visitors) {
     const arrow = t.trend === "up" ? `<span class="up">↑</span>` : t.trend === "down" ? `<span class="down">↓</span>` : "";
