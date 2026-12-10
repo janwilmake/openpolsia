@@ -16,6 +16,8 @@ export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> & {
   adsDocs?: AdsDocReader;
   /** Our own hosts' pages, served in-process (self-fetch.ts; the landing page check). Without it: fetch */
   adsPageFetch?: (request: Request) => Promise<Response>;
+  /** How long a launch waits for a network's processing (default adProcessing.budgetMs; the tick: 0, one read) */
+  adsPollMs?: number;
 } &
   Partial<
     Pick<
@@ -172,20 +174,29 @@ export class AdNotReady extends Error {
   }
 }
 
+/** The network refused an upload (it couldn't process the video): its own
+ *  words. The upload is deleted there where it can be, nothing waits on it. */
+export class AdRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AdRefused";
+  }
+}
+
 /** Polling a network's processing: the waits between reads (ms), at most
- *  budgetMs in one launch; tests make them 0 */
+ *  budgetMs in one launch (env.adsPollMs: less, in the tick); tests make them 0 */
 export const adProcessing = {
   waits: [2000, 3000, 5000, 5000, 10_000, 10_000, 15_000],
   budgetMs: 60_000,
   sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 };
-/** Read until done(answer) says it is ready (true), failed (a string: why) or not yet (false). */
-export async function waitProcessed<T>(read: () => Promise<T>, done: (x: T) => boolean | string, notReady: string): Promise<T> {
-  let left = adProcessing.budgetMs;
+/** Read until done(answer) says it is ready (true), refused (a string: the network's words: AdRefused) or not yet (false: AdNotReady once the budget is used). */
+export async function waitProcessed<T>(read: () => Promise<T>, done: (x: T) => boolean | string, notReady: string, budgetMs = adProcessing.budgetMs): Promise<T> {
+  let left = budgetMs;
   for (let i = 0; ; i++) {
     const x = await read();
     const d = done(x);
-    if (typeof d === "string") throw new Error(d);
+    if (typeof d === "string") throw new AdRefused(d);
     if (d) return x;
     const w = adProcessing.waits[Math.min(i, adProcessing.waits.length - 1)];
     if (w > left) throw new AdNotReady(notReady);
@@ -201,8 +212,8 @@ export interface VideoRules {
   maxBytes: number;
   minSeconds: number;
   maxSeconds: number;
-  /** Width / height it takes (each with 1% off allowed, Meta's tolerance) */
-  ratios: { name: string; ratio: number }[];
+  /** Width / height it takes: ranges from min to max (1% off allowed at their ends, Meta's tolerance) */
+  shapes: { name: string; min: number; max: number }[];
   /** Least width and height */
   minWidth: number;
   minHeight: number;

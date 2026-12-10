@@ -20,7 +20,7 @@
 // if the bytes are the approved ones; the creative waits until its media
 // is READY (past the launch's wait the tick goes on, ads.ts).
 import type { AdNetwork, AdsEnv, AdExt, AdVideo, VideoRules } from "./ad-network";
-import { AdNotReady, adFetch, waitProcessed } from "./ad-network";
+import { AdRefused, adFetch, waitProcessed } from "./ad-network";
 import { open, seal } from "../../platform/secrets";
 
 const HOST = "https://adsapi.snapchat.com";
@@ -101,7 +101,7 @@ const MB = 1024 * 1024;
 /** Snap's Top Snap video specs (businesshelp.snapchat.com top-snap-specs,
  *  developers.snap.com Ads-API media, Dec 2026): MP4 or MOV, H.264, 9:16
  *  full screen at 1080x1920, 3 to 180 seconds, up to 1 GB. */
-export const SNAP_VIDEO: VideoRules = { codecs: ["avc1", "avc3"], maxBytes: 1024 * MB, minSeconds: 3, maxSeconds: 180, ratios: [{ name: "9:16 (1080x1920)", ratio: 9 / 16 }], minWidth: 1080, minHeight: 1920 };
+export const SNAP_VIDEO: VideoRules = { codecs: ["avc1", "avc3"], maxBytes: 1024 * MB, minSeconds: 3, maxSeconds: 180, shapes: [{ name: "9:16 (1080x1920)", min: 9 / 16, max: 9 / 16 }], minWidth: 1080, minHeight: 1920 };
 /** One upload call takes up to 32 MB; a bigger video goes in parts of
  *  that size (multipart-upload-v2, at most 32 parts). Tests make it small. */
 export const snapUpload = { partBytes: 32_000_000 };
@@ -262,13 +262,16 @@ export const snapAds: AdNetwork = {
           const x = r?.media?.[0];
           const st = String(x?.media?.media_status || "");
           if (st === "READY") return true;
-          if (x?.sub_request_status && x.sub_request_status !== "SUCCESS") return `Snapchat couldn't take the video ${vid.path} (${String(x.sub_request_error_reason || "refused").slice(0, 200)}): export it again as MP4 (H.264) and propose the campaign with it.`;
+          if (x?.sub_request_status && x.sub_request_status !== "SUCCESS") return `Snapchat refused the video ${vid.path}: ${String(x.sub_request_error_reason || "it couldn't take it").slice(0, 300)}.`;
           return false;
         },
-        `Snapchat is still processing the video ${vid.path}.`
+        `Snapchat is still processing the video ${vid.path}.`,
+        env.adsPollMs
       ).catch(async (e) => {
-        // Snap refused it: a new launch uploads it again
-        if (!(e instanceof AdNotReady)) {
+        // Snap refused it: forgotten (a new launch, after a fix, uploads it again). Snap's API has no
+        // delete for media (Ads-API media: create, upload, copy, get, preview, thumbnail), so it stays
+        // in the company's ad account, unused
+        if (e instanceof AdRefused) {
           const { media: _gone, ...rest } = ext;
           ext = rest;
           await save(ext);

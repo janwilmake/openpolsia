@@ -12,9 +12,11 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany, balanceView } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
 import { handleAdsAdmin } from "../src/capabilities/ads/ads-admin";
+import { handleMetaMedia } from "../src/capabilities/social/social-meta";
 import { recordKey, founderStanding, normEmail, linkedUsers } from "../src/capabilities/ads/ads-risk";
 import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acceptLanding } from "../src/capabilities/ads/ads-landing";
 import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-notice";
@@ -76,20 +78,34 @@ class FakeR2 {
   /** size: what R2 says, when a test fakes a file bigger than its bytes */
   objects = new Map<string, { bytes: Uint8Array; contentType?: string; size?: number }>();
   private meta(key: string, o: { bytes: Uint8Array; contentType?: string; size?: number }) {
-    return { key, size: o.size ?? o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType } };
+    // R2's etag: another one for other bytes (FNV-1a of them, quoted as in HTTP)
+    let h = 0x811c9dc5;
+    for (const b of o.bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+    return { key, size: o.size ?? o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType }, etag: h.toString(16), httpEtag: `"${h.toString(16)}"` };
   }
   async head(key: string) {
     const o = this.objects.get(key);
     return o ? this.meta(key, o) : null;
   }
   ranges: { key: string; offset: number; length: number }[] = [];
-  async get(key: string, opts?: { range?: { offset: number; length: number } }) {
+  async get(key: string, opts?: { range?: { offset: number; length: number }; onlyIf?: Headers }) {
     const o = this.objects.get(key);
     if (!o) return null;
+    // A precondition that fails: R2 answers the object without its body
+    const match = opts?.onlyIf?.get("if-match");
+    if (match && match !== this.meta(key, o).httpEtag) return this.meta(key, o);
     const r = opts?.range;
     if (r) this.ranges.push({ key, ...r });
     const bytes = r ? o.bytes.slice(r.offset, r.offset + r.length) : o.bytes;
-    return { ...this.meta(key, o), body: new Response(bytes).body! };
+    // In chunks, as R2 streams a body (1 KB here)
+    let at = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (at >= bytes.length) return c.close();
+        c.enqueue(bytes.slice(at, (at += 1024)));
+      }
+    });
+    return { ...this.meta(key, o), body };
   }
 }
 
@@ -173,6 +189,12 @@ function fresh(walletUsd = 500, walletAgeDays = 10) {
   return { db, d1: fakeD1(db), r2 };
 }
 const balance = (db: DatabaseSync) => Number((db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS b FROM ad_balance_ledger WHERE user_id = 'u1' AND company_id = 'c1'`).get() as any).b) / 1e6;
+/** The ad balance: the campaign's reservation, then all of it back, once */
+const reservedThenReleased = (d: { db: DatabaseSync }) => {
+  const l = ledger(d.db);
+  assert.deepEqual(l.map((x) => x.kind), ["reserve", "release"]);
+  assert.ok(l[0].amount_micros < 0 && l[1].amount_micros === -l[0].amount_micros, "reserved, then released once");
+};
 const ledger = (db: DatabaseSync) => (db.prepare(`SELECT kind, amount_micros, ref FROM ad_balance_ledger WHERE kind IN ('reserve', 'release') ORDER BY id`).all() as any[]).map((r) => ({ ...r }));
 
 // A real RSA key for the service account (the JWT is signed)
@@ -260,6 +282,8 @@ let net: {
   metaVideoStatus: Record<string, string>;
   /** Snap's media status (default READY) */
   snapMediaStatus?: string;
+  metaFailDelete?: string;
+  snapMediaRefused?: string;
 } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false, googleMutates: [], googleTextAssets: [], metaCreatives: 0, metaAds: 0, metaVideos: [], metaVideoStatus: {} };
 const reset = () => {
   calls = [];
@@ -366,6 +390,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === "act_377489783302502/ads") return Response.json({ id: String(604 + 10 * net.metaAds++) });
     if (p === "601/insights") return Response.json({ data: [{ spend: net.metaSpend, impressions: "500", clicks: "25", actions: [{ action_type: "offsite_conversion.fb_pixel_lead", value: "3" }, { action_type: "link_click", value: "25" }] }] });
     if (/^6\d\d$/.test(p) && req.method === "GET") return Response.json({ effective_status: net.metaDisapproved === p ? "DISAPPROVED" : "ACTIVE", ...(net.metaDisapproved === p ? { ad_review_feedback: { global: { "Misleading": "The ad makes a claim it can't back." } } } : {}) });
+    if (/^6\d\d$/.test(p) && req.method === "DELETE" && net.metaFailDelete === p) return Response.json({ error: { message: "Service temporarily unavailable" } }, { status: 500 });
     if (/^6\d\d$/.test(p)) return Response.json({ success: true });
     return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
   }
@@ -403,7 +428,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === `media/${SNAP_IDS.media}/multipart-upload-v2` && url.searchParams.get("action") === "INIT")
       return Response.json({ request_status: "SUCCESS", upload_id: "up1", add_path: `/us/v1/media/${SNAP_IDS.media}/multipart-upload-v2?action=ADD`, finalize_path: `/us/v1/media/${SNAP_IDS.media}/multipart-upload-v2?action=FINALIZE` });
     if (url.pathname === `/us/v1/media/${SNAP_IDS.media}/multipart-upload-v2`) return Response.json({ request_status: "SUCCESS" });
-    if (p === `media/${SNAP_IDS.media}` && req.method === "GET") return Response.json({ request_status: "SUCCESS", media: [{ sub_request_status: "SUCCESS", media: { id: SNAP_IDS.media, media_status: net.snapMediaStatus || "READY" } }] });
+    if (p === `media/${SNAP_IDS.media}` && req.method === "GET") return Response.json({ request_status: "SUCCESS", media: [{ sub_request_status: "SUCCESS", media: { id: SNAP_IDS.media, media_status: net.snapMediaStatus || "READY" }, ...(net.snapMediaRefused ? { sub_request_status: "ERROR", sub_request_error_reason: net.snapMediaRefused } : {}) }] });
     if (p === `adaccounts/${SNAP_IDS.account}/creatives` && req.method === "POST") return Response.json({ creatives: [{ sub_request_status: "SUCCESS", creative: { id: SNAP_IDS.creative } }] });
     if (p === `adsquads/${SNAP_IDS.squad}/ads` && req.method === "POST") return Response.json({ ads: [{ sub_request_status: "SUCCESS", ad: { id: SNAP_IDS.ad } }] });
     if (p === `ads/${SNAP_IDS.ad}` && req.method === "GET") return Response.json({ ads: [{ sub_request_status: "SUCCESS", ad: { id: SNAP_IDS.ad, review_status: "PENDING_REVIEW" } }] });
@@ -1146,6 +1171,22 @@ adProcessing.waits = [1];
 adProcessing.budgetMs = 1;
 adProcessing.sleep = async () => {};
 
+/** The same file with its moov box after the pictures (as a phone writes it) */
+function moovLast(b: Uint8Array): Uint8Array {
+  const boxes: Uint8Array[] = [];
+  for (let off = 0; off < b.length; ) {
+    const len = new DataView(b.buffer, b.byteOffset).getUint32(off);
+    boxes.push(b.slice(off, off + len));
+    off += len;
+  }
+  const type = (x: Uint8Array) => new TextDecoder().decode(x.slice(4, 8));
+  const order = [...boxes.filter((x) => type(x) !== "moov"), ...boxes.filter((x) => type(x) === "moov")];
+  const out = new Uint8Array(b.length);
+  let o = 0;
+  for (const x of order) out.set(x, (o += x.length) - x.length);
+  return out;
+}
+
 /** Videos in the company's files: portrait 9:16, a phone's portrait (stored landscape, a quarter turn), square, and wrong ones */
 function videoFiles(d: ReturnType<typeof fresh>) {
   const put = (path: string, bytes: Uint8Array, contentType = "video/mp4", size?: number) => d.r2.objects.set(`c1/files/${path}`, { bytes, contentType, ...(size ? { size } : {}) });
@@ -1157,6 +1198,10 @@ function videoFiles(d: ReturnType<typeof fresh>) {
   put("ads/long.mp4", mp4(1300, 1080, 1920, 8_000));
   put("ads/short.mp4", mp4(2, 1080, 1920, 8_000));
   put("ads/four-three.mp4", mp4(10, 1440, 1080, 8_000));
+  put("ads/screen.mp4", mp4(10, 886, 1920, 8_000));
+  put("ads/moov-last.mp4", moovLast(mp4(15, 1080, 1920, 10_000)));
+  put("ads/two-one.mp4", mp4(10, 2160, 1080, 8_000));
+  put("ads/two-three.mp4", mp4(10, 1080, 1620, 8_000));
   put("ads/small.mp4", mp4(10, 720, 1280, 8_000));
   put("ads/tiny.mp4", mp4(10, 360, 640, 8_000));
   put("ads/huge.mp4", mp4(10, 1080, 1920, 8_000), "video/mp4", 1100 * 1024 * 1024);
@@ -1182,9 +1227,22 @@ await test("videos: the MP4 parser reads length, picture as shown (a quarter tur
   // Format, size, codec, length, shape, pixels
   await no({ ...meta, videos: ["ads/clip.webm"] }, /^video ads\/clip\.webm: Meta \(Facebook, Instagram\) takes MP4 or MOV videos; this is video\/webm\.$/);
   await no({ ...meta, videos: ["ads/huge.mp4"] }, /^video ads\/huge\.mp4: it is 1\.1 GB; Meta \(Facebook, Instagram\) takes videos up to 1 GB from here\.$/);
-  await no({ ...meta, videos: ["ads/hevc.mov"] }, /it is encoded as HEVC \(H\.265\); Meta \(Facebook, Instagram\) takes H\.264: export it again as MP4 \(H\.264\)\./);
+  await no({ ...snapD, videos: ["ads/hevc.mov"] }, /^video ads\/hevc\.mov: it is encoded as HEVC \(H\.265\); Snapchat takes H\.264: export it again as MP4 \(H\.264\)\.$/);
   await no({ ...meta, videos: ["ads/long.mp4"] }, /it is 1300 seconds long; Meta \(Facebook, Instagram\) takes 1 to 1200 seconds\./);
-  await no({ ...meta, videos: ["ads/four-three.mp4"] }, /it is 1440x1080; Meta \(Facebook, Instagram\) takes 16:9, 1\.91:1, 1:1, 4:5, 9:16\./);
+  const metaShapes = "Meta \\(Facebook, Instagram\\) takes 1\\.91:1 to 4:5 \\(feeds: 16:9, 4:3, 1:1, 4:5\\) or 9:16 and taller \\(Stories, Reels\\)\\.$";
+  await no({ ...meta, videos: ["ads/two-one.mp4"] }, new RegExp(`it is 2160x1080; ${metaShapes}`));
+  await no({ ...meta, videos: ["ads/two-three.mp4"] }, new RegExp(`it is 1080x1620; ${metaShapes}`));
+  // Meta's ranges: 4:3, a phone's screen recording (886x1920) and HEVC are taken
+  const shapes = await draftCampaign(e, company, { ...meta, videos: ["ads/four-three.mp4", "ads/screen.mp4", "ads/hevc.mov"] });
+  assert.ok(shapes.ok, (shapes as any).error);
+  assert.deepEqual(JSON.parse((shapes as any).row.spec).videos.map((v: any) => [v.width, v.height]), [[1440, 1080], [886, 1920], [1080, 1920]]);
+  // Its moov after the pictures: read on to it in the same pass, hashed whole
+  const last = d.r2.objects.get("c1/files/ads/moov-last.mp4")!.bytes;
+  const ml = await draftCampaign(e, company, { ...snapD, videos: ["ads/moov-last.mp4"] });
+  assert.ok(ml.ok, (ml as any).error);
+  const mv = JSON.parse((ml as any).row.spec).videos[0];
+  assert.deepEqual([mv.width, mv.height, mv.seconds, mv.size], [1080, 1920, 15, 10_000]);
+  assert.equal(mv.sha256, createHash("sha256").update(last).digest("hex"));
   await no({ ...meta, videos: ["ads/tiny.mp4"] }, /it is 360x640; Meta \(Facebook, Instagram\) takes at least 600x314\./);
   await no({ ...meta, videos: ["ads/broken.mp4"] }, /its length and picture size can't be read: export it again as MP4 \(H\.264\)/);
   await no({ ...meta, videos: ["ads/nothing.mp4"] }, /^video ads\/nothing\.mp4: no such file in the company's files \(listFiles; uploadLink adds one/);
@@ -1208,7 +1266,9 @@ await test("videos: the MP4 parser reads length, picture as shown (a quarter tur
     ["ads/phone.mov", 1080, 1920, 12.5, 9_000],
     ["ads/wide.mp4", 1920, 1080, 30, 8_000]
   ]);
-  assert.match(spec.videos[0].sha256, /^[0-9a-f]{64}$/);
+  assert.equal(spec.videos[0].sha256, createHash("sha256").update(d.r2.objects.get("c1/files/ads/story.mp4")!.bytes).digest("hex"));
+  // One read per video (measured and hashed from the same bytes): no ranges, no second read
+  assert.equal(d.r2.ranges.filter((r) => r.key === "c1/files/ads/story.mp4").length, 0);
   const { cardLines } = await import("../src/capabilities/ads/ads");
   const card = Object.fromEntries(cardLines(row));
   assert.equal(card["Video 1"], `ads/story.mp4: a video ad, 1080x1920, 15 seconds, 0.0 MB (sha256 ${spec.videos[0].sha256.slice(0, 16)})`);
@@ -1262,6 +1322,21 @@ await test("Meta video: sent by our signed link once its bytes match the approva
   const up = net.metaVideos[0];
   assert.match(String(up.get("file_url")), /^https:\/\/openpolsia\.com\/connect\/meta\/media\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/, "our signed, short-lived link");
   assert.equal(up.get("source"), null, "no bytes through Graph");
+  // The link serves the approved bytes; once the file is replaced, not the new ones
+  const link = new URL(String(up.get("file_url")));
+  const fetchLink = (method = "GET") => handleMetaMedia(new Request(link, { method }), e as any, link);
+  const okRes = await fetchLink();
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(new Uint8Array(await okRes.arrayBuffer()), d.r2.objects.get("c1/files/ads/story.mp4")!.bytes);
+  const approvedBytes = d.r2.objects.get("c1/files/ads/story.mp4")!;
+  const swapped = new Uint8Array(approvedBytes.bytes);
+  swapped[swapped.length - 1] ^= 0xff;
+  d.r2.objects.set("c1/files/ads/story.mp4", { bytes: swapped, contentType: "video/mp4" });
+  assert.equal((await fetchLink()).status, 404, "a replaced file: not served");
+  assert.equal((await fetchLink("HEAD")).status, 404);
+  const ranged = await handleMetaMedia(new Request(link, { headers: { range: "bytes=0-99" } }), e as any, link);
+  assert.equal(ranged.status, 404, "nor a part of it");
+  d.r2.objects.set("c1/files/ads/story.mp4", approvedBytes);
   assert.ok(!calls.some((x) => x.url.pathname.endsWith("/adcreatives")));
   // Still processing at the next tick: waits on; ready: made, the first video not sent again
   await adsTick(e);
@@ -1291,32 +1366,80 @@ await test("Meta video: sent by our signed link once its bytes match the approva
   assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith("/701")));
   assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith("/702")));
 
-  // Meta couldn't process it: its words, the upload forgotten (a new launch sends it again), no waiting
+  // Meta refuses it at once: its words, the upload deleted there, nothing waits, the campaign stopped (its money back)
   reset();
   const d2 = fresh(500);
   videoFiles(d2);
-  const e2 = env(d2, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com" });
+  const e2 = env(d2, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com", RESEND_API_KEY: "re_test" });
   const r2 = await approved(e2, { ...meta, headlines: ["Hi"], videos: ["ads/story.mp4"] });
   net.metaVideoStatus["701"] = "error";
   const o2 = await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
-  assert.match((o2 as any).result, /^Approved\. It didn't launch yet: Meta couldn't process the video ads\/story\.mp4 \(Unsupported video codec\): export it again as MP4 \(H\.264\)/);
-  const x2 = JSON.parse((await getCampaign(e2.DB, "c1", r2.id))!.ext);
-  assert.equal(x2.video, undefined);
-  assert.equal(x2.wait, undefined);
+  assert.match((o2 as any).result, /^Approved, but it didn't start: Meta refused the video ads\/story\.mp4: Unsupported video codec\. Export the video again \(MP4, H\.264\) and propose a new campaign with it\. The campaign is stopped; its reservation went back to the ad balance\.$/);
+  const c2 = (await getCampaign(e2.DB, "c1", r2.id))!;
+  assert.equal(c2.status, "closed");
+  assert.equal(c2.pause_reason, "video");
+  assert.match(c2.last_error || "", /^Meta refused the video ads\/story\.mp4: Unsupported video codec\./);
+  assert.equal(JSON.parse(c2.ext).video, undefined);
+  assert.equal(JSON.parse(c2.ext).wait, undefined);
+  assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith("/701")), "the refused upload deleted at Meta");
+  reservedThenReleased(d2);
 
-  // Processing for longer than 6 hours: the tick stops waiting and says what to do
+  // Processing first, then refused at a tick: the same (not uploaded again every tick)
   reset();
+  emails.length = 0;
+  const d5 = fresh(500);
+  videoFiles(d5);
+  const e5 = env(d5, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com", RESEND_API_KEY: "re_test" });
+  const r5 = await approved(e5, { ...meta, headlines: ["Hi"], videos: ["ads/story.mp4"] });
+  net.metaVideoStatus["701"] = "processing";
+  await approveCampaign(e5, "c1", r5.id, r5.spec_hash);
+  assert.match(JSON.parse((await getCampaign(e5.DB, "c1", r5.id))!.ext).wait, /^\d{4}-/);
+  net.metaVideoStatus["701"] = "error";
+  await adsTick(e5);
+  const c5 = (await getCampaign(e5.DB, "c1", r5.id))!;
+  assert.equal(c5.status, "closed");
+  assert.match(c5.last_error || "", /^Meta refused the video ads\/story\.mp4: Unsupported video codec\./);
+  assert.equal(JSON.parse(c5.ext).wait, undefined);
+  assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith("/701")));
+  reservedThenReleased(d5);
+  const told = emails.filter((m) => /stopped: its video/.test(m.subject));
+  assert.equal(told.length, 1, "the owner told once");
+  assert.match(told[0].text, /Meta refused the video ads\/story\.mp4: Unsupported video codec\./);
+  const uploads = net.metaVideos.length;
+  await adsTick(e5);
+  await adsTick(e5);
+  assert.equal(net.metaVideos.length, uploads, "not uploaded again");
+
+  // Processing for longer than 6 hours: stopped, its reservation back, the owner told why
+  reset();
+  emails.length = 0;
   const d3 = fresh(500);
   videoFiles(d3);
-  const e3 = env(d3, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com" });
+  const e3 = env(d3, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com", RESEND_API_KEY: "re_test" });
   const r3 = await approved(e3, { ...meta, headlines: ["Hi"], videos: ["ads/story.mp4"] });
   net.metaVideoStatus["701"] = "processing";
   await approveCampaign(e3, "c1", r3.id, r3.spec_hash);
   await adsTick(e3, Date.now() + 7 * 3600_000);
   const c3 = (await getCampaign(e3.DB, "c1", r3.id))!;
-  assert.equal(c3.status, "approved");
-  assert.match(c3.last_error || "", /^Meta \(Facebook, Instagram\) didn't finish processing the video in 6 hours\. Stop it/);
-  assert.equal(JSON.parse(c3.ext).wait, undefined);
+  assert.equal(c3.status, "closed");
+  assert.equal(c3.pause_reason, "video");
+  assert.match(c3.last_error || "", /^Meta \(Facebook, Instagram\) didn't finish processing the video in 6 hours\. Export it again/);
+  reservedThenReleased(d3);
+  assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith("/701")), "its upload removed with the campaign");
+  assert.equal(emails.filter((m) => /stopped: its video/.test(m.subject) && /didn't finish processing the video in 6 hours/.test(m.text)).length, 1);
+
+  // The campaign's delete fails at Meta: its videos are deleted all the same
+  reset();
+  const d6 = fresh(500);
+  videoFiles(d6);
+  const e6 = env(d6, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com" });
+  const r6 = await approved(e6, { ...meta, headlines: ["Hi"], videos: ["ads/story.mp4"] });
+  await approveCampaign(e6, "c1", r6.id, r6.spec_hash);
+  net.metaFailDelete = "601";
+  await stopCampaign(e6, (await getCampaign(e6.DB, "c1", r6.id))!, "founder");
+  net.metaFailDelete = undefined;
+  assert.match((await getCampaign(e6.DB, "c1", r6.id))!.last_error || "", /^Not removed at the network/);
+  assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith("/701")), "the video deleted though the campaign's delete failed");
 
   // The file changed after the approval: never sent
   reset();
@@ -1384,6 +1507,31 @@ await test("Snapchat video: VIDEO media sent in one upload (up to 32 MB) or in p
   assert.equal(c2.status, "paused", c2.last_error || "");
   assert.equal(JSON.parse(c2.ext).ad, SNAP_IDS.ad);
   assert.ok(!calls.slice(sent).some((x) => /multipart-upload|\/upload$/.test(x.url.pathname)), "not sent again");
+
+  // Processing, then refused by Snap at a tick: its reason, stopped (the money back), not uploaded again
+  reset();
+  snapStatus = {};
+  emails.length = 0;
+  const d4 = fresh(500);
+  videoFiles(d4);
+  const e4 = env(d4, { SNAP_ADS_REFRESH_TOKEN: "snap-refresh", SNAP_ADS_PROFILE_ID: SNAP_IDS.profile, RESEND_API_KEY: "re_test" });
+  net.snapMediaStatus = "PENDING_UPLOAD";
+  const r4 = await approved(e4, snapD);
+  await approveCampaign(e4, "c1", r4.id, r4.spec_hash);
+  net.snapMediaRefused = "The video's audio track can't be read";
+  await adsTick(e4);
+  net.snapMediaRefused = undefined;
+  const c4 = (await getCampaign(e4.DB, "c1", r4.id))!;
+  assert.equal(c4.status, "closed");
+  assert.match(c4.last_error || "", /^Snapchat refused the video ads\/story\.mp4: The video's audio track can't be read\./);
+  assert.equal(JSON.parse(c4.ext).media, undefined);
+  assert.equal(JSON.parse(c4.ext).wait, undefined);
+  reservedThenReleased(d4);
+  assert.equal(emails.filter((m) => /stopped: its video/.test(m.subject)).length, 1);
+  const before = calls.length;
+  await adsTick(e4);
+  assert.ok(!calls.slice(before).some((x) => /\/media$|multipart-upload|\/upload$/.test(x.url.pathname)), "not uploaded again");
+  net.snapMediaStatus = undefined;
 
   // Changed after the approval (same size): the parts before the last may go, never the last, never FINALIZE
   reset();

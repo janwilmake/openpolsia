@@ -50,7 +50,7 @@ import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL,
 import { bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertAdmins, alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
 import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
-import { AdNotReady, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
+import { AdNotReady, AdRefused, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
@@ -67,6 +67,8 @@ export const NETWORKS: Record<AdNetworkId, AdNetwork> = { google: googleAds, met
 const DAY_MS = 86_400_000;
 /** How long a launch waits for a network to process a video before it gives up */
 const ADS_VIDEO_WAIT_HOURS = 6;
+/** The tick's time for launches waiting on a video (each one read of the network's processing) */
+const ADS_VIDEO_TICK_MS = 60_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const CENT_MICROS = MICROS / 100;
@@ -233,7 +235,8 @@ const PAUSE_TEXT: Record<string, string> = {
   banned: "ads aren't possible for this account",
   landing: "its landing page changed after approval: change it back, or propose a new campaign",
   notice: "someone reported the page it leads to: paused while we look at it",
-  review: "every campaign waits for a person's review"
+  review: "every campaign waits for a person's review",
+  video: "the network refused its video, or didn't finish processing it: export the video again and propose a new campaign"
 };
 /** Paused for these, only support resumes it (resumeCampaign by "admin") */
 const ADMIN_ONLY_RESUME = new Set(["rejected", "overspend", "banned", "notice"]);
@@ -607,7 +610,7 @@ export async function approveCampaign(env: AdsEnv, companyId: string, id: string
   const sent = await sendApprovalEmail(env as any, { approvalId: approval.id, companyId, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
   if (!sent) return { result: "Approved. It starts once we could email you the confirmation of this approval (in a few minutes)." };
   const out = await launchCampaign(env, companyId, id, now);
-  if (!out.ok) return { result: out.waiting ? `Approved. ${out.error}` : `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
+  if (!out.ok) return { result: out.waiting ? `Approved. ${out.error}` : out.stopped ? `Approved, but it didn't start: ${out.error}` : `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
   return { result: launchText(out.row) };
 }
 
@@ -657,7 +660,7 @@ async function ensureAccount(env: AdsEnv, net: AdNetwork, company: { id: string;
  * switch it on when ads are live. A launch that stopped half-way goes on
  * where it stopped (the reservation is made once: its ledger ref).
  */
-export async function launchCampaign(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string; waiting?: true }> {
+export async function launchCampaign(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string; waiting?: true; stopped?: true }> {
   const db = env.DB;
   const read = await getCampaign(db, companyId, id);
   if (!read) return { ok: false, error: "No such campaign of this company." };
@@ -790,8 +793,36 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       await setRow(db, id, { ext: JSON.stringify({ ...ext, wait: ext.wait || nowIso(now) }) }, ["launching"]);
       return { ...(await fail(`${e.message} It goes on by itself within 15 minutes.`)), waiting: true as const };
     }
+    if (e instanceof AdRefused) {
+      // The network refused the approved video (its upload deleted there where it can be): nothing waits on it, and
+      // the approval covers only that video, so the campaign is stopped (its reservation back) and the owner told why
+      const cur = await getCampaign(db, companyId, id);
+      const { wait: _w, ...ext } = cur ? extOf(cur) : {};
+      await setRow(db, id, { ext: JSON.stringify(ext) }, ["launching"]);
+      const why = `${e.message.slice(0, 400)} Export the video again (MP4, H.264) and propose a new campaign with it.`;
+      const out = await fail(why);
+      await endForVideo(env, (await getCampaign(db, companyId, id))!, why, now);
+      return { ...out, error: `${why} The campaign is stopped; its reservation went back to the ad balance.`, stopped: true as const };
+    }
     return fail(`${String((e as Error)?.message || e).slice(0, 400)}`);
   }
+}
+
+/** A campaign whose video the network refused or never finished: stopped (the reservation back, once, through the
+ *  ledger; what was made removed at the network) and the owner emailed the reason. */
+async function endForVideo(env: AdsEnv, row: CampaignRow, why: string, now: number): Promise<void> {
+  const r = await stopCampaign(env, row, "video", now).catch((e) => ({ ok: false as const, error: String((e as Error)?.message || e) }));
+  if (!r.ok) console.error("ads: campaign with a refused video not stopped", row.id, r.error.slice(0, 200));
+  // The reason kept on it (with what the close said, e.g. not removed at the network)
+  const after = await getCampaign(env.DB, row.company_id, row.id);
+  if (after) await setRow(env.DB, row.id, { last_error: [...new Set([why, after.last_error])].filter(Boolean).join(" ").slice(0, 500) }, [after.status], now).catch(() => {});
+  await tell(env, row, `Ad campaign "${row.name}" stopped: its video`, [
+    `Your ad campaign "${row.name}" on ${AD_NETWORK_LABEL[row.network]} didn't start.`,
+    "",
+    why,
+    "",
+    "Nothing was spent: its reservation went back to your ad balance."
+  ]).catch(() => {});
 }
 
 /** The network checks a campaign as it would be made, spending nothing
@@ -1176,20 +1207,11 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   )
     .bind(nowIso(now - ADS.approvalHours * 3600_000))
     .all<CampaignRow & { approval_id: number }>();
+  // Launches from the tick don't wait for a network's processing (one read; the next tick reads again)
+  const launchEnv: AdsEnv = { ...env, adsPollMs: 0 };
   for (const row of unconfirmed ?? []) {
     const sent = await sendApprovalEmail(env as any, { approvalId: row.approval_id, companyId: row.company_id, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
-    if (sent) await launchCampaign(env, row.company_id, row.id, now).catch(() => {});
-  }
-  // A video the network was still processing: the launch goes on where it stopped, for up to ADS_VIDEO_WAIT_HOURS
-  const { results: processing } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status = 'approved' AND reserved_micros > 0 AND json_extract(ext, '$.wait') IS NOT NULL LIMIT 20`).all<CampaignRow>();
-  for (const row of processing ?? []) {
-    const { wait, ...rest } = extOf(row);
-    if ((Date.parse(wait || "") || now) < now - ADS_VIDEO_WAIT_HOURS * 3600_000) {
-      const error = `${AD_NETWORK_LABEL[row.network]} didn't finish processing the video in ${ADS_VIDEO_WAIT_HOURS} hours. Stop it (ads stop; the reservation goes back) and propose it again, with the video exported again as MP4 (H.264).`;
-      await setRow(env.DB, row.id, { ext: JSON.stringify(rest), last_error: error }, ["approved"], now);
-      continue;
-    }
-    await launchCampaign(env, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
+    if (sent) await launchCampaign(launchEnv, row.company_id, row.id, now).catch(() => {});
   }
   // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them
   const { results: orphaned } = await env.DB.prepare(
@@ -1222,6 +1244,20 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
         await pauseCampaign(env, row, "stale", now).catch((err) => console.error("ads: stale campaign not paused", row.id, String((err as Error)?.message || err).slice(0, 200)));
       }
     }
+  }
+  // After the spend checks: a video the network was still processing, the launch going on where it stopped (up to
+  // ADS_VIDEO_WAIT_HOURS; then stopped, its reservation back, the owner told), within a time budget per tick
+  const until = Date.now() + ADS_VIDEO_TICK_MS;
+  const { results: processing } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status = 'approved' AND reserved_micros > 0 AND json_extract(ext, '$.wait') IS NOT NULL ORDER BY updated_at LIMIT 20`).all<CampaignRow>();
+  for (const row of processing ?? []) {
+    if (Date.now() > until) break;
+    const { wait, ...rest } = extOf(row);
+    if ((Date.parse(wait || "") || now) < now - ADS_VIDEO_WAIT_HOURS * 3600_000) {
+      const why = `${AD_NETWORK_LABEL[row.network]} didn't finish processing the video in ${ADS_VIDEO_WAIT_HOURS} hours. Export it again as MP4 (H.264) and propose a new campaign with it.`;
+      if (await setRow(env.DB, row.id, { ext: JSON.stringify(rest) }, ["approved"], now)) await endForVideo(env, (await getCampaign(env.DB, row.company_id, row.id))!, why, now);
+      continue;
+    }
+    await launchCampaign(launchEnv, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
   }
   // Ended ads services (and former owners' balances): the rest refunded once their campaigns closed
   await sweepPendingRefunds(env as BalanceEnv, now).catch((e) => console.error("ads: pending refund sweep failed", String((e as Error)?.message || e).slice(0, 200)));
@@ -1345,17 +1381,59 @@ async function sha256OfStream(body: ReadableStream<Uint8Array>): Promise<string>
   for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) await h.write(chunk);
   return h.done();
 }
+/** One read of a file, in order: read(offset, length) at offsets that never
+ *  go back (what mp4Details asks), every byte passed once to onBytes as it
+ *  arrives; drain() reads the rest. Only the asked bytes are held. */
+function forwardReader(body: ReadableStream<Uint8Array>, onBytes: (b: Uint8Array) => Promise<void>) {
+  const reader = body.getReader();
+  let pos = 0;
+  let buf = new Uint8Array(0);
+  let ended = false;
+  const pull = async (): Promise<boolean> => {
+    if (ended) return false;
+    const { done, value } = await reader.read();
+    if (done || !value) return !(ended = true);
+    await onBytes(value);
+    const next = new Uint8Array(buf.byteLength + value.byteLength);
+    next.set(buf);
+    next.set(value, buf.byteLength);
+    buf = next;
+    return true;
+  };
+  return {
+    async read(offset: number, length: number): Promise<Uint8Array> {
+      if (offset < pos) throw new Error("forwardReader: a read went back");
+      // Skip to the offset, keeping nothing before it
+      while (pos + buf.byteLength < offset) {
+        pos += buf.byteLength;
+        buf = new Uint8Array(0);
+        if (!(await pull())) return new Uint8Array(0);
+      }
+      buf = buf.subarray(offset - pos);
+      pos = offset;
+      while (buf.byteLength < length && (await pull()));
+      return buf.slice(0, Math.min(length, buf.byteLength));
+    },
+    async drain(): Promise<void> {
+      buf = new Uint8Array(0);
+      while (await pull()) buf = new Uint8Array(0);
+    },
+    cancel: () => reader.cancel().catch(() => {})
+  };
+}
 async function readRange(files: ScopedFiles, path: string, offset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
   const f = await files.get(path, { range: { offset, length } });
   if (!f) throw new Error(`The video ${path} is gone from the company's files.`);
   return new Uint8Array(await new Response(f.body).arrayBuffer());
 }
 
+const codecNames = (codecs: string[]) => [...new Set(codecs.map((c) => (CODEC_NAME[c] || c).replace(" (H.265)", "")))].join(" or ");
+
 /** What a network takes of a video, in a few words (the tool's description) */
 export function videoSpecText(network: AdNetworkId): string {
   const r = NETWORKS[network].video;
   // A company file is at most MAX_FILE_BYTES, whatever the network takes
-  return r ? `MP4 or MOV${r.codecs ? " (H.264)" : ""}, ${r.ratios.map((x) => x.name).join(", ")}, at least ${r.minWidth}x${r.minHeight}, ${r.minSeconds} to ${r.maxSeconds} seconds, up to ${mbText(Math.min(r.maxBytes, MAX_FILE_BYTES))}` : "";
+  return r ? `MP4 or MOV${r.codecs ? ` (${codecNames(r.codecs)})` : ""}, ${r.shapes.map((x) => x.name).join(" or ")}, at least ${r.minWidth}x${r.minHeight}, ${r.minSeconds} to ${r.maxSeconds} seconds, up to ${mbText(Math.min(r.maxBytes, MAX_FILE_BYTES))}` : "";
 }
 
 /** A video for an ad: a company file (MP4 or MOV) checked against the
@@ -1368,25 +1446,33 @@ export async function draftVideo(env: AdsEnv, companyId: string, path: string, n
   const files = companyFiles(env, companyId);
   if (!files) return { error: "the company's files aren't available here." };
   try {
-    const info = await files.head(path);
-    if (!info) return { error: "no such file in the company's files (listFiles; uploadLink adds one: the founder uploads the video there)." };
-    if (!videoType(info.contentType, path)) return { error: `${label} takes MP4 or MOV videos; this is ${info.contentType || "another kind of file"}.` };
-    if (info.size > rules.maxBytes) return { error: `it is ${mbText(info.size)}; ${label} takes videos up to ${mbText(rules.maxBytes)} from here.` };
-    const d = await mp4Details((o, l) => readRange(files, path, o, l), info.size).catch((e) => {
-      if (e instanceof FilesError) throw e;
-      return null;
-    });
-    if (!d?.seconds || !d.width || !d.height) return { error: "its length and picture size can't be read: export it again as MP4 (H.264) and upload that." };
-    if (rules.codecs && d.codec && !rules.codecs.includes(d.codec)) return { error: `it is encoded as ${CODEC_NAME[d.codec] || d.codec}; ${label} takes H.264: export it again as MP4 (H.264).` };
-    const secs = Math.round(d.seconds * 10) / 10;
-    if (d.seconds < rules.minSeconds || d.seconds > rules.maxSeconds) return { error: `it is ${secs} seconds long; ${label} takes ${rules.minSeconds} to ${rules.maxSeconds} seconds.` };
-    const r = d.width / d.height;
-    if (!rules.ratios.some((x) => Math.abs(r - x.ratio) / x.ratio <= 0.01)) return { error: `it is ${d.width}x${d.height}; ${label} takes ${rules.ratios.map((x) => x.name).join(", ")}.` };
-    if (d.width < rules.minWidth || d.height < rules.minHeight) return { error: `it is ${d.width}x${d.height}; ${label} takes at least ${rules.minWidth}x${rules.minHeight}.` };
-    // The approval is for these bytes: a file changed later isn't launched
+    // One read: measured and hashed from the same bytes (a file replaced meanwhile can't mix two versions)
     const f = await files.get(path);
-    if (!f) return { error: "no such file in the company's files." };
-    return { path, sha256: await sha256OfStream(f.body), size: info.size, seconds: secs, width: d.width, height: d.height };
+    if (!f) return { error: "no such file in the company's files (listFiles; uploadLink adds one: the founder uploads the video there)." };
+    const refuse = async (error: string) => {
+      await f.body.cancel().catch(() => {});
+      return { error };
+    };
+    if (!videoType(f.contentType, path)) return refuse(`${label} takes MP4 or MOV videos; this is ${f.contentType || "another kind of file"}.`);
+    if (f.size > rules.maxBytes) return refuse(`it is ${mbText(f.size)}; ${label} takes videos up to ${mbText(rules.maxBytes)} from here.`);
+    const h = sha256Writer();
+    const rd = forwardReader(f.body, (b) => h.write(b));
+    const d = await mp4Details((o, l) => rd.read(o, l), f.size).catch(() => null);
+    const no = async (error: string) => {
+      await rd.cancel();
+      return { error };
+    };
+    if (!d?.seconds || !d.width || !d.height) return no("its length and picture size can't be read: export it again as MP4 (H.264) and upload that.");
+    if (rules.codecs && d.codec && !rules.codecs.includes(d.codec)) return no(`it is encoded as ${CODEC_NAME[d.codec] || d.codec}; ${label} takes ${codecNames(rules.codecs)}: export it again as MP4 (H.264).`);
+    const secs = Math.round(d.seconds * 10) / 10;
+    if (d.seconds < rules.minSeconds || d.seconds > rules.maxSeconds) return no(`it is ${secs} seconds long; ${label} takes ${rules.minSeconds} to ${rules.maxSeconds} seconds.`);
+    // The network's shape ranges, 1% off allowed at their ends
+    const r = d.width / d.height;
+    if (!rules.shapes.some((x) => r >= x.min * 0.99 && r <= x.max * 1.01)) return no(`it is ${d.width}x${d.height}; ${label} takes ${rules.shapes.map((x) => x.name).join(" or ")}.`);
+    if (d.width < rules.minWidth || d.height < rules.minHeight) return no(`it is ${d.width}x${d.height}; ${label} takes at least ${rules.minWidth}x${rules.minHeight}.`);
+    // The approval is for these bytes: a file changed later isn't launched
+    await rd.drain();
+    return { path, sha256: await h.done(), size: f.size, seconds: secs, width: d.width, height: d.height };
   } catch (e) {
     if (e instanceof FilesError) return { error: e.message };
     throw e;
@@ -1415,9 +1501,10 @@ async function approvedVideo(env: AdsEnv, companyId: string, ref: AdVideoRef): P
       }
     },
     async link() {
+      // The whole file read and still the approved bytes; the link serves only this version of it (its etag)
       const f = await files.get(ref.path);
-      if (!f || f.size !== ref.size || (await sha256OfStream(f.body)) !== ref.sha256) throw changed();
-      return mediaLink(env as Env, companyId, { path: ref.path, kind: "file" });
+      if (!f || f.size !== ref.size || !f.etag || (await sha256OfStream(f.body)) !== ref.sha256) throw changed();
+      return mediaLink(env as Env, companyId, { path: ref.path, kind: "file", etag: f.etag });
     }
   };
 }

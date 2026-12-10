@@ -26,7 +26,7 @@
 // thumbnail as an ad image, then a video creative (video_data) and its ad.
 // Without a Page the campaign and ad set are made and the ads wait (a note).
 import type { AdNetwork, AdsEnv, AdExt, VideoRules } from "./ad-network";
-import { AdNotReady, adFetch, metaVariations, microsOfAmount, sharedAccountFor, waitProcessed } from "./ad-network";
+import { AdNotReady, AdRefused, adFetch, metaVariations, microsOfAmount, sharedAccountFor, waitProcessed } from "./ad-network";
 import { ADS_PAYOR } from "./ads-const";
 
 /** Graph API version (Dec 2026); META_API_VERSION overrides it, as for social. */
@@ -72,24 +72,22 @@ const b64 = (bytes: Uint8Array) => {
 };
 
 const MB = 1024 * 1024;
-/** Meta's video specs for ads on Facebook and Instagram (the Ads Guide, Dec
- *  2026: facebook.com/business/ads-guide/update/video): MP4 or MOV, H.264;
- *  1.91:1 to 4:5 in feeds, 9:16 for Stories and Reels (1% off allowed); at
- *  least 600 pixels wide (Instagram's ads). Sent by a link (file_url): Meta
- *  takes up to 1 GB and 20 minutes that way (4 GB by chunks; a company
- *  file is at most 100 MB anyway). Placements a video doesn't fit (e.g.
- *  Facebook Stories past 3 minutes) are left out by Meta itself. */
+/** Meta's video specs for ads on Facebook and Instagram (the Ads Guide and
+ *  the ads API's media requirements, Dec 2026): MP4 or MOV, H.264 or HEVC
+ *  (the API names no codec; Meta's own refusal comes back as it is); feeds
+ *  1.91:1 to 4:5, Stories and Reels 9:16 and taller (1% off allowed); at
+ *  least 600 pixels wide. Sent by a link (file_url): Meta takes up to 1 GB
+ *  and 20 minutes that way (4 GB by chunks; a company file is at most 100
+ *  MB anyway). Placements a video doesn't fit (e.g. Facebook Stories past 3
+ *  minutes) are left out by Meta itself. */
 export const META_VIDEO: VideoRules = {
-  codecs: ["avc1", "avc3"],
+  codecs: ["avc1", "avc3", "hvc1", "hev1"],
   maxBytes: 1024 * MB,
   minSeconds: 1,
   maxSeconds: 20 * 60,
-  ratios: [
-    { name: "16:9", ratio: 16 / 9 },
-    { name: "1.91:1", ratio: 1.91 },
-    { name: "1:1", ratio: 1 },
-    { name: "4:5", ratio: 0.8 },
-    { name: "9:16", ratio: 9 / 16 }
+  shapes: [
+    { name: "1.91:1 to 4:5 (feeds: 16:9, 4:3, 1:1, 4:5)", min: 0.8, max: 1.91 },
+    { name: "9:16 and taller (Stories, Reels)", min: 0, max: 9 / 16 }
   ],
   minWidth: 600,
   minHeight: 314
@@ -108,9 +106,10 @@ async function processedVideo(env: AdsEnv, act: string, id: string, path: string
       if (st.video_status === "ready") return true;
       if (st.video_status !== "error") return false;
       const why = [st.processing_phase?.errors, st.uploading_phase?.errors].flat().filter(Boolean).map((x: any) => x?.message).filter(Boolean).join("; ");
-      return `Meta couldn't process the video ${path}${why ? ` (${String(why).slice(0, 200)})` : ""}: export it again as MP4 (H.264) and propose the campaign with it.`;
+      return `Meta refused the video ${path}: ${why ? String(why).slice(0, 300) : "it couldn't process it"}.`;
     },
-    `Meta is still processing the video ${path}.`
+    `Meta is still processing the video ${path}.`,
+    env.adsPollMs
   );
   const t = await meta(env, "GET", `${id}/thumbnails`, { fields: "uri,is_preferred" });
   const list: any[] = Array.isArray(t?.data) ? t.data : [];
@@ -220,8 +219,9 @@ export const metaAds: AdNetwork = {
           try {
             thumb = await processedVideo(env, act, ext[vk], vids[n].path);
           } catch (e) {
-            // Meta couldn't process it: a new launch uploads it again
-            if (!(e instanceof AdNotReady)) {
+            // Meta refused it: deleted there and forgotten (a new launch, after a fix, uploads it again)
+            if (e instanceof AdRefused) {
+              await meta(env, "DELETE", ext[vk]).catch(() => null);
               const { [vk]: _gone, ...rest } = ext;
               ext = rest;
               await save(ext);
@@ -269,9 +269,12 @@ export const metaAds: AdNetwork = {
     await meta(env, "POST", idOf(ext.campaign, "campaign"), { status });
   },
   async remove(env, _account, ext) {
-    await meta(env, "DELETE", idOf(ext.campaign, "campaign"));
-    // Its videos out of our ad account's library too (best effort: the campaign is what spends)
-    for (const v of ["video", "video2", "video3"].map((k) => ext[k]).filter((v) => /^\d+$/.test(v || ""))) await meta(env, "DELETE", v).catch(() => null);
+    try {
+      await meta(env, "DELETE", idOf(ext.campaign, "campaign"));
+    } finally {
+      // Its videos out of our ad account's library too, also when the campaign's delete failed (best effort: the campaign is what spends)
+      for (const v of ["video", "video2", "video3"].map((k) => ext[k]).filter((v) => /^\d+$/.test(v || ""))) await meta(env, "DELETE", v).catch(() => null);
+    }
   },
   async stats(env, _account, ext) {
     const r = await meta(env, "GET", `${idOf(ext.campaign, "campaign")}/insights`, { fields: "spend,impressions,clicks,actions", date_preset: "maximum" });

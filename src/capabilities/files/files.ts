@@ -476,7 +476,8 @@ export class ScopedFiles {
     return o ? this.info(o) : null;
   }
 
-  async get(path: string, options: { range?: { offset?: number; length?: number; suffix?: number } } = {}): Promise<(FileBody & { range?: unknown }) | null> {
+  /** ifMatch: only that version (an etag as head and get give it); another one answers null */
+  async get(path: string, options: { range?: { offset?: number; length?: number; suffix?: number }; ifMatch?: string } = {}): Promise<(FileBody & { range?: unknown }) | null> {
     const key = this.key(path);
     const range = options?.range;
     if (range !== undefined) {
@@ -486,8 +487,11 @@ export class ScopedFiles {
       }
     }
     await this.op("read");
-    const o = await this.o.bucket.get(key, range ? { range: range as R2Range } : undefined);
+    const ifMatch = options?.ifMatch;
+    const o = await this.o.bucket.get(key, range || ifMatch ? { ...(range ? { range: range as R2Range } : {}), ...(ifMatch ? { onlyIf: new Headers({ "if-match": ifMatch }) } : {}) } : undefined);
     if (!o) return null;
+    // The precondition failed: R2 answers the object without its body
+    if (ifMatch && !("body" in o)) return null;
     return { ...this.info(o), body: (o as R2ObjectBody).body, ...(range ? { range: (o as any).range } : {}) };
   }
 

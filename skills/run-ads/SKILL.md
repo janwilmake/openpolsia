@@ -49,7 +49,7 @@ Read the site first (`readFile`, `screenshotPage`). Write the texts with creativ
 
 Images come from the company's files (`listFiles`), or the founder makes them and uploads them (`uploadLink`). Never invent a photo of a result, a customer or a place; creatives.md says what to make.
 
-Videos work on Meta and Snapchat, instead of images (`videos`). Each video is its own ad. Meta takes 1 to 3; Snapchat takes 1, full screen. The founder uploads them with `uploadLink`. They must be MP4 or MOV in H.264, at most 100 MB. A phone often records HEVC: ask the founder to export it as MP4 (H.264). The draft refuses a wrong format, size, length or shape and says why; tell the founder what to change.
+Videos work on Meta and Snapchat, instead of images (`videos`). Each video is its own ad. Meta takes 1 to 3; Snapchat takes 1, full screen. The founder uploads them with `uploadLink`. They must be MP4 or MOV, at most 100 MB. Meta takes H.264 or HEVC; Snapchat takes only H.264, so a phone's HEVC video needs an export as MP4 (H.264) first. If the network refuses a video after the upload, the campaign stops by itself, its money goes back, and the owner gets an email with the network's reason. The draft refuses a wrong format, size, length or shape and says why; tell the founder what to change.
 
 `adCampaign` "draft" with network, name, countries, landingUrl, headlines, descriptions, images (or videos), dailyBudgetUsd, totalCapUsd, and notRestricted: true once you checked the list above; Google Performance Max also longHeadlines and logo (keywords optional); Google Search keywords and `automated: false`. Fix what the error names and draft again with the campaign id.
 

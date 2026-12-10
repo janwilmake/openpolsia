@@ -74,9 +74,9 @@ Make 2 to 3 versions with different hooks; the rest the same.
 
 What `adCampaign` takes (`videos`, instead of images):
 
-- Meta: 1 to 3 videos, one ad each. 9:16, 4:5, 1:1, 16:9 or 1.91:1, at least 600 pixels wide, 1 second to 20 minutes.
-- Snapchat: 1 video, 9:16 at 1080x1920, 3 to 180 seconds.
-- Both: MP4 or MOV in H.264, at most 100 MB. Export a phone's HEVC video as MP4 (H.264) first.
+- Meta: 1 to 3 videos, one ad each. Feeds: anything from 1.91:1 to 4:5 (16:9, 4:3, 1:1, 4:5). Stories and Reels: 9:16 or taller (a phone's screen recording too). At least 600 pixels wide, 1 second to 20 minutes. H.264 or HEVC.
+- Snapchat: 1 video, 9:16 at 1080x1920, 3 to 180 seconds, H.264 only.
+- Both: MP4 or MOV, at most 100 MB. For Snapchat, export a phone's HEVC video as MP4 (H.264) first.
 - Keep text and the logo out of the top 14% and the bottom 35%: the buttons and the caption cover them in Reels and Stories.
 - Only music the founder has the rights to. The networks mute or reject an ad with other music.
 
