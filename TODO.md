@@ -71,6 +71,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 ## Claude
 
 - [ ] ⏳ Ads: the effective fee ($10 vs $25 per $100) on /vs/polsia, once Jan OKs the public text ([ads-competitors.md](research/ads-competitors.md)). (Claude, S)
+- [ ] Ads: video ads (Meta, Snapchat) once merged: a paused live test of a Meta video ad through `/admin/api/ads/campaign` (draft, approve, tick, network-state, stop, close, purge); Snapchat's once our Public Profile is allowed. (Claude, S)
 - [ ] Ads: Google Performance Max `validate` passed on 10 Dec. Meta Advantage+ with 3 ads in a paused live test once Firmkit's owner has done `adBalance verify` and the ad balance covers a $10 cap ([ads-build.md](research/ads-build.md#the-networks-ai-and-variations-9-dec)). (Claude, S)
 - [ ] Domain renewals: the daily renewal cron still charges a domain whose owner asked for a transfer out (the renewal page refuses it; the transfer-out refund covers it). Skip those rows in `runDomainRenewals`. (Claude, S)
 - [ ] Worker moves with Durable Objects: two real workers moved end to end on 8 Dec (kit, token, secrets by the handoff, import, freeze, switch). Next move: run the final `onlyChanged` delta with the own domain as `exportUrl` after `setupDomain`.

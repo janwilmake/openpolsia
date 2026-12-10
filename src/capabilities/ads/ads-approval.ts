@@ -34,7 +34,7 @@ export function declarationLines(advertiser: string, st?: { consumer: boolean; c
     `this ad is for my business ${advertiser}, and I may act for it;`,
     ...(status ? [status] : []),
     "everything it says is true, and I can prove it;",
-    "I have the rights to its texts, images, brands and any person shown;",
+    "I have the rights to its texts, images, videos (and their music), brands and any person shown;",
     "it is not political advertising (EU Regulation 2024/900) and not a social-issue ad;",
     "it is not for gambling, medicines or health claims, financial products or crypto, tobacco, e-cigarettes or alcohol, weapons, dating or adult content;",
     "a job, housing or credit ad reaches all adults (18+);",

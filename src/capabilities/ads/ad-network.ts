@@ -22,6 +22,7 @@ export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> & {
       Env,
       | "FILES"
       | "COMPANY_DO"
+      | "BETTER_AUTH_URL"
       | "RESEND_API_KEY"
       | "ADMIN_EMAILS"
       | "ADS"
@@ -72,6 +73,9 @@ export interface AdSpec {
    *  (a file changed since isn't launched). Meta: one ad per image (2 to 3
    *  variations); Google Performance Max: landscape and square; Snap: the first */
   images?: AdImageRef[];
+  /** Company files (MP4 or MOV), each with its bytes' SHA-256 when drafted,
+   *  instead of images: Meta one ad per video (1 to 3), Snap the one */
+  videos?: AdVideoRef[];
   /** Google Performance Max: the square logo */
   logo?: AdImageRef;
   /** The network's AI picks the audience and placements: Google Performance
@@ -95,6 +99,16 @@ export interface AdImageRef {
   sha256: string;
   width?: number;
   height?: number;
+}
+
+/** A video as drafted (and approved): its bytes' SHA-256, size, length and picture as shown */
+export interface AdVideoRef {
+  path: string;
+  sha256: string;
+  size: number;
+  seconds: number;
+  width: number;
+  height: number;
 }
 
 export interface AdAccountRow {
@@ -136,6 +150,64 @@ export interface AdImage {
   name: string;
 }
 
+/** An approved video, for the network: never the whole file in memory. */
+export interface AdVideo {
+  name: string;
+  contentType: string;
+  size: number;
+  /** The file in order, in parts of at most partBytes; the last part comes
+   *  only when every byte is the approved one (else it throws) */
+  parts(partBytes: number): AsyncGenerator<Uint8Array<ArrayBuffer>>;
+  /** A link the network fetches the file from (signed, an hour), once the
+   *  whole file was read and is still the approved one */
+  link(): Promise<string>;
+}
+
+/** The network hasn't finished processing an upload (a video): the launch
+ *  goes on from where it stopped a few minutes later (adsTick). */
+export class AdNotReady extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AdNotReady";
+  }
+}
+
+/** Polling a network's processing: the waits between reads (ms), at most
+ *  budgetMs in one launch; tests make them 0 */
+export const adProcessing = {
+  waits: [2000, 3000, 5000, 5000, 10_000, 10_000, 15_000],
+  budgetMs: 60_000,
+  sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+};
+/** Read until done(answer) says it is ready (true), failed (a string: why) or not yet (false). */
+export async function waitProcessed<T>(read: () => Promise<T>, done: (x: T) => boolean | string, notReady: string): Promise<T> {
+  let left = adProcessing.budgetMs;
+  for (let i = 0; ; i++) {
+    const x = await read();
+    const d = done(x);
+    if (typeof d === "string") throw new Error(d);
+    if (d) return x;
+    const w = adProcessing.waits[Math.min(i, adProcessing.waits.length - 1)];
+    if (w > left) throw new AdNotReady(notReady);
+    await adProcessing.sleep(w);
+    left -= w;
+  }
+}
+
+/** What a network takes of a video (its published specs, Dec 2026) */
+export interface VideoRules {
+  /** Codecs it takes (the sample entry: avc1 is H.264); null: any */
+  codecs: string[] | null;
+  maxBytes: number;
+  minSeconds: number;
+  maxSeconds: number;
+  /** Width / height it takes (each with 1% off allowed, Meta's tolerance) */
+  ratios: { name: string; ratio: number }[];
+  /** Least width and height */
+  minWidth: number;
+  minHeight: number;
+}
+
 export interface AdNetwork {
   id: AdNetworkId;
   label: string;
@@ -151,8 +223,19 @@ export interface AdNetwork {
   /** The campaign and what it needs, every object PAUSED. Steps done before
    *  (in ext) are skipped; save is called after each step, so a retry goes
    *  on where it stopped. Answers notes for the founder (e.g. "no ad: the
-   *  Public Profile is pending"). */
-  create(env: AdsEnv, account: AdAccountRow, c: AdCampaignInput, ext: AdExt, save: (ext: AdExt) => Promise<void>, image: (ref?: AdImageRef) => Promise<AdImage | null>): Promise<{ ext: AdExt; notes: string[] }>;
+   *  Public Profile is pending"). A video the network is still processing
+   *  throws AdNotReady (its upload saved in ext first). */
+  create(
+    env: AdsEnv,
+    account: AdAccountRow,
+    c: AdCampaignInput,
+    ext: AdExt,
+    save: (ext: AdExt) => Promise<void>,
+    image: (ref?: AdImageRef) => Promise<AdImage | null>,
+    video: (ref: AdVideoRef) => Promise<AdVideo>
+  ): Promise<{ ext: AdExt; notes: string[] }>;
+  /** Videos it takes (Meta, Snapchat), checked at the draft */
+  video?: VideoRules;
   /** The network checks the campaign without making anything (Google's
    *  validateOnly): null when it would be accepted, else its words why */
   validate?(env: AdsEnv, account: AdAccountRow, c: AdCampaignInput, image: (ref?: AdImageRef) => Promise<AdImage | null>): Promise<string | null>;
@@ -249,5 +332,5 @@ export function imageShape(w?: number, h?: number): "landscape" | "square" | "po
 
 /** Meta: one ad per variation (the most of headlines, texts and images, at most 3). A spec drafted
  *  before variations (no automated: up to 5 headlines and texts, "the first shows") is one ad, as approved */
-export const metaVariations = (s: Pick<AdSpec, "headlines" | "descriptions" | "images" | "automated">) =>
-  s.automated === undefined ? 1 : Math.min(3, Math.max(1, s.headlines.length, s.descriptions.length, s.images?.length || 0));
+export const metaVariations = (s: Pick<AdSpec, "headlines" | "descriptions" | "images" | "videos" | "automated">) =>
+  s.automated === undefined ? 1 : Math.min(3, Math.max(1, s.headlines.length, s.descriptions.length, s.images?.length || 0, s.videos?.length || 0));

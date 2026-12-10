@@ -41,14 +41,16 @@ import { sha256Hex } from "../../platform/encode";
 import { getIdentity } from "../../platform/company-identity";
 import { SITES_DOMAINS } from "../../platform/hosts";
 import { sendPlatformEmail } from "../email/mail";
-import { ScopedFiles } from "../files/files";
+import { FilesError, MAX_FILE_BYTES, ScopedFiles } from "../files/files";
+import { mediaLink } from "../social/social-meta";
+import { mp4Details } from "../social/social-youtube";
 import { chargeWallet, MICROS, money } from "../payments/wallet";
 import { balanceCleared, balanceOf, adProfile, expireAwaiting, refundEnded, reserveFromBalance, releaseToBalance, sweepPendingRefunds, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertAdmins, alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
-import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv } from "./ad-network";
-import { imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
+import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
+import { AdNotReady, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
@@ -63,6 +65,8 @@ import { usdPerUnit } from "./ads-fx";
 export const NETWORKS: Record<AdNetworkId, AdNetwork> = { google: googleAds, meta: metaAds, snapchat: snapAds, microsoft: microsoftAds, tiktok: tiktokAds };
 
 const DAY_MS = 86_400_000;
+/** How long a launch waits for a network to process a video before it gives up */
+const ADS_VIDEO_WAIT_HOURS = 6;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const CENT_MICROS = MICROS / 100;
@@ -283,6 +287,7 @@ export interface DraftInput {
   keywords?: unknown;
   image?: unknown;
   images?: unknown;
+  videos?: unknown;
   logo?: unknown;
   automated?: unknown;
   longHeadlines?: unknown;
@@ -305,14 +310,14 @@ const lines = (v: unknown, maxItems: number, maxLen: number) => (Array.isArray(v
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 type Rule = [number, number, number];
-/** Per network: what its ads need of the texts. [min count, max count, max length]; images [min, max]. */
-const TEXT_RULES: Record<AdNetworkId, { headlines: Rule; descriptions: Rule; keywords: Rule | null; images: [number, number] }> = {
-  google: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: [1, 50, 80], images: [0, 0] },
-  // One ad per variation: the i-th headline, text and image (the first where there are fewer)
-  meta: { headlines: [1, 3, 40], descriptions: [1, 3, 500], keywords: null, images: [1, 3] },
-  snapchat: { headlines: [1, 1, 34], descriptions: [0, 1, 200], keywords: null, images: [1, 1] },
-  microsoft: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: [1, 50, 80], images: [0, 0] },
-  tiktok: { headlines: [1, 1, 100], descriptions: [0, 1, 100], keywords: null, images: [1, 1] }
+/** Per network: what its ads need of the texts. [min count, max count, max length]; images [min, max]; videos (instead of images) [min, max]. */
+const TEXT_RULES: Record<AdNetworkId, { headlines: Rule; descriptions: Rule; keywords: Rule | null; images: [number, number]; videos: [number, number] }> = {
+  google: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: [1, 50, 80], images: [0, 0], videos: [0, 0] },
+  // One ad per variation: the i-th headline, text and image or video (the first where there are fewer)
+  meta: { headlines: [1, 3, 40], descriptions: [1, 3, 500], keywords: null, images: [1, 3], videos: [1, 3] },
+  snapchat: { headlines: [1, 1, 34], descriptions: [0, 1, 200], keywords: null, images: [1, 1], videos: [1, 1] },
+  microsoft: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: [1, 50, 80], images: [0, 0], videos: [0, 0] },
+  tiktok: { headlines: [1, 1, 100], descriptions: [0, 1, 100], keywords: null, images: [1, 1], videos: [0, 0] }
 };
 /** Google Performance Max: keywords are optional search themes; images landscape and square, a logo, long headlines */
 const PMAX = { headlines: [3, 15, 30] as Rule, descriptions: [2, 5, 90] as Rule, keywords: [0, 25, 80] as Rule, images: [2, 10] as [number, number], longHeadlines: [1, 5, 90] as Rule, shortDescription: 60, businessName: 25 };
@@ -384,6 +389,10 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     if (automated && network === "meta" && ageMin > ADVANTAGE_MAX_AGE_MIN) return { ok: false, error: `ageMin: Meta's Advantage+ audience keeps a youngest age of ${ADVANTAGE_MAX_AGE_MIN} at most; for an older audience, automated: false.` };
   }
   const pmax = network === "google" && automated === true;
+  // Videos, instead of images: Meta and Snapchat. Images given drop the videos drafted before, and the other way round
+  const imagesGiven = input.image !== undefined || input.images !== undefined;
+  const videoPaths = [...new Set(input.videos !== undefined ? lines(input.videos, 10, 300) : imagesGiven ? [] : (prev?.videos || []).map((v) => v.path))];
+  if (videoPaths.length && !TEXT_RULES[network].videos[1]) return { ok: false, error: `videos: Meta and Snapchat only; ${AD_NETWORK_LABEL[network]} takes ${network === "google" ? "images (Performance Max) or keywords (Search)" : network === "microsoft" ? "keywords" : "no video from here yet"}.` };
   if (pmax && !input.image && !(Array.isArray(input.images) && input.images.length) && !prev?.images?.length) {
     return { ok: false, error: `Google Performance Max (the default up to $${ADS.automatedMaxDailyUsd} a day: Google's AI picks who sees it) needs images: a landscape (1.91:1, 1200x628) and a square (1:1, 1200x1200), a square logo, and 1 to 5 long headlines (90 characters). Or automated: false for a Search campaign on keywords, no images.` };
   }
@@ -406,16 +415,25 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
       : null);
   if (bad) return { ok: false, error: bad };
   // Images: the paths given (image: one, the legacy field), each read, hashed and measured
-  const paths = [...new Set([...(input.image !== undefined || input.images !== undefined ? [] : (prev?.images || []).map((i) => i.path)), ...(input.image ? [line(input.image, 300)] : []), ...lines(input.images, 20, 300)].filter(Boolean))];
-  const [minImages, maxImages] = pmax ? PMAX.images : TEXT_RULES[network].images;
+  const paths = [...new Set([...(imagesGiven || input.videos !== undefined ? [] : (prev?.images || []).map((i) => i.path)), ...(input.image ? [line(input.image, 300)] : []), ...lines(input.images, 20, 300)].filter(Boolean))];
+  if (paths.length && videoPaths.length) return { ok: false, error: "images or videos, not both: one ad per image or per video." };
+  const [minImages, maxImages] = videoPaths.length ? [0, 0] : pmax ? PMAX.images : TEXT_RULES[network].images;
   const what = pmax
     ? "a landscape (1.91:1, 1200x628) and a square (1:1, 1200x1200) image, up to 10, for Google Performance Max (or automated: false for a Search campaign on keywords, no images)"
     : network === "snapchat"
-      ? "one portrait image (1080x1920) for Snapchat"
+      ? "one portrait image (1080x1920) for Snapchat, or one video (videos)"
       : network === "meta"
-        ? "1 to 3 images for Meta, one ad each (1080x1080 square, 1080x1350 portrait or 1200x628)"
+        ? "1 to 3 images for Meta, one ad each (1080x1080 square, 1080x1350 portrait or 1200x628), or 1 to 3 videos (videos)"
         : `none for ${AD_NETWORK_LABEL[network]}`;
   if (paths.length < minImages || paths.length > maxImages) return { ok: false, error: `images: ${what}. JPEG or PNG in the company's files (listFiles; uploadLink to add one).` };
+  const [, maxVideos] = TEXT_RULES[network].videos;
+  if (videoPaths.length > maxVideos) return { ok: false, error: `videos: ${maxVideos === 1 ? "one" : `1 to ${maxVideos}`} for ${AD_NETWORK_LABEL[network]}${maxVideos > 1 ? ", one ad each" : ""}.` };
+  const videos: AdVideoRef[] = [];
+  for (const p of videoPaths) {
+    const v = await draftVideo(env, company.id, p, network);
+    if ("error" in v) return { ok: false, error: `video ${p}: ${v.error}` };
+    videos.push(v);
+  }
   const ref = async (path: string, label: string): Promise<AdImageRef | string> => {
     const got = await loadImage(env, company.id, path);
     if ("error" in got) return `${label}: ${got.error}`;
@@ -463,6 +481,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     descriptions,
     keywords,
     ...(images.length ? { images } : {}),
+    ...(videos.length ? { videos } : {}),
     ...(automated !== undefined ? { automated } : {}),
     ...(pmax ? { longHeadlines, logo, businessName } : {}),
     advertiser,
@@ -543,9 +562,11 @@ export function cardLines(row: CampaignRow): [string, string][] {
   if (fmt) out.splice(1, 0, ["Format", FORMAT_TEXT[fmt]]);
   if (s.longHeadlines?.length) out.push(["Long headlines", s.longHeadlines.join(" | ")]);
   for (const [i, im] of (s.images || []).entries()) out.push([(s.images!.length > 1 ? `Image ${i + 1}` : "Image"), `${im.path}${im.width ? ` (${im.width}x${im.height})` : ""} (sha256 ${String(im.sha256 || "").slice(0, 16)})`]);
+  for (const [i, v] of (s.videos || []).entries())
+    out.push([s.videos!.length > 1 ? `Video ${i + 1}` : "Video", `${v.path}: a video ad, ${v.width}x${v.height}, ${Math.round(v.seconds * 10) / 10} seconds, ${mbText(v.size)} (sha256 ${v.sha256.slice(0, 16)})`]);
   if (s.logo) out.push(["Logo", `${s.logo.path} (sha256 ${s.logo.sha256.slice(0, 16)})`]);
   if (s.businessName) out.push(["Business name", s.businessName]);
-  if (row.network === "meta" && metaVariations(s) > 1) out.push(["Ads", `${metaVariations(s)} variations (the i-th headline, text and image; the first where there are fewer): Meta shows each and favours the one that works best`]);
+  if (row.network === "meta" && metaVariations(s) > 1) out.push(["Ads", `${metaVariations(s)} variations (the i-th headline, text and ${s.videos?.length ? "video" : "image"}; the first where there are fewer): Meta shows each and favours the one that works best`]);
   out.push(["Advertiser", `${s.advertiser} (shown as who the ad is for); paid for by ${ADS_PAYOR}`]);
   return out;
 }
@@ -586,7 +607,7 @@ export async function approveCampaign(env: AdsEnv, companyId: string, id: string
   const sent = await sendApprovalEmail(env as any, { approvalId: approval.id, companyId, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
   if (!sent) return { result: "Approved. It starts once we could email you the confirmation of this approval (in a few minutes)." };
   const out = await launchCampaign(env, companyId, id, now);
-  if (!out.ok) return { result: `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
+  if (!out.ok) return { result: out.waiting ? `Approved. ${out.error}` : `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
   return { result: launchText(out.row) };
 }
 
@@ -636,7 +657,7 @@ async function ensureAccount(env: AdsEnv, net: AdNetwork, company: { id: string;
  * switch it on when ads are live. A launch that stopped half-way goes on
  * where it stopped (the reservation is made once: its ledger ref).
  */
-export async function launchCampaign(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
+export async function launchCampaign(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string; waiting?: true }> {
   const db = env.DB;
   const read = await getCampaign(db, companyId, id);
   if (!read) return { ok: false, error: "No such campaign of this company." };
@@ -745,9 +766,12 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       },
       ext,
       save,
-      (ref?: AdImageRef) => approvedImage(env, companyId, ref || spec.images?.[0])
+      (ref?: AdImageRef) => approvedImage(env, companyId, ref || spec.images?.[0]),
+      (ref: AdVideoRef) => approvedVideo(env, companyId, ref)
     );
-    await save(made.ext);
+    // Made: no longer waiting for the network's processing
+    const { wait: _wait, ...done } = made.ext;
+    await save(done);
     const notes = made.notes.join(" ");
     // 3. On, when ads are live
     const mayRun = adsLive(env) && !adsKilled(env) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
@@ -759,6 +783,13 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     await setRow(db, id, { status: goLive ? "active" : "paused", pause_reason: goLive ? null : mayRun && later && ext.ad ? "start" : "waiting", live: goLive ? 1 : 0, launched_at: nowIso(now), last_error: notes || null }, ["launching"], now);
     return { ok: true, row: (await getCampaign(db, companyId, id))! };
   } catch (e) {
+    if (e instanceof AdNotReady) {
+      // The network is still processing a video (its upload is in ext): the tick goes on from there
+      const cur = await getCampaign(db, companyId, id);
+      const ext = cur ? extOf(cur) : {};
+      await setRow(db, id, { ext: JSON.stringify({ ...ext, wait: ext.wait || nowIso(now) }) }, ["launching"]);
+      return { ...(await fail(`${e.message} It goes on by itself within 15 minutes.`)), waiting: true as const };
+    }
     return fail(`${String((e as Error)?.message || e).slice(0, 400)}`);
   }
 }
@@ -1149,6 +1180,17 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
     const sent = await sendApprovalEmail(env as any, { approvalId: row.approval_id, companyId: row.company_id, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
     if (sent) await launchCampaign(env, row.company_id, row.id, now).catch(() => {});
   }
+  // A video the network was still processing: the launch goes on where it stopped, for up to ADS_VIDEO_WAIT_HOURS
+  const { results: processing } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status = 'approved' AND reserved_micros > 0 AND json_extract(ext, '$.wait') IS NOT NULL LIMIT 20`).all<CampaignRow>();
+  for (const row of processing ?? []) {
+    const { wait, ...rest } = extOf(row);
+    if ((Date.parse(wait || "") || now) < now - ADS_VIDEO_WAIT_HOURS * 3600_000) {
+      const error = `${AD_NETWORK_LABEL[row.network]} didn't finish processing the video in ${ADS_VIDEO_WAIT_HOURS} hours. Stop it (ads stop; the reservation goes back) and propose it again, with the video exported again as MP4 (H.264).`;
+      await setRow(env.DB, row.id, { ext: JSON.stringify(rest), last_error: error }, ["approved"], now);
+      continue;
+    }
+    await launchCampaign(env, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
+  }
   // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them
   const { results: orphaned } = await env.DB.prepare(
     `SELECT a.*, CASE WHEN p.ended_at IS NOT NULL THEN 'ended' ELSE 'transfer' END AS why FROM ad_campaign a LEFT JOIN "company" c ON c.id = a.company_id LEFT JOIN ad_profile p ON p.company_id = a.company_id
@@ -1262,6 +1304,122 @@ export async function loadImage(env: AdsEnv, companyId: string, path: string): P
   if (!/^image\/(jpeg|png)/.test(got.contentType)) return { error: "a JPEG or PNG." };
   const bytes = new Uint8Array(await new Response(got.body).arrayBuffer());
   return { bytes, contentType: got.contentType, name };
+}
+
+// ---------- Videos from the company's files ----------
+
+const VIDEO_TYPES: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime" };
+const MB = 1024 * 1024;
+const mbText = (n: number) => (n >= 1024 * MB ? `${Math.round((n / (1024 * MB)) * 10) / 10} GB` : `${n >= 10 * MB ? Math.round(n / MB) : (n / MB).toFixed(1)} MB`);
+const companyFiles = (env: AdsEnv, companyId: string) => (env.FILES ? new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: "paid", scope: { kind: "company" } }) : null);
+/** MP4 or MOV, by the file's type or else its name */
+const videoType = (contentType: string, path: string) => {
+  const t = contentType.split(";")[0].trim().toLowerCase();
+  return Object.values(VIDEO_TYPES).includes(t) ? t : VIDEO_TYPES[(path.match(/\.([a-z0-9]{2,4})$/i)?.[1] || "").toLowerCase()] || null;
+};
+const CODEC_NAME: Record<string, string> = { avc1: "H.264", avc3: "H.264", hvc1: "HEVC (H.265)", hev1: "HEVC (H.265)", av01: "AV1", vp09: "VP9", mp4v: "MPEG-4 Part 2", apcn: "ProRes", apch: "ProRes", apcs: "ProRes", ap4h: "ProRes" };
+
+/** SHA-256 of bytes written in order, without holding them (DigestStream
+ *  in Workers; one joined buffer where that isn't available, e.g. Node). */
+function sha256Writer() {
+  const DS = (crypto as any).DigestStream;
+  const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+  if (typeof DS === "function") {
+    const ds = new DS("SHA-256");
+    const w = ds.getWriter();
+    return { write: (b: Uint8Array) => w.write(b) as Promise<void>, done: async () => (await w.close(), hex(await ds.digest)) };
+  }
+  const parts: Uint8Array[] = [];
+  return {
+    write: async (b: Uint8Array) => void parts.push(b),
+    done: async () => {
+      const all = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+      let o = 0;
+      for (const p of parts) all.set(p, (o += p.byteLength) - p.byteLength);
+      return sha256Hex(all);
+    }
+  };
+}
+async function sha256OfStream(body: ReadableStream<Uint8Array>): Promise<string> {
+  const h = sha256Writer();
+  for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) await h.write(chunk);
+  return h.done();
+}
+async function readRange(files: ScopedFiles, path: string, offset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
+  const f = await files.get(path, { range: { offset, length } });
+  if (!f) throw new Error(`The video ${path} is gone from the company's files.`);
+  return new Uint8Array(await new Response(f.body).arrayBuffer());
+}
+
+/** What a network takes of a video, in a few words (the tool's description) */
+export function videoSpecText(network: AdNetworkId): string {
+  const r = NETWORKS[network].video;
+  // A company file is at most MAX_FILE_BYTES, whatever the network takes
+  return r ? `MP4 or MOV${r.codecs ? " (H.264)" : ""}, ${r.ratios.map((x) => x.name).join(", ")}, at least ${r.minWidth}x${r.minHeight}, ${r.minSeconds} to ${r.maxSeconds} seconds, up to ${mbText(Math.min(r.maxBytes, MAX_FILE_BYTES))}` : "";
+}
+
+/** A video for an ad: a company file (MP4 or MOV) checked against the
+ *  network's published specs (NETWORKS[network].video: codec, size, length,
+ *  shape, pixels), with its bytes' SHA-256 for the approval. */
+export async function draftVideo(env: AdsEnv, companyId: string, path: string, network: AdNetworkId): Promise<AdVideoRef | { error: string }> {
+  const rules = NETWORKS[network].video;
+  const label = AD_NETWORK_LABEL[network];
+  if (!rules) return { error: `${label} takes no video from here.` };
+  const files = companyFiles(env, companyId);
+  if (!files) return { error: "the company's files aren't available here." };
+  try {
+    const info = await files.head(path);
+    if (!info) return { error: "no such file in the company's files (listFiles; uploadLink adds one: the founder uploads the video there)." };
+    if (!videoType(info.contentType, path)) return { error: `${label} takes MP4 or MOV videos; this is ${info.contentType || "another kind of file"}.` };
+    if (info.size > rules.maxBytes) return { error: `it is ${mbText(info.size)}; ${label} takes videos up to ${mbText(rules.maxBytes)} from here.` };
+    const d = await mp4Details((o, l) => readRange(files, path, o, l), info.size).catch((e) => {
+      if (e instanceof FilesError) throw e;
+      return null;
+    });
+    if (!d?.seconds || !d.width || !d.height) return { error: "its length and picture size can't be read: export it again as MP4 (H.264) and upload that." };
+    if (rules.codecs && d.codec && !rules.codecs.includes(d.codec)) return { error: `it is encoded as ${CODEC_NAME[d.codec] || d.codec}; ${label} takes H.264: export it again as MP4 (H.264).` };
+    const secs = Math.round(d.seconds * 10) / 10;
+    if (d.seconds < rules.minSeconds || d.seconds > rules.maxSeconds) return { error: `it is ${secs} seconds long; ${label} takes ${rules.minSeconds} to ${rules.maxSeconds} seconds.` };
+    const r = d.width / d.height;
+    if (!rules.ratios.some((x) => Math.abs(r - x.ratio) / x.ratio <= 0.01)) return { error: `it is ${d.width}x${d.height}; ${label} takes ${rules.ratios.map((x) => x.name).join(", ")}.` };
+    if (d.width < rules.minWidth || d.height < rules.minHeight) return { error: `it is ${d.width}x${d.height}; ${label} takes at least ${rules.minWidth}x${rules.minHeight}.` };
+    // The approval is for these bytes: a file changed later isn't launched
+    const f = await files.get(path);
+    if (!f) return { error: "no such file in the company's files." };
+    return { path, sha256: await sha256OfStream(f.body), size: info.size, seconds: secs, width: d.width, height: d.height };
+  } catch (e) {
+    if (e instanceof FilesError) return { error: e.message };
+    throw e;
+  }
+}
+
+/** A video the founder approved, as approved: read in order (its last part
+ *  only when every byte matched), or a link once the whole file matched. */
+async function approvedVideo(env: AdsEnv, companyId: string, ref: AdVideoRef): Promise<AdVideo> {
+  const files = companyFiles(env, companyId);
+  const info = files ? await files.head(ref.path) : null;
+  const changed = () => new Error(`The video ${ref.path} changed after the founder approved it: propose the campaign again.`);
+  if (!files || !info) throw new Error(`The video ${ref.path} is gone from the company's files: propose the campaign again.`);
+  if (info.size !== ref.size) throw changed();
+  return {
+    name: ref.path.split("/").pop() || "video.mp4",
+    contentType: videoType(info.contentType, ref.path) || "video/mp4",
+    size: ref.size,
+    async *parts(partBytes: number) {
+      const h = sha256Writer();
+      for (let off = 0; off < ref.size; off += partBytes) {
+        const b = await readRange(files, ref.path, off, Math.min(partBytes, ref.size - off));
+        await h.write(b);
+        if (off + partBytes >= ref.size && (await h.done()) !== ref.sha256) throw changed();
+        yield b;
+      }
+    },
+    async link() {
+      const f = await files.get(ref.path);
+      if (!f || f.size !== ref.size || (await sha256OfStream(f.body)) !== ref.sha256) throw changed();
+      return mediaLink(env as Env, companyId, { path: ref.path, kind: "file" });
+    }
+  };
 }
 
 /** A company's campaigns on the ad balance that ran in a month (YYYY-MM): launched before its end, not closed before its start. */

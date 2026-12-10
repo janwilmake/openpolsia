@@ -42,11 +42,13 @@ Per variation (up to 3; the 1st headline goes with the 1st text and the 1st imag
 - Headline (40 characters): the outcome or the offer. "Your first invoice in 5 minutes"
 - Text (125 characters show before "more"): the problem in the customer's words, then what the business does, then the step. "Chasing payments again? Acme sends the invoice and the reminder for you. Try it free."
 - Image: 1080x1080 (square) or 1080x1350 (4:5, more of the feed); 1200x628 for the right column.
+- Or a video instead of the image (Short video, below): 9:16 for Reels and Stories, 4:5 or 1:1 for the feeds.
 
 ## Snapchat
 
 - Headline (34 characters): short and direct. "Invoices done in 5 minutes"
 - Image: portrait 1080x1920, the product big in the middle, nothing important in the top or bottom 150 pixels.
+- Or a video instead: 9:16 at 1080x1920, 3 to 180 seconds.
 - The business's name shows on the ad by itself.
 
 ## Images
@@ -68,7 +70,17 @@ For Reels, Stories, Snapchat and YouTube: 9:16 (1080x1920), 6 to 15 seconds, sou
 2. 2 to 8 s: the product or the work, close up, one step at a time.
 3. Last 2 s: the offer and the step, as text ("First 10 invoices free. acme.example").
 
-Make 2 to 3 versions with different hooks; the rest the same. `adCampaign` takes images only for now: keep the video in the company's files for when it can, and post it as a normal post meanwhile. Google Performance Max may make its own short video from the images and texts.
+Make 2 to 3 versions with different hooks; the rest the same.
+
+What `adCampaign` takes (`videos`, instead of images):
+
+- Meta: 1 to 3 videos, one ad each. 9:16, 4:5, 1:1, 16:9 or 1.91:1, at least 600 pixels wide, 1 second to 20 minutes.
+- Snapchat: 1 video, 9:16 at 1080x1920, 3 to 180 seconds.
+- Both: MP4 or MOV in H.264, at most 100 MB. Export a phone's HEVC video as MP4 (H.264) first.
+- Keep text and the logo out of the top 14% and the bottom 35%: the buttons and the caption cover them in Reels and Stories.
+- Only music the founder has the rights to. The networks mute or reject an ad with other music.
+
+The founder uploads it with `uploadLink`. Google Performance Max takes no video from here; it may make its own short video from the images and texts.
 
 ## The weekly report (to the founder)
 

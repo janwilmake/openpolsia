@@ -25,7 +25,9 @@ import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, adsTick, ap
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
-import { snapExchangeCode } from "../src/capabilities/ads/ads-snap";
+import { snapExchangeCode, snapUpload } from "../src/capabilities/ads/ads-snap";
+import { adProcessing } from "../src/capabilities/ads/ad-network";
+import { mp4Details } from "../src/capabilities/social/social-youtube";
 import { msExchangeCode, storeMsRefreshToken, unzipOne, csvLine } from "../src/capabilities/ads/ads-microsoft";
 import { deflateRawSync } from "node:zlib";
 import { googleCountryId } from "../src/capabilities/ads/ads-google";
@@ -71,18 +73,78 @@ function fakeD1(db: DatabaseSync) {
 }
 
 class FakeR2 {
-  objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
-  private meta(key: string, o: { bytes: Uint8Array; contentType?: string }) {
-    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType } };
+  /** size: what R2 says, when a test fakes a file bigger than its bytes */
+  objects = new Map<string, { bytes: Uint8Array; contentType?: string; size?: number }>();
+  private meta(key: string, o: { bytes: Uint8Array; contentType?: string; size?: number }) {
+    return { key, size: o.size ?? o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType } };
   }
   async head(key: string) {
     const o = this.objects.get(key);
     return o ? this.meta(key, o) : null;
   }
-  async get(key: string) {
+  ranges: { key: string; offset: number; length: number }[] = [];
+  async get(key: string, opts?: { range?: { offset: number; length: number } }) {
     const o = this.objects.get(key);
-    return o ? { ...this.meta(key, o), body: new Response(o.bytes).body! } : null;
+    if (!o) return null;
+    const r = opts?.range;
+    if (r) this.ranges.push({ key, ...r });
+    const bytes = r ? o.bytes.slice(r.offset, r.offset + r.length) : o.bytes;
+    return { ...this.meta(key, o), body: new Response(bytes).body! };
   }
+}
+
+/** An MP4 (or MOV) of this length, picture and codec: ftyp, moov (mvhd, a
+ *  sound track, the picture's track: tkhd, stsd), then mdat to the size.
+ *  turned: stored landscape with a quarter turn (a phone's portrait video). */
+function mp4(seconds: number, width: number, height: number, size: number, o: { codec?: string; turned?: boolean } = {}): Uint8Array {
+  const box = (type: string, ...body: Uint8Array[]) => {
+    const len = 8 + body.reduce((n, b) => n + b.length, 0);
+    const b = new Uint8Array(len);
+    new DataView(b.buffer).setUint32(0, len);
+    b.set(new TextEncoder().encode(type), 4);
+    let off = 8;
+    for (const x of body) b.set(x, (off += x.length) - x.length);
+    return b;
+  };
+  const mvhd = new Uint8Array(100);
+  new DataView(mvhd.buffer).setUint32(12, 1000);
+  new DataView(mvhd.buffer).setUint32(16, Math.round(seconds * 1000));
+  const tkhd = (w: number, h: number) => {
+    const t = new Uint8Array(84);
+    const v = new DataView(t.buffer);
+    // The matrix: none, or a quarter turn (a = d = 0, b = 1, c = -1)
+    if (o.turned) {
+      v.setInt32(44, 0x10000);
+      v.setInt32(52, -0x10000);
+    } else {
+      v.setInt32(40, 0x10000);
+      v.setInt32(56, 0x10000);
+    }
+    v.setUint32(72, 0x40000000);
+    v.setUint32(76, w * 65536);
+    v.setUint32(80, h * 65536);
+    return t;
+  };
+  const stsd = (codec: string) => {
+    const t = new Uint8Array(8 + 16);
+    new DataView(t.buffer).setUint32(4, 1);
+    new DataView(t.buffer).setUint32(8, 16);
+    t.set(new TextEncoder().encode(codec), 12);
+    return box("stsd", t);
+  };
+  const track = (w: number, h: number, codec: string) => box("trak", box("tkhd", tkhd(w, h)), box("mdia", box("minf", box("stbl", stsd(codec)))));
+  const [w, h] = o.turned ? [height, width] : [width, height];
+  const head = [box("ftyp", new TextEncoder().encode("isom0000")), box("moov", box("mvhd", mvhd), track(0, 0, "mp4a"), track(w, h, o.codec || "avc1"))];
+  const used = head.reduce((n, b) => n + b.length, 0);
+  const mdat = new Uint8Array(Math.max(8, size - used));
+  new DataView(mdat.buffer).setUint32(0, mdat.length);
+  mdat.set(new TextEncoder().encode("mdat"), 4);
+  // Distinct bytes, so a changed file has another SHA-256
+  for (let i = 8; i < mdat.length; i += 4096) mdat[i] = (i / 4096) & 0xff;
+  const out = new Uint8Array(used + mdat.length);
+  let off = 0;
+  for (const x of [...head, mdat]) out.set(x, (off += x.length) - x.length);
+  return out;
 }
 
 function fresh(walletUsd = 500, walletAgeDays = 10) {
@@ -144,7 +206,11 @@ interface Call {
   url: URL;
   headers: Headers;
   body: string;
+  /** The body's bytes (a multipart upload's file) */
+  raw: Uint8Array;
 }
+/** A multipart body's fields (and files) */
+const formOf = (x: Call) => new Response(x.raw, { headers: { "content-type": String(x.headers.get("content-type")) } }).formData();
 let calls: Call[] = [];
 const emails: any[] = [];
 const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string; card?: { fingerprint: string; funding: string }; docNumber?: string; customers?: any[] } = { calls: [], refunds: [] };
@@ -172,19 +238,52 @@ function zipOf(name: string, text: string): Uint8Array {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(cdOffset, 16);
   return new Uint8Array(Buffer.concat([local, n, comp, central, n, end]));
 }
-let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; googleCampaignPaused?: boolean; msEditorial?: string; googleMutates: any[]; googleTextAssets: any[]; googleInvalid?: string; metaCreatives: number; metaAds: number; metaDisapproved?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false, googleMutates: [], googleTextAssets: [], metaCreatives: 0, metaAds: 0 };
+let net: {
+  googleSpend: number;
+  googleCurrency: string;
+  metaSpend: string;
+  snapSpend: number;
+  failMutate: boolean;
+  snapRefresh: string;
+  clientAccounts: boolean;
+  googleApproval?: string;
+  googleCampaignPaused?: boolean;
+  msEditorial?: string;
+  googleMutates: any[];
+  googleTextAssets: any[];
+  googleInvalid?: string;
+  metaCreatives: number;
+  metaAds: number;
+  metaDisapproved?: string;
+  /** Meta's video uploads (advideos), and each video's status: processing, ready (the default) or error */
+  metaVideos: URLSearchParams[];
+  metaVideoStatus: Record<string, string>;
+  /** Snap's media status (default READY) */
+  snapMediaStatus?: string;
+} = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false, googleMutates: [], googleTextAssets: [], metaCreatives: 0, metaAds: 0, metaVideos: [], metaVideoStatus: {} };
 const reset = () => {
   calls = [];
-  net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false, googleMutates: [], googleTextAssets: [], metaCreatives: 0, metaAds: 0 };
+  net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false, googleMutates: [], googleTextAssets: [], metaCreatives: 0, metaAds: 0, metaVideos: [], metaVideoStatus: {} };
 };
-const SNAP_IDS = { account: "11111111-1111-4111-8111-111111111111", campaign: "22222222-2222-4222-8222-222222222222", squad: "33333333-3333-4333-8333-333333333333" };
+const SNAP_IDS = {
+  account: "11111111-1111-4111-8111-111111111111",
+  campaign: "22222222-2222-4222-8222-222222222222",
+  squad: "33333333-3333-4333-8333-333333333333",
+  media: "44444444-4444-4444-8444-444444444444",
+  creative: "55555555-5555-4555-8555-555555555555",
+  ad: "66666666-6666-4666-8666-666666666666",
+  profile: "77777777-7777-4777-8777-777777777777"
+};
+/** Meta's thumbnail of a video, on its CDN */
+const THUMB = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7, 7]);
 let snapStatus: Record<string, string> = {};
 
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
-  const body = req.method === "GET" ? "" : await req.text();
-  calls.push({ method: req.method, url, headers: req.headers, body });
+  const raw = req.method === "GET" ? new Uint8Array() : new Uint8Array(await req.arrayBuffer());
+  const body = new TextDecoder().decode(raw);
+  calls.push({ method: req.method, url, headers: req.headers, body, raw });
   if (url.hostname === "oauth2.googleapis.com") {
     const f = new URLSearchParams(body);
     assert.equal(f.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
@@ -253,6 +352,16 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === "act_377489783302502/campaigns") return Response.json({ id: "601" });
     if (p === "act_377489783302502/adsets") return Response.json({ id: "602" });
     if (p === "act_377489783302502/adimages") return Response.json({ images: { "hero.jpg": { hash: "imghash" } } });
+    if (p === "act_377489783302502/advideos") {
+      net.metaVideos.push(new URLSearchParams(body));
+      return Response.json({ id: String(700 + net.metaVideos.length) });
+    }
+    if (/^70\d$/.test(p) && req.method === "GET" && url.searchParams.get("fields") === "status") {
+      const st = net.metaVideoStatus[p] || "ready";
+      return Response.json({ id: p, status: st === "error" ? { video_status: "error", processing_phase: { status: "error", errors: [{ code: 1363008, message: "Unsupported video codec" }] } } : { video_status: st, processing_progress: st === "ready" ? 100 : 40 } });
+    }
+    if (/^70\d\/thumbnails$/.test(p)) return Response.json({ data: [{ uri: "https://scontent.xx.fbcdn.net/other.jpg", is_preferred: false }, { uri: `https://scontent.xx.fbcdn.net/${p.split("/")[0]}.jpg`, is_preferred: true }] });
+    if (/^70\d$/.test(p) && req.method === "DELETE") return Response.json({ success: true });
     if (p === "act_377489783302502/adcreatives") return Response.json({ id: String(603 + 10 * net.metaCreatives++) });
     if (p === "act_377489783302502/ads") return Response.json({ id: String(604 + 10 * net.metaAds++) });
     if (p === "601/insights") return Response.json({ data: [{ spend: net.metaSpend, impressions: "500", clicks: "25", actions: [{ action_type: "offsite_conversion.fb_pixel_lead", value: "3" }, { action_type: "link_click", value: "25" }] }] });
@@ -260,6 +369,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (/^6\d\d$/.test(p)) return Response.json({ success: true });
     return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
   }
+  if (url.hostname === "scontent.xx.fbcdn.net") return new Response(THUMB, { headers: { "content-type": "image/jpeg" } });
   if (url.hostname === "accounts.snapchat.com") {
     const f = new URLSearchParams(body);
     if (f.get("grant_type") === "authorization_code") return Response.json({ access_token: "s-access", refresh_token: "snap-refresh-from-code", expires_in: 1800 });
@@ -287,6 +397,16 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
     if (p === `campaigns/${SNAP_IDS.campaign}/stats`) return Response.json({ total_stats: [{ total_stat: { stats: { spend: net.snapSpend, impressions: 10, swipes: 2 } } }] });
     if (p === `campaigns/${SNAP_IDS.campaign}` && req.method === "DELETE") return Response.json({ request_status: "SUCCESS" });
+    // Media (an image or a video), its upload (one call, or INIT, ADD each part, FINALIZE), its status; the creative and the ad
+    if (p === `adaccounts/${SNAP_IDS.account}/media` && req.method === "POST") return Response.json({ media: [{ sub_request_status: "SUCCESS", media: { id: SNAP_IDS.media, type: j.media[0].type, media_status: "PENDING_UPLOAD" } }] });
+    if (p === `media/${SNAP_IDS.media}/upload`) return Response.json({ request_status: "SUCCESS", result: { id: SNAP_IDS.media, media_status: "READY" } });
+    if (p === `media/${SNAP_IDS.media}/multipart-upload-v2` && url.searchParams.get("action") === "INIT")
+      return Response.json({ request_status: "SUCCESS", upload_id: "up1", add_path: `/us/v1/media/${SNAP_IDS.media}/multipart-upload-v2?action=ADD`, finalize_path: `/us/v1/media/${SNAP_IDS.media}/multipart-upload-v2?action=FINALIZE` });
+    if (url.pathname === `/us/v1/media/${SNAP_IDS.media}/multipart-upload-v2`) return Response.json({ request_status: "SUCCESS" });
+    if (p === `media/${SNAP_IDS.media}` && req.method === "GET") return Response.json({ request_status: "SUCCESS", media: [{ sub_request_status: "SUCCESS", media: { id: SNAP_IDS.media, media_status: net.snapMediaStatus || "READY" } }] });
+    if (p === `adaccounts/${SNAP_IDS.account}/creatives` && req.method === "POST") return Response.json({ creatives: [{ sub_request_status: "SUCCESS", creative: { id: SNAP_IDS.creative } }] });
+    if (p === `adsquads/${SNAP_IDS.squad}/ads` && req.method === "POST") return Response.json({ ads: [{ sub_request_status: "SUCCESS", ad: { id: SNAP_IDS.ad } }] });
+    if (p === `ads/${SNAP_IDS.ad}` && req.method === "GET") return Response.json({ ads: [{ sub_request_status: "SUCCESS", ad: { id: SNAP_IDS.ad, review_status: "PENDING_REVIEW" } }] });
     return Response.json({ request_status: "ERROR", debug_message: "unknown " + p }, { status: 400 });
   }
   if (url.hostname === "login.microsoftonline.com") {
@@ -1017,6 +1137,269 @@ await test("Snapchat: the admin's code gives a refresh token stored sealed; an a
   const r2 = await approved(e, snapDraft);
   await approveCampaign(e, "c1", r2.id, r2.spec_hash);
   assert.equal(calls.filter((x) => x.url.pathname.endsWith("/adaccounts") && x.method === "POST").length, before);
+});
+
+// ---------- Videos: Meta and Snapchat ----------
+
+// The networks' processing: read twice in a launch, no waiting
+adProcessing.waits = [1];
+adProcessing.budgetMs = 1;
+adProcessing.sleep = async () => {};
+
+/** Videos in the company's files: portrait 9:16, a phone's portrait (stored landscape, a quarter turn), square, and wrong ones */
+function videoFiles(d: ReturnType<typeof fresh>) {
+  const put = (path: string, bytes: Uint8Array, contentType = "video/mp4", size?: number) => d.r2.objects.set(`c1/files/${path}`, { bytes, contentType, ...(size ? { size } : {}) });
+  put("ads/story.mp4", mp4(15, 1080, 1920, 10_000));
+  put("ads/phone.mov", mp4(12.5, 1080, 1920, 9_000, { turned: true }), "video/quicktime");
+  put("ads/square.mp4", mp4(20, 1080, 1080, 8_000));
+  put("ads/wide.mp4", mp4(30, 1920, 1080, 8_000), "application/octet-stream");
+  put("ads/hevc.mov", mp4(10, 1080, 1920, 8_000, { codec: "hvc1" }), "video/quicktime");
+  put("ads/long.mp4", mp4(1300, 1080, 1920, 8_000));
+  put("ads/short.mp4", mp4(2, 1080, 1920, 8_000));
+  put("ads/four-three.mp4", mp4(10, 1440, 1080, 8_000));
+  put("ads/small.mp4", mp4(10, 720, 1280, 8_000));
+  put("ads/tiny.mp4", mp4(10, 360, 640, 8_000));
+  put("ads/huge.mp4", mp4(10, 1080, 1920, 8_000), "video/mp4", 1100 * 1024 * 1024);
+  put("ads/clip.webm", new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]), "video/webm");
+  put("ads/broken.mp4", new Uint8Array(64));
+}
+
+await test("videos: the MP4 parser reads length, picture as shown (a quarter turn) and codec; drafts refuse what Meta or Snapchat don't take, with the reason", async () => {
+  reset();
+  const d = fresh(500);
+  videoFiles(d);
+  const read = (b: Uint8Array) => async (o: number, l: number) => b.slice(o, o + l);
+  const phone = d.r2.objects.get("c1/files/ads/phone.mov")!.bytes;
+  assert.deepEqual(await mp4Details(read(phone), phone.length), { seconds: 12.5, width: 1080, height: 1920, codec: "avc1" }, "stored 1920x1080, turned: portrait");
+  const e = env(d, { META_ADS_PAGE_ID: "999", SNAP_ADS_PROFILE_ID: SNAP_IDS.profile });
+  const meta = { ...googleDraft, automated: undefined, network: "meta", keywords: undefined, headlines: ["Invoices in 5 minutes"], descriptions: ["Chasing payments? Try it free."] };
+  const snapD = { ...googleDraft, network: "snapchat", keywords: undefined, headlines: ["Invoices done in 5 minutes"], descriptions: [] };
+  const no = async (input: Record<string, unknown>, re: RegExp) => {
+    const r = await draftCampaign(e, company, input);
+    assert.equal(r.ok, false, `refused: ${re}`);
+    assert.match((r as any).error, re);
+  };
+  // Format, size, codec, length, shape, pixels
+  await no({ ...meta, videos: ["ads/clip.webm"] }, /^video ads\/clip\.webm: Meta \(Facebook, Instagram\) takes MP4 or MOV videos; this is video\/webm\.$/);
+  await no({ ...meta, videos: ["ads/huge.mp4"] }, /^video ads\/huge\.mp4: it is 1\.1 GB; Meta \(Facebook, Instagram\) takes videos up to 1 GB from here\.$/);
+  await no({ ...meta, videos: ["ads/hevc.mov"] }, /it is encoded as HEVC \(H\.265\); Meta \(Facebook, Instagram\) takes H\.264: export it again as MP4 \(H\.264\)\./);
+  await no({ ...meta, videos: ["ads/long.mp4"] }, /it is 1300 seconds long; Meta \(Facebook, Instagram\) takes 1 to 1200 seconds\./);
+  await no({ ...meta, videos: ["ads/four-three.mp4"] }, /it is 1440x1080; Meta \(Facebook, Instagram\) takes 16:9, 1\.91:1, 1:1, 4:5, 9:16\./);
+  await no({ ...meta, videos: ["ads/tiny.mp4"] }, /it is 360x640; Meta \(Facebook, Instagram\) takes at least 600x314\./);
+  await no({ ...meta, videos: ["ads/broken.mp4"] }, /its length and picture size can't be read: export it again as MP4 \(H\.264\)/);
+  await no({ ...meta, videos: ["ads/nothing.mp4"] }, /^video ads\/nothing\.mp4: no such file in the company's files \(listFiles; uploadLink adds one/);
+  await no({ ...snapD, videos: ["ads/short.mp4"] }, /it is 2 seconds long; Snapchat takes 3 to 180 seconds\./);
+  await no({ ...snapD, videos: ["ads/square.mp4"] }, /it is 1080x1080; Snapchat takes 9:16 \(1080x1920\)\./);
+  await no({ ...snapD, videos: ["ads/small.mp4"] }, /it is 720x1280; Snapchat takes at least 1080x1920\./);
+  // How many, and where
+  await no({ ...meta, videos: ["ads/story.mp4", "ads/phone.mov", "ads/square.mp4", "ads/wide.mp4"] }, /^videos: 1 to 3 for Meta \(Facebook, Instagram\), one ad each\.$/);
+  await no({ ...snapD, videos: ["ads/story.mp4", "ads/phone.mov"] }, /^videos: one for Snapchat\.$/);
+  await no({ ...meta, videos: ["ads/story.mp4"], image: "ads/hero.jpg" }, /^images or videos, not both/);
+  await no({ ...googleDraft, videos: ["ads/story.mp4"] }, /^videos: Meta and Snapchat only; Google Ads takes images \(Performance Max\) or keywords \(Search\)\.$/);
+  await no({ ...meta }, /images: 1 to 3 images for Meta.*or 1 to 3 videos \(videos\)/);
+  // Taken: each video measured and hashed; the card says it is a video, which one, exactly
+  const ok = await draftCampaign(e, company, { ...meta, headlines: ["Invoices in 5 minutes", "Get paid in 2 days"], videos: ["ads/story.mp4", "ads/phone.mov", "ads/wide.mp4"] });
+  assert.ok(ok.ok, (ok as any).error);
+  const row = (ok as any).row;
+  const spec = JSON.parse(row.spec);
+  assert.equal(spec.images, undefined);
+  assert.deepEqual(spec.videos.map((v: any) => [v.path, v.width, v.height, v.seconds, v.size]), [
+    ["ads/story.mp4", 1080, 1920, 15, 10_000],
+    ["ads/phone.mov", 1080, 1920, 12.5, 9_000],
+    ["ads/wide.mp4", 1920, 1080, 30, 8_000]
+  ]);
+  assert.match(spec.videos[0].sha256, /^[0-9a-f]{64}$/);
+  const { cardLines } = await import("../src/capabilities/ads/ads");
+  const card = Object.fromEntries(cardLines(row));
+  assert.equal(card["Video 1"], `ads/story.mp4: a video ad, 1080x1920, 15 seconds, 0.0 MB (sha256 ${spec.videos[0].sha256.slice(0, 16)})`);
+  assert.match(card["Video 2"], /^ads\/phone\.mov: a video ad, 1080x1920, 12\.5 seconds/);
+  assert.match(card.Ads, /^3 variations \(the i-th headline, text and video;/);
+  assert.equal(card.Image, undefined);
+  // The confirm page shows the card's lines (as adCampaign propose stores them): each video, as a video
+  const payload = { ...Object.fromEntries(cardLines(row).map(([k, v]) => [k.toLowerCase().replace(/\s+/g, "_"), v])), _campaign: row.id, _hash: row.spec_hash };
+  const view = (await adsApprovalView(e.DB, { id: "c1", name: "Acme" }, { title: "Ad campaign", payload }))!;
+  assert.deepEqual(view.rows.filter(([k]) => /^Video/.test(k)).map(([k, v]) => [k, v.split(":")[0], /: a video ad, /.test(v)]), [
+    ["Video 1", "ads/story.mp4", true],
+    ["Video 2", "ads/phone.mov", true],
+    ["Video 3", "ads/wide.mp4", true]
+  ]);
+  // Another video is another approval
+  const other = await draftCampaign(e, company, { videos: ["ads/story.mp4", "ads/square.mp4"] }, row.id);
+  assert.ok(other.ok);
+  assert.notEqual((other as any).row.spec_hash, row.spec_hash);
+  // Images given again: the videos are dropped (and the other way round)
+  const back = await draftCampaign(e, company, { image: "ads/hero.jpg" }, row.id);
+  assert.ok(back.ok, (back as any).error);
+  assert.equal(JSON.parse((back as any).row.spec).videos, undefined);
+  const again = await draftCampaign(e, company, { videos: ["ads/story.mp4"] }, row.id);
+  assert.ok(again.ok, (again as any).error);
+  assert.equal(JSON.parse((again as any).row.spec).images, undefined);
+  // Snapchat: one portrait video
+  const s = await draftCampaign(e, company, { ...snapD, videos: ["ads/phone.mov"] });
+  assert.ok(s.ok, (s as any).error);
+  assert.match(Object.fromEntries(cardLines((s as any).row)).Video, /^ads\/phone\.mov: a video ad, 1080x1920, 12\.5 seconds/);
+});
+
+await test("Meta video: sent by our signed link once its bytes match the approval, waited for while Meta processes it (the tick goes on), Meta's thumbnail as an ad image, a video creative per variation", async () => {
+  reset();
+  const d = fresh(500);
+  videoFiles(d);
+  setRatesForTests({ USD: 1.25 });
+  const e = env(d, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com" });
+  const meta = { ...googleDraft, automated: undefined, network: "meta", keywords: undefined, headlines: ["Invoices in 5 minutes", "Get paid in 2 days"], descriptions: ["Chasing payments? Try it free."], videos: ["ads/story.mp4", "ads/square.mp4"] };
+  const row = await approved(e, meta);
+  // Meta is still processing the first video: approved, its upload kept, no creative yet
+  net.metaVideoStatus["701"] = "processing";
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.equal((out as any).result, "Approved. Meta is still processing the video ads/story.mp4. It goes on by itself within 15 minutes.");
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "approved");
+  assert.ok(c.reserved_micros > 0, "the money is reserved");
+  const ext = JSON.parse(c.ext);
+  assert.equal(ext.video, "701");
+  assert.match(ext.wait, /^\d{4}-/);
+  assert.equal(net.metaVideos.length, 1);
+  const up = net.metaVideos[0];
+  assert.match(String(up.get("file_url")), /^https:\/\/openpolsia\.com\/connect\/meta\/media\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/, "our signed, short-lived link");
+  assert.equal(up.get("source"), null, "no bytes through Graph");
+  assert.ok(!calls.some((x) => x.url.pathname.endsWith("/adcreatives")));
+  // Still processing at the next tick: waits on; ready: made, the first video not sent again
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "approved");
+  net.metaVideoStatus["701"] = "ready";
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "paused", c.last_error || "");
+  assert.equal(c.pause_reason, "waiting");
+  assert.deepEqual(JSON.parse(c.ext), { account: "act_377489783302502", campaign: "601", adset: "602", video: "701", creative: "603", ad: "604", video2: "702", creative2: "613", ad2: "614" });
+  assert.equal(net.metaVideos.length, 2, "each video once");
+  // Meta's preferred thumbnail, from its CDN, as our ad image; the video creative
+  assert.ok(calls.some((x) => x.url.href === "https://scontent.xx.fbcdn.net/701.jpg"));
+  const thumbUp = calls.find((x) => x.url.pathname.endsWith("/adimages"))!;
+  assert.equal(new URLSearchParams(thumbUp.body).get("bytes"), Buffer.from(THUMB).toString("base64"));
+  const creatives = calls.filter((x) => x.url.pathname.endsWith("/adcreatives")).map((x) => JSON.parse(new URLSearchParams(x.body).get("object_story_spec")!));
+  assert.deepEqual(creatives[0], {
+    page_id: "999",
+    video_data: { video_id: "701", image_hash: "imghash", title: "Invoices in 5 minutes", message: "Chasing payments? Try it free.", call_to_action: { type: "LEARN_MORE", value: { link: "https://acme.example/invoices" } } }
+  });
+  assert.equal(creatives[1].video_data.video_id, "702");
+  assert.equal(creatives[1].video_data.title, "Get paid in 2 days");
+  assert.equal(creatives[1].link_data, undefined);
+  // Removed at the close: the campaign, and its videos from our library
+  const s = await stopCampaign(e, c, "founder");
+  assert.equal((s as any).row.status, "closed");
+  assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith("/701")));
+  assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith("/702")));
+
+  // Meta couldn't process it: its words, the upload forgotten (a new launch sends it again), no waiting
+  reset();
+  const d2 = fresh(500);
+  videoFiles(d2);
+  const e2 = env(d2, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com" });
+  const r2 = await approved(e2, { ...meta, headlines: ["Hi"], videos: ["ads/story.mp4"] });
+  net.metaVideoStatus["701"] = "error";
+  const o2 = await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
+  assert.match((o2 as any).result, /^Approved\. It didn't launch yet: Meta couldn't process the video ads\/story\.mp4 \(Unsupported video codec\): export it again as MP4 \(H\.264\)/);
+  const x2 = JSON.parse((await getCampaign(e2.DB, "c1", r2.id))!.ext);
+  assert.equal(x2.video, undefined);
+  assert.equal(x2.wait, undefined);
+
+  // Processing for longer than 6 hours: the tick stops waiting and says what to do
+  reset();
+  const d3 = fresh(500);
+  videoFiles(d3);
+  const e3 = env(d3, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com" });
+  const r3 = await approved(e3, { ...meta, headlines: ["Hi"], videos: ["ads/story.mp4"] });
+  net.metaVideoStatus["701"] = "processing";
+  await approveCampaign(e3, "c1", r3.id, r3.spec_hash);
+  await adsTick(e3, Date.now() + 7 * 3600_000);
+  const c3 = (await getCampaign(e3.DB, "c1", r3.id))!;
+  assert.equal(c3.status, "approved");
+  assert.match(c3.last_error || "", /^Meta \(Facebook, Instagram\) didn't finish processing the video in 6 hours\. Stop it/);
+  assert.equal(JSON.parse(c3.ext).wait, undefined);
+
+  // The file changed after the approval: never sent
+  reset();
+  const d4 = fresh(500);
+  videoFiles(d4);
+  const e4 = env(d4, { META_ADS_PAGE_ID: "999", BETTER_AUTH_URL: "https://openpolsia.com" });
+  const r4 = await approved(e4, { ...meta, headlines: ["Hi"], videos: ["ads/story.mp4"] });
+  const changed = mp4(15, 1080, 1920, 10_000);
+  changed[changed.length - 1] ^= 0xff;
+  d4.r2.objects.set("c1/files/ads/story.mp4", { bytes: changed, contentType: "video/mp4" });
+  const o4 = await approveCampaign(e4, "c1", r4.id, r4.spec_hash);
+  assert.match((o4 as any).result, /The video ads\/story\.mp4 changed after the founder approved it: propose the campaign again\./);
+  assert.equal(net.metaVideos.length, 0);
+  setRatesForTests(null);
+});
+
+await test("Snapchat video: VIDEO media sent in one upload (up to 32 MB) or in parts (INIT, ADD, FINALIZE), READY before the creative; a file changed after the approval never gets its last part", async () => {
+  reset();
+  snapStatus = {};
+  const d = fresh(500);
+  videoFiles(d);
+  const e = env(d, { SNAP_ADS_REFRESH_TOKEN: "snap-refresh", SNAP_ADS_PROFILE_ID: SNAP_IDS.profile });
+  const snapD = { ...googleDraft, network: "snapchat", keywords: undefined, headlines: ["Invoices done in 5 minutes"], descriptions: [], videos: ["ads/story.mp4"] };
+  const row = await approved(e, snapD);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "paused", c.last_error || "");
+  assert.deepEqual(JSON.parse(c.ext), { account: SNAP_IDS.account, campaign: SNAP_IDS.campaign, adsquad: SNAP_IDS.squad, media: SNAP_IDS.media, creative: SNAP_IDS.creative, ad: SNAP_IDS.ad });
+  const media = JSON.parse(calls.find((x) => x.url.pathname.endsWith("/media") && x.method === "POST")!.body).media[0];
+  assert.equal(media.type, "VIDEO");
+  const upload = calls.find((x) => x.url.pathname.endsWith(`/media/${SNAP_IDS.media}/upload`))!;
+  const file = (await formOf(upload)).get("file") as File;
+  assert.equal(file.size, 10_000);
+  assert.equal(file.name, "story.mp4");
+  assert.equal(file.type, "video/mp4");
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), d.r2.objects.get("c1/files/ads/story.mp4")!.bytes, "the approved bytes");
+  assert.ok(!calls.some((x) => x.url.search.includes("action=INIT")), "one upload up to 32 MB");
+  const cr = JSON.parse(calls.find((x) => x.url.pathname.endsWith("/creatives"))!.body).creatives[0];
+  assert.equal(cr.top_snap_media_id, SNAP_IDS.media);
+  assert.equal(cr.type, "WEB_VIEW");
+  assert.equal(cr.profile_properties.profile_id, SNAP_IDS.profile);
+
+  // In parts: INIT (name, size, count), each part numbered, FINALIZE; Snap still processing: waits, the tick goes on
+  reset();
+  snapStatus = {};
+  const d2 = fresh(500);
+  videoFiles(d2);
+  const e2 = env(d2, { SNAP_ADS_REFRESH_TOKEN: "snap-refresh", SNAP_ADS_PROFILE_ID: SNAP_IDS.profile });
+  snapUpload.partBytes = 4096;
+  net.snapMediaStatus = "PENDING_UPLOAD";
+  const r2 = await approved(e2, snapD);
+  const o2 = await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
+  assert.equal((o2 as any).result, "Approved. Snapchat is still processing the video ads/story.mp4. It goes on by itself within 15 minutes.");
+  const init = await formOf(calls.find((x) => x.url.search === "?action=INIT")!);
+  assert.deepEqual([init.get("file_name"), init.get("file_size"), init.get("number_of_parts")], ["story.mp4", "10000", "3"]);
+  const adds = calls.filter((x) => x.url.pathname.startsWith("/us/v1/") && x.url.search === "?action=ADD");
+  const parts = await Promise.all(adds.map(formOf));
+  assert.deepEqual(parts.map((f) => [f.get("part_number"), f.get("upload_id"), (f.get("file") as File).size]), [["1", "up1", 4096], ["2", "up1", 4096], ["3", "up1", 1808]]);
+  assert.equal(calls.filter((x) => x.url.search === "?action=FINALIZE").length, 1);
+  assert.ok(!calls.some((x) => x.url.pathname.endsWith("/creatives")), "no creative before READY");
+  net.snapMediaStatus = "READY";
+  const sent = calls.length;
+  await adsTick(e2);
+  const c2 = (await getCampaign(e2.DB, "c1", r2.id))!;
+  assert.equal(c2.status, "paused", c2.last_error || "");
+  assert.equal(JSON.parse(c2.ext).ad, SNAP_IDS.ad);
+  assert.ok(!calls.slice(sent).some((x) => /multipart-upload|\/upload$/.test(x.url.pathname)), "not sent again");
+
+  // Changed after the approval (same size): the parts before the last may go, never the last, never FINALIZE
+  reset();
+  snapStatus = {};
+  const d3 = fresh(500);
+  videoFiles(d3);
+  const e3 = env(d3, { SNAP_ADS_REFRESH_TOKEN: "snap-refresh", SNAP_ADS_PROFILE_ID: SNAP_IDS.profile });
+  const r3 = await approved(e3, snapD);
+  const changed = new Uint8Array(d3.r2.objects.get("c1/files/ads/story.mp4")!.bytes);
+  changed[9_999] ^= 0xff;
+  d3.r2.objects.set("c1/files/ads/story.mp4", { bytes: changed, contentType: "video/mp4" });
+  const o3 = await approveCampaign(e3, "c1", r3.id, r3.spec_hash);
+  assert.match((o3 as any).result, /The video ads\/story\.mp4 changed after the founder approved it/);
+  assert.equal(calls.filter((x) => x.url.search === "?action=ADD").length, 2);
+  assert.equal(calls.filter((x) => x.url.search === "?action=FINALIZE").length, 0);
+  snapUpload.partBytes = 32_000_000;
 });
 
 // ---------- What the security review asked for ----------

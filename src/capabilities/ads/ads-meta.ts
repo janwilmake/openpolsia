@@ -19,9 +19,14 @@
 // DSA fields: dsa_beneficiary is the founder's business, dsa_payor us),
 // then, with a Facebook Page (META_ADS_PAGE_ID), per variation (1 to 3) an
 // image, a link creative and an ad, so Meta favours the one that works.
+// Videos instead of images: each uploaded once (advideos, file_url: Meta
+// fetches it from our signed link, after its bytes were checked against
+// the approval), waited for until Meta processed it (status.video_status
+// ready; past the launch's wait the tick goes on, ads.ts), Meta's own
+// thumbnail as an ad image, then a video creative (video_data) and its ad.
 // Without a Page the campaign and ad set are made and the ads wait (a note).
-import type { AdNetwork, AdsEnv, AdExt } from "./ad-network";
-import { adFetch, metaVariations, microsOfAmount, sharedAccountFor } from "./ad-network";
+import type { AdNetwork, AdsEnv, AdExt, VideoRules } from "./ad-network";
+import { AdNotReady, adFetch, metaVariations, microsOfAmount, sharedAccountFor, waitProcessed } from "./ad-network";
 import { ADS_PAYOR } from "./ads-const";
 
 /** Graph API version (Dec 2026); META_API_VERSION overrides it, as for social. */
@@ -66,9 +71,65 @@ const b64 = (bytes: Uint8Array) => {
   return btoa(s);
 };
 
+const MB = 1024 * 1024;
+/** Meta's video specs for ads on Facebook and Instagram (the Ads Guide, Dec
+ *  2026: facebook.com/business/ads-guide/update/video): MP4 or MOV, H.264;
+ *  1.91:1 to 4:5 in feeds, 9:16 for Stories and Reels (1% off allowed); at
+ *  least 600 pixels wide (Instagram's ads). Sent by a link (file_url): Meta
+ *  takes up to 1 GB and 20 minutes that way (4 GB by chunks; a company
+ *  file is at most 100 MB anyway). Placements a video doesn't fit (e.g.
+ *  Facebook Stories past 3 minutes) are left out by Meta itself. */
+export const META_VIDEO: VideoRules = {
+  codecs: ["avc1", "avc3"],
+  maxBytes: 1024 * MB,
+  minSeconds: 1,
+  maxSeconds: 20 * 60,
+  ratios: [
+    { name: "16:9", ratio: 16 / 9 },
+    { name: "1.91:1", ratio: 1.91 },
+    { name: "1:1", ratio: 1 },
+    { name: "4:5", ratio: 0.8 },
+    { name: "9:16", ratio: 9 / 16 }
+  ],
+  minWidth: 600,
+  minHeight: 314
+};
+
+/** A video Meta has finished processing (status.video_status ready), and
+ *  its thumbnail as an ad image of ours (Meta says not to point a creative
+ *  at its own CDN): Meta's preferred thumbnail, else its first, else the
+ *  video's picture, uploaded to adimages. Not ready yet: AdNotReady; Meta's
+ *  error: an Error. */
+async function processedVideo(env: AdsEnv, act: string, id: string, path: string): Promise<string> {
+  await waitProcessed(
+    () => meta(env, "GET", idOf(id, "video"), { fields: "status" }),
+    (v) => {
+      const st = v?.status || {};
+      if (st.video_status === "ready") return true;
+      if (st.video_status !== "error") return false;
+      const why = [st.processing_phase?.errors, st.uploading_phase?.errors].flat().filter(Boolean).map((x: any) => x?.message).filter(Boolean).join("; ");
+      return `Meta couldn't process the video ${path}${why ? ` (${String(why).slice(0, 200)})` : ""}: export it again as MP4 (H.264) and propose the campaign with it.`;
+    },
+    `Meta is still processing the video ${path}.`
+  );
+  const t = await meta(env, "GET", `${id}/thumbnails`, { fields: "uri,is_preferred" });
+  const list: any[] = Array.isArray(t?.data) ? t.data : [];
+  let uri = String((list.find((x) => x?.is_preferred && x?.uri) || list.find((x) => x?.uri))?.uri || "");
+  if (!uri) uri = String((await meta(env, "GET", id, { fields: "picture" }))?.picture || "");
+  if (!/^https:\/\//.test(uri)) throw new AdNotReady(`Meta has no thumbnail for the video ${path} yet.`);
+  const res = await fetch(uri, { signal: AbortSignal.timeout(30_000) });
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!res.ok || !/^image\//.test(res.headers.get("content-type") || "") || !bytes.byteLength || bytes.byteLength > 8 * MB) throw new AdNotReady(`Meta's thumbnail for the video ${path} couldn't be read (${res.status}).`);
+  const up = await meta(env, "POST", `${act}/adimages`, { bytes: b64(bytes) });
+  const hash = String((Object.values(up?.images || {})[0] as any)?.hash || "");
+  if (!hash) throw new Error("Meta: no image hash came back for the video's thumbnail");
+  return hash;
+}
+
 export const metaAds: AdNetwork = {
   id: "meta",
   label: "Meta (Facebook, Instagram)",
+  video: META_VIDEO,
   unavailable(env) {
     return env.META_ADS_SYSTEM_TOKEN ? null : "not set up yet (Meta keys pending).";
   },
@@ -78,7 +139,7 @@ export const metaAds: AdNetwork = {
   },
   notes(env) {
     return [
-      "Link ads on Facebook and Instagram, Advantage+ audience by default (Meta's AI picks who sees it within the countries; youngest age 18 to 25): 1 to 3 headlines (40 characters), texts and images (1080x1080, 1080x1350 or 1200x628), one ad per variation.",
+      "Link ads on Facebook and Instagram, Advantage+ audience by default (Meta's AI picks who sees it within the countries; youngest age 18 to 25): 1 to 3 headlines (40 characters), texts and images (1080x1080, 1080x1350 or 1200x628) or videos (MP4 or MOV, H.264; 1:1, 4:5, 9:16, 16:9), one ad per variation.",
       env.META_ADS_PAGE_ID ? "Each ad names the business it is for and who paid (EU)." : "Our Facebook Page isn't set up yet: campaigns are made without their ad until it is.",
       "Runs in our Meta ad account for now (an ad account per company once Meta gives us 2-tier access)."
     ];
@@ -89,7 +150,7 @@ export const metaAds: AdNetwork = {
     if (Number(a?.account_status) !== 1) throw new Error(`Meta: the ad account isn't active (status ${a?.account_status})`);
     return { externalId: accountId(env), shared: true, currency: String(a?.currency || "USD") };
   },
-  async create(env, account, c, ext0, save, image) {
+  async create(env, account, c, ext0, save, image, video) {
     let ext: AdExt = { ...ext0 };
     const act = account.external_id;
     const name = `fk:${c.companySlug} ${c.name} ${c.id}`.slice(0, 250);
@@ -134,30 +195,57 @@ export const metaAds: AdNetwork = {
       notes.push("The ad itself waits for our Facebook Page (being set up); the campaign and ad set are made.");
       return { ext, notes };
     }
-    // One ad per variation: the i-th image, headline and text (the first where there are fewer)
+    // One ad per variation: the i-th image or video, headline and text (the first where there are fewer)
     const s = c.spec;
     const hashes = new Map<string, string>();
+    const vids = s.videos || [];
     for (let i = 0; i < metaVariations(s); i++) {
       const k = i ? String(i + 1) : "";
       if (!ext[`creative${k}`]) {
-        const ref = s.images?.[i] || s.images?.[0];
-        let hash = ref ? hashes.get(ref.path) : undefined;
-        if (!hash) {
-          const img = await image(ref);
-          if (!img) throw new Error("Meta: the image couldn't be read from the company's files");
-          const up = await meta(env, "POST", `${act}/adimages`, { bytes: b64(img.bytes) });
-          const first: any = Object.values(up?.images || {})[0];
-          hash = String(first?.hash || "");
-          if (!hash) throw new Error("Meta: no image hash came back");
-          if (ref) hashes.set(ref.path, hash);
-        }
         const link = c.spec.landingUrl;
+        const headline = s.headlines[i] ?? s.headlines[0];
+        const message = s.descriptions[i] ?? s.descriptions[0] ?? "";
+        let spec: Record<string, unknown>;
+        if (vids.length) {
+          // The video: uploaded once (Meta fetches it from our signed link), processed, Meta's own thumbnail
+          const n = vids[i] ? i : 0;
+          const vk = `video${n ? n + 1 : ""}`;
+          if (!ext[vk]) {
+            const v = await video(vids[n]);
+            const r = await meta(env, "POST", `${act}/advideos`, { file_url: await v.link(), name: `${name}${n ? ` v${n + 1}` : ""}`.slice(0, 250) });
+            ext = { ...ext, [vk]: idOf(r?.id, "video") };
+            await save(ext);
+          }
+          let thumb: string;
+          try {
+            thumb = await processedVideo(env, act, ext[vk], vids[n].path);
+          } catch (e) {
+            // Meta couldn't process it: a new launch uploads it again
+            if (!(e instanceof AdNotReady)) {
+              const { [vk]: _gone, ...rest } = ext;
+              ext = rest;
+              await save(ext);
+            }
+            throw e;
+          }
+          spec = { video_data: { video_id: ext[vk], image_hash: thumb, title: headline, message, call_to_action: { type: "LEARN_MORE", value: { link } } } };
+        } else {
+          const ref = s.images?.[i] || s.images?.[0];
+          let hash = ref ? hashes.get(ref.path) : undefined;
+          if (!hash) {
+            const img = await image(ref);
+            if (!img) throw new Error("Meta: the image couldn't be read from the company's files");
+            const up = await meta(env, "POST", `${act}/adimages`, { bytes: b64(img.bytes) });
+            const first: any = Object.values(up?.images || {})[0];
+            hash = String(first?.hash || "");
+            if (!hash) throw new Error("Meta: no image hash came back");
+            if (ref) hashes.set(ref.path, hash);
+          }
+          spec = { link_data: { link, message, name: headline, image_hash: hash, call_to_action: { type: "LEARN_MORE", value: { link } } } };
+        }
         const r = await meta(env, "POST", `${act}/adcreatives`, {
           name: `${name}${k ? ` v${k}` : ""}`.slice(0, 250),
-          object_story_spec: {
-            page_id: page,
-            link_data: { link, message: s.descriptions[i] ?? s.descriptions[0] ?? "", name: s.headlines[i] ?? s.headlines[0], image_hash: hash, call_to_action: { type: "LEARN_MORE", value: { link } } }
-          }
+          object_story_spec: { page_id: page, ...spec }
         });
         ext = { ...ext, [`creative${k}`]: idOf(r?.id, "creative") };
         await save(ext);
@@ -182,6 +270,8 @@ export const metaAds: AdNetwork = {
   },
   async remove(env, _account, ext) {
     await meta(env, "DELETE", idOf(ext.campaign, "campaign"));
+    // Its videos out of our ad account's library too (best effort: the campaign is what spends)
+    for (const v of ["video", "video2", "video3"].map((k) => ext[k]).filter((v) => /^\d+$/.test(v || ""))) await meta(env, "DELETE", v).catch(() => null);
   },
   async stats(env, _account, ext) {
     const r = await meta(env, "GET", `${idOf(ext.campaign, "campaign")}/insights`, { fields: "spend,impressions,clicks,actions", date_preset: "maximum" });

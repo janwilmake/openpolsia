@@ -123,9 +123,23 @@ export async function revokeYouTube(env: Env, companyId: string, sealed: { token
 // ---------- The video ----------
 
 /** An MP4 or MOV's length (seconds) and picture size (the first video
- *  track's tkhd), walked with small range reads; nulls when unknown. */
+ *  track's tkhd, as shown: a phone's portrait video stored landscape with a
+ *  quarter turn is portrait), walked with small range reads; nulls when unknown. */
 export async function mp4Info(read: (offset: number, length: number) => Promise<Uint8Array>, size: number): Promise<{ seconds: number | null; width: number | null; height: number | null }> {
-  const out = { seconds: null as number | null, width: null as number | null, height: null as number | null };
+  const { seconds, width, height } = await mp4Details(read, size);
+  return { seconds, width, height };
+}
+
+export interface Mp4Details {
+  seconds: number | null;
+  width: number | null;
+  height: number | null;
+  /** The video track's sample entry: avc1 or avc3 is H.264, hvc1 or hev1 HEVC */
+  codec: string | null;
+}
+/** mp4Info, and the video track's codec. */
+export async function mp4Details(read: (offset: number, length: number) => Promise<Uint8Array>, size: number): Promise<Mp4Details> {
+  const out: Mp4Details = { seconds: null, width: null, height: null, codec: null };
   let off = 0;
   for (let i = 0; i < 32 && off + 8 <= size; i++) {
     const h = await read(off, Math.min(16, size - off));
@@ -133,35 +147,49 @@ export async function mp4Info(read: (offset: number, length: number) => Promise<
     if (!box) return out;
     if (box.type === "moov") {
       const m = await read(off + box.head, Math.min(box.len - box.head, 4 * MB));
-      walk(m, 0, m.byteLength, out, 0);
+      walk(m, 0, m.byteLength, out, null);
       return out;
     }
     off += box.len;
   }
   return out;
 }
-function walk(m: Uint8Array, from: number, to: number, out: { seconds: number | null; width: number | null; height: number | null }, depth: number): void {
+/** One track's picture size and codec, while its boxes are walked */
+type Track = { width: number | null; height: number | null; codec: string | null };
+const TRACK_BOXES = ["mdia", "minf", "stbl"];
+function walk(m: Uint8Array, from: number, to: number, out: Mp4Details, track: Track | null): void {
   const v = new DataView(m.buffer, m.byteOffset, m.byteLength);
   for (let p = from, j = 0; p + 8 <= to && j < 64; j++) {
     const b = boxAt(m, p, to - p);
     if (!b || p + b.len > to + 0) return;
     const s = p + b.head;
-    if (b.type === "mvhd" && out.seconds === null) {
+    if (b.type === "mvhd" && !track && out.seconds === null) {
       const [scale, dur] = m[s] === 1 ? (s + 32 <= to ? [v.getUint32(s + 20), Number(v.getBigUint64(s + 24))] : [0, 0]) : s + 20 <= to ? [v.getUint32(s + 12), v.getUint32(s + 16)] : [0, 0];
       out.seconds = scale ? dur / scale : null;
-    } else if (b.type === "trak" && depth < 2) {
-      walk(m, s, p + b.len, out, depth + 1);
-    } else if (b.type === "tkhd" && out.width === null) {
-      // Width and height: the box's last 8 bytes, 16.16 fixed point (0 for an audio track)
+    } else if (b.type === "trak" && !track) {
+      const t: Track = { width: null, height: null, codec: null };
+      walk(m, s, p + b.len, out, t);
+      // The first track with a picture (an audio track has none)
+      if (t.width && out.width === null) Object.assign(out, t);
+    } else if (track && TRACK_BOXES.includes(b.type)) {
+      walk(m, s, p + b.len, out, track);
+    } else if (track && b.type === "tkhd") {
+      // Width and height: the box's last 8 bytes, 16.16 fixed point (0 for an audio track);
+      // before them the 3x3 matrix (9 x 4 bytes): a quarter turn has a = d = 0, b and c not
       const end = p + b.len;
-      if (end - 8 >= s) {
+      if (end - 44 >= s) {
         const w = v.getUint32(end - 8) / 65536;
         const hgt = v.getUint32(end - 4) / 65536;
+        const mx = end - 44;
+        const turned = v.getInt32(mx) === 0 && v.getInt32(mx + 16) === 0 && v.getInt32(mx + 4) !== 0 && v.getInt32(mx + 12) !== 0;
         if (w > 0 && hgt > 0) {
-          out.width = Math.round(w);
-          out.height = Math.round(hgt);
+          track.width = Math.round(turned ? hgt : w);
+          track.height = Math.round(turned ? w : hgt);
         }
       }
+    } else if (track && b.type === "stsd" && s + 16 <= p + b.len) {
+      // Version and flags, the entry count, then the first sample entry: its size and type
+      track.codec = String.fromCharCode(m[s + 12], m[s + 13], m[s + 14], m[s + 15]);
     }
     p += b.len;
   }
