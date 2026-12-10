@@ -2692,6 +2692,29 @@ await test("import after a move (shufflesite.com): Cloudflare's on says nothing 
   assert.ok(!stripeCalls.some((c) => c.op === "charge"));
 });
 
+await test("imported with --auto-renew off: the owner still gets the email before the end, once; turned off here later by the founder: none", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  movedIn("movedoff.com", 50, true);
+  movedIn("wasoff.com", 50, false);
+  for (const d of ["movedoff.com", "wasoff.com"]) assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1", autoRenew: false })).status, 200, d);
+  assert.ok(reg(db, "movedoff.com")!.auto_renew_off_at, "kept off by the refresh");
+  emails.length = 0;
+  assert.equal(await remindAutoRenewOff(env), 2);
+  const told = emails.filter((m) => /auto-renew is off/.test(m.subject));
+  assert.deepEqual(told.map((m) => m.subject.split(" ")[0]).sort(), ["movedoff.com", "wasoff.com"]);
+  assert.ok(told.every((m) => m.to === "ada@acme.example"));
+  // Once per end date
+  assert.equal(await remindAutoRenewOff(env), 0);
+  assert.equal(emails.filter((m) => /auto-renew is off/.test(m.subject)).length, 2);
+  // The founder's own off later (on, then off on the domains page): their choice, no email for a new end date
+  db.prepare(`UPDATE domain_registration SET auto_renew_off_at = ?, expires_at = ? WHERE domain = 'movedoff.com'`).run(new Date(Date.now() + 1000).toISOString(), new Date(Date.now() + 40 * DAY).toISOString());
+  assert.equal(await remindAutoRenewOff(env), 0);
+  assert.ok(!stripeCalls.length, "nothing charged");
+});
+
 await test("import prices the renewal from the domain's own fee at Cloudflare (+ 10%), and that price is what the card and the wallet are charged; the ending's standard price only when Cloudflare gives none of the domain's own (logged, with a warning); renewalCostUsd still wins", async () => {
   resetCf();
   stripeCalls.length = 0;

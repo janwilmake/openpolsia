@@ -232,7 +232,8 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
         reg.status || "active",
         zoneId,
         DOMAIN_SALES.marginBps,
-        // Off by the owner's own choice before the move: kept like one made here (the daily refresh keeps it off)
+        // Off by the owner's own choice before the move: kept like one made here (the daily refresh keeps
+        // it off); the same time as imported_at, so the owner still gets the email before the end (remindAutoRenewOff)
         given === false ? at : null
       )
       .run();

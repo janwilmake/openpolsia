@@ -2273,14 +2273,16 @@ export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ 
  * Daily: domains whose auto-renew is off without the founder choosing it
  * here (imported with Cloudflare's off, or Cloudflare silent; turned off at
  * Cloudflare) and that end within offReminderDays: the company's owner is
- * emailed once per end date, so the domain never lapses unannounced. Not
- * for an off the founder chose (auto_renew_off_at), a failed renewal (that
+ * emailed once per end date, so the domain never lapses unannounced. Also
+ * for one imported off (auto_renew_off_at at the import: the setting from
+ * before the move, kept off by the refresh). Not for an off the founder
+ * chose here (auto_renew_off_at, later), a failed renewal (that
  * email went already), a paid year or a transfer out. Charges nothing.
  */
 export async function remindAutoRenewOff(env: Env, now = Date.now()): Promise<number> {
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.user_id AS company_owner FROM domain_registration r JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND COALESCE(r.auto_renew, 0) = 0 AND r.auto_renew_off_at IS NULL
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND COALESCE(r.auto_renew, 0) = 0 AND (r.auto_renew_off_at IS NULL OR r.auto_renew_off_at = r.imported_at)
        AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2
        AND (r.renewal_failed_for IS NULL OR r.renewal_failed_for != r.expires_at)
        AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != r.expires_at)
