@@ -31,7 +31,7 @@ import { parse } from "tldts";
 import { noStoreJson as json, type Env } from "../../platform/types";
 import { completeIdentity } from "../../platform/company-identity";
 import { pricingV3BillingOn } from "../../platform/pricing";
-import { DOMAIN_SALES, connectBought, contactOf, isoOf, liveReg, newPurchaseId, regView, renewalPriceCents, toCents, txtText, unclaimedRegistrations, withMargin, type RegRow } from "./domain-sales";
+import { DOMAIN_SALES, connectBought, contactOf, endingRenewalCost, isoOf, liveReg, newPurchaseId, regView, renewalPriceCents, toCents, txtText, unclaimedRegistrations, withMargin, type RegRow } from "./domain-sales";
 import {
   addDns,
   checkDomains,
@@ -115,13 +115,8 @@ export async function renewalCostOf(env: Env, sandbox: boolean, domain: string, 
   const mine = usdRenewal(it);
   if (mine) return { cents: mine, from: "own", source: "the domain check of the name" };
   if (o.ownOnly) return null;
-  const suffix = parse(domain).publicSuffix;
-  if (!suffix) return null;
-  const probe = `op${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}.${suffix}`;
-  const r = await checkDomains(env, sandbox, [probe]);
-  const d = r.ok ? (r.result?.domains || []).find((x) => x.name.toLowerCase() === probe) : undefined;
-  const cents = d?.registrable ? usdRenewal(d) : null;
-  return cents ? { cents, from: "ending", source: `the .${suffix} standard price (Cloudflare gave none of the domain's own)` } : null;
+  const e = await endingRenewalCost(env, sandbox, domain);
+  return e ? { cents: e.cents, from: "ending", source: `the .${e.suffix} standard price (Cloudflare gave none of the domain's own)` } : null;
 }
 
 /** Cloudflare's auto-renew of a registration: true, false, or null when it

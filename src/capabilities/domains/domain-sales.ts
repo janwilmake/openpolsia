@@ -41,6 +41,12 @@
 // over a limit: an email, retried daily; with AUTO_RENEW_OFF_DAYS left the
 // same failure path. The debit is never below zero: we never pay Cloudflare
 // for a renewal the wallet didn't cover.
+// The cap (card and wallet alike): 60 days before the end the renewal fee
+// is read again from Cloudflare (checkRenewalPrices). Above the confirmed
+// fee (the purchase's or the import's, or one the owner paid by hand since)
+// + 10%, nothing is charged by itself: the owner is emailed the page that
+// renews it at the new price (their click confirms it); not renewed by
+// AUTO_RENEW_OFF_DAYS: the same failure path.
 // Transfer out: the API has no auth codes yet, so a request on the domain
 // page alerts the owner, who sends the code within 5 days (ICANN); not in
 // the first 60 days. A renewal paid for a domain that then leaves before
@@ -80,6 +86,8 @@ import {
   addDns,
   checkDomains,
   deleteDns,
+  domainRenewalFee,
+  getRegistrarDomain,
   updateDns,
   getRegistration,
   listDns,
@@ -121,6 +129,11 @@ export const DOMAIN_SALES = {
    *  cents a year, a premium name) isn't imported until the admin confirms
    *  it with renewalCostUsd: no surprise charge of hundreds of dollars */
   importPriceCheckCents: 10_000,
+  /** A renewal whose Cloudflare fee is above the confirmed one
+   *  (confirmedRenewalCost) + this, in basis points, is never charged by
+   *  itself: the owner renews it by hand on the domain page (their click
+   *  confirms the new price). Below it (a yearly price step): charged as usual */
+  renewalCapBps: 1000,
   /** A registration this young is never taken as "not started" */
   followAfterMs: 5 * 60_000,
   /** ICANN: no transfer out in the first 60 days after registration */
@@ -175,7 +188,21 @@ export function cleanBuyName(input: unknown): { domain: string } | { error: stri
 /** Cents from Cloudflare's decimal string ("8.57"), or null. */
 export function toCents(s: unknown): number | null {
   const n = Number(s);
-  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : null;
+  const c = Number.isFinite(n) ? Math.round(n * 100) : 0;
+  return c > 0 ? c : null;
+}
+
+/** Cloudflare's standard renewal price of a domain's ending (USD cents a
+ *  year): the domain check of a random free name with the same ending, as a
+ *  purchase is priced. null when Cloudflare gives none. */
+export async function endingRenewalCost(env: Env, sandbox: boolean, domain: string): Promise<{ cents: number; suffix: string } | null> {
+  const suffix = parse(domain).publicSuffix;
+  if (!suffix) return null;
+  const probe = `op${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}.${suffix}`;
+  const r = await checkDomains(env, sandbox, [probe]);
+  const d = r.ok ? (r.result?.domains || []).find((x) => x.name.toLowerCase() === probe) : undefined;
+  const cents = d?.registrable && d.pricing?.currency === "USD" && (!d.tier || d.tier === "standard") ? toCents(d.pricing.renewal_cost) : null;
+  return cents ? { cents, suffix } : null;
 }
 
 export const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -205,6 +232,17 @@ export function nextRenewalPriceCents(r: Pick<RegRow, "renewal_cost_cents" | "ma
   const end = r.expires_at ? Date.parse(r.expires_at) : NaN;
   return renewalPriceCents(r, Number.isFinite(end) ? Math.max(nowMs, end - DOMAIN_SALES.renewDays * 86400_000) : nowMs);
 }
+
+/** Cloudflare's renewal fee the owner agreed to (USD cents a year): the one
+ *  at the purchase or the import, or a higher one they paid by hand since. */
+export const confirmedRenewalCost = (r: Pick<RegRow, "renewal_cost_cents" | "renewal_confirmed_cents">): number => r.renewal_confirmed_cents ?? r.renewal_cost_cents;
+
+/** The renewal costs more than the confirmed price + renewalCapBps (a price
+ *  increase at Cloudflare, a premium name): never charged without the
+ *  owner's own click (checkRenewalPrices, runDomainRenewals). Fees, not our
+ *  price: the margin is the same on both sides. */
+export const overRenewalCap = (r: Pick<RegRow, "renewal_cost_cents" | "renewal_confirmed_cents">): boolean =>
+  r.renewal_cost_cents > withMargin(confirmedRenewalCost(r), DOMAIN_SALES.renewalCapBps);
 
 /** The day (YYYY-MM-DD) a domain's renewal is charged: renewDays before
  *  it ends (the card's charge and the wallet's debit alike). */
@@ -317,6 +355,8 @@ export interface RegRow {
   auto_renew_off_at?: string | null;
   /** Our margin in basis points; null: bought before 2026-12-08 (+$3 a year) */
   margin_bps?: number | null;
+  /** Cloudflare's renewal fee the owner confirmed; null: renewal_cost_cents (migration 0111; confirmedRenewalCost) */
+  renewal_confirmed_cents?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -412,9 +452,11 @@ export function regView(r: RegRow, now = Date.now(), billing = false) {
           ? `paid for ${day(r.expires_at)}`
           : renewalFailed
             ? `the charge failed: auto-renew is off, the domain ends ${day(r.expires_at)} unless renewed by hand`
-            : r.auto_renew === 1
-              ? `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${renewalChargeDay(r.expires_at)}`
-              : "off",
+            : r.auto_renew === 1 && overRenewalCap(r)
+              ? `${usd(nextRenewalPriceCents(r))}, up from ${usd(nextRenewalPriceCents({ ...r, renewal_cost_cents: confirmedRenewalCost(r) }))}: not charged until renewed by hand on the domain page (by ${day(plusDays(r.expires_at, -DOMAIN_SALES.autoRenewOffDays))}, else auto-renew goes off)`
+              : r.auto_renew === 1
+                ? `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${renewalChargeDay(r.expires_at)}`
+                : "off",
     transferLockedUntil: lockUntil && Date.parse(lockUntil) > now ? day(lockUntil) : undefined,
     transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() : undefined,
     connected: r.connected_at ? true : r.state === "registered" ? false : undefined,
@@ -1526,8 +1568,9 @@ export async function refundPurchase(env: Env, row: RegRow, why: string, opts: {
 // ---------- Renewals ----------
 
 /** The founder pays a renewal by hand: only when it is due (within
- *  RENEW_DAYS of the end) or its charge failed, not paid yet, before the
- *  end. A Checkout page for one year. */
+ *  RENEW_DAYS of the end), its charge failed, or it waits for the owner
+ *  above the cap (overRenewalCap: this click confirms the new price), not
+ *  paid yet, before the end. A Checkout page for one year. */
 export async function startRenewal(env: Env, o: { userId: string; userEmail: string; companyId: string; domain: string; origin: string; brand: Brand }, now = Date.now()): Promise<PurchaseResult> {
   const row = await companyReg(env.DB, o.companyId, o.domain);
   if (!row || row.state !== "registered" || !row.expires_at) return { ok: false, error: "No domain bought here by that name." };
@@ -1535,7 +1578,7 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   if (row.renewal_paid_for === row.expires_at) return { ok: false, error: "This year's renewal is paid already." };
   if (Date.parse(row.expires_at) <= now) return { ok: false, error: "The domain has expired: write to support to get it back." };
   const due = Date.parse(row.expires_at) - now <= DOMAIN_SALES.renewDays * DAY;
-  if (!due && row.renewal_failed_for !== row.expires_at) return { ok: false, error: `Nothing to pay yet: the renewal is charged on ${day(plusDays(row.expires_at, -DOMAIN_SALES.renewDays))}.` };
+  if (!due && row.renewal_failed_for !== row.expires_at && !overRenewalCap(row)) return { ok: false, error: `Nothing to pay yet: the renewal is charged on ${day(plusDays(row.expires_at, -DOMAIN_SALES.renewDays))}.` };
   if (row.transfer_state === "requested") return { ok: false, error: "A transfer to another registrar was requested: the new registrar renews it." };
   const page = pageUrl(env, row, o.origin);
   // Pricing v3: the owner's click pays from their wallet (recharged from
@@ -1748,6 +1791,8 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
     .first<RegRow>();
   // Another payment counted for this year: this one goes back
   if (!paid) return refundRenewal(env, row, pi, "this year's renewal was paid already");
+  // Paid by hand (the page's Stripe page): the owner's click confirmed this price
+  if (pi.metadata?.op_kind === RENEWAL_KIND) await confirmRenewalPrice(env.DB, paid.id);
   // The off-session charge's tax (Stripe Tax): its calculation becomes a tax transaction now it counts
   let taxTransaction: string | null = null;
   if (pi.metadata?.tax_calculation) {
@@ -1772,6 +1817,18 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
     );
   }
   await emailFounder(env, paid, `${paid.domain}: renewal paid`, [`We charged ${usd(pi.amount_received)} to renew ${paid.domain} for a year. It renews at Cloudflare before ${day(forExpiry)}.`], `domain-renewed-${paid.id}-${forExpiry}`);
+}
+
+/** The owner paid a renewal by hand, at the price the page showed: that
+ *  fee is the confirmed one from now on (overRenewalCap), never lowered.
+ *  The payment counted already: a failure here never undoes it (next year
+ *  then asks again). */
+async function confirmRenewalPrice(db: D1Database, id: string): Promise<void> {
+  await db
+    .prepare(`UPDATE domain_registration SET renewal_confirmed_cents = MAX(COALESCE(renewal_confirmed_cents, renewal_cost_cents), renewal_cost_cents) WHERE id = ?`)
+    .bind(id)
+    .run()
+    .catch((e) => console.error("domain renewal price not confirmed", id, String((e as Error)?.message || e).slice(0, 200)));
 }
 
 /** A renewal that won't be paid: auto-renew off at Cloudflare (we never
@@ -1809,7 +1866,9 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
               ? `We couldn't take ${usd(cents)} from your usage wallet to renew ${row.domain}: the wallet is short and your card couldn't top it up.`
               : reason === OVER_LIMIT
                 ? `Renewing ${row.domain} (${usd(cents)}) is above your spending limits, and it wasn't paid by hand.`
-                : `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
+                : reason === OVER_CAP
+                  ? `Renewing ${row.domain} now costs ${usd(cents)} a year, more than the price you agreed to, and you didn't renew it at the new price, so we didn't charge it.`
+                  : `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
           `Auto-renew is off now, ${end}`,
           `To keep it, pay the renewal on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`
         ],
@@ -1829,6 +1888,8 @@ function cardUnusable(err: { type?: string; code?: string }): boolean {
 /** renewalFailed's reasons under pricing v3 */
 const WALLET_SHORT = "wallet short";
 const OVER_LIMIT = "over the spending limit";
+/** renewalFailed's reason: the price went above the confirmed one + the cap and the owner didn't renew it by hand */
+const OVER_CAP = "price above the confirmed one";
 
 export type WalletRenewal = { ok: true } | { ok: false; why: "short" | "limit" | "gone" | "later"; text: string };
 
@@ -1912,6 +1973,8 @@ export async function walletRenewal(env: Env, row: RegRow, o: { now?: number; fo
     return cur?.renewal_paid_for === row.expires_at ? { ok: true } : { ok: false, why: "later", text: "the domain changed" };
   }
   if (spend) await settleAgentPurchase(env.DB, spend, "charged", { paidWith: "wallet" });
+  // The owner's click on the page: it confirmed this price
+  if (o.founderId !== undefined) await confirmRenewalPrice(env.DB, paid.id);
   await addPayment(env.DB, { reg: paid, kind: "renewal", state: "succeeded", cents, cost: row.renewal_cost_cents, pi: `wallet:${ref}`, forExpiry: row.expires_at, payer: owner.user_id });
   if (paid.auto_renew !== 1) {
     const a = await setAutoRenew(env, paid.sandbox === 1, paid.domain, true);
@@ -1977,9 +2040,10 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
   const until = new Date(now + DOMAIN_SALES.renewDays * DAY).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.id AS company_alive, c.user_id AS company_owner FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at <= ? ORDER BY r.expires_at LIMIT 100`
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2 ORDER BY r.expires_at LIMIT 100`
   )
-    .bind(until)
+    // Ended already: never charged (Cloudflare renewed it or it lapsed; refreshRegistrations reads which)
+    .bind(new Date(now).toISOString(), until)
     .all<RegRow & { company_alive: string | null; company_owner: string | null }>();
   let charged = 0;
   let failed = 0;
@@ -1995,6 +2059,16 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
     if (!row.company_alive) {
       await renewalFailed(env, row, "the company was deleted", { companyGone: true });
       failed++;
+      continue;
+    }
+    // Above the confirmed price + the cap (checkRenewalPrices emailed the
+    // owner): neither the card nor the wallet is charged by itself; the
+    // owner's click on the page pays it. Not by AUTO_RENEW_OFF_DAYS: off
+    if (overRenewalCap(row)) {
+      if (left <= DOMAIN_SALES.autoRenewOffDays) {
+        await renewalFailed(env, row, OVER_CAP);
+        failed++;
+      }
       continue;
     }
     // Pricing v3: the owner's wallet pays, no card per domain (before the
@@ -2044,7 +2118,8 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
       cur.payment_method_id !== row.payment_method_id ||
       cur.stripe_customer_id !== row.stripe_customer_id ||
       cur.expires_at !== row.expires_at ||
-      cur.renewal_paid_for === cur.expires_at
+      cur.renewal_paid_for === cur.expires_at ||
+      overRenewalCap(cur)
     )
       continue;
     // Stripe Tax: the VAT on the renewal from the customer's saved billing
@@ -2098,6 +2173,100 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
     }
   }
   return { charged, failed };
+}
+
+/**
+ * Daily, before the renewals: domains that renew within offReminderDays
+ * (auto-renew on, this year neither paid nor failed, no transfer out) read
+ * their renewal fee again from Cloudflare (the domain's own; none: the
+ * ending's standard price, only when higher than the stored fee; neither:
+ * the stored one stays, counted as unpriced), so the renewal is charged at
+ * Cloudflare's price now + the margin. A fee above the confirmed one +
+ * renewalCapBps (overRenewalCap) is never charged by itself: the company's
+ * owner is emailed once per end date with the page that renews it at the
+ * new price (their click is the confirm); first seen after the "renew by"
+ * date, no such email: the failure email carries it. Not renewed by
+ * AUTO_RENEW_OFF_DAYS: runDomainRenewals turns auto-renew off and emails
+ * again (renewalFailed). Charges nothing.
+ */
+export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ checked: number; held: number; unpriced: number }> {
+  const { results } = await env.DB.prepare(
+    `SELECT r.*, c.user_id AS company_owner FROM domain_registration r JOIN "company" c ON c.id = r.company_id
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL
+       AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2
+       AND (r.renewal_failed_for IS NULL OR r.renewal_failed_for != r.expires_at)
+       AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != r.expires_at)
+       AND (r.transfer_state IS NULL OR r.transfer_state != 'requested')
+     ORDER BY r.expires_at LIMIT 100`
+  )
+    .bind(new Date(now).toISOString(), new Date(now + DOMAIN_SALES.offReminderDays * DAY).toISOString())
+    .all<RegRow & { company_owner: string }>();
+  let checked = 0;
+  let held = 0;
+  let unpriced = 0;
+  // The ending's price, once per ending a run
+  const endings = new Map<string, Promise<{ cents: number; suffix: string } | null>>();
+  for (const found of results || []) {
+    let row: RegRow = found;
+    const g = await getRegistrarDomain(env, false, row.domain).catch(() => null);
+    const own = g?.ok ? domainRenewalFee(g.result) : null;
+    let fee: { cents: number; field: string } | null = own;
+    if (!own) {
+      // None of its own (moved-in domains today): the ending's standard
+      // price, only to raise the stored fee. Never to lower it: a premium
+      // or otherwise priced name (an import's confirmed renewalCostUsd)
+      // would then be charged far less than Cloudflare takes
+      const suffix = parse(row.domain).publicSuffix || "";
+      if (!endings.has(suffix)) endings.set(suffix, endingRenewalCost(env, false, row.domain).catch(() => null));
+      const e = await endings.get(suffix)!;
+      if (e) fee = { cents: Math.max(e.cents, row.renewal_cost_cents), field: `the .${e.suffix} standard price` };
+    }
+    if (!fee) unpriced++;
+    if (fee) {
+      checked++;
+      if (fee.cents !== row.renewal_cost_cents) {
+        // The first change keeps the fee confirmed before it (NULL: the stored one)
+        const changed = await env.DB.prepare(
+          `UPDATE domain_registration SET renewal_confirmed_cents = COALESCE(renewal_confirmed_cents, renewal_cost_cents), renewal_cost_cents = ?1, updated_at = ?2
+            WHERE id = ?3 AND renewal_cost_cents = ?4 AND (renewal_paid_for IS NULL OR renewal_paid_for != expires_at) RETURNING *`
+        )
+          .bind(fee.cents, nowIso(now), row.id, row.renewal_cost_cents)
+          .first<RegRow>();
+        if (changed) {
+          console.log("domain renewal price", row.domain, usd(row.renewal_cost_cents), "->", usd(fee.cents), fee.field);
+          row = changed;
+        }
+      }
+    }
+    if (!overRenewalCap(row)) continue;
+    held++;
+    const exp = row.expires_at!;
+    const by = plusDays(exp, -DOMAIN_SALES.autoRenewOffDays);
+    // First seen this late: no "renew by" date that has passed; the
+    // failure email (runDomainRenewals, right after) carries the link
+    if (Date.parse(by) <= now) continue;
+    const kind = "domain_renew_confirm";
+    const period = `${row.id}:${row.expires_at}`;
+    const claimed = await env.DB.prepare(`INSERT OR IGNORE INTO billing_notice (user_id, kind, period, sent_at) VALUES (?, ?, ?, ?)`)
+      .bind(found.company_owner, kind, period, new Date(now).toISOString())
+      .run()
+      .catch(() => null);
+    if (!claimed?.meta?.changes) continue;
+    const ok = await emailFounder(
+      env,
+      { ...row, user_id: found.company_owner },
+      `Action needed: ${row.domain} costs more to renew`,
+      [
+        `Renewing ${row.domain} now costs ${usd(nextRenewalPriceCents(row, now))} a year, up from the ${usd(nextRenewalPriceCents({ ...row, renewal_cost_cents: confirmedRenewalCost(row) }, now))} you agreed to: Cloudflare's price for it went up. We don't charge more without you.`,
+        `To keep it, renew it at the new price on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`,
+        `Not renewed by ${day(by)}: we turn auto-renew off, and ${row.domain} ends on ${day(exp)}.`
+      ],
+      `domain-renew-confirm-${row.id}-${exp}`
+    ).catch(() => false);
+    // Not sent (the day's email cap, no address): tomorrow's run tries again
+    if (!ok) await env.DB.prepare(`DELETE FROM billing_notice WHERE user_id = ? AND kind = ? AND period = ?`).bind(found.company_owner, kind, period).run().catch(() => null);
+  }
+  return { checked, held, unpriced };
 }
 
 /**

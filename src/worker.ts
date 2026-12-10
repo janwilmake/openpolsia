@@ -35,7 +35,7 @@ import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
-import { domainSalesTick, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
+import { checkRenewalPrices, domainSalesTick, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
@@ -418,6 +418,9 @@ const worker = {
         ctx.waitUntil(
           (async () => {
             await refreshRegistrations(env);
+            // Renewal prices read again within 60 days of the end; above the confirmed one + 10%: held for the owner's click
+            const held = await checkRenewalPrices(env).catch((e) => (console.log("domain renewal prices failed", String(e).slice(0, 120)), null));
+            if (held) console.log("domain renewal prices", "checked", held.checked, "held", held.held, "no price", held.unpriced);
             const r = await runDomainRenewals(env);
             if (r.charged || r.failed) console.log("domain renewals", r.charged, "charged", r.failed, "failed");
             // Auto-renew off without the founder's choice (e.g. imported off): the owner told before the end
