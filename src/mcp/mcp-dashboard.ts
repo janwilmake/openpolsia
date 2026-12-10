@@ -49,7 +49,7 @@ import { companyAddress } from "../platform/hosts";
 import { companyBrand, linkSite } from "../platform/brand";
 import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
 import { mailRecordsForBought } from "../capabilities/domains/domain-sales";
-import { listRepos, repoPageUrl } from "../capabilities/git/repos";
+import { listRepos, refreshRepos, repoPageUrl } from "../capabilities/git/repos";
 import { mcpFileTools } from "./mcp-files";
 import { noteValue } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
@@ -297,6 +297,8 @@ export function mcpDashboardTools(ctx: ToolContext) {
       inputSchema: z.object({}),
       execute: async () => {
         const site = linkSite(ctx.mcp?.origin).brand.siteDomain;
+        // What came in by git push or importRepo since the last read
+        await refreshRepos(ctx);
         return {
           repos: listRepos(ctx.sql).map((r) => ({ ...r, page: repoPageUrl(ctx.companySlug, r.name, site) })),
           reposPage: repoPageUrl(ctx.companySlug, undefined, site)
