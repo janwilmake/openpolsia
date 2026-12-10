@@ -957,6 +957,8 @@ async function handleManagement(request, env) {
 function* ids() { yield 1; }
 function plainHelper(x) { return x; }
 const arrowHelper = async (x) => x;
+const syncArrow = (x) => x;
+var asyncExpr = async function (x) { return x; };
 // (a bundled library's inner function of a class's name doesn't hide the class)
 function lib() { function UserDO() { return 1; } return UserDO(); }
 var main_default = {
@@ -975,12 +977,14 @@ export {
   handleManagement,
   ids,
   plainHelper,
-  arrowHelper as arrow
+  arrowHelper as arrow,
+  syncArrow,
+  asyncExpr
 };
 `;
 
-await test("a worker that exports plain functions (async, generator, arrow, plain) next to its Durable Object classes: they are left alone, every request works", async () => {
-  assert.deepEqual(exportedClasses(HELPERS_APP), ["CodeDO", "UserDO"]);
+await test("a worker that exports functions next to its Durable Object classes: async, generator and arrow ones are left out (no constructors), a plain function is wrapped (harmless); every request works", async () => {
+  assert.deepEqual(exportedClasses(HELPERS_APP), ["CodeDO", "UserDO", "plainHelper"]);
   const t = await setup({ files: { "index.js": HELPERS_APP }, name: "helpers" });
   try {
     const manage = await t.text("/manage");
@@ -988,10 +992,36 @@ await test("a worker that exports plain functions (async, generator, arrow, plai
     assert.equal(manage.body, "managed");
     assert.equal((await t.text("/x", "production")).body, "code /x");
     assert.equal((await t.text("/user")).body, "hi");
-    assert.deepEqual(JSON.parse((await t.text("/classes")).body), ["CodeDO", "UserDO"]);
+    assert.deepEqual(JSON.parse((await t.text("/classes")).body), ["CodeDO", "UserDO", "plainHelper"]);
   } finally {
     t.c.cleanup();
   }
+});
+
+await test("classes compiled to older JavaScript stay classes: TypeScript's ES5 output, Babel's, a constructor function, an arrow called at once that returns a class", () => {
+  const ES5 = `var Counter = /** @class */ (function (_super) {
+    __extends(Counter, _super);
+    function Counter(ctx, env) { return _super.call(this, ctx, env) || this; }
+    Counter.prototype.fetch = function (request) { return new Response("n"); };
+    return Counter;
+}(DurableObject));
+export { Counter };`;
+  assert.deepEqual(exportedClasses(ES5), ["Counter"]);
+  const BABEL = `var Room = /*#__PURE__*/function (_DurableObject) {
+  _inherits(Room, _DurableObject);
+  var _super = _createSuper(Room);
+  function Room() { _classCallCheck(this, Room); return _super.apply(this, arguments); }
+  return _createClass(Room, [{ key: "fetch", value: function fetch() { return new Response("r"); } }]);
+}(DurableObject);
+export { Room };`;
+  assert.deepEqual(exportedClasses(BABEL), ["Room"]);
+  assert.deepEqual(exportedClasses(`function Legacy(state, env) { this.state = state; }\nLegacy.prototype.fetch = function () { return new Response("l"); };\nexport { Legacy };`), ["Legacy"]);
+  assert.deepEqual(exportedClasses(`var Made = (() => class extends DurableObject {})();\nconst Made2 = ((base) => class extends base {})(DurableObject);\nexport { Made, Made2 };`), ["Made", "Made2"]);
+  // And the ones class extends refuses, each way they are written
+  assert.deepEqual(
+    exportedClasses(`async function a() {}\nfunction* b() {}\nasync function* c() {}\nconst d = () => 1;\nlet e = x => x;\nvar f = async x => x;\nconst g = async () => 1;\nconst h = async function () {};\nconst i = function* () {};\nconst j = function () {};\nexport { a, b, c, d, e, f, g, h, i, j };`),
+    ["j"]
+  );
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
