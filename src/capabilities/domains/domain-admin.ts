@@ -11,11 +11,15 @@
 //        zone's records from the source account into a zone in the registrar
 //        account (made on apply). A dry run by default: the diff. The token
 //        is read once for this call: never stored, logged or answered.
-//   POST /admin/api/domains/import         {domain, company, app?, sandbox?, renewalCostUsd?}:
+//   POST /admin/api/domains/import         {domain, company, app?, sandbox?, renewalCostUsd?, autoRenew?}:
 //        a registration in the registrar account without a row, attached to
 //        a company (registrant and payer: its owner). The row is registered,
-//        with Cloudflare's expiry and auto-renew as Cloudflare has it (off
-//        stays off; never turned on here); renewals at the domain's own
+//        with Cloudflare's expiry. Auto-renew: the domain's own setting from
+//        before the move (autoRenew, read in the source account), set at
+//        Cloudflare too when it differs. Cloudflare turns auto-renew on when
+//        a domain moves between accounts, so its "on" says nothing: without
+//        autoRenew such a domain isn't imported. Off (or silent) at
+//        Cloudflare without autoRenew: off stays off; renewals at the domain's own
 //        renewal price at Cloudflare (renewalCostOf: the ending's standard
 //        price only when Cloudflare gives none, with a warning; renewalCostUsd
 //        overrides, and is needed above DOMAIN_SALES.importPriceCheckCents)
@@ -42,6 +46,7 @@ import {
   listDns,
   listRegistrations,
   registrarConfigured,
+  setAutoRenew,
   sourceCall,
   zoneFor,
   type DnsRecord
@@ -142,15 +147,26 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
   if (reg.status && !["active", "transfer_pending"].includes(reg.status)) return { ok: false, error: `Cloudflare says ${domain} is ${reg.status}: not imported`, status: 409 };
   // No end date: the renewal cron couldn't charge it while Cloudflare renews on our card
   if (!isoOf(reg.expires_at)) return { ok: false, error: `Cloudflare gives no end date for ${domain}: not imported (try again later)`, status: 409 };
-  // Auto-renew as Cloudflare has it now, never turned on here: a domain
-  // whose auto-renew is off stays off (no renewal charged, none at
-  // Cloudflare). The registration doesn't say: the list's entry; still
-  // nothing: off, and the admin warned
-  let autoRenew = autoRenewOf(reg.auto_renew);
-  if (autoRenew === null) {
+  // Auto-renew: the domain's own setting from before the move. Cloudflare
+  // turns it on when a domain moves between accounts (shufflesite.com, off
+  // in the source account, said on here right after the move), so an "on"
+  // here doesn't tell it: the admin gives it (autoRenew, the source
+  // account's). Off at Cloudflare stays off. The registration doesn't say:
+  // the list's entry; still nothing: off, and the admin warned
+  if (b.autoRenew !== undefined && typeof b.autoRenew !== "boolean") return { ok: false, error: "autoRenew: true or false, the domain's auto-renew in the source account before the move" };
+  const given = typeof b.autoRenew === "boolean" ? b.autoRenew : null;
+  let atCloudflare = autoRenewOf(reg.auto_renew);
+  if (atCloudflare === null) {
     const list = await listRegistrations(env, sandbox);
-    autoRenew = autoRenewOf(list?.items.find((x) => String(x.domain_name).toLowerCase() === domain)?.auto_renew);
+    atCloudflare = autoRenewOf(list?.items.find((x) => String(x.domain_name).toLowerCase() === domain)?.auto_renew);
   }
+  if (given === null && atCloudflare === true)
+    return {
+      ok: false,
+      error: `Cloudflare says auto-renew is on for ${domain}, but it turns auto-renew on when a domain moves between accounts: give autoRenew (true or false), the domain's setting in the source account before the move. Nothing imported.`,
+      status: 409
+    };
+  const autoRenew = given ?? atCloudflare;
   let renewalCents: number | null = null;
   let priceFrom: "given" | "own" | "ending" = "given";
   let priceSource = "renewalCostUsd (given)";
@@ -176,6 +192,11 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
   }
   if (!renewalCents) return { ok: false, error: `Cloudflare's renewal price for ${domain} isn't known: give renewalCostUsd (Domain Registration shows it)` };
   console.log("domain import renewal price", domain, (renewalCents / 100).toFixed(2), priceFrom, priceSource);
+  // The domain's own setting at Cloudflare too, before the row: off never renews on our card
+  if (given !== null && given !== atCloudflare) {
+    const set = await setAutoRenew(env, sandbox, domain, given);
+    if (!set.ok) return { ok: false, error: `Couldn't turn auto-renew ${given ? "on" : "off"} at Cloudflare for ${domain} (${set.error?.message || set.status}): nothing imported`, status: 502 };
+  }
   const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string | null }>();
   const identity = await completeIdentity(env.DB, company.id);
   const contact = identity ? contactOf(identity) : { email: owner?.email || "" };
@@ -191,8 +212,8 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
   try {
     await env.DB.prepare(
       `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, agreed_version,
-         registered_at, expires_at, auto_renew, cf_status, zone_id, checked_at, imported_at, margin_bps, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, 1, 'registered', ?6, 0, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?9, ?9, ?16, ?9, ?9)`
+         registered_at, expires_at, auto_renew, cf_status, zone_id, checked_at, imported_at, margin_bps, created_at, updated_at, auto_renew_off_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, 1, 'registered', ?6, 0, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?9, ?9, ?16, ?9, ?9, ?17)`
     )
       .bind(
         id,
@@ -210,7 +231,9 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
         autoRenew === true ? 1 : 0,
         reg.status || "active",
         zoneId,
-        DOMAIN_SALES.marginBps
+        DOMAIN_SALES.marginBps,
+        // Off by the owner's own choice before the move: kept like one made here (the daily refresh keeps it off)
+        given === false ? at : null
       )
       .run();
   } catch (e) {
@@ -236,7 +259,8 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
     ok: true,
     imported: { ...v, company: company.slug },
     renewalPrice: { cloudflareUsd: renewalCents / 100, chargedUsd: renewalPriceCents(row, now) / 100, from: priceSource },
-    autoRenewAtCloudflare: autoRenew,
+    autoRenewAtCloudflare: atCloudflare,
+    ...(given !== null && given !== atCloudflare ? { autoRenewSetAtCloudflare: given } : {}),
     ...(connected ? (connected.ok ? { app: `being put on ${app}` } : { appNotConnected: connected.error }) : {}),
     ...(warnings.length ? { warnings } : {})
   };

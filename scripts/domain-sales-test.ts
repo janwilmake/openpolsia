@@ -2535,7 +2535,7 @@ await test("import: a registration moved into the registrar account (no row) is 
   const un = await admin(env, "GET", "/admin/api/domains/unclaimed");
   assert.deepEqual(un.body.unclaimed.map((x: any) => x.domain), ["oldshop.com"]);
   // Imported into Acme (slug), parked: no app
-  const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "acme" });
+  const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "acme", autoRenew: true });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const row = reg(db, "oldshop.com")!;
   assert.equal(row.state, "registered");
@@ -2556,13 +2556,13 @@ await test("import: a registration moved into the registrar account (no row) is 
   assert.equal(r.body.imported.renewalPerYearUsd, 11.49);
   assert.deepEqual((await admin(env, "GET", "/admin/api/domains/unclaimed")).body.unclaimed, []);
   // Again: a row exists; a domain not in the account: 404; nothing bought, nothing charged
-  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "acme" })).status, 409);
-  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "notmoved.com", company: "acme" })).status, 404);
-  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "nope" })).status, 404);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "acme", autoRenew: true })).status, 409);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "notmoved.com", company: "acme", autoRenew: true })).status, 404);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "nope", autoRenew: true })).status, 404);
   assert.ok(!registerCalls().length && !stripeCalls.some((c) => c.op === "charge"));
   // An explicit renewal price (an ending the check can't price)
   movedIn("other.net", 200);
-  const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "other.net", company: "c1", renewalCostUsd: "12.50" });
+  const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "other.net", company: "c1", autoRenew: true, renewalCostUsd: "12.50" });
   assert.equal(r2.status, 200);
   assert.equal(reg(db, "other.net")!.renewal_cost_cents, 1250);
 });
@@ -2572,14 +2572,14 @@ await test("import in the sandbox registrar, and with an app: registrar-sandbox 
   const { db, d1 } = freshDb();
   const env = envOf(d1, { DOMAIN_SALES_SANDBOX: "1" });
   movedIn("boxed.com", 200);
-  const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "boxed.com", company: "c1", sandbox: true });
+  const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "boxed.com", company: "c1", autoRenew: true, sandbox: true });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(reg(db, "boxed.com")!.sandbox, 1);
   assert.equal(reg(db, "boxed.com")!.zone_id, null, "the sandbox makes no zone");
   assert.ok(cf.calls.filter((c) => c.path.includes("/registrar")).every((c) => c.path.includes("/registrar-sandbox/")), "sandbox paths only");
   // Live, with the website: its CNAMEs and custom hostnames as after a purchase
   movedIn("withsite.com", 200);
-  const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "withsite.com", company: "c1", app: "site" });
+  const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "withsite.com", company: "c1", autoRenew: true, app: "site" });
   assert.equal(r2.status, 200, JSON.stringify(r2.body));
   const row = reg(db, "withsite.com")!;
   assert.ok(row.connected_at, row.connect_error || "connected");
@@ -2595,7 +2595,7 @@ await test("an imported domain renews like a handed-over one: no card yet, no ch
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   movedIn("mine.com", 34);
-  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "mine.com", company: "c1" })).status, 200);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "mine.com", company: "c1", autoRenew: true })).status, 200);
   assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 }, "34 days: the owner may still add a card");
   assert.equal(reg(db, "mine.com")!.auto_renew, 1);
   // A card saved for the company's renewals: charged at Cloudflare's + 10%
@@ -2604,7 +2604,7 @@ await test("an imported domain renews like a handed-over one: no card yet, no ch
   assert.equal(stripeCalls.find((c) => c.op === "charge")!.args.cents, 1149);
   // Another, without a card, 32 days before the end: the failure path
   movedIn("nocard.com", 32);
-  await admin(env, "POST", "/admin/api/domains/import", { domain: "nocard.com", company: "c1" });
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "nocard.com", company: "c1", autoRenew: true });
   assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 1 });
   assert.equal(reg(db, "nocard.com")!.auto_renew, 0);
   assert.equal(cf.registrations.get("nocard.com")!.auto_renew, false);
@@ -2626,7 +2626,7 @@ await test("import keeps auto-renew as Cloudflare has it: off stays off (never t
   assert.equal(off.body.autoRenewAtCloudflare, false);
   assert.equal(off.body.imported.autoRenew, false);
   assert.equal(off.body.imported.renewal, "off");
-  const on = await admin(env, "POST", "/admin/api/domains/import", { domain: "onone.com", company: "c1" });
+  const on = await admin(env, "POST", "/admin/api/domains/import", { domain: "onone.com", company: "c1", autoRenew: true });
   assert.equal(on.status, 200, JSON.stringify(on.body));
   assert.equal(reg(db, "onone.com")!.auto_renew, 1, "on at Cloudflare: on here");
   assert.equal(on.body.autoRenewAtCloudflare, true);
@@ -2648,6 +2648,50 @@ await test("import keeps auto-renew as Cloudflare has it: off stays off (never t
   assert.ok(!cf.calls.some((c) => c.method === "PATCH"));
 });
 
+await test("import after a move (shufflesite.com): Cloudflare's on says nothing (a move turns it on), so the source account's setting is given; off given: off here and at Cloudflare, kept by the refresh, never charged; not given: refused, nothing stored or changed", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  // Off in the source account; the registrar account says on right after the move
+  movedIn("shuffle.com", 200, true);
+  const blind = await admin(env, "POST", "/admin/api/domains/import", { domain: "shuffle.com", company: "c1" });
+  assert.equal(blind.status, 409, JSON.stringify(blind.body));
+  assert.match(blind.body.error, /moves between accounts: give autoRenew/);
+  assert.equal(reg(db, "shuffle.com"), undefined, "nothing stored");
+  assert.ok(!cf.calls.some((c) => c.method === "PATCH"), "nothing changed at Cloudflare");
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "shuffle.com", company: "c1", autoRenew: "no" })).status, 400);
+  // Cloudflare refuses the change: nothing imported
+  cf.patchFails = true;
+  const stuck = await admin(env, "POST", "/admin/api/domains/import", { domain: "shuffle.com", company: "c1", autoRenew: false });
+  assert.equal(stuck.status, 502, JSON.stringify(stuck.body));
+  assert.equal(reg(db, "shuffle.com"), undefined);
+  cf.patchFails = false;
+  const off = await admin(env, "POST", "/admin/api/domains/import", { domain: "shuffle.com", company: "c1", autoRenew: false });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+  assert.equal(reg(db, "shuffle.com")!.auto_renew, 0);
+  assert.ok(reg(db, "shuffle.com")!.auto_renew_off_at, "the owner's own off, kept");
+  assert.equal(off.body.imported.autoRenew, false);
+  assert.equal(off.body.autoRenewAtCloudflare, true);
+  assert.equal(off.body.autoRenewSetAtCloudflare, false);
+  assert.equal(cf.registrations.get("shuffle.com")!.auto_renew, false, "off at Cloudflare too: never renewed on our card");
+  // The daily refresh keeps it off; in the renewal window with a card: never charged
+  await refreshRegistrations(env);
+  assert.equal(reg(db, "shuffle.com")!.auto_renew, 0);
+  db.prepare(`UPDATE domain_registration SET payment_method_id = 'pm_x', stripe_customer_id = 'cus_ada', expires_at = ? WHERE domain = 'shuffle.com'`).run(new Date(Date.now() + 20 * DAY).toISOString());
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  // On in the source account too: on, nothing changed at Cloudflare
+  movedIn("stayson.com", 200, true);
+  const calls = cf.calls.length;
+  const on = await admin(env, "POST", "/admin/api/domains/import", { domain: "stayson.com", company: "c1", autoRenew: true });
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(reg(db, "stayson.com")!.auto_renew, 1);
+  assert.equal(reg(db, "stayson.com")!.auto_renew_off_at, null);
+  assert.ok(!cf.calls.slice(calls).some((c) => c.method === "PATCH"));
+  assert.ok(!stripeCalls.some((c) => c.op === "charge"));
+});
+
 await test("import prices the renewal from the domain's own fee at Cloudflare (+ 10%), and that price is what the card and the wallet are charged; the ending's standard price only when Cloudflare gives none of the domain's own (logged, with a warning); renewalCostUsd still wins", async () => {
   resetCf();
   stripeCalls.length = 0;
@@ -2661,7 +2705,7 @@ await test("import prices the renewal from the domain's own fee at Cloudflare (+
     // The domain object's fees: a renewal fee above the ending's $10.44
     movedIn("pricey.com", 34);
     cf.domains.set("pricey.com", { auto_renew: true, fees: { icann_fee: 0.2, registration_fee: 10.44, renewal_fee: 25.5, transfer_fee: 10.44, redemption_fee: 80 } });
-    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "pricey.com", company: "c1" });
+    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "pricey.com", company: "c1", autoRenew: true });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const row = reg(db, "pricey.com")!;
     assert.equal(row.renewal_cost_cents, 2550, "the domain's own renewal fee, not the ending's");
@@ -2673,12 +2717,12 @@ await test("import prices the renewal from the domain's own fee at Cloudflare (+
     // A price on the registration object itself
     movedIn("onreg.com", 200);
     Object.assign(cf.registrations.get("onreg.com")!, { renewal_price: "48.00" });
-    const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "onreg.com", company: "c1" });
+    const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "onreg.com", company: "c1", autoRenew: true });
     assert.equal(reg(db, "onreg.com")!.renewal_cost_cents, 4800);
     assert.equal(r2.body.renewalPrice.from, "the registration's renewal_price");
     // No price of its own (no domain object): the ending's, logged and warned
     movedIn("plain.com", 200);
-    const r3 = await admin(env, "POST", "/admin/api/domains/import", { domain: "plain.com", company: "c1" });
+    const r3 = await admin(env, "POST", "/admin/api/domains/import", { domain: "plain.com", company: "c1", autoRenew: true });
     assert.equal(r3.status, 200);
     assert.equal(reg(db, "plain.com")!.renewal_cost_cents, 1044, "the fallback: the .com standard price");
     assert.match(r3.body.renewalPrice.from, /^the \.com standard price/);
@@ -2687,12 +2731,12 @@ await test("import prices the renewal from the domain's own fee at Cloudflare (+
     // A fee in another currency is never taken as dollars: the fallback
     movedIn("euro.com", 200);
     cf.domains.set("euro.com", { fees: { renewal_fee: 9, currency: "EUR" } });
-    await admin(env, "POST", "/admin/api/domains/import", { domain: "euro.com", company: "c1" });
+    await admin(env, "POST", "/admin/api/domains/import", { domain: "euro.com", company: "c1", autoRenew: true });
     assert.equal(reg(db, "euro.com")!.renewal_cost_cents, 1044);
     // renewalCostUsd (the admin's override) wins over Cloudflare's
     movedIn("given.com", 200);
     cf.domains.set("given.com", { fees: { renewal_fee: 30 } });
-    const r5 = await admin(env, "POST", "/admin/api/domains/import", { domain: "given.com", company: "c1", renewalCostUsd: "12.00" });
+    const r5 = await admin(env, "POST", "/admin/api/domains/import", { domain: "given.com", company: "c1", autoRenew: true, renewalCostUsd: "12.00" });
     assert.equal(reg(db, "given.com")!.renewal_cost_cents, 1200);
     assert.equal(r5.body.renewalPrice.from, "renewalCostUsd (given)");
   } finally {
@@ -2706,7 +2750,7 @@ await test("import prices the renewal from the domain's own fee at Cloudflare (+
   const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
   movedIn("walletfee.com", 34);
   cf.domains.set("walletfee.com", { fees: { renewal_fee: "25.50" } });
-  await admin(env, "POST", "/admin/api/domains/import", { domain: "walletfee.com", company: "c1" });
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "walletfee.com", company: "c1", autoRenew: true });
   const at = new Date().toISOString();
   db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, auto_on) VALUES ('u1', ?, ?, 0)`).run(at, at);
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:t1', ?)`).run(at);
@@ -2722,7 +2766,7 @@ await test("renewal-prices: imported domains' stored renewal price against the d
   const env = envOf(d1);
   for (const d of ["a-same.com", "b-differ.com", "c-unknown.com"]) {
     movedIn(d, 200);
-    await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1" });
+    await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1", autoRenew: true });
   }
   // Imported with the ending's $10.44; Cloudflare's own fees now
   cf.domains.set("a-same.com", { fees: { renewal_fee: 10.44 } });
@@ -2779,7 +2823,7 @@ await test("import: an odd domain object (fees not an object, a fee that isn't a
   for (const [d, shape] of [["odd1.com", { fees: "lots" }], ["odd2.com", { fees: { renewal_fee: { amount: 5 } } }], ["odd3.com", { fees: { renewal_fee: -3 } }], ["odd4.com", { fees: [] }]] as const) {
     movedIn(d, 200);
     cf.domains.set(d, shape as any);
-    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1" });
+    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1", autoRenew: true });
     assert.equal(r.status, 200, d + " " + JSON.stringify(r.body));
     assert.equal(reg(db, d)!.renewal_cost_cents, 1044, d);
   }
@@ -2787,21 +2831,21 @@ await test("import: an odd domain object (fees not an object, a fee that isn't a
   for (const [d, fee] of [["premium.com", 2000], ["huge.com", "1e9"]] as const) {
     movedIn(d, 200);
     cf.domains.set(d, { fees: { renewal_fee: fee } });
-    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1" });
+    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1", autoRenew: true });
     assert.equal(r.status, 409, JSON.stringify(r.body));
     assert.match(r.body.error, /above US\$100, so not imported.*renewalCostUsd/);
     assert.equal(reg(db, d), undefined);
   }
   assert.ok(!cf.calls.some((c) => c.method === "PATCH"));
   // The admin confirms it: imported at that price (+ 10% when charged)
-  const ok = await admin(env, "POST", "/admin/api/domains/import", { domain: "premium.com", company: "c1", renewalCostUsd: 2000 });
+  const ok = await admin(env, "POST", "/admin/api/domains/import", { domain: "premium.com", company: "c1", autoRenew: true, renewalCostUsd: 2000 });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(reg(db, "premium.com")!.renewal_cost_cents, 200000);
   assert.equal(ok.body.renewalPrice.chargedUsd, 2200);
   // US$100 itself is still taken
   movedIn("hundred.com", 200);
   cf.domains.set("hundred.com", { fees: { renewal_fee: 100 } });
-  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "hundred.com", company: "c1" })).status, 200);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "hundred.com", company: "c1", autoRenew: true })).status, 200);
   assert.ok(!stripeCalls.length, "the import charges nothing");
 });
 
@@ -2810,7 +2854,7 @@ await test("renewal-prices: odd paging parameters never break it (Infinity, nega
   const { d1 } = freshDb();
   const env = envOf(d1);
   movedIn("p1.com", 200);
-  await admin(env, "POST", "/admin/api/domains/import", { domain: "p1.com", company: "c1" });
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "p1.com", company: "c1", autoRenew: true });
   for (const qs of ["limit=Infinity&offset=Infinity", "limit=-4&offset=-9", "limit=abc&offset=x", "offset=1e12"]) {
     const r = await admin(env, "GET", "/admin/api/domains/renewal-prices?" + qs);
     assert.equal(r.status, 200, qs + " " + JSON.stringify(r.body));
@@ -2830,7 +2874,7 @@ await test("auto-renew off without the founder's choice (imported off, Cloudflar
   movedIn("failedoff.com", 40, false);
   cf.registrations.set("silent.com", { status: "active", expires_at: new Date(Date.now() + 45 * DAY).toISOString(), created_at: "2019-05-01T00:00:00.000Z" });
   for (const d of ["lapsing.com", "late.com", "far.com", "renews.com", "chosen.com", "failedoff.com", "silent.com"]) {
-    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1" });
+    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1", ...(d === "renews.com" ? { autoRenew: true } : {}) });
     assert.equal(r.status, 200, d + " " + JSON.stringify(r.body));
   }
   db.prepare(`UPDATE domain_registration SET auto_renew_off_at = ? WHERE domain = 'chosen.com'`).run(new Date().toISOString());
@@ -2921,7 +2965,7 @@ await test("domains tool: list across the founder's own companies (expiry, auto-
   db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
   await registered(db, env, "mybakery.com", 200);
   movedIn("parked.com", 300);
-  await admin(env, "POST", "/admin/api/domains/import", { domain: "parked.com", company: "side" });
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "parked.com", company: "side", autoRenew: true });
   const list = await tool({ action: "list" }, "u1", env);
   assert.deepEqual(list.body.domains.map((d: any) => [d.domain, d.company]), [["mybakery.com", "acme"], ["parked.com", "side"]]);
   const bakery = list.body.domains[0];
@@ -3185,12 +3229,12 @@ await test("review fixes: a premium or end-date-less import is refused; a moved-
   const env = envOf(d1);
   movedIn("gold.com", 200);
   cf.prices.set("gold.com", { registrable: true, reg: "900.00", ren: "900.00", tier: "premium" } as any);
-  const prem = await admin(env, "POST", "/admin/api/domains/import", { domain: "gold.com", company: "c1" });
+  const prem = await admin(env, "POST", "/admin/api/domains/import", { domain: "gold.com", company: "c1", autoRenew: true });
   assert.equal(prem.status, 400);
   assert.match(prem.body.error, /premium/);
-  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "gold.com", company: "c1", renewalCostUsd: "900" })).status, 200);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "gold.com", company: "c1", autoRenew: true, renewalCostUsd: "900" })).status, 200);
   cf.registrations.set("noend.com", { status: "active", auto_renew: true, created_at: "2019-01-01T00:00:00.000Z" } as any);
-  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "noend.com", company: "c1" })).status, 409);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "noend.com", company: "c1", autoRenew: true })).status, 409);
   movedIn("plain.com", 200, false);
   const plain = await admin(env, "POST", "/admin/api/domains/import", { domain: "plain.com", company: "c1" });
   assert.ok(plain.body.warnings.some((w: string) => /the ending's standard price \(US\$10\.44\)/.test(w)));
