@@ -291,7 +291,7 @@ await test("Threads callback: the code for a short-lived token, that for a 60-da
   const { to } = await go("threads");
   const r = await callback("threads", to.searchParams.get("state")!);
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /Threads is connected as @acme\.co\./);
+  assert.match(await r.text(), /Connected <b>@acme\.co<\/b> \(Threads\) to <b>Acme<\/b>\./);
   assert.deepEqual(params(sent("https://graph.threads.com/oauth/access_token").at(-1)!), {
     client_id: "th-app",
     client_secret: "th-secret",
@@ -419,7 +419,7 @@ await test("Facebook pick: another account, a cross-site post and a Page not lis
   assert.equal(q("SELECT COUNT(*) AS n FROM social_page_choice")[0].n, 1, "none of those used the choice");
   const r = await pick(`choice=${choice}&page=200000000000002`);
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /Facebook is connected as Acme Two\./);
+  assert.match(await r.text(), /Connected <b>Acme Two<\/b> \(Facebook\) to <b>Acme<\/b>\./);
   const a = acct("facebook");
   assert.equal(a.account_id, "200000000000002");
   assert.equal(a.owner_id, FB_USER);
@@ -453,7 +453,7 @@ await test("Facebook: one Page is stored at once; Facebook Login for Business se
   const { to } = await go("facebook");
   const r = await callback("facebook", to.searchParams.get("state")!);
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /Facebook is connected as Acme <b>Bakery<\/b>|Facebook is connected as Acme &lt;b&gt;Bakery&lt;\/b&gt;/);
+  assert.match(await r.text(), /Connected <b>Acme &lt;b&gt;Bakery&lt;\/b&gt;<\/b> \(Facebook\) to <b>Acme<\/b>\./);
   assert.equal(acct("facebook").account_id, "200000000000001");
   assert.equal(sent("https://graph.facebook.com/v27.0/" + FB_USER + "/permissions").length, 0, "the same Facebook user: nothing revoked on replace");
   env.META_LOGIN_CONFIG_ID = "cfg-123";

@@ -547,7 +547,7 @@ export async function saveAccount(
   companyId: string,
   network: SocialNetwork,
   a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean }
-): Promise<{ key: string; replaced: boolean } | { error: string; keep?: string[] }> {
+): Promise<{ key: string; replaced: boolean; again: boolean } | { error: string; keep?: string[] }> {
   const owner: AccountOwner = a.owner || { kind: "founder" };
   const secret = env.BETTER_AUTH_SECRET;
   const now = new Date().toISOString();
@@ -624,7 +624,8 @@ export async function saveAccount(
   // keeps it (its old token simply runs out)
   const sameTikTok = network === "tiktok" && old?.account_id === a.profile.id;
   if (old && network !== "bluesky" && !sameTikTok) await revokeSealed(env, companyId, network, old, a.tokens);
-  return { key, replaced: !!old && old.account_id !== a.profile.id };
+  // again: this account was connected to the company already (its sign-in renewed)
+  return { key, replaced: !!old && old.account_id !== a.profile.id, again: !!same };
 }
 
 /** Whether a stored account belongs to this owner (a colleague: the same
@@ -712,6 +713,27 @@ export interface AccountRow {
   /** When the colleague proved owner_email is theirs (only then do approval emails go there) */
   email_verified_at?: number | null;
   invite_id: string | null;
+}
+
+/** An account's handle (checked, without "@") and its profile on the
+ *  network, from what is stored: listSocialAccounts and /dashboard. A
+ *  LinkedIn member has neither (we keep only LinkedIn's id for them, not
+ *  their profile's name in its address); Discord (a webhook) neither. */
+export function accountProfile(row: Pick<AccountRow, "network" | "account_id" | "handle" | "pds">): { handle: string | null; profileUrl: string | null } {
+  const n = row.network;
+  if (isMetaNetwork(n)) return metaProfileOf(n, row);
+  if (n === "mastodon") return mastodonProfileOf(row);
+  if (isMoreNetwork(n)) return moreProfileOf(n, row);
+  if (n === "linkedin_page") return { handle: null, profileUrl: /^\d{1,30}$/.test(row.account_id) ? `https://www.linkedin.com/company/${row.account_id}/` : null };
+  const h = row.handle;
+  if (n === "x") return h && X_HANDLE.test(h) ? { handle: h, profileUrl: `https://x.com/${h}` } : { handle: null, profileUrl: null };
+  if (n === "tiktok") return h && TIKTOK_HANDLE.test(h) ? { handle: h, profileUrl: `https://www.tiktok.com/@${h}` } : { handle: null, profileUrl: null };
+  if (n === "bluesky") {
+    const b = blueskyHandle(h);
+    if (b) return { handle: b, profileUrl: `https://bsky.app/profile/${b}` };
+    return { handle: null, profileUrl: /^did:(plc:[a-z2-7]{24}|web:[a-z0-9.-]{1,253})$/.test(row.account_id) ? `https://bsky.app/profile/${row.account_id}` : null };
+  }
+  return { handle: null, profileUrl: null };
 }
 
 /** Whether the account's stored grant includes a permission (a network
@@ -1871,14 +1893,7 @@ export function socialTools(ctx: ToolContext) {
             const expired = !!row.expires_at && Number(row.expires_at) <= Date.now() && !row.refresh_enc;
             const colleague = row.owner_kind === "colleague";
             const status = !available ? notAvailable(network) : row.last_error === "reconnect" || expired ? (colleague ? "connect again (a new inviteSocial)" : "connect again (connectSocial)") : "connected";
-            const meta = isMetaNetwork(network) ? metaProfileOf(network, row) : network === "mastodon" ? mastodonProfileOf(row) : isMoreNetwork(network) ? moreProfileOf(network, row) : null;
-            const handle = meta
-              ? meta.handle
-              : row.handle && (network === "x" ? X_HANDLE.test(row.handle) : network === "tiktok" ? TIKTOK_HANDLE.test(row.handle) : !!blueskyHandle(row.handle))
-                ? row.handle
-                : null;
-            const profiles: Partial<Record<SocialNetwork, string>> = { x: `https://x.com/${handle}`, bluesky: `https://bsky.app/profile/${handle}`, tiktok: `https://www.tiktok.com/@${handle}` };
-            const page = network === "linkedin_page" && /^\d{1,30}$/.test(row.account_id) ? `https://www.linkedin.com/company/${row.account_id}/` : null;
+            const { handle, profileUrl } = accountProfile(row);
             const who = cleanLabel(row.label) || "colleague";
             accounts.push({
               network,
@@ -1888,7 +1903,7 @@ export function socialTools(ctx: ToolContext) {
               status,
               handle,
               name: row.name ? wrapUntrusted(`the account's name on ${label}`, row.name) : null,
-              profileUrl: meta ? meta.profileUrl : page || (handle ? profiles[network] || null : null),
+              profileUrl,
               connectedAt: row.connected_at,
               ...(row.expires_at && network !== "bluesky" && network !== "mastodon"
                 ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc || network === "threads" || network === "instagram" }

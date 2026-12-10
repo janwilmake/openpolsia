@@ -405,7 +405,7 @@ await test("the callback: another founder's state refused; the code exchanged at
   const verifier = q("SELECT verifier FROM social_oauth_state")[0].verifier;
   const r = await cb();
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /Mastodon is connected as @acme@mastodon\.social\./);
+  assert.match(await r.text(), /Connected <b>@acme@mastodon\.social<\/b> \(Mastodon\) to <b>Acme<\/b>\./);
   assert.deepEqual(form(sent(`${M}/oauth/token`).at(-1)!), {
     grant_type: "authorization_code",
     code: "ms-code",

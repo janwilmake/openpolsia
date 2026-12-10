@@ -420,7 +420,7 @@ await test("the colleague connects LinkedIn: a connect link bound to their brows
   const cb = await call(`${ORIGIN}/connect/linkedin/callback?state=${st}&code=c`, { headers: { cookie: annaCookie } });
   const text = await cb.text();
   assert.equal(cb.status, 200, text);
-  assert.match(text, /LinkedIn is connected as Someone for Acme\. A post goes out from it only after you or the company owner approve it; you get an email for each once you used the link in the invite email we sent you\./);
+  assert.match(text, /Connected <b>Someone<\/b> \(LinkedIn\) to <b>Acme<\/b>\. A post goes out from it only after you or the company owner approve it; you get an email for each once you used the link in the invite email we sent you\./);
   const row = q("SELECT * FROM social_account WHERE network = 'linkedin' AND account_id = 'anna-li'")[0];
   assert.equal(row.company_id, "c1");
   assert.equal(row.owner_kind, "colleague");

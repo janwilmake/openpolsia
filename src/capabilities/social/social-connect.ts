@@ -98,7 +98,7 @@ import { noteValue } from "../../mcp/mcp-tools";
 import { siteBrandOf } from "../../platform/brand";
 import { b64url, sha256, timingSafeEqual } from "../../platform/encode";
 import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
-import { connectFormHTML, connectSignInHTML, mastodonFormHTML, pagePickerHTML } from "./pages/social-connect";
+import { connectFormHTML, connectSignInHTML, connectedHTML, mastodonFormHTML, pagePickerHTML } from "./pages/social-connect";
 import { moreFormHTML } from "./pages/social-more-connect";
 import { isMoreForm, isMoreNetwork, moreAuthorizeUrl, moreFormCheck, moreSignIn, moreUsesPkce } from "./social-more";
 import type { PinterestBoard } from "./social-pinterest";
@@ -212,7 +212,6 @@ interface Owner {
   grantId: string;
   clientName: string;
   ownerId: string;
-  ownerEmail: string;
   companyName: string;
 }
 
@@ -223,9 +222,9 @@ interface Owner {
 async function linkOwner(db: D1Database, link: Pick<LinkRow, "grant_id" | "company_id">): Promise<Owner | null> {
   const grant = await liveGrant(db, link.grant_id);
   if (!grant) return null;
-  const co = await companyWithRole<{ name: string; email: string | null }>(db, link.company_id, grant.user_id, "admin", `c.name, (SELECT email FROM "user" WHERE id = ?2) AS email`);
+  const co = await companyWithRole<{ name: string }>(db, link.company_id, grant.user_id, "admin", `c.name`);
   if (!co) return null;
-  return { grantId: grant.id, clientName: grant.client_name, ownerId: grant.user_id, ownerEmail: String(co.email ?? ""), companyName: String(co.name) };
+  return { grantId: grant.id, clientName: grant.client_name, ownerId: grant.user_id, companyName: String(co.name) };
 }
 
 /** The origin the networks send the founder back to: a brand's site, or
@@ -308,7 +307,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   let actor: string;
   if (invited) {
     const inv = await openInvite(env.DB, String(link.invite_id), network);
-    if ("error" in inv) return state("Not connected", inv.error, inv.status);
+    if ("error" in inv) return state(`Not connected to ${owner.companyName}`, inv.error, inv.status);
     const b = await browserActor(request);
     if (!b || !link.browser_hash || b !== `inv:${link.browser_hash}`) return state("Open the invite again", "Open the invite link in this browser and pick the network again.", 403);
     actor = b;
@@ -334,7 +333,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (network === "bluesky") {
     const form = (status: number, error?: string, handle?: string) =>
       html(
-        connectFormHTML({ label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, colleague: invited, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, handle }),
+        connectFormHTML({ label, companyName: owner.companyName, colleague: invited, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, handle }),
         status
       );
     if (read) return form(200);
@@ -348,20 +347,20 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     if (!BLUESKY_APP_PASSWORD.test(password)) return form(400, "Use an app password (xxxx-xxxx-xxxx-xxxx), never your account's own password.", handle);
     const v = await blueskyLogin(handle, password);
     if ("error" in v) return form(400, v.error, handle);
-    return store(env, ctx, link, owner, network, v.profile, { access: password }, v.pds, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
+    return store(env, ctx, link, owner, network, v.profile, { access: password }, v.pds);
   }
 
   // Telegram (a bot's token and the channel), Discord (a webhook URL):
   // checked with the network before the link is taken
   if (isMoreForm(network)) {
     const form = (status: number, error?: string, keep?: string) =>
-      html(moreFormHTML(network, { companyName: owner.companyName, ownerEmail: owner.ownerEmail, colleague: invited, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, keep }), status);
+      html(moreFormHTML(network, { companyName: owner.companyName, colleague: invited, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, keep }), status);
     if (read) return form(200);
     const body = await readCapped(request, 4096, 30_000);
     if ("error" in body) return form(400, "That took too long, or was too much. Try again.");
     const v = await moreFormCheck(network, new URLSearchParams(body.text));
     if ("error" in v) return form(400, v.error, v.keep);
-    return store(env, ctx, link, owner, network, v.profile, v.tokens, undefined, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
+    return store(env, ctx, link, owner, network, v.profile, v.tokens);
   }
 
   // Mastodon: the founder's server first (our form), then straight to its
@@ -369,7 +368,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (network === "mastodon") {
     const minutesLeft = Math.ceil((Number(link.expires_at) - Date.now()) / 60_000);
     const form = (status: number, error?: string, instance?: string) =>
-      html(mastodonFormHTML({ label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, colleague: invited, minutesLeft, error, instance }), status, MASTODON_FORM_HEADERS);
+      html(mastodonFormHTML({ label, companyName: owner.companyName, colleague: invited, minutesLeft, error, instance }), status, MASTODON_FORM_HEADERS);
     if (read) return form(200);
     const body = await readCapped(request, 2048, 30_000);
     if ("error" in body) return form(400, "That took too long, or was too much. Try again.");
@@ -476,66 +475,68 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  // From here on the page names the company the account was going to
+  const failed = (line: string, status: number) => state(`Not connected to ${owner.companyName}`, line, status);
   // An invite withdrawn or expired meanwhile: no code exchanged, no token made
   if (link.invite_id) {
     const inv = await openInvite(env.DB, link.invite_id, network);
-    if ("error" in inv) return state("Not connected", inv.error, inv.status);
+    if ("error" in inv) return failed(inv.error, inv.status);
   }
-  const done = (status: number, line: string) => state(status === 200 ? "Connected" : "Not connected", line, status);
   if (isMetaNetwork(network)) {
     const r = await metaSignIn(env, network, code, row.redirect_uri);
-    if ("error" in r) return state("Not connected", `${r.error} ${again}`, 502);
-    if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens, undefined, done);
+    if ("error" in r) return failed(`${r.error} ${again}`, 502);
+    if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens);
     // Facebook: one Page is the one; several: the founder picks
     if (r.pages.length === 1) {
       const p = r.pages[0];
-      return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token, scopes: p.scopes }, undefined, done);
+      return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token, scopes: p.scopes });
     }
     return pagePicker(env, network, link, owner, row.user_id, r.pages, JSON.stringify(r.pages), r.ownerId);
   }
   if (network === "mastodon") {
     const host = mastodonHost(row.instance);
-    if (!host || !row.client_id) return state("Not connected", `This Mastodon sign-in lost its server. ${again}`, 400);
+    if (!host || !row.client_id) return failed(`This Mastodon sign-in lost its server. ${again}`, 400);
     const r = await mastodonSignIn(env, host, row.client_id, code, row.redirect_uri, row.verifier);
-    if ("error" in r) return state("Not connected", `${r.error} ${again}`, 502);
-    return store(env, ctx, link, owner, network, r.profile, r.tokens, `https://${host}`, done);
+    if ("error" in r) return failed(`${r.error} ${again}`, 502);
+    return store(env, ctx, link, owner, network, r.profile, r.tokens, `https://${host}`);
   }
   if (isMoreNetwork(network)) {
     const r = await moreSignIn(env, network, code, row.redirect_uri, row.verifier);
-    if ("error" in r) return state("Not connected", `${r.error} ${again}`, 502);
-    if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens, undefined, done);
+    if ("error" in r) return failed(`${r.error} ${again}`, 502);
+    if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens);
     // Pinterest: one board is the one; several: the founder picks
-    if (r.boards.length === 1) return store(env, ctx, link, owner, network, boardProfile(r.user, r.boards[0]), r.tokens, undefined, done);
+    if (r.boards.length === 1) return store(env, ctx, link, owner, network, boardProfile(r.user, r.boards[0]), r.tokens);
     const choice: BoardChoice = r;
     return pagePicker(env, network, link, owner, row.user_id, r.boards, JSON.stringify(choice), String(r.user.ownerId || r.user.id));
   }
   const tokens = await exchangeCode(env, network, code, row.redirect_uri, row.verifier);
-  if ("error" in tokens) return state("Not connected", `${tokens.error} ${again}`, 502);
+  if ("error" in tokens) return failed(`${tokens.error} ${again}`, 502);
   const noPosting = network === "tiktok" ? await tiktokWithoutPosting(env, link.company_id, tokens) : null;
-  if (noPosting) return state("Not connected", `${noPosting} ${again}`, 502);
+  if (noPosting) return failed(`${noPosting} ${again}`, 502);
   if (network === "linkedin_page") {
     // The Pages the member administers: one is the one; several: the founder picks
     const fail = async (line: string, status: number) => {
       await revokeUnstored(env, network, tokens);
-      return state("Not connected", `${line} ${again}`, status);
+      return failed(`${line} ${again}`, status);
     };
     if (!linkedInPagePosting(tokens)) return fail("LinkedIn didn't allow posting as a Page: connect again and allow it.", 502);
     const r = await linkedInPages(env, tokens.access);
     if ("error" in r) return fail(r.error, 502);
     if (!r.pages.length) return fail("You don't administer a LinkedIn Page: a Page's admin connects it (LinkedIn: the Page → Admin tools → Manage admins).", 400);
-    if (r.pages.length === 1) return store(env, ctx, link, owner, network, { ...r.pages[0], ownerId: r.ownerId || undefined }, tokens, undefined, done);
+    if (r.pages.length === 1) return store(env, ctx, link, owner, network, { ...r.pages[0], ownerId: r.ownerId || undefined }, tokens);
     const choice: LinkedInChoice = { pages: r.pages, tokens };
     return pagePicker(env, network, link, owner, row.user_id, r.pages, JSON.stringify(choice), r.ownerId);
   }
   const profile = await fetchProfile(network, tokens.access);
   if ("error" in profile) {
     await revokeUnstored(env, network, tokens);
-    return state("Not connected", `${profile.error} ${again}`, 502);
+    return failed(`${profile.error} ${again}`, 502);
   }
-  return store(env, ctx, link, owner, network, profile, tokens, undefined, done);
+  return store(env, ctx, link, owner, network, profile, tokens);
 }
 
-/** The link taken (once), the account stored, a note and a log line. */
+/** The link taken (once), the account stored, a note and a log line; the
+ *  page says which account went to which company (or why not). */
 async function store(
   env: Env,
   ctx: Pick<ExecutionContext, "waitUntil">,
@@ -544,10 +545,10 @@ async function store(
   network: SocialNetwork,
   profile: Profile,
   tokens: Tokens,
-  pds: string | undefined,
-  page: (status: number, line: string) => Response
+  pds?: string
 ): Promise<Response> {
   const label = NETWORK_LABEL[network];
+  const page = (status: number, line: string) => html(secretStateHTML(`Not connected to ${owner.companyName}`, line), status);
   const now = Date.now();
   const anew = link.invite_id ? "Open the invite link again." : "Ask your agent for a new one (connectSocial).";
   const taken = await env.DB.prepare(`UPDATE social_connect_link SET used_at = ? WHERE token_hash = ? AND used_at IS NULL RETURNING company_id`).bind(now, link.token_hash).first();
@@ -613,15 +614,13 @@ async function store(
       ? recordAudit(env.DB, { companyId: link.company_id, kind: "colleague", label: String(as.label || "").slice(0, 60) || null, via: "link", action: "socialConnect", detail: argsSummary({ network }) })
       : recordGrantAudit(env.DB, link.grant_id, { companyId: link.company_id, via: "link", action: "socialConnect", detail: argsSummary({ network }) })
   );
-  if (as.kind === "colleague") {
-    return page(
-      200,
-      `${label} is connected${who ? ` as ${who}` : ""} for ${still.companyName}. A post goes out from it only after you or the company owner approve it${
-        as.email ? (as.emailVerifiedAt ? "; you get an email for each" : "; you get an email for each once you used the link in the invite email we sent you") : ""
-      }. To connect another network, open the invite link again.`
-    );
-  }
-  return page(200, `${label} is connected${who ? ` as ${who}` : ""}. Posts you approve go out from this account. You can close this tab.`);
+  const rest =
+    as.kind === "colleague"
+      ? `A post goes out from it only after you or the company owner approve it${
+          as.email ? (as.emailVerifiedAt ? "; you get an email for each" : "; you get an email for each once you used the link in the invite email we sent you") : ""
+        }. To connect another network, open the invite link again.`
+      : "Posts you approve go out from this account. You can close this tab.";
+  return html(connectedHTML({ label, companyName: still.companyName, who, again: saved.again, rest }));
 }
 
 /** Whether a sign-in's user (its state's or Page choice's) is the one this
@@ -817,9 +816,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const owner = await linkOwner(env.DB, link);
   if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return lost("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
   const profile: Profile = pin ? boardProfile(pin.user, chosen) : { id: chosen.id, name: chosen.name, ownerId: row.owner_id || undefined };
-  return store(env, ctx, link, owner, network, profile, tokens, undefined, (status, line) =>
-    html(secretStateHTML(status === 200 ? "Connected" : "Not connected", line), status)
-  );
+  return store(env, ctx, link, owner, network, profile, tokens);
 }
 
 /** /connect/meta/...: Meta's deauthorize and data deletion callbacks (no

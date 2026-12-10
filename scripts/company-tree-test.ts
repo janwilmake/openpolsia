@@ -13,7 +13,10 @@
 // in the company's activity, masked in the log), createCompany parent
 // (checked before the company is made), listCompanies under; the company
 // page without an "Under" form; /dashboard's markup at depths 0 to 3;
-// before migration 0108 nothing breaks.
+// before migration 0108 nothing breaks. Also /dashboard's social accounts
+// per company (overview.ts, account-pages.ts): one read for all companies,
+// only those the viewer is in, each to its profile (new tab), escaped,
+// never a token; none: nothing.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -80,7 +83,8 @@ for (const m of [
   "0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding",
   "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0105_session_sign_in",
   "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard",
-  "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0072_members", "0085_company_audit", "0108_company_parent"
+  "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0072_members", "0085_company_audit", "0108_company_parent",
+  "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -421,6 +425,53 @@ await test("/dashboard: children right under their parent, indented a step per l
   assert.ok(/\.rows\.cos li\.d1\{margin-left:20px/.test(html) && /@media \(max-width:640px\)\{[\s\S]*\.rows\.cos li\.d1\{margin-left:12px\}/.test(html), "the indent shrinks on a phone");
   const bobs = await (await call("/dashboard", { headers: { cookie: bobCookie } })).text();
   assert.ok(!/<li class="d\d">/.test(bobs));
+});
+
+// ---------- /dashboard: social accounts ----------
+
+await test("/dashboard: each company's social accounts (logo and handle, to the profile, new tab), in one read, only companies the viewer is in; none: nothing; never a token", async () => {
+  const social = (company: string, network: string, account: string, handle: string | null, name: string | null, extra: { pds?: string; error?: string } = {}) =>
+    main
+      .prepare(`INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, pds, last_error, connected_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(company, network, account, handle, name, "v1.SEALED-TOKEN", extra.pds ?? null, extra.error ?? null, nowIso, nowIso);
+  social("a1", "x", "1001", "agency_hq", "Agency");
+  social("a1", "linkedin", "AbC-1", null, "Ada <b>Founder</b>");
+  social("a1", "bluesky", "did:plc:abcdefghijklmnopqrstuvwx", "agency.bsky.social", null, { error: "reconnect", pds: "https://pds.example.com" });
+  social("a1", "mastodon", "109", "agency@mastodon.social", null, { pds: "https://mastodon.social" });
+  social("a1", "facebook", "200000000000001", null, "Agency Page");
+  social("x1", "x", "2002", "carol_co", null);
+  try {
+    // One read of the accounts for every company listed
+    let reads = 0;
+    const counted = { ...DB, prepare: (sql: string) => ((reads += /FROM social_account/.test(sql) ? 1 : 0), DB.prepare(sql)) } as D1Database;
+    const list = await accountOverview(counted, "u1");
+    assert.equal(reads, 1);
+    assert.deepEqual(
+      list.find((c) => c.id === "a1")?.socials?.map((s) => s.text),
+      ["@agency_hq", "Ada <b>Founder</b>", "@agency.bsky.social", "@agency@mastodon.social", "Agency Page"]
+    );
+    assert.ok(!JSON.stringify(list).includes("SEALED"), "no token read");
+    const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
+    const row = (id: string) => {
+      const at = html.indexOf(`<a class="name" href="/dashboard/${id}">`);
+      return at < 0 ? "" : html.slice(at, html.indexOf("</li>", at));
+    };
+    const a1 = row("a1");
+    assert.match(a1, /<span class="soc"><a href="https:\/\/x\.com\/agency_hq" target="_blank" rel="noopener" title="X"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="[^"]+"\/><\/svg>@agency_hq<\/a>/);
+    assert.ok(a1.includes(`<span title="LinkedIn"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd"`), "a LinkedIn member: no profile address, no link");
+    assert.ok(a1.includes(">Ada &lt;b&gt;Founder&lt;/b&gt;</span>") && !html.includes("Ada <b>Founder"), "the network's name escaped");
+    assert.ok(a1.includes(`<a class="dim" href="https://bsky.app/profile/agency.bsky.social" target="_blank" rel="noopener" title="Bluesky: connect again">`), "to connect again: dim");
+    assert.ok(a1.includes(`href="https://mastodon.social/@agency" target="_blank" rel="noopener" title="Mastodon">`));
+    assert.ok(a1.includes(`href="https://www.facebook.com/200000000000001" target="_blank" rel="noopener" title="Facebook">`));
+    assert.ok(row("k5") !== "" && !row("k5").includes('class="soc"'), "none connected: nothing");
+    assert.ok(!html.includes("carol_co"), "a company the viewer isn't in");
+    assert.ok(!html.includes("SEALED"), "never a token");
+    // A member sees the company's accounts; not those of a company they aren't in
+    const bobs = await (await call("/dashboard", { headers: { cookie: bobCookie } })).text();
+    assert.ok(bobs.includes("@agency_hq") && !bobs.includes("carol_co"));
+  } finally {
+    main.exec(`DELETE FROM social_account`);
+  }
 });
 
 // ---------- Before migration 0108 ----------

@@ -169,7 +169,7 @@ export async function publishMore(
 // ---------- The tools' words ----------
 
 /** What listSocialAccounts shows of an account. */
-export function moreProfileOf(n: MoreNetwork, row: AccountRow): { handle: string | null; profileUrl: string | null } {
+export function moreProfileOf(n: MoreNetwork, row: Pick<AccountRow, "handle" | "account_id">): { handle: string | null; profileUrl: string | null } {
   if (n === "youtube") return youtubeProfileOf(row);
   if (n === "reddit") return redditProfileOf(row);
   if (n === "pinterest") return pinterestProfileOf(row);

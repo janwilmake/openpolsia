@@ -18,6 +18,10 @@
 //   an answer or a log), a note and a call-log line.
 // - Bluesky: an app password only, checked with Bluesky before the link
 //   is spent; handle to DID to PDS; the password sealed.
+// - The connect pages name the company ("Connect Bluesky to Acme",
+//   "Connected @x (X) to Acme", or that the account was connected to it
+//   already), escaped; accountProfile: each network's profile address
+//   from what is stored (listSocialAccounts and /dashboard).
 // - Posting only on the founder's approval: proposeCard posts nothing and
 //   can't fake what was posted; the approvals view says what approving
 //   posts, and its HTML (approvals.html, scripts/mcp-app-view.ts) renders
@@ -75,6 +79,7 @@ import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards
 import { appDataInDo, readAppResource, runAppTool, APPROVALS_URI } from "../src/mcp/mcp-apps";
 import { decideCard } from "../src/platform/cards";
 import {
+  accountProfile,
   blueskyFacets,
   forgetSocialAccounts,
   linkedInText,
@@ -94,6 +99,7 @@ import {
 } from "../src/capabilities/social/social";
 import { seal } from "../src/platform/secrets";
 import { docImage } from "../src/capabilities/social/social-meta";
+import { connectSignInHTML, connectedHTML } from "../src/capabilities/social/pages/social-connect";
 import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInChrome, viewInNode } from "./mcp-app-view";
 
@@ -408,7 +414,7 @@ await test("X callback: the code exchanged (Basic auth, the verifier, the exact 
   const verifier = q("SELECT verifier FROM social_oauth_state")[0].verifier;
   const r = await call(`${ORIGIN}/connect/x/callback?state=${st}&code=the-code`, { headers: { cookie: founder } });
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /X is connected as @acme_co\./);
+  assert.match(await r.text(), /Connected <b>@acme_co<\/b> \(X\) to <b>Acme<\/b>\./);
   const ex = sent("https://api.x.com/2/oauth2/token").at(-1)!;
   assert.equal(ex.headers.authorization, "Basic " + Buffer.from("x-client:x-secret").toString("base64"));
   assert.deepEqual(form(ex), { grant_type: "authorization_code", code: "the-code", redirect_uri: "https://openpolsia.com/connect/x/callback", code_verifier: verifier, client_id: "x-client" });
@@ -460,7 +466,7 @@ await test("LinkedIn: to LinkedIn with its scopes (no PKCE: a confidential web a
   assert.equal((await call(`${ORIGIN}/connect/linkedin/callback?state=${xs}&code=c`, { headers: { cookie: founder } })).status, 400);
   const r = await call(`${ORIGIN}/connect/linkedin/callback?state=${to.searchParams.get("state")}&code=li-code`, { headers: { cookie: founder } });
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /LinkedIn is connected as Jane Founder\./);
+  assert.match(await r.text(), /Connected <b>Jane Founder<\/b> \(LinkedIn\) to <b>Acme<\/b>\./);
   assert.deepEqual(form(sent("https://www.linkedin.com/oauth/v2/accessToken").at(-1)!), {
     grant_type: "authorization_code",
     code: "li-code",
@@ -512,12 +518,52 @@ await test("Bluesky: an app password only, checked with Bluesky before the link 
   assert.equal(q(`SELECT used_at FROM social_connect_link WHERE token_hash IN (SELECT token_hash FROM social_connect_link WHERE network = 'bluesky') AND used_at IS NOT NULL`).length, 0, "the link isn't spent");
   const ok = await post("handle=%40Acme.bsky.social&password=abcd-efgh-ijkl-mnop");
   assert.equal(ok.status, 200);
-  assert.match(await ok.text(), /Bluesky is connected as @acme\.bsky\.social\./);
+  assert.match(await ok.text(), /Connected <b>@acme\.bsky\.social<\/b> \(Bluesky\) to <b>Acme<\/b>\./);
   const acct = q("SELECT * FROM social_account WHERE network = 'bluesky'")[0];
   assert.equal(acct.account_id, DID);
   assert.equal(acct.pds, "https://pds.example.com");
   assert.ok(!acct.token_enc.includes("abcd-efgh"), "sealed");
   assert.equal((await post("handle=acme.bsky.social&password=abcd-efgh-ijkl-mnop")).status, 410, "used once");
+});
+
+await test("the connect pages name the company: the form (Connect Bluesky to Acme), the end (Connected …, or connected already), never the password", async () => {
+  const link = (await tool("connectSocial", { network: "bluesky" })).json.url;
+  const html = await (await call(link, { headers: { cookie: founder } })).text();
+  assert.match(html, /<title>Connect Bluesky to Acme<\/title>/);
+  assert.match(html, /<h1>Connect Bluesky to Acme<\/h1>/);
+  // The same account again, to the same company: it says so
+  const again = await call(link, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: "handle=acme.bsky.social&password=abcd-efgh-ijkl-mnop" });
+  assert.equal(again.status, 200);
+  const done = await again.text();
+  assert.match(done, /<title>Already connected to Acme<\/title>/);
+  assert.match(done, /<b>@acme\.bsky\.social<\/b> \(Bluesky\) was connected to <b>Acme<\/b> already\. Its sign-in is renewed\./);
+  assert.ok(!done.includes("abcd-efgh"), "no password in the page");
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'bluesky'")[0].n, 1, "still one account");
+  // A company's name is escaped on each page
+  const named = connectedHTML({ label: "X", companyName: "Acme <b>", who: "@a<b>", again: false, rest: "Done." });
+  assert.match(named, /Connected <b>@a&lt;b&gt;<\/b> \(X\) to <b>Acme &lt;b&gt;<\/b>\. Done\./);
+  assert.match(named, /<title>Connected to Acme &lt;b&gt;<\/title>/);
+  assert.match(connectSignInHTML({ label: "X", companyName: "Acme <b>" }), /<h1>Connect X to Acme &lt;b&gt;<\/h1>/);
+});
+
+await test("accountProfile: each network's profile from what is stored (a LinkedIn member and Discord: none)", () => {
+  const p = (network: string, account_id: string, handle: string | null = null, pds: string | null = null) => accountProfile({ network: network as any, account_id, handle, pds });
+  assert.deepEqual(p("x", "1", "acme_hq"), { handle: "acme_hq", profileUrl: "https://x.com/acme_hq" });
+  assert.deepEqual(p("x", "1", "not a handle"), { handle: null, profileUrl: null });
+  assert.deepEqual(p("bluesky", DID, "acme.bsky.social"), { handle: "acme.bsky.social", profileUrl: "https://bsky.app/profile/acme.bsky.social" });
+  assert.deepEqual(p("bluesky", DID), { handle: null, profileUrl: `https://bsky.app/profile/${DID}` }, "no handle: the DID");
+  assert.deepEqual(p("tiktok", "open-1", "acme.co"), { handle: "acme.co", profileUrl: "https://www.tiktok.com/@acme.co" });
+  assert.deepEqual(p("threads", "1", "acme.co"), { handle: "acme.co", profileUrl: "https://www.threads.com/@acme.co" });
+  assert.deepEqual(p("instagram", "1", "acme.co"), { handle: "acme.co", profileUrl: "https://www.instagram.com/acme.co/" });
+  assert.deepEqual(p("facebook", "200000000000001"), { handle: null, profileUrl: "https://www.facebook.com/200000000000001" });
+  assert.deepEqual(p("linkedin_page", "12345"), { handle: null, profileUrl: "https://www.linkedin.com/company/12345/" });
+  assert.deepEqual(p("linkedin", "AbC-123_x"), { handle: null, profileUrl: null });
+  assert.deepEqual(p("mastodon", "109", "acme@mastodon.social", "https://mastodon.social"), { handle: "acme@mastodon.social", profileUrl: "https://mastodon.social/@acme" });
+  assert.deepEqual(p("youtube", "UC1234567890123456789012", "acmeco"), { handle: "acmeco", profileUrl: "https://www.youtube.com/@acmeco" });
+  assert.deepEqual(p("reddit", "t2_1", "acme_co"), { handle: "acme_co", profileUrl: "https://www.reddit.com/user/acme_co/" });
+  assert.deepEqual(p("telegram", "-1001234567890", "acmenews"), { handle: "acmenews", profileUrl: "https://t.me/acmenews" });
+  assert.deepEqual(p("discord", "123456789012345678"), { handle: null, profileUrl: null });
+  assert.deepEqual(p("x", "1", 'a"><script>'), { handle: null, profileUrl: null }, "never a handle that isn't one");
 });
 
 await test("Bluesky: a PDS that isn't a public https host is refused", async () => {
@@ -1021,7 +1067,7 @@ await test("LinkedIn Page pick: another account, a cross-site post and a Page no
   assert.equal((await call(`${ORIGIN}/connect/facebook/pick`, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: `choice=${pickChoice}&page=2222` })).status, 400);
   const ok = await pick(`choice=${pickChoice}&page=2222`);
   assert.equal(ok.status, 200);
-  assert.match(await ok.text(), /LinkedIn Page is connected as Acme &lt;b&gt;Labs&lt;\/b&gt;\./);
+  assert.match(await ok.text(), /Connected <b>Acme &lt;b&gt;Labs&lt;\/b&gt;<\/b> \(LinkedIn Page\) to <b>Acme<\/b>\./);
   const a = q("SELECT * FROM social_account WHERE network = 'linkedin_page'")[0];
   assert.equal(a.account_id, "2222");
   assert.equal(a.name, "Acme <b>Labs</b>");
@@ -1064,7 +1110,7 @@ await test("LinkedIn Page: one administered Page is stored at once; none, or pos
   g = await liPageGo();
   r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } });
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /LinkedIn Page is connected as LinkedIn Page 4444\./, "a Page LinkedIn doesn't name");
+  assert.match(await r.text(), /Connected <b>LinkedIn Page 4444<\/b> \(LinkedIn Page\) to <b>Acme<\/b>\./, "a Page LinkedIn doesn't name");
   assert.equal(q("SELECT account_id FROM social_account WHERE network = 'linkedin_page'")[0].account_id, "4444");
   assert.equal(liRevoked().at(-1)!.token, "lip-access-1", "the replaced Page's token");
 });
@@ -1276,7 +1322,7 @@ await test("TikTok callback: the code exchanged (client_key, the secret, the exa
   const st = new URL(go.headers.get("location")!).searchParams.get("state")!;
   const r = await call(`${FK}/connect/tiktok/callback?state=${st}&code=tt-code`, { headers: { cookie: founder } });
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /TikTok is connected as @acme\.co\./);
+  assert.match(await r.text(), /Connected <b>@acme\.co<\/b> \(TikTok\) to <b>Acme<\/b>\./);
   assert.deepEqual(form(sent(`${TT}/oauth/token/`).at(-1)!), {
     client_key: "tt-client",
     client_secret: "tt-secret",

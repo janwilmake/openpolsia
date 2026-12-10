@@ -6,7 +6,9 @@
 // each repo's app, repo-index.ts), and its
 // people (the owner and the members, with their pictures: only of
 // companies the user is in).
-// Two D1 reads for the whole account (and the user's own placements,
+// /dashboard also shows each company's connected social accounts (each to
+// its profile on the network: social.ts accountProfile; never a token).
+// Three D1 reads for the whole account (and the user's own placements,
 // company-tree.ts: /dashboard shows a company under the one they put it
 // under), nothing from the company DOs: fast with dozens of companies.
 import { accessSql, roleSql, withMembers, type Role } from "./members";
@@ -16,6 +18,7 @@ import { siteHostOf } from "./hosts";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { repoPageUrl } from "../capabilities/git/repos";
 import { SITE_NONE } from "../capabilities/git/repo-index";
+import { NETWORK_LABEL, accountProfile, isSocialNetwork } from "../capabilities/social/social";
 
 export interface OverviewDomain {
   hostname: string;
@@ -75,6 +78,20 @@ export interface OverviewApp {
   live: boolean;
 }
 
+/** A connected social account (social_account), as /dashboard shows it */
+export interface OverviewSocial {
+  /** social.ts SocialNetwork (linkedin, x, bluesky, ...) */
+  network: string;
+  /** The network's name (X, LinkedIn Page) */
+  label: string;
+  /** "@handle", else the account's name at the network (outside text), else the label */
+  text: string;
+  /** Its profile on the network, when we can tell it */
+  url: string | null;
+  /** It needs connecting again */
+  stale: boolean;
+}
+
 /** An app's preview, for the signed-in people of its company: the worker
  *  sends them on to its address, which holds a token kept in the DO. */
 export const appPreviewPath = (companyId: string, app: string) => `/dashboard/app/${encodeURIComponent(companyId)}/${encodeURIComponent(app)}/preview`;
@@ -104,6 +121,8 @@ export interface OverviewCompany {
   /** /dashboard only: its level under the companies this user put it
    *  under (0: the top; company-tree.ts) */
   depth?: number;
+  /** /dashboard only: its connected social accounts, in the order connected */
+  socials?: OverviewSocial[];
 }
 
 type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; apps: string | null; site?: number | null; people: string | null };
@@ -235,11 +254,32 @@ const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NU
     AND NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = g.company_id AND (o.hostname = g.domain OR substr(o.hostname, -length(g.domain) - 1) = '.' || g.domain))
     AND NOT EXISTS (SELECT 1 FROM domain_wildcard w WHERE w.company_id = g.company_id AND w.zone = g.domain)`;
 
+type SocialRow = { company_id: string; network: string; account_id: string; handle: string | null; name: string | null; pds: string | null; stale: number | null };
+
+/** The connected accounts of the companies `where` allows (c), in one
+ *  read. No token or secret column is read; only whether it is stale (as
+ *  listSocialAccounts: the network said connect again, or expired with no
+ *  refresh token). ?2: now. */
+const SOCIALS = (where: string) => `SELECT s.company_id, s.network, s.account_id, s.handle, s.name, s.pds,
+  (s.last_error = 'reconnect' OR (s.expires_at IS NOT NULL AND s.expires_at <= ?2 AND s.refresh_enc IS NULL)) AS stale
+  FROM social_account s JOIN "company" c ON c.id = s.company_id WHERE ${where} ORDER BY s.rowid`;
+
+/** What /dashboard shows of an account: "@handle" (Reddit's u/name), else
+ *  its name at the network, else the network; its profile when known. */
+export function socialOf(r: SocialRow): OverviewSocial | null {
+  if (!isSocialNetwork(r.network)) return null;
+  const label = NETWORK_LABEL[r.network];
+  const { handle, profileUrl } = accountProfile({ network: r.network, account_id: r.account_id, handle: r.handle, pds: r.pds });
+  const name = String(r.name || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  const text = handle ? (r.network === "reddit" ? `u/${handle}` : handle.startsWith("@") ? handle : `@${handle}`) : name || label;
+  return { network: r.network, label, text, url: profileUrl, stale: !!r.stale };
+}
+
 /** All of the user's companies (A to Z, each followed by the ones this
  *  user put under it, A to Z: depth) with their own domains and repos. */
 export async function accountOverview(db: D1Database, userId: string, site?: string): Promise<OverviewCompany[]> {
   const order = `ORDER BY LOWER(c.name), c.id`;
-  const [companies, domains, placed] = await Promise.all([
+  const [companies, domains, placed, socials] = await Promise.all([
     withMembers(
       () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?1")} AS role, ${REPOS}, ${APPS}, ${PEOPLE} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<CompanyRow>(),
       () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS}, ${APPS}, ${OWNER_ONLY} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<CompanyRow>()
@@ -255,10 +295,22 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
       console.error("overview domains not read", String(e).slice(0, 200));
       return { results: [] as DomainRow[] };
     }),
-    placementRows(db, userId)
+    placementRows(db, userId),
+    withMembers(
+      () => db.prepare(SOCIALS(accessSql("?1"))).bind(userId, Date.now()).all<SocialRow>(),
+      () => db.prepare(SOCIALS("c.user_id = ?1")).bind(userId, Date.now()).all<SocialRow>()
+    ).catch((e) => {
+      console.error("overview socials not read", String(e).slice(0, 200));
+      return { results: [] as SocialRow[] };
+    })
   ]);
   const rows = domains.results || [];
-  const list = (companies.results || []).map((c) => companyOf(c, rows, site));
+  const byCompany = new Map<string, OverviewSocial[]>();
+  for (const r of socials.results || []) {
+    const s = socialOf(r);
+    if (s) byCompany.set(r.company_id, [...(byCompany.get(r.company_id) || []), s]);
+  }
+  const list = (companies.results || []).map((c) => ({ ...companyOf(c, rows, site), socials: byCompany.get(c.id) || [] }));
   const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
   return treeOrder(list, parents).map(({ item, depth }) => ({ ...item, depth }));
 }
