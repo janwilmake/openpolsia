@@ -763,8 +763,9 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   }
 }
 
-/** The network checks a campaign as it would be made, making nothing
- *  (Google's validateOnly; admin "validate"): null when it would be
+/** The network checks a campaign as it would be made, spending nothing
+ *  (Google's validateOnly, after Performance Max's text assets are made;
+ *  admin "validate"): null when it would be
  *  accepted, else why. Needs the company's account there (or our shared one). */
 export async function validateCampaign(env: AdsEnv, row: CampaignRow): Promise<{ ok: true } | { ok: false; error: string }> {
   const net = NETWORKS[row.network];

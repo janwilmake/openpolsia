@@ -4,7 +4,7 @@
 //   GET  /admin/api/ads                     networks, switches, every open campaign, accounts
 //   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
-//        launch, validate (Google's validateOnly: the network checks it, nothing made), pause, resume, stop,
+//        launch, validate (Google's validateOnly: the network checks it, nothing made but Performance Max's text assets), pause, resume, stop,
 //        read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
@@ -311,7 +311,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }
       if (action === "validate") {
-        // The network checks it as it would be made (Google's validateOnly): nothing is made or spent
+        // The network checks it as it would be made (Google's validateOnly): nothing spent; only Performance Max's text assets are made
         const out = await validateCampaign(e, row);
         return json(out.ok ? { valid: true } : { valid: false, error: out.error });
       }

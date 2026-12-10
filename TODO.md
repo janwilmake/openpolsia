@@ -73,7 +73,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 - [ ] Kit 1.5 is on npm: put it in the old workers still to move; resume the Roost KV job (values up to 23.6 MB) as a new job. (Claude)
 - [ ] ⏳ Ads: the effective fee ($10 vs $25 per $100) on /vs/polsia, once Jan OKs the public text ([ads-competitors.md](research/ads-competitors.md)). (Claude, S)
-- [ ] Ads (#436 is live): admin `validate` (Google `validateOnly`) on a Performance Max draft of Firmkit with real images; Meta Advantage+ and 3 ads in the next paused live test. (Claude, S)
+- [ ] Ads: once the Performance Max text-asset fix is deployed, admin `validate` again on a Firmkit Performance Max draft (images in Firmkit's `ads/pmax-*.png`; 10 Dec it failed: "Headline asset for a valid asset group is not enough"). Meta Advantage+ with 3 ads in a paused live test once Firmkit's owner has done `adBalance verify` and the ad balance covers a $10 cap ([ads-build.md](research/ads-build.md#the-networks-ai-and-variations-9-dec)). (Claude, S)
 - [ ] www redirect apps ([www-apps-to-hostnames.md](scripts/www-apps-to-hostnames.md)): 58 of 60 moved onto their main app, 34 deleted; 26 left to delete through the unlock links in Jan's Chrome (Jan asked Claude to open them). (Claude, S)
 - [ ] Small platform bugs seen in the uithub move: `listRepos` shows no last commit for repos that were pushed in; `appLogs` with `search` returns nothing for text that is in the logs. (Claude, S)
 - [ ] Worker moves with Durable Objects: two real workers moved end to end on 8 Dec (kit, token, secrets by the handoff, import, freeze, switch). Next move: run the final `onlyChanged` delta with the own domain as `exportUrl` after `setupDomain`.

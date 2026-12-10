@@ -172,10 +172,10 @@ function zipOf(name: string, text: string): Uint8Array {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(cdOffset, 16);
   return new Uint8Array(Buffer.concat([local, n, comp, central, n, end]));
 }
-let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; googleCampaignPaused?: boolean; msEditorial?: string; googleMutates: any[]; googleInvalid?: string; metaCreatives: number; metaAds: number; metaDisapproved?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false, googleMutates: [], metaCreatives: 0, metaAds: 0 };
+let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; googleCampaignPaused?: boolean; msEditorial?: string; googleMutates: any[]; googleTextAssets: any[]; googleInvalid?: string; metaCreatives: number; metaAds: number; metaDisapproved?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false, googleMutates: [], googleTextAssets: [], metaCreatives: 0, metaAds: 0 };
 const reset = () => {
   calls = [];
-  net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false, googleMutates: [], metaCreatives: 0, metaAds: 0 };
+  net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false, googleMutates: [], googleTextAssets: [], metaCreatives: 0, metaAds: 0 };
 };
 const SNAP_IDS = { account: "11111111-1111-4111-8111-111111111111", campaign: "22222222-2222-4222-8222-222222222222", squad: "33333333-3333-4333-8333-333333333333" };
 let snapStatus: Record<string, string> = {};
@@ -212,8 +212,22 @@ globalThis.fetch = (async (input: any, init?: any) => {
       if (String(j.query).includes("FROM customer")) return Response.json({ results: [{ customer: { currencyCode: net.googleCurrency } }] });
       return Response.json({ results: [{ metrics: { costMicros: String(net.googleSpend), impressions: "1000", clicks: "40", conversions: 2 } }] });
     }
+    if (url.pathname.endsWith("/assets:mutate")) {
+      // Performance Max's headlines and descriptions, made before its Mutate (never validateOnly)
+      assert.equal(j.validateOnly, undefined);
+      assert.ok(j.operations.every((o: any) => typeof o.create?.textAsset?.text === "string"));
+      net.googleTextAssets.push(j);
+      const cid = url.pathname.split("/")[3];
+      return Response.json({ results: j.operations.map((_: any, i: number) => ({ resourceName: `customers/${cid}/assets/${500 + i}` })) });
+    }
     if (url.pathname.endsWith("/googleAds:mutate")) {
       net.googleMutates.push(j);
+      // Google doesn't count a headline made in the same request as its asset group
+      if (j.mutateOperations?.some((o: any) => o.assetGroupOperation)) {
+        const inline = new Set(j.mutateOperations.filter((o: any) => o.assetOperation?.create?.textAsset).map((o: any) => o.assetOperation.create.resourceName));
+        if (j.mutateOperations.some((o: any) => o.assetGroupAssetOperation?.create?.fieldType === "HEADLINE" && inline.has(o.assetGroupAssetOperation.create.asset)))
+          return Response.json({ error: { message: "Request contains an invalid argument.", details: [{ errors: [{ message: "Headline asset for a valid asset group is not enough." }] }] } }, { status: 400 });
+      }
       if (j.validateOnly) return net.googleInvalid ? Response.json({ error: { message: "Request contains an invalid argument.", details: [{ errors: [{ message: net.googleInvalid }] }] } }, { status: 400 }) : Response.json({});
       if (j.mutateOperations?.some((o: any) => o.assetGroupOperation))
         return Response.json({ mutateOperationResponses: [{ campaignBudgetResult: { resourceName: "customers/6154542647/campaignBudgets/91" } }, { campaignResult: { resourceName: "customers/6154542647/campaigns/92" } }, { assetGroupResult: { resourceName: "customers/6154542647/assetGroups/95" } }] });
@@ -777,7 +791,7 @@ await test("Google: Performance Max by default for small budgets (images landsca
   assert.equal(calls.length, 0, "drafting calls no network");
 });
 
-await test("Google Performance Max: one atomic Mutate, everything PAUSED, Maximize conversions, Google's own text, landing pages and image edits opted out, the approved assets linked, keywords as search themes; validate makes nothing; review reads the asset group", async () => {
+await test("Google Performance Max: one atomic Mutate, everything PAUSED, Maximize conversions, Google's own text, landing pages and image edits opted out, the approved assets linked, keywords as search themes; headlines and descriptions made just before; validate makes only those text assets; review reads the asset group", async () => {
   reset();
   const d = fresh(500);
   pmaxFiles(d);
@@ -788,12 +802,22 @@ await test("Google Performance Max: one atomic Mutate, everything PAUSED, Maximi
   assert.deepEqual(await validateCampaign(e, row), { ok: true });
   assert.equal(net.googleMutates.length, 1);
   assert.equal(net.googleMutates[0].validateOnly, true);
+  // Its headlines and descriptions made first, in a request of their own (they never serve alone)
+  assert.equal(net.googleTextAssets.length, 1);
+  assert.deepEqual(net.googleTextAssets[0].operations.map((o: any) => o.create.textAsset.text).sort(), [
+    "Free to start. No card needed.",
+    "Get Paid in 2 Days",
+    "Invoice App for Freelancers",
+    "Send invoices in a minute and get paid by card.",
+    "Start Free Today"
+  ]);
   net.googleInvalid = "Asset group needs a square image.";
   assert.deepEqual(await validateCampaign(e, row), { ok: false, error: "Google Ads: Asset group needs a square image." });
   net.googleInvalid = undefined;
   assert.equal(ledger(d.db).length, 0);
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "proposed");
   net.googleMutates = [];
+  net.googleTextAssets = [];
   // Approved: reserved, made PAUSED, waits (ADS_LIVE off)
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
   assert.match((out as any).result, /reserved/);
@@ -802,6 +826,8 @@ await test("Google Performance Max: one atomic Mutate, everything PAUSED, Maximi
   assert.equal(c.pause_reason, "waiting");
   assert.deepEqual(JSON.parse(c.ext), { account: "6154542647", campaign: "92", budget: "91", assetGroup: "95", ad: "95" });
   assert.equal(net.googleMutates.length, 1, "one atomic request");
+  assert.equal(net.googleTextAssets.length, 1, "the headlines and descriptions made just before");
+  const premade = new Map<string, string>(net.googleTextAssets[0].operations.map((o: any, i: number) => [`customers/6154542647/assets/${500 + i}`, o.create.textAsset.text]));
   const ops: any[] = net.googleMutates[0].mutateOperations;
   assert.equal(net.googleMutates[0].validateOnly, undefined);
   const camp = ops.find((o) => o.campaignOperation).campaignOperation.create;
@@ -820,8 +846,8 @@ await test("Google Performance Max: one atomic Mutate, everything PAUSED, Maximi
   assert.deepEqual(ops.filter((o) => o.campaignCriterionOperation).map((o) => o.campaignCriterionOperation.create.location.geoTargetConstant), ["geoTargetConstants/2528", "geoTargetConstants/2056"]);
   const group = ops.find((o) => o.assetGroupOperation).assetGroupOperation.create;
   assert.deepEqual(group.finalUrls, ["https://acme.example/invoices"]);
-  // Every asset made before it is linked, each linked as its field
-  const made = new Map<string, any>();
+  // Every asset made before it is linked (headlines and descriptions in the request before), each linked as its field
+  const made = new Map<string, any>([...premade].map(([name, text]) => [name, { resourceName: name, textAsset: { text } }]));
   const fields: string[] = [];
   for (const o of ops) {
     if (o.assetOperation) made.set(o.assetOperation.create.resourceName, o.assetOperation.create);
