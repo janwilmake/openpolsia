@@ -420,7 +420,7 @@ const worker = {
             await refreshRegistrations(env);
             // Renewal prices read again within 60 days of the end; above the confirmed one + 10%: held for the owner's click
             const held = await checkRenewalPrices(env).catch((e) => (console.log("domain renewal prices failed", String(e).slice(0, 120)), null));
-            if (held?.held) console.log("domain renewals held for a new price", held.held);
+            if (held) console.log("domain renewal prices", "checked", held.checked, "held", held.held, "no price", held.unpriced);
             const r = await runDomainRenewals(env);
             if (r.charged || r.failed) console.log("domain renewals", r.charged, "charged", r.failed, "failed");
             // Auto-renew off without the founder's choice (e.g. imported off): the owner told before the end

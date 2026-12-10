@@ -188,7 +188,21 @@ export function cleanBuyName(input: unknown): { domain: string } | { error: stri
 /** Cents from Cloudflare's decimal string ("8.57"), or null. */
 export function toCents(s: unknown): number | null {
   const n = Number(s);
-  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : null;
+  const c = Number.isFinite(n) ? Math.round(n * 100) : 0;
+  return c > 0 ? c : null;
+}
+
+/** Cloudflare's standard renewal price of a domain's ending (USD cents a
+ *  year): the domain check of a random free name with the same ending, as a
+ *  purchase is priced. null when Cloudflare gives none. */
+export async function endingRenewalCost(env: Env, sandbox: boolean, domain: string): Promise<{ cents: number; suffix: string } | null> {
+  const suffix = parse(domain).publicSuffix;
+  if (!suffix) return null;
+  const probe = `op${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}.${suffix}`;
+  const r = await checkDomains(env, sandbox, [probe]);
+  const d = r.ok ? (r.result?.domains || []).find((x) => x.name.toLowerCase() === probe) : undefined;
+  const cents = d?.registrable && d.pricing?.currency === "USD" && (!d.tier || d.tier === "standard") ? toCents(d.pricing.renewal_cost) : null;
+  return cents ? { cents, suffix } : null;
 }
 
 export const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -2026,9 +2040,10 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
   const until = new Date(now + DOMAIN_SALES.renewDays * DAY).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.id AS company_alive, c.user_id AS company_owner FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at <= ? ORDER BY r.expires_at LIMIT 100`
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2 ORDER BY r.expires_at LIMIT 100`
   )
-    .bind(until)
+    // Ended already: never charged (Cloudflare renewed it or it lapsed; refreshRegistrations reads which)
+    .bind(new Date(now).toISOString(), until)
     .all<RegRow & { company_alive: string | null; company_owner: string | null }>();
   let charged = 0;
   let failed = 0;
@@ -2164,14 +2179,17 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
  * Daily, before the renewals: domains that renew within offReminderDays
  * (auto-renew on, this year neither paid nor failed, no transfer out) read
  * their renewal fee again from Cloudflare (the domain's own; none: the
- * stored one stays), so the renewal is charged at Cloudflare's price now +
- * the margin. A fee above the confirmed one + renewalCapBps (overRenewalCap)
- * is never charged by itself: the company's owner is emailed once per end
- * date with the page that renews it at the new price (their click is the
- * confirm). Not renewed by AUTO_RENEW_OFF_DAYS: runDomainRenewals turns
- * auto-renew off and emails again (renewalFailed). Charges nothing.
+ * ending's standard price, only when higher than the stored fee; neither:
+ * the stored one stays, counted as unpriced), so the renewal is charged at
+ * Cloudflare's price now + the margin. A fee above the confirmed one +
+ * renewalCapBps (overRenewalCap) is never charged by itself: the company's
+ * owner is emailed once per end date with the page that renews it at the
+ * new price (their click is the confirm); first seen after the "renew by"
+ * date, no such email: the failure email carries it. Not renewed by
+ * AUTO_RENEW_OFF_DAYS: runDomainRenewals turns auto-renew off and emails
+ * again (renewalFailed). Charges nothing.
  */
-export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ checked: number; held: number }> {
+export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ checked: number; held: number; unpriced: number }> {
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.user_id AS company_owner FROM domain_registration r JOIN "company" c ON c.id = r.company_id
      WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL
@@ -2185,10 +2203,25 @@ export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ 
     .all<RegRow & { company_owner: string }>();
   let checked = 0;
   let held = 0;
+  let unpriced = 0;
+  // The ending's price, once per ending a run
+  const endings = new Map<string, Promise<{ cents: number; suffix: string } | null>>();
   for (const found of results || []) {
     let row: RegRow = found;
     const g = await getRegistrarDomain(env, false, row.domain).catch(() => null);
-    const fee = g?.ok ? domainRenewalFee(g.result) : null;
+    const own = g?.ok ? domainRenewalFee(g.result) : null;
+    let fee: { cents: number; field: string } | null = own;
+    if (!own) {
+      // None of its own (moved-in domains today): the ending's standard
+      // price, only to raise the stored fee. Never to lower it: a premium
+      // or otherwise priced name (an import's confirmed renewalCostUsd)
+      // would then be charged far less than Cloudflare takes
+      const suffix = parse(row.domain).publicSuffix || "";
+      if (!endings.has(suffix)) endings.set(suffix, endingRenewalCost(env, false, row.domain).catch(() => null));
+      const e = await endings.get(suffix)!;
+      if (e) fee = { cents: Math.max(e.cents, row.renewal_cost_cents), field: `the .${e.suffix} standard price` };
+    }
+    if (!fee) unpriced++;
     if (fee) {
       checked++;
       if (fee.cents !== row.renewal_cost_cents) {
@@ -2207,6 +2240,11 @@ export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ 
     }
     if (!overRenewalCap(row)) continue;
     held++;
+    const exp = row.expires_at!;
+    const by = plusDays(exp, -DOMAIN_SALES.autoRenewOffDays);
+    // First seen this late: no "renew by" date that has passed; the
+    // failure email (runDomainRenewals, right after) carries the link
+    if (Date.parse(by) <= now) continue;
     const kind = "domain_renew_confirm";
     const period = `${row.id}:${row.expires_at}`;
     const claimed = await env.DB.prepare(`INSERT OR IGNORE INTO billing_notice (user_id, kind, period, sent_at) VALUES (?, ?, ?, ?)`)
@@ -2214,7 +2252,6 @@ export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ 
       .run()
       .catch(() => null);
     if (!claimed?.meta?.changes) continue;
-    const exp = row.expires_at!;
     const ok = await emailFounder(
       env,
       { ...row, user_id: found.company_owner },
@@ -2222,14 +2259,14 @@ export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ 
       [
         `Renewing ${row.domain} now costs ${usd(nextRenewalPriceCents(row, now))} a year, up from the ${usd(nextRenewalPriceCents({ ...row, renewal_cost_cents: confirmedRenewalCost(row) }, now))} you agreed to: Cloudflare's price for it went up. We don't charge more without you.`,
         `To keep it, renew it at the new price on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`,
-        `Not renewed by ${day(plusDays(exp, -DOMAIN_SALES.autoRenewOffDays))}: we turn auto-renew off, and ${row.domain} ends on ${day(exp)}.`
+        `Not renewed by ${day(by)}: we turn auto-renew off, and ${row.domain} ends on ${day(exp)}.`
       ],
       `domain-renew-confirm-${row.id}-${exp}`
     ).catch(() => false);
     // Not sent (the day's email cap, no address): tomorrow's run tries again
     if (!ok) await env.DB.prepare(`DELETE FROM billing_notice WHERE user_id = ? AND kind = ? AND period = ?`).bind(found.company_owner, kind, period).run().catch(() => null);
   }
-  return { checked, held };
+  return { checked, held, unpriced };
 }
 
 /**

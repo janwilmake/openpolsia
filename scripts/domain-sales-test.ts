@@ -36,6 +36,7 @@ import { walletRenewal,
   domainStripe,
   handleDomainSaleEvent,
   priceFor,
+  toCents,
   refreshRegistrations,
   remindAutoRenewOff,
   checkRenewalPrices,
@@ -139,6 +140,8 @@ interface FakeCf {
   registrations: Map<string, { status: string; expires_at: string; auto_renew?: boolean; created_at: string }>;
   /** GET registrar/domains/{d} (the older API's domain object): its fields; not set: 404 */
   domains: Map<string, Record<string, unknown>>;
+  /** The renewal price of a random free name (an ending's standard price): undefined "10.44", null: not free (no price) */
+  probeRen?: string | null;
   zones: Map<string, string>;
   dns: Map<string, { id: string; type: string; name: string; content: string; comment?: string }[]>;
   calls: { method: string; path: string; body: any; token: string }[];
@@ -215,7 +218,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return cfJson({
         domains: body.domains.map((name: string) => {
           // A random free name of the same ending (domain-admin.ts renewalCostOf): free at the ending's price
-          const x = cf.prices.get(name) || (/^op[0-9a-f]{16}\./.test(name) ? { registrable: true, reg: "9.00", ren: "10.44" } : { registrable: false, reason: "domain_unavailable" });
+          const x = cf.prices.get(name) || (/^op[0-9a-f]{16}\./.test(name) && cf.probeRen !== null ? { registrable: true, reg: "9.00", ren: cf.probeRen ?? "10.44" } : { registrable: false, reason: "domain_unavailable" });
           return x.registrable
             ? { name, registrable: true, tier: x.tier || "standard", pricing: { currency: "USD", registration_cost: x.reg || "10.00", renewal_cost: x.ren || "10.00" } }
             : { name, registrable: false, reason: x.reason || "domain_unavailable" };
@@ -1429,7 +1432,7 @@ await test("renewal cap: a price step within 10% of the confirmed one is read fr
   const card = await registered(db, env, "mybakery.com", 34);
   assert.equal(card.renewal_cost_cents, 1100);
   cf.domains.set("mybakery.com", { fees: { renewal_fee: 11.8, currency: "USD" } });
-  assert.deepEqual(await checkRenewalPrices(env), { checked: 1, held: 0 });
+  assert.deepEqual(await checkRenewalPrices(env), { checked: 1, held: 0, unpriced: 0 });
   const r = reg(db, "mybakery.com")!;
   assert.equal(r.renewal_cost_cents, 1180, "Cloudflare's fee now");
   assert.equal(r.renewal_confirmed_cents, 1100, "the confirmed one kept");
@@ -1444,7 +1447,7 @@ await test("renewal cap: a price step within 10% of the confirmed one is read fr
   await registered(db2, envOf(d2), "wallet.com", 34);
   adaWallet(db2, 50);
   cf.domains.set("wallet.com", { fees: { renewal_fee: 12.1 } });
-  assert.deepEqual(await checkRenewalPrices(v3), { checked: 1, held: 0 });
+  assert.deepEqual(await checkRenewalPrices(v3), { checked: 1, held: 0, unpriced: 0 });
   assert.deepEqual(await runDomainRenewals(v3), { charged: 1, failed: 0 });
   assert.equal(q(db2, `SELECT amount_micros FROM wallet_ledger WHERE kind = 'domain'`)[0].amount_micros, -1331 * 10_000);
 });
@@ -1462,7 +1465,7 @@ await test("renewal cap: above the confirmed price + 10% nothing is charged (nei
   await registered(db, env, "far.com", 90);
   adaWallet(db, 100);
   for (const d of ["mybakery.com", "wallet.com", "far.com"]) cf.domains.set(d, { fees: { renewal_fee: "25.00" } });
-  assert.deepEqual(await checkRenewalPrices(env), { checked: 2, held: 2 }, "far.com: more than 60 days out, not read");
+  assert.deepEqual(await checkRenewalPrices(env), { checked: 2, held: 2, unpriced: 0 }, "far.com: more than 60 days out, not read");
   assert.equal(reg(db, "far.com")!.renewal_cost_cents, 1100);
   const mails = emails.filter((m) => /costs more to renew/.test(m.subject));
   assert.equal(mails.length, 2);
@@ -1543,6 +1546,130 @@ await test("renewal cap: the owner's click on the renew link pays at the new pri
   await registered(db3, envOf(d3), "plain.com", 50);
   const early = await route(envOf(d3), "POST", "/api/company/c1/registrations/plain.com/renew");
   assert.match(await early!.text(), /Nothing to pay yet/);
+});
+
+const probes = () => cf.calls.filter((c) => c.method === "POST" && c.path.endsWith("/domain-check") && /^op[0-9a-f]{16}\./.test(c.body?.domains?.[0] || ""));
+
+await test("renewal cap: no fee of the domain's own (moved-in domains): the ending's standard price, checked once per ending a run, only to raise the stored fee (never lowers an import's confirmed premium price); neither: counted as unpriced, the stored fee stays", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "a.com", 34);
+  await registered(db, env, "b.com", 40);
+  const gold = await registered(db, env, "gold.com", 40);
+  db.prepare(`UPDATE domain_registration SET renewal_cost_cents = 90000 WHERE id = ?`).run(gold.id);
+  // .com's standard renewal went up 4.5%: under the cap, charged at it
+  cf.probeRen = "11.50";
+  const before = probes().length;
+  assert.deepEqual(await checkRenewalPrices(env), { checked: 3, held: 0, unpriced: 0 });
+  assert.equal(probes().length - before, 1, "one check of the ending for three .com domains");
+  assert.equal(reg(db, "a.com")!.renewal_cost_cents, 1150);
+  assert.equal(reg(db, "a.com")!.renewal_confirmed_cents, 1100);
+  assert.equal(reg(db, "gold.com")!.renewal_cost_cents, 90000, "the ending's price never lowers a domain's own");
+  assert.equal(reg(db, "gold.com")!.renewal_confirmed_cents, null);
+  assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge")[0].args.cents, 1265);
+  // The ending far up: held, the owner emailed
+  cf.probeRen = "30.00";
+  assert.deepEqual(await checkRenewalPrices(env), { checked: 2, held: 1, unpriced: 0 }, "a.com is paid; gold.com stays");
+  assert.equal(reg(db, "b.com")!.renewal_cost_cents, 3000);
+  assert.ok(emails.some((m) => m.subject === "Action needed: b.com costs more to renew"));
+  // No price from either source: unpriced, nothing changed
+  cf.probeRen = null;
+  db.prepare(`UPDATE domain_registration SET renewal_cost_cents = 1100, renewal_confirmed_cents = NULL WHERE domain = 'b.com'`).run();
+  assert.deepEqual(await checkRenewalPrices(env), { checked: 0, held: 0, unpriced: 2 });
+  assert.equal(reg(db, "b.com")!.renewal_cost_cents, 1100);
+  assert.equal(reg(db, "gold.com")!.renewal_cost_cents, 90000);
+});
+
+await test("a fee under half a cent is never a $0 renewal: domainRenewalFee and toCents check the cents", () => {
+  assert.equal(domainRenewalFee({ fees: { renewal_fee: 0.004 } }), null);
+  assert.equal(domainRenewalFee({ renewal_fee: "0.001" }), null);
+  assert.deepEqual(domainRenewalFee({ fees: { renewal_fee: 0.006 } }), { cents: 1, field: "fees.renewal_fee" });
+  assert.equal(toCents("0.004"), null);
+  assert.equal(toCents(0.004), null);
+  assert.equal(toCents("10.44"), 1044);
+});
+
+await test("renewals: a domain that ended already is never charged (no card, no wallet), however its row looks", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  const row = await registered(db, env, "ended.com", 34);
+  adaWallet(db, 50);
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 2 * DAY).toISOString(), row.id);
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 0 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0);
+  assert.equal(q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length, 0);
+  assert.equal(reg(db, "ended.com")!.renewal_failed_for, null);
+});
+
+await test("renewal price check: skips auto-renew off (Cloudflare's or the owner's), a transfer out and an ended domain (no price read, no email); a price drop is passed on, the confirmed price kept", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  for (const d of ["off.com", "chosen.com", "moving.com", "ended.com", "cheaper.com"]) {
+    await registered(db, env, d, 34);
+    // Out of today's purchase count (3 a day per company)
+    db.prepare(`UPDATE domain_registration SET paid_at = '2026-01-01T00:00:00.000Z' WHERE domain = ?`).run(d);
+    cf.domains.set(d, { fees: { renewal_fee: 25 } });
+  }
+  db.prepare(`UPDATE domain_registration SET auto_renew = 0 WHERE domain = 'off.com'`).run();
+  db.prepare(`UPDATE domain_registration SET auto_renew_off_at = ? WHERE domain = 'chosen.com'`).run(new Date().toISOString());
+  db.prepare(`UPDATE domain_registration SET transfer_state = 'requested' WHERE domain = 'moving.com'`).run();
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = 'ended.com'`).run(new Date(Date.now() - DAY).toISOString());
+  cf.domains.set("cheaper.com", { fees: { renewal_fee: 9 } });
+  assert.deepEqual(await checkRenewalPrices(env), { checked: 1, held: 0, unpriced: 0 });
+  for (const d of ["off.com", "chosen.com", "moving.com", "ended.com"]) {
+    assert.ok(!cf.calls.some((c) => c.path.endsWith(`/registrar/domains/${d}`)), `${d}: no price read`);
+    assert.equal(reg(db, d)!.renewal_cost_cents, 1100, d);
+  }
+  assert.equal(emails.filter((m) => /costs more to renew/.test(m.subject)).length, 0);
+  const cheaper = reg(db, "cheaper.com")!;
+  assert.equal(cheaper.renewal_cost_cents, 900, "the lower fee is passed on");
+  assert.equal(cheaper.renewal_confirmed_cents, 1100);
+  await runDomainRenewals(env);
+  const charged = new Map(stripeCalls.filter((c) => c.op === "charge").map((c) => [c.args.metadata.domain, c.args.cents]));
+  assert.equal(charged.get("cheaper.com"), 990, "at the lower fee + 10%");
+  for (const d of ["off.com", "chosen.com", "ended.com"]) assert.ok(!charged.has(d), `${d}: not charged`);
+});
+
+await test("renewal price check: the email not sent (no email service, the day's cap) is tried again the next day, once sent never again; first seen above the cap after the 'renew by' date: no email with a past date, the failure email carries the link", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "retry.com", 50);
+  cf.domains.set("retry.com", { fees: { renewal_fee: 25 } });
+  const noMail = envOf(d1, { RESEND_API_KEY: undefined });
+  assert.deepEqual(await checkRenewalPrices(noMail), { checked: 1, held: 1, unpriced: 0 });
+  assert.equal(emails.filter((m) => /costs more to renew/.test(m.subject)).length, 0);
+  assert.equal(q(db, `SELECT 1 FROM billing_notice WHERE kind = 'domain_renew_confirm'`).length, 0, "the claim given back");
+  await checkRenewalPrices(env);
+  await checkRenewalPrices(env);
+  assert.equal(emails.filter((m) => m.subject === "Action needed: retry.com costs more to renew").length, 1);
+  // Late: 32 days left when the higher price is first seen
+  await registered(db, env, "late.com", 32);
+  cf.domains.set("late.com", { fees: { renewal_fee: 25 } });
+  emails.length = 0;
+  assert.equal((await checkRenewalPrices(env)).held, 2);
+  assert.equal(emails.filter((m) => /late\.com costs more/.test(m.subject)).length, 0, "no 'renew by' date in the past");
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 1 });
+  const warn = emails.find((m) => /late\.com wasn't renewed/.test(m.subject))!;
+  assert.match(warn.text, /more than the price you agreed to/);
+  assert.match(warn.text, /\?renew=late\.com/);
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0);
 });
 
 await test("renewal by hand only when due or failed; none while a transfer out is requested", async () => {

@@ -256,7 +256,9 @@ export function domainRenewalFee(o: unknown): { cents: number; field: string } |
     if (v === undefined || v === null || v === "") continue;
     if (currency !== undefined && currency !== null && String(currency).toUpperCase() !== "USD") continue;
     const n = typeof v === "number" || typeof v === "string" ? Number(v) : NaN;
-    if (Number.isFinite(n) && n > 0) return { cents: Math.round(n * 100), field };
+    // Positive in cents, not only in dollars: a fee under half a cent is never a $0 renewal
+    const cents = Number.isFinite(n) ? Math.round(n * 100) : 0;
+    if (cents > 0) return { cents, field };
   }
   return null;
 }
