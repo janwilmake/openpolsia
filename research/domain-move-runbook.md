@@ -19,6 +19,9 @@ the import: Cloudflare's renewal price + 10%, like every domain bought here.
 - A token for the source account with **Zone Read + DNS Read** on that zone
   (create it in the source account; delete it when done). It is sent to the
   admin API in the request body only: never stored, never logged.
+- Its **auto-renew** in the source account (Domain Registration → Manage
+  Domains): the import needs it, since Cloudflare turns auto-renew on when a
+  domain moves between accounts.
 - The company it goes to exists, and you know its slug (`scripts/opadmin.sh get
   '/admin/api/companies?q=...'`).
 
@@ -45,10 +48,13 @@ the import: Cloudflare's renewal price + 10%, like every domain bought here.
 6. **Check**: `dig +short NS example.com` shows the target zone's name servers
    (switch them in the registrar account if they still show the old ones), the
    website answers, mail arrives (send a test mail to an address on it).
-7. **Import**: `scripts/opadmin.sh import-domain example.com <company> [app]`
+7. **Import**: `scripts/opadmin.sh import-domain example.com <company> [app] --auto-renew on|off`
    With an app: www and the bare domain go to that app like a bought domain.
-   Without: parked; the founder's AI can put it on an app later. Auto-renew
-   stays as Cloudflare has it (off stays off). The renewal is the domain's own
+   Without: parked; the founder's AI can put it on an app later.
+   `--auto-renew`: the setting in the source account before the move. The
+   move turns it on in the registrar account, so when Cloudflare says on the
+   import refuses without it; off is set at Cloudflare too (nothing renews on
+   our card) and kept by the daily refresh. The renewal is the domain's own
    price at Cloudflare + 10% (`renewalPrice.from` says where it came from).
    Above US$100 a year (a premium name) it isn't imported until you confirm
    the price with `renewalCostUsd`. Auto-renew off (or unknown): the owner is
@@ -73,9 +79,9 @@ for d in $(cat ~/moving.txt); do
   scripts/opadmin.sh copy-dns "$d" | jq '{domain, toAdd, notCopied}'
 done
 # read them, then --apply, start and accept the moves, then:
-while read -r d company; do
-  scripts/opadmin.sh import-domain "$d" "$company" | jq '{imported, renewalPrice, warnings}'
-done < ~/moving-to.txt
+while read -r d company renew; do
+  scripts/opadmin.sh import-domain "$d" "$company" --auto-renew "$renew" | jq '{imported, renewalPrice, warnings}'
+done < ~/moving-to.txt   # lines: domain company on|off
 unset CF_SOURCE_TOKEN
 ```
 

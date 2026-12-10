@@ -461,6 +461,32 @@ await test("a zone of the platform's account: only with an admin's grant, on tha
   assert.equal(zone("example.net").dns.length, 0);
 });
 
+await test("taking back a stale grant leaves the catch-all of the zone's registration live (githus.com)", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await deployed(env);
+  // A grant from before the zone moved to the registrar account and was imported (a registration of the same company)
+  db.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('example.com', 'c1', 'platform', 'z_old', 'admin', ?)`).run(new Date().toISOString());
+  const r = await setCatchall(env, "c1", "example.com", "hub");
+  assert.equal(r.ok && r.live, true);
+  assert.equal(q(db, `SELECT account FROM domain_catchall WHERE zone = 'example.com'`)[0].account, "registrar");
+  cf.calls = [];
+  const back = await grantZone(env, { zone: "example.com", remove: true });
+  assert.equal(back.ok, true);
+  assert.equal((back as any).catchallRemoved, false);
+  assert.equal(q(db, `SELECT state FROM domain_catchall WHERE zone = 'example.com'`)[0]?.state, "live");
+  assert.deepEqual(await catchallTarget(d1, "b2b.example.com"), { companyId: "c1", app: "hub", env: "production" });
+  assert.equal(zone("example.com").routes.length, 1, "the route stays");
+  assert.equal(cf.calls.filter((c) => c.method !== "GET").length, 0, "no change at Cloudflare");
+  // A grant that the catch-all stood on still takes it along
+  assert.equal((await grantZone(env, { zone: "example.net", company: "acme" })).ok, true);
+  assert.equal((await setCatchall(env, "c1", "example.net", "hub")).ok, true);
+  const gone = await grantZone(env, { zone: "example.net", remove: true });
+  assert.equal((gone as any).catchallRemoved, true);
+  assert.equal(zone("example.net").routes.length, 0);
+});
+
 await test("a token without a permission: the setting stays, the answer names the permission, the cron makes it live later", async () => {
   resetCf();
   const { db, d1 } = freshDb();

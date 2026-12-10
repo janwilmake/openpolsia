@@ -681,9 +681,14 @@ export async function grantZone(env: Env, b: Record<string, unknown>): Promise<O
   const zone = z.zone;
   if (b.remove === true) {
     const r = await env.DB.prepare(`DELETE FROM owned_zone WHERE zone = ? RETURNING company_id`).bind(zone).first<{ company_id: string }>();
+    // Only a catch-all that stood on this grant goes: one its company still
+    // owns on the same account (a registration here, after a move of the
+    // zone to the registrar account) stays live
     const c = await getCatchall(env.DB, zone);
-    if (c) await cleanupCatchall(env, c);
-    return r ? { ok: true, removed: zone, catchallRemoved: !!c } : { ok: false, error: `${zone} isn't granted`, status: 404 };
+    const owner = c ? await zoneOwner(env.DB, zone) : null;
+    const orphaned = !!c && !(owner && owner.companyId === c.company_id && owner.account === c.account);
+    if (c && orphaned) await cleanupCatchall(env, c);
+    return r ? { ok: true, removed: zone, catchallRemoved: orphaned } : { ok: false, error: `${zone} isn't granted`, status: 404 };
   }
   const which: EdgeAccount = b.account === "registrar" ? "registrar" : "platform";
   const ref = String(b.company ?? "").trim();

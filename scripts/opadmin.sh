@@ -22,8 +22,10 @@
 #   scripts/opadmin.sh domains-unclaimed                 registrations without a row here
 #   CF_SOURCE_TOKEN=... scripts/opadmin.sh copy-dns <domain> [--apply]
 #       a zone's records from another account into the registrar account (dry run first)
-#   scripts/opadmin.sh import-domain <domain> <company> [app]
-#       attach a moved-in registration to a company (research/domain-move-runbook.md)
+#   scripts/opadmin.sh import-domain <domain> <company> [app] [--auto-renew on|off]
+#       attach a moved-in registration to a company (research/domain-move-runbook.md);
+#       --auto-renew: its setting in the source account before the move (needed
+#       when Cloudflare says on: a move turns it on)
 #   scripts/opadmin.sh renewal-prices [offset]
 #       imported domains whose stored renewal price (or auto-renew) differs
 #       from Cloudflare's now, 50 at a time; a report only, nothing changed
@@ -158,8 +160,16 @@ case "${1:-}" in
     apply=false; [ "${3:-}" = "--apply" ] && apply=true
     api POST /admin/api/domains/copy-dns "$(jq -cn --arg d "$2" --arg t "$CF_SOURCE_TOKEN" --argjson a "$apply" '{domain: $d, sourceToken: $t, apply: $a}')" ;;
   import-domain)
-    [ $# -ge 3 ] || { echo "Usage: $0 import-domain <domain> <company> [app]" >&2; exit 1; }
-    api POST /admin/api/domains/import "$(jq -cn --arg d "$2" --arg c "$3" --arg a "${4:-}" '{domain: $d, company: $c} + (if $a == "" then {} else {app: $a} end)')" ;;
+    usage="Usage: $0 import-domain <domain> <company> [app] [--auto-renew on|off]"
+    [ $# -ge 3 ] || { echo "$usage" >&2; exit 1; }
+    domain="$2"; company="$3"; app=""; renew=""; shift 3
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --auto-renew) case "${2:-}" in on) renew=true ;; off) renew=false ;; *) echo "$usage" >&2; exit 1 ;; esac; shift 2 ;;
+        *) app="$1"; shift ;;
+      esac
+    done
+    api POST /admin/api/domains/import "$(jq -cn --arg d "$domain" --arg c "$company" --arg a "$app" --arg r "$renew" '{domain: $d, company: $c} + (if $a == "" then {} else {app: $a} end) + (if $r == "" then {} else {autoRenew: ($r == "true")} end)')" ;;
   renewal-prices)
     api GET "/admin/api/domains/renewal-prices?limit=50&offset=$(enc "${2:-0}")" ;;
   edge-deploy)
