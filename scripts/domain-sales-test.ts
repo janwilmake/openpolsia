@@ -38,6 +38,8 @@ import { walletRenewal,
   priceFor,
   refreshRegistrations,
   remindAutoRenewOff,
+  checkRenewalPrices,
+  overRenewalCap,
   requestTransferOut,
   runDomainRenewals,
   savedCard,
@@ -1406,6 +1408,141 @@ await test("pricing v3 before the notice's date: a domain with its own card is c
   db.prepare(`UPDATE domain_registration SET renewal_paid_for = NULL WHERE id IN (?, ?)`).run(carded.id, bare.id);
   assert.doesNotMatch(String(regView(reg(db, "mybakery.com")!, Date.now(), false).renewal), /wallet/, "its card until the notice's date");
   assert.match(String(regView(reg(db, "handed.com")!, Date.now(), false).renewal), /owner's wallet/);
+});
+
+// ---------- The renewal cap: above the confirmed price + 10%, only the owner's click pays ----------
+
+/** A wallet for Ada with `usd` dollars and a card (auto-recharge off) */
+function adaWallet(db: DatabaseSync, usd: number) {
+  const at = new Date().toISOString();
+  db.prepare(`INSERT OR IGNORE INTO wallet (user_id, created_at, updated_at, auto_on, payment_method_id, card_label) VALUES ('u1', ?, ?, 0, 'pm_w', 'visa 4242')`).run(at, at);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, ?, ?)`).run(usd * 1_000_000, `pi:t${crypto.randomUUID().slice(0, 6)}`, at);
+}
+
+await test("renewal cap: a price step within 10% of the confirmed one is read from Cloudflare and charged as usual (card and wallet), no email", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const card = await registered(db, env, "mybakery.com", 34);
+  assert.equal(card.renewal_cost_cents, 1100);
+  cf.domains.set("mybakery.com", { fees: { renewal_fee: 11.8, currency: "USD" } });
+  assert.deepEqual(await checkRenewalPrices(env), { checked: 1, held: 0 });
+  const r = reg(db, "mybakery.com")!;
+  assert.equal(r.renewal_cost_cents, 1180, "Cloudflare's fee now");
+  assert.equal(r.renewal_confirmed_cents, 1100, "the confirmed one kept");
+  assert.equal(overRenewalCap(r), false);
+  assert.equal(emails.filter((m) => /costs more to renew/.test(m.subject)).length, 0, "no email under the cap");
+  // On its card (before the notice's date), at the new fee + 10%
+  assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge")[0].args.cents, 1298);
+  // Pricing v3: from the wallet, at the new fee too
+  const { db: db2, d1: d2 } = freshDb();
+  const v3 = envOf(d2, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  await registered(db2, envOf(d2), "wallet.com", 34);
+  adaWallet(db2, 50);
+  cf.domains.set("wallet.com", { fees: { renewal_fee: 12.1 } });
+  assert.deepEqual(await checkRenewalPrices(v3), { checked: 1, held: 0 });
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 1, failed: 0 });
+  assert.equal(q(db2, `SELECT amount_micros FROM wallet_ledger WHERE kind = 'domain'`)[0].amount_micros, -1331 * 10_000);
+});
+
+await test("renewal cap: above the confirmed price + 10% nothing is charged (neither card nor wallet); the owner is emailed once 60 days ahead with the renew link; not renewed by 33 days: auto-renew off and a second warning", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  await registered(db, env, "mybakery.com", 60);
+  await registered(db, env, "wallet.com", 60);
+  await registered(db, env, "far.com", 90);
+  adaWallet(db, 100);
+  for (const d of ["mybakery.com", "wallet.com", "far.com"]) cf.domains.set(d, { fees: { renewal_fee: "25.00" } });
+  assert.deepEqual(await checkRenewalPrices(env), { checked: 2, held: 2 }, "far.com: more than 60 days out, not read");
+  assert.equal(reg(db, "far.com")!.renewal_cost_cents, 1100);
+  const mails = emails.filter((m) => /costs more to renew/.test(m.subject));
+  assert.equal(mails.length, 2);
+  const m = mails.find((x) => /mybakery\.com/.test(x.subject))!;
+  assert.equal(m.to, "ada@acme.example");
+  assert.match(m.text, /\$27\.50 a year, up from the \$12\.10 you agreed to/);
+  assert.match(m.text, /dashboard\/c1\/domains\?renew=mybakery\.com/);
+  assert.match(m.text, /we turn auto-renew off/);
+  assert.match(String(regView(reg(db, "mybakery.com")!).renewal), /up from \$12\.10: not charged until renewed by hand/);
+  await checkRenewalPrices(env);
+  assert.equal(emails.filter((x) => /costs more to renew/.test(x.subject)).length, 2, "once per end date");
+  // The charge day: not charged, on the card nor from the wallet (pricing v3)
+  for (const d of ["mybakery.com", "wallet.com"]) db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = ?`).run(new Date(Date.now() + 34 * DAY).toISOString(), d);
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 0 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0, "no card charge");
+  assert.equal(q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length, 0, "no wallet debit");
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 1, "still on: the owner may renew it until 33 days before");
+  // 33 days before: auto-renew off at Cloudflare, the owner warned again with the link
+  emails.length = 0;
+  for (const d of ["mybakery.com", "wallet.com"]) db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = ?`).run(new Date(Date.now() + 32 * DAY).toISOString(), d);
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 2 });
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 0);
+  assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, false, "we never pay Cloudflare for it");
+  const warn = emails.find((x) => x.to === "ada@acme.example" && /mybakery\.com wasn't renewed/.test(x.subject))!;
+  assert.match(warn.text, /more than the price you agreed to/);
+  assert.match(warn.text, /\?renew=mybakery\.com/);
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0);
+  assert.equal(q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length, 0);
+});
+
+await test("renewal cap: the owner's click on the renew link pays at the new price (Stripe's page before the charge day, or the wallet) and confirms it: next year's renewal at that price is automatic again", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const row = await registered(db, env, "mybakery.com", 50);
+  cf.domains.set("mybakery.com", { fees: { renewal_fee: 25 } });
+  await checkRenewalPrices(env);
+  // Not due yet (50 days), but held for the owner: the page renews it now
+  const page = await route(env, "GET", "/dashboard/c1/domains?renew=mybakery.com");
+  assert.match(await page!.text(), /\$27\.50/);
+  const r = await route(env, "POST", "/api/company/c1/registrations/mybakery.com/renew");
+  assert.equal(r!.status, 303);
+  const co = stripeCalls.filter((c) => c.op === "checkout").pop()!.args;
+  assert.equal(co.cents, 2750);
+  payments.set("pi_cap", { id: "pi_cap", status: "succeeded", amount_received: 2750, currency: "usd", metadata: co.metadata, customer: "cus_ada", payment_method: "pm_card" });
+  await webhook(env, "checkout.session.completed", { id: "cs_cap", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_cap", metadata: co.metadata });
+  let after = reg(db, "mybakery.com")!;
+  assert.equal(after.renewal_paid_for, row.expires_at);
+  assert.equal(after.renewal_confirmed_cents, 2500, "the price paid by hand is the confirmed one");
+  assert.equal(overRenewalCap(after), false);
+  // Next year at the same fee: charged by itself on the charge day
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() + 34 * DAY).toISOString(), row.id);
+  emails.length = 0;
+  await checkRenewalPrices(env);
+  assert.equal(emails.filter((x) => /costs more to renew/.test(x.subject)).length, 0);
+  assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").pop()!.args.cents, 2750);
+  // Pricing v3: the click pays from the wallet and confirms the price too
+  const { db: db2, d1: d2 } = freshDb();
+  const v3 = envOf(d2, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  await registered(db2, envOf(d2), "wallet.com", 50);
+  adaWallet(db2, 50);
+  cf.domains.set("wallet.com", { fees: { renewal_fee: 25 } });
+  await checkRenewalPrices(v3);
+  assert.equal(overRenewalCap(reg(db2, "wallet.com")!), true);
+  const w = await route(v3, "POST", "/api/company/c1/registrations/wallet.com/renew");
+  assert.match(w!.headers.get("location") || "", /done=renewed/);
+  after = reg(db2, "wallet.com")!;
+  assert.ok(after.renewal_paid_for);
+  assert.equal(after.renewal_confirmed_cents, 2500);
+  assert.equal(q(db2, `SELECT amount_micros FROM wallet_ledger WHERE kind = 'domain'`)[0].amount_micros, -2750 * 10_000);
+  // Not held (no price change): still only when due or failed
+  const { db: db3, d1: d3 } = freshDb();
+  await registered(db3, envOf(d3), "plain.com", 50);
+  const early = await route(envOf(d3), "POST", "/api/company/c1/registrations/plain.com/renew");
+  assert.match(await early!.text(), /Nothing to pay yet/);
 });
 
 await test("renewal by hand only when due or failed; none while a transfer out is requested", async () => {

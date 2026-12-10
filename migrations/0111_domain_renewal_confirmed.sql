@@ -1,0 +1,11 @@
+-- Domains: the renewal price the owner confirmed
+-- (src/capabilities/domains/domain-sales.ts, checkRenewalPrices).
+-- renewal_confirmed_cents: Cloudflare's yearly renewal fee (USD cents) the
+--   owner agreed to. NULL: renewal_cost_cents as stored at the purchase or
+--   the import (every row before this migration). Set when the daily price
+--   check first changes renewal_cost_cents to Cloudflare's fee now, and
+--   raised when the owner pays a renewal by hand. A renewal whose fee is
+--   above it + 10% is never charged by itself: the owner renews it on the
+--   domain page, or auto-renew goes off 33 days before the end.
+-- Additive only. Apply before deploying the code that reads it.
+ALTER TABLE domain_registration ADD COLUMN renewal_confirmed_cents INTEGER;
