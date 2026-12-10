@@ -6,8 +6,11 @@
 //   app runs at meanwhile (its apps-domain address when it has neither),
 //   the domains it holds without an app (parked: dim, with when they renew
 //   or end), its live apps (each to its live address) and its repos, each
-//   to its page (/repo/<slug>/<repo>), and its connected social accounts
-//   (the network's logo and the handle, to the profile); Add to Claude.
+//   to its page (/repo/<slug>/<repo>), and one line of what is there:
+//   this month's visitors (with a trend) and sign-ups, revenue and cost
+//   (the owner's), its phone numbers, its
+//   connected social accounts (the network's logo and the handle, to the
+//   profile); Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
@@ -32,6 +35,7 @@ import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } fr
 import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 import { SIMPLE_ICONS } from "./brand-icons";
+import { moneyText } from "../../capabilities/payments/money";
 
 export const ADD_TO_CLAUDE_URL =
   "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp";
@@ -174,6 +178,10 @@ ul.rows{list-style:none}
 .doms .soc a,.soc>span{display:inline-flex;align-items:center;gap:4px;color:var(--muted);text-decoration:none}
 .doms .soc a:hover{color:var(--ink);text-decoration:underline}
 .soc .dim{opacity:.55}
+.soc .rev{color:var(--forest)}
+.soc .rev svg{color:var(--forest)}
+.soc .up{color:var(--forest)}
+.soc .down{color:var(--amber)}
 .rows.adr li{flex-wrap:wrap}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -375,22 +383,50 @@ function networkIcon(network: string): string {
   return si ? `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${si.path}"/></svg>` : "";
 }
 
-/** The company's connected social accounts on one line: the network's
- *  logo and the handle (else the account's name), each to its profile on
- *  the network (new tab); one to connect again dim. None: nothing. */
-function socialsHtml(c: OverviewCompany): string {
-  const list = c.socials || [];
-  if (!list.length) return "";
-  return `<span class="soc">${list
-    .map((s) => {
-      const cls = s.stale ? ' class="dim"' : "";
-      const title = escapeHtml(s.stale ? `${s.label}: connect again` : s.label);
-      const inner = `${networkIcon(s.network)}${escapeHtml(s.text)}`;
-      return s.url && /^https:\/\/[^\s"'<>]+$/.test(s.url)
+const stroke = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+/** Visitors (an eye), sign-ups (a person with a plus), revenue (a line going up), cost (a card), a phone number (a handset) */
+const VISITORS_ICON = stroke(`<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>`);
+const SIGNUPS_ICON = stroke(`<circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M19 8v6M16 11h6"/>`);
+const REVENUE_ICON = stroke(`<path d="M3 17l6-6 4 4 8-8M15 7h6v6"/>`);
+const COST_ICON = stroke(`<rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3 10h18"/>`);
+const PHONE_ICON = stroke(
+  `<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>`
+);
+/** USD micros as cents (rounded) */
+const cents = (micros: number) => Math.round(micros / 10_000);
+
+/** One line under the company: this month's revenue and cost (the
+ *  owner's), its phone numbers, its social accounts (the network's logo
+ *  and the handle, else the account's name, each to its profile in a new
+ *  tab; one to connect again dim). Only what is there: zero revenue, zero
+ *  cost, no number, no account: not shown; nothing at all: no line. */
+function extrasHtml(c: OverviewCompany): string {
+  const items: string[] = [];
+  const t = c.traffic || {};
+  if (t.visitors) {
+    const arrow = t.trend === "up" ? `<span class="up">↑</span>` : t.trend === "down" ? `<span class="down">↓</span>` : "";
+    const vs = t.trend ? `, ${t.trend} on the same days last month` : "";
+    items.push(`<span title="Visitors this month${vs}">${VISITORS_ICON}${t.visitors.toLocaleString("en-US")}${arrow}</span>`);
+  }
+  if (t.signups) items.push(`<span title="Sign-ups this month">${SIGNUPS_ICON}${t.signups.toLocaleString("en-US")}</span>`);
+  for (const r of c.money?.revenue || []) if (r.amount > 0) items.push(`<span class="rev" title="Revenue this month">${REVENUE_ICON}${escapeHtml(moneyText(r.amount, r.currency))}</span>`);
+  const cost = cents(c.money?.costMicros || 0);
+  if (cost > 0) {
+    const parts = (c.money?.costParts || []).filter((p) => cents(p.micros) > 0).map((p) => `${p.what} ${moneyText(cents(p.micros), "usd")}`);
+    items.push(`<span title="${escapeHtml(`Cost this month${parts.length ? `: ${parts.join(" · ")}` : ""}`)}">${COST_ICON}${escapeHtml(moneyText(cost, "usd"))}</span>`);
+  }
+  for (const p of c.phones || []) items.push(`<span title="Phone">${PHONE_ICON}${escapeHtml(p.text)}</span>`);
+  for (const s of c.socials || []) {
+    const cls = s.stale ? ' class="dim"' : "";
+    const title = escapeHtml(s.stale ? `${s.label}: connect again` : s.label);
+    const inner = `${networkIcon(s.network)}${escapeHtml(s.text)}`;
+    items.push(
+      s.url && /^https:\/\/[^\s"'<>]+$/.test(s.url)
         ? `<a${cls} href="${escapeHtml(s.url)}" target="_blank" rel="noopener" title="${title}">${inner}</a>`
-        : `<span${cls} title="${title}">${inner}</span>`;
-    })
-    .join("")}</span>`;
+        : `<span${cls} title="${title}">${inner}</span>`
+    );
+  }
+  return items.length ? `<span class="soc">${items.join("")}</span>` : "";
 }
 
 /** A company's row on /dashboard: its name, role and people, then its
@@ -400,7 +436,7 @@ function companyRow(c: OverviewCompany): string {
   const depth = Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
   return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
-    .join("")}${socialsHtml(c)}</span></li>`;
+    .join("")}${extrasHtml(c)}</span></li>`;
 }
 
 function siteFooter(brand: Brand): string {

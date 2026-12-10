@@ -613,6 +613,23 @@ export function sourceCounts(sql: Sql, tags: readonly string[], days: number, no
   return out;
 }
 
+/** The company's production totals per UTC day since `from` (YYYY-MM-DD),
+ *  over all its apps: humans' unique visitors (each app's, that day) and
+ *  form submissions, with sign-ups posted by script (a POST /signup that
+ *  isn't a form post: counted as an API call, an_dim "api"; a hit is one or
+ *  the other, never both). What /dashboard shows (company-do.ts
+ *  syncTraffic). */
+export function trafficDays(sql: Sql, from: string): { day: string; visitors: number; forms: number }[] {
+  const out = new Map<string, { day: string; visitors: number; forms: number }>();
+  for (const r of sql.exec(`SELECT day, COALESCE(SUM(visitors), 0) AS visitors, COALESCE(SUM(forms), 0) AS forms FROM an_day WHERE env = 'production' AND day >= ? GROUP BY day`, from).toArray() as any[])
+    out.set(String(r.day), { day: String(r.day), visitors: Number(r.visitors) || 0, forms: Number(r.forms) || 0 });
+  for (const r of sql.exec(`SELECT day, SUM(n) AS n FROM an_dim WHERE env = 'production' AND kind = 'api' AND key = 'POST /signup' AND day >= ? GROUP BY day`, from).toArray() as any[]) {
+    const d = out.get(String(r.day));
+    if (d) d.forms += Number(r.n) || 0;
+  }
+  return [...out.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
+}
+
 const SUMS = COUNTERS.map((k) => `COALESCE(SUM(${k}), 0) AS ${k}`).join(", ");
 const pick = (r: any): Counters => Object.fromEntries(COUNTERS.map((k) => [k, Number(r?.[k]) || 0])) as Counters;
 

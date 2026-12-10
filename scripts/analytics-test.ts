@@ -17,6 +17,7 @@ import {
   recentTotals,
   pruneAnalytics,
   clearAnalytics,
+  trafficDays,
   AI_AGENTS,
   MAX_KEYS_PER_DAY,
   MAX_VISITORS_PER_DAY,
@@ -392,6 +393,29 @@ test("retention: 90 days, today's visitor hashes, no hourly table", () => {
   assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_day WHERE day = '2020-01-01'").c, 0);
   clearAnalytics(sql, "site");
   assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_day").c, 0);
+});
+
+test("trafficDays (/dashboard): production only, per day over all apps, humans' visitors, form posts and sign-ups by script, from a day on", () => {
+  const { sql } = db();
+  ensureAnalytics(sql);
+  const row = (app: string, env: string, day: string, visitors: number, forms: number, bots = 0) =>
+    sql.exec("INSERT INTO an_day (app, env, day, visitors, forms, bots) VALUES (?, ?, ?, ?, ?, ?)", app, env, day, visitors, forms, bots);
+  row("site", "production", "2026-10-31", 50, 5);
+  row("site", "production", "2026-11-01", 10, 1, 400);
+  row("shop", "production", "2026-11-01", 7, 2);
+  row("site", "preview", "2026-11-01", 99, 9);
+  row("site", "production", "2026-11-30", 3, 0);
+  assert.deepEqual(trafficDays(sql, "2026-11-01"), [
+    { day: "2026-11-01", visitors: 17, forms: 3 },
+    { day: "2026-11-30", visitors: 3, forms: 0 }
+  ]);
+  // Sign-ups posted by script (JSON POST /signup: an API call, not a form post) count too; other API calls not
+  const at = Date.parse("2026-11-30T10:00:00Z");
+  const json = (path: string) =>
+    hitFrom(new Request(`https://acme.example${path}`, { method: "POST", headers: { "user-agent": CHROME, "content-type": "application/json" } }), plain(200), "site", "production", {}, at);
+  const form = hitFrom(new Request("https://acme.example/signup", { method: "POST", headers: { "user-agent": CHROME, "content-type": "application/x-www-form-urlencoded" } }), plain(303), "site", "production", {}, at);
+  applyHits(sql, [json("/signup"), json("/signup"), json("/api/items"), form].filter(Boolean) as any[], at);
+  assert.deepEqual(trafficDays(sql, "2026-11-30"), [{ day: "2026-11-30", visitors: 3, forms: 3 }], "2 by script + 1 form post, once each");
 });
 
 console.log(`\n${passed} tests passed`);
