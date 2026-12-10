@@ -8,7 +8,7 @@
 // companies the user is in).
 // /dashboard also shows each company's connected social accounts (each to
 // its profile on the network: social.ts accountProfile; never a token).
-// Its traffic, phone numbers and this month's revenue and cost: overview-numbers.ts.
+// Its MCP calls this week, traffic, phone numbers and this month's revenue and cost: overview-numbers.ts.
 // A few D1 reads for the whole account (and the user's own placements,
 // company-tree.ts: /dashboard shows a company under the one they put it
 // under), nothing from the company DOs: fast with dozens of companies.
@@ -127,6 +127,8 @@ export interface OverviewCompany {
   socials?: OverviewSocial[];
   /** /dashboard only: this month's visitors, trend and sign-ups, each when worth showing (overview-numbers.ts) */
   traffic?: OverviewTraffic;
+  /** /dashboard only: MCP calls per UTC day, last 7 days ending today, when any (overview-numbers.ts) */
+  mcpCalls?: number[];
   /** /dashboard only: its phone numbers (overview-numbers.ts) */
   phones?: OverviewPhone[];
   /** /dashboard only, the owner's own: this month's revenue and cost (overview-numbers.ts) */
@@ -321,7 +323,7 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
   }
   const list = (companies.results || []).map((c) => {
     const x = extras.get(c.id);
-    return { ...companyOf(c, rows, site), socials: byCompany.get(c.id) || [], ...(x ? { traffic: x.traffic, phones: x.phones, money: x.money } : {}) };
+    return { ...companyOf(c, rows, site), socials: byCompany.get(c.id) || [], ...(x ? { traffic: x.traffic, phones: x.phones, money: x.money, ...(x.mcpCalls ? { mcpCalls: x.mcpCalls } : {}) } : {}) };
   });
   const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
   return treeOrder(list, parents).map(({ item, depth }) => ({ ...item, depth }));

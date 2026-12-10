@@ -19,7 +19,9 @@
 // never a token; none: nothing. And its numbers (overview-numbers.ts):
 // visitors with a trend, sign-ups, revenue, cost and phone numbers, one
 // read per kind, each only past its threshold, this UTC month only, money
-// for the owner only.
+// for the owner only. And its MCP calls a day this week (a sparkline): the
+// company each call named, the UTC day boundaries, a link's use not
+// counted, hidden when the week holds none, seen by everyone in the company.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -30,7 +32,8 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { MAX_NESTING, effectiveParents, forgetCompanyParents, parentChoices, placementProblem, setCompanyParent, treeOrder } from "../src/platform/company-tree";
 import { accountOverview } from "../src/platform/overview";
-import { MIN_COST_MICROS, MIN_SIGNUPS, MIN_TREND_VISITORS, MIN_VISITORS, companyExtras, monthOf, trafficShown } from "../src/platform/overview-numbers";
+import { MCP_DAYS, MIN_COST_MICROS, MIN_SIGNUPS, MIN_TREND_VISITORS, MIN_VISITORS, NOT_TOOL_CALLS, companyExtras, lastDays, mcpShown, monthOf, trafficShown } from "../src/platform/overview-numbers";
+import { sparkHtml } from "../src/platform/pages/account-pages";
 import { formatPhone } from "../src/capabilities/phone/phone-format";
 import { toolRole } from "../src/platform/members";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
@@ -90,7 +93,7 @@ for (const m of [
   "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard",
   "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0072_members", "0085_company_audit", "0108_company_parent",
   "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
-  "0028_stripe_revenue", "0035_stripe_fee_refunded", "0073_client_name", "0080_phone", "0081_ads", "0083_ads_balance", "0089_ads_risk", "0090_ads_landing_notice", "0099_domain_payment_payer", "0110_domain_hostnames", "0112_company_traffic"
+  "0028_stripe_revenue", "0035_stripe_fee_refunded", "0073_client_name", "0080_phone", "0081_ads", "0083_ads_balance", "0089_ads_risk", "0090_ads_landing_notice", "0099_domain_payment_payer", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -440,6 +443,8 @@ await test("/dashboard: each company's social accounts (logo and handle, to the 
     main
       .prepare(`INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, pds, last_error, connected_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(company, network, account, handle, name, "v1.SEALED-TOKEN", extra.pds ?? null, extra.error ?? null, nowIso, nowIso);
+  // The calls above (their sparkline): not this test's
+  main.exec(`DELETE FROM mcp_call`);
   social("a1", "x", "1001", "agency_hq", "Agency");
   social("a1", "linkedin", "AbC-1", null, "Ada <b>Founder</b>");
   social("a1", "bluesky", "did:plc:abcdefghijklmnopqrstuvwx", "agency.bsky.social", null, { error: "reconnect", pds: "https://pds.example.com" });
@@ -521,8 +526,10 @@ const monthEnd = (campaignId: string, period: string, chargedMicros: number, has
   main
     .prepare(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros, charged_micros, has_numbers) VALUES (?, ?, 0, ?, ?)`)
     .run(campaignId, period, chargedMicros, hasNumbers);
+const mcpRow = (company: string, at: string, toolName = "listApps", ok = 1) =>
+  main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, 'g_t', 'Claude', ?, '{}', ?, 5)`).run(at, company, toolName, ok);
 const clearNumbers = () =>
-  main.exec(`DELETE FROM company_traffic_day; DELETE FROM stripe_charge; DELETE FROM wallet_ledger; DELETE FROM phone_number; DELETE FROM domain_payment; DELETE FROM domain_registration; DELETE FROM ad_campaign; DELETE FROM ad_campaign_period;`);
+  main.exec(`DELETE FROM mcp_call; DELETE FROM company_traffic_day; DELETE FROM stripe_charge; DELETE FROM wallet_ledger; DELETE FROM phone_number; DELETE FROM domain_payment; DELETE FROM domain_registration; DELETE FROM ad_campaign; DELETE FROM ad_campaign_period;`);
 
 await test("monthOf: the UTC calendar month; the same days of last month end on today's day, or last month's last day", () => {
   const m = monthOf(Date.parse("2026-03-15T12:00:00Z"));
@@ -600,7 +607,7 @@ await test("company numbers: this month only (UTC), one read per kind for all co
     let reads = 0;
     const counted = { ...DB, prepare: (sql: string) => ((reads += 1), DB.prepare(sql)) } as D1Database;
     const x = await companyExtras(counted, "u1", now);
-    assert.equal(reads, 6, "one read per kind: traffic, phones, revenue, wallet, domains, ads");
+    assert.equal(reads, 7, "one read per kind: MCP calls, traffic, phones, revenue, wallet, domains, ads");
     const k1 = x.get("k1")!;
     assert.deepEqual(k1.traffic, { visitors: 25, trend: "up" });
     assert.deepEqual(k1.phones, [{ number: "+31201234567", text: "+31 20 123 4567" }]);
@@ -673,6 +680,104 @@ await test("before migration 0112 (or any numbers table missing): /dashboard wor
     assert.ok((await res.text()).includes("+31 20 123 4567"), "the other kinds still there");
   } finally {
     main.exec(`ALTER TABLE company_traffic_day_off RENAME TO company_traffic_day`);
+    clearNumbers();
+  }
+});
+
+// ---------- /dashboard: MCP calls this week ----------
+
+await test("lastDays: the last 7 UTC days, oldest first, ending today; mcpShown: 0 on a day without, nothing when the week adds up to 0", () => {
+  assert.equal(MCP_DAYS, 7);
+  const want = ["2026-02-23", "2026-02-24", "2026-02-25", "2026-02-26", "2026-02-27", "2026-02-28", "2026-03-01"];
+  assert.deepEqual(lastDays(Date.parse("2026-03-01T00:00:00.000Z")), want, "the first ms of a day: that day is today");
+  assert.deepEqual(lastDays(Date.parse("2026-03-01T23:59:59.999Z")), want, "its last ms: still today");
+  assert.equal(lastDays(Date.parse("2026-03-02T00:00:00.000Z"))[6], "2026-03-02");
+  assert.equal(lastDays(Date.parse("2026-01-03T10:00:00Z"))[0], "2025-12-28", "across a year");
+  assert.deepEqual(mcpShown(want, new Map([["2026-02-24", 3], ["2026-03-01", 1]])), [0, 3, 0, 0, 0, 0, 1]);
+  assert.equal(mcpShown(want, new Map([["2026-02-24", 0]])), undefined, "all 0: hidden");
+  assert.equal(mcpShown(want, undefined), undefined, "none: hidden");
+  assert.equal(mcpShown(want, new Map([["2026-02-22", 9]])), undefined, "only before the week: hidden");
+});
+
+await test("MCP calls per company and UTC day: the last 7 days up to today, failed calls too, a link's use not; another's company never", async () => {
+  clearNumbers();
+  const now = Date.parse("2026-03-15T12:00:00Z");
+  try {
+    mcpRow("k1", "2026-03-15T00:00:00.000Z"); // today's first ms
+    mcpRow("k1", "2026-03-15T11:59:00.000Z", "deployApp", 0); // failed: counts
+    mcpRow("k1", "2026-03-14T23:59:59.999Z"); // yesterday's last ms
+    mcpRow("k1", "2026-03-09T00:00:00.000Z"); // the week's first day
+    mcpRow("k1", "2026-03-08T23:59:59.999Z"); // before the week
+    mcpRow("k1", "2026-03-16T00:00:00.000Z"); // tomorrow (a clock ahead)
+    for (const t of NOT_TOOL_CALLS) mcpRow("k1", "2026-03-15T10:00:00.000Z", t); // a link's use: not a tool call
+    for (const t of NOT_TOOL_CALLS) mcpRow("k2", "2026-03-15T10:00:00.000Z", t);
+    mcpRow("k3", "2026-03-12T08:00:00.000Z");
+    mcpRow("x1", "2026-03-15T08:00:00.000Z"); // Carol's
+    const x = await companyExtras(DB, "u1", now);
+    assert.deepEqual(x.get("k1")?.mcpCalls, [1, 0, 0, 0, 0, 1, 2]);
+    assert.deepEqual(x.get("k3")?.mcpCalls, [0, 0, 0, 1, 0, 0, 0]);
+    assert.ok(!x.get("k2")?.mcpCalls, "only links used: no calls");
+    assert.ok(!x.has("x1"), "Carol's company: never");
+    // 8 days on (the week from the 17th): none of it
+    assert.ok(![...(await companyExtras(DB, "u1", now + 8 * 86_400_000)).values()].some((e) => e.mcpCalls));
+  } finally {
+    clearNumbers();
+  }
+});
+
+await test("sparkHtml: a 60x16 line with 7 points, the last one marked, the numbers in the title, no text; all 0 or none: nothing", () => {
+  assert.equal(sparkHtml(undefined), "");
+  assert.equal(sparkHtml([0, 0, 0, 0, 0, 0, 0]), "");
+  const h = sparkHtml([12, 0, 3, 0, 0, 0, 1500]);
+  assert.match(h, /^<span class="spark" title="MCP calls, last 7 days: 12 · 0 · 3 · 0 · 0 · 0 · 1,500 \(1,515 in all\)"><svg viewBox="0 0 60 16"[^>]*aria-hidden="true">/);
+  const pts = h.match(/points="([^"]+)"/)![1].split(" ").map((p) => p.split(",").map(Number));
+  assert.equal(pts.length, 7);
+  assert.deepEqual(pts[0][0], 1);
+  assert.deepEqual(pts[6], [59, 1], "the highest at the top, the last at the right");
+  assert.ok(pts.every(([x, y]) => x >= 0 && x <= 60 && y >= 0 && y <= 16));
+  assert.equal(pts[1][1], 15, "0 at the bottom");
+  assert.ok(!/>[^<]+</.test(h), "no text in it");
+});
+
+await test("/dashboard: the sparkline on the company each call named, for everyone in it; a week without calls: none", async () => {
+  clearNumbers();
+  reset();
+  try {
+    // Over MCP, naming Client Two: counted there, today
+    assert.equal((await tool(ada, "updateCompany", { company: "client-two", parent: null })).isError, false);
+    assert.equal((await tool(ada, "updateCompany", { company: "k2", parent: null })).isError, false);
+    assert.deepEqual(
+      q(`SELECT company_id, COUNT(*) AS n FROM mcp_call GROUP BY company_id`),
+      [{ company_id: "k2", n: 2 }]
+    );
+    // Client One (Bob is its admin): a call yesterday
+    mcpRow("k1", new Date(Date.parse(lastDays(Date.now())[5]) + 3600_000).toISOString());
+    const row = (page: string, id: string) => {
+      const at = page.indexOf(`<a class="name" href="/dashboard/${id}">`);
+      return at < 0 ? "" : page.slice(at, page.indexOf("</li>", at));
+    };
+    const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
+    assert.match(row(html, "k2"), /<span class="spark" title="MCP calls, last 7 days: 0 · 0 · 0 · 0 · 0 · 0 · 2 \(2 in all\)"><svg viewBox="0 0 60 16"/);
+    assert.match(row(html, "k1"), /title="MCP calls, last 7 days: 0 · 0 · 0 · 0 · 0 · 1 · 0 \(1 in all\)"/);
+    for (const id of ["a1", "k3", "k5"]) assert.ok(!row(html, id).includes("spark"), `${id}: no calls, no line`);
+    assert.ok(html.includes(".soc .spark svg{width:60px;height:16px;color:var(--forest)}"), "the page's own colour (light and dark)");
+    // Bob, an admin of Client One: sees it; Client Two isn't his
+    const bobs = await (await call("/dashboard", { headers: { cookie: bobCookie } })).text();
+    assert.match(row(bobs, "k1"), /class="spark"/);
+    assert.equal(row(bobs, "k2"), "");
+  } finally {
+    clearNumbers();
+    reset();
+  }
+});
+
+await test("before migration 0113 (no index): the same numbers", async () => {
+  main.exec(`DROP INDEX mcp_call_company`);
+  try {
+    mcpRow("k1", new Date().toISOString());
+    assert.deepEqual((await companyExtras(DB, "u1")).get("k1")?.mcpCalls, [0, 0, 0, 0, 0, 0, 1]);
+  } finally {
+    main.exec(readFileSync(join(ROOT, "migrations/0113_mcp_call_company.sql"), "utf8"));
     clearNumbers();
   }
 });
