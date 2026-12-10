@@ -942,5 +942,57 @@ await test("busy objects: past the company's limit a new busy object gets a 503 
   }
 });
 
+// esbuild's output of a worker that exports helpers next to its classes
+// (simplerauth, flaredream-login): Cloudflare runs it as it is
+const HELPERS_APP = `import { DurableObject } from "cloudflare:workers";
+var CodeDO = class extends DurableObject {
+  async fetch(request) { return new Response("code " + new URL(request.url).pathname); }
+};
+class UserDO extends DurableObject {
+  async hello() { return "hi"; }
+}
+async function handleManagement(request, env) {
+  return new Response("managed");
+}
+function* ids() { yield 1; }
+function plainHelper(x) { return x; }
+const arrowHelper = async (x) => x;
+// (a bundled library's inner function of a class's name doesn't hide the class)
+function lib() { function UserDO() { return 1; } return UserDO(); }
+var main_default = {
+  async fetch(request, env) {
+    const u = new URL(request.url);
+    if (u.pathname === "/manage") return handleManagement(request, env);
+    if (u.pathname === "/classes") return Response.json(Object.keys(env.OBJECTS).sort());
+    if (u.pathname === "/user") return new Response(await env.OBJECTS.UserDO.get("u1").hello());
+    return env.OBJECTS.CodeDO.get("c1").fetch(request);
+  }
+};
+export {
+  CodeDO,
+  UserDO,
+  main_default as default,
+  handleManagement,
+  ids,
+  plainHelper,
+  arrowHelper as arrow
+};
+`;
+
+await test("a worker that exports plain functions (async, generator, arrow, plain) next to its Durable Object classes: they are left alone, every request works", async () => {
+  assert.deepEqual(exportedClasses(HELPERS_APP), ["CodeDO", "UserDO"]);
+  const t = await setup({ files: { "index.js": HELPERS_APP }, name: "helpers" });
+  try {
+    const manage = await t.text("/manage");
+    assert.equal(manage.status, 200, manage.body + " " + String(manage.error || ""));
+    assert.equal(manage.body, "managed");
+    assert.equal((await t.text("/x", "production")).body, "code /x");
+    assert.equal((await t.text("/user")).body, "hi");
+    assert.deepEqual(JSON.parse((await t.text("/classes")).body), ["CodeDO", "UserDO"]);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

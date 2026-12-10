@@ -3459,19 +3459,46 @@ export default Main;
 
 /** The classes a worker app's index.js exports (class X, export { X, Y as
  *  Z }): each may be a Durable Object class (env.OBJECTS.X, an AppHost
- *  each). A static look at the code; a name that isn't a class at run time
- *  is left alone. */
+ *  each). A static look at the code. A name in an export list whose local
+ *  binding is declared as a function (function f, async function f,
+ *  function* f, const f = (...) => / function) isn't one: a helper exported
+ *  next to the classes (esbuild's `export { MyDO, worker_default as
+ *  default, handleManagement }`) is left out, as Cloudflare ignores it
+ *  (the wrapper would extend it, and an async function or arrow is no
+ *  constructor: every request failed). Any other name that isn't a class
+ *  at run time is left alone by the wrapper. */
 export function exportedClasses(indexJs: string): string[] {
   const out = new Set<string>();
   for (const m of indexJs.matchAll(/\bexport\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) out.add(m[1]);
   for (const m of indexJs.matchAll(/\bexport\s*\{([^}]*)\}(?!\s*from)/g)) {
     for (const part of m[1].split(",")) {
       const p = part.trim().split(/\s+as\s+/);
+      const local = (p[0] || "").trim();
       const name = (p[1] || p[0] || "").trim();
-      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && name !== "default") out.add(name);
+      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && name !== "default" && (declaredAsClass(indexJs, local) || !declaredAsFunction(indexJs, local))) out.add(name);
     }
   }
   return [...out].filter((n) => n !== "default").sort();
+}
+
+/** A module declares `name` as a class: class name, or name = class (a
+ *  function of that name in an inner scope of a bundle doesn't hide it). */
+function declaredAsClass(src: string, name: string): boolean {
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) return false;
+  const n = name.replace(/\$/g, "\\$");
+  return new RegExp(`\\bclass\\s+${n}(?![A-Za-z0-9_$])|(?<![A-Za-z0-9_$.])${n}\\s*=\\s*class\\b`).test(src);
+}
+
+/** A module declares `name` as a function: function name(, async function
+ *  name(, function* name(, or const/let/var name = a function or an arrow
+ *  function. A static look, as the checks here. */
+function declaredAsFunction(src: string, name: string): boolean {
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || name === "default") return false;
+  const n = name.replace(/\$/g, "\\$");
+  return (
+    new RegExp(`\\b(async\\s+)?function\\s*\\*?\\s*${n}\\s*\\(`).test(src) ||
+    new RegExp(`\\b(const|let|var)\\s+${n}\\s*=\\s*(async\\s+)?(function\\b|\\([^)]*\\)\\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\\s*=>)`).test(src)
+  );
 }
 
 /** The names a module's export lists give as default, each with its local
@@ -3502,14 +3529,7 @@ export function hasDefaultExport(src: string): boolean {
  *  function). A static look, as the other checks here. */
 export function exportsDefaultFunction(src: string): boolean {
   if (/\bexport\s+default\s+(async\s+)?function\b/.test(src)) return true;
-  return defaultExportLocals(src).some((name) => {
-    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || name === "default") return false;
-    const n = name.replace(/\$/g, "\\$");
-    return (
-      new RegExp(`\\b(async\\s+)?function\\s*\\*?\\s*${n}\\s*\\(`).test(src) ||
-      new RegExp(`\\b(const|let|var)\\s+${n}\\s*=\\s*(async\\s+)?(function\\b|\\([^)]*\\)\\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\\s*=>)`).test(src)
-    );
-  });
+  return defaultExportLocals(src).some((name) => declaredAsFunction(src, name));
 }
 
 /**
