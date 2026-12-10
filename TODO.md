@@ -87,7 +87,6 @@ Built and shown to work for founders in production. Next steps per capability; a
 - [ ] Connected, then no call (founder watch, 9 Dec): a ChatGPT founder (16 h) and a Perplexity + Claude founder with an older company (8 h, no welcome: the welcome skips founders with a company). Check that ChatGPT and Perplexity call tools after the OAuth (does ChatGPT need `@OpenPolsia` or the connector picked in the chat?), and say how in the connect page and the welcome email per client. (Claude, S)
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] ⏳ Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).
-- [ ] Queues ([queues.md](research/queues.md) "Left"): grow to the width the inflow needs, not doubling every 10 s (a ramp's backlog stays on the first shards: p95 77-112 s at batch 10); at the next runtime, catch a queue's own out-of-subrequests in its alarm (an `EXCEPTION` line in appLogs now). (Claude, M)
 
 ## Waiting for others
 

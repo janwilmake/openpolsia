@@ -98,14 +98,22 @@ second per queue with up to 250 consumers. So a queue spreads:
    a message twice.
 3. After each alarm a shard checks whether it is behind: 2 batches ready,
    or its oldest ready message waited 5 s past its batch timeout. Behind
-   for longer than the batch timeout, it tells shard 0 (`grow`, at most
-   every 5 s), with whether new messages came in meanwhile. Shard 0
-   doubles the width only then (more objects only help new messages: a
-   burst already stored drains where it is), at most every 10 s (what
-   producers need to notice), up to `max_concurrency` (at most 32) or 8.
-   Each busy shard takes one of the company's 200 busy objects, so the
-   width doesn't grow while fewer than 50 of those are free (the AppHost
-   passes the count from its lease to the object with each call).
+   for longer than a second, it tells shard 0 (`grow`, at most every 5
+   s) what it measured since: messages a second in and delivered, and its
+   backlog. Shard 0 grows only when new messages came in (more objects
+   only help new messages: a burst already stored drains where it is),
+   and then straight to the width that inflow needs (r28): the queue
+   takes the shard's inflow times the width, each object delivers the
+   shard's rate, with 25% to spare and the shard's backlog drained within
+   20 s (at least a quarter of an object's rate stays for new messages).
+   At most every 10 s (what producers need to notice), up to
+   `max_concurrency` (at most 32) or 8. A shard that measured nothing (an
+   older runtime's) still doubles it. Each busy shard takes one of the
+   company's 200 busy objects, so a jump keeps 50 of those free (the
+   AppHost passes the count from its lease to the object with each
+   call). Before r28 the width doubled every 10 s after a batch timeout
+   behind, so a ramp's backlog stayed on the first shards (the curve
+   below).
 4. With no shard behind for 3 minutes, shard 0 halves the width (one step
    per 3 minutes). Shards past the width get no new messages once
    producers notice (10 s), deliver what they hold, and sit idle (an idle
@@ -185,7 +193,17 @@ messages wait (4 days).
   reaches max_retries and the dead-letter queue. A spent queue object
   delivers nothing more until it restarts (its alarms return at once), so
   a restart that waits for idle never costs healthy messages attempts.
-  Only RPC calls and alarms are watched, not fetch.
+  Only RPC calls and alarms are watched, not fetch. From r28: a batch
+  counted as failed (a fresh instance) comes back after `retry_delay`,
+  else 2, 4, 8 ... s (at most 60), up to `max_retries`, then the
+  dead-letter queue; a `waitUntil` that ran out fails its batch the same
+  way (before, an exception line and the batch acked); and the queue's
+  own calls (its next alarm, telling shard 0, a dead-letter send) out of
+  subrequests are one clear log line (`queue jobs: this object made its
+  1,000 subrequests ... while setting its next alarm; it restarts in a
+  moment and goes on`), not `EXCEPTION alarm: ... Too many subrequests`
+  and Cloudflare's alarm retry. Dead letters it couldn't send go straight
+  to the dead-letter queue after the restart, not to the handler again.
 - Backlog: a queue's object is limited like any object (10 GB), and while
   the company's objects are full sends throw (deliveries go on). A queue
   object over the soft limit still runs its alarm (other objects' alarms
@@ -211,16 +229,10 @@ it closer to Cloudflare's price if that matters.
 
 ## Left
 
-- Backlog from the ramp: what a shard stored before the queue widened
-  drains at that one object's rate (the p95 below). Grow straight to the
-  width the inflow needs (shard 0 sees inflow and its own rate) instead of
-  doubling every 10 s, and/or hand a behind shard's ready messages to the
-  new shards.
-- A queue object out of subrequests in its own bookkeeping (setAlarm, grow),
-  not in the handler, logs `EXCEPTION alarm: alarm: Too many subrequests` in
-  appLogs and Cloudflare retries the alarm. Harmless (the AppHost sets the
-  alarm and restarts it), but noise: catch it in the queue's alarm at the
-  next runtime.
+- Measure r28 on production once it is deployed (`prototypes/queue-bench`,
+  the three runs below; the simulation's numbers are in "Growth to the
+  inflow"). A behind shard handing its ready messages to the new shards
+  would cut the rest of the ramp's tail; not needed at these numbers.
 - A partial batch waits its full `max_batch_timeout`, also as the tail of a
   backlog just drained (a moved worker with batch 6 / 30 s: requests up to
   ~32 s, 1.5-9 s on Cloudflare, whose docs don't say what it does there).
@@ -254,6 +266,35 @@ The acks in a batch whose handler threw stood; a "v8" Date body came back a
 Date. appLogs: one exception per throw, then `queue smoke: 2 message(s)
 failed 3 time(s) (max_retries 2) and went to the dead-letter queue
 smoke-dlq.`
+
+## Growth to the inflow (r28, simulated, 10 December 2026)
+
+`node scripts/check.mjs queue-sim` runs prototypes/queue-bench's load on
+a runtime's real queue code in Node (scripts/app-fakes.ts), with virtual
+time: each shard delivers one batch at a time and is busy 36.7 ms + 0.133
+ms a message + the handler's time per batch (one object: ~260/s at batch
+10, ~2,000/s at batch 100, ~110/s with the 50 ms handler, as measured on
+production). `OP_RUNTIME=r27` is the runtime before. Same load, sends
+every 50 ms:
+
+| run | r27 p50 / p95 / p99 | r27 width 8 at | r27 drain after sends (10 s steps) | r28 p50 / p95 / p99 | r28 width 8 at | r28 drain |
+|---|---|---|---|---|---|---|
+| q10s, 500/s for 120 s | 0.4 / 29 / 36 s | 30 s | 10 s | 0.2 / 1.0 / 7.4 s | 3 s | 10 s |
+| q10, 2,000/s for 60 s | 13 / 71 / 74 s | 30 s | 80 s | 1.9 / 8.8 / 10.8 s | 2 s | 10 s |
+| q100, 3,000/s for 60 s | 0.1 / 0.4 / 0.9 s | (2) | 10 s | 0.1 / 0.3 / 1.0 s | (2) | 10 s |
+
+The r27 simulation is close to production's curve below (q10: width 2,
+4, 8 at 10, 20, 30 s, 330 / 658 / 1,213 delivered a second there vs 260 /
+716 / 1,176 on production; p95 71 s vs 112 s), lower in the tail
+(production restarts objects for subrequests, starts them cold). With r28
+the queue is at 8 a second or two after the first shard is behind; what
+shard 0 stored meanwhile (~5,000 at q10, 2,000/s, where 8 objects only
+just keep up) is the rest of the tail.
+
+Production on r27 again, 10 December (q10, 2,000/s for 60 s, app
+qcurve4): width 2 / 4 / 8 at 10 / 20 / 30 s, 185 / 525 / 973 delivered a
+second there, p50 24 s, p95 136 s, p99 149 s, ~146 s to drain after the
+sends, 0 refused, $0.42.
 
 ## Shard curve (production, 9 December 2026)
 

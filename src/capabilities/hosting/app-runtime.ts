@@ -74,7 +74,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r27";
+export const RUNTIME_VERSION = "r28";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -2534,10 +2534,13 @@ export const QUEUE_CLASS = "__Queue";
  *  `leaseReserve` of those are free; producers keep a queue's width
  *  `widthCacheMs`; a shard is behind when 2 batches are ready or its
  *  oldest ready message waited `lagMs` past its batch timeout, and says
- *  so to the first object at most every `reportGapMs`; the width doubles
- *  at most every `growGapMs` and halves after `shrinkAfterMs` with no
- *  shard behind. An object out of subrequests delivers nothing more until
- *  it restarts (AppHost restarts it once idle and sets its alarm). */
+ *  so to the first object at most every `reportGapMs`, with what it
+ *  measured; the width goes straight to what the inflow needs (each
+ *  object at its measured rate, `growHeadroom` to spare, the reporter's
+ *  backlog drained within `drainMs`; r28: before, it doubled) at most
+ *  every `growGapMs`, and halves after `shrinkAfterMs` with no shard
+ *  behind. An object out of subrequests delivers nothing more until it
+ *  restarts (AppHost restarts it once idle and sets its alarm). */
 export const QUEUE_LIMITS = {
   messageBytes: 128_000,
   batchMessages: 100,
@@ -2563,8 +2566,12 @@ export const QUEUE_LIMITS = {
   leaseReserve: 50,
   widthCacheMs: 10_000,
   lagMs: 5_000,
+  behindMs: 1_000,
   reportGapMs: 5_000,
   growGapMs: 10_000,
+  growHeadroom: 1.25,
+  drainMs: 20_000,
+  backoffMaxS: 60,
   shrinkAfterMs: 180_000
 } as const;
 
@@ -2598,12 +2605,14 @@ export const QUEUE_LIMITS = {
  * keeps the width (table qmeta); producers (__qSendTo) learn it from shard
  * 0's answers, keep it widthCacheMs and send each batch to a random shard
  * below it. A shard that is behind (2 batches ready, or its oldest ready
- * message lagMs past its batch timeout) for longer than its batch timeout
- * tells shard 0 (grow), which doubles the width when new messages came in
- * meanwhile (more shards only help new messages), at most every
+ * message lagMs past its batch timeout) for longer than behindMs tells
+ * shard 0 (grow) what it measured (messages a second in and delivered, its
+ * backlog), and shard 0 sets the width that inflow needs (__qTarget; r28:
+ * before, the width doubled after a batch timeout) when new messages came
+ * in meanwhile (more shards only help new messages), at most every
  * growGapMs, up to max_concurrency (else defaultShards; at most
- * maxShards), and not while fewer than leaseReserve of the company's busy
- * objects are free (the AppHost says how many with each call). With no
+ * maxShards), keeping leaseReserve of the company's busy objects free (the
+ * AppHost says how many with each call). With no
  * shard behind for shrinkAfterMs, shard 0 halves it: shards past the width
  * get no new messages and deliver what they hold, then sit idle (an idle
  * object costs nothing). Each shard sends its dead letters through the
@@ -2613,11 +2622,14 @@ export const QUEUE_LIMITS = {
  * Out of subrequests (Cloudflare counts them over an instance's life):
  * the batch that ran out isn't an attempt when this instance delivered
  * before (others used them up); in a fresh instance it is a failed
- * attempt (a handler that needs over 1,000 calls per batch reaches
- * max_retries and the dead-letter queue). The instance delivers nothing
- * more: its alarms return at once until it is restarted. The answer says
- * spent: the AppHost restarts the object once idle and sets its alarm
- * (this instance can't: setAlarm is a subrequest).
+ * attempt, retried with a backoff (a handler that needs over 1,000 calls
+ * per batch reaches max_retries and the dead-letter queue); also when its
+ * waitUntil work ran out. The queue's own calls out of them (its next
+ * alarm, shard 0, the dead-letter queue) are a log line, not an error of
+ * the alarm (r28). The instance delivers nothing more: its alarms return
+ * at once until it is restarted. The answer says spent: the AppHost
+ * restarts the object once idle and sets its alarm (this instance can't:
+ * setAlarm is a subrequest).
  */
 const QUEUE_STORE_JS = `const __QL = ${JSON.stringify(QUEUE_LIMITS)};
 const __QC = __QUEUE_CONSUMERS__;
@@ -2677,6 +2689,22 @@ function __qSplit(name) {
 /** The most shards a queue spreads over: its max_concurrency (else defaultShards), at most maxShards */
 function __qMaxWidth(c) {
   return Math.max(1, Math.min(c && c.concurrency ? Number(c.concurrency) : __QL.defaultShards, __QL.maxShards));
+}
+/** The width the inflow needs, from what a behind shard measured
+ *  ({ inflow, rate, backlog }: messages a second that came in and that it
+ *  delivered, and what it holds): producers spread over \`width\` objects,
+ *  so the queue takes inflow * width; each object delivers \`rate\`, of
+ *  which the reporter's backlog needs its share to drain within drainMs
+ *  (at least a quarter of it stays for new messages); growHeadroom to
+ *  spare. Without a measurement (a shard of an older runtime, a handler
+ *  that never ended): double. At most \`max\`. */
+function __qTarget(width, max, info) {
+  const rate = info && typeof info === "object" ? Number(info.rate) : NaN;
+  const inflow = info && typeof info === "object" ? Number(info.inflow) : NaN;
+  if (!(rate > 0) || !(inflow >= 0)) return Math.min(width * 2, max);
+  const backlog = Math.max(Number(info.backlog) || 0, 0);
+  const spare = Math.max(rate - backlog / (__QL.drainMs / 1000), rate / 4);
+  return Math.min(Math.ceil((inflow * width * __QL.growHeadroom) / spare), max);
 }
 class __QueueStore extends __DO {
   /** The queue's name, and this object's shard (0: the queue's first object) */
@@ -2773,10 +2801,11 @@ class __QueueStore extends __DO {
   }
   /** Shard 0, from a shard that is behind (also itself): no shrink for a
    *  while, and when new messages came in meanwhile (more: true) the width
-   *  doubles, at most every growGapMs, up to the consumer's
-   *  max_concurrency (__qMaxWidth), while leaseReserve of the company's
-   *  busy objects are free. The width is the answer. */
-  grow(more) {
+   *  goes to what the inflow needs (__qTarget, from the shard's \`info\`;
+   *  without it: doubled), at most every growGapMs, up to the consumer's
+   *  max_concurrency (__qMaxWidth), keeping leaseReserve of the company's
+   *  busy objects free. The width is the answer. */
+  grow(more, info) {
     if (this.__shard() !== 0) return null;
     const c = this.__consumer();
     if (!c) return null;
@@ -2785,26 +2814,33 @@ class __QueueStore extends __DO {
     m.busyAt = now;
     const max = __qMaxWidth(c);
     if (more === true && m.width < max && now - m.changedAt >= __QL.growGapMs) {
+      let target = __qTarget(m.width, max, info);
+      if (target <= m.width) return m.width;
       // Each busy shard holds one of the company's busy objects: some stay
       // free for the rest of the company (its apps, crons, visitors)
       const host = this.__openpolsia && this.__openpolsia.host;
       const free = host && typeof host.leasesFree === "number" ? host.leasesFree : null;
-      if (free !== null && free < __QL.leaseReserve) {
+      if (free !== null) target = Math.min(target, m.width + free - __QL.leaseReserve);
+      if (target <= m.width) {
         if (!m.held) console.warn("queue " + this.__q() + ": a backlog, but only " + free + " of the company's busy Durable Objects are free: it stays on " + m.width + " object(s) for now.");
         m.held = true;
         return m.width;
       }
       m.held = false;
       const from = m.width;
-      this.__setWidth(Math.min(m.width * 2, max), now);
-      console.log("queue " + this.__q() + ": a backlog for longer than its batch timeout: new messages go to " + m.width + " objects (was " + from + ").");
+      this.__setWidth(target, now);
+      const i = info && typeof info === "object" && Number(info.rate) > 0 ? info : null;
+      const why = i ? " (about " + Math.round(Number(i.inflow) * from) + " messages a second come in; one object delivers about " + Math.round(Number(i.rate)) + ")" : "";
+      console.log("queue " + this.__q() + ": a backlog" + why + ": new messages go to " + m.width + " objects (was " + from + ").");
     }
     return m.width;
   }
   /** After an alarm's rounds: whether this shard is behind (2 batches
    *  ready, or the oldest ready message lagMs past its batch timeout) for
-   *  longer than the batch timeout; then shard 0 hears it (grow), at most
-   *  every reportGapMs, with whether new messages came in meanwhile. */
+   *  longer than behindMs; then shard 0 hears it (grow), at most
+   *  every reportGapMs, with whether new messages came in meanwhile and
+   *  what it measured since it was behind or last said so: messages a
+   *  second in (inflow) and delivered (rate), and its backlog. */
   async __pressure(sql, c) {
     const now = Date.now();
     const r = this.__due(sql, now, 2 * c.batchSize);
@@ -2816,23 +2852,41 @@ class __QueueStore extends __DO {
     if (!this.__behindSince) {
       this.__behindSince = now;
       this.__inflow = 0;
+      this.__handled = 0;
+      this.__windowAt = now;
       return;
     }
-    if (now - this.__behindSince < Math.max(c.timeout * 1000, 1000)) return;
+    // (r28: behindMs, not the batch timeout: what it measured says how
+    // much to grow, and a backlog stored before the queue widened drains
+    // at this one object's rate)
+    if (now - this.__behindSince < __QL.behindMs) return;
     if (this.__reportedAt && now - this.__reportedAt < __QL.reportGapMs) return;
     // Out of subrequests: shard 0 hears it from the restarted instance
     if (this.__shard() !== 0 && this.__openpolsia && this.__openpolsia.spent) return;
     this.__reportedAt = now;
     const more = (this.__inflow || 0) > 0;
+    const secs = Math.max(now - (this.__windowAt || this.__behindSince), 1) / 1000;
+    const info = { inflow: (this.__inflow || 0) / secs, rate: (this.__handled || 0) / secs, backlog: this.__backlog(sql) };
     this.__inflow = 0;
-    if (this.__shard() === 0) return void this.grow(more);
+    this.__handled = 0;
+    this.__windowAt = now;
+    if (this.__shard() === 0) return void this.grow(more, info);
     const b = this.__openpolsia && this.__openpolsia.env && this.__openpolsia.env.__OBJECTS;
     if (!b) return;
     try {
-      await b.call(${JSON.stringify(QUEUE_CLASS)}, this.__q(), "grow", [more]);
+      await b.call(${JSON.stringify(QUEUE_CLASS)}, this.__q(), "grow", [more, info]);
     } catch (e) {
-      console.warn("queue " + this.__label() + ": couldn't tell the queue's first object about its backlog (" + __qText(e).slice(0, 200) + ").");
+      const text = __qText(e);
+      // Out of subrequests: the restarted instance says it again
+      if (__outOfCalls(text)) return void this.__spentNow("telling the queue's first object about its backlog");
+      console.warn("queue " + this.__label() + ": couldn't tell the queue's first object about its backlog (" + text.slice(0, 200) + ").");
     }
+  }
+  /** The messages this shard holds, about (the span of their seqs: no
+   *  rows read for each) */
+  __backlog(sql) {
+    const r = sql.exec("SELECT MIN(seq) AS a, MAX(seq) AS b FROM msg").toArray()[0];
+    return r && r.a !== null && r.a !== undefined ? Number(r.b) - Number(r.a) + 1 : 0;
   }
   /** The consumer's settings (null: none in this app), and whether this
    *  sandbox's code has a handler (this.__handler). */
@@ -2873,9 +2927,15 @@ class __QueueStore extends __DO {
     this.__alarmAt = at;
   }
   /** This instance is out of subrequests: the answer says so (spent), and
-   *  the AppHost restarts it once idle and sets its alarm. */
-  __spentNow() {
+   *  the AppHost restarts it once idle and sets its alarm. \`doing\`: the
+   *  queue's own call that ran out (logged once per instance). */
+  __spentNow(doing) {
+    const first = !(this.__openpolsia && this.__openpolsia.spent) && !this.__spentSaid;
     if (this.__openpolsia) this.__openpolsia.spent = true;
+    if (doing && first) {
+      this.__spentSaid = true;
+      console.warn("queue " + this.__label() + ": this object made its 1,000 subrequests (they add up over its life) while " + doing + "; it restarts in a moment and goes on (no message lost, no attempt counted).");
+    }
   }
   async alarm() {
     this.__alarmAt = null;
@@ -2883,6 +2943,18 @@ class __QueueStore extends __DO {
     // fail, and count once more); the answer says spent, so the AppHost
     // sets the alarm again and restarts it once idle
     if (this.__openpolsia && this.__openpolsia.spent) return;
+    try {
+      await this.__alarm();
+    } catch (e) {
+      // The queue's own calls (its alarm, the first object, the dead-letter
+      // queue) out of subrequests: not an error of the app's (r28; before,
+      // an exception in appLogs and Cloudflare's retry). Messages in a
+      // batch were settled by __deliver already.
+      if (!__outOfCalls(__qText(e))) throw e;
+      this.__spentNow("setting its next alarm");
+    }
+  }
+  async __alarm() {
     // A delivery still runs in this instance (it ends by handlerMs): again later
     if (this.__running) {
       await this.ctx.storage.setAlarm(Date.now() + __QL.busyRetryMs);
@@ -2907,6 +2979,7 @@ class __QueueStore extends __DO {
           // Failed too often already (deliveries that never ended)
           const spent = rows.filter((m) => Number(m.attempts) > c.retries);
           if (spent.length) await this.__deadLetter(c, spent);
+          if (this.__outOfCalls) break;
           const fresh = rows.filter((m) => Number(m.attempts) <= c.retries);
           if (fresh.length) await this.__deliver(c, fresh);
           if (this.__outOfCalls) break;
@@ -2957,6 +3030,8 @@ class __QueueStore extends __DO {
     // The first delivery of this instance: its subrequests are all left
     const freshInstance = !this.__delivered;
     this.__delivered = true;
+    // Messages handled while behind: the rate shard 0 hears (__pressure)
+    this.__handled = (this.__handled || 0) + rows.length;
     this.__x("INSERT OR REPLACE INTO lease (id, seqs, at) VALUES (1, ?, ?)", JSON.stringify(rows.map((m) => Number(m.seq))), Date.now());
     // Durable before the app's code runs: a consumer that crashes the
     // object at once still has its attempt counted (__recover)
@@ -2988,6 +3063,9 @@ class __QueueStore extends __DO {
       retryAll(o) { const delay = __qDelayOf(o); if (!closed && !all) all = { ack: false, delay }; }
     });
     let error = null;
+    // Out of subrequests in the handler or its waitUntil work (r28: also
+    // there; before, a waitUntil's was only an exception and the batch acked)
+    let outOfCalls = false;
     if (items.length) {
       const pending = [];
       const ctx = { waitUntil(p) { pending.push(Promise.resolve(p)); }, passThroughOnException() {}, props: {} };
@@ -2998,9 +3076,16 @@ class __QueueStore extends __DO {
           error = e;
         }
         // Work handed to ctx.waitUntil ends within the delivery; a failure
-        // there is logged (the batch's outcome is the handler's, as on Cloudflare)
+        // there is logged (the batch's outcome is the handler's, as on
+        // Cloudflare), unless it ran out of subrequests: then the batch
+        // failed (the work it needed didn't happen)
         while (pending.length) {
-          for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") { try { __push("exception", "queue " + label + ": waitUntil: " + __qText(r.reason)); } catch (x) {} }
+          for (const r of await Promise.allSettled(pending.splice(0))) {
+            if (r.status !== "rejected") continue;
+            const text = __qText(r.reason);
+            if (__outOfCalls(text)) { if (!error) error = r.reason; continue; }
+            try { __push("exception", "queue " + label + ": waitUntil: " + text); } catch (x) {}
+          }
         }
       })();
       // At most handlerMs: past it the batch counts as failed (what was
@@ -3008,7 +3093,9 @@ class __QueueStore extends __DO {
       const late = await __qDeadline(work, __QL.handlerMs);
       closed = true;
       if (late && !error) error = new Error("the queue handler (with its waitUntil work) didn't finish within " + __QL.handlerMs / 60000 + " minutes: the batch counts as a failed attempt.");
-      if (error) { try { __push("exception", "queue " + label + ": " + __qText(error)); } catch (x) {} }
+      outOfCalls = !!error && __outOfCalls(__qText(error));
+      // (out of subrequests: the line below says it, not an exception)
+      if (error && !outOfCalls) { try { __push("exception", "queue " + label + ": " + __qText(error)); } catch (x) {} }
     }
     const now = Date.now();
     const gone = [], again = [], spent = [...broken];
@@ -3016,23 +3103,28 @@ class __QueueStore extends __DO {
     // The object ran out of subrequests (they add up over an instance's
     // life): when this instance delivered before, other batches may have
     // used them up, so it isn't an attempt (what the handler decided itself
-    // stands); in a fresh instance the batch itself needs too many: a
-    // failed attempt. Either way this instance delivers nothing more
-    const outOfCalls = !!error && __outOfCalls(__qText(error));
+    // stands; the rest runs again once it restarted); in a fresh instance
+    // the batch itself needs too many: a failed attempt, retried with a
+    // backoff (retry_delay, else 2, 4, 8 ... seconds, at most backoffMaxS)
+    // up to max_retries, then the dead-letter queue. Either way this
+    // instance delivers nothing more
     let skip = false;
     if (outOfCalls) {
       this.__outOfCalls = true;
       this.__spentNow();
       skip = !freshInstance;
       if (skip) console.warn("queue " + label + ": this object made its 1,000 subrequests (they add up over its life), so the batch isn't counted as an attempt; it restarts and the batch runs again.");
-      else console.error("queue " + label + ": the queue handler ran out of subrequests in a fresh object (at most 1,000 per object): the batch counts as a failed attempt. Make fewer calls per batch (a smaller max_batch_size).");
+      else console.error("queue " + label + ": the queue handler ran out of subrequests in a fresh object (at most 1,000 per object): the batch counts as a failed attempt (retried up to max_retries " + c.retries + ", then " + (c.dlq ? "the dead-letter queue " + c.dlq : "deleted") + "). Make fewer calls per batch (a smaller max_batch_size).");
     }
     for (const { row, seq } of items) {
       if (skip && !decided.has(seq) && !all) continue;
       const d = decided.get(seq) || all || (error ? { ack: false, delay: null } : { ack: true });
       if (d.ack) gone.push(seq);
       else if (Number(row.attempts) + 1 > c.retries) spent.push(row);
-      else again.push([now + (d.delay !== null && d.delay !== undefined ? d.delay : c.retryDelay || 0) * 1000, seq]);
+      else {
+        const backoff = outOfCalls && !c.retryDelay ? Math.min(2 ** (Number(row.attempts) + 1), __QL.backoffMaxS) : c.retryDelay || 0;
+        again.push([now + (d.delay !== null && d.delay !== undefined ? d.delay : backoff) * 1000, seq]);
+      }
     }
     this.ctx.storage.transactionSync(() => {
       for (const s of gone) this.__x("DELETE FROM msg WHERE seq = ?", s);
@@ -3049,20 +3141,34 @@ class __QueueStore extends __DO {
     const tries = c.retries + 1;
     if (c.dlq) {
       const b = this.__openpolsia && this.__openpolsia.env && this.__openpolsia.env.__OBJECTS;
+      let done = 0;
       try {
         if (!b) throw new Error("no binding");
         for (let i = 0; i < rows.length; i += __QL.batchMessages) {
-          const part = rows.slice(i, i + __QL.batchMessages).map((m) => ({ body: m.body === null || m.body === undefined ? "" : m.body, type: String(m.type), delay: 0, at: Number(m.enqueued_at) }));
-          await __qSendTo(b, c.dlq, part);
+          const part = rows.slice(i, i + __QL.batchMessages);
+          await __qSendTo(b, c.dlq, part.map((m) => ({ body: m.body === null || m.body === undefined ? "" : m.body, type: String(m.type), delay: 0, at: Number(m.enqueued_at) })));
+          // Taken: gone from here (a failure after this part doesn't send it twice)
+          this.ctx.storage.transactionSync(() => { for (const m of part) this.__x("DELETE FROM msg WHERE seq = ?", Number(m.seq)); });
+          done += part.length;
         }
       } catch (e) {
-        console.error("queue " + name + ": " + rows.length + " message(s) failed " + tries + " time(s), but the dead-letter queue " + c.dlq + " didn't take them (" + __qText(e).slice(0, 300) + "); trying again in " + __QL.deadLetterWaitMs / 60000 + " minutes.");
-        const at = Date.now() + __QL.deadLetterWaitMs;
-        this.ctx.storage.transactionSync(() => { for (const s of seqs) this.__x("UPDATE msg SET visible_at = ? WHERE seq = ?", at, s); });
+        const text = __qText(e);
+        const left = seqs.slice(done);
+        // Out of subrequests: they stay ready, and the restarted instance
+        // sends them; else they wait deadLetterWaitMs. Either way they go
+        // to the dead-letter queue then, not to the handler once more
+        const oc = __outOfCalls(text);
+        const at = oc ? Date.now() : Date.now() + __QL.deadLetterWaitMs;
+        this.ctx.storage.transactionSync(() => { for (const s of left) this.__x("UPDATE msg SET attempts = MAX(attempts, ?), visible_at = ? WHERE seq = ?", tries, at, s); });
+        if (oc) {
+          this.__outOfCalls = true;
+          this.__spentNow("sending " + left.length + " message(s) to the dead-letter queue " + c.dlq);
+          return;
+        }
+        console.error("queue " + name + ": " + left.length + " message(s) failed " + tries + " time(s), but the dead-letter queue " + c.dlq + " didn't take them (" + text.slice(0, 300) + "); trying again in " + __QL.deadLetterWaitMs / 60000 + " minutes.");
         return;
       }
-    }
-    this.ctx.storage.transactionSync(() => { for (const s of seqs) this.__x("DELETE FROM msg WHERE seq = ?", s); });
+    } else this.ctx.storage.transactionSync(() => { for (const s of seqs) this.__x("DELETE FROM msg WHERE seq = ?", s); });
     console.warn("queue " + name + ": " + rows.length + " message(s) failed " + tries + " time(s) (max_retries " + c.retries + ")" + (c.dlq ? " and went to the dead-letter queue " + c.dlq + "." : " and were deleted (no dead_letter_queue)."));
   }
 }

@@ -19,6 +19,7 @@ const TESTS = {
   "call-app": ["call-app-test"], // callApp (app-call.ts): the agent's proof (forged, stripped, another company, app or env, expired), allowed(), the caller's team, the POST rule, the tool's caps, limits and untrusted wrapping; also in app-auth
   "app-build": ["app-build-test"], // TypeScript and npm packages in worker apps (app-build.ts), esm.sh faked; OP_LIVE_NPM=1 adds the real esm.sh
   "app-build-survey": ["app-build-survey"], // not a check: deployApp over a folder of worker repos (OP_SURVEY_DIR), a table of what fails and why
+  "queue-sim": ["queue-sim"], // not a check: the queue shard curve of prototypes/queue-bench simulated on a runtime's queue code (OP_RUNTIME, OP_Q, OP_RATE, OP_SECS)
   "app-wrangler": ["app-wrangler-test", "app-bindings-test", "app-d1-test", "app-queues-test", "do-import-test"], // a Cloudflare Worker repo as it is: wrangler assets, Durable Object bindings, vars, "redirect", IndexNow and the own domain; app-bindings-test: KV namespaces, R2 buckets on env.FILES, cron triggers; app-d1-test: D1 databases (the D1 API on one SQLite per binding) and importAppData from "d1"; app-queues-test: queues (producers, consumers, retries, the dead-letter queue); do-import-test: the move kit on the old worker, Durable Object data and secrets moved here
   "app-queues": ["app-queues-test"], // also in app-wrangler
   "app-bindings": ["app-bindings-test"], // KV, R2, wrangler crons, importAppData pages and bulk jobs; also in app-wrangler

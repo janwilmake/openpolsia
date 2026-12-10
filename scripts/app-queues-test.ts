@@ -7,9 +7,12 @@
 // max_retries to the dead-letter queue (and dropped without one), a
 // delivery that never ended, 4 days' retention, no queue handler, the
 // object limits and metering; an object out of subrequests (not counted
-// after earlier deliveries, counted in a fresh object, nothing delivered
-// until it restarts, restarted only when idle, its alarm set again); shards: a queue's width grows under a backlog (at
-// most 8, not while few busy objects are free) and shrinks when drained,
+// after earlier deliveries, counted in a fresh object with a backoff, a
+// waitUntil's too, nothing delivered until it restarts, restarted only when
+// idle, its alarm set again; the queue's own calls out of them a log line,
+// not an exception); shards: a queue's width goes at once to what the
+// measured inflow needs under a backlog (at most 8, not while few busy
+// objects are free) and shrinks when drained,
 // nothing is lost across a shrink, a send is stored once, dead letters
 // from a shard, no rollback to a runtime before shards while they hold
 // messages, deleting the app takes every shard, and a queue stored before
@@ -131,6 +134,7 @@ export default {
       if (mode === "retryAll") batch.retryAll();
       if (mode === "ackAll") batch.ackAll();
       if (mode === "later") ctx.waitUntil(Promise.reject(new Error("late work failed")));
+      if (mode === "laterSpent") ctx.waitUntil(Promise.reject(new Error("Too many subrequests by single Worker invocation.")));
       if (mode === "hang") await new Promise(() => {});
       // As Cloudflare says it when an object made 1,000 subrequests (once;
       // heavy: every time, a batch that needs more than 1,000)
@@ -695,21 +699,101 @@ await test("a batch that needs more than 1,000 subrequests: an object out of the
     h.end();
     assert.deepEqual(t.c.facets.aborted, [`demo:preview:${QUEUE_CLASS}:jobs`]);
     // A fresh object runs out too: an attempt each time (restarted after each)
-    for (const n of [1, 2]) {
-      later(2100);
+    // (no retry_delay: back after 2, then 4 seconds, then its batch timeout)
+    let wait = 2100;
+    for (const [n, backoff] of [[1, 2000], [2, 4000]]) {
+      later(wait);
       await t.fire();
-      assert.equal(t.rows()[0].attempts, n);
+      const r = t.rows()[0];
+      assert.equal(r.attempts, n);
+      const left = r.visible_at - Date.now();
+      assert.ok(left > backoff - 1000 && left <= backoff, `back after ${backoff} ms: ${left}`);
+      wait = backoff + 2100;
     }
-    later(2100);
+    later(wait);
     await t.fire();
     assert.equal(t.rows().length, 0);
     assert.equal(t.rows("jobs-dlq").length, 1, "max_retries 2: to the dead-letter queue");
     assert.equal(await heavy(), 4);
     const lines = await t.logs();
-    assert.ok(lines.some((l) => /queue jobs: the queue handler ran out of subrequests in a fresh object .* counts as a failed attempt/.test(l)), lines.join("\n"));
+    assert.ok(lines.some((l) => /queue jobs: the queue handler ran out of subrequests in a fresh object .* counts as a failed attempt \(retried up to max_retries 2, then the dead-letter queue jobs-dlq\)/.test(l)), lines.join("\n"));
+    assert.ok(!lines.some((l) => /Too many subrequests/.test(l)), "a clear line, not Cloudflare's error as an exception");
     assert.ok(lines.some((l) => /queue jobs: 1 message\(s\) failed 3 time\(s\) .*dead-letter queue jobs-dlq/.test(l)), lines.join("\n"));
   } finally {
     t.cleanup();
+  }
+});
+
+const OUT_OF_CALLS = "Too many subrequests by single Worker invocation. To configure this limit, refer to https://developers.cloudflare.com/workers/wrangler/configuration/#limits";
+
+await test("the queue's own calls out of subrequests (its next alarm, the dead-letter queue): a clear line and no exception (the alarm doesn't fail), nothing lost, no attempt counted; the AppHost sets the alarm and restarts it. A waitUntil out of them fails the batch (it was acked)", async () => {
+  const t = await deployed();
+  try {
+    // 3 to deliver now, one for later: the alarm is set after the batch
+    await t.req("/batch?n=3");
+    await t.req("/send?body={}&delay=60");
+    later(2100);
+    const h = hostOf(t);
+    const alarmOp = h.alarmOp;
+    h.alarmOp = async () => {
+      throw new Error(OUT_OF_CALLS);
+    };
+    t.c.facets.aborted.length = 0;
+    await hostAlarm(t).deleteAlarm();
+    await t.fire();
+    h.alarmOp = alarmOp;
+    assert.deepEqual(t.rows().map((r) => r.attempts), [0], "the batch went; the later one waits, not attempted");
+    const at = await t.alarmOf("jobs");
+    assert.ok(at !== null && at <= Date.now() + HOST_LIMITS.spentAlarmMs, "the AppHost set the alarm");
+    await t.c.hosts.settle();
+    assert.deepEqual(t.c.facets.aborted, [`demo:preview:${QUEUE_CLASS}:jobs`], "restarted once idle");
+    let lines = await t.logs();
+    assert.ok(lines.some((l) => /queue jobs: this object made its 1,000 subrequests \(they add up over its life\) while setting its next alarm; it restarts in a moment and goes on/.test(l)), lines.join("\n"));
+    assert.ok(!lines.some((l) => /Too many subrequests/.test(l)), "no exception: " + lines.join("\n"));
+    // A waitUntil out of subrequests: the batch failed (a fresh object: an attempt)
+    later(HOST_LIMITS.spentAlarmMs);
+    await t.req('/send?body={"mode":"laterSpent","k":"w"}');
+    later(2100);
+    await t.fire();
+    const w = t.rows().find((r) => r.attempts > 0);
+    assert.ok(w, "retried, not acked");
+    lines = await t.logs();
+    assert.ok(lines.some((l) => /queue jobs: the queue handler ran out of subrequests in a fresh object/.test(l)), lines.join("\n"));
+    assert.ok(!lines.some((l) => /Too many subrequests/.test(l)), "no exception: " + lines.join("\n"));
+  } finally {
+    t.cleanup();
+  }
+  // The dead-letter queue's send out of subrequests: they stay, ready, and go once it restarted
+  const t2 = await deployed();
+  try {
+    await t2.callQueue("jobs-dlq", "send", [[{ body: "first", type: "text", delay: 0 }]]);
+    await t2.req('/send?body={"mode":"throw","k":"d"}');
+    for (let i = 0; i < 2; i++) {
+      later(2100);
+      await t2.fire();
+    }
+    const d = hostOf(t2, "jobs-dlq");
+    const call = d.call;
+    d.call = async () => {
+      throw new Error(OUT_OF_CALLS);
+    };
+    later(2100);
+    await t2.fire();
+    d.call = call;
+    assert.deepEqual(t2.rows().map((r) => r.attempts), [3], "failed 3 times; still here");
+    assert.equal(t2.rows("jobs-dlq").length, 1);
+    let lines = await t2.logs();
+    assert.ok(lines.some((l) => /queue jobs: this object made its 1,000 subrequests .* while sending 1 message\(s\) to the dead-letter queue jobs-dlq/.test(l)), lines.join("\n"));
+    assert.ok(!lines.some((l) => /didn't take them/.test(l)), "not the 5 minutes' wait of a refusal");
+    await t2.c.hosts.settle();
+    later(HOST_LIMITS.spentAlarmMs);
+    await t2.fire();
+    assert.equal(t2.rows().length, 0);
+    assert.equal(t2.rows("jobs-dlq").length, 2, "sent once it restarted");
+    lines = await t2.logs();
+    assert.ok(lines.some((l) => /queue jobs: 1 message\(s\) failed 3 time\(s\) .*dead-letter queue jobs-dlq/.test(l)), lines.join("\n"));
+  } finally {
+    t2.cleanup();
   }
 });
 
@@ -743,28 +827,38 @@ const drain = async (t: Awaited<ReturnType<typeof deployed>>, shards: string[]) 
   }
 };
 
-await test("shards: a backlog for longer than the batch timeout, while new messages come in, doubles the width (at most every 10 s, up to max_concurrency); producers learn it within 10 s and spread over the shards; drained for 3 minutes, it halves", async () => {
-  const t = await deployed();
+await test("shards: behind for over a second while new messages come in, a shard says what it measured and the width goes at once to what that inflow needs (at most every 10 s, up to max_concurrency); producers learn it within 10 s and spread over the shards; drained for 3 minutes, it halves", async () => {
+  const t0 = await deployed();
   try {
     // 100 at once: 30 delivered per alarm (10 rounds of 3), 70 left: behind
-    await t.req("/batch?n=100");
-    await t.fire();
-    assert.equal(widthOf(t), 1);
+    await t0.req("/batch?n=100");
+    await t0.fire();
+    assert.equal(widthOf(t0), 1);
     // A backlog alone doesn't grow it (more objects only help new messages)
-    later(2100);
-    await t.fire();
-    assert.equal(widthOf(t), 1, "no new messages: no growth");
+    later(1100);
+    await t0.fire();
+    assert.equal(widthOf(t0), 1, "no new messages: no growth");
+    // 100 more in 5 s (20 a second) while it delivered 30 (6 a second), with
+    // 110 to drain: straight to the most (8), not doubled
     later(QUEUE_LIMITS.reportGapMs);
-    await t.req("/batch?n=10");
-    await t.fire();
-    assert.equal(widthOf(t), 2, "behind for longer than 2 s, with new messages: doubled");
-    assert.ok((await t.logs()).some((l) => /queue jobs: a backlog for longer than its batch timeout: new messages go to 2 objects \(was 1\)/.test(l)));
-    // Shard 0 doubles at most every growGapMs, up to maxShards
-    assert.equal(await t.callQueue("jobs", "grow", [true]), 2, "within 10 s of the last change");
+    await t0.req("/batch?n=100");
+    await t0.fire();
+    assert.equal(widthOf(t0), 8);
+    assert.ok((await t0.logs()).some((l) => /queue jobs: a backlog \(about 20 messages a second come in; one object delivers about 6\): new messages go to 8 objects \(was 1\)/.test(l)));
+  } finally {
+    t0.cleanup();
+  }
+  const t = await deployed();
+  try {
+    await t.req("/send?body={}");
+    // 300 a second come in, one object delivers 100: 4 objects (25% to spare)
+    assert.equal(await t.callQueue("jobs", "grow", [true, { inflow: 300, rate: 100, backlog: 0 }]), 4);
+    assert.ok((await t.logs()).some((l) => /queue jobs: a backlog \(about 300 messages a second come in; one object delivers about 100\): new messages go to 4 objects \(was 1\)/.test(l)));
+    assert.equal(await t.callQueue("jobs", "grow", [true, { inflow: 900, rate: 100, backlog: 0 }]), 4, "within 10 s of the last change");
     later(QUEUE_LIMITS.growGapMs);
-    assert.equal(await t.callQueue("jobs", "grow", [true]), 4);
-    later(QUEUE_LIMITS.growGapMs);
-    assert.equal(await t.callQueue("jobs", "grow", [false]), 4, "behind, but nothing new: no growth");
+    // Per shard: 70 of 4 objects' 280 a second (350 with the headroom: 4 objects)
+    assert.equal(await t.callQueue("jobs", "grow", [true, { inflow: 70, rate: 100, backlog: 0 }]), 4, "enough objects: no growth");
+    assert.equal(await t.callQueue("jobs", "grow", [false, { inflow: 900, rate: 100, backlog: 0 }]), 4, "behind, but nothing new: no growth");
     assert.equal(await t.callQueue("jobs#1", "grow", [true]), null, "only shard 0 keeps the width");
     // Producers keep the width 10 s: then one send asks shard 0, the next ones spread
     assert.equal(t.rows("jobs#3").length, 0);
@@ -777,7 +871,7 @@ await test("shards: a backlog for longer than the batch timeout, while new messa
     // Each shard delivers on its own; batch.queue is the queue's name
     await drain(t, ["jobs", "jobs#1", "jobs#2", "jobs#3"]);
     const seen = (await t.req("/seen")).json;
-    assert.equal(seen.length, 124);
+    assert.equal(seen.length, 15);
     assert.ok(seen.every((s: any) => s.q === "jobs"));
     // Shards are the app's objects, named jobs#<n>
     const objs = ([...t.c.sql.exec("SELECT name FROM app_object WHERE app = 'demo' AND cls = ? ORDER BY name", QUEUE_CLASS)] as any[]).map((o) => o.name);
@@ -799,7 +893,7 @@ await test("shards: a backlog for longer than the batch timeout, while new messa
     assert.equal(t2.out.error, undefined, t2.out.error);
     assert.match(t2.out.config.queues.join(" "), /jobs: .*spread over up to 2 \(jobs, jobs#1, jobs#2, \.\.\.\)/);
     await t2.req("/send?body={}");
-    assert.equal(await t2.callQueue("jobs", "grow", [true]), 2);
+    assert.equal(await t2.callQueue("jobs", "grow", [true, { inflow: 1000, rate: 100, backlog: 0 }]), 2, "max_concurrency 2");
     later(QUEUE_LIMITS.growGapMs);
     assert.equal(await t2.callQueue("jobs", "grow", [true]), 2, "max_concurrency 2");
   } finally {
@@ -893,7 +987,7 @@ await test("shards: deleting the app deletes every shard of its queues", async (
   }
 });
 
-await test("shards: at most 8 objects without max_concurrency; no growth while fewer than 50 of the company's 200 busy objects are free", async () => {
+await test("shards: at most 8 objects without max_concurrency; a shard that measured nothing (an older runtime's) doubles it; a backlog to drain asks for more; no growth while fewer than 50 of the company's 200 busy objects are free, and a jump keeps 50 free", async () => {
   const t = await deployed();
   try {
     await t.req("/send?body={}");
@@ -905,6 +999,26 @@ await test("shards: at most 8 objects without max_concurrency; no growth while f
     assert.deepEqual(ws, [2, 4, 8, 8]);
   } finally {
     t.cleanup();
+  }
+  // 100 in, 100 out a second: 2 objects; 1,000 to drain within 20 s takes
+  // half of one object's rate: 3
+  for (const [backlog, width] of [[0, 2], [1000, 3]]) {
+    const tb = await deployed();
+    try {
+      await tb.req("/send?body={}");
+      assert.equal(await tb.callQueue("jobs", "grow", [true, { inflow: 100, rate: 100, backlog }]), width, `backlog ${backlog}`);
+    } finally {
+      tb.cleanup();
+    }
+  }
+  const t3 = await deployed();
+  try {
+    t3.c.apps.busyObjectsMax = 53;
+    await t3.req("/send?body={}");
+    const w = (await t3.callQueue("jobs", "grow", [true, { inflow: 1000, rate: 100, backlog: 0 }])) as number;
+    assert.ok(w > 1 && w < 4, `grew, keeping 50 of 53 free: ${w}`);
+  } finally {
+    t3.cleanup();
   }
   const t2 = await deployed();
   try {
