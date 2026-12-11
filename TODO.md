@@ -105,7 +105,7 @@ Goals: 10 WAF two weeks running by 31 Dec 2026; 10 paying companies and a first 
 - Jan, when there's time: **AI recommendation tracker**: repo secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PERPLEXITY_API_KEY`; Settings → Actions → "Allow GitHub Actions to create and approve pull requests". The scheduled run fails until then.
 - Jan, when there's time: **Newsletter**: optional Turnstile widget (`TURNSTILE_SITE_KEY`, secret `TURNSTILE_SECRET_KEY`); check 20,000 emails a day fits the Resend plan.
 - Jan, when there's time: **Frontier models in apps**: optional daily spend cap on the gateway; top up the AI Gateway credits before they run out.
-- [ ] Streaming, tools and images on Claude, GPT and Gemini: not run on the real gateway yet (the credits are on the other account). After the deploy: `scripts/ai-smoke` on a test company, per model; compare `ai_gateway_cost`. (Claude, S)
+- [ ] Jan: give the platform's gateway token **AI Gateway Read** (Cloudflare account 411e…). Without it our AI cost can't be compared with the gateway's (`ai_gateway_cost` says skipped), and a Claude answer a visitor leaves halfway is charged without its hidden thinking.
 - Jan, when there's time: **Agent trial**: decide worker apps for trials and a fourth tier ([agent-first-trial.md](research/agent-first-trial.md)). File the Public Suffix List entry ([psl-submission.md](research/psl-submission.md)).
 - Jan, when there's time: **Phone assistants** ([phone-assistants.md](research/phone-assistants.md)): a Poke Kitchen recipe; ask Pally to recognise Firmkit by name.
 - Jan, when there's time: **Stripe**: ask for Stripe Provisioning (hosting) and a Stripe Directory profile.
