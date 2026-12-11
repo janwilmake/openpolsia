@@ -165,7 +165,7 @@ export interface HostControl {
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
-  appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number; free?: number } | { error: string }>;
+  appObjectLease(app: string, env: AppEnv, cls: string, name: string, alarm?: boolean): Promise<{ ok: true; ms: number; free?: number } | { error: string; retryMs?: number }>;
   appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
 }
 
@@ -344,6 +344,8 @@ export class AppHost extends DurableObject<Env> {
    *  only while enough are free) */
   private leaseUntil = 0;
   private leasesFree: number | null = null;
+  /** How long a refused alarm waits */
+  private leaseRetryMs = 60_000;
   private leasing: Promise<string | null> | null = null;
   /** This object's id is in D1 (app_host_object), checked once per instance */
   private mapped = false;
@@ -546,9 +548,11 @@ export class AppHost extends DurableObject<Env> {
       await this.host.storage.setAlarm(this.frozenUntil! + 1000);
       return;
     }
-    // Too many of the company's objects busy: the alarm comes back in a minute
-    if (await this.lease(spec)) {
-      await this.host.storage.setAlarm(Date.now() + 60_000);
+    // Too many of the company's objects busy: the alarm comes back in a
+    // minute, or when its turn comes (more of them wait)
+    this.leaseRetryMs = 60_000;
+    if (await this.lease(spec, true)) {
+      await this.host.storage.setAlarm(Date.now() + this.leaseRetryMs);
       return;
     }
     // A facet out of subrequests that couldn't restart yet: now, when idle
@@ -917,13 +921,16 @@ export class AppHost extends DurableObject<Env> {
    *  outside the sandbox): kept a few seconds and renewed while this object
    *  is used. The refusal's text, or null. When the company DO can't be
    *  asked, the object goes on (the budget still counts it). */
-  private lease(spec: HostSpec): Promise<string | null> {
+  private lease(spec: HostSpec, alarm = false): Promise<string | null> {
     if (Date.now() < this.leaseUntil - HOST_LIMITS.leaseRenewMs) return Promise.resolve(null);
     if (!this.leasing) {
       this.leasing = this.control(spec.companyId)
-        .appObjectLease(spec.app, spec.env, spec.cls, spec.name)
+        .appObjectLease(spec.app, spec.env, spec.cls, spec.name, alarm)
         .then((r) => {
-          if ("error" in r) return r.error;
+          if ("error" in r) {
+            this.leaseRetryMs = Math.max(60_000, Number(r.retryMs) || 0);
+            return r.error;
+          }
           this.leaseUntil = Date.now() + r.ms;
           this.leasesFree = typeof r.free === "number" ? r.free : null;
           return null;

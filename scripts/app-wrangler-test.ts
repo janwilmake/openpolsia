@@ -395,6 +395,39 @@ await test("deploy refuses: a binding to a class the entry doesn't export, env n
   }
 });
 
+await test("a jurisdiction is never ignored: deploy refuses it on D1 and R2, notes jurisdiction() in the code, and the call throws when it asks for a region", async () => {
+  const bad = async (files: Files) => (await deployed(files)).out.error as string;
+  const plain = 'export default { fetch: () => new Response("x") };';
+  assert.match(await bad({ "index.js": plain, "wrangler.toml": 'main = "index.js"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "x"\njurisdiction = "eu"' }), /D1 database DB in wrangler\.toml asks for jurisdiction "eu".*can't keep data in one region yet/);
+  assert.match(await bad({ "index.js": plain, "wrangler.json": '{"main": "index.js", "r2_buckets": [{"binding": "MEDIA", "bucket_name": "media", "jurisdiction": "eu"}]}' }), /R2 bucket MEDIA in wrangler\.json asks for jurisdiction "eu"/);
+  const t = await deployed({
+    "index.js": DO_APP.replace('if (url.pathname === "/fetch")', `if (url.pathname === "/eu" || url.pathname === "/euid" || url.pathname === "/none") {
+      try {
+        if (url.pathname === "/euid") env.COUNTER.newUniqueId({ jurisdiction: "eu" });
+        const ns = url.pathname === "/eu" ? env.COUNTER.jurisdiction("eu") : env.COUNTER.jurisdiction(undefined);
+        return Response.json({ n: await ns.get(ns.idFromName("j")).add(1) });
+      } catch (e) { return Response.json({ error: String(e.message) }); }
+    }
+    if (url.pathname === "/fetch")`),
+    "openpolsia.json": '{"objects": {"COUNTER": "Counter"}}'
+  });
+  try {
+    assert.equal(t.out.error, undefined, t.out.error);
+    assert.match(JSON.stringify(t.out), /calls jurisdiction\(\) on Durable Objects/);
+    assert.match(JSON.parse((await t.get("/eu")).text).error, /can't keep Durable Objects in one region yet/);
+    assert.match(JSON.parse((await t.get("/euid")).text).error, /can't keep Durable Objects in one region yet/);
+    assert.equal(JSON.parse((await t.get("/none")).text).n, 1, "no region asked: the first write, so the refused calls stored nothing");
+  } finally {
+    t.c.cleanup();
+  }
+  const quiet = await deployed({ "index.js": DO_APP, "openpolsia.json": '{"objects": {"COUNTER": "Counter"}}' });
+  try {
+    assert.ok(!/jurisdiction/.test(JSON.stringify(quiet.out)), "no note without the call");
+  } finally {
+    quiet.c.cleanup();
+  }
+});
+
 // ---------- Redirects ----------
 
 await test('"redirect": an app with only openpolsia.json sends every request on (301 for GET, 308 otherwise), path and query kept; never to its own host', async () => {

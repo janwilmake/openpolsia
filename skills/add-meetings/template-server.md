@@ -10,8 +10,9 @@ Part of the meet app template (SKILL.md of this skill): apps/meet/index.js, copi
 // meeting of the company at /r/<meeting id> (the booking app makes one per
 // booking). Hosts sign in (config.js hosts) and let guests in from the
 // waiting room. Recording is off until a host starts it; while it records,
-// everyone sees it and anyone in the call can stop it. Transcription and
-// the summary go with the recording: on when it starts, off when it stops.
+// everyone sees it and anyone in the call can stop it. The platform writes
+// out the recording itself, so the transcript and the summary hold only what
+// was said while it recorded, nothing from before.
 // After a recorded call the platform writes the notes (notes: true).
 import { DurableObject } from "cloudflare:workers";
 import { handleAuth, getUser } from "./__openpolsia.js";
@@ -262,7 +263,8 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
           if (!here) console.log(`recording ${meetingId}: nobody known in the call, stopped on a ticket alone`);
           if (here && !(who && here.has(who.custom_id))) return json({ error: TEXT.inCallOnly }, 403);
         }
-        // Transcription off first: nothing more is transcribed, whatever happens next
+        // What was recorded until now is written out; a next recording only
+        // when a host starts it
         await this.env.MEET.updateMeeting(meetingId, { transcribe_on_end: false, summarize_on_end: false });
         const active = await this.activeRecording(meetingId);
         if (active) await this.env.MEET.stopRecording(active.id);

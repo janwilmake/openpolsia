@@ -432,6 +432,12 @@ await test("busy objects: at most busyObjectsMax of a company's objects at once 
     const refused = c.apps.objectLease("a", "production", "Room", "r3", t0 + 1000);
     assert.match(String((refused as any).error), /2 Durable Objects busy at once/);
     assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r3", t0 + 5500), "r2's place ran out");
+    // Alarms that find no place come back one after another, as fast as
+    // places come free (2 in 5 seconds here), not all a minute later
+    const turns = Array.from({ length: 1000 }, (_, i) => (c.apps.objectLease("a", "production", "Room", "a" + i, t0 + 5500, true) as any).retryMs);
+    assert.equal(turns[0], 60_000);
+    assert.equal(turns[999], 60_000 + 999 * 2500);
+    assert.equal((c.apps.objectLease("a", "production", "Room", "v", t0 + 5500) as any).retryMs, undefined, "a visitor takes no turn");
   } finally {
     c.cleanup();
   }

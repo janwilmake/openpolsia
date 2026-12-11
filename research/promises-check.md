@@ -36,7 +36,7 @@
 | Backups gone within ~30 days | privacy | **Can't check in code** (Cloudflare's point-in-time recovery; Resend, Stripe, Twilio keep their own) | – |
 | Rights requests within a month | privacy | **Backed** for access, portability and erasure (self-serve); correction and objection by email | `account.ts` |
 | Sub-processors list | privacy | **Partly**: Twilio (phone, live for paid companies) is missing; Cloudflare's calls/recordings (RealtimeKit) and Turnstile not named; ad networks not yet (ads gated to Firmkit) | `phone.ts`, `meet.ts`, `src/capabilities/ads/` |
-| Breach notice | – | **No promise** on either page | – |
+| Breach notice | privacy "Your rights" | **Promised** since 11 Dec; the steps: [breach-runbook.md](breach-runbook.md) | – |
 | Founder's pages: withdraw consent "by replying unsubscribe" | legal.md | **Partly → fixed** in the recipe: "the unsubscribe link in our emails, or by emailing" | `skills/launch/legal.md` |
 | Founder's pages: OpenPolsia uses "Cloudflare and Resend" | legal.md | **Partly → fixed** in the recipe: adds Google sign-in, AI providers, Twilio, calls, from each app's openpolsia.json | `skills/launch/legal.md` |
 
@@ -64,7 +64,6 @@ Privacy page:
 - "Copies in our providers' backups disappear within about 30 days." → "Copies in our database backups disappear within about 30 days. Resend, Stripe and Twilio keep what passed through them under their own retention rules."
 - Cookies, add: "and a few short-lived cookies needed for single steps (repo access, colleague invites, preview checks), each at most a day."
 - New under "How long we keep it": "Notices about your contract: a log of each one we emailed you (the address, when, whether it arrived) and which version of the terms you accepted, as long as your account exists." (the notice mailer, [notice-mailer.md](notice-mailer.md))
-- New: "If a breach of your data is likely to put you at risk, we tell you without undue delay, and the Dutch authority within 72 hours where the law requires it."
 - New under "What we store": "Social accounts: the accounts you connect, their name, id and access tokens (encrypted), and the posts sent through them." and "Phone: numbers, calls and texts of companies that use phone, and the business and representative details a country's numbers require."
 
 Terms:

@@ -44,6 +44,7 @@
 //   (app-browser.ts), Browser Rendering's own measure of each render
 //   (X-Browser-Ms-Used).
 // - meet_minutes, meet_recording_minutes, meet_transcript_minutes,
+//   meet_transcribed_minutes, meet_transcribed_other_minutes,
 //   meet_caption_minutes: calls in apps (env.MEET, meet-events.ts), from
 //   RealtimeKit's signed webhooks: each person's minutes when they leave,
 //   a recording's minutes when it is uploaded.
@@ -92,6 +93,8 @@ export const USAGE_METRICS = {
   meet_minutes: "Call minutes (per person)",
   meet_recording_minutes: "Call recording minutes",
   meet_transcript_minutes: "Call transcription (minutes per person)",
+  meet_transcribed_minutes: "Call transcription (recorded minutes)",
+  meet_transcribed_other_minutes: "Call transcription, other languages (recorded minutes)",
   meet_caption_minutes: "Live captions in calls (minutes per person)"
 } as const;
 export type UsageMetric = keyof typeof USAGE_METRICS;
@@ -162,13 +165,21 @@ export const MEET_MARKUP_BPS = 1000;
 /** RealtimeKit's list prices per minute (USD), before the mark-up
  *  (https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/):
  *  a participant minute $0.002 (audio and video); a recording minute
- *  $0.010; post-meeting transcription runs Whisper on Workers AI ($0.0005
- *  per audio minute, per person) and the summary: $0.001; live captions
- *  run Nova-3 over WebSocket ($0.0092 per audio minute): $0.01. */
-export const MEET_LIST_PRICES = { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_caption_minutes: 0.01 } as const;
+ *  $0.010; live captions run Nova-3 over WebSocket ($0.0092 per audio
+ *  minute): $0.01. Transcription is ours (meet-transcribe.ts):
+ *  - meet_transcript_minutes, recordings that started before the notice's
+ *    date (pricing.ts pricingV3BillingStart): $0.001 per recorded minute
+ *    and person, what RealtimeKit charged for it;
+ *  - from that date on, what the model that wrote it costs us per recorded
+ *    minute, however many people: meet_transcribed_minutes $0.0052
+ *    (Nova-3), meet_transcribed_other_minutes $0.00051 (Whisper, for the
+ *    languages Nova-3 doesn't know)
+ *    (https://developers.cloudflare.com/workers-ai/platform/pricing/). */
+export const MEET_LIST_PRICES = { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_transcribed_minutes: 0.0052, meet_transcribed_other_minutes: 0.00051, meet_caption_minutes: 0.01 } as const;
 
-/** A call price with the mark-up (USD per unit), exact to the micro-dollar. */
-const meetPrice = (usd: number): number => Math.round((usd * 1e6 * (10_000 + MEET_MARKUP_BPS)) / 10_000) / 1e6;
+/** A call price with the mark-up (USD per unit), in hundredths of a cent:
+ *  what we charge is what the pages and the notice say. */
+const meetPrice = (usd: number): number => Math.round(usd * (10_000 + MEET_MARKUP_BPS)) / 10_000;
 
 /** A meet_* price as text, like "$0.0022" (deployApp, appUsage). */
 export const meetPriceText = (m: keyof typeof MEET_LIST_PRICES): string => `$${USAGE_PRICES[m]}`;
@@ -208,6 +219,8 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   meet_minutes: meetPrice(MEET_LIST_PRICES.meet_minutes),
   meet_recording_minutes: meetPrice(MEET_LIST_PRICES.meet_recording_minutes),
   meet_transcript_minutes: meetPrice(MEET_LIST_PRICES.meet_transcript_minutes),
+  meet_transcribed_minutes: meetPrice(MEET_LIST_PRICES.meet_transcribed_minutes),
+  meet_transcribed_other_minutes: meetPrice(MEET_LIST_PRICES.meet_transcribed_other_minutes),
   meet_caption_minutes: meetPrice(MEET_LIST_PRICES.meet_caption_minutes)
 };
 
@@ -453,7 +466,13 @@ CREATE TABLE IF NOT EXISTS usage_storage (kind TEXT NOT NULL, app TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS usage_setting (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage_alert (month TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (month, kind));
 CREATE TABLE IF NOT EXISTS usage_day (day TEXT PRIMARY KEY, m TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric));`;
+CREATE TABLE IF NOT EXISTS usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric));
+CREATE TABLE IF NOT EXISTS usage_hold (id TEXT PRIMARY KEY, app TEXT NOT NULL, neurons REAL NOT NULL, at INTEGER NOT NULL);`;
+
+/** An AI call still held after this never reported back (its worker died):
+ *  it counts as its most. Above the longest stream (app-ai-wire.ts
+ *  STREAM_LIMITS.totalMs, 15 minutes). */
+export const AI_HOLD_MS = 20 * 60_000;
 
 /** Report ids are remembered this long (a retried report is counted once). */
 const REPORT_KEEP_MS = 86400_000;
@@ -533,6 +552,37 @@ export class CompanyUsage {
       this.sql.exec("DELETE FROM usage_setting WHERE k IN ('cap_usd', 'cap_forced')");
       this.setSetting("cap_v2", "1");
     }
+  }
+
+  // AI calls running now (CompanyApps.aiHold): each held at the most it
+  // can cost, then counted at what it used
+
+  addHold(id: string, app: string, neurons: number, now = Date.now()) {
+    this.ensure();
+    this.sql.exec("INSERT OR IGNORE INTO usage_hold (id, app, neurons, at) VALUES (?, ?, ?, ?)", id, app, neurons, now);
+  }
+
+  /** What the calls running now may still cost (USD, without mark-up). */
+  heldUsd(): number {
+    this.ensure();
+    return (Number(([...this.sql.exec("SELECT SUM(neurons) AS n FROM usage_hold")][0] as { n: number | null }).n) || 0) * USAGE_PRICES.ai_neurons;
+  }
+
+  /** A call is over: counted once, however often it is told. Synchronous,
+   *  so the hold goes and its use comes in one write. */
+  settleHold(id: string, neurons: number, now = Date.now()): boolean {
+    this.ensure();
+    const r = [...this.sql.exec("DELETE FROM usage_hold WHERE id = ? RETURNING app", id)][0] as { app: string } | undefined;
+    if (r && neurons > 0) this.add(r.app, { ai_neurons: neurons }, now);
+    return !!r;
+  }
+
+  /** Calls that never reported back, counted at their most. */
+  expireHolds(now = Date.now()): number {
+    this.ensure();
+    const old = [...this.sql.exec("SELECT id, neurons, at FROM usage_hold WHERE at < ?", now - AI_HOLD_MS)] as { id: string; neurons: number; at: number }[];
+    for (const h of old) this.settleHold(h.id, Number(h.neurons), Number(h.at));
+    return old.length;
   }
 
   /** A report with this id was counted already. */

@@ -77,6 +77,9 @@ import { writeMeetNotes } from "../capabilities/meet/meet-notes";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
 
+/** Storage key of a deleted company whose apps' objects are still being wiped. */
+const DESTROYED_KEY = "destroyed";
+
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
   private alarmsChecked = false;
@@ -311,6 +314,18 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
     return this.apps.edgeReport(report);
+  }
+
+  /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
+  async appAiHold(app: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
+    if (!this.hasApps()) return "This company has no apps.";
+    await this.ensureInit();
+    return this.apps.aiHold(String(app), this.envOf(env), String(id), Number(neurons));
+  }
+  async appAiSettle(id: string, neurons: number): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    await this.apps.aiSettle(String(id), Number(neurons));
   }
 
   // --- The AppHosts' door (RPC from app-host.ts): an app's Durable Objects ---
@@ -632,10 +647,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** An object's database size. */
   /** An object is busy: its place among the company's busy objects. */
-  async appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number; free: number } | { error: string }> {
+  async appObjectLease(app: string, env: AppEnv, cls: string, name: string, alarm = false): Promise<{ ok: true; ms: number; free: number } | { error: string; retryMs?: number }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
-    return this.apps.objectLease(String(app), this.envOf(env), String(cls), String(name));
+    return this.apps.objectLease(String(app), this.envOf(env), String(cls), String(name), Date.now(), alarm === true);
   }
 
   async appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void> {
@@ -1438,6 +1453,11 @@ export class CompanyDO extends DurableObject<Env> {
       } catch {}
       return Response.json({ apps });
     }
+    // Deleted already, its apps' objects still being wiped: asked again
+    if (url.pathname === "/destroy" && request.method === "DELETE" && (await this.ctx.storage.get(DESTROYED_KEY))) {
+      await this.keepOnlySweep();
+      return Response.json({ ok: true });
+    }
     await this.ensureInit();
     // Counted visits are written before anything (the admin API, the MCP
     // tools) reads numbers; serving doesn't wait for it
@@ -1469,7 +1489,13 @@ export class CompanyDO extends DurableObject<Env> {
       await deleteAllRepos(sql, this.env.ARTIFACTS);
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
-      await this.ctx.storage.deleteAll();
+      // Its apps' objects are wiped on their own: with more than one
+      // invocation reaches, the list of them stays until the alarm has
+      // done it (wipeDestroyed)
+      if (this.apps.sweepPending()) {
+        await this.keepOnlySweep();
+        await this.wipeDestroyed().catch((e) => console.error("objects not swept", String(e).slice(0, 200)));
+      } else await this.deleteEverything();
       this.repoIndexWritten = undefined;
       return Response.json({ ok: true });
     }
@@ -2049,7 +2075,45 @@ export class CompanyDO extends DurableObject<Env> {
     if (type === "trash" || type === "schedule") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }
 
+  /** A deleted company with objects still to wipe: everything goes but
+   *  that list (and the id they are found by). */
+  private async keepOnlySweep() {
+    const sql = this.ctx.storage.sql;
+    // First: from here on the alarm finishes it, also after a restart
+    await this.ctx.storage.put(DESTROYED_KEY, true);
+    await this.ctx.storage.setAlarm(Date.now() + 1000);
+    const tables = [...sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'")] as unknown as { name: string }[];
+    for (const { name } of tables) {
+      if (name === "app_object_sweep" || /^(_cf_|sqlite_)/i.test(name)) continue;
+      sql.exec(`DROP TABLE IF EXISTS "${name.replace(/"/g, '""')}"`);
+    }
+    for (;;) {
+      const keys = [...(await this.ctx.storage.list({ limit: 128 })).keys()].filter((k) => k !== "companyId" && k !== DESTROYED_KEY);
+      if (!keys.length) break;
+      await this.ctx.storage.delete(keys);
+    }
+  }
+
+  /** All storage, and the alarm: deleteAll leaves that one (our
+   *  compatibility date), and it would make the tables again. */
+  private async deleteEverything() {
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /** The alarm of a deleted company: the rest of its apps' objects, then
+   *  the list itself. False for every other company. */
+  private async wipeDestroyed(): Promise<boolean> {
+    if (!(await this.ctx.storage.get(DESTROYED_KEY))) return false;
+    await this.apps.sweepObjects();
+    if (this.apps.sweepPending()) return true;
+    await this.deleteEverything();
+    return true;
+  }
+
   async alarm() {
+    // Before ensureInit, which would make a deleted company's tables again
+    if (await this.wipeDestroyed()) return;
     // A fresh instance's ensureInit leaves the cron alarm to this handler
     // (it would set a past one: the cron that is due right now)
     this.inAlarm = true;
@@ -2111,6 +2175,8 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)
     this.ctx.waitUntil(this.apps.stopObjects());
+    // Deleted apps' objects still to stop or wipe (in batches too)
+    this.ctx.waitUntil(this.apps.sweepObjects().catch((e) => console.error("objects not swept", String(e).slice(0, 200))));
     // A newsletter being sent: its next batch, and the alarm for the one after
     if (this.hasApps()) {
       try {

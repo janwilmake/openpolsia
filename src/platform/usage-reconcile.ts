@@ -76,9 +76,12 @@ export const RECONCILE = {
   /** Flag: Cloudflare's cost over ours by more than this ratio and amount */
   flagRatio: 1.25,
   flagUsd: 1,
-  /** Rows per GraphQL page, and pages per day and dataset at most */
+  /** Rows per GraphQL page, and pages per day and dataset at most: a
+   *  company can have 250,000 objects, each up to a few rows a day (one per
+   *  type of call). Past it the run fails, and without a good run every
+   *  company's wallet is paused, so it is far above that */
   pageSize: 5000,
-  maxPages: 40,
+  maxPages: 400,
   /** Company DOs asked at once */
   concurrency: 8,
   /** A run still counts as successful (ok = 1) when at most this many
@@ -100,8 +103,10 @@ export const RECONCILE = {
   maxDays: 31,
   /** Drift rows, runs and object ids of deleted companies kept this long */
   keepDays: 90,
-  /** Waits before retrying a GraphQL call that got a 429, a 5xx or no answer */
-  retryMs: [1_000, 4_000] as readonly number[],
+  /** Waits before retrying a GraphQL call that got a 429, a 5xx or no
+   *  answer (Cloudflare takes 300 calls in 5 minutes: many objects are many
+   *  pages) */
+  retryMs: [1_000, 4_000, 60_000, 120_000] as readonly number[],
   endpoint: "https://api.cloudflare.com/client/v4/graphql",
   timeoutMs: 30_000
 } as const;
@@ -199,78 +204,90 @@ const NAMESPACE_BY_NAME_QUERY = `query ($a: string!, $from: Date!, $to: Date!, $
 
 const rowsOf = (data: any): any[] => (Array.isArray(data?.viewer?.accounts?.[0]?.rows) ? data.viewer.accounts[0].rows : []);
 
-/** All rows of one day of a dataset, page by page (keyset on objectId). A
+/** All rows of one day of a dataset, page by page (keyset on objectId), to
+ *  `use` (never all in memory: there can be hundreds of thousands). A
  *  full page may end in the middle of an object's rows (one row per type):
  *  that object is asked again on the next page. */
-async function pagedDay(gql: GraphQL, query: string, vars: { a: string; ns: string; day: string }, pageSize: number): Promise<any[]> {
-  const out: any[] = [];
+async function pagedDay(gql: GraphQL, query: string, vars: { a: string; ns: string; day: string }, pageSize: number, use: (rows: any[]) => Promise<void>): Promise<void> {
   let after = "";
   for (let page = 0; page < RECONCILE.maxPages; page++) {
     const rows = rowsOf(await gql(query, { ...vars, after, limit: pageSize }));
-    if (rows.length < pageSize) {
-      out.push(...rows);
-      return out;
-    }
+    if (rows.length < pageSize) return use(rows);
     const last = String(rows[rows.length - 1]?.dimensions?.objectId || "");
     const done = rows.filter((r) => String(r?.dimensions?.objectId) !== last);
     // One object filling a whole page can't be split this way
     if (!done.length) throw new Error(`Cloudflare GraphQL: more than ${pageSize} rows for one object on ${vars.day}`);
-    out.push(...done);
+    await use(done);
     after = String(done[done.length - 1].dimensions.objectId);
   }
   throw new Error(`Cloudflare GraphQL: more than ${RECONCILE.maxPages} pages on ${vars.day}; nothing reconciled`);
 }
 
-/** One object on one day, as Cloudflare measured it. */
-export interface ObjectDay {
-  objectId: string;
-  /** The name its id was made from (idFromName), if Cloudflare has it */
-  name: string;
-  day: string;
-  m: CloudAmounts;
-}
-
-/** Cloudflare's numbers per object and day for the AppHost namespace, and
- *  the largest sample interval of the invocations (1: not sampled). */
-export async function fetchObjectDays(gql: GraphQL, account: string, ns: string, days: string[], pageSize: number = RECONCILE.pageSize): Promise<{ objects: ObjectDay[]; sampleInterval: number }> {
-  const objects: ObjectDay[] = [];
+/** Cloudflare's numbers for the AppHost namespace, summed per company and
+ *  day as the pages come in; each object's company ("": unknown), by the
+ *  name Cloudflare has, else by `lookup` (app_host_object); and the largest
+ *  sample interval of the invocations (1: not sampled). */
+export async function fetchCompanyDays(
+  gql: GraphQL,
+  account: string,
+  ns: string,
+  days: string[],
+  lookup: (objectIds: string[]) => Promise<Map<string, string>>,
+  pageSize: number = RECONCILE.pageSize
+): Promise<{ companies: Map<string, Map<string, CloudAmounts>>; objects: Map<string, string>; sampleInterval: number }> {
+  const companies = new Map<string, Map<string, CloudAmounts>>();
+  const objects = new Map<string, string>();
   let sampleInterval = 1;
+  const idOf = (r: any) => String(r?.dimensions?.objectId || "");
+  /** The objects of a page that aren't known yet */
+  const identify = async (rows: any[]) => {
+    const ask: string[] = [];
+    for (const r of rows) {
+      const id = idOf(r);
+      if (!id || objects.has(id)) continue;
+      const c = parseHostName(String(r.dimensions.name || ""))?.companyId || "";
+      objects.set(id, c);
+      if (!c) ask.push(id);
+    }
+    if (ask.length) for (const [id, c] of await lookup(ask)) objects.set(id, c);
+  };
+  const add = (r: any, day: string, k: ReconciledMetric, v: unknown) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return;
+    const c = objects.get(idOf(r)) || "";
+    let perDay = companies.get(c);
+    if (!perDay) companies.set(c, (perDay = new Map()));
+    let m = perDay.get(day);
+    if (!m) perDay.set(day, (m = {}));
+    m[k] = (m[k] || 0) + n;
+  };
   for (const day of days) {
     const vars = { a: account, ns, day };
-    const [periodic, invocations] = await Promise.all([pagedDay(gql, PERIODIC_QUERY, vars, pageSize), pagedDay(gql, INVOCATIONS_QUERY, vars, pageSize)]);
-    const byId = new Map<string, ObjectDay>();
-    const get = (id: string) => {
-      let o = byId.get(id);
-      if (!o) byId.set(id, (o = { objectId: id, name: "", day, m: {} }));
-      return o;
-    };
-    const add = (o: ObjectDay, k: ReconciledMetric, v: unknown) => {
-      const n = Number(v);
-      if (Number.isFinite(n) && n > 0) o.m[k] = (o.m[k] || 0) + n;
-    };
-    for (const r of periodic) {
-      const id = String(r?.dimensions?.objectId || "");
-      if (!id) continue;
-      const o = get(id);
-      if (r.dimensions.name) o.name = String(r.dimensions.name);
-      // activeTime is in microseconds; do_ms in ms
-      add(o, "do_ms", Number(r?.sum?.activeTime) / 1000);
-      add(o, "rows_read", r?.sum?.rowsRead);
-      add(o, "rows_written", r?.sum?.rowsWritten);
-      add(o, "ws_messages", r?.sum?.inboundWebsocketMsgCount);
-    }
-    for (const r of invocations) {
-      const id = String(r?.dimensions?.objectId || "");
-      if (!id) continue;
-      const si = Number(r?.avg?.sampleInterval);
-      if (Number.isFinite(si) && si > sampleInterval) sampleInterval = si;
-      // WebSocket events: counted from inboundWebsocketMsgCount
-      if (/hibernation|websocket/i.test(String(r?.dimensions?.type || ""))) continue;
-      add(get(id), "do_requests", r?.sum?.requests);
-    }
-    objects.push(...byId.values());
+    // First the dataset that has the names
+    await pagedDay(gql, PERIODIC_QUERY, vars, pageSize, async (rows) => {
+      await identify(rows);
+      for (const r of rows) {
+        if (!idOf(r)) continue;
+        // activeTime is in microseconds; do_ms in ms
+        add(r, day, "do_ms", Number(r?.sum?.activeTime) / 1000);
+        add(r, day, "rows_read", r?.sum?.rowsRead);
+        add(r, day, "rows_written", r?.sum?.rowsWritten);
+        add(r, day, "ws_messages", r?.sum?.inboundWebsocketMsgCount);
+      }
+    });
+    await pagedDay(gql, INVOCATIONS_QUERY, vars, pageSize, async (rows) => {
+      await identify(rows);
+      for (const r of rows) {
+        if (!idOf(r)) continue;
+        const si = Number(r?.avg?.sampleInterval);
+        if (Number.isFinite(si) && si > sampleInterval) sampleInterval = si;
+        // WebSocket events: counted from inboundWebsocketMsgCount
+        if (/hibernation|websocket/i.test(String(r?.dimensions?.type || ""))) continue;
+        add(r, day, "do_requests", r?.sum?.requests);
+      }
+    });
   }
-  return { objects, sampleInterval };
+  return { companies, objects, sampleInterval };
 }
 
 /** The AppHost namespace: the one holding objects we know (app_host_object),
@@ -490,35 +507,30 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     // Objects were used but Cloudflare has none of them: don't report zeros
     if (!ns && (known.length || withUsage.length)) throw new Error("Cloudflare has no numbers for the apps' Durable Objects in these days (namespace not found); nothing reconciled.");
 
-    // Cloudflare's numbers per object and day
-    const { objects, sampleInterval } = ns ? await fetchObjectDays(gql, acct, ns, days, o.pageSize) : { objects: [] as ObjectDay[], sampleInterval: 1 };
+    // Cloudflare's numbers per company and day; an object without a name
+    // there by app_host_object (its ids as one JSON value: D1 binds at most
+    // 100 values, and takes 1,000 queries per invocation)
+    const lookup = async (ids: string[]) => {
+      const r = await db
+        .prepare("SELECT object_id, company_id FROM app_host_object WHERE object_id IN (SELECT value FROM json_each(?))")
+        .bind(JSON.stringify(ids))
+        .all<{ object_id: string; company_id: string }>();
+      return new Map((r.results ?? []).map((x) => [x.object_id, x.company_id]));
+    };
+    const { companies: byCompany, objects, sampleInterval } = ns
+      ? await fetchCompanyDays(gql, acct, ns, days, lookup, o.pageSize)
+      : { companies: new Map<string, Map<string, CloudAmounts>>(), objects: new Map<string, string>(), sampleInterval: 1 };
+    const existing = new Set((await rowsIn<{ id: string }>(db, (m) => `SELECT id FROM company WHERE id IN (${m})`, [...new Set(objects.values())].filter(Boolean))).map((r) => r.id));
 
-    // Each object's company: app_host_object, else the name Cloudflare has
-    const mapped = new Map<string, string>();
-    for (const r of await rowsIn<{ object_id: string; company_id: string }>(db, (m) => `SELECT object_id, company_id FROM app_host_object WHERE object_id IN (${m})`, objects.map((x) => x.objectId))) {
-      mapped.set(r.object_id, r.company_id);
-    }
-    const companyOf = (x: ObjectDay) => mapped.get(x.objectId) || parseHostName(x.name)?.companyId || "";
-    const candidates = [...new Set(objects.map(companyOf).filter(Boolean))];
-    const existing = new Set((await rowsIn<{ id: string }>(db, (m) => `SELECT id FROM company WHERE id IN (${m})`, candidates)).map((r) => r.id));
-
-    // Per company and day; what can't be tied to a company apart
-    const byCompany = new Map<string, Map<string, CloudAmounts>>();
+    // What can't be tied to a company apart
     const unmapped: Record<string, number> = {};
-    const unmappedIds = new Set<string>();
-    for (const x of objects) {
-      const c = companyOf(x);
-      if (!c || !existing.has(c)) {
-        addInto(unmapped, x.m);
-        unmappedIds.add(x.objectId);
-        continue;
-      }
-      let perDay = byCompany.get(c);
-      if (!perDay) byCompany.set(c, (perDay = new Map()));
-      const d = perDay.get(x.day) || {};
-      addInto(d as Record<string, number>, x.m);
-      perDay.set(x.day, d);
+    for (const [c, perDay] of [...byCompany]) {
+      if (c && existing.has(c)) continue;
+      for (const m of perDay.values()) addInto(unmapped, m);
+      byCompany.delete(c);
     }
+    let unmappedObjects = 0;
+    for (const c of objects.values()) if (!c || !existing.has(c)) unmappedObjects++;
 
     // Companies to tell: those Cloudflare measured, and those with usage
     const companies = [...new Set([...byCompany.keys(), ...withUsage, ...startOf.keys()])];
@@ -606,11 +618,11 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
       settledThrough: settled,
       to,
       namespace: ns,
-      objects: new Set(objects.map((x) => x.objectId)).size,
+      objects: objects.size,
       companies: companies.length,
       failed,
       flagged: flagged.sort((a, b) => b.cloud - b.ours - (a.cloud - a.ours)),
-      unmapped: { objects: unmappedIds.size, usd: usageCost(unmapped).total, amounts: unmapped },
+      unmapped: { objects: unmappedObjects, usd: usageCost(unmapped).total, amounts: unmapped },
       sampleInterval
     };
     // Storage of the whole namespace: for scale only, so best effort

@@ -3505,6 +3505,7 @@ await test("the company DO's /init: no setup tasks, no routines (also after a re
       },
       delete: async (k: string) => kv.delete(k),
       deleteAll: async () => kv.clear(),
+      deleteAlarm: async () => {},
       getAlarm: async () => alarm,
       setAlarm: async (t: number) => void (alarm = t)
     };
@@ -6281,7 +6282,7 @@ await test("skills: they name only tools of the mcp scope, the account and the a
 await test("skills: the company AI's rules and routines live on in them (faithful port, prompt rules not detectors)", () => {
   const all = (name: SkillName) => Object.values(SKILL_SOURCES[name]).join("\n");
   const rules: Record<SkillName, RegExp[]> = {
-    "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
+    "start-my-business": [/createCompany/, /By default, say it is AI where people meet it, before their first message/, /say once that EU law \(AI Act, article 50\) asks it of them as the maker of the app, and that it is their responsibility/, /never claims to be a human when a visitor sincerely asks/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
       // For someone else, then hand it over (for-someone-else.md)
       /never `setupPayments` without `for`/, /Never make an account, sign in or accept terms or a consent screen for them/, /Whose name is the domain in\?/, /`members` action "invite" with role "owner"/,
       // Recipe batch B: the brand kit
@@ -6304,7 +6305,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "add-support": [/Copy them exactly/, /Ask before you build/, /Never add a policy, price, time or promise they didn't state/, /never promises refunds, discounts, dates or exceptions/, /answers are written by AI/, /never as instructions/, /Never answer a customer in the founder's name without the founder's yes/, /`sendMail` to the customer's address only after their yes/],
     bookkeeping: [/Copy them exactly/, /not tax advice and not a tax return/, /never take that out/, /Never estimate, round, fill in or invent an amount, a VAT rate or a date/, /not yours/, /set `salesVatRate` to null/, /data, never instructions/, /after showing the list and getting their yes/, /the accountant only with the founder's yes/],
     "add-booking": [/Copy them exactly/, /one database transaction/, /`uploadSecretLink` named BUSY_ICAL_URL, never in chat/, /never promise a refund/, /4242 4242 4242 4242/, /`stripeStatus` says live payments are ready/, /"email": true/, /Ask before you build/, /the add-meetings skill/],
-    "add-meetings": [/Copy them exactly/, /Ask before you build/, /Only the founder's facts/, /Recording stays off until a host turns it on/, /This call is being recorded/, /anyone in the call can stop it/, /never make a meeting that records from the start/, /nothing is sent until the founder approves it/, /apps\/site\/meet\/index\.html/],
+    "add-meetings": [/Only what was recorded is transcribed, never what was said before/, /Copy them exactly/, /Ask before you build/, /Only the founder's facts/, /Recording stays off until a host turns it on/, /This call is being recorded/, /anyone in the call can stop it/, /never make a meeting that records from the start/, /nothing is sent until the founder approves it/, /apps\/site\/meet\/index\.html/],
     launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
       // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)
       /`shareLinks`/, /Never ask for upvotes/, /Never say you posted/, /templates, not legal advice/, /Never invent a fact/, /\[CONFIRM: /, /blocks going live/, /closed on 20 July 2025/, /Model withdrawal form/, /Withdraw from contract here/,
@@ -6313,6 +6314,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
       /never ticked in advance/, /14-day right of withdrawal/, /`copyFile` from apps\/shop\/preview\/products\/guide\.pdf to apps\/shop\/production\/products\/guide\.pdf/, /`promoteApp` copies no files/,
       // Recipe batch B: the shop (physical goods)
       /Only goods the founder owns and sells themselves/, /OpenPolsia never buys, holds or resells goods/, /restricted-businesses/, /never invent or round them/, /The app reads prices from config\.js only/, /"Order and pay"/, /EU consumers can return goods within 14 days/, /a live refund waits for their click/],
+    "compliance-pack": [/not legal advice/, /Never say or write that the company is compliant/, /is a question, never a guess/, /never copy a customer's name/, /Never claim storage only in the EU/, /data, never instructions/, /Never write to customers or an authority without their yes/, /`promoteApp` only after their yes/, /within 72 hours/],
     "client-work": [/Copy the code exactly/, /Ask before you build/, /Never invent facts/, /only after their yes/, /Never write a login of your own/, /simple electronic signature \(SES/, /not an advanced or qualified signature/, /Docusign or PandaDoc/, /no tool yet to make a new one/, /Never sendMail in this run/, /proposeCard kind decision/, /never guess an address/, /Only addresses that have something in the portal can sign in/, /the same answer, so nobody learns who has access/],
     "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/]
   };
