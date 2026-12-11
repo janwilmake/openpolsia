@@ -1087,7 +1087,8 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appKept:
       const [base, ext] = dot > 0 ? [file.slice(0, dot), file.slice(dot)] : [file, ""];
       for (let n = 1; n <= 20; n++) {
         const path = n === 1 ? e.path : `${e.path.slice(0, slash + 1)}${base} (${n})${ext}`;
-        if (new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "The path is too long to restore." };
+        // With " (2)" it may pass a limit: then nobody could open or delete it
+        if (filePathError(path) || new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "A newer file has this name, and the name is too long to add a number: rename or delete the newer one first." };
         if (await env.FILES.head(e.prefix + path)) continue;
         const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true });
         if (moved === "taken") continue;
