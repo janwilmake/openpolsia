@@ -419,7 +419,8 @@ interface BrandingInput {
   primaryColor?: string;
   secondaryColor?: string;
   statementDescriptor?: string;
-  /** Whom customers can reach, on receipts and Checkout. "" clears one:
+  /** Whom customers can reach, on receipts and Checkout. "" clears the email
+   *  or page; Stripe refuses that for the phone ("cannot be unset").
    *  Stripe's reuse of the founder's details copies them from their other
    *  company's account. */
   supportPhone?: string;
@@ -434,7 +435,7 @@ type PublicDetail = keyof typeof PUBLIC_DETAILS;
 
 /** What was really given: an empty value counts only where it clears. */
 function givenBranding(input: BrandingInput): BrandingInput {
-  return Object.fromEntries(Object.entries(input).filter(([k, v]) => v !== undefined && (v !== "" || (k in PUBLIC_DETAILS && k !== "website"))));
+  return Object.fromEntries(Object.entries(input).filter(([k, v]) => v !== undefined && (v !== "" || k === "supportEmail" || k === "supportUrl")));
 }
 
 /** What customers see of an account at Stripe. */
@@ -480,7 +481,8 @@ function brandingError(input: BrandingInput): string | null {
   const d = input.statementDescriptor;
   const bad = (k: PublicDetail, ok: (v: string) => boolean, why: string) => (input[k] && !ok(input[k]!) ? `${k}: ${why}` : null);
   return (
-    bad("supportPhone", (v) => /^\+[0-9][0-9 ().-]{5,24}$/.test(v), 'a phone number with its country, like +31 20 123 4567 ("" clears it).') ||
+    bad("supportPhone", (v) => /^\+[0-9][0-9 ().-]{5,24}$/.test(v), 'a phone number with its country, like +31 20 123 4567.') ||
+    (input.supportPhone === "" ? "supportPhone: Stripe doesn't let it be cleared once set (\"cannot be unset\"): give the number to show instead." : null) ||
     bad("supportEmail", (v) => v.length <= 254 && /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(v), 'an email address ("" clears it).') ||
     bad("supportUrl", webAddress, 'a web address like https://example.com/help ("" clears it).') ||
     (input.website === "" ? "website: it can be changed, not cleared: Stripe needs one." : null) ||
@@ -891,7 +893,7 @@ export function stripeTools(c: StripeToolsContext) {
 
     stripeBranding: tool({
       description:
-        "Brand the company's Stripe pages and receipts (Checkout, invoices, emails): business name, icon and logo (an image document like apps/site/images/logo.jpg, or a company file; PNG/JPG/GIF up to 512 KB), colours (#rrggbb) and the statement descriptor on bank statements (5-22 characters). Also whom customers can reach (supportPhone, supportEmail, supportUrl) and the website; \"\" clears a support detail. Without input it changes nothing and gives what Stripe shows now. " +
+        "Brand the company's Stripe pages and receipts (Checkout, invoices, emails): business name, icon and logo (an image document like apps/site/images/logo.jpg, or a company file; PNG/JPG/GIF up to 512 KB), colours (#rrggbb) and the statement descriptor on bank statements (5-22 characters). Also whom customers can reach (supportPhone, supportEmail, supportUrl) and the website; \"\" clears the support email or page (Stripe lets a phone only be replaced). Without input it changes nothing and gives what Stripe shows now. " +
         (c.founderDriving ? "Test and live mode (once set up) change at once." : "Test mode changes at once; live mode (once set up) waits for the founder's approval as a card."),
       inputSchema: z.object({
         businessName: z.string().max(100).optional(),
@@ -900,7 +902,7 @@ export function stripeTools(c: StripeToolsContext) {
         primaryColor: z.string().optional(),
         secondaryColor: z.string().optional(),
         statementDescriptor: z.string().optional(),
-        supportPhone: z.string().optional().describe('With its country, like +31 20 123 4567; "" clears it'),
+        supportPhone: z.string().optional().describe('With its country, like +31 20 123 4567; it can be replaced, not cleared'),
         supportEmail: z.string().optional().describe('"" clears it'),
         supportUrl: z.string().optional().describe('A help or contact page; "" clears it'),
         website: z.string().optional().describe("The company's website")
