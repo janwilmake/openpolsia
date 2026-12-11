@@ -3798,6 +3798,7 @@ export class CompanyApps {
     const cols = Object.keys(back).filter((c) => have.has(c));
     this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (back as any)[c] ?? null));
     if (trashId) this.sql.exec("DELETE FROM trash WHERE id = ? AND kind = 'app'", trashId);
+    this.sql.exec("DELETE FROM app_object_sweep WHERE op = 'stop' AND app = ? AND incarnation = ?", name, row.created_at);
     // Its objects were left read-only by the move: they write again
     if (movedTo) await this.moveOut.unfreeze(row.name, row as any).catch((e) => console.error("restore: objects not unfrozen", String(e).slice(0, 200)));
     // The rest can't undo that, and a failure doesn't fail the restore
@@ -3809,7 +3810,6 @@ export class CompanyApps {
       }
     }
     const a = this.app(name)!;
-    this.sql.exec("DELETE FROM app_object_sweep WHERE op = 'stop' AND app = ? AND incarnation = ?", name, a.created_at);
     return {
       restored: `app ${name}`,
       ...(a.production_version ? { liveUrl: this.address(name, slug, "production") } : {}),
@@ -4685,15 +4685,19 @@ export class CompanyApps {
    *  and counted against the company's limits (App "main" is free; nothing
    *  else on the free plan or while the company's objects are full). */
   async registerObject(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ ok: true } | { error: string }> {
+    const main = cls === MAIN_CLASS && objName === MAIN_OBJECT;
+    // The plan first: nothing waits between reading the app and its row and
+    // writing the row (two first calls at once would count an object twice,
+    // and an app deleted meanwhile would get a row)
+    const tier = main ? null : await this.tier();
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.created_at !== incarnation) return { error: "This app doesn't exist anymore." };
     if (!validClassName(cls) || !validObjectName(objName)) return { error: "Invalid object." };
-    const have = [...this.sql.exec("SELECT incarnation FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string } | undefined;
+    const have = [...this.sql.exec("SELECT incarnation, bytes FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string; bytes: number } | undefined;
     if (have && have.incarnation === incarnation) return { ok: true };
     // Its objects are being copied to another company: no new one now
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
-    if (!(cls === MAIN_CLASS && objName === MAIN_OBJECT)) {
-      const tier = await this.tier();
+    if (tier) {
       const limit = APP_OBJECT_LIMITS[tier].objects;
       // An object of an earlier app of the name counts already (replaced below)
       if (this.objectStats().extra - (have ? 1 : 0) >= limit) {
@@ -4715,10 +4719,13 @@ export class CompanyApps {
       incarnation,
       new Date().toISOString()
     );
-    if (have) this.forgetObjectStats();
-    else if (this.stats) {
+    if (this.stats) {
       const s = this.stats.apps.get(name) || { bytes: 0, preview: 0, production: 0 };
-      if (!(cls === MAIN_CLASS && objName === MAIN_OBJECT)) {
+      if (have) {
+        // Replaced: it counted already, its bytes start again
+        s.bytes -= Number(have.bytes) || 0;
+        this.stats.bytes -= Number(have.bytes) || 0;
+      } else if (!main) {
         s[env]++;
         this.stats.extra++;
       }
@@ -4779,9 +4786,7 @@ export class CompanyApps {
       a.name,
       a.created_at
     );
-    // The alarm first: this instance can stop before the list is done
-    const p = this.alarmWithin(60_000)
-      .then(() => this.sweepObjects())
+    const p = this.sweepObjects()
       .catch((e) => console.error("apps: objects not swept", String(e).slice(0, 200)));
     try {
       this.o.state.waitUntil?.(p);
@@ -4797,8 +4802,14 @@ export class CompanyApps {
   /** The list of sweepLater: STOP_BATCH at a time, STOP_PER_RUN per
    *  invocation; the rest from the company DO's alarm a second later. One
    *  that fails goes to the end of the list, for a later run (SWEEP_TRIES). */
-  sweepObjects(): Promise<void> {
-    if (!this.o.env?.APP_HOST) return Promise.resolve();
+  async sweepObjects(): Promise<void> {
+    if (!this.o.env?.APP_HOST || !this.sweepPending()) return;
+    // The alarm first, each run: this instance can stop (a deploy) before
+    // the run sets the next one
+    await this.alarmWithin(60_000);
+    return this.sweepRun();
+  }
+  private sweepRun(): Promise<void> {
     if (this.sweeping) return this.sweeping;
     const last = Number(([...this.sql.exec("SELECT MAX(id) AS id FROM app_object_sweep")][0] as any)?.id) || 0;
     if (!last) return Promise.resolve();
@@ -4815,6 +4826,8 @@ export class CompanyApps {
                 if (r.op === "wipe") await host.destroy(r.incarnation);
                 else await host.abortApp("This app was deleted.");
               } catch (e) {
+                // Off the list meanwhile (restored): not tried again
+                if (![...this.sql.exec("SELECT 1 FROM app_object_sweep WHERE id = ?", r.id)].length) return;
                 if (r.tries + 1 < SWEEP_TRIES) {
                   this.sql.exec(
                     "INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation, tries) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

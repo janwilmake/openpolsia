@@ -223,6 +223,76 @@ await test("alarms: setAlarm/getAlarm go to the AppHost (a facet can't have one)
   }
 });
 
+await test("object counts don't drift: two first calls of one object at once (the plan not known yet), an object of an earlier app replaced, an app deleted meanwhile", async () => {
+  const t = await setup();
+  try {
+    const apps = t.c.apps as any;
+    const inc = apps.app("objs").created_at;
+    const kept = () => JSON.stringify([apps.objectStats().bytes, apps.objectStats().extra, [...apps.objectStats().apps]]);
+    const check = (what: string) => {
+      const k = kept();
+      apps.forgetObjectStats();
+      assert.equal(k, kept(), what);
+    };
+    apps.objectStats();
+    const tier = apps.tier.bind(apps);
+    apps.tier = async () => (await tick(5), tier());
+    await Promise.all([apps.registerObject("objs", "preview", "Room", "twice", inc), apps.registerObject("objs", "preview", "Room", "twice", inc)]);
+    assert.equal(apps.objectStats().extra, 1);
+    check("registered twice at once");
+    // Rows of an earlier app of the name: replaced without reading every row
+    t.c.sql.exec("INSERT INTO app_object (app, env, cls, name, incarnation, bytes, created_at) VALUES ('objs', 'preview', 'Room', 'old', 'earlier', 700, 'x')");
+    apps.forgetObjectStats();
+    const stats = apps.objectStats();
+    assert.deepEqual(await apps.registerObject("objs", "preview", "Room", "old", inc), { ok: true });
+    assert.equal(apps.stats, stats, "not counted again");
+    check("replaced");
+    const late = apps.registerObject("objs", "preview", "Room", "late", inc);
+    t.c.sql.exec("DELETE FROM app WHERE name = 'objs'");
+    assert.match((await late).error, /doesn't exist anymore/);
+    assert.equal(t.c.sql.exec("SELECT 1 FROM app_object WHERE name = 'late'").toArray().length, 0, "no row for a deleted app");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a sweep sets its next alarm before it starts (a deploy halfway loses nothing); a stop that fails after the restore isn't tried again", async () => {
+  const t = await setup();
+  try {
+    await t.text("/room/r1?who=a", "preview", { method: "POST" });
+    await t.settle();
+    const apps = t.c.apps as any;
+    let alarm: number | null = null;
+    apps.o.state.storage = { getAlarm: async () => alarm, setAlarm: async (at: number) => void (alarm = at) };
+    const left = () => t.c.sql.exec("SELECT op, tries FROM app_object_sweep").toArray();
+    const ns = t.c.workerEnv.APP_HOST;
+    const get = ns.get.bind(ns);
+    let fail: (e: Error) => void = () => {};
+    let asked = 0;
+    ns.get = (id: unknown) => {
+      const stub = get(id);
+      return new Proxy(stub, { get: (o: any, k) => (k === "abortApp" ? () => (asked++, new Promise((_, no) => (fail = no))) : typeof o[k] === "function" ? o[k].bind(o) : o[k]) });
+    };
+    t.c.sql.exec("DELETE FROM app_object WHERE NOT (cls = 'Room')");
+    const out = await t.c.apps.deleteApp("objs", "acme");
+    await tick(10);
+    assert.equal(asked, 1, "the stop is under way");
+    assert.ok(alarm !== null && alarm <= Date.now() + 60_000, "the alarm is set already");
+    // The alarm fires during it, and is gone: the next one is set at once
+    alarm = null;
+    const again = apps.sweepObjects();
+    await tick(10);
+    assert.ok(alarm !== null, "set again");
+    const row = t.c.sql.exec("SELECT data FROM trash WHERE id = ?", out.trashId).toArray()[0] as any;
+    assert.ok((await apps.restoreTrashedApp(JSON.parse(row.data), "acme", out.trashId)).restored);
+    fail(new Error("not now"));
+    await again;
+    assert.equal(left().length, 0, "the app is live: no more stops");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 // ---------- Limits ----------
 
 await test("limits: each object's database (free 10 MB, paid 10 GB) is in the wrapper; over soft only GET/HEAD and crons pause, over hard nothing", async () => {
