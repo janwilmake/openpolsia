@@ -1,6 +1,6 @@
 # Compliance for Dutch startups on Firmkit: GDPR (AVG), AI Act, ISO 27001, NIS2
 
-11 Dec 2026. Read from origin/main (8cd10546); pull requests of the same day change some of it: EU storage refused instead of ignored (#459), transcripts of recordings only (#463), the AI-notice rule (#464). Question: how ready is Firmkit to carry a Dutch startup's compliance, and how much could it do for them?
+11 Dec 2026. Read from origin/main (8cd10546); updated for the pull requests of the same day (#459, #463, #464). Question: how ready is Firmkit to carry a Dutch startup's compliance, and how much could it do for them?
 
 Not legal advice. Marks used in part B: **[R]** the source was read, **[S]** seen only in search results (the AP's site blocks automated reading), **[K]** from general knowledge of the law, check the wording before quoting.
 
@@ -9,7 +9,7 @@ Not legal advice. Marks used in part B: **[R]** the source was read, **[S]** see
 | | Ready? | Why |
 |---|---|---|
 | GDPR | **Partly**, the furthest along | The processor side is there: DPA, sub-processors, export, deletion, cookie-free counts, logs. The founder's own paperwork and EU-only storage are missing |
-| AI Act | **Partly** | Most startups here only have transparency duties. The support chat meets the main one; other AI apps depend on the founder's AI thinking of it |
+| AI Act | **Partly** | Most startups here only have transparency duties. The support chat meets the main one; other AI apps get the AI line by default, and the founder decides |
 | ISO 27001 | **Not** | No certificate, no evidence pack. Useful controls exist |
 | NIS2 (Cbw) | **Not needed by most founders** | Most small startups are out of scope |
 
@@ -27,7 +27,7 @@ Roles: for a founder's end users (visitors, customers, sign-ups) the founder's c
 | Git repos | Cloudflare Artifacts, region not stated | `public/security.html` |
 | EU-only storage | "Not yet. On the roadmap" | `public/security.html`; TODO.md "Later: … EU data residency"; TODO.md item 16 (MKB: "where the data lives (EU)") |
 
-- Cloudflare offers a hard `eu` jurisdiction for [D1](https://developers.cloudflare.com/d1/configuration/data-location/), [R2](https://developers.cloudflare.com/r2/reference/data-location/) and [Durable Objects](https://developers.cloudflare.com/durable-objects/reference/data-location/); a location hint is only a preference. Nothing in the repo uses it. It can only be chosen when the database, bucket or object is made, so existing companies need a data move, and the jurisdiction covers storage and the object's compute, not the Workers in front. In founders' apps the runtime makes `jurisdiction()` a no-op (`src/capabilities/hosting/app-runtime.ts`: `space.jurisdiction = () => space;`), so an app that asks for EU objects silently gets unpinned ones.
+- Cloudflare offers a hard `eu` jurisdiction for [D1](https://developers.cloudflare.com/d1/configuration/data-location/), [R2](https://developers.cloudflare.com/r2/reference/data-location/) and [Durable Objects](https://developers.cloudflare.com/durable-objects/reference/data-location/); a location hint is only a preference. Nothing in the repo uses it. It can only be chosen when the database, bucket or object is made, so existing companies need a data move, and the jurisdiction covers storage and the object's compute, not the Workers in front. An app that asks for it gets an error, never unpinned storage in silence ([eu-storage.md](eu-storage.md)).
 - Sub-processors outside the EU: Resend, Twilio, Google, Stripe (US/Ireland), Anthropic/OpenAI/Google (only for frontier models), ad networks. Covered by SCCs or the EU-US DPF (`public/security.html`, `public/dpa.html` §9).
 
 ### DPA, sub-processors, legal pages
@@ -68,12 +68,11 @@ Roles: for a founder's end users (visitors, customers, sign-ups) the founder's c
 - **AI in apps**: Workers AI (text, vision, embeddings, Whisper / Nova-3 speech-to-text) and frontier models through AI Gateway (`src/capabilities/hosting/app-ai.ts`, `app-ai-frontier.ts`, `skills/start-my-business/ai-in-apps.md`). Prompts not stored at the gateway.
 - **Text-to-speech is off** until `AI_TTS` = 1, explicitly for AI Act Art. 50 marking of synthetic audio (`app-ai.ts`, TODO.md "Later"); image generation waits for "moderation and marking".
 - **AI notices that exist**: the support recipe's chat says "Answers are written by AI from our own information and can be wrong" (`skills/add-support/template.md`). Meeting notes are marked as platform-written (`meet-notes.ts`). `research/multiplayer-and-team.md` §7 plans an "AI" badge, a self-announcing notetaker, no emotion recognition or people scoring (keeps out of Annex III high-risk).
-- **Not there**: an AI-notice rule in `ai-in-apps.md` for every app the agent builds with `"ai": true`; a list of AI uses per company; AI literacy material.
+- **Rule for every AI app**: `ai-in-apps.md` adds a plain AI line by default; leaving it out is the founder's own decision and responsibility. Not there: a list of AI uses per company; AI literacy material.
 
 ### Recording consent
 
-- **Meetings** (`skills/add-meetings/SKILL.md`): recording off until the host starts it; everyone sees "This call is being recorded" and anyone can stop it; transcription only with recording; audio/video deleted after 30 days. The stricter "each participant clicks I agree" design is only in `research/multiplayer-and-team.md`.
-- **A gap there**: once a host turns recording on, the transcript is made from the whole call, "also what was said before" (`skills/add-meetings/template.md`, `meet-events.ts` `meterTranscript`). People are told, but only after they said it.
+- **Meetings** (`skills/add-meetings/SKILL.md`): recording off until the host starts it; everyone sees "This call is being recorded" and anyone can stop it; only what was recorded is transcribed, nothing from before; audio/video deleted after 30 days. The stricter "each participant clicks I agree" design is only in `research/multiplayer-and-team.md`.
 - **Phone** (`skills/add-phone/`): call recording off by default; when on, the caller hears "This call may be recorded" first. Voicemail is always recorded and transcribed by Twilio (US). The call log has no retention period.
 
 ### Hosting rules (DSA)
@@ -160,7 +159,7 @@ Legend: **Covered** = Firmkit does it today. **Auto (S/M)** = the platform or ag
 | Sub-processor list | **Covered** | `/security` | Keep it in sync with the 2027-02-01 text (Twilio, RealtimeKit, Turnstile) |
 | Privacy statement (Art. 13/14) | Partly | `legal.md` template, filled by hand with `[CONFIRM]` | **Generate it from the company's real data flows**: apps' `openpolsia.json` features (`ai`, `meet`, `phone`, `auth`, `email`), sign-up forms and their fields, Stripe on/off, newsletter, analytics, third-party scripts found in the site; regenerate on deploy when a flow changes — M |
 | Register of processing (Art. 30; may soon fall away for most, B1) | **Not** | – | **Generate it** from the same data: per activity the purpose, categories of data and people, recipients (sub-processors), transfers, retention, security measures (link to /security). A document in the company (`writeFile`) and a page — S |
-| Recording and transcribing meetings | Partly | Off by default, everyone sees it | Only transcribe from the moment recording starts, or say it when people join — S–M |
+| Recording and transcribing meetings | Mostly | Off by default, everyone sees it, anyone can stop it; only the recording is transcribed | – |
 | Data subject requests (access, deletion, copy; 1 month) | Partly | Founder's own data self-serve; end users' data tool by tool (`deleteSignups`, `queryAppDb`, mail, files) | **One tool `personData(email)`**: find, export (JSON) and delete everything about one address across sign-ups, app databases (tables with an email column), mail, newsletter list, files index, meeting notes; plus a request log with the one-month deadline as a card — M |
 | Retention limits (Art. 5(1)(e)) | Partly | Platform data has periods; app data and sign-ups none | A retention setting per app table / sign-ups ("delete after N months") run by the daily upkeep alarm — S–M |
 | Security of processing (Art. 32) | Mostly | Encryption, roles, audit, backups, `/security` | MFA (passkey) for founders and members; restore tool for company DOs — M |
@@ -176,8 +175,8 @@ Legend: **Covered** = Firmkit does it today. **Auto (S/M)** = the platform or ag
 
 | Obligation | Status | Today | What Firmkit could add |
 |---|---|---|---|
-| Art. 50(1): people know they talk to an AI (chatbots, phone/voice agents) | Partly | Support chat notice; nothing general | **A rule in `ai-in-apps.md`**: an app that talks to people says it's AI before the first answer; an eval checks it — S |
-| Art. 50(2): machine-readable marking of synthetic audio/image/video/text | **Partly** | Audio and images: not offered (TTS off, no image generation). **Text: apps can already generate it, unmarked** | A marker on AI text an app returns (a header or a data attribute, following the code of practice); decide first which apps need it (support answers, not standard editing). When TTS and images open: marking by the platform on every output — S, then M |
+| Art. 50(1): people know they talk to an AI (chatbots, phone/voice agents) | Mostly; **the founder decides** | Support chat notice; the AI line by default in `ai-in-apps.md`, with an eval | – |
+| Art. 50(2): machine-readable marking of synthetic audio/image/video/text | Audio, images: **not offered**. Text: **Founder**, as the app's maker (B2) | TTS off, no image generation | Help to mark AI text an app returns (a header or a data attribute, following the code of practice); marking by the platform when TTS and images open — S, then M |
 | Art. 50(4): disclose deepfakes; AI text published on matters of public interest | Mostly | Posts and replies wait for the founder's approval (human editorial control) | Ads/creatives rule: realistic AI people or scenes are labelled (in `research/ads-legal.md`, not yet in the skill) — S |
 | Art. 4: AI literacy of staff | **Founder** | – | A one-page "AI use in this company" doc and a 15-minute briefing, generated from the company's AI uses — S |
 | Inventory of AI uses (good practice, needed to know one's role) | **Not** | – | Listed in the register: which app uses which model, for what, provider vs deployer — S (same generator) |
@@ -207,16 +206,14 @@ Effort is my estimate from reading the code, not a plan: S up to 3 days, M 1–2
 
 | # | What | Value | Effort |
 |---|---|---|---|
-| 1 | AI notice rule and eval in `ai-in-apps.md` | High: a duty since 2 Aug 2026, for every AI app | S |
-| 2 | **Compliance pack**, a skill: reads the company's apps, forms and providers; writes the privacy statement, the register, the list of AI uses, a breach log and a DPIA check as company documents | High: the thing a founder would notice | M (a first version as a skill only: S) |
-| 3 | DPA to download and sign, in the BV's name | High for B2B: the first thing a customer's IT or legal asks | S |
-| 4 | Transcribe only what is said after recording starts, or say so at the door | Medium to high: recordings are sensitive | S–M |
-| 5 | Evidence export: members, roles, activity, backups, sub-processors and their certificates | Medium: security questionnaires, ISO, NIS2 supply chain | S–M |
-| 6 | Everything about one person: find, export, delete across sign-ups, apps, mail, files | Medium now, grows with customers | M |
-| 7 | Retention setting for sign-ups and app data | Medium | S–M |
-| 8 | EU storage for new companies (`jurisdiction: "eu"`) | High for MKB and government, low for most first founders | L: company objects, files and platform database each need a new home |
-| 9 | Passkeys for founders | Medium | M |
-| 10 | ISO 27001 for the BV | Low until a customer pays for it | L, plus yearly cost |
+| 1 | **Compliance pack**, a skill: reads the company's apps, forms and providers; writes the privacy statement, the register, the list of AI uses, a breach log and a DPIA check as company documents | High: the thing a founder would notice | M (a first version as a skill only: S) |
+| 2 | DPA to download and sign, in the BV's name | High for B2B: the first thing a customer's IT or legal asks | S |
+| 3 | Evidence export: members, roles, activity, backups, sub-processors and their certificates | Medium: security questionnaires, ISO, NIS2 supply chain | S–M |
+| 4 | Everything about one person: find, export, delete across sign-ups, apps, mail, files | Medium now, grows with customers | M |
+| 5 | Retention setting for sign-ups and app data | Medium | S–M |
+| 6 | EU storage for new companies (`jurisdiction: "eu"`) | High for MKB and government, low for most first founders | L: company objects, files and platform database each need a new home |
+| 7 | Passkeys for founders | Medium | M |
+| 8 | ISO 27001 for the BV | Low until a customer pays for it | L, plus yearly cost |
 
 EU storage alone doesn't make it "EU only": Resend, Twilio, Google and the US AI models stay outside. Don't promise that.
 
