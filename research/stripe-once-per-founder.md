@@ -6,15 +6,9 @@ Plan, 11 Dec 2026; nothing built. A company where only its owner can act sells t
 
 **1. Is the small allowed set safe? Not if we borrow a company's account; yes with one change.** That company's own key is open: its apps, team and books list every payment on the account, so they would see, and could refund, the other companies' customers. **The change: the shared account belongs to the owner, not to a company.** No key lists it. An established company keeps its own account, out of reach. What stays: stolen cards or disputes in one idea can pause payments for all ideas on the shared account. The limit below only keeps that small.
 
-**2. Does Stripe allow it? Not clear, so production stays off until Stripe answers.**
-- Stripe's rule: ["You must use separate Stripe accounts for projects, websites, or businesses that operate independently from one another."][multi] No amount, and no definition of "independently".
-- Our reading: one person or BV testing several offers, named as the seller everywhere, is one business. An idea with its own team or real revenue isn't. Hence the limit.
+**2. Does Stripe allow it? Not clear; we build it and turn it on (Jan, 11 Dec).** Stripe's rule: ["You must use separate Stripe accounts for projects, websites, or businesses that operate independently from one another."][multi] No amount, and no definition of "independently". Our reading: one person or BV testing several offers, named as the seller everywhere, is one business. An idea with its own team or real revenue isn't. Hence the limit.
 
-Question for Stripe support:
-
-> We run a Connect platform (Express accounts, direct charges). One sole trader or company tests several small products, each with its own name and website. That same legal entity sells, delivers and supports all of them, and is named as the seller on every site. Nobody else takes part, and each product stops at €1,000 in total sales. (1) May these products share that entity's one connected account, or does "operate independently" require an account each from the first sale? (2) If they may, how should we tell you about each website? (3) When must a product get its own account?
-
-If the answer is no: the founder opens a few verified accounts ahead and each idea takes one. No sharing; not tested yet.
+The risk: Stripe may read it differently and ask for separate accounts, or pause the shared one. Then we turn sharing off and the founder opens a few verified accounts ahead, one per idea (not tested yet).
 
 ## What the founder sees
 
@@ -67,9 +61,9 @@ Sharing saves [€2 per account in a month with a payout][price]. Without any ve
 
 | PR | What | Size |
 |---|---|---|
-| **1** | **Now, off in production.** Below | M |
+| **1** | The base, off in production. Below | M |
 | 2 | The way out: invite waits for Stripe, links swapped, owner gets old refunds and disputes | M |
-| 3 | Monthly fee check by company, the €500 warning, skill texts. Then Stripe's yes, then on | M |
+| 3 | Monthly fee check by company, the €500 warning, skill texts. Then on | M |
 | 4 | Apps | M |
 | 5 | Subscriptions, after a month without trouble | L |
 
@@ -83,11 +77,11 @@ Sharing saves [€2 per account in a month with a payout][price]. Without any ve
 
 **Dropped:** an idea as an app in one company (no own email, team or books; `move` leaves Stripe behind), and reusing details per company (a few minutes each time).
 
-## Questions for Jan
+## Decided
 
-1. One owner account instead of borrowing a company's: agreed?
-2. May we send Stripe the question above?
-3. €1,000 in total sales as the limit?
+- One account of the owner, for every founder the same. Turned on when PR 1, 2 and 3 are live.
+- The owner confirms "sold by (name or BV), not for a client" per company, never for all at once.
+- Open: €1,000 in total sales per company; Jan hasn't confirmed the number. It is one constant.
 
 [multi]: https://docs.stripe.com/get-started/account/multiple-accounts
 [copy]: https://docs.stripe.com/get-started/data-migrations/pan-copy-self-serve?copy-method=full
