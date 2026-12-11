@@ -128,7 +128,7 @@ export function heldStatus(status: string | null | undefined, move: string | nul
 const SERVE_STATUSES = new Set(["active", "pending", "active_redeploying", "provisioned", "pending_provisioned"]);
 
 /** Serve only proven, created hostnames in a live (or about to be live) state. */
-export function isServable(row: CustomDomainRow): boolean {
+export function isServable(row: Pick<CustomDomainRow, "verified_at" | "cf_id" | "status">): boolean {
   return !!row.verified_at && !!row.cf_id && !!row.status && SERVE_STATUSES.has(row.status);
 }
 
