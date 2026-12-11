@@ -347,7 +347,7 @@ import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, han
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
-import { appConfigOf, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
+import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
 import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
@@ -2617,7 +2617,7 @@ export class CompanyApps {
       emails: "$1.00 per 1,000 emails",
       meet_minutes: `${meetPriceText("meet_minutes")} per minute per person`,
       meet_recording_minutes: `${meetPriceText("meet_recording_minutes")} per recorded minute`,
-      meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per minute per person`,
+      meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per recorded minute per person`,
       meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
     };
     // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms
@@ -3250,6 +3250,10 @@ export class CompanyApps {
       // can be missed, so a note; the queue's log says so when it runs)
       if (config.queues?.consumers && !hasQueueHandler(serverCode)) {
         configNotes.push(`${cfg.file} has queue consumers (${Object.keys(config.queues.consumers).join(", ")}), but no queue handler was found in the code: export default { fetch, async queue(batch, env, ctx) { ... } }. Until there is one, messages wait.`);
+      }
+      // Data can't be pinned to a region (the runtime throws on the call)
+      if (callsJurisdiction(serverCode)) {
+        configNotes.push(`The code calls jurisdiction() on Durable Objects: OpenPolsia can't keep data in one region yet, so a call that asks for one (like jurisdiction("eu")) throws. Tell the founder; remove the call only if they accept storage without that guarantee.`);
       }
       // The company's live crons with this app's (Cloudflare: 1,000 per
       // account): this app's own live ones are replaced on promote

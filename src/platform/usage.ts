@@ -162,8 +162,10 @@ export const MEET_MARKUP_BPS = 1000;
 /** RealtimeKit's list prices per minute (USD), before the mark-up
  *  (https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/):
  *  a participant minute $0.002 (audio and video); a recording minute
- *  $0.010; post-meeting transcription runs Whisper on Workers AI ($0.0005
- *  per audio minute, per person) and the summary: $0.001; live captions
+ *  $0.010; transcription $0.001 per recorded minute and person, as when
+ *  RealtimeKit did it (ours, meet-transcribe.ts, costs us $0.0052 per
+ *  recorded minute in Nova-3's languages, however many people: a price that
+ *  follows it needs a price notice first); live captions
  *  run Nova-3 over WebSocket ($0.0092 per audio minute): $0.01. */
 export const MEET_LIST_PRICES = { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_caption_minutes: 0.01 } as const;
 

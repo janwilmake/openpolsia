@@ -8,17 +8,20 @@
 // 2. The meeting must be one made through env.MEET (meet_meeting); others
 //    are answered 200 and dropped.
 // 3. What it means for the company: who is in a call (meet_presence), the
-//    minutes when someone leaves (usage meet_minutes, and transcription or
-//    live captions where they were on), a recording's minutes when it is
+//    minutes when someone leaves (usage meet_minutes, and live captions
+//    where they were on), a recording's minutes when it is
 //    uploaded (meet_recording_minutes), the day's minutes (D1 daily_cap
 //    meet_min:<company>; over MEET_LIMITS.dailyMinutes, every call of the
 //    company is ended), people over a meeting's limit removed at once.
-// 4. Files: recordings, transcripts and summaries are copied into the
-//    company's files (R2, meetings/<meeting id>/...; meet_file), by the
-//    cron when not at once. Audio and video are deleted after
-//    MEET_LIMITS.fileRetentionDays; transcripts and summaries stay.
+// 4. Files: recordings are copied into the company's files (R2,
+//    meetings/<meeting id>/...; meet_file), by the cron when not at once,
+//    and deleted after MEET_LIMITS.fileRetentionDays. With transcription on,
+//    the cron writes out each recording (meet-transcribe.ts) and, after the
+//    call, the summary; those stay. RealtimeKit's own transcripts cover the
+//    whole call, also what was said before recording: they are switched off
+//    there, and one that comes all the same is dropped unread.
 // 5. Notes: a meeting with notes gets a company document (the company DO's
-//    meetNotes) once its transcript (and summary, when one comes) is in.
+//    meetNotes) once a transcript is in, again with the summary.
 // 6. The event goes to the app that made the meeting, at its webhook path
 //    ("meet": {"webhook": "/path"}), signed with its MEET_WEBHOOK_SECRET
 //    (meet.ts meetSignature); a failure is tried again by the cron
@@ -32,7 +35,8 @@ import { addDailyAmount, capDay } from "../../platform/caps";
 import { companySink } from "../../platform/usage";
 import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { ScopedFiles, FilesError, MAX_FILE_BYTES } from "../files/files";
-import { MEET_LIMITS, minutesToday, liveInMeeting, rtkClient, type MeetingRow, type RtkCall } from "./meet";
+import { MEET_LIMITS, minutesToday, liveInMeeting, queueSummary, rtkClient, sessionFolder, type MeetingRow, type RtkCall } from "./meet";
+import { TranscribeError, summarize, transcribeAudio, transcriptCsv, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
 
 export const MEET_WEBHOOK_PATH = "/webhooks/realtimekit";
 export const MEET_PUBLIC_KEY_URL = "https://api.realtime.cloudflare.com/.well-known/webhooks.json";
@@ -43,15 +47,23 @@ export const MEET_EVENTS = [
   "meeting.participantJoined",
   "meeting.participantLeft",
   "meeting.chatSynced",
-  "recording.statusUpdate",
-  "meeting.transcript",
-  "meeting.summary"
+  "recording.statusUpdate"
 ] as const;
+/** RealtimeKit's whole-call transcript and summary: never taken. The app
+ *  gets an event of the same name from us when ours is stored. */
+const RTK_WHOLE_CALL = ["meeting.transcript", "meeting.summary"];
 /** Tries to hand one event to the app (the first, then the cron's) */
 export const MEET_DELIVERY_TRIES = 6;
 const MAX_BODY = 256 * 1024;
 /** A presence with no leave after this long is closed (a lost webhook) */
 const STALE_PRESENCE_MS = 36 * 3600_000;
+/** A recording with no end after this long no longer holds up the summary */
+const STALE_RECORDING_MS = 24 * 3600_000;
+/** One transcript or summary is claimed for this long (the cron runs every
+ *  15 minutes and may take as long) */
+const CLAIM_MS = 20 * 60_000;
+/** No new transcript or summary is started this long into a cron run */
+const AI_RUN_MS = 8 * 60_000;
 /** Transcripts and summaries read into memory to write the notes */
 const MAX_TEXT_BYTES = 5 * 1024 * 1024;
 
@@ -254,19 +266,28 @@ async function closePresence(d: MeetEventDeps, row: MeetingRow, peer: string, le
   if (closed) await addDailyAmount(db, `meet_min:${row.company_id}`, minutes, capDay(left));
 }
 
-/** Post-meeting transcription works on each person's audio of the whole
- *  session: metered once per session, when its transcript comes, by the
- *  minutes of everyone in it. */
-async function meterTranscript(d: MeetEventDeps, row: MeetingRow, sessionId: string) {
-  if (!sessionId) return;
-  const db = d.env.DB;
-  const s = await db.prepare("SELECT transcript_metered FROM meet_session WHERE session_id = ?").bind(sessionId).first<{ transcript_metered: number }>();
-  if (s?.transcript_metered) return;
-  const { results } = await db.prepare("SELECT joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(row.id, sessionId).all<{ joined_at: number; left_at: number | null }>();
-  const now = (d.now || Date.now)();
-  const minutes = (results || []).reduce((a, r) => a + minutesOf(Math.max(0, (Number(r.left_at) || now) - Number(r.joined_at))), 0);
-  await meter(d, row, { meet_transcript_minutes: minutes }, `transcript:${sessionId}`);
-  await db.prepare("UPDATE meet_session SET transcript_metered = 1 WHERE session_id = ?").bind(sessionId).run();
+/** A transcript's minutes, once per recording: the recorded minutes of
+ *  everyone in the call meanwhile. */
+async function meterTranscript(d: MeetEventDeps, row: MeetingRow, rec: RecordingRow) {
+  const from = Number(rec.started_at) || 0;
+  const to = Math.min(Number(rec.stopped_at) || (d.now || Date.now)(), Number(rec.off_at) || Infinity);
+  const recorded = Number(rec.seconds) * 1000 || Infinity; // pauses aren't billed
+  const { results } = await d.env.DB.prepare("SELECT joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(row.id, rec.session_id).all<{ joined_at: number; left_at: number | null }>();
+  const minutes = (results || []).reduce((a, r) => {
+    const ms = Math.min(Math.min(Number(r.left_at) || to, to) - Math.max(Number(r.joined_at), from), recorded);
+    return ms > 0 ? a + minutesOf(ms) : a;
+  }, 0);
+  await meter(d, row, { meet_transcript_minutes: minutes }, `transcript:${rec.recording_id}`);
+}
+
+interface RecordingRow {
+  recording_id: string;
+  session_id: string | null;
+  started_at: number | null;
+  stopped_at: number | null;
+  off_at: number | null;
+  seconds: number | null;
+  summarize: number;
 }
 
 /** The file name of a download, from what the event says. */
@@ -282,7 +303,7 @@ function fileName(kind: string, id: string, url: string, fallbackExt: string): s
 async function queueFile(d: MeetEventDeps, row: MeetingRow, sessionId: string, name: string, kind: string, url: string) {
   if (!/^https:\/\//i.test(url)) return;
   const now = new Date((d.now || Date.now)()).toISOString();
-  const full = sessionId ? `${sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 60)}/${name}` : name;
+  const full = sessionId ? `${sessionFolder(sessionId)}/${name}` : name;
   await d.env.DB
     .prepare(
       `INSERT OR IGNORE INTO meet_file (key, meeting_id, company_id, session_id, name, kind, source_url, status, attempts, created_at)
@@ -297,16 +318,28 @@ async function onRecording(d: MeetEventDeps, row: MeetingRow, p: any) {
   const id = String(r.id || r.recordingId || "");
   if (!id) return;
   const db = d.env.DB;
-  await db.prepare("INSERT OR IGNORE INTO meet_recording (recording_id, meeting_id, company_id, metered, created_at) VALUES (?, ?, ?, 0, ?)").bind(id, row.id, row.company_id, new Date().toISOString()).run();
+  const session = eventSessionId(p);
+  const ms = (v: unknown) => Date.parse(String(v || "")) || null;
+  await db.prepare("INSERT OR IGNORE INTO meet_recording (recording_id, meeting_id, company_id, metered, created_at) VALUES (?, ?, ?, 0, ?)").bind(id, row.id, row.company_id, new Date((d.now || Date.now)()).toISOString()).run();
+  // Transcription on at any moment while it records: it is written out. Not
+  // when it came on after the stop (status '': no earlier event was seen)
+  const live = ["INVOKED", "RECORDING", "PAUSED"].includes(String(r.status)) ? 1 : 0;
+  await db
+    .prepare(
+      `UPDATE meet_recording SET status = CASE WHEN status IN ('UPLOADED', 'ERRORED') THEN status ELSE ? END, session_id = COALESCE(session_id, ?),
+       started_at = COALESCE(?, started_at), stopped_at = COALESCE(?, stopped_at), seconds = COALESCE(?, seconds),
+       transcribe = CASE WHEN status = '' OR ? THEN MAX(transcribe, ?) ELSE transcribe END, summarize = CASE WHEN status = '' OR ? THEN MAX(summarize, ?) ELSE summarize END WHERE recording_id = ?`
+    )
+    .bind(String(r.status || "").slice(0, 20), session || null, ms(r.startedTime), ms(r.stoppedTime), Math.ceil(Number(r.recordingDuration)) || null, live, row.transcribe ? 1 : 0, live, row.summarize ? 1 : 0, id)
+    .run();
   if (r.status !== "UPLOADED") return;
-  const known = await db.prepare("SELECT metered FROM meet_recording WHERE recording_id = ?").bind(id).first<{ metered: number }>();
+  const known = await db.prepare("SELECT metered, transcribe FROM meet_recording WHERE recording_id = ?").bind(id).first<{ metered: number; transcribe: number }>();
   if (!known?.metered) {
     // Metered first (the report id makes a retry safe), then marked
     const seconds = Number(r.recordingDuration) || (Date.parse(r.stoppedTime) - Date.parse(r.startedTime)) / 1000 || 0;
     if (seconds > 0) await meter(d, row, { meet_recording_minutes: minutesOf(seconds * 1000) }, `rec:${id}`);
     await db.prepare("UPDATE meet_recording SET metered = 1 WHERE recording_id = ?").bind(id).run();
   }
-  const session = eventSessionId(p);
   // Composite: a video and its audio; track recordings: one webm per person
   const urls = r.downloadUrl ?? r.download_url;
   if (typeof urls === "string") await queueFile(d, row, session, fileName("recording", id, urls, "mp4"), "video", urls);
@@ -321,6 +354,9 @@ async function onRecording(d: MeetEventDeps, row: MeetingRow, p: any) {
   }
   const audio = r.audioDownloadUrl ?? r.audio_download_url;
   if (typeof audio === "string") await queueFile(d, row, session, fileName("recording", id, audio, "mp3"), "audio", audio);
+  // Written out by the cron, from the sound alone when there is such a file
+  const spoken = typeof audio === "string" ? audio : typeof urls === "string" ? urls : "";
+  if (known?.transcribe && session && spoken) await queueFile(d, row, session, `transcript-${id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 60)}.csv`, "transcript", spoken);
 }
 
 async function noteSession(d: MeetEventDeps, row: MeetingRow, p: any) {
@@ -338,11 +374,6 @@ async function processEvent(d: MeetEventDeps, row: MeetingRow, p: any) {
   if (type === "meeting.participantJoined") await onJoined(d, row, p);
   else if (type === "meeting.participantLeft") await onLeft(d, row, p);
   else if (type === "recording.statusUpdate") await onRecording(d, row, p);
-  else if (type === "meeting.transcript") {
-    await meterTranscript(d, row, eventSessionId(p));
-    if (typeof p.transcriptDownloadUrl === "string") await queueFile(d, row, eventSessionId(p), "transcript.csv", "transcript", p.transcriptDownloadUrl);
-  }
-  else if (type === "meeting.summary" && typeof p.summaryDownloadUrl === "string") await queueFile(d, row, eventSessionId(p), "summary.md", "summary", p.summaryDownloadUrl);
 }
 
 // ---------- The webhook ----------
@@ -371,6 +402,7 @@ export async function handleMeetWebhook(request: Request, d: MeetEventDeps): Pro
   const db = d.env.DB;
   const row = meetingId ? await db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(meetingId).first<MeetingRow>() : null;
   if (!row) return Response.json({ ok: true, ignored: "not a meeting of ours" });
+  if (RTK_WHOLE_CALL.includes(type)) return Response.json({ ok: true, ignored: "it covers the whole call, not only the recording" });
   const uuid = String(request.headers.get("rtk-uuid") || "").slice(0, 100) || (await sha256Hex(text));
   const now = new Date((d.now || Date.now)()).toISOString();
   // Once per delivery id; processed: what it did for the platform is done
@@ -437,8 +469,11 @@ function companyFiles(d: MeetEventDeps, companyId: string, tier: string): Scoped
 
 const CONTENT_TYPES: Record<string, string> = { mp4: "video/mp4", webm: "audio/webm", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", wav: "audio/wav", csv: "text/csv", json: "application/json", txt: "text/plain", md: "text/markdown", vtt: "text/vtt", srt: "text/plain", tar: "application/x-tar" };
 
-/** Copy one queued file into the company's files. */
-async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
+const FILE_TRIES = 8;
+
+/** How a queued file ends (stored, or skipped with the reason), and how it
+ *  is tried again later (FILE_TRIES times). */
+function fileSteps(d: MeetEventDeps, f: any) {
   const db = d.env.DB;
   const now = (d.now || Date.now)();
   const finish = (status: string, note: string | null, size: number | null = null) =>
@@ -448,28 +483,41 @@ async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
       .run();
   const retry = async (note: string) => {
     const attempts = Number(f.attempts) + 1;
-    if (attempts >= 8) return finish("skipped", note);
+    if (attempts >= FILE_TRIES) return finish("skipped", note);
     await db.prepare("UPDATE meet_file SET attempts = ?, next_at = ?, note = ? WHERE key = ?").bind(attempts, new Date(now + backoffMs(attempts)).toISOString(), note, f.key).run();
   };
+  return { finish, retry };
+}
+
+/** RealtimeKit's signed links only: https on a public host. */
+function downloadUrl(raw: unknown): URL | null {
+  try {
+    const u = new URL(String(raw || ""));
+    return u.protocol === "https:" && !hostBlockReason(u.hostname) ? u : null;
+  } catch {
+    return null;
+  }
+}
+const GONE = [403, 404, 410];
+const GONE_NOTE = "RealtimeKit no longer has it (its links last 7 days).";
+
+/** Copy one queued file into the company's files. */
+async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
+  const db = d.env.DB;
+  const { finish, retry } = fileSteps(d, f);
   const meeting = await db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(f.meeting_id).first<MeetingRow>();
   if (!meeting) return finish("skipped", "The meeting is gone.");
   const files = companyFiles(d, meeting.company_id, meeting.tier);
   if (!files) return retry("Files aren't available right now.");
-  let u: URL;
-  try {
-    u = new URL(String(f.source_url || ""));
-  } catch {
-    return finish("skipped", "No address to download it from.");
-  }
-  // RealtimeKit's signed links only: https on a public host
-  if (u.protocol !== "https:" || hostBlockReason(u.hostname)) return finish("skipped", "Not a download address we fetch.");
+  const u = downloadUrl(f.source_url);
+  if (!u) return finish("skipped", "Not a download address we fetch.");
   let res: Response;
   try {
     res = await (d.fetcher || fetch)(u.toString(), { signal: AbortSignal.timeout(60_000) });
   } catch {
     return retry("The download didn't start. Trying again later.");
   }
-  if (res.status === 403 || res.status === 404 || res.status === 410) return finish("skipped", "RealtimeKit no longer has it (its links last 7 days).");
+  if (GONE.includes(res.status)) return finish("skipped", GONE_NOTE);
   if (!res.ok || !res.body) return retry(`RealtimeKit answered ${res.status}. Trying again later.`);
   const ext = (/\.([a-z0-9]+)$/i.exec(f.name)?.[1] || "").toLowerCase();
   const contentType = CONTENT_TYPES[ext] || "application/octet-stream";
@@ -484,7 +532,7 @@ async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
       await files.put(path, res.body, { size, contentType });
       await finish("stored", null, size);
     } else {
-      // No length: small files only (transcripts, summaries)
+      // No length: small files only
       const bytes = await readCapped(res, MAX_TEXT_BYTES);
       await files.put(path, bytes, { contentType });
       await finish("stored", null, bytes.byteLength);
@@ -493,15 +541,14 @@ async function copyOne(d: MeetEventDeps, f: any): Promise<unknown> {
     if (e instanceof FilesError && (e.status === 507 || e.status === 413)) return finish("skipped", e.message.slice(0, 300));
     return retry(e instanceof FilesError ? e.message.slice(0, 300) : "Storing it failed. Trying again later.");
   }
-  if (f.kind === "transcript" || f.kind === "summary") await writeNotes(d, meeting, String(f.session_id || "")).catch((e) => console.error("meet: notes failed", String(e).slice(0, 200)));
 }
 
 /** Copy the files waiting (of one meeting, or the oldest due). */
 export async function copyPendingFiles(d: MeetEventDeps, o: { meetingId?: string; max?: number } = {}): Promise<number> {
   const now = new Date((d.now || Date.now)()).toISOString();
   const q = o.meetingId
-    ? d.env.DB.prepare("SELECT * FROM meet_file WHERE status = 'pending' AND meeting_id = ? AND (next_at IS NULL OR next_at <= ?) ORDER BY created_at LIMIT ?").bind(o.meetingId, now, o.max ?? 10)
-    : d.env.DB.prepare("SELECT * FROM meet_file WHERE status = 'pending' AND (next_at IS NULL OR next_at <= ?) ORDER BY created_at LIMIT ?").bind(now, o.max ?? 20);
+    ? d.env.DB.prepare("SELECT * FROM meet_file WHERE status = 'pending' AND kind IN ('video', 'audio') AND meeting_id = ? AND (next_at IS NULL OR next_at <= ?) ORDER BY created_at LIMIT ?").bind(o.meetingId, now, o.max ?? 10)
+    : d.env.DB.prepare("SELECT * FROM meet_file WHERE status = 'pending' AND kind IN ('video', 'audio') AND (next_at IS NULL OR next_at <= ?) ORDER BY created_at LIMIT ?").bind(now, o.max ?? 20);
   const { results } = await q.all<any>();
   let n = 0;
   for (const f of results || []) {
@@ -513,6 +560,189 @@ export async function copyPendingFiles(d: MeetEventDeps, o: { meetingId?: string
     }
   }
   return n;
+}
+
+// ---------- Transcripts and summaries (the cron) ----------
+
+/** Write out the recordings waiting, then make the summaries of calls that
+ *  are over. Each is claimed first, so two runs never do the same one. */
+export async function writeTranscripts(d: MeetEventDeps): Promise<void> {
+  const until = (d.now || Date.now)() + AI_RUN_MS;
+  for (const kind of ["transcript", "summary"] as const) {
+    const { results } = await d.env.DB
+      .prepare("SELECT * FROM meet_file WHERE status = 'pending' AND kind = ? AND (next_at IS NULL OR next_at <= ?) ORDER BY created_at LIMIT 30")
+      .bind(kind, new Date((d.now || Date.now)()).toISOString())
+      .all<any>();
+    const waiting = [...(results || [])];
+    const worker = async () => {
+      for (let f = waiting.shift(); f; f = waiting.shift()) {
+        const now = (d.now || Date.now)();
+        if (now > until) return;
+        try {
+          if (kind === "summary" && !(await callOver(d, f.meeting_id, String(f.session_id || ""), Date.parse(f.created_at)))) continue;
+          const mine = await d.env.DB
+            .prepare("UPDATE meet_file SET next_at = ?, attempts = attempts + 1 WHERE key = ? AND status = 'pending' AND (next_at IS NULL OR next_at <= ?) RETURNING key")
+            .bind(new Date(now + CLAIM_MS).toISOString(), f.key, new Date(now).toISOString())
+            .first();
+          // Counted when claimed: a run that is cut off counts too, since each costs an AI run
+          if (mine && Number(f.attempts) >= FILE_TRIES) await fileSteps(d, f).finish("skipped", "Writing it out failed each time.");
+          else if (mine) await (kind === "transcript" ? transcribeOne(d, f) : summarizeOne(d, f));
+        } catch (e) {
+          console.error(`meet: ${kind} failed`, String(e).slice(0, 200));
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  }
+}
+
+/** Whether a call ended and all its recordings are written out. */
+async function callOver(d: MeetEventDeps, meetingId: string, sessionId: string, queuedAt: number): Promise<boolean> {
+  const db = d.env.DB;
+  const now = (d.now || Date.now)();
+  if (now - queuedAt > STALE_RECORDING_MS) return true;
+  const s = await db.prepare("SELECT ended_at FROM meet_session WHERE session_id = ?").bind(sessionId).first<{ ended_at: string | null }>();
+  if (!s?.ended_at) return false;
+  const open = await db
+    .prepare(
+      `SELECT 1 AS x FROM meet_recording WHERE session_id = ?1 AND transcribe = 1 AND status NOT IN ('UPLOADED', 'ERRORED') AND created_at > ?2
+       UNION ALL SELECT 1 FROM meet_file WHERE meeting_id = ?3 AND session_id = ?1 AND kind = 'transcript' AND status = 'pending' LIMIT 1`
+    )
+    .bind(sessionId, new Date(now - STALE_RECORDING_MS).toISOString(), meetingId)
+    .first();
+  return !open;
+}
+
+/** What was recorded, as a transcript in the company's files. */
+async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
+  const db = d.env.DB;
+  const { finish, retry } = fileSteps(d, f);
+  const meeting = await db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(f.meeting_id).first<MeetingRow>();
+  if (!meeting) return finish("skipped", "The meeting is gone.");
+  const rec = await db
+    .prepare("SELECT recording_id, session_id, started_at, stopped_at, off_at, seconds, summarize FROM meet_recording WHERE meeting_id = ? AND ? = 'transcript-' || recording_id || '.csv'")
+    .bind(meeting.id, String(f.name).split("/").pop())
+    .first<RecordingRow>();
+  if (!rec) return finish("skipped", "Its recording is gone.");
+  const files = companyFiles(d, meeting.company_id, meeting.tier);
+  const u = downloadUrl(f.source_url);
+  if (!u) return finish("skipped", "Not a download address we fetch.");
+  if (!files) return retry("Files aren't available right now.");
+  let gone = false;
+  const open = async () => {
+    const res = await (d.fetcher || fetch)(u.toString(), { signal: AbortSignal.timeout(10 * 60_000) });
+    if (GONE.includes(res.status)) gone = true;
+    if (!res.ok || !res.body) throw new TranscribeError(`RealtimeKit answered ${res.status}.`);
+    return res.body;
+  };
+  const ext = (/\.([a-z0-9]+)$/i.exec(u.pathname)?.[1] || "").toLowerCase();
+  let lines: SpokenLine[];
+  try {
+    lines = await transcribeAudio(d.env.AI as unknown as MeetAi, open, { contentType: CONTENT_TYPES[ext] || "audio/mpeg", mp3: ext === "mp3", language: aiConfig(meeting).transcription?.language });
+  } catch (e) {
+    if (gone) return finish("skipped", GONE_NOTE);
+    console.error("meet: transcription failed", String((e as Error)?.message || e).slice(0, 200));
+    return retry("Writing out the recording failed. Trying again later.");
+  }
+  // Transcription was switched off while it recorded: nothing that was said after
+  if (rec.off_at && rec.started_at) lines = lines.filter((l) => Number(rec.started_at) + l.ms < Number(rec.off_at));
+  // Metered before it is stored: a retry of what follows meters nothing twice
+  await meterTranscript(d, meeting, rec);
+  if (!lines.length) return finish("skipped", "Nothing was said in the recording.");
+  const bytes = new TextEncoder().encode(transcriptCsv(lines, Number(rec.started_at) || Date.parse(f.created_at)));
+  try {
+    await files.put(`meetings/${meeting.id}/${f.name}`, bytes, { contentType: CONTENT_TYPES.csv });
+  } catch (e) {
+    if (e instanceof FilesError && (e.status === 507 || e.status === 413)) return finish("skipped", e.message.slice(0, 300));
+    return retry("Storing it failed. Trying again later.");
+  }
+  // The summary first (it waits for this one): a failure here is tried again
+  const sessionId = String(f.session_id || "");
+  if (rec.summarize) await queueSummary(db, meeting, sessionId, new Date((d.now || Date.now)()).toISOString());
+  await finish("stored", null, bytes.byteLength);
+  await writeNotes(d, meeting, sessionId).catch((e) => console.error("meet: notes failed", String(e).slice(0, 200)));
+  await tellApp(d, meeting, "meeting.transcript", sessionId, f.name);
+}
+
+/** The summary of everything recorded in a session. */
+async function summarizeOne(d: MeetEventDeps, f: any): Promise<unknown> {
+  const db = d.env.DB;
+  const { finish, retry } = fileSteps(d, f);
+  const meeting = await db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(f.meeting_id).first<MeetingRow>();
+  if (!meeting) return finish("skipped", "The meeting is gone.");
+  const sessionId = String(f.session_id || "");
+  const files = companyFiles(d, meeting.company_id, meeting.tier);
+  if (!files) return retry("Files aren't available right now.");
+  const transcript = await sessionTranscript(d, meeting, sessionId);
+  if (!transcript) return finish("skipped", "There is no transcript to summarize.");
+  let bytes: Uint8Array;
+  try {
+    bytes = new TextEncoder().encode(await summarize(d.env.AI as unknown as MeetAi, transcript.replace(/\*\*/g, ""), aiConfig(meeting).summarization));
+    await files.put(`meetings/${meeting.id}/${f.name}`, bytes, { contentType: CONTENT_TYPES.md });
+  } catch (e) {
+    if (e instanceof FilesError && (e.status === 507 || e.status === 413)) return finish("skipped", e.message.slice(0, 300));
+    console.error("meet: summary failed", String((e as Error)?.message || e).slice(0, 200));
+    return retry("Making the summary failed. Trying again later.");
+  }
+  await finish("stored", null, bytes.byteLength);
+  await writeNotes(d, meeting, sessionId).catch((e) => console.error("meet: notes failed", String(e).slice(0, 200)));
+  await tellApp(d, meeting, "meeting.summary", sessionId, f.name);
+}
+
+/** The app's ai_config of a meeting (checked when it came, meet.ts). */
+function aiConfig(m: MeetingRow): { transcription?: { language?: string }; summarization?: SummaryOptions } {
+  try {
+    return JSON.parse(m.ai_config || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+/** An event of ours to the app: the file is stored (env.MEET.file). */
+async function tellApp(d: MeetEventDeps, meeting: MeetingRow, event: string, sessionId: string, file: string) {
+  const id = crypto.randomUUID();
+  await d.env.DB
+    .prepare("INSERT INTO meet_event (id, company_id, meeting_id, type, payload, processed, delivered, attempts, received_at) VALUES (?, ?, ?, ?, ?, 1, 0, 0, ?)")
+    .bind(id, meeting.company_id, meeting.id, event, JSON.stringify({ event, meeting: { id: meeting.id, sessionId, title: meeting.title }, file }), new Date((d.now || Date.now)()).toISOString())
+    .run();
+  await deliverEvent(d, id).catch((e) => console.error("meet: delivery failed", String(e).slice(0, 200)));
+}
+
+/** RealtimeKit's own transcription, still on at a meeting from before we did
+ *  this ourselves: switched off there (our own flag stays). */
+async function switchOffAtRtk(d: MeetEventDeps): Promise<void> {
+  if (!d.rtk) return;
+  const { results } = await d.env.DB.prepare("SELECT id FROM meet_meeting WHERE rtk_off = 0 AND (transcribe = 1 OR summarize = 1) ORDER BY created_at DESC LIMIT 25").all<{ id: string }>();
+  for (const r of results || []) {
+    const a = await d.rtk("PATCH", `/meetings/${r.id}`, { transcribe_on_end: false, summarize_on_end: false });
+    if (a.status === 404 || (a.status >= 200 && a.status < 300)) await d.env.DB.prepare("UPDATE meet_meeting SET rtk_off = 1 WHERE id = ?").bind(r.id).run();
+    else break;
+  }
+}
+
+/** Everything written out of a session, in the order it was recorded. */
+async function sessionTranscript(d: MeetEventDeps, meeting: MeetingRow, sessionId: string): Promise<string | null> {
+  const { results } = await d.env.DB.prepare("SELECT name FROM meet_file WHERE meeting_id = ? AND session_id = ? AND kind = 'transcript' AND status = 'stored'").bind(meeting.id, sessionId).all<{ name: string }>();
+  const csvs: { at: number; csv: string }[] = [];
+  for (const r of results || []) {
+    const csv = await readText(d, meeting, r.name);
+    if (csv) csvs.push({ at: Number(/^"(\d+)"/.exec(csv)?.[1]) || 0, csv });
+  }
+  if (!csvs.length) return null;
+  const s = await d.env.DB.prepare("SELECT started_at FROM meet_session WHERE session_id = ?").bind(sessionId).first<{ started_at: string | null }>();
+  return transcriptLines(csvs.sort((a, b) => a.at - b.at).map((c) => c.csv).join("\n"), Date.parse(s?.started_at || "") || undefined).join("\n\n") || null;
+}
+
+/** Names of the people in a session, as they typed them (RealtimeKit's
+ *  record of it); none when it doesn't say. */
+async function peopleIn(d: MeetEventDeps, sessionId: string): Promise<string[]> {
+  try {
+    const a = d.rtk ? await d.rtk("GET", `/sessions/${sessionId}/participants`, undefined, { per_page: "100" }) : null;
+    const list = a && a.status === 200 ? a.json?.data?.participants : null;
+    return [...new Set((Array.isArray(list) ? list : []).map((p: any) => String(p?.display_name || "").replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 20) as string[];
+  } catch {
+    return [];
+  }
 }
 
 /** Read a stored text file of a meeting (transcript, summary). */
@@ -561,23 +791,20 @@ export function transcriptLines(csv: string, sessionStartMs?: number): string[] 
   return out;
 }
 
-/** The notes document of a session, once its transcript is in (and its
- *  summary, when the meeting makes one). */
+/** The notes document of a session, once a transcript is in (again with the
+ *  next one, and with the summary). */
 async function writeNotes(d: MeetEventDeps, meeting: MeetingRow, sessionId: string): Promise<void> {
   if (!meeting.notes || !sessionId) return;
   const db = d.env.DB;
   const s = await db.prepare("SELECT * FROM meet_session WHERE session_id = ? AND meeting_id = ?").bind(sessionId, meeting.id).first<any>();
-  const prefix = sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 60);
   const stored = await db.prepare("SELECT name, kind, status FROM meet_file WHERE meeting_id = ? AND session_id = ?").bind(meeting.id, sessionId).all<any>();
   const rows = stored.results || [];
-  const transcriptRow = rows.find((r) => r.kind === "transcript" && r.status === "stored");
   const summaryRow = rows.find((r) => r.kind === "summary" && r.status === "stored");
-  if (!transcriptRow && !summaryRow) return;
-  const transcript = transcriptRow ? await readText(d, meeting, `${prefix}/transcript.csv`) : null;
-  const summary = summaryRow ? await readText(d, meeting, `${prefix}/summary.md`) : null;
+  const transcript = await sessionTranscript(d, meeting, sessionId);
+  if (!transcript && !summaryRow) return;
+  const summary = summaryRow ? await readText(d, meeting, summaryRow.name) : null;
   const people = await db.prepare("SELECT custom_id, joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(meeting.id, sessionId).all<any>();
   const ms = (people.results || []).reduce((a, r) => a + Math.max(0, (Number(r.left_at) || Number(r.joined_at)) - Number(r.joined_at)), 0);
-  const names = transcript ? [...new Set(transcriptLines(transcript).map((l) => /^\*\*(.+?)\*\*/.exec(l)?.[1] || "").filter(Boolean))].slice(0, 20) : [];
   let followUp: { email: string; name?: string } | null = null;
   try {
     followUp = meeting.follow_up ? JSON.parse(meeting.follow_up) : null;
@@ -590,8 +817,8 @@ async function writeNotes(d: MeetEventDeps, meeting: MeetingRow, sessionId: stri
     doc: s?.notes_doc || null,
     startedAt: s?.started_at || null,
     minutes: Math.round(ms / 60_000),
-    people: names,
-    transcript: transcript ? transcriptLines(transcript, Date.parse(s?.started_at || "") || undefined).join("\n\n") : null,
+    people: await peopleIn(d, sessionId),
+    transcript,
     summary,
     // The follow-up draft is made from the summary, once
     followUp: summary && !s?.follow_up_done ? followUp : null,
@@ -622,6 +849,7 @@ export async function meetCron(d: MeetEventDeps): Promise<void> {
     console.error("meet cron: deliveries", String(e).slice(0, 200));
   }
   await copyPendingFiles(d, { max: 20 }).catch((e) => console.error("meet cron: files", String(e).slice(0, 200)));
+  await switchOffAtRtk(d).catch((e) => console.error("meet cron: transcription at RealtimeKit", String(e).slice(0, 200)));
   await deleteExpiredFiles(d).catch((e) => console.error("meet cron: expiry", String(e).slice(0, 200)));
   try {
     // Lost leaves: closed without minutes (logged), so nobody stays "in a
@@ -639,6 +867,8 @@ export async function meetCron(d: MeetEventDeps): Promise<void> {
   } catch (e) {
     console.error("meet cron: minutes", String(e).slice(0, 200));
   }
+  // Last: it can take minutes
+  await writeTranscripts(d).catch((e) => console.error("meet cron: transcripts", String(e).slice(0, 200)));
   // Old events (delivered or given up) after 30 days
   await db.prepare("DELETE FROM meet_event WHERE delivered != 0 AND received_at < ?").bind(new Date(now - 30 * 86400_000).toISOString()).run().catch(() => {});
 }
