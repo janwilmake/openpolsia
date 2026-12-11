@@ -675,6 +675,21 @@ await test("files: DELETE on the files API moves a company file and an app file 
   assert.match(String(((await a.trash().restore(id2)) as any).error), /deleted for good/);
 });
 
+await test("files: a name at its limit comes back, but not with a number that makes it too long to open", async () => {
+  const r2 = new FakeR2();
+  const a = filesCompany("c1", r2, d1());
+  const name = "b".repeat(251) + ".pdf";
+  await a.api("PUT", "/" + name, "old");
+  let id = (await a.api("DELETE", "/" + name)).json.trashed[0].id;
+  assert.equal(((await a.trash().restore(id)) as any).path, name);
+  id = (await a.api("DELETE", "/" + name)).json.trashed[0].id;
+  await a.api("PUT", "/" + name, "new");
+  assert.match(String(((await a.trash().restore(id)) as any).error), /too long to add a number/);
+  assert.equal(trashRow(a.sql, id)?.id, id, "it stays in the trash");
+  assert.equal(r2.text("c1/files/" + name), "new");
+  assert.equal(r2.text(trashFileKey("c1", id)), "old");
+});
+
 await test("files: an app's file can't come back once its app is gone for good", async () => {
   const r2 = new FakeR2();
   const a = filesCompany("c1", r2, d1());

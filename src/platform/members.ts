@@ -40,6 +40,7 @@
 //
 // Until migration 0072 is applied, every query here falls back to the
 // owner alone (membersMissing): nothing breaks, teams just aren't on.
+import { refusedBySharing, sharingBlocker } from "../capabilities/payments/stripe-sharing";
 import { isPaidCompany, paidCeiling } from "./paid-limits";
 
 export type Role = "owner" | "admin" | "member";
@@ -511,7 +512,7 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
   const seats = await companyMembersMax(db, inv.company_id);
   // This acceptance (by this user, at this time) went through
   const ours = `EXISTS (SELECT 1 FROM company_invite WHERE token_hash = ?1 AND accepted_by = ?2 AND accepted_at = ?3)`;
-  const [took] = await db.batch([
+  const batch = [
     db
       .prepare(
         `UPDATE company_invite SET accepted_at = ?3, accepted_by = ?2
@@ -527,7 +528,13 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
     db
       .prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT company_id, ?2, role, invited_by, ?5 FROM company_invite WHERE token_hash = ?1 AND ${ours}`)
       .bind(tokenHash, user.id, now, null, at)
-  ]);
+  ];
+  // Its owner started selling through their own Stripe account just now
+  // (migration 0115's trigger): nobody joined
+  const [took] = await db.batch(batch).catch((e) => {
+    if (refusedBySharing(e)) return [];
+    throw e;
+  });
   return Number(took?.meta?.changes) > 0;
 }
 
@@ -604,6 +611,8 @@ const clientMissing = (e: unknown) => /no such (column|table): .*(onboarded_by|o
 export async function transferBlockers(db: D1Database, companyId: string, toUser: string | null = null, inviteEmail: string | null = null): Promise<string[]> {
   const out: string[] = [];
   try {
+    const sharing = await sharingBlocker(db, companyId);
+    if (sharing) out.push(sharing);
     const owner = await db.prepare(`SELECT u.email, u.name FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string | null }>();
     const maker = owner?.name || owner?.email || "the owner";
     const to = toUser ? await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>() : null;
@@ -777,6 +786,8 @@ async function handOverAny(db: D1Database, way: HandoverWay, v: { companyId: str
   try {
     done = await handOver(db, way, v, false);
   } catch (e) {
+    // It sells through the old owner's Stripe account since just now (0115's trigger)
+    if (refusedBySharing(e)) return null;
     if (!clientMissing(e)) throw e;
     done = await handOver(db, way, v, true);
   }

@@ -285,6 +285,13 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.edgeCode(String(app), env === "preview" ? "preview" : "production", String(versionId));
   }
 
+  /** An app empties its cache (ctx.cache.purge, app-cache.ts). */
+  async appCachePurge(app: string, env: AppEnv): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    this.apps.purgeCache(String(app), env === "preview" ? "preview" : "production");
+  }
+
   /** An app's own domain went live (domain-setup.ts): its live pages
    *  offered to search engines there (IndexNow). */
   async appDomainLive(app: string): Promise<number> {
@@ -314,6 +321,18 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
     return this.apps.edgeReport(report);
+  }
+
+  /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
+  async appAiHold(app: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
+    if (!this.hasApps()) return "This company has no apps.";
+    await this.ensureInit();
+    return this.apps.aiHold(String(app), this.envOf(env), String(id), Number(neurons));
+  }
+  async appAiSettle(id: string, neurons: number): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    await this.apps.aiSettle(String(id), Number(neurons));
   }
 
   // --- The AppHosts' door (RPC from app-host.ts): an app's Durable Objects ---

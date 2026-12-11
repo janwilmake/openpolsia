@@ -40,6 +40,8 @@ import {
   MAX_FILE_BYTES,
   FILES_API_PATH
 } from "../src/capabilities/files/files";
+import { usageBuffer, companySink } from "../src/platform/usage";
+import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { AppFiles, appFilesFor } from "../src/capabilities/hosting/app-files";
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -184,8 +186,8 @@ const capRow = (key: string) => Number((db.raw.prepare("SELECT n FROM daily_cap 
 
 // ---------- Paths ----------
 console.log("paths");
-for (const p of ["a.pdf", "reports/q3 plan.pdf", "Café/menu (v2).docx", "日本/計画.xlsx", "a+b,c=d@e~f_g-h.zip", ".env", "x/.hidden"]) ok(filePathError(p) === null, `valid path: ${p}`, filePathError(p));
-for (const p of ["", "/a.pdf", "a/", "a//b", "../a", "a/../b", "./a", "a/./b", "a\\b", "a/b%2fc", "a?b", "a#b", "a<b>", 'a"b', "a'b", " a", "a ", "x\u0000y", "a\nb", "x".repeat(401), "a/" + "b".repeat(121), Array(13).fill("a").join("/")]) {
+for (const p of ["a.pdf", "reports/q3 plan.pdf", "Café/menu (v2).docx", "日本/計画.xlsx", "a+b,c=d@e~f_g-h.zip", ".env", "x/.hidden", "a/" + "b".repeat(255)]) ok(filePathError(p) === null, `valid path: ${p}`, filePathError(p));
+for (const p of ["", "/a.pdf", "a/", "a//b", "../a", "a/../b", "./a", "a/./b", "a\\b", "a/b%2fc", "a?b", "a#b", "a<b>", 'a"b', "a'b", " a", "a ", "x\u0000y", "a\nb", "x".repeat(401), "a/" + "b".repeat(256), Array(13).fill("a").join("/")]) {
   ok(filePathError(p) !== null, `invalid path refused: ${JSON.stringify(p.slice(0, 40))}`);
 }
 ok(folderError("") === null && folderError("reports/") === null && folderError("reports") !== null && folderError("../") !== null, "folders: empty or ending in /");
@@ -446,6 +448,86 @@ await throws(() => shopPreview.get("s.bin"), /daily limit of 50000 file reads/, 
 await throws(() => shopPreview.list(), /daily limit/, "and lists", 429);
 ok(capRow("files_read:c2") > 0 && capRow("files_write:c2") > 0, "the caps are counted per company");
 db.raw.prepare("DELETE FROM daily_cap WHERE kind LIKE 'files_%:c1'").run();
+
+// ---------- A paid company: no write to the central D1 per operation ----------
+{
+  const pdb = d1();
+  pdb.raw.exec(`INSERT INTO company VALUES ('p1', 'paid', 'Paid', 'up'), ('f1', 'free', 'Free', 'uf');
+    CREATE TABLE wallet_ledger (user_id TEXT, kind TEXT, amount_micros INTEGER, ref TEXT, stripe_id TEXT, created_at TEXT);
+    CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
+    INSERT INTO wallet_ledger VALUES ('up', 'topup', 20000000, 'pi:1', 'pi_1', '2026-12-01');`);
+  // Every statement sent to D1, and a switch to take D1 down
+  const seen: string[] = [];
+  let down = false;
+  const counted = {
+    ...pdb,
+    prepare: (q: string) => {
+      seen.push(q);
+      if (down) throw new Error("D1_ERROR: overloaded");
+      return pdb.prepare(q);
+    }
+  } as any;
+  const bucket = new FakeR2();
+  const usage: Record<string, number> = {};
+  const COMPANY_DO = {
+    idFromName: (id: string) => id,
+    get: (id: string) => ({
+      appEdgeReport: async (r: any) => {
+        for (const u of r.usage) for (const [k, n] of Object.entries(u.m)) usage[`${id}:${u.app}:${k}`] = (usage[`${id}:${u.app}:${k}`] || 0) + Number(n);
+        return { overLimit: false };
+      }
+    })
+  };
+  const appOf = (companyId: string) => {
+    const a = new AppFiles() as any;
+    const waits: Promise<unknown>[] = [];
+    Object.assign(a, { env: { DB: counted, FILES: bucket, COMPANY_DO }, ctx: { props: { companyId, app: "shop", env: "production", tier: "paid" }, waitUntil: (p: Promise<unknown>) => waits.push(p) }, waits });
+    return a;
+  };
+  const caps = (kind: string) => Number((pdb.raw.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM daily_cap WHERE kind = ?").get(kind) as any).n);
+  forgetPaidAccounts();
+  await usageBuffer.flush(() => null); // what the tests above left
+  const paid = appOf("p1");
+  await paid.put("a.txt", "hello");
+  seen.length = 0;
+  for (let i = 0; i < 250; i++) await paid.get("a.txt");
+  for (let i = 0; i < 250; i++) await paid.head("a.txt");
+  await paid.list();
+  ok(seen.length === 0, "paid: 501 reads send D1 nothing (the paid check is kept a minute)", seen.slice(0, 3));
+  await paid.delete("a.txt");
+  ok(!seen.some((q) => /daily_cap/.test(q)) && caps("files_read:p1") === 0 && caps("files_write:p1") === 0, "paid: no daily_cap row, for writes neither", seen);
+  await Promise.all(paid.waits);
+  await usageBuffer.flush(companySink({ COMPANY_DO } as any));
+  ok(usage["p1:shop:r2_class_b"] === 500 && usage["p1:shop:r2_class_a"] === 2, "paid: every operation is still metered to the company's object", usage);
+  // D1 down: a company known to have paid goes on, also past the minute
+  const realNow = Date.now;
+  await paid.put("b.txt", "x");
+  down = true;
+  Date.now = () => realNow() + 120_000;
+  const quiet = console.error;
+  console.error = () => {};
+  ok(!!(await paid.head("b.txt")), "paid: D1 down doesn't answer 429 (the last paid check holds)");
+  forgetPaidAccounts();
+  await throws(() => paid.head("b.txt"), /daily limit/, "nothing known and D1 down: refused, as before");
+  console.error = quiet;
+  down = false;
+  Date.now = realNow;
+  ok(!!(await paid.head("b.txt")) && caps("files_read:p1") === 0, "a failed check isn't kept: paid again at once");
+  // Not paid: counted and stopped as before, whatever the tier
+  const free = appOf("f1");
+  await free.put("a.txt", "hello");
+  await free.get("a.txt");
+  ok(caps("files_read:f1") === 1 && caps("files_write:f1") === 1, "not paid: counted per operation");
+  pdb.raw.prepare("UPDATE daily_cap SET n = ? WHERE kind = 'files_read:f1'").run(FILE_DAILY_OPS.paid.read);
+  await throws(() => free.get("a.txt"), /daily limit of 50000 file reads/, "not paid: stopped at the daily limit");
+  // A refund ends it within the minute
+  pdb.raw.prepare("INSERT INTO wallet_ledger VALUES ('up', 'refund', -20000000, 'refund:1', 'pi_1', '2026-12-02')").run();
+  Date.now = () => realNow() + 61_000;
+  await paid.head("b.txt");
+  Date.now = realNow;
+  ok(caps("files_read:p1") === 1, "refunded: counted again after the minute");
+  forgetPaidAccounts();
+}
 
 // ---------- env.FILES in a worker app's sandbox ----------
 console.log("env.FILES of worker apps");

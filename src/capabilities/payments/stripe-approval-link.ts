@@ -36,13 +36,15 @@ import { b64url, sha256Hex } from "../../platform/encode";
 import { liveGrant } from "../../mcp/mcp-oauth";
 import type { Card } from "../../platform/cards";
 import type { FounderCardAnswer, FounderCardDeps } from "../../platform/founder-cards";
-import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
+import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, ownerAccountPageHTML, sharedLinkPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
 import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } from "../ads/ads-approval";
 import { snapshotLanding } from "../ads/ads-landing";
 import { selfFetch } from "../../platform/self-fetch";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
-import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
+import { confirmText, ownerAccountFor, startSharing } from "./stripe-owner";
+import { isSharing } from "./stripe-sharing";
+import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
 import type { Env } from "../../platform/types";
 
 export const APPROVAL_LINK_PATH = "/mcp/approve/";
@@ -50,7 +52,7 @@ export const APPROVAL_LINK_TTL_MS = 15 * 60_000;
 /** Confirm links per connection and day */
 export const APPROVAL_LINKS_PER_DAY = 50;
 /** Card actions only a confirm link approves, never decideCard over MCP */
-export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, ADS_CAMPAIGN_ACTION];
+export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, ADS_CAMPAIGN_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION];
 const TOKEN = /^opap_[A-Za-z0-9_-]{43}$/;
 const MINUTES = APPROVAL_LINK_TTL_MS / 60_000;
 const hashOf = (token: string) => sha256Hex("stripe-approval:" + token);
@@ -187,7 +189,23 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   // An ad campaign (ads-tools.ts): its card's lines, exactly what is approved
   const ads = action === ADS_CAMPAIGN_ACTION;
 
+  // The founder's own account (stripe-owner.ts): making it, and the links of
+  // a company on it. Its first link asks whose the company is, per company
+  const ownAccount = action === STRIPE_OWNER_ACCOUNT_ACTION;
+  const sharedLink = action === STRIPE_SHARED_LINK_ACTION;
+  const payload = (card.payload || {}) as Record<string, any>;
+  const makes = sharedLink && payload._path === "/v1/payment_links";
+  const holder = makes ? await ownerAccountFor(env.DB, company.id) : null;
+  if (makes && !holder) return pageOf("Not possible", "You have no Stripe account for all your companies any more. Nothing was done.", 410);
+  const askWhose = makes && !(await isSharing(env.DB, company.id));
+  const whose = askWhose ? confirmText(company.name, holder!.seller) : null;
+
   if (request.method === "GET") {
+    if (ownAccount) return new Response(ownerAccountPageHTML({ companyName: company.name, seller: String(payload._seller || ""), phone: String(payload._phone || "") }, url.pathname), { headers: CONSENT_HEADERS });
+    if (sharedLink) {
+      const what = String(payload.what || "").split("\n").filter(Boolean).map(oneLine);
+      return new Response(sharedLinkPageHTML({ companyName: company.name, what, confirm: whose, makes }, url.pathname), { headers: CONSENT_HEADERS });
+    }
     if (ads) {
       const v = await adsApprovalView(env.DB, company, card);
       if (!v) return pageOf("Already handled", "This campaign isn't waiting any more. Nothing was done now.", 410);
@@ -203,6 +221,9 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   const form = new URLSearchParams(body.length <= 2000 ? body : "");
   const decision = form.get("decision");
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Reject on the page.", 400);
+  // Whose the company is (the link stays unused when the box isn't ticked)
+  const confirmed = askWhose && decision === "approve";
+  if (confirmed && form.get("mine") !== "yes") return pageOf("Nothing done", `Tick the box first: your own Stripe account is only for companies that are yours. A client's company gets its own (ask your agent).`, 400);
   // An ad campaign: the boxes ticked, stored with the approval before it is decided (the link stays unused when they aren't)
   const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), ipCountry: String((request as any).cf?.country || request.headers.get("cf-ipcountry") || ""), ipRegion: String((request as any).cf?.regionCode || ""), userAgent: request.headers.get("user-agent") } : null;
   if (adsApproval) {
@@ -229,6 +250,10 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     const rec = await recordApproval(env.DB, adsApproval);
     if (!rec.ok) return pageOf("Nothing done", rec.error, 400);
   }
+  // From here this company sells through the founder's account (nobody can join while it does)
+  if (confirmed && !(await startSharing(env.DB, { companyId: company.id, userId, accountId: holder!.account_id, text: whose! })) && !(await isSharing(env.DB, company.id))) {
+    return pageOf("Not possible", "This company can't sell through your own Stripe account: somebody else is, was or is invited in it, it was set up for a client, or Stripe paused your account. It can get its own account (ask your agent). Nothing was sent.", 409);
+  }
   const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, session.user.email || undefined);
   // The company's activity (audit.ts): the owner's click, done or not
   await recordAudit(env.DB, {
@@ -238,7 +263,7 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     label: session.user.email || null,
     via: "link",
     action: `card.${decision}`,
-    detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: action }),
+    detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: action, ...(confirmed ? { soldBy: holder!.seller, notForClient: true, confirmed: whose } : {}) }),
     ok: out.status === 200 && !!out.body.card
   });
   if (out.status !== 200 || !out.body.card) return pageOf("Not done", String(out.body.error || "That didn't work. Ask your agent for a new link."), 400);
@@ -247,6 +272,7 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     const result = String(out.body.card.result || "Done.");
     return pageOf("Approved", /once we could email you/.test(result) ? result : `${result} We've emailed you a copy of this approval.`);
   }
+  if (ownAccount || sharedLink) return decision === "reject" ? pageOf("Rejected", "Nothing was changed. Your agent sees it as rejected.") : pageOf("Done", String(out.body.card.result || "Done."));
   if (rule) {
     if (decision === "reject") return pageOf("Refused", "The app can't send this kind of live request, and it isn't asked about again for 7 days.");
     return pageOf("Allowed", `${out.body.card.result || "Done."} Your agent can revoke it with stripeRule.`);

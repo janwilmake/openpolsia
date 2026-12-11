@@ -24,6 +24,7 @@ import {
   AI_AUDIO_CONCURRENCY,
   checkAiInputs,
   neuronsFor,
+  REPLACED_MODELS,
   runAppAi,
   usedAmount,
   readAudioInputs,
@@ -100,7 +101,7 @@ function fakeD1() {
   return { d1, count };
 }
 
-const TEXT = "@cf/meta/llama-3.1-8b-instruct-fp8";
+const TEXT = "@cf/meta/llama-3.2-3b-instruct";
 const EMBED = "@cf/baai/bge-base-en-v1.5";
 const VISION = "@cf/google/gemma-4-26b-a4b-it";
 const WHISPER = "@cf/openai/whisper-large-v3-turbo";
@@ -112,7 +113,7 @@ const nf = (model: string, inTokens: number, outTokens: number) => neuronsFor(mo
 
 // ---------- env.AI: what may be asked ----------
 
-await test("AI: only the allowed models, each with a price for its kind; image generation, deprecated models and streaming refused", () => {
+await test("AI: only the allowed models, each with a price for its kind; image generation, deprecated models and a stream of embeddings refused", () => {
   for (const m of Object.values(AI_MODELS)) {
     if (m.kind === "text" || m.kind === "vision") assert.ok(m.inPerM > 0 && m.outPerM > 0);
     else if (m.kind === "embeddings") assert.ok(m.inPerM > 0 && m.dimensions > 0);
@@ -132,8 +133,8 @@ await test("AI: only the allowed models, each with a price for its kind; image g
   for (const gone of ["@cf/google/gemma-3-12b-it", "@cf/myshell-ai/melotts", "@cf/meta/llama-3.2-11b-vision-instruct", "@cf/meta/llama-4-scout-17b-16e-instruct"]) {
     assert.ok("error" in checkAiInputs(gone, { prompt: "x" }), gone);
   }
-  const stream = checkAiInputs(TEXT, { prompt: "hi", stream: true });
-  assert.ok("error" in stream && /Streaming isn't available/.test(stream.error));
+  const stream = checkAiInputs("@cf/baai/bge-m3", { text: "hi", stream: true });
+  assert.ok("error" in stream && /Only text models stream/.test(stream.error));
   const raw = checkAiInputs(TEXT, { prompt: "hi", raw: true, lora: "x" });
   assert.ok("error" in raw && /Not available: raw, lora/.test(raw.error));
   const both = checkAiInputs(TEXT, { prompt: "hi", messages: [{ role: "user", content: "x" }] });
@@ -162,8 +163,8 @@ await test("AI: max_tokens defaults to 512 and is at most 4096; the input at mos
 });
 
 await test("AI: neurons by Cloudflare's numbers per million tokens; the model's own count wins over the estimate", () => {
-  near(nf(TEXT, 1e6, 0), 13778, "input");
-  near(nf(TEXT, 0, 1e6), 26128, "output");
+  near(nf(TEXT, 1e6, 0), 4625, "input");
+  near(nf(TEXT, 0, 1e6), 30475, "output");
   near(nf(EMBED, 1e6, 1e6), 6058, "embeddings have no output");
   assert.deepEqual(usedAmount(TEXT, { inTokens: 99 }, { response: "x", usage: { prompt_tokens: 10, completion_tokens: 20 } }), { inTokens: 10, outTokens: 20 });
   assert.deepEqual(usedAmount(TEXT, { inTokens: 99 }, { response: "123456789" }), { inTokens: 99, outTokens: 3 }, "3 bytes a token");
@@ -174,8 +175,8 @@ await test("AI: neurons by Cloudflare's numbers per million tokens; the model's 
   near(usageCost({ ai_neurons: 1000 }).total, 0.011, "in the budget");
   const list = aiModelList();
   const llama = list.find((m) => m.id === TEXT) as any;
-  assert.equal(llama.usdPerMillionInputTokens, 0.152);
-  assert.equal(llama.usdPerMillionOutputTokens, 0.287);
+  assert.equal(llama.usdPerMillionInputTokens, 0.051);
+  assert.equal(llama.usdPerMillionOutputTokens, 0.335);
   assert.equal((list.find((m) => m.id === EMBED) as any).dimensions, 768);
   near(AI_DAILY_NEURONS.paid * NEURON_USD, 2.2, "paid: about $2.20 a day");
 });
@@ -269,7 +270,7 @@ await test("AI: when the model's own count is over the reservation, the day's co
     }
   }
   assert.ok(count("app_ai:o1") > AI_DAILY_NEURONS.free - Math.ceil(used), `${count("app_ai:o1")}`);
-  await assert.rejects(runAppAi({ ai, db: d1, meter: () => {} }, free, TEXT, { prompt: "x" }), /daily AI limit/);
+  await assert.rejects(runAppAi({ ai, db: d1, meter: () => {} }, free, TEXT, { prompt: text, max_tokens: 1 }), /daily AI limit/);
   // Reserved at 23:59:59 UTC: settled on that day, not the next
   const late = Date.parse("2026-01-01T23:59:59Z");
   const small = { run: async () => ({ response: "ok", usage: { prompt_tokens: 10, completion_tokens: 10 } }) };
@@ -278,14 +279,29 @@ await test("AI: when the model's own count is over the reservation, the day's co
   assert.equal(count("app_ai:o2"), Math.ceil(nf(TEXT, 10, 10)), "no other day touched");
 });
 
+await test("AI: a model Cloudflare switched off runs on its replacement, at the replacement's price, and isn't listed", async () => {
+  const { d1 } = fakeD1();
+  const metered: number[] = [];
+  const asked: string[] = [];
+  const ai = { run: async (m: string) => (asked.push(m), { response: "ok", usage: { prompt_tokens: 100, completion_tokens: 10 } }) };
+  for (const [old, now] of Object.entries(REPLACED_MODELS)) {
+    await runAppAi({ ai, db: d1, meter: (n) => metered.push(n) }, caller, old, { prompt: "x" });
+    assert.equal(asked.pop(), now);
+    near(metered.pop()!, nf(now, 100, 10), "the price of what ran");
+    assert.ok(AI_MODELS[now] && !AI_MODELS[old]);
+  }
+});
+
 await test("AppAI (env.AI): props fix company and app; errors reach the app as our words; usage goes to the company's budget", async () => {
   const { d1 } = fakeD1();
   const reports: any[] = [];
   const env = {
     DB: d1,
     AI: { run: async () => ({ response: "ok", usage: { prompt_tokens: 1000, completion_tokens: 1000 } }) },
-    COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appEdgeReport: async (r: any) => reports.push({ id, r }) }) }
+    COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appEdgeReport: async (r: any) => reports.push({ id, r }), appAiHold: async (app: string, env: string, hold: string, n: number) => (holds.push({ id, app, env, hold, n }), null), appAiSettle: async (hold: string, n: number) => void settled.push({ id, hold, n }) }) }
   };
+  const holds: any[] = [];
+  const settled: any[] = [];
   const waits: Promise<unknown>[] = [];
   const e = new (AppAI as any)();
   e.env = env;
@@ -294,10 +310,13 @@ await test("AppAI (env.AI): props fix company and app; errors reach the app as o
   await assert.rejects(e.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", { prompt: "x" }), (err: Error) => err.constructor === Error && /Image generation isn't available/.test(err.message));
   assert.equal((await e.models()).length, availableModels().length, "read aloud off without AI_TTS");
   await Promise.all(waits);
-  assert.equal(reports.length, 1);
-  assert.equal(reports[0].id, "c9");
-  assert.equal(reports[0].r.usage[0].app, "chat");
-  near(reports[0].r.usage[0].m.ai_neurons, nf(TEXT, 1000, 1000), "metered for the app");
+  assert.equal(reports.length, 0, "a text model's use goes with its hold, not in a report");
+  assert.equal(holds.length, 1);
+  assert.deepEqual({ ...holds[0], hold: "", n: 0 }, { id: "c9", app: "chat", env: "preview", hold: "", n: 0 });
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].id, "c9");
+  assert.equal(settled[0].hold, holds[0].hold);
+  near(settled[0].n, nf(TEXT, 1000, 1000), "metered for the app");
   const none = new (AppAI as any)();
   none.env = env;
   none.ctx = { props: {} };
@@ -499,7 +518,7 @@ await test("AI speech to text: at most 2 recordings at once per company (memory)
   await c;
 });
 
-await test("AI errors: the app gets the status or code only; the details stay in our logs", async () => {
+await test("AI errors: the app gets the status or code only; our logs too (a provider's message can quote the prompt)", async () => {
   assert.equal(failureText("5007: model overloaded, internal host gpu-17"), "AI: the model failed (5007). Try again, or try another model.");
   assert.equal(failureText("529: {\"error\":\"overloaded\"}"), "AI: the model failed (529). Try again, or try another model.");
   assert.equal(failureText("something odd at /internal/path"), "AI: the model failed. Try again, or try another model.");
@@ -515,7 +534,8 @@ await test("AI errors: the app gets the status or code only; the details stay in
   } finally {
     console.error = orig;
   }
-  assert.ok(errors.some((l) => l.includes("internal-host-9") && l.includes('"app":"chat"')), "the whole message in our logs");
+  assert.ok(errors.some((l) => l.includes('"3010"') && l.includes('"app":"chat"')), "the code in our logs");
+  assert.ok(!errors.some((l) => l.includes("internal-host-9")), "not the message");
 });
 
 await test("AI text to speech (Aura 2): off until AI_TTS; then text up to 2,000 characters, its speakers, encodings, sample and bit rates; metered per character; the audio comes back as bytes", async () => {
@@ -1022,7 +1042,7 @@ await test("openpolsia.json: \"ai\" and \"browser\" are true or false; they can'
   assert.deepEqual(parseAppSettings('{"ai": false}'), { secrets: [], crons: [] });
   assert.match((parseAppSettings('{"ai": "yes"}') as any).error, /"ai" in openpolsia.json is true or false/);
   assert.match((parseAppSettings('{"ai": true, "secrets": ["AI"]}') as any).error, /sets env.AI itself/);
-  assert.match((parseAppSettings('{"vectorize": true}') as any).error, /only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1" and "redirect" are read/);
+  assert.match((parseAppSettings('{"vectorize": true}') as any).error, /only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1", "cache" and "redirect" are read/);
 });
 
 await test("withBindings: env.AI and env.BROWSER only for a sandbox whose code asks for them; a secret of that name never replaces them", () => {
@@ -1059,7 +1079,7 @@ await test("deployApp: a worker app with \"ai\" and \"browser\" gets env.AI and 
       "apps/helper/index.js",
       `export default { async fetch(request, env) {
         if (new URL(request.url).pathname === "/pdf") return new Response(await env.BROWSER.pdf({ html: "<p>x</p>" }), { headers: { "content-type": "text/plain" } });
-        const out = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", { prompt: "hi" });
+        const out = await env.AI.run("@cf/mistralai/mistral-small-3.1-24b-instruct", { prompt: "hi" });
         return Response.json({ ai: typeof env.AI, browser: typeof env.BROWSER, out });
       } }`
     );
@@ -1070,7 +1090,7 @@ await test("deployApp: a worker app with \"ai\" and \"browser\" gets env.AI and 
     assert.match(d.browser, /env\.BROWSER\.pdf/);
     const t: any = await c.apps.test({ name: "helper", path: "/" }, "acme");
     assert.equal(t.status, 200, t.body + (t.error || ""));
-    assert.deepEqual(JSON.parse(t.body), { ai: "object", browser: "object", out: { response: "@cf/meta/llama-3.1-8b-instruct-fp8:hi" } });
+    assert.deepEqual(JSON.parse(t.body), { ai: "object", browser: "object", out: { response: "@cf/mistralai/mistral-small-3.1-24b-instruct:hi" } });
     assert.deepEqual(props[0], { companyId: "c1", app: "helper", env: "preview", tier: "paid" }, "props fixed by OpenPolsia");
     const pdf: any = await c.apps.test({ name: "helper", path: "/pdf" }, "acme");
     assert.equal(pdf.body, "%PDF");
