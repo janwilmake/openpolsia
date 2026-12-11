@@ -1,6 +1,6 @@
 # Solo companies sell through their owner's Stripe account
 
-Plan, 11 Dec 2026; nothing built. A company where only its owner can act sells through the owner's verified account, with no setup. It gets its own before anyone else joins. Links are Stripe's pages.
+Plan, 11 Dec 2026. PR 1 to 3 are built (#470, #472, #474), off, not live. A company where only its owner can act sells through the owner's verified account, with no setup. It gets its own before anyone else joins. Links are Stripe's pages.
 
 ## The two checks first
 
@@ -22,7 +22,7 @@ Before: a member or admin joins, a handover, a client's company, another legal e
 
 **Do we set up all Stripe data a second time?** The founder: only the verification. The rest:
 
-- **Products, prices, links:** we make them again, swap the links on the site, then switch the old ones off.
+- **Products, prices, links:** we make the links again on its own account and switch the old ones off; the old page says where to pay now. Claude puts the new links on the site.
 - **An open checkout:** closed. If it was just paid, it still counts for this company.
 - **Old payments:** stay on the owner's account. Refunds and disputes go to the owner, also after a handover.
 - **Subscriptions (PR 5):** keep running there when a member joins. Before a handover they end or move: Stripe [copies customers and cards][copy] (up to 72 hours) but [not subscriptions][data]; we make those again on the old renewal date.
@@ -50,7 +50,7 @@ Our proxy puts the company's id on everything it makes; callers can't set or cha
 
 | Risk | Cover |
 |---|---|
-| An invite accepted while sharing | accepting checks, in the same SQL statement, that sharing ended |
+| An invite accepted while sharing | the database itself refuses a member or a new owner |
 | The first company asks for an own account and gets the shared one back (our recovery step) | clear its company id at Stripe; new creation key |
 | Company or owner deleted | links go off first |
 | The monthly fee check reads one account per company | count by company id (PR 3); an agreed rate needs an own account |
@@ -68,9 +68,9 @@ Sharing saves [€2 per account in a month with a payout][price]. Without any ve
 | 5 | Subscriptions, after a month without trouble | L |
 
 **PR 1 (needs review):**
-- Switch `SHARED_STRIPE`, "" in production. Migration with the two tables.
+- Switch `SHARED_STRIPE`, "" in production. Migration with four tables: the two above, the links and whose each payment is.
 - "Use this for all companies only I'm in": owner signed in, account verified, nothing on it yet (read fresh). Its public name becomes the owner's.
-- New file `stripe-shared.ts`, not the open proxy: `stripeWrite` live takes `POST /v1/payment_links` with the [price inside][adhoc], so product, price and link are one click. One-time, in euros; every link has a maximum number of sales, and all links of a company together stay under €1,000. Apps get no key.
+- New file `stripe-owner.ts`, not the open proxy: `stripeWrite` live takes `POST /v1/payment_links` with the [price inside][adhoc], so product, price and link are one click. One-time, in euros; every link has a maximum number of sales, and all links of a company together stay under €1,000. Apps get no key.
 - Webhook finds the company: its sales, refund and dispute emails, the fee on refunds. Refunding: in the owner's Stripe dashboard.
 - While sharing, invites, handovers and client setup are refused, at sending and at accepting. `setupPayments` gives the own account; new links are made there, and sharing ends when the old links are off.
 - Tests: two companies on one account can't read or switch off each other's link; a forged id is dropped; an invite and a start at the same moment; refund and dispute reach the right company; switch off: nothing changes.
