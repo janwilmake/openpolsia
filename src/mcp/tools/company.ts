@@ -1,5 +1,6 @@
 // The company: whoami, listTasks, listSecrets, deleteSecret, moveSecret,
 // getAnalytics, checkDomain, assignDomain, updateCompany and sendMessage.
+import { isSharing } from "../../capabilities/payments/stripe-sharing";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import {
@@ -494,7 +495,7 @@ export function whoamiTool(ctx: ToolContext) {
         forms = recentTotals(ctx.sql, MAIN_APP, 30).forms;
       } catch {}
       const timeZone = knownTimeZone(ctx.sql);
-      const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled, ...(previewOnly ? { previewOnly: true as const } : {}) };
+      const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled || (await isSharing(ctx.db, ctx.companyId)), ...(previewOnly ? { previewOnly: true as const } : {}) };
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       const notOwner = !!ctx.mcp?.role && ctx.mcp.role !== "owner";
       const ownerId = ctx.mcp?.ownerId || ctx.mcp?.userId;

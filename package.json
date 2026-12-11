@@ -38,6 +38,7 @@
     "check:plan-wake": "node scripts/check.mjs plan-wake",
     "check:mail-domain": "node scripts/check.mjs mail-domain",
     "check:stripe": "node scripts/check.mjs stripe",
+    "check:stripe-owner": "node scripts/check.mjs stripe-owner",
     "check:payments-reminder": "node scripts/check.mjs payments-reminder",
     "check:blog": "node scripts/check.mjs blog",
     "check:booking": "node scripts/check.mjs booking",
