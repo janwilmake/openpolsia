@@ -859,7 +859,7 @@ export function stripeTools(c: StripeToolsContext) {
           .optional()
           .describe("Payments in the client's name: we email them Stripe's verification"),
         // The founder's own account for all their companies (stripe-owner.ts): only while it is on
-        ...(sharedOn(c.env)
+        ...(sharedOn(c.env, c.companyId)
           ? {
               seller: z
                 .string()
@@ -875,7 +875,7 @@ export function stripeTools(c: StripeToolsContext) {
         const { seller, own, supportPhone } = input as { seller?: string; own?: boolean; supportPhone?: string };
         if (!ready()) return off;
         const env = c.env!;
-        if (sharedOn(env) && seller !== undefined) {
+        if (sharedOn(env, c.companyId) && seller !== undefined) {
           if (client !== undefined) return { error: "seller is for the founder's own account, for is for a client's: one of them." };
           const bad = sellerError(seller);
           if (bad) return { error: bad };
@@ -896,7 +896,7 @@ export function stripeTools(c: StripeToolsContext) {
         const refusal = setupRefusal(row, who?.email ?? null);
         if (refusal) return { error: refusal };
         if (who && (await isSharing(env.DB, c.companyId))) return { error: await sharingBlocker(env.DB, c.companyId) };
-        if (!who && !own && !row?.charges_enabled && sharedOn(env)) {
+        if (!who && !own && !row?.charges_enabled && sharedOn(env, c.companyId)) {
           const shared = await sharedView(env, c.sql, c.companyId);
           if (shared?.text) return { done: true, note: `Payments are ${shared.text}.` };
         }
