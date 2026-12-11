@@ -36,13 +36,15 @@ import {
   FILE_FREE_BYTES,
   fileQuotaBytes,
   storageBlocked,
+  forgetBlocked,
   FILE_DAILY_OPS,
   MAX_FILE_BYTES,
   FILES_API_PATH
 } from "../src/capabilities/files/files";
 import { usageBuffer, companySink } from "../src/platform/usage";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
-import { AppFiles, appFilesFor } from "../src/capabilities/hosting/app-files";
+import { companyFileBytes } from "../src/platform/file-total";
+import { AppFiles, appFilesFor, paceFiles } from "../src/capabilities/hosting/app-files";
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { SECRET_TABLE_SQL, saveSecret } from "../src/platform/secrets";
@@ -132,13 +134,15 @@ class FakeR2 {
 }
 
 /** D1 on Node's SQLite (no files tables: files.ts makes them on first use). */
-function d1() {
+const TOTALS = readFileSync("migrations/0120_file_total.sql", "utf8");
+function d1(totals = true) {
   const raw = new DatabaseSync(":memory:");
   raw.exec(`CREATE TABLE company (id TEXT, slug TEXT, name TEXT, user_id TEXT);
     CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT);
     INSERT INTO company VALUES ('c1', 'acme', 'Acme', 'u1'), ('c2', 'other', 'Other', 'u2');
     INSERT INTO user_billing VALUES ('u1', 'active'), ('u2', 'canceled');`);
   raw.exec(readFileSync("migrations/0022_files.sql", "utf8"));
+  if (totals) raw.exec(TOTALS);
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
     first: async <T = any>() => ((raw.prepare(q).get(...args) as T) ?? null),
@@ -151,7 +155,13 @@ function d1() {
     for (const s of stmts) out.push(await s.all());
     return out;
   };
-  return { raw, prepare: (q: string) => stmt(q), batch } as any;
+  const trips = { n: 0 };
+  return {
+    raw,
+    trips,
+    prepare: (q: string) => stmt(q),
+    batch: (stmts: any[]) => (trips.n++, batch(stmts))
+  } as any;
 }
 
 /** The Durable Object's sql.exec on Node's SQLite. */
@@ -298,6 +308,7 @@ ok(r2.objects.has("c1/files/past-1gb.bin"), "a paid company stores past the old 
 db.raw.exec("CREATE TABLE IF NOT EXISTS company_usage (company_id TEXT NOT NULL, month TEXT NOT NULL, app TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (company_id, month, app, metric))");
 const month = new Date().toISOString().slice(0, 7);
 db.raw.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount, updated_at) VALUES ('c1', ?, '', 'budget_stopped', 1, ?)").run(month, new Date().toISOString());
+forgetBlocked(); // (a put trusts "may grow" 10 seconds)
 await throws(() => paidCo.put("more.bin", new Uint8Array(20)), /monthly budget is used/, "budget stopped: a new file is refused", 507);
 await throws(() => paidCo.put("past-1gb.bin", new Uint8Array(30)), /monthly budget is used/, "budget stopped: a larger replacement is refused", 507);
 await paidCo.put("past-1gb.bin", new Uint8Array(5));
@@ -326,6 +337,72 @@ await sized.put("sized.bin", new Uint8Array(30));
 await sized.put("sized.bin", new Uint8Array(10));
 await sized.delete("sized.bin");
 ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
+// The company's total (file_total, migration 0120): one row, kept by triggers
+{
+  const t = d1();
+  const b = new FakeR2();
+  const sumOf = (c: string) => Number((t.raw.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM file_object WHERE company_id = ?").get(c) as any).n);
+  const row = (c: string) => ({ ...(t.raw.prepare("SELECT files, bytes FROM file_total WHERE company_id = ?").get(c) as any) });
+  const f = new ScopedFiles({ bucket: b as any, db: t, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  await f.put("a.bin", new Uint8Array(30));
+  await f.put("a.bin", new Uint8Array(12));
+  await f.put("b.bin", new Uint8Array(5));
+  t.raw.exec("INSERT OR IGNORE INTO file_object VALUES ('c1/files/c.bin', 'c1', 7, 'v', 'x'); INSERT OR IGNORE INTO file_object VALUES ('c1/files/c.bin', 'c1', 900, 'v', 'x');");
+  ok(JSON.stringify(row("c1")) === '{"files":3,"bytes":24}' && sumOf("c1") === 24, "total: puts, a replacement and an ignored insert", row("c1"));
+  t.raw.exec("INSERT INTO file_object VALUES ('c1/files/c.bin', 'c2', 8, 'v', 'x') ON CONFLICT(key) DO UPDATE SET company_id = excluded.company_id, size = excluded.size");
+  await f.delete("b.bin");
+  ok(JSON.stringify([row("c1"), row("c2")]) === '[{"files":1,"bytes":12},{"files":1,"bytes":8}]', "total: a file that changes company, a delete", [row("c1"), row("c2")]);
+  b.failPut = true;
+  await f.put("a.bin", new Uint8Array(99)).catch(() => {});
+  await f.put("new.bin", new Uint8Array(99)).catch(() => {});
+  b.failPut = false;
+  ok((await companyFileBytes(t, "c1")) === 12 && (await companyFileBytes(t, "nobody")) === 0, "total: failed puts put back; a company without files: 0");
+  // No statement goes over a company's files: not the put, nor its total, also while it may not grow
+  const seen: string[] = [];
+  const spy = { ...t, prepare: (q: string) => (seen.push(q), t.prepare(q)) };
+  const many = new ScopedFiles({ bucket: b as any, db: spy as any, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  t.raw.exec("CREATE TABLE company_usage (company_id TEXT, month TEXT, app TEXT, metric TEXT, amount REAL, updated_at TEXT)");
+  forgetBlocked();
+  for (let i = 0; i < 3; i++) await many.put(`m${i}.bin`, new Uint8Array(2));
+  ok(seen.filter((q) => /company_usage/.test(q)).length === 1, "three puts: the budget's stop read once", seen.filter((q) => /company_usage/.test(q)));
+  t.raw.prepare("INSERT INTO company_usage VALUES ('c1', ?, '', 'budget_stopped', 1, 'x')").run(month);
+  forgetBlocked();
+  await throws(() => many.put("no.bin", new Uint8Array(2)), /monthly budget is used/, "stopped: refused by the kept total", 507);
+  await reconcileFileUsage({ FILES: b as any, DB: spy as any } as any, { companies: 5 });
+  ok(!seen.some((q) => /SUM\(|COUNT\(|DISTINCT/i.test(q)), "no sum, count or distinct over file_object", seen.filter((q) => /SUM\(|COUNT\(|DISTINCT/i.test(q)));
+  // The migration on a table with files; run twice
+  const old = d1(false);
+  old.raw.exec("INSERT INTO file_object VALUES ('x', 'c1', 3, 'v', 'x'), ('y', 'c1', 4, 'v', 'x'), ('z', 'c2', 5, 'v', 'x')");
+  ok((await companyFileBytes(old, "c1")) === 7, "before the migration: the sum");
+  const oldFree = new ScopedFiles({ bucket: b as any, db: old, companyId: "c2", tier: "free", scope: { kind: "company" } });
+  await oldFree.put("w.bin", new Uint8Array(6));
+  old.raw.prepare("UPDATE file_object SET size = ? WHERE key = 'z'").run(FILE_FREE_BYTES - 10);
+  await throws(() => oldFree.put("big.bin", new Uint8Array(5)), /over 100 MB/, "before the migration: the free limit still holds", 507);
+  ok((await reconcileFileUsage({ FILES: b as any, DB: old } as any, { companies: 5 })).length === 2, "before the migration: the reconcile finds its companies");
+  old.raw.exec("DELETE FROM file_object; INSERT INTO file_object VALUES ('x', 'c1', 3, 'v', 'x'), ('y', 'c1', 4, 'v', 'x')");
+  old.raw.exec(TOTALS);
+  old.raw.exec(TOTALS);
+  ok((await companyFileBytes(old, "c1")) === 7, "the migration counts what is there, also run again");
+}
+// One company's apps can't take the shared database: above the rate a put waits, then 503
+{
+  const waits: number[] = [];
+  const sleep = async (ms: number) => void waits.push(ms);
+  let free = 2;
+  const rate = { limit: async ({ key }: { key: string }) => ({ success: key !== "c1" || free-- > 0 }) };
+  await paceFiles(rate, "c1", sleep);
+  await paceFiles(rate, "c1", sleep);
+  ok(waits.length === 0, "pace: within the rate, no wait");
+  const back = { limit: async () => ({ success: waits.length >= 2 }) };
+  await paceFiles(back, "c1", sleep);
+  ok(waits.length === 2, "pace: above it, the put waits its turn");
+  await throws(() => paceFiles(rate, "c1", sleep), /more than 500 files in 10 seconds: try again/, "pace: then it is refused", 503);
+  waits.length = 0;
+  await paceFiles(rate, "c2", sleep);
+  await paceFiles({ limit: async () => Promise.reject(new Error("no limiter")) }, "c1", sleep);
+  await paceFiles(undefined, "c1", sleep);
+  ok(waits.length === 0, "pace: another company isn't held up; nor anyone when the limiter fails or isn't there");
+}
 // putMany (bulk imports): the checks of put, the bookkeeping once for all
 {
   const deltas: number[] = [];

@@ -1,4 +1,5 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
+import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
@@ -1079,7 +1080,20 @@ const worker = {
 };
 // The handler in-process, for our own pages read from inside the worker (self-fetch.ts: the ads' landing page check)
 setSelfHandler((request, env, ctx) => worker.fetch(request, env, ctx));
-export default worker;
+export default {
+  ...worker,
+  // The database in trouble: a 503 instead of Cloudflare's error 1101
+  // (db-retry.ts). Any other error is a bug and stays one
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    try {
+      return await worker.fetch(request, env, ctx);
+    } catch (e) {
+      if (!isDbTrouble(e)) throw e;
+      console.error("database trouble: answered 503", new URL(request.url).pathname.slice(0, 100), String(e).slice(0, 200));
+      return dbTroubleResponse(request);
+    }
+  }
+};
 
 /** GET /mcp from a browser (mcp.ts mcpPageWanted): signed in, the
  *  founder's connected agents with Revoke (pages/account-pages.ts); signed

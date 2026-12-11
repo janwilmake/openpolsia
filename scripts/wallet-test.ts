@@ -21,7 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { fakeCompany, sqlShim } from "./app-fakes";
 import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, monthOf, dayOf, nextMonthStart } from "../src/platform/usage";
-import { ScopedFiles } from "../src/capabilities/files/files";
+import { ScopedFiles, forgetBlocked } from "../src/capabilities/files/files";
 import {
   WALLET,
   adjustWallet,
@@ -415,6 +415,7 @@ await test("storage end to end: over the budget the stop is in D1 at once, files
     assert.equal(flags(db).budget_stopped, 1, "written at once");
     await c.apps.mirrorUsageNow(true);
     assert.equal(flags(db).budget_stopped, 1);
+    forgetBlocked(); // (a put trusts "may grow" 10 seconds)
     await assert.rejects(files.put("new.bin", new Uint8Array(10)), (e: any) => e.status === 507 && /monthly budget is used.*Nothing is deleted/.test(e.message));
     assert.ok(r2.objects.has("c1/files/keep.bin"), "nothing deleted");
     assert.equal(await files.delete("keep.bin"), true, "deleting works");
@@ -435,6 +436,7 @@ await test("storage end to end: over the budget the stop is in D1 at once, files
     assert.equal(c.apps.storageFull(), true);
     assert.equal(flags(db).storage_full, 1, "written at once");
     assert.equal((await c.apps.record("shop", "production")).full, true, "the apps' objects are full");
+    forgetBlocked(); // (a put trusts "may grow" 10 seconds)
     await assert.rejects(files.put("more.bin", new Uint8Array(10)), (e: any) => e.status === 507 && /storage can't grow this month/.test(e.message));
     assert.match(String((await c.apps.usageReport()).storage), /Full for this month/);
     // A top-up and a higher cap: the wallet can pay it, writes are allowed again

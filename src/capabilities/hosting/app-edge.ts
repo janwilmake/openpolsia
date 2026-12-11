@@ -80,6 +80,7 @@
 // Bursts: requests that run app code meet a per-company rate limit
 // (APP_RATE binding, APP_RATE_LIMIT) before anything else.
 
+import { isDbTrouble, retryRead } from "../../platform/db-retry";
 import type { Env } from "../../platform/types";
 import {
   APP_LIMITS,
@@ -190,7 +191,11 @@ function stringBytes(s: string): number {
 }
 
 /** OpenPolsia couldn't serve the app right now (not the app's fault). */
-const unavailable = () => page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
+const unavailable = () => {
+  const res = page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
+  res.headers.set("Retry-After", "5");
+  return res;
+};
 
 /** A promise that fails after ms (the timer is cleared either way). */
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -356,7 +361,7 @@ export class AppEdge {
   private codes: ByteCache<SandboxCode>;
   /** Sandbox ids whose sandbox threw outside the app: a suffix and when */
   private reloads = new Map<string, { n: number; at: number }>();
-  private hosts = new Map<string, { target: AppTarget; at: number }>();
+  private hosts = new Map<string, { target: AppTarget; at: number; retryAt?: number }>();
   private batches = new Map<string, Batch>();
   private lastFlush = new Map<string, number>();
   private timer: Promise<void> | null = null;
@@ -382,11 +387,27 @@ export class AppEdge {
   /** Host name → app target, kept hostMs: the worker's D1 lookups (company
    *  slug, custom domain) leave the hot path. A removed custom domain or a
    *  deleted company stops resolving within hostMs. Redirects and errors
-   *  aren't kept. */
+   *  aren't kept. While D1 has trouble (or takes longer than rpcTimeoutMs)
+   *  the last target serves until it is staleMs old, as a record does; a
+   *  host without one is asked again shortly, then a 503: never a 404 or
+   *  another company's app. */
   async target(hostname: string, resolve: () => Promise<AppTarget | Response | null>): Promise<AppTarget | Response | null> {
     const hit = this.hosts.get(hostname);
-    if (hit && this.now() - hit.at < this.limits.hostMs) return hit.target;
-    const t = await resolve();
+    const age = hit ? this.now() - hit.at : Infinity;
+    if (hit && age < this.limits.hostMs) return hit.target;
+    const stale = hit && age < this.limits.staleMs ? hit.target : null;
+    // (asked a moment ago, in vain: not again for every request)
+    if (stale && this.now() < (hit!.retryAt ?? 0)) return stale;
+    let t: AppTarget | Response | null;
+    try {
+      t = stale ? await withTimeout(resolve(), this.limits.rpcTimeoutMs, "host lookup") : await retryRead(resolve);
+    } catch (e) {
+      if (!stale && !isDbTrouble(e)) throw e;
+      console.error("app edge: host not looked up", hostname, stale ? "(the last target serves)" : "", String(e).slice(0, 200));
+      if (!stale) return unavailable();
+      hit!.retryAt = this.now() + this.limits.freshMs;
+      return stale;
+    }
     if (t && !(t instanceof Response)) {
       this.hosts.delete(hostname);
       this.hosts.set(hostname, { target: t, at: this.now() });

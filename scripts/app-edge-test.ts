@@ -810,6 +810,33 @@ await test("host names are resolved once per hostMs (no D1 query per request); r
   assert.equal(misses, 2);
 });
 
+await test("host names while the database has trouble: the last target until staleMs, then (and for an unknown host, after two more tries) a 503, never a 404; any other error is thrown", async () => {
+  let now = 1_000_000;
+  const edge = new AppEdge({ now: () => now });
+  const overloaded = new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.");
+  const target = { companyId: "c1", slug: "acme", app: "shop", env: "production", via: "subdomain" } as any;
+  let asked = 0;
+  const fails = async () => {
+    asked++;
+    throw overloaded;
+  };
+  assert.equal(await edge.target("a.example", async () => target), target);
+  now += 11_000;
+  assert.equal(await edge.target("a.example", fails), target, "the last target");
+  assert.equal(await edge.target("a.example", fails), target);
+  assert.equal(asked, 1, "not asked again for each request");
+  now += 50_000; // over staleMs
+  const gone = (await edge.target("a.example", fails)) as Response;
+  assert.deepEqual([gone.status, gone.headers.get("retry-after"), gone.headers.get("cache-control")], [503, "5", "no-store"]);
+  assert.equal(asked, 4, "asked three times");
+  let n = 0;
+  assert.equal(await edge.target("b.example", async () => (n++ ? target : fails())), target, "a short error: the visitor doesn't notice");
+  await assert.rejects(() => edge.target("c.example", async () => Promise.reject(new Error("D1_ERROR: no such column: x: SQLITE_ERROR"))), /no such column/);
+  // Removed meanwhile: D1 said so, the old target goes
+  now += 11_000;
+  assert.equal(await edge.target("b.example", async () => null), null);
+});
+
 await test("a worker app without the plan: paused, the website's files stay readable, nothing runs", async () => {
   const t = setup();
   try {

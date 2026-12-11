@@ -70,6 +70,7 @@
 // Cloudflare's numbers in place of ours for the days Cloudflare has
 // complete; until then Cloudflare's numbers are only recorded and shown.
 
+import { companyFileBytes } from "./file-total";
 import type { Tier } from "../capabilities/hosting/app-serve";
 import { pricingV3BillingStart } from "./pricing";
 
@@ -1169,7 +1170,7 @@ export const usageBuffer = new UsageBuffer();
 /**
  * The company DO's numbers to D1 (company_usage), written as they are (a
  * repeat writes the same value), and the size of the company's files
- * (file_object) from D1. This month, and the last one in the first two
+ * (file-total.ts) from D1. This month, and the last one in the first two
  * days of a month (its last minutes). cost_usd is OpenPolsia's count,
  * cloud_usd the month with Cloudflare's numbers for its complete days (once
  * reconciliation has any), cap_usd the included amount; `extra` this
@@ -1185,12 +1186,8 @@ export async function mirrorUsage(
   raise = false,
   extra: Record<string, number> = {}
 ): Promise<void> {
-  const files = await db
-    .prepare("SELECT COALESCE(SUM(size), 0) AS n FROM file_object WHERE company_id = ?")
-    .bind(companyId)
-    .first<{ n: number }>()
-    .catch(() => null);
-  if (files) usage.noteStorage("r2", "", Number(files.n) || 0, now);
+  const files = await companyFileBytes(db, companyId).catch(() => null);
+  if (files !== null) usage.noteStorage("r2", "", files, now);
   usage.integrate(now);
   const months = [monthOf(now)];
   if (now - monthStart(now) < 2 * 86400_000) months.push(monthOf(monthStart(now) - 1));

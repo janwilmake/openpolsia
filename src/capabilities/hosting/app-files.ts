@@ -41,6 +41,24 @@ export function appFilesFor(env: Pick<Env, "DB" | "FILES">, props: Partial<AppFi
   });
 }
 
+/** Files one company's apps store in 10 seconds (the FILES_RATE binding in
+ *  wrangler.json; per Cloudflare location, about): each file is a write in
+ *  the database every company shares. Above it a put waits its turn, a few
+ *  tries long. Bulk imports (putMany) write in batches and aren't counted. */
+export const FILES_RATE_LIMIT = { files: 500, periodSeconds: 10 } as const;
+const PACE_TRIES = 6;
+
+/** Wait until the company may store another file. */
+export async function paceFiles(rate: Env["FILES_RATE"], companyId: string | undefined, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<void> {
+  if (!rate || !companyId) return;
+  for (let i = 0; i < PACE_TRIES; i++) {
+    // The limiter failing holds nobody up
+    if ((await rate.limit({ key: companyId }).catch(() => ({ success: true }))).success !== false) return;
+    await sleep(1500 + Math.random() * 1500);
+  }
+  throw new FilesError(503, `This company's apps store more than ${FILES_RATE_LIMIT.files} files in ${FILES_RATE_LIMIT.periodSeconds} seconds: try again in a few seconds, with fewer at once.`);
+}
+
 /** Errors reach the app as a plain Error with our message. */
 async function call<T>(fn: () => Promise<T>): Promise<T> {
   try {
@@ -74,7 +92,10 @@ export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
   }
   async put(path: string, body: unknown, options?: { contentType?: string; size?: number }) {
     this.meter("r2_class_a");
-    return call(() => this.files().put(String(path), body, options || {}));
+    return call(async () => {
+      await paceFiles(this.env.FILES_RATE, (this.ctx.props as Partial<AppFilesProps> | undefined)?.companyId);
+      return this.files().put(String(path), body, options || {});
+    });
   }
   async list(options?: { prefix?: string; cursor?: string; limit?: number; folders?: boolean }) {
     this.meter("r2_class_a");
