@@ -431,16 +431,17 @@ export function ownerAccountPageHTML(v: { companyName: string; seller: string; p
   );
 }
 
-/** A payment link on the founder's own account. askSeller: the company's
- *  first one, where they say it is theirs (the server checks the box). */
-export function sharedLinkPageHTML(v: { companyName: string; what: string[]; makes: boolean; askSeller: string | null }, action: string): string {
+/** A payment link on the founder's own account. confirm: the company's
+ *  first one, where they say it is theirs (stripe-owner.ts confirmText; the
+ *  server checks the box). */
+export function sharedLinkPageHTML(v: { companyName: string; what: string[]; makes: boolean; confirm: string | null }, action: string): string {
   return page(
     v.makes ? "Make a payment link" : "Switch a payment link off",
     `<h1>${v.makes ? "Make this payment link" : "Switch this payment link off"}?</h1>
 <p class="muted">For ${escapeHtml(v.companyName)}, on your own Stripe account.${v.makes ? " Real money." : ""}</p>
 <ul class="gone">${v.what.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
 <form method="post" action="${escapeHtml(action)}">
-${v.askSeller ? `<div class="box"><label><input type="checkbox" name="mine" value="yes"> ${escapeHtml(v.companyName)} is mine: ${escapeHtml(v.askSeller)} sells it, not a client.</label><br>Nobody can join it while it sells this way.</div>` : ""}
+${v.confirm ? `<div class="box"><label><input type="checkbox" name="mine" value="yes"> ${escapeHtml(v.confirm)}</label><br>Nobody can join it while it sells this way.</div>` : ""}
 <div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
 </form>`
   );

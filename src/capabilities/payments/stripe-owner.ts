@@ -105,14 +105,15 @@ const ownWay = (own: StripeAccountRow | null, sharing: boolean): boolean =>
 /** What the owner ticks on a company's first link; stored with the confirm. */
 export const confirmText = (companyName: string, seller: string): string => `${companyName} is mine: ${seller} sells it, not a client.`;
 
+/** The owner said "sold by X, not for a client": the company shares from
  *  now on. One statement with every condition, so an invite accepted at the
  *  same moment can't slip by (and the triggers stop one after it). false:
  *  something doesn't hold. */
-export async function startSharing(db: D1Database, o: { companyId: string; userId: string; accountId: string }, now = Date.now()): Promise<boolean> {
+export async function startSharing(db: D1Database, o: { companyId: string; userId: string; accountId: string; text?: string }, now = Date.now()): Promise<boolean> {
   const r = await db
     .prepare(
-      `INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at)
-       SELECT c.id, a.account_id, c.user_id, ?4 FROM "company" c JOIN stripe_owner_account a ON a.user_id = c.user_id
+      `INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text)
+       SELECT c.id, a.account_id, c.user_id, ?4, ?6 FROM "company" c JOIN stripe_owner_account a ON a.user_id = c.user_id
        WHERE c.id = ?1 AND c.user_id = ?2 AND a.account_id = ?3 AND a.charges_enabled = 1 AND c.fee_bps IS NULL
          AND NOT EXISTS (SELECT 1 FROM company_member WHERE company_id = ?1)
          AND NOT EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?1 AND (accepted_at IS NOT NULL OR (revoked_at IS NULL AND expires_at > ?5)))
@@ -410,6 +411,21 @@ async function findLink(env: Env, l: SharedLinkRow): Promise<string | null> {
   throw new Error("too many payment links to look through");
 }
 
+/** How many checkouts of a link were paid, as Stripe counts them: also one
+ *  still clearing (SEPA), or whose event never came. */
+async function salesAtStripe(env: Env, account: string, linkId: string): Promise<number> {
+  let n = 0;
+  let after: string | undefined;
+  for (let i = 0; i < 25; i++) {
+    const list = await platformCall(env, "live", "GET", "/v1/checkout/sessions", { payment_link: linkId, status: "complete", limit: 100, ...(after ? { starting_after: after } : {}) }, { account });
+    const data: any[] = Array.isArray(list?.data) ? list.data : [];
+    n += data.length;
+    if (!list?.has_more || !data.length) return n;
+    after = data[data.length - 1].id;
+  }
+  throw new Error("too many checkouts to count");
+}
+
 /** Switch one link off at Stripe, with the checkouts still open on it.
  *  A failure leaves it "closing" for the cron. true: it is off. A payment
  *  already under way still counts for the company. */
@@ -447,6 +463,16 @@ export async function settleSharedLinks(env: Env, now = Date.now()): Promise<voi
           .bind(new Date(now - 10 * 60_000).toISOString())
           .all<SharedLinkRow>()
       ).results || [],
+  await sharedRead(
+    () =>
+      env.DB.prepare(
+        `UPDATE stripe_shared_company SET ended_at = ?1 WHERE ended_at IS NULL AND confirmed_at < ?2
+           AND NOT EXISTS (SELECT 1 FROM stripe_shared_link l WHERE l.company_id = stripe_shared_company.company_id AND l.state != 'off')`
+      )
+        .bind(new Date(now).toISOString(), new Date(now - 10 * 60_000).toISOString())
+        .run(),
+    null as any
+  );
     [] as SharedLinkRow[]
   );
   for (const l of rows) if (await switchOff(env, l, now)) await endIdleSharing(env.DB, l.company_id, now);
@@ -463,16 +489,6 @@ export async function removeCompanySharing(env: Env, companyId: string): Promise
 
 export type SharedAnswer =
   /** Not this path: the company's own account answers (or says it has none) */
-  await sharedRead(
-    () =>
-      env.DB.prepare(
-        `UPDATE stripe_shared_company SET ended_at = ?1 WHERE ended_at IS NULL AND confirmed_at < ?2
-           AND NOT EXISTS (SELECT 1 FROM stripe_shared_link l WHERE l.company_id = stripe_shared_company.company_id AND l.state != 'off')`
-      )
-        .bind(new Date(now).toISOString(), new Date(now - 10 * 60_000).toISOString())
-        .run(),
-    null as any
-  );
   | null
   | { error: string }
   | { status: number; body: unknown }
@@ -510,7 +526,7 @@ export async function sharedRequest(env: Env, sql: any, companyId: string, r: { 
   return {
     hold: {
       form: asked.form,
-      what: [`A payment link for ${asked.name}: ${euros(asked.amount)}, at most ${asked.maxSales} sale${asked.maxSales === 1 ? "" : "s"} (${euros(asked.amount * asked.maxSales)} in all).`, `Sold by ${acct.seller}, paid out to you.`]
+      what: [`A payment link for ${asked.name}: ${euros(asked.amount)}, at most ${asked.maxSales} sale${asked.maxSales === 1 ? "" : "s"} (${euros(asked.amount * asked.maxSales)} in all).`, `Sold by ${acct.seller}, paid out to you.`, ...otherParams(asked.form)]
     }
   };
 }
@@ -525,6 +541,13 @@ const linkView = (l: SharedLinkRow) => ({
   currency: "eur",
   max_sales: l.max_sales,
   sold: l.sold
+/** The rest of what a link gets (where a buyer goes next, texts, images),
+ *  for the confirm page: it shows all that is sent. */
+const otherParams = (form: string): string[] =>
+  [...new URLSearchParams(form)]
+    .filter(([k]) => !["currency", "unit_amount", "product_data][name"].some((x) => k === `${PRICE}[${x}]`) && k !== "line_items[0][quantity]" && k !== "restrictions[completed_sessions][limit]")
+    .map(([k, v]) => `${k.replace(`${PRICE}[product_data]`, "product")}: ${v}`);
+
 });
 
 /** The confirmed request, sent once (the card's ref). */
