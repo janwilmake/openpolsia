@@ -30,6 +30,8 @@
 //   the queue, a Durable Object of the app per queue (app-runtime.ts
 //   QUEUE_STORE_JS), which delivers batches to the app's own queue handler
 //   (research/queues.md). Producer and consumer are in the same app.
+// - cache {enabled, cross_version_cache}: Cloudflare's Workers Cache in front
+//   of the app (app-front.ts). The same key in openpolsia.json.
 //
 // "jurisdiction" on a D1 database or R2 bucket is refused (NO_JURISDICTION):
 // nothing here is pinned to a region yet (research/eu-storage.md).
@@ -72,6 +74,9 @@ export interface AppConfig {
   /** Queues: producers (env name -> queue) and consumers (queue -> settings);
    *  one Durable Object of class QUEUE_CLASS per queue */
   queues?: QueuesConfig;
+  /** cache.enabled: the cache in front of the app (app-front.ts);
+   *  crossVersion: cross_version_cache, a deploy keeps what is cached */
+  cache?: { crossVersion?: true };
   /** Deployed with "ai" since its libraries' keys exist (app-ai-api.ts): it
    *  gets them. A version from before doesn't, until it is deployed again:
    *  code that uses OpenAI when it finds a key would change by itself */
@@ -236,6 +241,14 @@ export function parseAssets(raw: unknown, file: string): AssetsSetting | { error
     out.binding = raw.binding;
   }
   return out;
+}
+
+/** "cache" of a wrangler config or openpolsia.json: undefined when off. */
+export function parseCache(raw: unknown, file: string): { value?: AppConfig["cache"] } | { error: string } {
+  const bad = (v: unknown) => v !== undefined && typeof v !== "boolean";
+  if (!isPlainObject(raw) || bad(raw.enabled) || bad(raw.cross_version_cache)) return { error: `"cache" in ${file} is a table like "cache": {"enabled": true} (and "cross_version_cache": true to keep what is cached over a deploy).` };
+  if (!raw.enabled) return {};
+  return { value: raw.cross_version_cache ? { crossVersion: true } : {} };
 }
 
 /** Durable Object bindings: wrangler's [{name, class_name}] or
@@ -490,6 +503,11 @@ export function appConfigOf(
       if ("error" in o) return o;
       if (Object.keys(o.value).length) config.objects = o.value;
     }
+    if (d.cache !== undefined) {
+      const c = parseCache(d.cache, w.file);
+      if ("error" in c) return c;
+      if (c.value) config.cache = c.value;
+    }
     if (d.vars !== undefined) {
       const v = parseVars(d.vars, w.file);
       if ("error" in v) return v;
@@ -540,6 +558,12 @@ export function appConfigOf(
       const o = parseObjects(settings.objects, sf, false);
       if ("error" in o) return o;
       config.objects = { ...config.objects, ...o.value };
+    }
+    if (settings.cache !== undefined) {
+      const c = parseCache(settings.cache, sf);
+      if ("error" in c) return c;
+      if (c.value) config.cache = c.value;
+      else delete config.cache;
     }
     if (settings.vars !== undefined) {
       const v = parseVars(settings.vars, sf);

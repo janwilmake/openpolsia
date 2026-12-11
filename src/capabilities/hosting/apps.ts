@@ -279,6 +279,7 @@ import {
   QUEUE_LIMITS,
   WRAPPER_MODULE,
   RUNTIME_MODULE,
+  CACHES_MODULE,
   OP_HEADER,
   DB_BYTES_HEADER,
   MOVE_IMPORT_OP,
@@ -992,6 +993,9 @@ export function ensureAppTables(sql: any) {
     ["app", "last_error_env", "TEXT"],
     ["app", "preview_token", "TEXT"],
     ["app", "disabled_at", "TEXT"],
+    // Moved on by each purge of the app's cache (purgeCache)
+    ["app", "cache_gen_preview", "INTEGER NOT NULL DEFAULT 0"],
+    ["app", "cache_gen_production", "INTEGER NOT NULL DEFAULT 0"],
     ["app", "disabled_reason", "TEXT"],
     // Who turned it off: "founder" (setAppEnabled over MCP), else OpenPolsia
     ["app", "disabled_by", "TEXT"],
@@ -1218,6 +1222,8 @@ interface AppRow {
   db_bytes_preview: number;
   db_bytes_production: number;
   facet_key: string | null;
+  cache_gen_preview?: number;
+  cache_gen_production?: number;
   auth_epoch_preview?: number;
   auth_epoch_production?: number;
 }
@@ -1315,9 +1321,9 @@ export function parseAppSettings(
     return { error: `${file} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
-  // "assets", "objects", "vars", "kv", "d1" and "redirect" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "redirect"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1" and "redirect" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv", "d1", "cache" and "redirect" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "redirect"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1", "cache" and "redirect" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -3350,6 +3356,10 @@ export class CompanyApps {
       if (callsJurisdiction(serverCode)) {
         configNotes.push(`The code calls jurisdiction() on Durable Objects: OpenPolsia can't keep data in one region yet, so a call that asks for one (like jurisdiction("eu")) throws. Tell the founder; remove the call only if they accept storage without that guarantee.`);
       }
+      // The other way to call purge on Cloudflare; a sandbox's can't be set
+      if (config.cache && files.some((f) => /import\s*\{[^}]*\bcache\b[^}]*\}\s*from\s*["']cloudflare:workers["']/.test(f.content))) {
+        configNotes.push(`The code imports cache from "cloudflare:workers", which doesn't work here: use ctx.cache.purge() instead.`);
+      }
       // The company's live crons with this app's (Cloudflare: 1,000 per
       // account): this app's own live ones are replaced on promote
       if (appCrons.length) {
@@ -4423,11 +4433,13 @@ export class CompanyApps {
     if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
       modules[RUNTIME_MODULE] = { js: runtime.runtimeModuleSource(servableFiles(files)) };
     }
+    // Cloudflare's Cache API (the runtime has it from r31)
+    if (runtime.cachesModuleSource) modules[CACHES_MODULE] = { js: runtime.cachesModuleSource() };
     // Every worker app runs behind a wrapper (log capture for all; for its
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[tier];
-    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues }) };
+    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues, caches: !!runtime.cachesModuleSource, cache: !!config?.cache }) };
     if (script) modules[script.path] = { js: script.source };
     // The assets binding (env.ASSETS or its own name; app-assets.ts)
     const assets = config?.assets?.binding
@@ -4567,6 +4579,8 @@ export class CompanyApps {
           files: meta.files,
           serverModules: meta.serverModules,
           ...(this.configOf(v)?.assets ? { assets: this.configOf(v)!.assets } : {}),
+          // cache.enabled: answered by the cache in front (app-front.ts)
+          ...(this.configOf(v)?.cache ? { cache: { gen: Number(env === "preview" ? a.cache_gen_preview : a.cache_gen_production) || 0, ...(this.configOf(v)!.cache!.crossVersion ? { crossVersion: true as const } : {}) } } : {}),
           ...(this.configOf(v)?.redirect ? { redirect: this.configOf(v)!.redirect } : {}),
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes } } : {})
@@ -4599,6 +4613,19 @@ export class CompanyApps {
   async edgeRecord(name: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }> {
     const rec = await this.record(name, env);
     return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp } : rec;
+  }
+
+  /** ctx.cache.purge() and invalidate() of an app with cache.enabled
+   *  (app-front.ts): its next visits use new keys, so all that is cached of
+   *  this app environment is gone, whatever tags or paths were named.
+   *  Cloudflare's own purge isn't used: it works on the entrypoint, which
+   *  every company's apps share, and allows 5 calls a minute for our whole
+   *  account. The edge sees it with its next record (about 2 seconds). */
+  purgeCache(name: string, env: AppEnv): void {
+    if (!validAppName(name) || !this.app(name)) return;
+    const col = env === "preview" ? "cache_gen_preview" : "cache_gen_production";
+    this.sql.exec(`UPDATE app SET ${col} = ${col} + 1 WHERE name = ?`, name);
+    this.recordsChanged();
   }
 
   /** A worker version's sandbox for the edge's Worker Loader, on a cold

@@ -19,10 +19,11 @@ import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
-import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
+import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
 import { FAVICON_SVG } from "../../platform/brand";
+import type { AppFrontProps } from "./app-front";
 import { findAsset, notFoundAsset, isNavigation, workerFirst, type AssetsBinding, type AppAssetsProps, type AssetsSetting } from "./app-assets";
 
 export type AppEnv = "preview" | "production";
@@ -266,6 +267,10 @@ export interface SandboxExports {
   AppMeet?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   /** The tail of stateless sandboxes: their real CPU (app-tail.ts) */
   AppTail?: (opts: { props: { companyId: string; app: string; env: AppEnv } }) => Fetcher;
+  /** The app's caches (app-cache.ts) */
+  AppCache?: (opts: { props: { companyId: string; app: string; env: AppEnv } }) => Fetcher;
+  /** The cache in front of an app (app-front.ts) */
+  AppFront?: (opts: { props: AppFrontProps }) => Fetcher;
   /** The assets binding (app-assets.ts) */
   AppAssets?: (opts: { props: AppAssetsProps }) => Fetcher;
 }
@@ -349,6 +354,11 @@ export interface HostSpec extends HostRef {
 
 export const HOST_SPEC_HEADER = "x-openpolsia-host";
 
+/** To the cache in front (app-front.ts): how to run the app on a miss
+ *  (FrontSpec). And from it: the app threw (its error is reported there). */
+export const FRONT_HEADER = "x-openpolsia-front";
+export const FRONT_CRASHED = "x-openpolsia-crashed";
+
 /** The internal binding behind env.OBJECTS (AppObjects in app-host.ts). */
 export type ObjectsProps = Omit<HostSpec, "cls" | "name" | "capture" | "internal">;
 
@@ -375,6 +385,7 @@ export function sandboxBindings(
     ...(exports?.AppAI ? { AI: () => exports.AppAI!({ props: p }) } : {}),
     ...(exports?.AppBrowser ? { BROWSER: () => exports.AppBrowser!({ props: p }) } : {}),
     ...(exports?.AppMeet ? { MEET: () => exports.AppMeet!({ props: p }) } : {}),
+    ...(exports?.AppCache ? { CACHE: () => exports.AppCache!({ props: { companyId: p.companyId, app: p.app, env: p.env } }) } : {}),
     ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId } }) } : {})
   };
   return { files, gateway, platform, ...(tails ? { tails } : {}) };
@@ -385,7 +396,7 @@ export interface SandboxBindings {
   files: { FILES?: Fetcher; __OBJECTS?: Fetcher };
   gateway: Fetcher | null;
   /** env.AI and env.BROWSER, made on demand */
-  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher; MEET?: () => Fetcher; ASSETS?: (a: AssetsBinding) => Fetcher };
+  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher; MEET?: () => Fetcher; CACHE?: () => Fetcher; ASSETS?: (a: AssetsBinding) => Fetcher };
   tails?: Fetcher[];
 }
 
@@ -404,6 +415,8 @@ export function withBindings(code: SandboxCode, b: SandboxBindings): AppWorkerCo
   if (code.uses?.ai && b.platform?.AI) platform.AI = b.platform.AI();
   if (code.uses?.browser && b.platform?.BROWSER) platform.BROWSER = b.platform.BROWSER();
   if (code.uses?.meet && b.platform?.MEET) platform.MEET = b.platform.MEET();
+  // Behind the app's caches (a runtime that has them, r31 on)
+  if (code.modules[CACHES_MODULE] && b.platform?.CACHE) platform[CACHE_BINDING] = b.platform.CACHE();
   // The assets binding under the name the config gave it (deploy keeps it
   // apart from every other env name)
   if (code.assets && b.platform?.ASSETS) platform[code.assets.binding] = b.platform.ASSETS(code.assets);
@@ -445,6 +458,9 @@ export interface RecordVersion {
   assets?: AssetsSetting;
   /** openpolsia.json "redirect" (app-config.ts): every request goes there */
   redirect?: string;
+  /** cache.enabled: the cache in front answers first (app-front.ts). gen:
+   *  how often it was purged; crossVersion: a deploy keeps it */
+  cache?: { gen: number; crossVersion?: true };
   /** The sandbox id (Worker Loader) of a worker on a paid plan, not turned
    *  off: company, app, environment, content hash, plan, runtime, and the
    *  dates of its secrets and payment key. Anything that changes the
@@ -521,6 +537,7 @@ export function page(status: number, title: string, text: string): Response {
 }
 export const notFound = () => page(404, "App not found", "There is no app at this address.");
 export const websiteNotLive = () => page(404, "Not live yet", "This website isn't live yet. Please come back soon.");
+export const appErrorPage = () => page(500, "This app ran into an error", "Something went wrong in this app. Please try again later.");
 export const tooManyVisits = () => page(429, "Too many visits today", "This app had too many visits today. Please come back tomorrow.");
 
 export function contentType(path: string): string {
@@ -560,6 +577,7 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}): 
   headers.delete(LOG_HEADER);
   headers.delete(EXC_HEADER);
   headers.delete("x-openpolsia-busy");
+  headers.delete(FRONT_CRASHED);
   headers.delete("set-cookie");
   for (const c of cookies) if (!/;\s*domain\s*=/i.test(c)) headers.append("set-cookie", c);
   for (const [k, v] of Object.entries(set)) headers.set(k, v);
@@ -976,7 +994,7 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     // OpenPolsia couldn't start the app (the caller answers that): not the app's error
     if (e instanceof NotTheApp) throw e;
     return {
-      response: page(500, "This app ran into an error", "Something went wrong in this app. Please try again later."),
+      response: appErrorPage(),
       error: String((e as Error)?.stack || (e as Error)?.message || e),
       kind: v.kind,
       exception: true,

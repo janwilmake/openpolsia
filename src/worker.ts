@@ -130,6 +130,10 @@ export { CompanyDO } from "./platform/company-do";
 export { AppGateway } from "./capabilities/hosting/apps";
 // env.FILES of worker apps (their own folder in R2, via ctx.exports)
 export { AppFiles } from "./capabilities/hosting/app-files";
+// caches (the Cache API) of worker apps (app-cache.ts), and the cache in
+// front of apps with cache.enabled (app-front.ts; wrangler.json "exports")
+export { AppCache } from "./capabilities/hosting/app-cache";
+export { AppFront } from "./capabilities/hosting/app-front";
 // env.ASSETS of worker apps with a wrangler assets binding (app-assets.ts)
 export { AppAssets } from "./capabilities/hosting/app-assets";
 // env.AI (Workers AI) and env.BROWSER (Browser Rendering) of worker apps

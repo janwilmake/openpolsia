@@ -64,6 +64,8 @@
     { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files-dev" }],
+  "cache": { "enabled": false, "cross_version_cache": true },
+  "exports": { "AppFront": { "type": "worker", "cache": { "enabled": true } } },
   "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1002", "simple": { "limit": 5000, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1006", "simple": { "limit": 5, "period": 60 } }],
 
   "env": {
@@ -93,6 +95,8 @@
         "ADS_SHARED_ACCOUNT_COMPANY": "d80881c8-ef25-4d74-8513-aed68df725d4",
         "TWILIO_PRIMARY_PROFILE_SID": "BU6a1fedf2e348e7945a7dcb808be98f18"
       },
+      "cache": { "enabled": false, "cross_version_cache": true },
+      "exports": { "AppFront": { "type": "worker", "cache": { "enabled": true } } },
       "triggers": {
         "crons": ["0 7 * * *", "15 * * * *", "*/15 * * * *", "40 5 * * *"]
       },

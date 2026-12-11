@@ -31,6 +31,7 @@ const TESTS = {
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
+  "app-cache": ["app-front-test", "app-cache-workerd-test"], // the cache in front of an app (cache.enabled) and the Cache API (caches): whose an entry is, what is never stored, purge, deploys, turned off, logs and metering; app-cache-workerd: the app's caches in workerd itself
   "app-gateway": ["app-gateway-test", "app-gateway-workerd-test"], // an app's fetch() through AppGateway, like a Worker's subrequest: no timeout of ours, the body streamed up to 100 MiB (413 past it), the answer streamed; blocked hosts, the daily limit, metering, redirects; app-gateway-workerd: the body past the cap in workerd itself
   "app-runtimes": ["app-runtimes-test"], // app runtimes (runtimes/index.ts): the frozen files, each one's sandbox as recorded (runtimes/sandboxes.json), a version pinned to its runtime, deploys, upgradeRuntime, insecure runtimes, the basic app suite on every kept runtime
   "app-logs": ["app-logs-test"],
@@ -102,8 +103,8 @@ if (!TESTS[name]) {
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-// Inside node_modules, so the bundle finds its packages (stripe and
-// miniflare stay external: Node loads them as they are)
+// Inside node_modules, so the bundle finds its packages (stripe,
+// miniflare and esbuild stay external: Node loads them as they are)
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
@@ -123,7 +124,7 @@ try {
       platform: "node",
       outfile: out,
       logLevel: "error",
-      external: ["stripe", "miniflare"],
+      external: ["stripe", "miniflare", "esbuild"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
       loader: { ".html": "text", ".md": "text", ".png": "binary" },
