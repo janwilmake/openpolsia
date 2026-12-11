@@ -100,13 +100,14 @@ import {
   transferCarries,
   withMembers,
   insertInvite,
+  type MemberRole,
   type MemberRow,
   type Role
 } from "../platform/members";
 import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
 import { isPaidCompany, payLifts } from "../platform/paid-limits";
-import { isSharing, sharingBlocker } from "../capabilities/payments/stripe-sharing";
+import { isSharing, sharedRead } from "../capabilities/payments/stripe-sharing";
 import { STRIPE_OWNER_ACTIONS } from "../capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { stopForTransfer } from "../capabilities/ads/ads";
@@ -225,6 +226,77 @@ async function teamNote(env: Env, companyId: string, text: string): Promise<void
   await stubOf(env, companyId)
     .teamNote(text)
     .catch((e) => console.log("team note failed", String(e).slice(0, 120)));
+}
+
+/** The invite's email (a member or an admin), with `send`. false: it didn't go out. */
+async function emailInvite(env: Env, send: typeof sendMail, v: { id: string; email: string; role: MemberRole; url: string; companyId: string; company: string; by: { email: string; name: string | null } }): Promise<boolean> {
+  return send(
+    env.RESEND_API_KEY,
+    {
+      to: v.email,
+      subject: `${v.by.name || v.by.email} invited you to ${v.company}`,
+      text: [
+        "Hi,",
+        "",
+        `${v.by.name ? `${v.by.name} (${v.by.email})` : v.by.email} invited you to work on ${v.company} on OpenPolsia, as ${article(v.role)}.`,
+        "",
+        `Join: ${v.url}`,
+        "",
+        `Sign in as ${v.email} with Google, or get a sign-in link by email on the page. The link works ${INVITE_TTL_MS / 86400_000} days. Then connect your AI (Claude, ChatGPT) to ${linkSite(v.url).host}/mcp and ask it to switch to ${v.company}.`,
+        "",
+        "Don't know them? Ignore this email.",
+        "",
+        "OpenPolsia"
+      ].join("\n"),
+      brand: await companyBrand(env.DB, v.companyId)
+    },
+    `team-invite:${v.id}`
+  ).catch(() => false);
+}
+
+/** Held invites wait this long for the company's own Stripe account. */
+const HELD_INVITE_MS = 30 * 86400_000;
+
+async function holdInvite(db: D1Database, v: { id: string; companyId: string; origin: string }, now = Date.now()): Promise<void> {
+  await db.batch([
+    db.prepare(`INSERT INTO stripe_held_invite (invite_id, company_id, origin, created_at) VALUES (?, ?, ?, ?)`).bind(v.id, v.companyId, v.origin, new Date(now).toISOString()),
+    db.prepare(`UPDATE company_invite SET expires_at = ? WHERE id = ?`).bind(now + HELD_INVITE_MS, v.id)
+  ]);
+}
+
+/** The 15-minute cron: invites whose company no longer sells through its
+ *  owner's Stripe account go out, each once, with a new link. One that was
+ *  withdrawn or ran out doesn't. */
+export async function sendHeldInvites(env: Env, now = Date.now()): Promise<number> {
+  const db = env.DB;
+  const rows = await sharedRead(
+    async () =>
+      (
+        await db
+          .prepare(`SELECT h.invite_id FROM stripe_held_invite h WHERE NOT EXISTS (SELECT 1 FROM stripe_shared_company s WHERE s.company_id = h.company_id AND s.ended_at IS NULL) LIMIT 50`)
+          .all<{ invite_id: string }>()
+      ).results || [],
+    [] as { invite_id: string }[]
+  );
+  let sent = 0;
+  for (const { invite_id: id } of rows) {
+    // Taken by this run only
+    const held = await db.prepare(`DELETE FROM stripe_held_invite WHERE invite_id = ? RETURNING company_id, origin`).bind(id).first<{ company_id: string; origin: string }>();
+    if (!held) continue;
+    const token = randomToken("opiv_");
+    const r = await db
+      .prepare(`UPDATE company_invite SET token_hash = ?, expires_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ? RETURNING email, role, invited_by`)
+      .bind(await hashOf("invite", token), now + INVITE_TTL_MS, id, now)
+      .first<{ email: string; role: MemberRole; invited_by: string }>();
+    const c = r && (await db.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(held.company_id).first<{ name: string }>());
+    const by = r && (await userOf(db, r.invited_by));
+    if (!r || !c || !by) continue;
+    const ok = await emailInvite(env, sendMail, { id, email: r.email, role: r.role, url: held.origin + INVITE_PATH + token, companyId: held.company_id, company: c.name, by });
+    if (!ok) console.error("held invite not emailed", id);
+    else sent++;
+    await teamNote(env, held.company_id, `${by.email} invited ${r.email} as ${article(r.role)}${ok ? "" : " (the email didn't go out: invite them again)"}.`);
+  }
+  return sent;
 }
 
 async function userOf(db: D1Database, id: string): Promise<{ id: string; email: string; name: string | null } | null> {
@@ -415,9 +487,6 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!atLeast(role, "admin")) return fail(`Only an admin or the owner can invite people to "${c.name}": you are ${article(role)}.`);
       if (r === "admin" && role !== "owner") return fail("Only the owner invites admins. Invite them as a member; the owner can make them an admin (role).");
       if (person) return fail(`${email} is in "${c.name}" already, as ${article(person.role)}.`);
-      // It sells through its owner's own Stripe account (stripe-owner.ts)
-      const sharing = await sharingBlocker(db, c.id);
-      if (sharing) return fail(sharing);
       const handover = await openHandover(db, c.id);
       if (handover?.kind === "invite" && handover.email === email) return fail(`${email} has an owner invite open (handover). revoke (their email) withdraws it first.`);
       if (!(await reserveDailyLimit(db, `team_invite:${c.id}`, INVITES_PER_DAY))) return fail(`Limit: ${INVITES_PER_DAY} invites a day for this company. Try again tomorrow (UTC).`);
@@ -426,30 +495,20 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const id = "inv_" + b64url(crypto.getRandomValues(new Uint8Array(9)));
       const made = await insertInvite(db, { id, tokenHash: await hashOf("invite", token), companyId: c.id, email, role: r, invitedBy: userId });
       if (!made) return fail(full());
+      // It sells through its owner's own Stripe account (stripe-owner.ts):
+      // the invite waits and goes out by itself (its link isn't given out)
+      if (await isSharing(db, c.id)) {
+        // (An evaluation's invite never goes out)
+        if (!isEvalGrant(state.grant)) await holdInvite(db, { id, companyId: c.id, origin: state.origin });
+        return answer({
+          invited: email,
+          role: r,
+          waiting: true,
+          note: `Not sent yet: "${c.name}" takes payments through the founder's own Stripe account, and nobody can join while it does. We email ${email} by ourselves, within 15 minutes after one of these: its own account is ready (setupPayments with own; its payment links move there), or its payment links are off (stripeStatus lists them). Ask the founder which. revoke withdraws the invite.`
+        });
+      }
       const url = state.origin + INVITE_PATH + token;
-      const brand = await companyBrand(db, c.id);
-      const emailed = await sendPlatformEmail(
-        env.RESEND_API_KEY,
-        {
-          to: email,
-          subject: `${me.name || me.email} invited you to ${c.name}`,
-          text: [
-            "Hi,",
-            "",
-            `${meLabel} invited you to work on ${c.name} on OpenPolsia, as ${article(r)}.`,
-            "",
-            `Join: ${url}`,
-            "",
-            `Sign in as ${email} with Google, or get a sign-in link by email on the page. The link works ${days} days. Then connect your AI (Claude, ChatGPT) to ${linkSite(state.origin).host}/mcp and ask it to switch to ${c.name}.`,
-            "",
-            "Don't know them? Ignore this email.",
-            "",
-            "OpenPolsia"
-          ].join("\n"),
-          brand
-        },
-        `team-invite:${id}`
-      ).catch(() => false);
+      const emailed = await emailInvite(env, sendPlatformEmail, { id, email, role: r, url, companyId: c.id, company: c.name, by: me });
       waitUntil(teamNote(env, c.id, `${by} invited ${email} as ${article(r)}.`));
       return answer({
         invited: email,

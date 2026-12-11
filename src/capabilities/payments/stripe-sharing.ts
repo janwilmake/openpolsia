@@ -3,7 +3,7 @@
 // (members.ts). No imports: members.ts is loaded by almost everything.
 
 /** Before migration 0114 there is none of this. */
-const missing = (e: unknown) => /no such table: .*stripe_(owner|shared)_/i.test(String((e as Error)?.message ?? e));
+const missing = (e: unknown) => /no such table: .*stripe_(owner|shared|held)_/i.test(String((e as Error)?.message ?? e));
 export async function sharedRead<T>(q: () => Promise<T>, none: T): Promise<T> {
   try {
     return await q();
@@ -23,5 +23,5 @@ export const isSharing = async (db: D1Database, companyId: string): Promise<bool
  *  its owner; null when it doesn't share. */
 export async function sharingBlocker(db: D1Database, companyId: string): Promise<string | null> {
   if (!(await isSharing(db, companyId))) return null;
-  return "This company takes payments through its owner's own Stripe account, which is only for companies nobody else is in. Switch its payment links off first (stripeStatus lists them), or give it its own account (setupPayments with own).";
+  return "This company takes payments through its owner's own Stripe account, which is only for companies nobody else is in and stays with them. Switch its payment links off first (stripeStatus lists them).";
 }
