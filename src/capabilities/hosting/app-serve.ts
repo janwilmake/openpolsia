@@ -277,7 +277,8 @@ export interface SandboxExports {
  *  get a 507, crons and alarms pause, writes from any handler throw; data
  *  can still be deleted, also with a script); over `hard` no request
  *  reaches it. `objects`: objects per company besides each app's App
- *  "main" (free: none). `total`: all the company's objects together (by
+ *  "main" (free: none; paid: what the company DO can keep a row of each
+ *  for, see objectStats and sweepObjects in apps.ts). `total`: all the company's objects together (by
  *  their last size reports): past it, only deleting works and no new
  *  objects are made. Cloudflare's own limit for one Durable Object is
  *  10 GB; each AppHost holds exactly one facet. Paid companies have no
@@ -285,7 +286,7 @@ export interface SandboxExports {
  *  Jan, 9 Dec 2026), and the budget's stop stops their apps' writes. */
 export const APP_OBJECT_LIMITS = {
   free: { soft: 10 * 1024 * 1024, hard: 12 * 1024 * 1024, objects: 0, total: 10 * 1024 * 1024 },
-  paid: { soft: 9.5 * 1024 * 1024 * 1024, hard: 10 * 1024 * 1024 * 1024, objects: 10_000, total: Number.POSITIVE_INFINITY }
+  paid: { soft: 9.5 * 1024 * 1024 * 1024, hard: 10 * 1024 * 1024 * 1024, objects: 250_000, total: Number.POSITIVE_INFINITY }
 } as const;
 
 /** The object visitors' requests go to: class App, name "main". */
