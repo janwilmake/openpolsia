@@ -321,6 +321,67 @@ await test('a catch-all: its "*" stays proxied; the hostname\'s own record goes 
   assert.deepEqual(z.routes.map((r) => r.id), ["r1", "r3"]);
 });
 
+await test("set to DNS only after the warning, its certificate not made yet: not released and not warned again; the admins look", async () => {
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+  const id = connected("www.bakery-one.com", { days: 15, warnedDaysAgo: 8, cf: ["moved", "pending_validation"] });
+  await checkPendingDomains(env);
+  assert.equal(z.dns[0].proxied, false, "not served: nothing to interrupt");
+  hostnames.get(id)!.status = "pending";
+  await checkPendingDomains(env);
+  await checkPendingDomains(env);
+  assert.ok(row("www.bakery-one.com"));
+  assert.equal(row("www.bakery-one.com").expiry_warned_at, null);
+  assert.equal(founderMails().length, 0);
+  assert.equal(mails.filter((m) => m.to.includes("admin@")).length, 1);
+});
+
+await test("a Worker of someone's own answers the hostname in our zone (all of it, or a path): the proxy stays, the move isn't called done; a route elsewhere doesn't matter", async () => {
+  for (const pattern of ["www.bakery-one.com/api/*", "*bakery-one.com/*", "https://*.bakery-one.com/*"]) {
+    reset();
+    const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+    z.routes = [{ id: "r1", pattern, script: "their-worker" }];
+    connected("www.bakery-one.com", { days: 8 });
+    await checkPendingDomains(env);
+    assert.equal(z.dns[0].proxied, true, pattern);
+    assert.equal(row("www.bakery-one.com").move, "waiting");
+    assert.equal(founderMails().length, 0);
+  }
+  reset();
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+  z.routes = [{ id: "r1", pattern: "shop.bakery-one.com/*", script: "their-worker" }, { id: "r2", pattern: "www.bakery-one.com/*" }];
+  connected("www.bakery-one.com");
+  await checkPendingDomains(env);
+  assert.equal(z.dns[0].proxied, false);
+});
+
+await test("a registration without its zone's id: the zone is found by name; one whose zone left our account isn't held", async () => {
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+  db.exec(`UPDATE domain_registration SET zone_id = NULL`);
+  connected("www.bakery-one.com");
+  await checkPendingDomains(env);
+  assert.equal(z.dns[0].proxied, false);
+  // The domain's DNS is in someone's own account now, proxied to another site
+  const gone = zoneOf("bakery-two.com", [cname("www.bakery-two.com", true, "sites.other-co.com")]);
+  gone.id = "z_new";
+  gone.token = "theirs";
+  connected("www.bakery-two.com", { days: 15, warnedDaysAgo: 8 });
+  await checkPendingDomains(env);
+  assert.equal(row("www.bakery-two.com"), undefined, "released as usual");
+});
+
+await test("D1 doesn't say whose zone it is: nothing is released for that", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+  connected("www.bakery-one.com", { days: 15, warnedDaysAgo: 8 });
+  const prepare = env.DB.prepare;
+  env.DB.prepare = (sql: string) => {
+    if (/FROM domain_registration WHERE domain = \? AND state = 'registered' AND sandbox = 0 ORDER/.test(sql)) throw new Error("D1_ERROR: network connection lost");
+    return prepare(sql);
+  };
+  await checkPendingDomains(env);
+  assert.ok(row("www.bakery-one.com"));
+  assert.equal(founderMails().length, 0);
+});
+
 await test("not ours to touch: another account's zone, a zone whose nameservers aren't in use, an unproven hostname", async () => {
   const a = zoneOf("bakery-one.com", [cname("www.bakery-one.com")], { owner: "c2" });
   connected("www.bakery-one.com");

@@ -1570,14 +1570,20 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
   const age = now - Date.parse(r.created_at);
   // Behind Cloudflare's proxy and it reaches us, or we couldn't look: no
   // email says it doesn't work, and it is never released for that. Still
-  // not live after a week: the admins look.
-  if (diagnosis.proxied) {
+  // not live after a week: the admins look. The same for a record in our own
+  // zone that leads to us without the proxy (we may have turned it off just
+  // now, and the certificate is on its way): the founder can't do anything.
+  const held = diagnosis.proxied || (age > STUCK_AFTER_MS && diagnosis.recordOk && (await ownRecord(env, r))?.toUs ? "us" : null);
+  if (held) {
+    // An earlier warning doesn't count anymore: one later check that sees it
+    // differently must warn again, not release at once
+    if (r.expiry_warned_at) await env.DB.prepare(`UPDATE custom_domain SET expiry_warned_at = NULL WHERE hostname = ?`).bind(r.hostname).run();
     if (age > WARN_AFTER_MS && (await reserveDailyLimit(env.DB, `proxied-stuck:${r.hostname}`, 1))) {
       const at = `${storedVerification(r.verification).cf_status || r.status}/${r.ssl_status}`;
       await alertAdmins(
         env,
-        `${r.hostname} isn't live after 7 days, behind Cloudflare's proxy`,
-        `<p>${escapeHtml(r.hostname)} (company ${escapeHtml(r.company_id)}): ${diagnosis.proxied === "us" ? "its record points to us" : "we can't read its record"}; its custom hostname is ${escapeHtml(at)}. The founder isn't emailed and it isn't released.</p>`
+        `${r.hostname} isn't live after 7 days${diagnosis.proxied ? ", behind Cloudflare's proxy" : ""}`,
+        `<p>${escapeHtml(r.hostname)} (company ${escapeHtml(r.company_id)}): ${held === "us" ? "its record points to us" : "we can't read its record, or another Worker in its zone answers it"}; its custom hostname is ${escapeHtml(at)}. The founder isn't emailed and it isn't released.</p>`
       );
     }
     return;
