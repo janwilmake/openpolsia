@@ -103,7 +103,8 @@ export const FILE_DAILY_OPS = {
   paid: { read: 50_000, write: 5_000 }
 } as const;
 export const MAX_FILE_PATH = 400;
-const MAX_SEGMENT = 120;
+/** One name: what file systems allow, so a download or export keeps it */
+const MAX_SEGMENT = 255;
 const MAX_DEPTH = 12;
 const MAX_LIST = 1000;
 /** R2 keys: prefix and path together, in UTF-8 (R2 allows 1024 bytes) */
@@ -1086,7 +1087,8 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appKept:
       const [base, ext] = dot > 0 ? [file.slice(0, dot), file.slice(dot)] : [file, ""];
       for (let n = 1; n <= 20; n++) {
         const path = n === 1 ? e.path : `${e.path.slice(0, slash + 1)}${base} (${n})${ext}`;
-        if (new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "The path is too long to restore." };
+        // With " (2)" it may pass a limit: then nobody could open or delete it
+        if (filePathError(path) || new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "A newer file has this name, and the name is too long to add a number: rename or delete the newer one first." };
         if (await env.FILES.head(e.prefix + path)) continue;
         const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true });
         if (moved === "taken") continue;
