@@ -42,6 +42,7 @@ Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST fo
 - OpenPolsia takes its platform fee from each payment by itself (stripeStatus says what it is for this company, Stripe's fees included): never set an application fee. When a payment is refunded, the fee on the refunded part goes back by itself; a lost dispute counts like a refund.
 - VAT on the founder's own sales is theirs to handle (their prices, their registrations): OpenPolsia doesn't add it for them now. Stripe Tax can be enabled on the company's own Stripe account later; don't promise automatic VAT on their sales.
 - Not available: accounts, transfers, payouts, application fees, webhook endpoints (use openpolsia.json), quotes (invoices.md has the recipe).
+- `stripeStatus` says live goes through the founder's own Stripe account: nothing to set up. Make one live call, a payment link with the price inside: POST /v1/payment_links {line_items: [{price_data: {currency: "eur", unit_amount: 4900, product_data: {name: "Founding member pre-order"}}, quantity: 1}]}. One-time, in euros, up to the total `stripeStatus` names. On a company's first link the founder confirms the company is theirs: never use it for a client's company. Subscriptions, a checkout in an app, refunds through you, or more sales need the company's own account (`setupPayments` with own): its links move there by themselves, and you put the new ones on the website. Someone invited meanwhile gets their email once that is done.
 
 ## Did a payment come in?
 

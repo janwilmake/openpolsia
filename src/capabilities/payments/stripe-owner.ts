@@ -35,6 +35,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { moneyText } from "./money";
 import { accountStatus, getAccount, platformCall, StripeApiError, type StripeAccountRow } from "./stripe-connect";
 import { isSharing, sharedRead } from "./stripe-sharing";
+export { sharedRead };
 
 /** The most one company sells through its owner's account, in total (euro
  *  cents). Ours, not Stripe's: above it an idea is a business of its own. */
@@ -713,6 +714,34 @@ export async function sharedEventCompany(env: Env, accountId: string, event: any
     .bind(chargeId, typeof ch.payment_intent === "string" ? ch.payment_intent : null, tag.company_id, accountId, tag.ref, new Date().toISOString())
     .run();
   return tag;
+}
+
+/** For the monthly fee check (stripe-fee-rebates.ts): the founders' accounts
+ *  a company sold through before `end` (unix seconds), and which payments
+ *  there are its own: its tag, on a link made for it. */
+export async function sharedChargesOf(db: D1Database, companyId: string, end: number): Promise<{ account: string; its: (ch: any) => boolean }[]> {
+  const rows = await sharedRead(
+    async () => (await db.prepare(`SELECT account_id, ref FROM stripe_shared_link WHERE company_id = ? AND link_id IS NOT NULL AND created_at < ?`).bind(companyId, new Date(end * 1000).toISOString()).all<{ account_id: string; ref: string }>()).results || [],
+    [] as { account_id: string; ref: string }[]
+  );
+  return [...new Set(rows.map((r) => r.account_id))].map((account) => {
+    const refs = new Set(rows.filter((r) => r.account_id === account).map((r) => r.ref));
+    return { account, its: (ch: any) => ch?.metadata?.openpolsia_company === companyId && refs.has(ch?.metadata?.openpolsia_ref) };
+  });
+}
+
+/** After a payment: once a company sold half of what it can here, its
+ *  founder hears, once, that it needs its own account. */
+export async function warnHalfway(env: Env, companyId: string, now = Date.now()): Promise<void> {
+  const sold = (await sharedLinks(env.DB, companyId)).reduce((n, l) => n + l.sold, 0);
+  if (sold < SHARED_LIMIT_CENTS / 2) return;
+  const first = await env.DB.prepare(`UPDATE stripe_shared_company SET warned_at = ? WHERE company_id = ? AND ended_at IS NULL AND warned_at IS NULL`).bind(new Date(now).toISOString(), companyId).run();
+  if (!first.meta?.changes) return;
+  await tellAboutMove(env, companyId, `stripe-halfway-${companyId}`, "time for its own Stripe account", [
+    `It sold ${euros(sold)} of the ${euros(SHARED_LIMIT_CENTS)} it can sell through your own Stripe account.`,
+    "",
+    "Ask your agent to set up its own account (about 5 minutes). Its payment links move there by themselves."
+  ]);
 }
 
 /** Money on the founder's account that is no company's here: they hear
