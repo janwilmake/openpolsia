@@ -510,10 +510,10 @@ async function giveOwnAccount(env: Env, companyId: string, now: number): Promise
   if (!own?.charges_enabled || own.created_for_email || own.onboarding_for_email || own.onboarded_by_email) return;
   for (const l of await sharedLinks(db, companyId)) {
     if (l.state !== "on") continue;
-    const sales = Number((await db.prepare(`SELECT COUNT(*) AS n FROM stripe_shared_charge h JOIN stripe_charge s ON s.charge_id = h.charge_id WHERE h.ref = ? AND s.captured > 0`).bind(l.ref).first<{ n: number }>())?.n) || 0;
-    const left = l.max_sales - sales;
-    if (left > 0 && !l.moved_to) {
-      try {
+    if (!l.moved_to) {
+      // Counted at Stripe too: an event may be missing, a SEPA payment still clearing
+      const left = l.max_sales - Math.max(Math.ceil(l.sold / l.amount), l.link_id ? await salesAtStripe(env, l.account_id, l.link_id) : 0);
+      if (left > 0) try {
         const made = await platformCall(env, "live", "POST", "/v1/payment_links", { ...formOf(l.params), "restrictions[completed_sessions][limit]": String(left) }, { account: own.account_id, idempotencyKey: `openpolsia-move-${l.ref}-${own.account_id}-${left}` });
         l.moved_to = String(made.id);
         l.moved_url = String(made.url);

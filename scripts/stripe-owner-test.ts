@@ -795,5 +795,17 @@ await test("sharing started at the same moment as any way in: a member, an admin
   }
 });
 
+await test("moved to its own account when events are missing or a payment is still clearing: what Stripe counts is sold, the new link sells only the rest; all sold: no new link", async () => {
+  const w = await world();
+  await w.owner();
+  const [a, b] = [await made(w, "c1", link(1000, 10)), await made(w, "c1", link(500, 1, "Last one"))];
+  const done = (l: any, i: number) => ({ id: `cs_${l.ref}_${i}`, payment_link: l.link_id, status: "complete", payment_status: i ? "paid" : "unpaid" });
+  w.accounts.acct_owner.objects["checkout/sessions"] = [done(a, 0), done(a, 1), done(a, 2), done(b, 0)];
+  w.ownAccount("c1");
+  await giveOwnAccounts(w.env);
+  assert.deepEqual(w.accounts.acct_c1.objects.payment_links.map((l: any) => l.sent.get("restrictions[completed_sessions][limit]")), ["7"]);
+  assert.equal(await isSharing(w.DB, "c1"), false);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
