@@ -1480,8 +1480,9 @@ export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<nu
 export async function recheckLiveAliases(env: Env, now = Date.now()): Promise<void> {
   if (!cfConfigured(env)) return;
   const { results } = await env.DB.prepare(
-    `SELECT * FROM domain_alias WHERE active_at IS NOT NULL AND cf_id IS NOT NULL AND COALESCE(updated_at, '') < ?
-     ORDER BY COALESCE(updated_at, '') ASC LIMIT ?`
+    `SELECT a.* FROM domain_alias a JOIN custom_domain d ON d.hostname = a.primary_hostname
+     WHERE a.active_at IS NOT NULL AND a.cf_id IS NOT NULL AND COALESCE(a.updated_at, '') < ?
+     ORDER BY COALESCE(a.updated_at, '') ASC LIMIT ?`
   )
     .bind(new Date(now - LIVE_RECHECK_MS).toISOString(), LIVE_RECHECK_BATCH)
     .all<AliasRow>();
@@ -1490,7 +1491,8 @@ export async function recheckLiveAliases(env: Env, now = Date.now()): Promise<vo
       const primary = await getRow(env.DB, a.primary_hostname);
       if (!primary) continue;
       const fresh = await refreshAlias(env, a, primary, true);
-      if (fresh && !isLive(fresh)) await alertIfMovedLapse(env, fresh.hostname, `${fresh.status}/${fresh.ssl_status}`);
+      // Not served (as aliasRedirect sees it): pending while Cloudflare checks again still serves
+      if (fresh && !isServable(fresh)) await alertIfMovedLapse(env, fresh.hostname, `${fresh.status}/${fresh.ssl_status}`);
     } catch (e) {
       console.log("live bare domain recheck failed", String(e).slice(0, 120));
     }
