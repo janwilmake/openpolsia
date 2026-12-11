@@ -293,6 +293,24 @@ function notStored(res: Response): Response {
   return out;
 }
 
+/** Whether the app asks to keep this answer. Not when it says nothing about
+ *  caching (Cloudflare would keep it 2 hours), nor when it is never fresh
+ *  (no-cache, max-age=0 without stale-while-revalidate): the app runs each
+ *  time anyway, but Cloudflare would store it and, when the app or we fail
+ *  then, give one visitor's page to another (stale-if-error, on by default). */
+export function asksToBeKept(h: Headers, now = Date.now()): boolean {
+  const cc = (h.get("cloudflare-cdn-cache-control") ?? h.get("cdn-cache-control") ?? h.get("cache-control") ?? "").toLowerCase();
+  const seconds = (name: string): number | null => {
+    const m = cc.match(new RegExp(`(?:^|[\\s,])${name}\\s*=\\s*"?(\\d+)`));
+    return m ? Number(m[1]) : null;
+  };
+  if (seconds("stale-while-revalidate")) return true;
+  if (/(^|[\s,])no-cache\s*(,|$)/.test(cc)) return false;
+  const age = seconds("s-maxage") ?? seconds("max-age");
+  if (age !== null) return age > 0;
+  return /(^|[\s,])public\s*(,|$)/.test(cc) || Date.parse(h.get("expires") || "") > now;
+}
+
 /** A burst over the company's rate limit (APP_RATE_LIMIT). */
 function tooManyAtOnce(): Response {
   const res = page(429, "Too many visits at once", "This app gets too many visits right now. Please try again in a few seconds.");
@@ -509,14 +527,16 @@ export class AppEdge {
   /** The cache in front for this request (app-front.ts), or null: the app
    *  has none, or the request goes straight to it: a write, a WebSocket, a
    *  Range (an app that streams parts of a file answers those itself), or
-   *  a visitor signed in through our sign-in, whose pages are their own. */
+   *  a visitor who says who they are: signed in through our sign-in, or an
+   *  Authorization header (Cloudflare would share an answer to one that
+   *  says public, s-maxage or must-revalidate). */
   private frontOf(rec: AppRecord, request: Request, ctx: ExecutionContext, target: AppTarget): Fetcher | null {
     const v = rec.version;
     const AppFront = ((ctx as any).exports as SandboxExports | undefined)?.AppFront;
     if (!v?.cache || !v.loaderId || rec.budget || target.trial || !AppFront) return null;
     if (request.method !== "GET" && request.method !== "HEAD") return null;
     const h = request.headers;
-    if (h.has("upgrade") || h.has("range") || (h.get("cookie") || "").includes(APP_SESSION_COOKIE + "=")) return null;
+    if (h.has("upgrade") || h.has("range") || h.has("authorization") || (h.get("cookie") || "").includes(APP_SESSION_COOKIE + "=")) return null;
     const props: AppFrontProps = {
       companyId: target.companyId,
       app: target.app,
@@ -556,11 +576,10 @@ export class AppEdge {
     try {
       const got = await runCaptured(() => this.run(env, ctx, this.control(env, p.companyId), target, rec, req), req, lines);
       res = adjustHeaders(got);
-      // A response that says nothing about caching isn't stored (Cloudflare
-      // would keep it for hours). Nor one with a cookie: adjustHeaders may
-      // have taken its cookie off, so it is said here
-      const says = ["cache-control", "cdn-cache-control", "cloudflare-cdn-cache-control", "expires"].some((h) => got.headers.has(h));
-      if (!says || got.headers.has("set-cookie")) res = notStored(res);
+      // One with a cookie isn't stored: adjustHeaders may have taken its
+      // cookie off, so it is said here. A 304 is about the stored answer,
+      // which keeps its own headers
+      if ((got.status !== 304 && !asksToBeKept(got.headers)) || got.headers.has("set-cookie")) res = notStored(res);
     } catch (e) {
       if (e instanceof NotTheApp) {
         console.error("app front: not served", p.companyId, p.app, String(e).slice(0, 200));
@@ -615,6 +634,8 @@ export class AppEdge {
     const appRequest = visitorRequest(request, request.url);
     let out: ServeOutcome;
     let crashed = false;
+    // Whether the cache in front was asked (an image of the app isn't)
+    let front = false;
     const started = this.now();
     // Search engines (app-seo.ts): the app's canonical address, noindex
     const noindex = isNoindex(rec, target.noindex);
@@ -632,6 +653,7 @@ export class AppEdge {
           image: (v, path) => this.image(control, target.companyId, v, path),
           run: async (req) => {
             if (!cached) return this.run(env, ctx, control, target, rec, req);
+            front = true;
             const res = await this.viaFront(cached, rec, req);
             crashed = res.headers.has(FRONT_CRASHED);
             return res;
@@ -684,7 +706,7 @@ export class AppEdge {
       );
     }
     ctx.waitUntil(
-      this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country, cpuMs, crashed, front: !!cached && out.kind === "worker" }).catch((e) =>
+      this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country, cpuMs, crashed, front }).catch((e) =>
         console.error("app edge: not counted", String(e).slice(0, 200))
       )
     );

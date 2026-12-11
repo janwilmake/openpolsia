@@ -8,7 +8,7 @@
 // deployed prototype (the PR). Also the settings (app-config.ts).
 // Run: npm run check:app-cache (with app-cache-workerd-test)
 import assert from "node:assert/strict";
-import { AppEdge, EDGE_LIMITS, type EdgeControl } from "../src/capabilities/hosting/app-edge";
+import { AppEdge, EDGE_LIMITS, asksToBeKept, type EdgeControl } from "../src/capabilities/hosting/app-edge";
 import type { AppTarget, EdgeReport } from "../src/capabilities/hosting/app-serve";
 import { AppCache } from "../src/capabilities/hosting/app-cache";
 import { appConfigOf } from "../src/capabilities/hosting/app-config";
@@ -60,8 +60,10 @@ export default { async fetch(request, env, ctx) {
   if (u.pathname === "/boom") { console.log("before"); throw new Error("boom"); }
   console.log("ran " + u.pathname);
   const h = JSON.parse(u.searchParams.get("h") || '{"cache-control":"public, max-age=300"}');
+  if (u.searchParams.get("s") === "304") return new Response(null, { status: 304, headers: h });
   return new Response("VER " + u.pathname + " " + n + " " + (request.headers.get("cookie") || "-") + " " + [...request.headers.keys()].filter((k) => k.startsWith("x-openpolsia")).join(), { headers: h });
 } };`;
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const ON = `{"name": "shop", "main": "index.js", "cache": {"enabled": true}}`;
 
 function setup(companyId: string, cf: ReturnType<typeof workersCache>) {
@@ -86,7 +88,15 @@ function setup(companyId: string, cf: ReturnType<typeof workersCache>) {
   ctx.exports = {
     AppGateway: (o: any) => ({ gateway: o.props }),
     AppCache: (o: any) => Object.assign(new (AppCache as any)(), { env, ctx: { ...ctx, props: o.props } }),
-    AppFront: (o: any) => ({ fetch: (r: Request) => cf.serve(o.props, r, (q) => edge.front(q, env, ctx, o.props)) })
+    AppFront: (o: any) => ({ fetch: (r: Request) => cf.serve(o.props, r, (q) => ((asked = { request: q.clone(), props: o.props }), edge.front(q, env, ctx, o.props))) })
+  };
+  let asked: { request: Request; props: any };
+  /** What AppFront answers to Cloudflare's cache */
+  const front = async (path: string) => {
+    await visit("/front-props");
+    const r = await edge.front(new Request(`https://shop.example${path}`, { headers: asked.request.headers }), env, ctx, asked.props);
+    await settle();
+    return r;
   };
   const settle = async () => {
     while (pending.length) await Promise.all(pending.splice(0));
@@ -107,7 +117,7 @@ function setup(companyId: string, cf: ReturnType<typeof workersCache>) {
   };
   /** The edge has the new record (as after about 2 seconds) */
   const seen = () => void (now += EDGE_LIMITS.staleMs + 1);
-  return { c, visit, deploy, seen, reports, hits, budget: (until: string) => void (budget = until), limit: (ok: boolean) => void (allowed = ok), cleanup: () => (c.cleanup(), loader.cleanup()) };
+  return { c, visit, front, deploy, seen, reports, hits, budget: (until: string) => void (budget = until), limit: (ok: boolean) => void (allowed = ok), cleanup: () => (c.cleanup(), loader.cleanup()) };
 }
 const q = (h: Record<string, string>) => "?h=" + encodeURIComponent(JSON.stringify(h));
 
@@ -151,10 +161,30 @@ try {
       assert.notEqual(one.text, two.text);
       assert.equal(one.headers.get("cloudflare-cdn-cache-control"), null, "ours, not the visitor's");
     }
-    const auth = { init: { headers: { authorization: "Bearer x" } } };
-    const p = "/mine" + q({ "cache-control": "max-age=60" });
-    assert.deepEqual([(await a.visit(p, auth)).cache, (await a.visit(p, auth)).cache], ["BYPASS", "BYPASS"]);
+    // Who says who they are gets the app's own answer, and theirs isn't
+    // stored, also when it says what Cloudflare would share
+    for (const cc of ["max-age=60", "public, max-age=60", "s-maxage=60", "max-age=60, must-revalidate"]) {
+      const p = "/mine" + q({ "cache-control": cc });
+      const mine = [await a.visit(p, { init: { headers: { authorization: "Bearer one" } } }), await a.visit(p, { init: { headers: { authorization: "Bearer two" } } })];
+      assert.deepEqual(mine.map((m) => m.cache), [null, null], cc);
+      assert.notEqual(mine[0].text, mine[1].text);
+      assert.equal((await a.visit(p)).cache, "MISS", cc);
+    }
     assert.deepEqual([(await a.visit("/boom")).status, (await a.visit("/boom")).cache], [500, "BYPASS"]);
+  });
+
+  await test("never fresh isn't stored either (Cloudflare would, and serve it to others when the app fails); a 304 doesn't drop what is stored", async () => {
+    for (const cc of ["no-cache", "max-age=0", "public, max-age=0, must-revalidate", "max-age=60, s-maxage=0", "must-revalidate"]) {
+      const p = "/never" + q({ "cache-control": cc });
+      assert.deepEqual([(await a.visit(p)).cache, (await a.visit(p)).cache], ["BYPASS", "BYPASS"], cc);
+    }
+    for (const h of [{ "cache-control": "max-age=0, stale-while-revalidate=60" }, { "cache-control": "max-age=0, s-maxage=60" }, { "cache-control": "no-cache", "cdn-cache-control": "max-age=60" }, { "cache-control": "public" }, { expires: "Fri, 01 Jan 2100 00:00:00 GMT" }] as Record<string, string>[]) {
+      assert.equal((await a.visit("/kept" + q(h))).cache, "MISS", JSON.stringify(h));
+    }
+    assert.equal(asksToBeKept(new Headers({ expires: "0" })), false);
+    const front = (headers: Record<string, string>) => a.front("/304" + q(headers) + "&s=304");
+    assert.equal((await front({})).headers.get("cloudflare-cdn-cache-control"), null);
+    assert.equal((await front({ "set-cookie": "a=b" })).headers.get("cloudflare-cdn-cache-control"), "no-store");
   });
 
   await test("a visitor signed in through our sign-in never gets a stored page, and theirs isn't stored", async () => {
@@ -194,6 +224,15 @@ try {
     const u = a.reports.flatMap((r) => r.usage || []);
     assert.equal(u.reduce((n, x) => n + (x.m.requests || 0), 0), 2);
     assert.equal(a.reports.reduce((n, r) => n + r.requests, 0), 1, "one visit");
+    // The app's image is served from its files: the cache isn't asked
+    a.c.write("apps/shop/dot.png", PNG);
+    await a.deploy("one");
+    a.seen();
+    await a.visit("/has");
+    a.reports.length = 0;
+    const img = await a.visit("/dot.png");
+    assert.deepEqual([img.status, img.headers.get("content-type"), img.cache], [200, "image/png", null]);
+    assert.equal(a.reports.flatMap((r) => r.usage || []).reduce((n, x) => n + (x.m.requests || 0), 0), 1);
   });
 
   await test("the burst limit counts what runs the app: hits go on, a miss gets 429 that isn't stored", async () => {
