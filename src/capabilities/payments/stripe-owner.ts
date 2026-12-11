@@ -434,7 +434,8 @@ export async function switchOff(env: Env, l: SharedLinkRow, now = Date.now()): P
 }
 
 /** The 15-minute cron: links that should be off and aren't (Stripe didn't
- *  answer; a link whose making was cut off; a deleted company's). */
+ *  answer; a link whose making was cut off; a deleted company's), and
+ *  sharing that never got a link (its confirm was cut off). */
 export async function settleSharedLinks(env: Env, now = Date.now()): Promise<void> {
   const rows = await sharedRead(
     async () =>
@@ -462,6 +463,16 @@ export async function removeCompanySharing(env: Env, companyId: string): Promise
 
 export type SharedAnswer =
   /** Not this path: the company's own account answers (or says it has none) */
+  await sharedRead(
+    () =>
+      env.DB.prepare(
+        `UPDATE stripe_shared_company SET ended_at = ?1 WHERE ended_at IS NULL AND confirmed_at < ?2
+           AND NOT EXISTS (SELECT 1 FROM stripe_shared_link l WHERE l.company_id = stripe_shared_company.company_id AND l.state != 'off')`
+      )
+        .bind(new Date(now).toISOString(), new Date(now - 10 * 60_000).toISOString())
+        .run(),
+    null as any
+  );
   | null
   | { error: string }
   | { status: number; body: unknown }
