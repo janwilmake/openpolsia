@@ -855,6 +855,7 @@ function doStorage() {
     },
     delete: async (k: string) => kv.delete(k),
     deleteAll: async () => kv.clear(),
+    deleteAlarm: async () => void (alarm = null),
     getAlarm: async () => alarm,
     setAlarm: async (t: number) => void (alarm = t),
     clearAlarm: () => void (alarm = null)

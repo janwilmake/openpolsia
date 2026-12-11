@@ -1441,6 +1441,11 @@ export class CompanyDO extends DurableObject<Env> {
       } catch {}
       return Response.json({ apps });
     }
+    // Deleted already, its apps' objects still being wiped: asked again
+    if (url.pathname === "/destroy" && request.method === "DELETE" && (await this.ctx.storage.get(DESTROYED_KEY))) {
+      await this.keepOnlySweep();
+      return Response.json({ ok: true });
+    }
     await this.ensureInit();
     // Counted visits are written before anything (the admin API, the MCP
     // tools) reads numbers; serving doesn't wait for it
@@ -1475,9 +1480,10 @@ export class CompanyDO extends DurableObject<Env> {
       // Its apps' objects are wiped on their own: with more than one
       // invocation reaches, the list of them stays until the alarm has
       // done it (wipeDestroyed)
-      await this.apps.sweepObjects().catch((e) => console.error("objects not swept", String(e).slice(0, 200)));
-      if (this.apps.sweepPending()) await this.keepOnlySweep();
-      else await this.ctx.storage.deleteAll();
+      if (this.apps.sweepPending()) {
+        await this.keepOnlySweep();
+        await this.wipeDestroyed().catch((e) => console.error("objects not swept", String(e).slice(0, 200)));
+      } else await this.deleteEverything();
       this.repoIndexWritten = undefined;
       return Response.json({ ok: true });
     }
@@ -2061,6 +2067,9 @@ export class CompanyDO extends DurableObject<Env> {
    *  that list (and the id they are found by). */
   private async keepOnlySweep() {
     const sql = this.ctx.storage.sql;
+    // First: from here on the alarm finishes it, also after a restart
+    await this.ctx.storage.put(DESTROYED_KEY, true);
+    await this.ctx.storage.setAlarm(Date.now() + 1000);
     const tables = [...sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'")] as unknown as { name: string }[];
     for (const { name } of tables) {
       if (name === "app_object_sweep" || /^(_cf_|sqlite_)/i.test(name)) continue;
@@ -2071,8 +2080,13 @@ export class CompanyDO extends DurableObject<Env> {
       if (!keys.length) break;
       await this.ctx.storage.delete(keys);
     }
-    await this.ctx.storage.put(DESTROYED_KEY, true);
-    await this.ctx.storage.setAlarm(Date.now() + 1000);
+  }
+
+  /** All storage, and the alarm: deleteAll leaves that one (our
+   *  compatibility date), and it would make the tables again. */
+  private async deleteEverything() {
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
   }
 
   /** The alarm of a deleted company: the rest of its apps' objects, then
@@ -2081,11 +2095,13 @@ export class CompanyDO extends DurableObject<Env> {
     if (!(await this.ctx.storage.get(DESTROYED_KEY))) return false;
     await this.apps.sweepObjects();
     if (this.apps.sweepPending()) return true;
-    await this.ctx.storage.deleteAll();
+    await this.deleteEverything();
     return true;
   }
 
   async alarm() {
+    // Before ensureInit, which would make a deleted company's tables again
+    if (await this.wipeDestroyed()) return;
     // A fresh instance's ensureInit leaves the cron alarm to this handler
     // (it would set a past one: the cron that is due right now)
     this.inAlarm = true;
@@ -2094,7 +2110,6 @@ export class CompanyDO extends DurableObject<Env> {
     } finally {
       this.inAlarm = false;
     }
-    if (await this.wipeDestroyed()) return;
     // Counted visits are written, and old numbers removed (once a day); so
     // are app log lines
     this.flushAnalytics();

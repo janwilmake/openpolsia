@@ -914,7 +914,12 @@ function doStorage() {
     },
     delete: async (k: string | string[]) => [k].flat().map((x) => kv.delete(x)).some(Boolean),
     list: async (o: { limit?: number } = {}) => new Map([...kv].sort(([a], [b]) => (a < b ? -1 : 1)).slice(0, o.limit)),
-    deleteAll: async () => kv.clear(),
+    // (as at our compatibility date: the alarm stays)
+    deleteAll: async () => {
+      kv.clear();
+      for (const t of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]) db.exec(`DROP TABLE "${t.name}"`);
+    },
+    deleteAlarm: async () => void (alarm = null),
     getAlarm: async () => alarm,
     setAlarm(t: number) {
       this.alarms.push(t);
@@ -1171,10 +1176,45 @@ await test("a deleted company with more app objects than one invocation wipes: o
   assert.deepEqual(sqlRows(st, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").map((r) => r.name), ["app_object_sweep"], "everything else goes");
   assert.deepEqual([...st.kv.keys()].sort(), ["companyId", "destroyed"]);
   assert.ok(await st.getAlarm(), "the alarm goes on with it");
-  await d.alarm();
+  // Asked to delete it again (a later step of the deletion failed): fine
+  assert.equal((await doReq(d, "/destroy", "DELETE")).status, 200);
+  // The alarm in a new instance (a deploy): the company's tables don't come
+  // back, so what its objects still report is dropped, not billed
+  const { d: d2 } = makeDO(st);
+  d2._apps.sweepPending = d._apps.sweepPending;
+  d2._apps.sweepObjects = d._apps.sweepObjects;
+  await d2.alarm();
   assert.equal(left(), 1);
-  await d.alarm();
+  const tables = () => sqlRows(st, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").map((r) => r.name);
+  assert.deepEqual(tables(), ["app_object_sweep"]);
+  assert.deepEqual(await d2.appEdgeReport({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "a", env: "production", m: { do_requests: 5 } }] }), { overLimit: false });
+  await d2.alarm();
   assert.equal(st.kv.size, 0, "done: nothing is left");
+  assert.deepEqual(tables(), []);
+  assert.equal(await st.getAlarm(), null, "no alarm that would make the tables again");
+});
+
+await test("a deletion that stops halfway (a deploy while the tables go): the alarm finishes it, the company doesn't come back", async () => {
+  const st = doStorage();
+  const { d } = makeDO(st);
+  await doReq(d, "/init", "POST", { method: "surprise", companyId: "half", companyName: "Half", companySlug: "half-1", userEmail: "founder@example.com" });
+  st.sql.exec("INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation) VALUES ('wipe', 'a', 'a', 'production', 'Room', ?, 'x')", "o1");
+  d.trash = async () => ({ purgeAll: async () => {} });
+  d._apps.destroyAll = () => {};
+  const left = () => Number(sqlRows(st, "SELECT COUNT(*) AS n FROM app_object_sweep")[0].n);
+  d._apps.sweepPending = () => left() > 0;
+  const list = st.list;
+  (st as any).list = async () => {
+    throw new Error("reset");
+  };
+  await assert.rejects(doReq(d, "/destroy", "DELETE"), /reset/);
+  st.list = list;
+  const { d: d2 } = makeDO(st);
+  d2._apps.sweepPending = d._apps.sweepPending;
+  d2._apps.sweepObjects = async () => void st.sql.exec("DELETE FROM app_object_sweep");
+  await d2.alarm();
+  assert.equal(st.kv.size, 0);
+  assert.equal(await st.getAlarm(), null);
 });
 
 await test("the company DO's /init: no setup tasks and no routines; a restart adds none", async () => {

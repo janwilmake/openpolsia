@@ -3505,6 +3505,7 @@ await test("the company DO's /init: no setup tasks, no routines (also after a re
       },
       delete: async (k: string) => kv.delete(k),
       deleteAll: async () => kv.clear(),
+      deleteAlarm: async () => {},
       getAlarm: async () => alarm,
       setAlarm: async (t: number) => void (alarm = t)
     };
