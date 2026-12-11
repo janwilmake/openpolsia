@@ -133,6 +133,13 @@ export class CompanyDO extends DurableObject<Env> {
     return app && !app.disabled ? app.previewUrl : null;
   }
 
+  /** New preview addresses for every app: someone who knew the old ones is
+   *  out (start-build.ts removeBuilder). How many changed. */
+  async renewPreviewAddresses(): Promise<number> {
+    await this.ensureInit();
+    return this.hasApps() ? this.apps.rotatePreviewTokens() : 0;
+  }
+
   /** The company's apps (see apps.ts). */
   private get apps(): CompanyApps {
     return (this._apps ??= new CompanyApps({

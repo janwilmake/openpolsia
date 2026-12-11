@@ -169,7 +169,7 @@ const MONEY_LINE = (chatgpt: boolean) =>
  *  2026-07-28, server/discover) the company is the connection's, which
  *  every chat on it shares: the agent passes company to work on another. */
 export function mcpInstructions(
-  company: (Pick<McpCompany, "id" | "name"> & { role?: McpCompany["role"] }) | null,
+  company: (Pick<McpCompany, "id" | "name"> & { role?: McpCompany["role"]; slug?: string }) | null,
   next?: NextSkill | null,
   {
     chatgpt = false,
@@ -183,10 +183,14 @@ export function mcpInstructions(
   // The skill for the company's stage: without a company always the start;
   // with one, whoami's (null when it couldn't be read: whoami says it)
   const stage = company ? next : nextSkill(null);
+  // These are instructions to the agent. The name of someone else's company
+  // is their text (a stranger's line, start-build.ts): its slug instead,
+  // which has only letters, digits and hyphens. Tool answers name it
+  const name = company && (company.role && company.role !== "owner" ? company.slug || company.id : company.name);
   const now = company
     ? sessionless
-      ? `Calls without a company argument work on the company "${company.name}", the one every chat on this connection shares (this client has no MCP session). listCompanies shows all of the founder's companies; to work on another one, or on one createCompany makes, pass its company (id or slug) to every company tool call: switchCompany and createCompany don't move other chats.`
-      : `This session works on the company "${company.name}". listCompanies shows all of the founder's companies; switchCompany works on another one in this session from then on; createCompany makes a new one (this session then works on it). Neither moves other chats.`
+      ? `Calls without a company argument work on the company "${name}", the one every chat on this connection shares (this client has no MCP session). listCompanies shows all of the founder's companies; to work on another one, or on one createCompany makes, pass its company (id or slug) to every company tool call: switchCompany and createCompany don't move other chats.`
+      : `This session works on the company "${name}". listCompanies shows all of the founder's companies; switchCompany works on another one in this session from then on; createCompany makes a new one (this session then works on it). Neither moves other chats.`
     : onboarding
       ? `The founder has no company yet. ${onboardingStep(onboarding)}`
       : "The founder has no company yet: createCompany makes one (ask the founder for the idea first). Until then the company tools answer that a company is needed.";
@@ -195,7 +199,7 @@ export function mcpInstructions(
     ...(trial ? [trialInstructions(trial)] : []),
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent: the tools act for the founder, on ${sessionless ? "the company each call names (else the connection's)" : "this session's company"}; each company tool's answer names its company: check it.`,
     // Someone else's company, where the founder is in the team (members.ts)
-    ...(company?.role && company.role !== "owner" ? [`The founder works on "${company.name}" as ${company.role === "admin" ? "an admin" : "a member"}. ${ROLE_NOTE[company.role]} A tool the role doesn't allow says so: ask the owner then.`] : []),
+    ...(company?.role && company.role !== "owner" ? [`The founder works on "${name}" as ${company.role === "admin" ? "an admin" : "a member"}. ${ROLE_NOTE[company.role]} A tool the role doesn't allow says so: ask the owner then.`] : []),
     // A company an agent trial started and the founder kept (mcp-trial.ts)
     ...(trialMadeAt ? [trialMadeNote(trialMadeAt)] : []),
     chatgpt

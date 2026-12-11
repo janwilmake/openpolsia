@@ -57,6 +57,10 @@ export const isStartPath = (p: string): boolean => STEP.test(p);
 
 const cookieName = (url: URL) => (url.protocol === "https:" ? "__Host-op_start" : "op_start");
 const COOKIE_MAX = 3800;
+/** How long "Jan builds it for me" waits for the sign-in. Later it is asked
+ *  again: on a shared computer the next person never chose it. (An emailed
+ *  link works 15 minutes: sign-in.ts) */
+const BUILD_CHOICE_MS = 30 * 60_000;
 
 const enc = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const dec = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
@@ -237,6 +241,11 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     return ask(given.answer);
   }
 
+  // Chosen too long ago to bring someone into a company on it: their line
+  // and the two buttons again
+  const old = !given && cookie?.build && cookie.answer && !(Date.now() - Date.parse(cookie.answer.at) < BUILD_CHOICE_MS) ? cookie.answer : null;
+  const askWho = old && `${START_PATH}/${old.method === "existing" ? "grow" : "new"}`;
+
   // --- Signed out ---
   if (!session) {
     if (step === "ai" || step === "connect" || step === "done") return signInRedirect(request, p);
@@ -246,7 +255,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
       if (!cookie?.answer && humanAgent(request)) ctx.waitUntil(countStart(env.DB, "choice", { detail: given.answer.method, brand, lang }));
       return see(`/sign-in?next=${START_PATH}`, [startCookie(url, given.answer, undefined, build)]);
     }
-    if (!step && cookie?.answer) return see(`/sign-in?next=${START_PATH}`);
+    if (!step && cookie?.answer) return see(askWho ?? `/sign-in?next=${START_PATH}`);
     // A browser's first time here: "Get started"
     if (!cookie && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { brand, lang }));
     return withFirstTouch(request, url, ask(cookie?.answer ?? null, cookie ? undefined : startCookie(url, null)));
@@ -261,6 +270,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (!flow && (!noCompany || (!carried && !form && (await inATeam(env.DB, user.id))))) return see("/dashboard", drop);
 
   if (given && "error" in given) return askAgain(given.error, given.text);
+  if (askWho && noCompany) return step === "new" || step === "grow" ? ask(old) : see(askWho);
   if (carried && noCompany) {
     if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
     await saveOnboarding(env.DB, user.id, carried);
