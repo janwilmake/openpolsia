@@ -912,7 +912,8 @@ function doStorage() {
       if (typeof k === "string") kv.set(k, structuredClone(v));
       else for (const [x, y] of Object.entries(k)) kv.set(x, structuredClone(y));
     },
-    delete: async (k: string) => kv.delete(k),
+    delete: async (k: string | string[]) => [k].flat().map((x) => kv.delete(x)).some(Boolean),
+    list: async (o: { limit?: number } = {}) => new Map([...kv].sort(([a], [b]) => (a < b ? -1 : 1)).slice(0, o.limit)),
     deleteAll: async () => kv.clear(),
     getAlarm: async () => alarm,
     setAlarm(t: number) {
@@ -945,6 +946,8 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
     sweepRetiredFacets: () => {},
     mirrorUsageNow: async () => {},
     stopObjects: async () => {},
+    sweepObjects: async () => {},
+    sweepPending: () => false,
     resumeCrons: () => {},
     hasApps: () => withApps,
     // (deciding a card)
@@ -1151,6 +1154,27 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
   await settle();
   assert.deepEqual(rows(), [], "a deleted company's repos go from D1");
   assert.deepEqual(apps(), [], "and its apps");
+});
+
+await test("a deleted company with more app objects than one invocation wipes: only their list stays, and the alarm finishes it", async () => {
+  const st = doStorage();
+  const { d } = makeDO(st);
+  await doReq(d, "/init", "POST", { method: "surprise", companyId: "big", companyName: "Big", companySlug: "big-1", userEmail: "founder@example.com" });
+  for (let i = 0; i < 3; i++) st.sql.exec("INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation) VALUES ('wipe', 'a', 'a', 'production', 'Room', ?, 'x')", "o" + i);
+  d.trash = async () => ({ purgeAll: async () => {} });
+  d._apps.destroyAll = () => {};
+  const left = () => Number(sqlRows(st, "SELECT COUNT(*) AS n FROM app_object_sweep")[0].n);
+  d._apps.sweepPending = () => left() > 0;
+  d._apps.sweepObjects = async () => void st.sql.exec("DELETE FROM app_object_sweep WHERE id = (SELECT MIN(id) FROM app_object_sweep)");
+  await doReq(d, "/destroy", "DELETE");
+  assert.equal(left(), 2, "the list is kept");
+  assert.deepEqual(sqlRows(st, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").map((r) => r.name), ["app_object_sweep"], "everything else goes");
+  assert.deepEqual([...st.kv.keys()].sort(), ["companyId", "destroyed"]);
+  assert.ok(await st.getAlarm(), "the alarm goes on with it");
+  await d.alarm();
+  assert.equal(left(), 1);
+  await d.alarm();
+  assert.equal(st.kv.size, 0, "done: nothing is left");
 });
 
 await test("the company DO's /init: no setup tasks and no routines; a restart adds none", async () => {

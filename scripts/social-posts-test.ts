@@ -881,7 +881,7 @@ function makeDO(st: ReturnType<typeof doStorage>) {
     flushLogs: () => {},
     sweepRetiredFacets: () => {},
     mirrorUsageNow: async () => {},
-    stopObjects: async () => {},
+    stopObjects: async () => {}, sweepObjects: async () => {}, sweepPending: () => false,
     resumeCrons: () => {},
     hasApps: () => false,
     cardActions: () => ({}),

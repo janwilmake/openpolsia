@@ -284,8 +284,9 @@ await test("limits: objects per company (App \"main\" free; none else on the fre
     const ins = t.c.db.prepare("INSERT INTO app_object (app, env, cls, name, incarnation, created_at) VALUES ('objs', 'preview', 'Room', ?, ?, 'x')");
     for (let i = 0; i < APP_OBJECT_LIMITS.paid.objects; i++) ins.run(`fill-${i}`, app.created_at);
     t.c.db.exec("COMMIT");
+    t.c.apps.forgetObjectStats();
     const r = await t.c.apps.registerObject("objs", "preview", "Room", "one-too-many", app.created_at);
-    assert.match(String((r as any).error), /10,000 Durable Objects, the limit/);
+    assert.match(String((r as any).error), /250,000 Durable Objects, the limit/);
     assert.match((await t.text("/room/one-too-many?who=x", "preview", { method: "POST" })).body, /This app ran into an error|limit/);
     assert.deepEqual(await t.c.apps.registerObject("objs", "preview", "App", "main", app.created_at), { ok: true }, "main always");
     // The free plan: no new objects, and an existing one is read-only (its data kept)
@@ -696,6 +697,92 @@ await test("the budget in objects: reached, the app's code doesn't run (budget p
     const out = await t.c.apps.setBudget(5);
     assert.ok(!("error" in out) && !out.status.reached);
     assert.match((await t.text("/x", "preview", { method: "POST" })).body, /hits 2/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("many objects: counted without reading every row; a deleted app's are stopped and wiped in batches, a failing one is tried again; a restore stops the stopping", async () => {
+  const t = await setup();
+  try {
+    await t.text("/room/r1?who=a", "preview", { method: "POST" });
+    await t.settle();
+    const apps = t.c.apps as any;
+    const inc = apps.app("objs").created_at;
+    // The counts follow new objects and size reports as a fresh read would
+    const fresh = () => {
+      const kept = JSON.stringify([apps.objectStats().bytes, apps.objectStats().extra, [...apps.objectStats().apps]]);
+      apps.forgetObjectStats();
+      assert.equal(kept, JSON.stringify([apps.objectStats().bytes, apps.objectStats().extra, [...apps.objectStats().apps]]));
+    };
+    assert.deepEqual(await apps.registerObject("objs", "preview", "Room", "n1", inc), { ok: true });
+    assert.deepEqual(await apps.registerObject("objs", "preview", "Room", "n1", inc), { ok: true });
+    apps.noteObjectSize("objs", "preview", "Room", "n1", 300_000);
+    apps.noteObjectSize("objs", "preview", "Room", "n1", 100_000);
+    apps.noteObjectSize("objs", "preview", "Room", "not-there", 5_000_000);
+    fresh();
+    const exec = t.c.sql.exec.bind(t.c.sql);
+    const seen: string[] = [];
+    (t.c.sql as any).exec = (q: string, ...a: any[]) => (seen.push(q), exec(q, ...a));
+    await apps.registerObject("objs", "preview", "Room", "n2", inc);
+    apps.noteObjectSize("objs", "preview", "Room", "n2", 200_000);
+    assert.ok(!seen.some((q) => /(COUNT|SUM)\([^)]*\).*app_object/.test(q)), "no count or sum over the rows");
+    (t.c.sql as any).exec = exec;
+    fresh();
+    assert.equal(t.c.apps.list("acme").find((a) => a.name === "objs")!.objectCount.preview, 3);
+
+    for (let i = 0; i < 1100; i++) exec("INSERT INTO app_object (app, env, cls, name, incarnation, bytes, created_at) VALUES ('objs', 'preview', 'Room', ?, ?, 0, 'x')", "f" + i, inc);
+    apps.forgetObjectStats();
+    const left = () => Number(exec("SELECT COUNT(*) AS n FROM app_object_sweep").toArray()[0].n);
+    // Deleted: stopped, 500 an invocation; restored: the rest isn't
+    const out = await t.c.apps.deleteApp("objs", "acme");
+    assert.equal(left(), 1104);
+    await t.settle();
+    await apps.sweeping;
+    assert.equal(left(), 604, "one run");
+    assert.ok(apps.sweepPending());
+    const row = exec("SELECT data FROM trash WHERE id = ?", out.trashId).toArray()[0] as any;
+    assert.ok((await apps.restoreTrashedApp(JSON.parse(row.data), "acme", out.trashId)).restored);
+    assert.equal(left(), 0);
+    // For good: every object's wipe, also the one that fails first
+    const destroyed: string[] = [];
+    let fails = 2;
+    const ns = t.c.workerEnv.APP_HOST;
+    const get = ns.get.bind(ns);
+    const idOf = ns.idFromName.bind(ns);
+    const names = new Map<unknown, string>();
+    ns.idFromName = (n: string) => {
+      const id = idOf(n);
+      names.set(id, n);
+      return id;
+    };
+    ns.get = (id: unknown) => {
+      const stub = get(id);
+      const name = names.get(id) || String(id);
+      return new Proxy(stub, {
+        get: (o: any, k) =>
+          k === "destroy"
+            ? async (i: string) => {
+                if (name.endsWith(":f7") && fails-- > 0) throw new Error("not now");
+                destroyed.push(name);
+                return o.destroy(i);
+              }
+            : typeof o[k] === "function"
+              ? o[k].bind(o)
+              : o[k]
+      });
+    };
+    apps.removeAppData(apps.app("objs"));
+    exec("DELETE FROM app WHERE name = 'objs'");
+    assert.equal(apps.objectStats().extra, 0);
+    for (let i = 0; i < 8 && apps.sweepPending(); i++) {
+      await t.settle();
+      await apps.sweepObjects();
+    }
+    assert.equal(left(), 0);
+    assert.equal(new Set(destroyed).size, 1104);
+    assert.equal(destroyed.length, 1104, "each once");
+    assert.ok(fails < 0, "failed twice, then done");
   } finally {
     t.c.cleanup();
   }
