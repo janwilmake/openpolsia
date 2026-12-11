@@ -117,6 +117,7 @@ import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/page
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingHTML } from "./platform/pages/landing";
+import { START_PATH, countLanding, dropStartAnswer, handleStart } from "./platform/start-flow";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
 /** The landing page with its shared parts (pages/landing.ts), once */
 const LANDING_HTML = landingHTML(mcpPageHTML);
@@ -179,14 +180,15 @@ export type { Env } from "./platform/types";
  * and the Delete button of an account's deletion link (/account/,
  * account-routes.ts); and the menu's Sign out (/sign-out, account-nav.ts);
  * and the sign-in page's buttons and email form and its emailed link's
- * button (/sign-in, /sign-in/link, sign-in.ts);
+ * button (/sign-in, /sign-in/link, sign-in.ts); and the start flow's
+ * forms (/start, start-flow.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -662,6 +664,11 @@ const worker = {
     const signInRes = await handleSignIn(request, env, ctx, url, auth);
     if (signInRes) return signInRes;
 
+    // --- "Get started": what to do, sign in, which AI, connected
+    // (start-flow.ts; its POSTs same-origin only, above) ---
+    const startRes = await handleStart(request, env, ctx, url, auth);
+    if (startRes) return startRes;
+
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)
     if (url.pathname.startsWith(SECRET_LINK_PATH)) return handleMcpSecretLink(request, env, ctx, url, auth);
@@ -963,7 +970,9 @@ const worker = {
     // nobody out ---
     if (url.pathname === SIGN_OUT_PATH) {
       if (request.method !== "POST") return Response.redirect(url.origin + "/dashboard", 302);
-      return signOutResponse(auth, request, url.origin + "/");
+      const out = await signOutResponse(auth, request, url.origin + "/");
+      for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);
+      return out;
     }
 
     // --- The account page (pages/account-pages.ts): Export my data and
@@ -1015,8 +1024,8 @@ const worker = {
       }));
     }
 
-    // --- Static pages ("/" is the page that says how to add OpenPolsia to
-    // Claude, also at /mcp for browsers: mcp.ts) ---
+    // --- Static pages ("/" is the landing page, also at /mcp for browsers:
+    // mcp.ts) ---
     const staticPages: Record<string, string> = {
       "/": LANDING_HTML,
       // From a scheduled version's date, its text (terms-versions.ts)
@@ -1037,6 +1046,7 @@ const worker = {
     };
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
+      if (url.pathname === "/") countLanding(request, env, ctx, url);
       // A first visit remembers where it came from (signup-source.ts)
       // In the host's brand (brand.ts: Firmkit on firmkit.ai); static
       // pages, nothing from the request in them

@@ -362,6 +362,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       sessions: await rows(db, `SELECT "createdAt" AS created_at, "expiresAt" AS expires_at, "ipAddress" AS ip, "userAgent" AS browser FROM "session" WHERE "userId" = ? ORDER BY "createdAt"`, userId),
       signupSource: cleanAll(await rows(db, `SELECT * FROM signup_source WHERE user_id = ?`, userId)),
       funnel: cleanAll(await rows(db, `SELECT * FROM funnel_event WHERE user_id = ?`, userId)),
+      start: cleanAll(await rows(db, `SELECT * FROM start_flow WHERE user_id = ?`, userId)),
       activityDays: cleanAll(await rows(db, `SELECT * FROM founder_activity_day WHERE user_id = ? ORDER BY day`, userId)),
       adsIdentity: cleanAll(await rows(db, `SELECT * FROM ad_kyc WHERE user_id = ?`, userId), ["session_id"]),
       // Which terms they accepted, and the notices we emailed them (notices.ts)
@@ -662,6 +663,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM founder_activity_day WHERE user_id = ?`,
     `DELETE FROM signup_source WHERE user_id = ?`,
     `DELETE FROM funnel_event WHERE user_id = ?`,
+    `DELETE FROM start_flow WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     `DELETE FROM outreach_block WHERE user_id = ?`,
