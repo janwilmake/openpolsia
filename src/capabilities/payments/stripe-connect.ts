@@ -1250,7 +1250,7 @@ export const FEE_BY_STRIPE = "stripe";
 export const heldForBalance = (r: any): boolean => r?.status === "pending" && r.pending_reason === "insufficient_funds" && r.metadata?.openpolsia_fee !== FEE_BY_STRIPE;
 /** Connect events that may mean a refund whose fee isn't returned yet (or,
  *  failed or canceled, one whose fee went back for nothing). */
-export const FEE_RETURN_EVENTS = ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated"];
+export const FEE_RETURN_EVENTS = ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated", "refund.failed"];
 
 let disputeStartCache: number | null = null;
 /** From when (unix seconds) lost disputes get the fee back: the
@@ -1505,12 +1505,14 @@ async function readFeeState(env: Env, mode: StripeMode, companyId: string, accou
   const feeAccount = typeof fee?.account === "string" ? fee.account : fee?.account?.id;
   const feeCharge = typeof fee?.charge === "string" ? fee.charge : fee?.charge?.id;
   if ((feeAccount && feeAccount !== account) || (feeCharge && feeCharge !== ch.id) || !Number.isInteger(fee?.amount)) return null;
-  return { ch, feeId, fee, refunds, returned: await returnedHere(env, mode, feeId), disputes };
+  return { ch, feeId, fee, refunds, returned: (await returnedHere(env, mode, feeId)).per, disputes };
 }
 
-/** What went back here per refund or lost dispute: the fee's refunds with our metadata. */
-async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<Record<string, number>> {
+/** What went back here per refund or lost dispute: the fee's refunds with our
+ *  metadata. `rebate`: the monthly check gave some of it back too (not per refund). */
+async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<{ per: Record<string, number>; rebate: boolean }> {
   const out: Record<string, number> = {};
+  let rebate = false;
   let after: string | undefined;
   for (let page = 0; page < 5; page++) {
     const list = await platformCall(env, mode, "GET", `/v1/application_fees/${feeId}/refunds`, { limit: 100, ...(after ? { starting_after: after } : {}) });
@@ -1518,11 +1520,12 @@ async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<
     for (const fr of data) {
       const r = fr?.metadata?.openpolsia_refund || fr?.metadata?.openpolsia_dispute;
       if (typeof r === "string" && Number.isInteger(fr.amount)) out[r] = (out[r] || 0) + fr.amount;
+      if (fr?.metadata?.openpolsia_rebate) rebate = true;
     }
     if (!list?.has_more || !data.length) break;
     after = data[data.length - 1].id;
   }
-  return out;
+  return { per: out, rebate };
 }
 
 /** Return OpenPolsia's fee on a charge's refunds (see the top of this
@@ -1609,7 +1612,8 @@ export async function returnRefundedFees(
 
 /** A refund that failed or was canceled after its fee went back (by us,
  *  or by Stripe for one made through the API): kept for /admin/metrics,
- *  never taken back by itself. */
+ *  never taken back by itself. When the monthly check gave it back (a month
+ *  that is over), how much was for this refund isn't known: returned null. */
 async function flagFailedRefund(env: Env, mode: StripeMode, companyId: string, account: string, refund: any): Promise<void> {
   const byStripe = refund.metadata?.openpolsia_fee === FEE_BY_STRIPE;
   let returned: number | null = null;
@@ -1619,8 +1623,9 @@ async function flagFailedRefund(env: Env, mode: StripeMode, companyId: string, a
     const ch = await platformCall(env, mode, "GET", `/v1/charges/${refund.charge}`, undefined, { account });
     const feeId = feeIdOf(ch);
     if (!feeId) return;
-    returned = (await returnedHere(env, mode, feeId))[refund.id] || 0;
-    if (!returned) return;
+    const back = await returnedHere(env, mode, feeId);
+    returned = back.per[refund.id] || null;
+    if (!returned && !back.rebate) return;
   }
   console.error(`stripe fee returned for a refund that ${refund.status === "canceled" ? "was canceled" : "failed"} (${mode})`, companyId, refund.id);
   await env.DB.prepare(
