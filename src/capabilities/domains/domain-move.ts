@@ -47,7 +47,8 @@ import {
   saveFromCloudflare,
   type CustomDomainRow,
 } from "./domains";
-import { cnameAt, hasTxt, pointsToUs, servedElsewhere } from "./domain-dns";
+import { cnameAt, hasTxt, servedElsewhere } from "./domain-dns";
+import { reachesUsNow } from "./domain-reach";
 import { nameField, PROVIDERS, targetValue, type ProviderKey, type RecordRow } from "./domain-guide";
 
 /** Ask Cloudflare to check again at most this often per address. */
@@ -245,7 +246,7 @@ export async function advanceMove(env: Env, row: CustomDomainRow & { provider?: 
     return save(await patchCustomHostname(env, row.cf_id, row.ssl_status === "active" ? "txt" : "http"), row);
   }
   if (row.move !== MOVE_WAITING) return row;
-  const reaches = opts.reaches ?? (await pointsToUs(row.hostname));
+  const reaches = opts.reaches ?? (await reachesUsNow(env, row));
   if (reaches) {
     const done = await env.DB.prepare(`UPDATE custom_domain SET move = ? WHERE hostname = ? AND move = ?`).bind(MOVE_DONE, row.hostname, MOVE_WAITING).run();
     const switched = { ...row, move: MOVE_DONE };

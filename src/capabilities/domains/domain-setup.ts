@@ -34,7 +34,7 @@
 // bare domain that redirects to it (domain_alias); a bare domain connected as
 // an address of its own serves the app itself.
 
-import type { Env } from "../../platform/types";
+import { escapeHtml, type Env } from "../../platform/types";
 import { b64url } from "../../platform/encode";
 import {
   type CustomDomainRow,
@@ -64,9 +64,11 @@ import {
   PRIMARY_ORDER,
 } from "./domains";
 import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns, seenRecords, servesElsewhere, startMove, storedVerification, type MoveView } from "./domain-move";
-import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
-import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
-import { reserveDailyCap } from "../../platform/caps";
+import { behindProxy, buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
+import { dnsSnapshot, findZone, hasTxt } from "./domain-dns";
+import { ownRecord, reachesUsNow, throughProxy } from "./domain-reach";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { alertAdmins } from "../../platform/owner-alert";
 import { sendPlatformEmail, undeliverable } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { isActiveDomain } from "../hosting/app-address";
@@ -422,7 +424,7 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   if (!alias.cf_id) {
     // Wait for the founder's record (nothing at Cloudflare until then); a
     // move without downtime is made now (its records come first)
-    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await pointsToUs(alias.hostname))) {
+    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await reachesUsNow(env, alias))) {
       await touch();
       return getAliasByHostname(env.DB, alias.hostname);
     }
@@ -448,7 +450,7 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   }
   let h = r.result;
   // A move: switched once its record reaches us
-  const switched = alias.move === MOVE_WAITING && (await pointsToUs(alias.hostname));
+  const switched = alias.move === MOVE_WAITING && (await reachesUsNow(env, alias));
   if (switched) {
     await env.DB.prepare(`UPDATE domain_alias SET move = ? WHERE hostname = ? AND move = ?`).bind(MOVE_DONE, alias.hostname, MOVE_WAITING).run();
     alias = { ...alias, move: MOVE_DONE };
@@ -628,9 +630,9 @@ async function inMainTable(db: D1Database, row: DomainRow): Promise<boolean> {
 }
 
 /** Check DNS now (unless checked in the last 20 s, or `force`) and store the
- *  diagnosis, zone and provider on the row. Needs only D1 (the AI's
- *  checkDomain tool uses it too). */
-export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRow | null, force = false): Promise<{ row: DomainRow; diagnosis: Diagnosis }> {
+ *  diagnosis, zone and provider on the row. A name behind Cloudflare's
+ *  proxy is looked up further (throughProxy). */
+export async function diagnoseRow(env: Env, row: DomainRow, alias: AliasRow | null, force = false): Promise<{ row: DomainRow; diagnosis: Diagnosis }> {
   const cached = storedDiagnosis(row);
   if (!force && cached && row.dns_checked_at && Date.now() - Date.parse(row.dns_checked_at) < DNS_CHECK_MIN_MS) {
     return { row, diagnosis: cached };
@@ -644,6 +646,8 @@ export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRo
   });
   // A zone that isn't found (yet) keeps the provider we knew
   const provider: ProviderKey = snap.zoneFound ? snap.provider : ((row.provider as ProviderKey) || "other");
+  const proxied = behindProxy(snap.host, snap, provider) ? await throughProxy(env, row) : null;
+  const apexProxied = alias && behindProxy(snap.apex, snap, provider) ? await throughProxy(env, alias) : null;
   const diagnosis = diagnose({
     hostname: row.hostname,
     snap,
@@ -652,6 +656,8 @@ export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRo
     sslStatus: row.ssl_status,
     cfErrors: cfErrors(row.verification),
     apexHostname: alias?.hostname || null,
+    proxied,
+    apexProxied,
   });
   // The bare domain's own Cloudflare stage
   if (diagnosis.apex && alias) diagnosis.apex.ok = diagnosis.apex.ok && isLive(alias);
@@ -669,7 +675,7 @@ export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRo
   }
   const now = new Date().toISOString();
   const zone = snap.zoneFound ? snap.zone : row.zone || snap.zone;
-  await db
+  await env.DB
     .prepare(`UPDATE custom_domain SET zone = ?, provider = ?, diagnosis = ?, dns_checked_at = ? WHERE hostname = ?`)
     .bind(zone, provider, JSON.stringify(diagnosis), now, row.hostname)
     .run();
@@ -736,14 +742,14 @@ export async function domainStatus(env: Env, row: DomainRow, opts: { refresh?: b
   const live = isLive(r);
   let diagnosis: Diagnosis | null = storedDiagnosis(r);
   if (!live || (alias && !isLive(alias)) || !r.zone) {
-    const d = await diagnoseRow(env.DB, r, alias, !!opts.forceDns);
+    const d = await diagnoseRow(env, r, alias, !!opts.forceDns);
     r = d.row;
     diagnosis = d.diagnosis;
   }
   // A move: switched once the record reaches us (looked at on every check,
   // so the page sees it within seconds), Cloudflare asked to check at once
   if (opts.refresh && (r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
-    const reaches = r.move === MOVE_WAITING ? await pointsToUs(r.hostname) : undefined;
+    const reaches = r.move === MOVE_WAITING ? await reachesUsNow(env, r) : undefined;
     const moved = (await advanceMove(env, r, { reaches, seen: diagnosis?.moveSeen })) as DomainRow;
     if (moved.move !== r.move || moved.status !== r.status || moved.ssl_status !== r.ssl_status) {
       r = { ...moved, diagnosis: r.diagnosis, dns_checked_at: r.dns_checked_at };
@@ -823,11 +829,13 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
   const bare = bareOf(r);
   // A move's address still points elsewhere on purpose: no problem line for that
   const problem = live || move ? null : problemLine(diagnosis);
+  // Its record couldn't be read just now (our side): nothing to ask for
+  const checking = !move && diagnosis?.proxied === "unknown";
   const badge: DomainBadge = live
     ? "live"
     : move
       ? move.step === "records" && move.records.length > 0 && move.records.every((x) => x.seen) ? "setting_up" : "action"
-      : stage === "ssl" || (!problem && (r.setup_method === "cloudflare" || r.setup_method === "wildcard"))
+      : checking || stage === "ssl" || (!problem && (r.setup_method === "cloudflare" || r.setup_method === "wildcard"))
         ? "setting_up"
         : "action";
   return {
@@ -841,7 +849,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
     provider: { key: guide.provider.key, name: guide.provider.name },
     live,
     stage,
-    stageLabel: move ? MOVE_LABELS[move.step] : STAGE_LABELS[stage],
+    stageLabel: move ? MOVE_LABELS[move.step] : checking ? "Checking the record. Nothing to do." : STAGE_LABELS[stage],
     verified: !!r.verified_at,
     status: r.verified_at ? r.status || "pending" : "unverified",
     sslStatus: r.ssl_status || "initializing",
@@ -905,7 +913,7 @@ export async function shareView(env: Env, row: DomainRow, checkDns: boolean): Pr
   let diagnosis = storedDiagnosis(row);
   let r = row;
   if (checkDns && !isLive(row)) {
-    const d = await diagnoseRow(env.DB, row, alias);
+    const d = await diagnoseRow(env, row, alias);
     r = d.row;
     diagnosis = d.diagnosis;
   }
@@ -967,7 +975,7 @@ const FRESHLY_BOUGHT_SQL = `EXISTS (SELECT 1 FROM domain_registration g WHERE g.
 
 /** Same diagnosis as the dashboard, for the AI (uses the stored Cloudflare
  *  status and checks DNS now). */
-export async function checkDomainForAi(db: D1Database, companyId: string, app?: string | null, env?: string | null) {
+export async function checkDomainForAi(db: D1Database, companyId: string, app?: string | null, env?: string | null, platform?: Env) {
   const appName = cleanAppName(app ?? MAIN_APP);
   if (!appName) return { error: `app "${String(app).slice(0, 80)}" isn't an app's name (listApps). A domain to buy or check goes in name.` };
   const domainEnv = cleanEnv(env);
@@ -984,7 +992,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     };
   }
   const alias = await getAlias(db, row.hostname);
-  const { row: r, diagnosis } = await diagnoseRow(db, row, alias, true);
+  const { row: r, diagnosis } = await diagnoseRow(platform || ({ DB: db } as Env), row, alias, true);
   const s = statusOf(r, alias, diagnosis);
   const bought = await boughtHere(db, companyId, row);
   // Its other addresses (each serves the app too; checkDomain shows the main one)
@@ -1382,7 +1390,12 @@ export async function checkPendingDomains(env: Env): Promise<void> {
   const { results: stale } = await env.DB.prepare(`SELECT * FROM domain_alias WHERE active_at IS NULL AND created_at < ? LIMIT 20`)
     .bind(new Date(now - BARE_GIVE_UP_MS).toISOString())
     .all<AliasRow>();
-  for (const a of stale) await releaseAlias(env, a, true).catch((e) => console.log("stale bare domain release failed", String(e).slice(0, 120)));
+  for (const a of stale) {
+    // Ours to finish: its record in our own zone points to us (or we couldn't look)
+    const own = await ownRecord(env, a).catch(() => ({ toUs: null }));
+    if (own && own.toUs !== false) continue;
+    await releaseAlias(env, a, true).catch((e) => console.log("stale bare domain release failed", String(e).slice(0, 120)));
+  }
 
   // Bare domains that aren't live yet (as for www above). Each check
   // moves updated_at: the queue turns.
@@ -1446,6 +1459,8 @@ export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<nu
         if (await emailLapsed(env, row, null)) emailed++;
         continue;
       }
+      // Its record in our own zone: a proxied one goes to DNS only
+      await ownRecord(env, fresh).catch((e) => console.log("own record check failed", String(e).slice(0, 120)));
       if (isServable(fresh)) {
         if (fresh.lapsed_at || fresh.lapse_emailed_at) {
           await env.DB.prepare(`UPDATE custom_domain SET lapsed_at = NULL, lapse_emailed_at = NULL WHERE hostname = ?`).bind(fresh.hostname).run();
@@ -1491,6 +1506,7 @@ export async function recheckLiveAliases(env: Env, now = Date.now()): Promise<vo
       const primary = await getRow(env.DB, a.primary_hostname);
       if (!primary) continue;
       const fresh = await refreshAlias(env, a, primary, true);
+      if (fresh) await ownRecord(env, fresh).catch((e) => console.log("own record check failed", String(e).slice(0, 120)));
       // Not served (as aliasRedirect sees it): pending while Cloudflare checks again still serves
       if (fresh && !isServable(fresh)) await alertIfMovedLapse(env, fresh.hostname, `${fresh.status}/${fresh.ssl_status}`);
     } catch (e) {
@@ -1543,7 +1559,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
   if (!fresh) return;
   if (isLive(fresh)) return fresh;
   const alias = await getAlias(env.DB, fresh.hostname);
-  const { row: r0, diagnosis } = await diagnoseRow(env.DB, fresh, alias, true);
+  const { row: r0, diagnosis } = await diagnoseRow(env, fresh, alias, true);
   let r = r0;
   // A move: switched (its record reaches us), or step 1's records seen
   if ((r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
@@ -1552,6 +1568,26 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
     if (isLive(r)) return r;
   }
   const age = now - Date.parse(r.created_at);
+  // Behind Cloudflare's proxy and it reaches us, or we couldn't look: no
+  // email says it doesn't work, and it is never released for that. Still
+  // not live after a week: the admins look. The same for a record in our own
+  // zone that leads to us without the proxy (we may have turned it off just
+  // now, and the certificate is on its way): the founder can't do anything.
+  const held = diagnosis.proxied || (age > STUCK_AFTER_MS && diagnosis.recordOk && (await ownRecord(env, r))?.toUs ? "us" : null);
+  if (held) {
+    // An earlier warning doesn't count anymore: one later check that sees it
+    // differently must warn again, not release at once
+    if (r.expiry_warned_at) await env.DB.prepare(`UPDATE custom_domain SET expiry_warned_at = NULL WHERE hostname = ?`).bind(r.hostname).run();
+    if (age > WARN_AFTER_MS && (await reserveDailyLimit(env.DB, `proxied-stuck:${r.hostname}`, 1))) {
+      const at = `${storedVerification(r.verification).cf_status || r.status}/${r.ssl_status}`;
+      await alertAdmins(
+        env,
+        `${r.hostname} isn't live after 7 days${diagnosis.proxied ? ", behind Cloudflare's proxy" : ""}`,
+        `<p>${escapeHtml(r.hostname)} (company ${escapeHtml(r.company_id)}): ${held === "us" ? "its record points to us" : "we can't read its record, or another Worker in its zone answers it"}; its custom hostname is ${escapeHtml(at)}. The founder isn't emailed and it isn't released.</p>`
+      );
+    }
+    return;
+  }
   const why = diagnosisText(diagnosis);
   const dash = dashboardUrl(env, r);
 
