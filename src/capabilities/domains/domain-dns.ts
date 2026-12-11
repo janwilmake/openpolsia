@@ -4,7 +4,7 @@
 // untrusted text from the internet: they are only compared and shown
 // (escaped), never followed.
 
-import { CNAME_TARGET, detectProvider, reachesUs, type DnsSnapshot, type NameDns, type ProviderKey } from "./domain-guide";
+import { CNAME_TARGET, detectProvider, isCloudflareIp, reachesUs, type DnsSnapshot, type NameDns, type ProviderKey } from "./domain-guide";
 
 const RESOLVERS = {
   cf: "https://cloudflare-dns.com/dns-query",
@@ -123,6 +123,15 @@ export async function pointsToUs(name: string): Promise<boolean> {
     if (reachesUs(await nameDns(name, r), ours)) return true;
   }
   return false;
+}
+
+/** What public DNS says of `name`: us (pointsToUs), proxy (only Cloudflare's
+ *  own addresses: domain-reach.ts looks further), or not us. */
+export async function dnsReach(name: string): Promise<"us" | "proxy" | null> {
+  if (await pointsToUs(name)) return "us";
+  const n = await nameDns(name);
+  const all = [...n.a, ...n.aaaa];
+  return !n.cname && all.length > 0 && all.every(isCloudflareIp) ? "proxy" : null;
 }
 
 /** `name` is a CNAME to our target itself (what "*" and the names under it

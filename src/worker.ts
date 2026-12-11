@@ -38,6 +38,7 @@ import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-rou
 import { checkRenewalPrices, domainSalesTick, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
+import { REACH_PATH, reachAnswer } from "./capabilities/domains/domain-reach";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
 import { catchallTarget, catchallTick } from "./capabilities/domains/domain-catchall";
 import { dnsMoveTick } from "./capabilities/domains/domain-dns-move";
@@ -572,6 +573,12 @@ const worker = {
     // hostnames arrive, not this one) ---
     if (onPlatformDomain(hostname) && !isPlatformApex(hostname)) {
       return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300" } });
+    }
+
+    // --- "Does this hostname reach us?" (domain-reach.ts), before any redirect ---
+    if (url.pathname.startsWith(REACH_PATH)) {
+      const answer = await reachAnswer(request, env, hostname);
+      if (answer) return answer;
     }
 
     // --- Company websites and apps (subdomain, app hosts, custom domains):
