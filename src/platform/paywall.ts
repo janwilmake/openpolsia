@@ -155,7 +155,7 @@ export async function expandPaywall(
 
 // ---------- The funnel's events ----------
 
-export type FunnelKind = "site_live" | "paywall" | "checkout" | "trial_started" | "paid" | "cancelled";
+export type FunnelKind = "site_live" | "paywall" | "checkout" | "trial_started" | "paid" | "cancelled" | "start_ai" | "start_install";
 
 /** One funnel step for a founder (funnel_event: first and last time, and
  *  how often). backfill: only an earlier first time counts, not a hit.
