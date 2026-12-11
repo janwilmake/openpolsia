@@ -2,7 +2,7 @@
 
 8 Dec 2026. /terms §16 and the privacy page promise an email at least 30 days before a change that matters. This is how it goes out, and how we record which terms version each user accepted. Code: `src/platform/notices.ts`, `src/platform/terms-versions.ts`, migration `0087_notices.sql`, checks `node scripts/check.mjs notices`.
 
-**Nothing has been sent.** The first notice is the combined one below (pricing, ads terms, the move to the BV), due by **22 December 2026**: text approved by Jan 8 Dec 2026, stored as `terms-2027-02`, dry run done; the send waits for Jan's go.
+**Nothing has been sent.** The first notice is the combined one below (pricing, ads terms, the move to the BV), to go out on **Monday 14 December 2026**, at the latest 15 December (30 days before 15 January). Text approved by Jan 8 Dec 2026, changed 12 Dec for the move's own date; the stored draft `terms-2027-02` still has the old text. The send waits for Jan's go.
 
 ## Terms versions
 
@@ -46,7 +46,7 @@ shasum -a 256 public/terms-2027-02-01.html public/privacy-2027-02-01.html
 | `{{plan_companies_new}}`, `{{plan_monthly_new}}` | the $20 plan move (#221), superseded by pricing v3: not used by the notice below |
 | `{{credit_usd}}` | pricing v3's credit when the plan ends: 2 months of their current monthly fee (`EARLY_BUILDER_MONTHS` × `{{plan_monthly_old}}`, e.g. $100); only in `{{#if paid}}` text |
 
-Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `free`, `paid` (an active subscription: `paid_one` or `paid_many`), `paid_one`, `paid_many`, `unpaid` (a live subscription whose period isn't paid: past due, unpaid, incomplete, paused), `firmkit`, `openpolsia`. A variant is brand × plan (`firmkit/paid_one`, `openpolsia/unpaid`, …). A trial counts as active in our records (`user_billing`), but v3 credits nothing for it; trials ended by 11 Dec (none start under v3). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[fee date]") blocks the send.
+Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `free`, `paid` (an active subscription: `paid_one` or `paid_many`), `paid_one`, `paid_many`, `unpaid` (a live subscription whose period isn't paid: past due, unpaid, incomplete, paused), `firmkit`, `openpolsia`, `moves` (the account was made under W, before `BV_FROM`: `entity.ts`). A text with `{{#if moves}}` is refused while `BV_FROM` is unset, and for accounts that move once fewer than 30 days are left. A variant is brand × plan (`firmkit/paid_one`, `openpolsia/unpaid`, …), with `/bv` behind it for accounts made under the BV. A trial counts as active in our records (`user_billing`), but v3 credits nothing for it; trials ended by 11 Dec (none start under v3). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[fee date]") blocks the send.
 
 **Steps** (admin token: `scripts/opadmin.sh login`):
 
@@ -68,6 +68,10 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 
 Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are now free" (it goes out days later), `[new terms link]` filled with the brand's link, and one sentence added to the first bullet by Jan's decision of 8 Dec ("Credit you add stays valid for 12 months.": wallet credit 12 months, credit from before 1 Feb 2027 counted from then; `wallet.ts` WALLET.validMonths, validFrom), and the line on transcription (11 Dec 2026, Jan's price of cost + 10%; `usage.ts` MEET_LIST_PRICES). The new terms and privacy page are version `2027-02-01` (`public/terms-2027-02-01.html`, `public/privacy-2027-02-01.html`; readable at `/terms/2027-02-01` and `/privacy/2027-02-01` on both brands now, and served as `/terms` and `/privacy` from 1 Feb 2027, 00:00 UTC: `terms-versions.ts` SCHEDULED_VERSIONS). Effective date: 1 February 2027.
 
+Changed on 12 December 2026 (the move has its own, earlier date: [move-to-bv.md](move-to-bv.md)): the BV's bullet became its own line with 15 January 2027, only for accounts that move; "Cancel before 1 February 2027 … after that date means you accept them" became "Cancel before the change … after it means you accept it", true for both dates. The rest is as approved.
+
+**On the day** (after signing; admin token): deploy with `BV_FROM` = the next midnight UTC; publish the new sign-ups' version before that midnight (`post /admin/api/terms '{"id":"2026-12-14","effectiveAt":"2026-12-14T00:00:00Z","url":"/terms"}'`: it hashes the pages as they read from then) and `2027-02-01` again from the files; store this text; after midnight the dry run; Jan says "send".
+
 The plan sentence: `{{#if paid}}` is an active subscription (it paid for its period: pricing v3 credits it, `v3-subscribers.ts`) and carries the credit; a live subscription that isn't paid (past due, unpaid, incomplete, paused) gets the same sentence without the credit (`{{#if unpaid}}`): v3 cancels it at the period's end but credits nothing.
 
 Subject: `{{brand}}: your companies are now free`
@@ -76,19 +80,20 @@ Subject: `{{brand}}: your companies are now free`
 Hi {{first_name}},
 
 Your companies on {{brand}} are now free, as many as you like.
-
+{{#if moves}}
+From 15 January 2027, Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Your contract and data move with it. Nothing else changes for you.
+{{/if}}
 From 1 February 2027:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
 - Our fee on your sales is 10% of each payment, at least €0.30, Stripe's fees included.
 - Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. Now it is $0.0011 per person.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
-- Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Nothing else changes for you.
 {{#if paid}}
 Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that, and we add {{credit_usd}} to your wallet as thanks.
 {{/if}}{{#if unpaid}}
 Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that.
 {{/if}}
-The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using {{brand}} after that date means you accept them.
+The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Cancel before the change and we refund your unused credit; using {{brand}} after it means you accept it.
 
 Questions? Just reply.
 

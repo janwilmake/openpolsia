@@ -102,14 +102,30 @@
     </div>
 
     <h2>Privacy Policy</h2>
-    <p class="updated">Last updated: 11 December 2026</p>
+    <p class="updated">Last updated: <!--if:w-->11 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3>1. Who we are</h3>
-    <p>
+    <!--if:w--><p>
       &#79;penPolsia and Firmkit are made and run by W, a sole proprietorship in Groningen, the Netherlands
       (KvK 64843769, VAT NL002291615B66). W is the controller of the personal data on this page. Questions:
       <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.
+    </p><!--/if:w--><!--if:bv--><p>
+      &#79;penPolsia and Firmkit are made and run by Wilmake B.V., a private limited company in the Netherlands
+      (Herengracht 161, 1015 BJ Amsterdam; KvK 42216559, VAT NL870221140B01). The controller of the personal data on
+      this page is:
     </p>
+    <ul>
+      <li>Account made on or after {{BV_FROM}}: Wilmake B.V.</li>
+      <li>Account made before {{BV_FROM}}: W, a sole proprietorship in Groningen, the Netherlands (KvK 64843769, VAT
+        NL002291615B66), up to and including {{W_UNTIL}}. On {{BV_ALL_FROM}} your data moves with the service to
+        Wilmake B.V.: to keep running the service for you (our contract with you) and because we transfer the business
+        (our legitimate interest).</li>
+      <li>Your payments to us from {{BV_FROM}}, and our ads service: Wilmake B.V.</li>
+    </ul>
+    <p>
+      Until {{BV_ALL_FROM}} W keeps the accounts at our providers and runs the systems, for Wilmake B.V. as its
+      processor. Questions, for both: <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.
+    </p><!--/if:bv-->
 
     <h3>2. What we store</h3>
     <ul>
@@ -187,9 +203,13 @@
     </p>
 
     <h3>6. What we don't do</h3>
-    <p>
+    <!--if:bv--><p>
+      <strong>Jan builds your first version.</strong> If you ask for it, Jan joins your company as a member, sees its
+      data, and uses Claude (Anthropic) to build. We do this to deliver what you asked for. It ends when you remove Jan.
+    </p>
+    <!--/if:bv--><p>
       We don't sell your data, show ads or use third-party tracking. We don't train AI models on your data.
-      W looks at a company's data only to run the service, answer your support request, fix a fault or stop
+      <!--if:bv-->Otherwise we<!--/if:bv--><!--if:w-->We<!--/if:w--> look at a company's data only to run the service, answer your support request, fix a fault or stop
       abuse, and that access is logged.
     </p>
 
@@ -232,7 +252,8 @@
     <p>
       Privacy: <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>. Support:
       <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.<br />
-      W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
+      <!--if:bv-->Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands. KvK 42216559, VAT NL870221140B01.<br />
+      <!--/if:bv-->W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
     </p>
 
     <hr class="divider" />

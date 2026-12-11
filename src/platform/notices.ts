@@ -27,7 +27,8 @@
 //   {{plan_companies}} {{plan_monthly_old}} {{plan_companies_new}} {{plan_monthly_new}}
 //   {{credit_usd}} (pricing v3's credit when the plan ends: only for paid)
 //   {{#if paid_one}} ... {{/if}}  {{#unless free}} ... {{/unless}}
-//   flags: free, paid, paid_one, paid_many, unpaid, firmkit, openpolsia
+//   flags: free, paid, paid_one, paid_many, unpaid, firmkit, openpolsia,
+//   moves (the account is W's and moves to the BV: entity.ts)
 // A variant is the brand and the plan: free; paid_one or paid_many (an
 // active subscription: it paid for its period, so it gets pricing v3's
 // credit, v3-subscribers.ts); unpaid (a live subscription whose period
@@ -59,6 +60,7 @@ import { EARLY_BUILDER_MONTHS } from "./pricing";
 import { brandMail, brandOf, type Brand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
+import { BV_ALL_FROM, bvFrom, madeUnderW } from "./entity";
 import { notEvalUser } from "./evals";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml, noStoreJson as json, type Env } from "./types";
@@ -96,7 +98,7 @@ export const NOTICE_STOP = { bounces: 5, bounceRate: 0.02, complaints: 2, compla
 const LIVE_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
 
 export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new", "credit_usd"] as const;
-export const FLAGS = ["free", "paid", "paid_one", "paid_many", "unpaid", "firmkit", "openpolsia"] as const;
+export const FLAGS = ["free", "paid", "paid_one", "paid_many", "unpaid", "firmkit", "openpolsia", "moves"] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
 type Flag = (typeof FLAGS)[number];
 export type PlanGroup = "free" | "paid_one" | "paid_many" | "unpaid";
@@ -113,6 +115,8 @@ export interface Recipient {
   planCompanies: number;
   /** Their price per company a month in cents (plan_unit_cents; null: the old $50) */
   planUnitCents: number | null;
+  /** Made under W (entity.ts madeUnderW): the notice tells them their contract moves */
+  moves: boolean;
 }
 
 export interface NoticeRow {
@@ -170,9 +174,10 @@ export function valuesFor(r: Recipient): { values: Record<Placeholder, string>; 
     paid_many: r.plan === "paid_many",
     unpaid: r.plan === "unpaid",
     firmkit: r.brand.id === "firmkit",
-    openpolsia: r.brand.id === "openpolsia"
+    openpolsia: r.brand.id === "openpolsia",
+    moves: r.moves
   };
-  return { values, flags, variant: `${r.brand.id}/${r.plan}` };
+  return { values, flags, variant: `${r.brand.id}/${r.plan}${r.moves ? "" : "/bv"}` };
 }
 
 /** The blocks chosen; placeholders left in. Errors: an unknown flag, a
@@ -290,11 +295,11 @@ export interface Excluded {
  *  and trial users aren't counted). Suppressed ones are listed apart: the
  *  send logs them as skipped. */
 export async function noticeRecipients(
-  env: Pick<Env, "DB" | "OUTREACH_HASH_KEY">
+  env: Pick<Env, "DB" | "OUTREACH_HASH_KEY" | "BV_FROM">
 ): Promise<{ recipients: Recipient[]; suppressed: Recipient[]; excluded: Excluded; suppressionChecked: boolean }> {
   const rows = ((
     await env.DB.prepare(
-      `SELECT u.id, u.email, u.name, u.brand,
+      `SELECT u.id, u.email, u.name, u.brand, u."createdAt" AS created_at,
               (SELECT COUNT(*) FROM "company" c WHERE c.user_id = u.id AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)) AS companies,
               b.subscription_status, b.subscribed_company_count, b.plan_unit_cents
          FROM "user" u LEFT JOIN user_billing b ON b.user_id = u.id
@@ -340,7 +345,8 @@ export async function noticeRecipients(
       companies: Number(u.companies) || 0,
       plan: !live ? "free" : status !== "active" ? "unpaid" : n >= 2 ? "paid_many" : "paid_one",
       planCompanies: n,
-      planUnitCents: u.plan_unit_cents === null || u.plan_unit_cents === undefined ? null : Number(u.plan_unit_cents)
+      planUnitCents: u.plan_unit_cents === null || u.plan_unit_cents === undefined ? null : Number(u.plan_unit_cents),
+      moves: madeUnderW(env, String(u.created_at || ""))
     };
     const hash = listed.size ? await addressHash(env.OUTREACH_HASH_KEY, email) : null;
     if (hash && listed.has(hash)) {
@@ -545,6 +551,13 @@ export async function sendNotice(
     if (row.status === "claimed") return fresh(row) && t - Date.parse(row.updated_at) > NOTICE_LIMITS.staleClaimMs;
     return false;
   };
+  // The line on the move to the BV (entity.ts): only once the sale is signed
+  // (BV_FROM), and to an account that moves at least 30 days ahead (terms §16)
+  if (n.body.includes("{{#if moves}}")) {
+    if (bvFrom(env) === null) return { status: 409, body: { error: "BV_FROM isn't set: the sale to the BV isn't signed, so nobody can be told they move to it" } };
+    const left = Math.floor((Date.parse(BV_ALL_FROM) - t) / 86400_000);
+    if (left < 30 && recipients.some((r) => r.moves && due(r))) return { status: 409, body: { error: `Only ${left} days until ${BV_ALL_FROM}: accounts that move get 30 (terms §16). Set a later BV_ALL_FROM, in the notice and the pages too` } };
+  }
   /** Not sent and not tried again by itself: a person checks Resend's log
    *  (then retryUsers). Until none are left the notice isn't done. */
   const stuck = (r: Recipient) => {
