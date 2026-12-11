@@ -23,7 +23,8 @@
 // What is owed is read from Stripe every time, never from what we wrote:
 // - the month's payments: the company's charges created in that month
 //   (UTC), paid, as Stripe has them now; revenue = captured less the
-//   refunds that succeeded (a pending one still counts as revenue, and the
+//   refunds that succeeded or that Stripe holds for lack of balance
+//   (heldForBalance; another pending one still counts as revenue, and the
 //   month is checked again a day later until none is pending), and less
 //   lost disputes (like refunds, when lost from the start of that rule;
 //   open and won ones count as revenue);
@@ -79,7 +80,7 @@
 // checks it with more calls.
 
 import type { Env } from "../../platform/types";
-import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
+import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, heldForBalance, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
 import { sharedChargesOf, sharedRead } from "./stripe-owner";
 import { bracketFee, bracketMonths, checkedMonth, feeBrackets, feeTiersFrom, inBrackets, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS, type BracketMonths } from "./fee-tiers";
 import { FEE_BPS, companyFeeBps, feeCurrencyKnown, feeFlatFrom, paymentFee } from "./fee";
@@ -426,12 +427,13 @@ export async function rebateMonth(
     if (!(Number(ch.created) >= start && Number(ch.created) < end)) continue;
     const captured = Number.isInteger(ch.amount_captured) ? ch.amount_captured : 0;
     if (!(captured > 0) || !(ch.paid === true || ch.status === "succeeded")) continue;
-    // Refunds: only those that went through; one pending keeps the month open
+    // Refunds: only those that went through, or wait for our fee
+    // (heldForBalance); one pending keeps the month open
     const refunds: any[] =
       Number(ch.amount_refunded) > 0 || objOr(ch.refunds)?.data?.length ? await allOf(call, env, mode, "/v1/refunds", { charge: ch.id }, account, objOr(ch.refunds)) : [];
     let refunded = 0;
     for (const r of refunds) {
-      if (r?.status === "succeeded" && Number.isInteger(r.amount)) refunded += r.amount;
+      if ((r?.status === "succeeded" || heldForBalance(r)) && Number.isInteger(r.amount)) refunded += r.amount;
       if (PENDING_REFUND.includes(r?.status)) result.pending = true;
     }
     let lost = 0;

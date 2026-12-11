@@ -1218,7 +1218,10 @@ function chargeAmounts(o: any): { captured: number; refunded: number; fee: numbe
 //   total never more than the fee's share of what was refunded, less what
 //   was refunded of it already. The refunds are read before the fee, so a
 //   refund made in between only makes this return less now (the next event
-//   returns the rest), never twice.
+//   returns the rest), never twice. One Stripe holds for lack of balance
+//   gets it while it waits (heldForBalance); if it then fails, Stripe can't
+//   take a returned fee back: it is kept for /admin/metrics
+//   (flagFailedRefund), and a later refund of the payment gets that less.
 // - A lost dispute (charge.dispute.closed with status lost) counts like a
 //   refund of its amount, in the order of when it was opened: Stripe keeps
 //   the fee on a dispute, so its slice goes back here the same way
@@ -1238,6 +1241,13 @@ function chargeAmounts(o: any): { captured: number; refunded: number; fee: numbe
 /** The marker on refunds made through the API with refund_application_fee
  *  (metadata[openpolsia_fee]): Stripe returns their fee. */
 export const FEE_BY_STRIPE = "stripe";
+/** A refund Stripe holds because the account's balance is too low (a first
+ *  sale refunded in full: our fee is what is missing). It counts like one
+ *  that went through, so the fee goes back now and helps pay it; else each
+ *  would wait for the other. Not one made through the API with
+ *  refund_application_fee: Stripe returns that fee. Any other pending refund
+ *  (an iDEAL or SEPA one on its way) waits until it succeeded, as before. */
+export const heldForBalance = (r: any): boolean => r?.status === "pending" && r.pending_reason === "insufficient_funds" && r.metadata?.openpolsia_fee !== FEE_BY_STRIPE;
 /** Connect events that may mean a refund whose fee isn't returned yet (or,
  *  failed or canceled, one whose fee went back for nothing). */
 export const FEE_RETURN_EVENTS = ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated"];
@@ -1465,7 +1475,7 @@ async function readFeeState(env: Env, mode: StripeMode, companyId: string, accou
   // amount_refunded but not in this list (less goes back now, never twice)
   const refundList = refunded ? await platformCall(env, mode, "GET", "/v1/refunds", { charge: ch.id, limit: 100 }, { account }) : null;
   const refunds: PlanRefund[] = (Array.isArray(refundList?.data) ? refundList.data : [])
-    .filter((r: any) => r && typeof r.id === "string" && r.status === "succeeded" && Number.isInteger(r.amount) && r.amount > 0)
+    .filter((r: any) => r && typeof r.id === "string" && (r.status === "succeeded" || heldForBalance(r)) && Number.isInteger(r.amount) && r.amount > 0)
     .map((r: any) => ({ id: r.id as string, amount: r.amount as number, created: Number(r.created) || 0, byStripe: r.metadata?.openpolsia_fee === FEE_BY_STRIPE }));
   // Lost disputes count like refunds (on this account, for this charge,
   // lost from the start); open and won ones change nothing
@@ -1644,7 +1654,7 @@ async function onRefundEvent(env: Env, mode: StripeMode, companyId: string, acco
   }
   let charge: any = null;
   if (o?.object === "charge") charge = o;
-  else if (o?.object === "refund" && o.status === "succeeded" && typeof o.charge === "string") charge = o.charge;
+  else if (o?.object === "refund" && (o.status === "succeeded" || heldForBalance(o)) && typeof o.charge === "string") charge = o.charge;
   if (!charge) return;
   await returnRefundedFees(env, mode, companyId, account, charge, { since: await feeReturnsFrom(env), apply: true });
 }
