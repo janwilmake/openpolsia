@@ -2617,7 +2617,7 @@ export class CompanyApps {
       emails: "$1.00 per 1,000 emails",
       meet_minutes: `${meetPriceText("meet_minutes")} per minute per person`,
       meet_recording_minutes: `${meetPriceText("meet_recording_minutes")} per recorded minute`,
-      meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per minute per person`,
+      meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per recorded minute per person`,
       meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
     };
     // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms

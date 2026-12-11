@@ -5,7 +5,7 @@ description: "Add video calls to the founder's OpenPolsia company: a call room a
 
 # Add meetings
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a video call room: the app "meet", from a tested template in this skill. template.md (config.js, openpolsia.json, page.js) and template-server.md (index.js) are its four files. Copy them exactly; change config.js, and the texts in page.js when the site isn't in English. Don't rewrite the rest: it keeps hosts and guests apart, signs each join, and ties transcription to recording.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a video call room: the app "meet", from a tested template in this skill. template.md (config.js, openpolsia.json, page.js) and template-server.md (index.js) are its four files. Copy them exactly; change config.js, and the texts in page.js when the site isn't in English. Don't rewrite the rest: it keeps hosts and guests apart, signs each join, and lets only a recording be transcribed.
 
 Rules:
 
@@ -46,9 +46,9 @@ With the booking page (the add-booking skill): its config.js `meet: { url: "<the
 
 ## After a call
 
-Only a recorded call has notes (transcription goes with the recording):
+Only what was recorded is transcribed, never what was said before. Within half an hour of the call:
 
-- the document meetings/<date>-<title>.md (summary, then transcript; `readFile`), and a line in the company's timeline document when it keeps one;
+- the document meetings/<date>-<title>.md (summary, then transcript, written by AI: "Speaker 1", "Speaker 2" instead of names; `readFile`), and a line in the company's timeline document when it keeps one;
 - a follow-up email draft to the guest who gave an address, in `pendingApprovals` (nothing is sent until the founder approves it);
 - the recording, transcript and summary in the company's files under meetings/<meeting id>/ (`listFiles`, `fileLink`); audio and video are deleted after 30 days.
 
@@ -56,8 +56,10 @@ Who joined: `queryAppDb` env production, `SELECT name, email, host, datetime(cre
 
 ## Costs and limits
 
-Billed to the company's monthly budget (`appUsage`), at RealtimeKit's price + 10%: $0.0022 per person per minute, $0.011 per recorded minute, transcription $0.0011 per person per minute, live captions $0.011 per person per minute. At most 10 people in a call (3 in a preview) and 1,000 person-minutes a day per company; a guest who can't join sees why.
+Billed to the company's monthly budget (`appUsage`), at RealtimeKit's price + 10%: $0.0022 per person per minute, $0.011 per recorded minute, transcription $0.0011 per person per recorded minute, live captions $0.011 per person per minute. At most 10 people in a call (3 in a preview) and 1,000 person-minutes a day per company; a guest who can't join sees why.
 
-Add a line to the privacy text (the launch skill's legal pages): calls run on Cloudflare RealtimeKit; a call is recorded and transcribed only when the host turns it on, which everyone in it sees; recordings are kept 30 days, transcripts and summaries in the company's files.
+Add a line to the privacy text (the launch skill's legal pages): calls run on Cloudflare RealtimeKit; a call is recorded, and that recording transcribed and summarized by AI, only when the host turns it on, which everyone in it sees; recordings are kept 30 days, transcripts and summaries in the company's files.
+
+A meet app whose page.js says "the notes cover the whole call" is from before 12 December 2026. Its new transcripts hold only the recording already, but its texts are wrong: copy the bar's line and the Record question from template.md (TEXT; translated when the site is), `deployApp`, `promoteApp` with the founder's yes. Tell the founder that transcripts and notes from before that day can hold what was said before recording began; `deleteFile` and `deleteDocuments` remove them.
 
 To add or remove a host: edit `hosts` in config.js, `deployApp`, `promoteApp` with the founder's yes (a removed host is out at once). A lost laptop: `setAppEnabled` app "meet", enabled true, signOutUsers "production".
