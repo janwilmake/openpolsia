@@ -59,6 +59,7 @@ export const en = {
     allSteps: "All steps",
     address: "Address",
     computer: "{ai} connects on a computer. Open this there and sign in:",
+    useClaudeNow: "Use Claude",
     useClaude: "Use Claude on this phone",
     copy: "Copy",
     copied: "Copied",

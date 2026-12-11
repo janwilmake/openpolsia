@@ -44,7 +44,7 @@ header{padding:24px 28px 0}
 .brand .mark{width:26px;height:26px;flex:none}
 main{flex:1;width:100%;max-width:560px;margin:0 auto;padding:clamp(32px,9vh,96px) 20px 40px;position:relative;z-index:1}
 main.wide{max-width:860px}
-h1{font:700 clamp(32px,6vw,46px)/1.12 var(--serif);letter-spacing:-1px;margin-bottom:28px;overflow-wrap:break-word}
+h1{font:700 clamp(32px,6vw,46px)/1.12 var(--serif);letter-spacing:-1px;margin-bottom:28px;text-wrap:balance;overflow-wrap:break-word}
 .trees{display:block;width:100%;height:clamp(56px,11vh,110px);color:var(--forest);opacity:.16;flex:none}
 .opts{display:grid;gap:12px;list-style:none;padding:0}
 .opt{display:flex;align-items:center;gap:14px;width:100%;min-height:72px;padding:14px 20px;border:1px solid var(--rule);border-radius:16px;background:var(--card);color:inherit;font:600 19px/1.25 var(--sans);text-align:left;text-decoration:none;cursor:pointer;transition:border-color .15s,background-color .15s}
@@ -84,7 +84,8 @@ details{margin-bottom:16px}
 summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 .wait{display:flex;align-items:center;gap:10px;border-top:1px solid var(--rule);margin-top:24px;padding-top:18px;font-weight:600}
 .wait i{width:11px;height:11px;border-radius:50%;background:var(--forest);flex:none;animation:p 1.4s ease-in-out infinite}
-.wait.off i{animation:none;opacity:.35}
+.wait.off i,.wait.on i{animation:none}
+.wait.off i{opacity:.35}
 .wait a{font-weight:400;font-size:15px}
 @keyframes p{50%{opacity:.25;transform:scale(.75)}}
 .foot{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:18px;font-size:15px;color:var(--muted)}
@@ -178,8 +179,8 @@ export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }):
     ? `<ul class="opts few">${CLIENTS.filter((c) => !(BIG as readonly string[]).includes(c.ref)).map((c) => opt(c)).join("")}</ul>`
     : `<ul class="opts">${BIG.map((ref) => {
         const c = CLIENTS.find((x) => x.ref === ref)!;
-        // On a phone: which ones need a computer
-        return opt(c, v.phone && COMPUTER.has(ref) ? `${hints[ref]}. ${s.ai.computer}` : hints[ref]);
+        // On a phone: which ones need a computer (ChatGPT's plan first)
+        return opt(c, !v.phone || !COMPUTER.has(ref) ? hints[ref] : ref === "chatgpt" ? `${hints[ref]}. ${s.ai.computer}` : s.ai.computer);
       }).join("")}<li><a class="opt" href="/start/ai?more=1">${esc(s.ai.other)}${icon("arrow")}</a></li></ul>`;
   return shell(v, s.ai.title, `${o.draft ?? ""}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
 }
@@ -201,7 +202,7 @@ function steps(v: StartView, s: Strings, guide: ClientGuide): string {
   const address = `<p class="note">${esc(c.address)}</p>${copyBox(s, url)}`;
   if (guide.ref === "claude") return `${open(startClaudeUrl(v.brand), c.claudeButton)}${p(c.claudeSteps)}${v.phone ? p(c.claudePhone, "note") : ""}${p(c.claudeNote, "note")}<details><summary>${esc(c.address)}</summary>${copyBox(s, url)}</details>`;
   if (guide.ref === "chatgpt")
-    return `${p(c.chatgptNeeds)}<form method="post" action="/start/ai"><p class="note">${esc(c.chatgptInstead)} <button class="as-link" name="ai" value="claude">Claude</button></p></form>
+    return `${p(c.chatgptNeeds)}<form method="post" action="/start/ai"><p class="note">${esc(c.chatgptInstead)} <button class="as-link" name="ai" value="claude">${esc(c.useClaudeNow)}</button></p></form>
 ${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptStep1, vars)}</li><li>${rich(c.chatgptStep2, vars)}${copyBox(s, url)}</li><li>${rich(c.chatgptStep3, vars)}</li></ol>`;
   if (guide.ref === "claude-code")
     return `${p(c.terminal)}${copyBox(s, `claude mcp add --transport http --scope user ${v.brand.name} "${url}"\nclaude mcp login ${v.brand.name}`, { install: true })}${p(c.terminalNote, "note")}`;
@@ -303,13 +304,13 @@ const WAIT_SCRIPT = `
       if (r.status === 401) return stop();
       return r.json().then(function (d) {
         if (!d.connected) return next();
-        wait.classList.add("off");
+        wait.classList.add("on");
         text.textContent = wait.dataset.connected;
         setTimeout(function () { location.assign("/start/done"); }, 700);
       });
     }).catch(function () { asking = false; next(); });
   }
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && !wait.classList.contains("off")) ask(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && wait.className === "wait") ask(); });
   next();
 })();
 `;

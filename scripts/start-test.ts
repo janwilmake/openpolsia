@@ -292,6 +292,7 @@ await test("an emailed link in the same browser: the answer is saved, the cookie
 await test("Google: the answer is kept over its redirects", async () => {
   const b = new Browser();
   await b.post("/start/grow", { onboarding: "existing", onboarding_text: "bakery.example.com, bread" });
+  assert.ok((await b.go("/start")).html.includes('<a href="/start/grow">Back</a>'), "back to the line they gave");
   const out = await b.post("/sign-in", { via: "google", next: "/start" });
   const to = new URL(out.headers.get("location")!);
   assert.equal(to.host, "accounts.google.com");
