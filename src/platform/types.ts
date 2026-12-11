@@ -15,6 +15,8 @@ export interface Env {
   AI_TTS?: string;
   AI_GATEWAY_ACCOUNT_ID?: string;
   AI_GATEWAY_TOKEN?: string;
+  /** "on": the start flow makes a draft website from the visitor's line (start-draft.ts) */
+  START_DRAFT?: string;
   /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
   ARTIFACTS?: Artifacts;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */

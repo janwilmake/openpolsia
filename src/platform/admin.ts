@@ -58,6 +58,7 @@ import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletVie
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
 import { meterPhoneUsage } from "../capabilities/phone/phone";
 import { lastReconciledAt, raiseAllowed } from "./usage";
+import { notIdleDraft } from "./start-draft-state";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -724,7 +725,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.name, c.slug, c.description, c.method, c.created_at, u.email AS owner_email,
               COALESCE(b.subscription_status, 'none') AS subscription_status,
-              EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id) AS eval
+              EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id) AS eval,
+              NOT ${notIdleDraft("c.id")} AS draft
          FROM company c JOIN "user" u ON u.id = c.user_id LEFT JOIN user_billing b ON b.user_id = c.user_id
         WHERE (c.name LIKE ?1 OR c.slug LIKE ?1 OR u.email LIKE ?1 OR COALESCE(c.description, '') LIKE ?1)
           AND (?2 IS NULL OR COALESCE(b.subscription_status, 'none') = ?2)

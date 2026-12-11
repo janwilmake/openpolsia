@@ -73,6 +73,7 @@ import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payment
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
+import { draftForCreate, draftStep } from "../platform/start-draft-state";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
@@ -293,7 +294,8 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
         method: { type: "string", enum: ["idea", "existing", "surprise"] },
         text: { type: "string", description: '"idea" and "existing": the founder\'s words' },
         link: { type: "string", description: '"surprise": a page about the founder (optional)' },
-        parent: { type: "string", description: "Optional: another company of the founder's (id or slug) to show the new one under on their own dashboard, e.g. their agency's for a client's company" }
+        parent: { type: "string", description: "Optional: another company of the founder's (id or slug) to show the new one under on their own dashboard, e.g. their agency's for a client's company" },
+        another: { type: "boolean", description: "true: a second company next to the draft one their sign-up made. Without it, createCompany gives that draft back while nobody has changed it yet" }
       },
       required: ["method"],
       additionalProperties: false
@@ -562,6 +564,22 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (a.parent !== undefined && a.parent !== null && typeof a.parent !== "string") return fail("parent: the id or slug of another company of the founder's.");
       const placed = a.parent ? await checkPlacement(db, userId, null, a.parent) : null;
       if (placed && "error" in placed) return fail(placed.error);
+      // The draft their sign-up made is this company (start-draft.ts)
+      const draft = a.another === true || placed?.parent ? null : await draftForCreate(db, userId);
+      if (draft === "wait") return fail("Their sign-up is making this company right now, with a draft of its website. Call whoami in 10 seconds and go on with that one.");
+      const drafted = draft && (await findCompany(db, userId, draft.companyId));
+      if (draft && drafted) {
+        if (state.sessionHash) await setSessionCompany(db, state.sessionHash, drafted.id);
+        const other = !state.sessionHash && state.company && state.company.id !== drafted.id ? state.company : null;
+        if (!other) state.company = drafted;
+        return answer({
+          company: companyView(drafted),
+          existing: true,
+          ...(other ? { workingOn: sessionlessNote(drafted, other, state.lost) } : {}),
+          doNow: draftStep(draft),
+          another: "Nothing new was made. Only for a second business next to this one: createCompany again with another: true."
+        });
+      }
       const user = await founder(env, userId);
       if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
       const paid = await isPaidAccount(db, userId);

@@ -82,8 +82,8 @@ function d1(db: DatabaseSync): D1Database {
 
 
 const main = new DatabaseSync(":memory:");
-main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT)`);
-for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0038_mcp", "0050_mcp_grant_ref", "0051_onboarding"]) {
+main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, source_input TEXT, created_at TEXT)`);
+for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0038_mcp", "0050_mcp_grant_ref", "0051_onboarding", "0087_notices", "0119_start_draft"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 main.exec(`CREATE TABLE company_member (company_id TEXT, user_id TEXT, role TEXT, created_at TEXT)`);
@@ -442,6 +442,40 @@ await test("stopped halfway: /start goes on at the step, on another device too; 
   assert.equal((await other.get("/start")).headers.get("location"), "/dashboard");
   assert.equal((await other.go("/start/connect/chatgpt")).path, "/start/done");
   assert.ok((await other.go("/start/done")).html.includes("Use OpenPolsia to grow my company."));
+});
+
+await test("with a draft website (start-draft.ts): the terms under the button; the preview on the install step, framed as the page's policy allows; its call is the signed-in user's only", async () => {
+  const b = new Browser();
+  for (const p of ["/start/new", "/start/grow"]) assert.match((await b.go(p)).html, /<\/button><p class="agree">By continuing, you agree to the <a href="\/terms"[^>]*>Terms<\/a>/);
+  assert.equal((await b.get("/api/start/draft")).status, 401);
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Bread" });
+  await signIn(b, "dora@example.com");
+  const id = userId("dora@example.com");
+  assert.equal(q(`SELECT 1 FROM start_draft WHERE user_id = ?`, id).length, 0, "START_DRAFT isn't on here: none");
+  assert.ok(!(await b.go("/start/ai")).html.includes("sd-"));
+  // Being made, then ready
+  const at = new Date().toISOString();
+  main.prepare(`INSERT INTO start_draft (user_id, company_id, state, method, created_at, updated_at) VALUES (?, 'dd', 'making', 'idea', ?, ?)`).run(id, at, at);
+  const waiting = await b.followed(await b.post("/start/ai", { ai: "claude" }));
+  assert.equal(waiting.path, "/start/connect/claude");
+  assert.match(waiting.html, /Making a first draft/);
+  const policy = waiting.res.headers.get("content-security-policy")!;
+  assert.match(policy, /frame-src https:\/\/\*\.openpolsia\.app https:\/\/\*\.firmkit\.cloud/);
+  const nonce = policy.match(/'nonce-([^']+)'/)![1];
+  assert.equal([...waiting.html.matchAll(/<script([^>]*)>/g)].every((m) => m[1] === ` nonce="${nonce}"`), true);
+  assert.deepEqual(await (await b.get("/api/start/draft?step=connect")).json(), { state: "making" });
+  main.prepare(`INSERT INTO company (id, user_id, name) VALUES ('dd', ?, 'Bread')`).run(id);
+  main.prepare(`UPDATE start_draft SET state = 'ready', ready_at = ? WHERE user_id = ?`).run(at, id);
+  env.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ appPreviewUrl: async () => "https://site--preview-abc--bread.openpolsia.app" }) };
+  try {
+    const page = await b.go("/start");
+    assert.equal(page.path, "/start/connect/claude");
+    assert.match(page.html, /<iframe class="sd-page" src="https:\/\/site--preview-abc--bread\.openpolsia\.app" sandbox=""/);
+    grant("dora@example.com", "Claude");
+    assert.match((await b.go("/start/done")).html, /Go on with my company on OpenPolsia: make the draft website better/);
+  } finally {
+    delete env.COMPANY_DO;
+  }
 });
 
 // ---------- Pages, strings, numbers ----------

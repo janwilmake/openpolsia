@@ -20,7 +20,17 @@ How you work:
 
 ## 0. Where are we
 
-Call `whoami`. If it has `onboarding` (what the founder chose when they connected), do what it says: `createCompany` with that choice, then step 2 at once, no questions first. No company and no onboarding: step 1. With a company that already existed, step 2 doesn't apply (it never renames a company or puts a page live without asking): skip what is done, a "Business Profile" document (step 3), a live website (`listApps`: the app "site" has a live version; else step 4, which asks first), the welcome email (step 5). If the founder has several companies, `listCompanies` and ask which one; `switchCompany` changes it.
+Call `whoami`. If it has `onboarding` (what the founder chose when they connected), do what it says: `createCompany` with that choice, then step 2 at once, no questions first. If it says their sign-up already made this company and a draft website: "From a draft" below, no `createCompany`. No company and no onboarding: step 1. With a company that already existed, step 2 doesn't apply (it never renames a company or puts a page live without asking): skip what is done, a "Business Profile" document (step 3), a live website (`listApps`: the app "site" has a live version; else step 4, which asks first), the welcome email (step 5). If the founder has several companies, `listCompanies` and ask which one; `switchCompany` changes it.
+
+### From a draft
+
+Their sign-up made this company and a one-page preview of its website from the one line they typed. At once, without questions:
+
+1. Read apps/site/index.html and look at the preview (`screenshotPage`).
+2. `updateCompany`: a short slug (rules in step 2.1), a better name if needed. Make the page better with landing-page.md; keep the form and its `cf-turnstile` widget. Then steps 2.5 and 2.6.
+3. Show the founder the preview and ask in one line whether it can go live. With their yes: steps 2.7 and 2.8.
+
+A different idea: change this company, don't make a second one.
 
 ## 1. The idea
 

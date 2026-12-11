@@ -4,6 +4,7 @@
 import type { Brand } from "./brand";
 import type { Onboarding } from "./onboarding";
 import type { Lang } from "./strings";
+import { startDraftHooks } from "./start-draft-panel";
 import type { Env } from "./types";
 
 export interface StartUser {
@@ -26,4 +27,4 @@ export interface StartDraftHooks {
   agree(o: { lang: Lang; brand: Brand }): string;
 }
 
-export const START_DRAFT: StartDraftHooks | null = null;
+export const START_DRAFT: StartDraftHooks | null = startDraftHooks;

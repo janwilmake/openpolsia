@@ -88,6 +88,7 @@ main.exec(`
 main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0119_start_draft.sql"), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 

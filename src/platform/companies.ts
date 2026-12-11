@@ -44,6 +44,9 @@ export function newCompanyName(method: string, sourceInput: string | undefined, 
   return "Surprise Co. #" + id.slice(0, 4);
 }
 
+/** opts.first, and they have a company already */
+export class HasCompanyError extends Error {}
+
 /**
  * A new company: its row, then the company DO's /init. Nothing runs by
  * itself: the founder's own agent does the setup work.
@@ -58,11 +61,20 @@ export async function createCompanyRecord(
   /** id: the company's id, made by the caller (an agent trial's row names
    *  it first, mcp-trial.ts). plainSlug: co-<id> instead of one from the
    *  name (an agent trial: its hosts say nothing about anyone) */
-  opts: { id?: string; plainSlug?: boolean } = {}
+  opts: {
+    id?: string;
+    plainSlug?: boolean;
+    /** A name and description instead of the ones made from sourceInput */
+    name?: string;
+    description?: string;
+    /** Only as their first company, else HasCompanyError (the draft of the
+     *  start flow: their own AI may be making one now, start-draft.ts) */
+    first?: boolean;
+  } = {}
 ): Promise<{ id: string; name: string; slug: string; active: number | null }> {
   const id = opts.id || crypto.randomUUID();
   const now = new Date().toISOString();
-  const name = newCompanyName(method, sourceInput, id);
+  const name = opts.name || newCompanyName(method, sourceInput, id);
   // The slug: host name label and email address, words joined by single
   // hyphens, with a short id suffix for uniqueness (never a reserved slug,
   // see slugs.ts)
@@ -71,12 +83,14 @@ export async function createCompanyRecord(
   // Active (pricing v3: no slots, plan.ts). Its brand is the founder's
   // (the host they signed up on, brand.ts), or the one asked (createCompany
   // over firmkit.ai): a Firmkit company gets its addresses on firmkit.cloud.
-  await env.DB.prepare(
+  const row = await env.DB.prepare(
     `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at, brand)
-     VALUES (?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, 1, ?7, ?7, COALESCE(?8, (SELECT brand FROM "user" WHERE id = ?1)))`
+     SELECT ?2, ?1, ?3, ?4, ?9, ?6, ?5, ?7, 1, ?7, ?7, COALESCE(?8, (SELECT brand FROM "user" WHERE id = ?1))
+      WHERE ?10 = 0 OR NOT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?1) RETURNING id`
   )
-    .bind(user.id, id, name, slug, sourceInput || null, method, now, brand ?? null)
-    .run();
+    .bind(user.id, id, name, slug, sourceInput || null, method, now, brand ?? null, opts.description || sourceInput || null, opts.first ? 1 : 0)
+    .first();
+  if (opts.first && !row) throw new HasCompanyError("They have a company already.");
 
   // Initialize the Durable Object
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id));

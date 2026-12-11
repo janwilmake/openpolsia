@@ -80,7 +80,11 @@ export const DAILY_CAPS = {
    *  link, or which provider to use; also per IP, per address and IP, and
    *  per address). 80% alerts the owner; reached, the page says to use
    *  Google or Microsoft */
-  signin_email: 3000
+  signin_email: 3000,
+  /** Model calls for the start flow's draft websites (start-draft.ts; also
+   *  DRAFT_TRIES per user, ever), under $0.001 each. Reached: new visitors
+   *  go on without a draft, and the owner is alerted */
+  start_draft: 200
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

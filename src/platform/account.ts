@@ -365,6 +365,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       start: cleanAll(await rows(db, `SELECT * FROM start_flow WHERE user_id = ?`, userId)),
       activityDays: cleanAll(await rows(db, `SELECT * FROM founder_activity_day WHERE user_id = ? ORDER BY day`, userId)),
       adsIdentity: cleanAll(await rows(db, `SELECT * FROM ad_kyc WHERE user_id = ?`, userId), ["session_id"]),
+      // The draft website of the start flow (start-draft.ts)
+      startDraft: cleanAll(await rows(db, `SELECT * FROM start_draft WHERE user_id = ?`, userId)),
       // Which terms they accepted, and the notices we emailed them (notices.ts)
       terms: cleanAll(await rows(db, `SELECT * FROM user_terms WHERE user_id = ? ORDER BY at`, userId)),
       notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId)),
@@ -665,6 +667,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM funnel_event WHERE user_id = ?`,
     `DELETE FROM start_flow WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
+    `DELETE FROM start_draft WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     `DELETE FROM outreach_block WHERE user_id = ?`,
     `DELETE FROM outreach_first WHERE user_id = ?`,

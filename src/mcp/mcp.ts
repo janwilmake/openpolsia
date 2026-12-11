@@ -70,6 +70,7 @@ import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, typ
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
+import { draftStep, draftUsed, idleDraft } from "../platform/start-draft-state";
 import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
@@ -177,13 +178,17 @@ export function mcpInstructions(
     onboarding = null as Onboarding | null,
     trial = null as { claimUrl: string; expiresAt: string } | null,
     trialMadeAt = null as string | null,
-    sessionless = false
+    sessionless = false,
+    /** What to do first with a draft company nobody changed yet (start-draft.ts) */
+    draft = null as string | null
   } = {}
 ): string {
   // The skill for the company's stage: without a company always the start;
   // with one, whoami's (null when it couldn't be read: whoami says it)
   const stage = company ? next : nextSkill(null);
-  const now = company
+  const now = company && draft
+    ? `This ${sessionless ? "connection" : "session"} works on the company "${company.name}". ${draft} Another company of theirs: listCompanies${sessionless ? ", then pass its company (id or slug) to every company tool call" : " and switchCompany"}.`
+    : company
     ? sessionless
       ? `Calls without a company argument work on the company "${company.name}", the one every chat on this connection shares (this client has no MCP session). listCompanies shows all of the founder's companies; to work on another one, or on one createCompany makes, pass its company (id or slug) to every company tool call: switchCompany and createCompany don't move other chats.`
       : `This session works on the company "${company.name}". listCompanies shows all of the founder's companies; switchCompany works on another one in this session from then on; createCompany makes a new one (this session then works on it). Neither moves other chats.`
@@ -483,6 +488,12 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   // A paid account (paid-limits.ts): no daily call limit, bursts ×10; never a trial
   const paid = !trial && (await isPaidAccount(env.DB, grant.user_id));
 
+  // The founder's draft company, until its first change (start-draft.ts)
+  const draftNow = async (c: McpCompany | null) => {
+    const d = c?.role === "owner" ? await idleDraft(env.DB, c.id) : null;
+    return d && draftStep(d);
+  };
+
   // initialize and server/discover: their own limit per minute (each may
   // ask the company DO for the stage)
   const startAllowed = async () =>
@@ -505,7 +516,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, draft: await draftNow(started.company) }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -560,7 +571,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await startAllowed())) return startLimited();
       const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, draft: await draftNow(state.company) }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -748,6 +759,11 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           ...(companyId && ok && !ACCOUNT_TOOL_NAMES.includes(name) ? [companyUsedStatement(env.DB, companyId, 60_000)] : [])
         ]).catch((e) => console.error("mcp call log failed", String(e).slice(0, 200)))
       );
+      // A draft company's first change: from now on a company like any other
+      if (ok && companyId && companyTool && isAuditedCall(name, args)) {
+        const live = (name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true)) && ((args as Record<string, unknown>).name ?? (args as Record<string, unknown>).app) === "site";
+        ctx.waitUntil(draftUsed(env.DB, companyId, live).catch((e) => console.error("draft use not stored", String(e).slice(0, 120))));
+      }
       // The company's activity (audit.ts): each change, also a refused one,
       // with the person whose connection made it (the owner's too)
       if (companyId && !badRef && !lostRefused && (companyTool || name === "members") && isAuditedCall(name, args)) {

@@ -26,6 +26,7 @@
 // live and signup ask each company's Durable Object (funnelFacts), at most
 // MAX_COMPANIES companies, FACTS_PARALLEL at a time; companies not read
 // (over the cap, or the call failed) count as not reached: companiesUnread.
+import { notIdleDraft } from "./start-draft-state";
 import { notEvalUser } from "./evals";
 import { isChatGptClient } from "../mcp/mcp-chatgpt";
 
@@ -141,7 +142,7 @@ export async function sourceFunnel(
     .prepare(
       `WITH f AS (SELECT user_id, MIN(created_at) AS at FROM mcp_grant GROUP BY user_id)
        SELECT f.user_id, f.at, g.ref, g.client_id, g.client_name, u.brand,
-              EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = f.user_id) AS company,
+              EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = f.user_id AND ${notIdleDraft("c.id")}) AS company,
               EXISTS (SELECT 1 FROM stripe_charge s JOIN "company" c ON c.id = s.company_id
                        WHERE c.user_id = f.user_id AND s.mode = 'live' AND s.captured > 0) AS sale,
               EXISTS (SELECT 1 FROM mcp_call m JOIN mcp_grant mg ON mg.id = m.grant_id

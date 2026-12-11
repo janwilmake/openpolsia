@@ -220,6 +220,7 @@ async function main() {
   ok(logs.status === 200 && logs.data.app === "site" && logs.data.env === "preview" && logs.data.limit === "200", "app logs: the app's lines (env and limit passed on, limit capped)", logs.data);
   // A big-volume deal: the company's own rate (migration 0069), only through this route
   main.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
+  main.exec(readFileSync(join(ROOT, "migrations/0119_start_draft.sql"), "utf8"));
   const rate = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: 750 } });
   ok(rate.status === 200 && rate.data.feeBps === 750 && /^7.5% of each payment/.test(rate.data.fee) && /Platform pricing/.test(rate.data.note), "fee rate: set, and says to set it in Stripe too", rate.data);
   ok((main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === 750, "fee rate: stored on the company");

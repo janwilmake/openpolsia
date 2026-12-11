@@ -133,6 +133,21 @@ export class CompanyDO extends DurableObject<Env> {
     return app && !app.disabled ? app.previewUrl : null;
   }
 
+  /** The draft website of a company the start flow just made
+   *  (start-draft.ts): its page, deployed as the preview. Nothing live. Only
+   *  while the website has no page yet. */
+  async startDraftSite(html: string): Promise<boolean> {
+    await this.ensureInit();
+    const sql = this.ctx.storage.sql;
+    const title = "apps/site/index.html";
+    if ([...sql.exec("SELECT 1 FROM document WHERE title = ? LIMIT 1", title)].length) return false;
+    sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", crypto.randomUUID(), title, String(html), new Date().toISOString());
+    const out = await this.apps.deploy({ name: "site" }, await this.storedSlug());
+    if (out.error) console.error("draft website not deployed", String(out.error).slice(0, 200));
+    this.onTaskData("document");
+    return !out.error;
+  }
+
   /** The company's apps (see apps.ts). */
   private get apps(): CompanyApps {
     return (this._apps ??= new CompanyApps({

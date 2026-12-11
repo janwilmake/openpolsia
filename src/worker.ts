@@ -13,6 +13,8 @@ import { appsBrandOf, brandOfHost, brandText, faviconResponse, formerSiteBrandOf
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
+import { sweepDrafts } from "./platform/start-draft";
+import { START_DRAFT_PATH, handleStartDraft } from "./platform/start-draft-panel";
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
@@ -506,6 +508,8 @@ const worker = {
       ctx.waitUntil(expireTrials(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("agent trials expired", n)).catch((e) => console.log("agent trial expiry failed", String(e).slice(0, 120))));
       // Account deletions cut off half-way, and wallet refunds of deleted accounts (account.ts)
       ctx.waitUntil(finishAccountDeletions(env, (p) => ctx.waitUntil(p)).catch((e) => console.log("account deletions failed", String(e).slice(0, 120))));
+      // Draft companies of the start flow nobody came back to: out after 30 days, deleted 7 days later (start-draft.ts)
+      ctx.waitUntil(sweepDrafts(env, (p) => ctx.waitUntil(p)).then((n) => (n.trashed || n.deleted) && console.log("start drafts", JSON.stringify(n))).catch((e) => console.log("start draft sweep failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
     }
@@ -866,6 +870,12 @@ const worker = {
     // --- The founder's billing page: on to Stripe's portal, or the free
     // plan with Subscribe (signed in; mcp-account.ts) ---
     if (url.pathname === BILLING_PATH) return handleBillingPage(request, env, url, auth);
+
+    // --- The start flow's draft website, for its own founder (start-draft-panel.ts) ---
+    if (url.pathname === START_DRAFT_PATH && request.method === "GET") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      return handleStartDraft(env, url, session?.user.id ?? null);
+    }
 
     // --- New terms: the dashboard's OK (terms-versions.ts). Signed in,
     // same-origin (isCrossSiteWrite above), only a version the founder was

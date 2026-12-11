@@ -54,6 +54,7 @@ import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { brandOf, brandOfHost, type Brand } from "./brand";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { b64url, sha256Hex, timingSafeEqual } from "./encode";
+import { notIdleDraft } from "./start-draft-state";
 import { escapeHtml } from "./types";
 import type { Env } from "./types";
 import type { ToolContext } from "../mcp/tools/context";
@@ -341,6 +342,8 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
            AND (w.last_nudge_at IS NULL OR w.last_nudge_at <= ?5)
            AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = c.user_id)
            AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)
+           -- A draft from the start flow nobody changed yet (start-draft.ts)
+           AND ${notIdleDraft("c.id")}
            AND u.email NOT LIKE '%@trial.invalid'
            AND (
              (${connected}

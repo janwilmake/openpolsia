@@ -71,7 +71,7 @@ jobs:
           - group: recipes
             sets: booking client-work meetings meet support brand-kit books shop customers pipeline waitlist survey short-links newsletter
           - group: account
-            sets: admin ai-recommend analytics business-fit move members company-tree sign-in start account trial trust notices connect-welcome weekly-review blog
+            sets: admin ai-recommend analytics business-fit move members company-tree sign-in start account trial trust notices connect-welcome start-draft weekly-review blog
     name: checks (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v4

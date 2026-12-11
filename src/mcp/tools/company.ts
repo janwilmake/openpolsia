@@ -33,6 +33,7 @@ import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
 import { billingUrl } from "../mcp-chatgpt";
+import { draftStep, idleDraft } from "../../platform/start-draft-state";
 import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
@@ -498,6 +499,8 @@ export function whoamiTool(ctx: ToolContext) {
       const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled || (await isSharing(ctx.db, ctx.companyId)), ...(previewOnly ? { previewOnly: true as const } : {}) };
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       const notOwner = !!ctx.mcp?.role && ctx.mcp.role !== "owner";
+      // The draft their sign-up made, nobody changed yet (start-draft.ts)
+      const draft = notOwner || liveWebsite ? null : await idleDraft(ctx.db, ctx.companyId);
       const ownerId = ctx.mcp?.ownerId || ctx.mcp?.userId;
       // No plan and no trial (pricing.ts): the owner's card, limits and allowance
       const account = ctx.env && ownerId && !notOwner && !ctx.mcp?.chatgpt ? await accountView(ctx.env, ownerId, billingUrl(platformOrigin(ctx))).catch(() => null) : null;
@@ -520,6 +523,7 @@ export function whoamiTool(ctx: ToolContext) {
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
         founder: { email: ctx.userEmail || null },
+        ...(draft ? { doNow: draftStep(draft) } : {}),
         // Someone in the team who isn't the owner (members.ts): who, and what
         // their role allows
         ...(notOwner ? { you: { email: ctx.mcp?.actor ?? null, role: ctx.mcp!.role, can: ROLE_NOTE[ctx.mcp!.role!] } } : {}),
