@@ -8,7 +8,7 @@ import { brandText, type Brand } from "../brand";
 import { ONBOARDING_TEXT_MAX } from "../onboarding";
 import { fill, rich, stringsOf, type Lang, type Strings } from "../strings";
 import { ADD_TO_CLAUDE_URL } from "./account-pages";
-import { PLAN_STEPS, type StartPlan } from "../start-hooks";
+import { PLAN_STEPS, type StartBox, type StartPlan } from "../start-hooks";
 import { CLIENTS, type ClientGuide } from "./clients";
 import { LOGOS_CSS, MARK, esc, icon, logo } from "./site-kit";
 
@@ -20,6 +20,8 @@ export interface StartView {
   phone: boolean;
   /** HTML under the button that gives the answer ("" without a draft site) */
   agree: string;
+  /** The box under the line, or none */
+  box?: StartBox | null;
 }
 
 /** The big ones, in this order; the rest is under Other */
@@ -69,6 +71,10 @@ label{display:block;color:var(--muted);font-size:15px;margin-bottom:8px}
 .or::before,.or::after{content:"";flex:1;height:1px;background:var(--rule)}
 .err{color:#a3261c;font-size:15px;margin-top:8px}
 @media (prefers-color-scheme:dark){.err{color:#ff9d92}}
+.tick{display:flex;gap:12px;align-items:flex-start;margin:16px 0 2px;padding:14px 16px;border:1px solid var(--rule);border-radius:14px;background:var(--card);color:inherit;cursor:pointer}
+.tick input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:var(--forest)}
+.tick strong{display:block}
+.tick small{display:block;font-size:14.5px;color:var(--muted)}
 .agree{color:var(--muted);font-size:13px;margin-top:14px}
 p,ol{margin-bottom:16px}
 ol{padding-left:22px}
@@ -146,6 +152,9 @@ const line = (hint: string, text: string, error: string) =>
   `<label for="line">${esc(hint)}</label><input class="line" id="line" name="onboarding_text" maxlength="${ONBOARDING_TEXT_MAX}" autocomplete="off" autofocus value="${esc(text)}"${error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
     error ? `<p class="err" id="err" role="alert">${esc(error)}</p>` : ""
   }`;
+/** The box a visitor can tick or untick; what it means stands in it */
+const boxHTML = (b?: StartBox | null) =>
+  b ? `<input type="hidden" name="box" value="1"><label class="tick"><input type="checkbox" name="build" value="1"${b.ticked ? " checked" : ""}><span><strong>${esc(b.label)}</strong><small>${esc(b.note)}</small></span></label>` : "";
 const errorText = (s: Strings, e?: AnswerError) => (e ? s.start[e] : "");
 
 /** /start/new: the idea in one line, or "Surprise me" */
@@ -155,7 +164,7 @@ export function newPageHTML(v: StartView, text: string, error?: AnswerError): st
     v,
     s.start.idea,
     `<h1>${esc(s.start.idea)}</h1>
-<form method="post" action="/start/new">${line(s.start.ideaHint, text, errorText(s, error))}
+<form method="post" action="/start/new">${line(s.start.ideaHint, text, errorText(s, error))}${boxHTML(v.box)}
 <button class="btn full" name="onboarding" value="idea">${esc(s.start.build)}</button>
 <div class="or">${esc(s.start.or)}</div>
 <button class="btn plain full" name="onboarding" value="surprise">${esc(s.start.surprise)}</button>${v.agree ? `<p class="agree">${v.agree}</p>` : ""}</form>
@@ -170,7 +179,7 @@ export function growPageHTML(v: StartView, text: string, error?: AnswerError): s
     v,
     s.start.grow,
     `<h1>${esc(s.start.grow)}</h1>
-<form method="post" action="/start/grow">${line(s.start.growHint, text, errorText(s, error))}
+<form method="post" action="/start/grow">${line(s.start.growHint, text, errorText(s, error))}${boxHTML(v.box)}
 <button class="btn full" name="onboarding" value="existing">${esc(s.start.next)}</button>${v.agree ? `<p class="agree">${v.agree}</p>` : ""}</form>
 ${back(s, "/start")}`
   );

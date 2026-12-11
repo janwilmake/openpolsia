@@ -17,9 +17,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { BUILT_TOOLS, startFunnel } from "../src/platform/start-flow";
+import { BUILT_TOOLS, readStartCookie, startFunnel } from "../src/platform/start-flow";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
-import { donePageHTML } from "../src/platform/pages/start-pages";
+import { donePageHTML, growPageHTML, newPageHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
 import { signInPageHTML } from "../src/mcp/pages/mcp-consent";
 import { startFunnelSection } from "../src/platform/pages/admin-metrics";
@@ -467,6 +467,29 @@ await test("the first week's plan: next to the draft or alone, at most five step
   // Both are optional for the hooks
   const hooks: StartDraftHooks | null = START_DRAFT;
   assert.ok(hooks === null || typeof hooks.panel === "function");
+});
+
+await test("the box under the line: its meaning with it, ticked or not as they left it, escaped; none without the hook", async () => {
+  const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, agree: "", path: "/start/new" };
+  const box = { label: "Jan <builds> it", note: "He joins as a member", ticked: true };
+  for (const page of [newPageHTML, growPageHTML]) {
+    const on = page({ ...v, box }, "");
+    assert.ok(on.includes('name="build" value="1" checked') && on.includes("Jan &lt;builds&gt; it") && on.includes("He joins as a member") && on.includes('name="box" value="1"'));
+    assert.ok(!page({ ...v, box: { ...box, ticked: false } }, "").includes(" checked"));
+    assert.ok(!page(v, "").includes('type="checkbox"'));
+  }
+  // Carried in the cookie next to the answer; without the hook a tick sent anyway is nothing
+  const b = new Browser();
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Tiles", box: "1", build: "1" });
+  const url = new URL(ORIGIN + "/start");
+  const read = (value: string) => readStartCookie(new Request(url, { headers: { cookie: "__Host-op_start=" + value } }), url);
+  const own = read(b.jar.get("__Host-op_start")!)!;
+  assert.equal(own.answer?.text, "Tiles");
+  if (!START_DRAFT?.box) assert.equal(own.build, undefined);
+  const made = (o: object) => Buffer.from(JSON.stringify({ ...own.answer, ...o })).toString("base64url");
+  assert.equal(read(made({ build: false }))!.build, false);
+  assert.equal(read(made({ build: true }))!.build, true);
+  assert.equal(read(made({ build: "yes" }))!.build, undefined);
 });
 
 await test("the pages' scripts parse and carry the page's nonce; no inline handlers", async () => {

@@ -17,12 +17,23 @@ export interface StartPlan {
   steps: { title: string; message: string }[];
 }
 export const PLAN_STEPS = 5;
+/** A box under the line about their business: plain texts. The visitor's
+ *  tick goes to start() as `build`, only when the box was on their page. */
+export interface StartBox {
+  label: string;
+  /** What ticking it means, always shown with it */
+  note: string;
+  ticked: boolean;
+}
 
 export interface StartDraftHooks {
   /** Once, after sign-in, when the visitor's answer is stored. Returns at
    *  once: the draft is made in the background. */
-  start(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: StartUser, answer: Onboarding, o: { lang: Lang; brand: Brand }): Promise<void>;
-  /** The draft on a step's page. Its scripts carry the nonce; its frames
+  start(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: StartUser, answer: Onboarding, o: { lang: Lang; brand: Brand; build?: boolean }): Promise<void>;
+  /** The box on /start/new and /start/grow, or null */
+  box?(o: { lang: Lang; brand: Brand }): StartBox | null;
+  /** The draft, or how far it is, on a step's page (on /start/ai above
+   *  "Which AI do you use?"). Its scripts carry the nonce; its frames
    *  load from frameSrc only. */
   panel(env: Env, userId: string, o: { lang: Lang; brand: Brand; nonce: string; step: StartStep }): Promise<{ html: string; frameSrc?: string[] } | null>;
   /** The first message to send, instead of the flow's own */

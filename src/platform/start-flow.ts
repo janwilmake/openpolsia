@@ -63,7 +63,7 @@ const dec = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.repla
 
 /** The visitor's cookie: null without one, else their answer (null: none
  *  yet, or too old). It comes from the browser: read back as one of ours. */
-export function readStartCookie(request: Request, url: URL): { answer: Onboarding | null } | null {
+export function readStartCookie(request: Request, url: URL): { answer: Onboarding | null; build?: boolean } | null {
   const name = cookieName(url);
   for (const part of (request.headers.get("cookie") || "").split(";")) {
     const i = part.indexOf("=");
@@ -71,8 +71,10 @@ export function readStartCookie(request: Request, url: URL): { answer: Onboardin
     const raw = part.slice(i + 1).trim();
     if (!raw || raw.length > COOKIE_MAX) return { answer: null };
     try {
-      const o = parseOnboarding(dec(raw));
-      return { answer: o && Date.now() - Date.parse(o.at) < ONBOARDING_TTL_MS ? o : null };
+      const text = dec(raw);
+      const o = parseOnboarding(text);
+      const build = (JSON.parse(text) as { build?: unknown }).build;
+      return { ...(typeof build === "boolean" ? { build } : {}), answer: o && Date.now() - Date.parse(o.at) < ONBOARDING_TTL_MS ? o : null };
     } catch {
       return { answer: null };
     }
@@ -80,9 +82,9 @@ export function readStartCookie(request: Request, url: URL): { answer: Onboardin
   return null;
 }
 
-function startCookie(url: URL, answer: Onboarding | null, maxAge = ONBOARDING_TTL_MS / 1000): string {
+function startCookie(url: URL, answer: Onboarding | null, maxAge = ONBOARDING_TTL_MS / 1000, build?: boolean): string {
   const secure = url.protocol === "https:" ? "; Secure" : "";
-  return `${cookieName(url)}=${maxAge ? enc(JSON.stringify(answer ?? {})) : ""}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+  return `${cookieName(url)}=${maxAge ? enc(JSON.stringify({ ...answer, build })) : ""}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
 }
 
 // ---------- Where someone is ----------
@@ -210,11 +212,16 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const lang = DEFAULT_LANG;
   const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
   const cookie = readStartCookie(request, url);
-  const view: StartView = { brand, lang, nonce, phone: isPhone(request), agree: START_DRAFT?.agree({ lang, brand }) ?? "" };
+  // The box under the line: their tick, if they were here before
+  const box = START_DRAFT?.box?.({ lang, brand }) ?? null;
+  const view: StartView = { brand, lang, nonce, phone: isPhone(request), agree: START_DRAFT?.agree({ lang, brand }) ?? "", box: box && { ...box, ticked: cookie?.build ?? box.ticked } };
   const form = method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 8000)) : null;
 
   // The answer, from either of the two pages with a line
   const given = form && (step === "new" || step === "grow") ? answerOf(form, step) : null;
+  // Unticked sends nothing, so the form says that it had the box
+  const build = box && form?.has("box") ? form.get("build") === "1" : undefined;
+  if (view.box && build !== undefined) view.box.ticked = build;
   const askAgain = (error: "empty" | "long", text: string) => page(step === "grow" ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: 400 });
   const ask = (answer: Onboarding | null, setCookie?: string) => {
     const text = answer?.text ?? "";
@@ -229,7 +236,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
       if (!given) return see(START_PATH);
       if ("error" in given) return askAgain(given.error, given.text);
       if (!cookie?.answer && humanAgent(request)) ctx.waitUntil(countStart(env.DB, "choice", { detail: given.answer.method, brand, lang }));
-      return see(`/sign-in?next=${START_PATH}`, [startCookie(url, given.answer)]);
+      return see(`/sign-in?next=${START_PATH}`, [startCookie(url, given.answer, undefined, build)]);
     }
     if (!step && cookie?.answer) return see(`/sign-in?next=${START_PATH}`);
     // A browser's first time here: "Get started"
@@ -250,7 +257,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
     await saveOnboarding(env.DB, user.id, carried);
     await noteFlow(env.DB, user.id, { method: carried.method, lang, brand });
-    await START_DRAFT?.start(env, ctx, user, carried, { lang, brand }).catch((e) => console.error("start draft failed", String(e).slice(0, 120)));
+    await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => console.error("start draft failed", String(e).slice(0, 120)));
     return see(step === "new" || step === "grow" ? START_PATH : p, drop);
   }
   if (!flow) {
