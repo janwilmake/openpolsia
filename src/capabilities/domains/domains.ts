@@ -35,7 +35,7 @@ import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits
 import type { Env } from "../../platform/types";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
 import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
-import { pointsToUs } from "./domain-dns";
+import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
 
 /** Which app and environment a domain serves. */
@@ -384,10 +384,10 @@ export async function saveFromCloudflare(env: Env, row: CustomDomainRow, h: CfCu
  *  own there. Cloudflare renews such a hostname over HTTP by itself when
  *  it can; this is the fallback. Returns Cloudflare's fresh answer when it
  *  switched. */
-export async function renewalFallback(env: Env, row: Pick<CustomDomainRow, "active_at" | "move" | "hostname">, h: CfCustomHostname): Promise<CfCustomHostname | null> {
+export async function renewalFallback(env: Env, row: ReachRow & Pick<CustomDomainRow, "active_at" | "move">, h: CfCustomHostname): Promise<CfCustomHostname | null> {
   if (!row.active_at || row.move === MOVE_WAITING || h.ssl?.method !== "txt") return null;
   if (h.ssl?.status !== "pending_validation") return null;
-  if (!(await pointsToUs(row.hostname))) return null;
+  if (!(await reachesUsNow(env, row))) return null;
   const r = await patchCustomHostname(env, h.id, "http");
   if (!r.ok) return null;
   console.log("certificate renewal switched to http validation");
@@ -406,10 +406,10 @@ export async function renewalFallback(env: Env, row: Pick<CustomDomainRow, "acti
 const MOVED_RECHECK_MS = 10 * 60_000;
 const MOVED_RECHECKS_PER_DAY = 48;
 const movedAsked = new Map<string, number>();
-export async function movedBack(env: Env, row: Pick<CustomDomainRow, "hostname">, h: CfCustomHostname): Promise<CfCustomHostname | null> {
+export async function movedBack(env: Env, row: ReachRow, h: CfCustomHostname): Promise<CfCustomHostname | null> {
   if (h.status !== "moved") return null;
   if (Date.now() - (movedAsked.get(row.hostname) || 0) < MOVED_RECHECK_MS) return null;
-  if (!(await pointsToUs(row.hostname))) return null;
+  if (!(await reachesUsNow(env, row))) return null;
   movedAsked.set(row.hostname, Date.now());
   if (movedAsked.size > 2000) movedAsked.clear();
   if (!(await reserveDailyLimit(env.DB, `moved-recheck:${row.hostname}`, MOVED_RECHECKS_PER_DAY))) return null;
