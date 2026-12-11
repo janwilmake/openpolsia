@@ -18,13 +18,16 @@
 //   have them);
 //   {{FREE_ALLOWANCE_USD}} is the free allowance a month ("$2");
 //   {{COST_LINE}} is what it costs in one sentence, for a FAQ answer (the
-//   FAQ's JSON-LD strips tags, so a block there would keep both texts).
+//   FAQ's JSON-LD strips tags, so a block there would keep both texts);
+// - who runs the service (entity.ts): <!--if:bv-->...<!--/if:bv--> from
+//   ENTITY_FROM, <!--if:w-->...<!--/if:w--> before (the DPA has them).
 import type { Env } from "../types";
 import { stripeTaxOn } from "../../capabilities/payments/stripe";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
 import { usageMarkupOn } from "../usage";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../pricing";
+import { bvRunsIt } from "../entity";
 import { CREDIT_VALID } from "../../capabilities/payments/credit-lots";
 
 /** The fee on sales in one line, before and after the switch */
@@ -81,12 +84,15 @@ export const markupBlocks = (html: string, markup: boolean): string => pickBlock
 /** Keep pricing v3's blocks or the plan's (the terms' billing part). */
 export const v3Blocks = (html: string, v3: boolean): string => pickBlocks(html, v3, "v3", "plan");
 
+/** Keep the BV's blocks or W's (who runs the service). */
+export const entityBlocks = (html: string, bv: boolean): string => pickBlocks(html, bv, "bv", "w");
+
 /** The page with its markers filled in and the blocks chosen. */
 export async function renderPricePage(path: string, html: string, env: Env): Promise<string> {
   if (!html.includes("{{") && !html.includes("<!--if:")) return html;
   const flat = flatFeeOn(env);
   // The terms change on the notice's date (v3's billing part)
-  const picked = v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env));
+  const picked = entityBlocks(v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env)), bvRunsIt());
   const out = fillMarkers(picked, priceTexts({ tax: stripeTaxOn(env), flat }));
   return path === "/terms" ? withFeeDates(out, env) : out;
 }

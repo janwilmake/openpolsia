@@ -10,7 +10,15 @@
 
 - `terms_version`: one row per published version: an id (a date, `2027-02-01`), when it takes effect, the SHA-256 of `/terms` and `/privacy` as rendered for OpenPolsia, a note, and a link to its text. Locked once sent or accepted; a change after that is a new id.
 - Publish: `scripts/opadmin.sh post /admin/api/terms '{"id":"2026-12-08","effectiveAt":"2026-12-08T00:00:00Z","url":"/terms"}'` hashes the live pages. A version that isn't live yet: add `"texts":{"terms":"…","privacy":"…"}` and a `url` where people can read it.
-- A version written ahead: its pages in `public/terms-<id>.html` and `public/privacy-<id>.html`, listed in `SCHEDULED_VERSIONS` (`terms-versions.ts`) with its date. Readable at `/terms/<id>` and `/privacy/<id>` (both brands) at once; `/terms` and `/privacy` serve them from the date. Its pages hold only the text for that date (no plan or fee-bracket blocks, the dates written out), so they render the same before and after. Publish it with `texts` = the two pages as `https://openpolsia.com/terms/<id>` and `/privacy/<id>` serve them, `url` = `/terms/<id>`. Edited before anything was sent: publish it again the same way.
+- A version written ahead: its pages in `public/terms-<id>.html` and `public/privacy-<id>.html`, listed in `SCHEDULED_VERSIONS` (`terms-versions.ts`) with its date. Readable at `/terms/<id>` and `/privacy/<id>` (both brands) at once; `/terms` and `/privacy` serve them from the date. Its pages hold only the text for that date (no plan or fee-bracket blocks, the dates written out), so they render the same before and after. Publish it with `texts` = the two files themselves (not the served pages: those are wrapped in the site's look, which changes), `url` = `/terms/<id>`, from the commit that is live. Edited before anything was sent: publish it again the same way, then check that the two hashes in the answer are `shasum -a 256` of the files:
+
+```
+jq -n --rawfile terms public/terms-2027-02-01.html --rawfile privacy public/privacy-2027-02-01.html \
+  '{id:"2027-02-01",effectiveAt:"2027-02-01T00:00:00Z",url:"/terms/2027-02-01",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
+shasum -a 256 public/terms-2027-02-01.html public/privacy-2027-02-01.html
+```
+
 - `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
   - **accepted, consent**: Allow on the MCP consent page, right under "By allowing, you agree to the Terms and the Privacy policy". The version in force at that moment. Signing in to the dashboard alone records nothing (no agreement is shown there).

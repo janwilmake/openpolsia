@@ -123,13 +123,15 @@ await test("/security on both brands: every section, the sub-processors, the con
 await test("/dpa on both brands: controller and processor, the party named as /terms names it, sub-processors on /security, 30 days, 48 hours, deletion, audits, SCCs", async () => {
   const flat = (s: string) => s.replace(/\s+/g, " ");
   const terms = flat(await (await call("https://openpolsia.com/terms")).text());
-  const party = "W, a sole proprietorship in Groningen, the Netherlands";
-  assert.ok(terms.includes(party) && terms.includes("KvK 64843769, VAT NL002291615B66"), "the terms name the party so");
+  const { BV, W, bvRunsIt } = await import("../src/platform/entity");
+  const [now, other] = bvRunsIt() ? [BV, W] : [W, BV];
+  const party = bvRunsIt() ? "Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands" : "W, a sole proprietorship in Groningen, the Netherlands";
+  assert.ok(terms.includes(party) && terms.includes(`KvK ${now.kvk}, VAT ${now.vat}`), "the terms name the party so");
   for (const host of SITES) {
     const res = await call(`https://${host}/dpa`);
     assert.equal(res.status, 200, host);
     const html = flat(await res.text());
-    assert.ok(html.includes(party) && html.includes("(KvK 64843769, VAT NL002291615B66)"), `${host}: the party`);
+    assert.ok(html.includes(party) && html.includes(`(KvK ${now.kvk}, VAT ${now.vat})`), `${host}: the party`);
     assert.ok(html.includes("<strong>controller</strong>") && html.includes("<strong>processor</strong>"));
     assert.ok(html.includes('href="/security#subprocessors"'));
     assert.ok(html.includes("at least 30 days before we add or replace one"));
@@ -137,9 +139,31 @@ await test("/dpa on both brands: controller and processor, the party named as /t
     assert.ok(html.includes("we delete its end-user data at once"));
     assert.ok(html.includes("through documentation"));
     assert.ok(html.includes("EU Standard Contractual Clauses"));
-    assert.ok(!/Wilmake B\.V\./.test(html), "no other party than the terms name");
+    assert.ok(!html.includes(other.vat), "no other party than the terms name");
     if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
   }
+});
+
+await test("the move to the BV: /dpa names W until 1 Feb 2027 and the BV from that minute, the minute /terms and /privacy switch; its section numbers are the terms' of that day", async () => {
+  const { BV, ENTITY_FROM, W, bvRunsIt } = await import("../src/platform/entity");
+  const { entityBlocks } = await import("../src/platform/pages/price-pages");
+  const { SCHEDULED_VERSIONS, legalPageAt } = await import("../src/platform/terms-versions");
+  const flat = (s: string) => s.replace(/\s+/g, " ");
+  assert.equal(SCHEDULED_VERSIONS.find((v) => v.id === "2027-02-01")?.effectiveAt, ENTITY_FROM);
+  const at = Date.parse(ENTITY_FROM);
+  assert.deepEqual([bvRunsIt(at - 1), bvRunsIt(at)], [false, true]);
+  const source = readFileSync(join(ROOT, "public", "dpa.html"), "utf8");
+  for (const [t, now] of [[at - 1, W], [at, BV]] as const) {
+    const dpa = flat(entityBlocks(source, bvRunsIt(t)));
+    const terms = flat(legalPageAt("terms", t));
+    assert.ok(!dpa.includes("<!--"), "no block left");
+    assert.equal(dpa.split(`KvK ${now.kvk}, VAT ${now.vat}`).length, 3, `${now.name}: the party and the contact`);
+    assert.ok(terms.includes(`${now.address}. KvK ${now.kvk}, VAT ${now.vat}.`), `${now.name}: the same contact in the terms`);
+    assert.ok(!dpa.includes((now === W ? BV : W).vat));
+    const [, liability, changes, law] = dpa.match(/liability \((\d+)\), changes \((\d+)\) and law \((\d+)\)/) || [];
+    assert.ok(terms.includes(`<h3>${liability}. Warranty and liability</h3>`) && terms.includes(`<h3>${changes}. Changes to these terms</h3>`) && terms.includes(`<h3>${law}. Law</h3>`), now.name);
+  }
+  assert.match(flat(entityBlocks(source, true)), /Last updated: 1 February 2027<.*Until 31 January 2027 the processor was W, a sole proprietorship in Groningen \(KvK 64843769\)/);
 });
 
 // ---------- /status ----------

@@ -7096,7 +7096,9 @@ await test("the terms of 2027-02-01: /terms/2027-02-01 and /privacy/2027-02-01 o
       assert.ok(html.includes(`</svg>${name}</a>`), `${site}: the brand's name`);
       assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
     }
-    assert.match(await (await call(`${site}/terms`)).text(), /made and run by W, a sole proprietorship/, "until 1 Feb 2027");
+    const termsNow = await (await call(`${site}/terms`)).text();
+    if (Date.now() < Date.parse("2027-02-01T00:00:00Z")) assert.match(termsNow, /made and run by W, a sole proprietorship/, "until 1 Feb 2027");
+    else assert.match(termsNow, /Version 2027-02-01, in force/);
     assert.equal((await call(`${site}/terms/2026-12-08`)).status, 404);
   }
 });
