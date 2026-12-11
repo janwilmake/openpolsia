@@ -212,23 +212,26 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const lang = DEFAULT_LANG;
   const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
   const cookie = readStartCookie(request, url);
-  // The box under the line: their tick, if they were here before
-  const box = step === "new" || step === "grow" ? ((await START_DRAFT?.box?.(env, { lang, brand, userId: session?.user.id }).catch(() => null)) ?? null) : null;
-  const view: StartView = { brand, lang, nonce, phone: isPhone(request), agree: (box && START_DRAFT?.agree({ lang, brand })) || "", box: box && { ...box, ticked: cookie?.build ?? box.ticked } };
+  // Who builds it (start-hooks.ts): on the two pages with a line
+  const offer = step === "new" || step === "grow" ? ((await START_DRAFT?.offer?.(env, { lang, brand, userId: session?.user.id }).catch(() => null)) ?? null) : null;
+  const view: StartView = { brand, lang, nonce, phone: isPhone(request), agree: (offer && START_DRAFT?.agree({ lang, brand })) || "", offer };
   const form = method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 8000)) : null;
 
   // The answer, from either of the two pages with a line
   const given = form && (step === "new" || step === "grow") ? answerOf(form, step) : null;
-  // Unticked sends nothing, so the form says that it had the box (there may
-  // be none by now: start() checks, and the panel says so)
-  const build = form?.has("box") ? form.get("build") === "1" : undefined;
-  if (view.box && build !== undefined) view.box.ticked = build;
+  const build = form?.get("build") === "1";
   const askAgain = (error: "empty" | "long", text: string) => page(step === "grow" ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: 400 });
   const ask = (answer: Onboarding | null, setCookie?: string) => {
     const text = answer?.text ?? "";
     const html = step === "new" ? newPageHTML(view, answer?.method === "idea" ? text : "") : step === "grow" ? growPageHTML(view, answer?.method === "existing" ? text : "") : choosePageHTML(view);
     return page(html, { nonce, cookie: setCookie });
   };
+
+  // Nobody chose (no button sent), or the offer went while they were choosing
+  if (given && "answer" in given && ((build && !offer) || (offer && !form!.has("build") && !form!.has("onboarding")))) {
+    if (build) view.gone = START_DRAFT?.gone;
+    return ask(given.answer);
+  }
 
   // --- Signed out ---
   if (!session) {

@@ -19,21 +19,26 @@ export interface StartPlan {
   steps: { title: string; message: string }[];
 }
 export const PLAN_STEPS = 5;
-/** A box under the line about their business: plain texts. The visitor's
- *  tick goes to start() as `build`, only when the box was on their page. */
-export interface StartBox {
-  label: string;
-  /** What ticking it means, always shown with it */
+/** Who builds the first version, under the line about their business: two
+ *  buttons instead of one, none chosen for them. Plain texts. start() gets
+ *  the choice as `build`. */
+export interface StartOffer {
+  /** The first button, and what it means, always shown with it */
+  yes: string;
   note: string;
-  ticked: boolean;
+  /** The second: their own AI */
+  no: string;
 }
 
 export interface StartDraftHooks {
   /** Once, after sign-in, when the visitor's answer is stored. Returns at
    *  once: the draft is made in the background. */
   start(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: StartUser, answer: Onboarding, o: { lang: Lang; brand: Brand; build?: boolean }): Promise<void>;
-  /** The box on /start/new and /start/grow, or null. userId: signed in already */
-  box?(env: Env, o: { lang: Lang; brand: Brand; userId?: string }): Promise<StartBox | null>;
+  /** The two buttons on /start/new and /start/grow, or null: the page's own
+   *  button. userId: signed in already */
+  offer?(env: Env, o: { lang: Lang; brand: Brand; userId?: string }): Promise<StartOffer | null>;
+  /** What the page says when the offer went while they were choosing */
+  gone?: string;
   /** The draft, or how far it is, on a step's page (on /start/ai above
    *  "Which AI do you use?"). Its scripts carry the nonce; its frames
    *  load from frameSrc only. */
@@ -45,7 +50,7 @@ export interface StartDraftHooks {
   plan?(env: Env, userId: string, o: { lang: Lang; brand: Brand }): Promise<StartPlan | null>;
   /** A line (HTML) on the sign-in page of this flow: the emails we send */
   signInNote?(o: { lang: Lang; brand: Brand }): string;
-  /** A line (HTML) under the button that gives the answer, next to the box */
+  /** A line (HTML) under the button that gives the answer, with the offer */
   agree(o: { lang: Lang; brand: Brand }): string;
 }
 

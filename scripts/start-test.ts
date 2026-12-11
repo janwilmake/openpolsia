@@ -469,25 +469,26 @@ await test("the first week's plan: next to the draft or alone, at most five step
   assert.ok(hooks === null || typeof hooks.panel === "function");
 });
 
-await test("the box under the line: its meaning with it, ticked or not as they left it, escaped; none without the hook", async () => {
+await test("who builds it: two buttons with what the first means, escaped, none chosen, Enter chooses nothing; without the hook the page's own button", async () => {
   const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, agree: "", path: "/start/new" };
-  const box = { label: "Jan <builds> it", note: "He joins as a member", ticked: true };
+  const offer = { yes: "Jan <builds> it", note: "He joins as a member", no: "My own AI" };
   for (const page of [newPageHTML, growPageHTML]) {
-    const on = page({ ...v, box }, "");
-    assert.ok(on.includes('name="build" value="1" checked') && on.includes("Jan &lt;builds&gt; it") && on.includes("He joins as a member") && on.includes('name="box" value="1"'));
-    assert.ok(!page({ ...v, box: { ...box, ticked: false } }, "").includes(" checked"));
-    assert.ok(!page(v, "").includes('type="checkbox"'));
+    const on = page({ ...v, offer }, "");
+    assert.ok(on.includes('name="build" value="1">Jan &lt;builds&gt; it<') && on.includes("He joins as a member") && on.includes('name="build" value="0">My own AI<'));
+    assert.ok(!/checked|type="checkbox"|type="radio"|value="idea"|value="existing"/.test(on));
+    assert.match(on, /<form[\s\S]*?<button disabled hidden><\/button>\s*<button/, "the form's default button is off");
+    const off = page(v, "");
+    assert.ok(!off.includes('name="build"') && !off.includes("disabled") && /value="(idea|existing)"/.test(off));
+    assert.ok(page({ ...v, gone: "Full <today>" }, "").includes("Full &lt;today&gt;"));
   }
-  // Carried in the cookie next to the answer; without the hook a tick sent anyway is nothing
+  // Carried in the cookie next to the answer
   const b = new Browser();
-  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Tiles", box: "1", build: "1" });
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Tiles" });
   const url = new URL(ORIGIN + "/start");
   const read = (value: string) => readStartCookie(new Request(url, { headers: { cookie: "__Host-op_start=" + value } }), url);
   const own = read(b.jar.get("__Host-op_start")!)!;
-  assert.equal(own.answer?.text, "Tiles");
-  if (!START_DRAFT?.box) assert.equal(own.build, undefined);
+  assert.deepEqual([own.answer?.text, own.build], ["Tiles", false]);
   const made = (o: object) => Buffer.from(JSON.stringify({ ...own.answer, ...o })).toString("base64url");
-  assert.equal(read(made({ build: false }))!.build, false);
   assert.equal(read(made({ build: true }))!.build, true);
   assert.equal(read(made({ build: "yes" }))!.build, undefined);
 });

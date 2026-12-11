@@ -1,6 +1,7 @@
-// "Jan builds your first version": a box in the start flow (start-flow.ts,
-// plugged in by start-hooks.ts). Ticked, the company is made at sign-up from
-// the founder's own line, and Jan joins it as an ordinary member
+// "Jan builds it for me": one of two buttons in the start flow (start-flow.ts,
+// plugged in by start-hooks.ts); the other is their own AI. Chosen, the
+// company is made at sign-up from the founder's own line, and Jan joins it as
+// an ordinary member
 // (members.ts) through a separate account, BUILDER_EMAIL: shown in the
 // company's people, removable with the members tool or "Remove Jan" on
 // /dashboard. Only for a new account without a company; never an existing
@@ -20,7 +21,7 @@ import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { BUILDER_EMAIL, deleteMember } from "./members";
 import { clearOnboarding } from "./onboarding";
 import { appPreviewPath } from "./overview";
-import type { StartDraftHooks } from "./start-hooks";
+import type { StartDraftHooks, StartOffer } from "./start-hooks";
 import { recordAccepted } from "./terms-versions";
 import type { Env } from "./types";
 
@@ -36,10 +37,12 @@ const isNew = async (db: D1Database, userId: string) => !!(await db.prepare(`SEL
 
 // ---------- Texts ----------
 
-export const boxText = (brand: Brand) => ({
-  label: "Jan builds your first version",
-  note: `Free. Jan, who makes ${brand.name}, joins your company as a member, sees what is in it and builds your first website with Claude, ${WHEN}. You can remove Jan any time.`
+export const offerText = (brand: Brand): StartOffer => ({
+  yes: "Jan builds it for me",
+  note: `Ready ${WHEN}. Jan, who makes ${brand.name}, joins your company as a member and sees what is in it. Remove Jan any time.`,
+  no: "I'll build it with my own AI"
 });
+const FULL = "Jan's places for today are taken.";
 
 const hi = (name: string | null) => {
   const first = String(name || "").trim().split(/\s+/)[0].slice(0, 40);
@@ -108,19 +111,21 @@ const building = async (db: D1Database, userId: string) =>
 export const START_BUILD: StartDraftHooks = {
   // English only until the texts are approved and translated: nobody agrees
   // to this in a language they didn't choose
-  async box(env, { lang, brand, userId }) {
+  async offer(env, { lang, brand, userId }) {
     const max = perDay(env);
     if (!max || lang !== "en" || !(await builderId(env.DB)) || (userId && !(await isNew(env.DB, userId)))) return null;
     const taken = await env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(new Date().toISOString().slice(0, 10), PLACES).first<{ n: number }>();
-    return Number(taken?.n ?? 0) < max ? { ...boxText(brand), ticked: true } : null;
+    return Number(taken?.n ?? 0) < max ? offerText(brand) : null;
   },
+
+  gone: `${FULL} Your own AI can build it now.`,
 
   agree: () => `By continuing you agree to the <a href="/terms">Terms</a> and the <a href="/privacy">Privacy policy</a>.`,
 
   async start(env, ctx, user, answer, { brand, build }) {
-    // Once per person (two tabs); it also remembers the tick for panel()
+    // Once per person (two tabs); it also remembers the choice for panel()
     if (!build || !(await reserveDailyLimit(env.DB, `${PLACES}:${user.id}`, 1))) return;
-    // Checked again: the tick can be days old. Then one of today's places
+    // Checked again: the choice can be days old. Then one of today's places
     const jan = perDay(env) ? await builderId(env.DB) : null;
     if (!jan || jan === user.id || !(await isNew(env.DB, user.id)) || !(await reserveDailyLimit(env.DB, PLACES, perDay(env)))) return;
     const made = await createCompanyRecord(env, user, answer.method === "idea" ? "describe" : answer.method, answer.text || undefined, brand.id === DEFAULT_BRAND.id ? undefined : brand.id);
@@ -134,9 +139,10 @@ export const START_BUILD: StartDraftHooks = {
   async panel(env, userId, { step }) {
     if (step !== "ai") return null;
     if (!(await building(env.DB, userId))) {
-      // Ticked, and no place any more
+      // Chosen, and not possible any more
       const missed = await env.DB.prepare(`SELECT 1 AS x FROM daily_cap WHERE kind = ?1 AND NOT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?2)`).bind(`${PLACES}:${userId}`, userId).first();
-      return missed ? { html: `<p class="note"><strong>Jan can't build yours today.</strong> Jan didn't join, and no company was made. Connect your AI now: it builds your first version with you.</p>` } : null;
+      if (!missed) return null;
+      return { html: `<p class="note"><strong>${(await isNew(env.DB, userId)) ? FULL : "Jan builds for new accounts only."}</strong> Jan didn't join, and no company was made. Connect your AI now: it builds your first version with you.</p>` };
     }
     return { html: `<p class="note"><strong>Jan is building your first version.</strong> You get an email when it's ready, ${WHEN}. You can connect your AI now.</p>` };
   },
