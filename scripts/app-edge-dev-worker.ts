@@ -179,8 +179,8 @@ export class EdgeDevDO extends DurableObject<Env> {
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean) {
     return this.apps.registerObject(app, env, cls, name, incarnation, internal);
   }
-  appObjectLease(app: string, env: AppEnv, cls: string, name: string) {
-    return this.apps.objectLease(app, env, cls, name);
+  appObjectLease(app: string, env: AppEnv, cls: string, name: string, alarm = false) {
+    return this.apps.objectLease(app, env, cls, name, Date.now(), alarm);
   }
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number) {
     this.apps.noteObjectSize(app, env, cls, name, bytes);

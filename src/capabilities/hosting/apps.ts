@@ -2294,12 +2294,17 @@ export class CompanyApps {
   /** Objects busy now: app:env:cls:name -> until when (ms) */
   private leases = new Map<string, number>();
   busyObjectsMax = BUSY_OBJECTS_MAX;
+  /** When the last refused alarm comes back (ms) */
+  private alarmTurn = 0;
 
   /** An AppHost's object is busy: a place among the company's busy
    *  objects (BUSY_OBJECTS_MAX), for BUSY_LEASE_MS; `free`: how many places
    *  are left after it (a queue grows only while enough are, app-runtime.ts
-   *  QUEUE_LIMITS.leaseReserve). */
-  objectLease(name: string, env: AppEnv, cls: string, objName: string, now = Date.now()): { ok: true; ms: number; free: number } | { error: string } {
+   *  QUEUE_LIMITS.leaseReserve). A refused alarm gets its turn (retryMs):
+   *  they come back one after another, as fast as places come free. All of
+   *  them every minute would be thousands of calls a second with 250,000
+   *  objects, which nothing meters. */
+  objectLease(name: string, env: AppEnv, cls: string, objName: string, now = Date.now(), alarm = false): { ok: true; ms: number; free: number } | { error: string; retryMs?: number } {
     const key = `${name}:${env}:${cls}:${objName}`;
     const held = this.leases.get(key);
     let busy = 0;
@@ -2308,7 +2313,10 @@ export class CompanyApps {
       else if (k !== key) busy++;
     }
     if ((held === undefined || held <= now) && busy >= this.busyObjectsMax) {
-      return { error: `This company has ${this.busyObjectsMax} Durable Objects busy at once, the most: try again in a few seconds.` };
+      const error = `This company has ${this.busyObjectsMax} Durable Objects busy at once, the most: try again in a few seconds.`;
+      if (!alarm) return { error };
+      this.alarmTurn = Math.max(now + 60_000, this.alarmTurn + BUSY_LEASE_MS / this.busyObjectsMax);
+      return { error, retryMs: this.alarmTurn - now };
     }
     this.leases.set(key, now + BUSY_LEASE_MS);
     return { ok: true, ms: BUSY_LEASE_MS, free: Math.max(0, this.busyObjectsMax - busy - 1) };

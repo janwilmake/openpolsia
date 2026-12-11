@@ -1094,6 +1094,17 @@ await test("busy objects: past the company's limit a new busy object gets a 503 
     await assert.rejects(roomHost.call(room, "join", ["x"]), /busy at once/);
     const main = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
     assert.equal((await main.fetch(withSpec(new Request("https://objs--acme.openpolsia.app/x"), spec))).status, 200, "the busy one goes on");
+    // Its alarm waits its turn: behind the others that were refused
+    t.c.apps.busyObjectsMax = 200;
+    await roomHost.call(room, "join", ["x"]);
+    t.c.apps.busyObjectsMax = 1;
+    for (let i = 0; i < 100; i++) t.c.apps.objectLease("objs", "preview", "Room", "w" + i, Date.now(), true);
+    const r9 = t.c.hosts.hosts.get("c1:objs:preview:Room:r9") as any;
+    r9.leaseUntil = 0;
+    (t.c.apps as any).leases.delete("objs:preview:Room:r9");
+    await r9.alarm({ retryCount: 0 });
+    const at = Number(await t.c.hosts.storages.get("c1:objs:preview:Room:r9").getAlarm()) - Date.now();
+    assert.ok(at > 60_000 + 99 * 5000 && at <= 60_000 + 101 * 5000, String(at));
   } finally {
     t.c.cleanup();
   }
