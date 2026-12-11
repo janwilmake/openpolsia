@@ -1,0 +1,387 @@
+// Connected hostnames behind Cloudflare's proxy (src/capabilities/domains/
+// domain-reach.ts): public DNS shows only Cloudflare's addresses then. In a
+// zone of our own the record is read and, when it is a CNAME to us, set to
+// DNS only once nothing is interrupted by it; no email, no release. Real
+// problems keep their emails. Nothing live: Cloudflare, DNS-over-HTTPS and
+// Resend are faked; Node's SQLite stands in for D1, every migration applied.
+// Run: npm run check:domain-proxy (scripts/check.mjs bundles it).
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { checkDomainForAi, checkPendingDomains, domainStatus } from "../src/capabilities/domains/domain-setup";
+import { copyDns } from "../src/capabilities/domains/domain-admin";
+import { EDGE_SCRIPT } from "../src/capabilities/domains/edge-forward";
+import { getDomainByHostname, releaseDomain } from "../src/capabilities/domains/domains";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    reset();
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+const DAY = 86_400_000;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+const US = "fallback.openpolsia.com";
+
+// ---------- D1 on Node's SQLite ----------
+
+function fakeD1(db: DatabaseSync) {
+  const val = (x: any) => (x === undefined ? null : typeof x === "boolean" ? (x ? 1 : 0) : x);
+  const stmt = (sql: string, args: any[] = []): any => ({
+    bind: (...a: any[]) => stmt(sql, a.map(val)),
+    first: async () => {
+      const r = db.prepare(sql).get(...args) as any;
+      return r ? { ...r } : null;
+    },
+    all: async () => ({ results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })) }),
+    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } }),
+    runNow: () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } })
+  });
+  return { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => list.map((s) => s.runNow()) } as unknown as D1Database;
+}
+
+// ---------- The outside world, faked ----------
+
+interface Rec {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+  proxied?: boolean;
+}
+interface Zone {
+  id: string;
+  name: string;
+  token: string;
+  status: string;
+  dns: Rec[];
+  routes: { id: string; pattern: string; script?: string }[];
+}
+let db: DatabaseSync;
+let env: any;
+let zones: Zone[];
+/** Cloudflare for SaaS: our custom hostnames */
+let hostnames: Map<string, { hostname: string; status: string; ssl: string }>;
+let calls: string[];
+let mails: { to: string; subject: string; text: string }[];
+/** Cloudflare's answers for our zones fail */
+let zonesDown: boolean;
+let n = 0;
+
+function reset() {
+  db = new DatabaseSync(":memory:");
+  const dir = join(ROOT, "migrations");
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join(dir, f), "utf8"));
+  const t = ago(30 * DAY);
+  db.exec(`
+    INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES
+      ('u1', 'Ada', 'ada@acme-co.com', 1, '${t}', '${t}'), ('u2', 'Bob', 'bob@other-co.com', 1, '${t}', '${t}');
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES
+      ('c1', 'u1', 'Acme', 'acme', 'manual', '${t}', 1), ('c1b', 'u1', 'Acme Two', 'acme-two', 'manual', '${t}', 1), ('c2', 'u2', 'Other', 'other', 'manual', '${t}', 1);
+  `);
+  env = {
+    DB: fakeD1(db),
+    BETTER_AUTH_URL: "https://openpolsia.com",
+    BETTER_AUTH_SECRET: "test-auth-secret",
+    RESEND_API_KEY: "re_test",
+    ADMIN_EMAILS: "admin@platform-co.com",
+    CF_SAAS_TOKEN: "saas",
+    CF_ZONE_ID: "z_saas",
+    CF_REGISTRAR_ACCOUNT_ID: "acc_reg",
+    CF_REGISTRAR_TOKEN: "tok_reg",
+    CF_EDGE_PLATFORM_ACCOUNT_ID: "acc_plat",
+    CF_EDGE_PLATFORM_TOKEN: "tok_plat"
+  };
+  zones = [];
+  hostnames = new Map();
+  calls = [];
+  mails = [];
+  zonesDown = false;
+}
+
+const ok = (result: unknown) => Response.json({ success: true, errors: [], result, result_info: { total_pages: 1 } });
+const err = (status: number, message: string) => Response.json({ success: false, errors: [{ code: 1000, message }] }, { status });
+
+/** What public DNS shows of the fake zones: proxied names only Cloudflare's addresses */
+function dns(name: string, type: string): { name: string; type: number; data: string }[] {
+  if (name === US) return type === "A" ? [{ name, type: 1, data: "104.18.0.1" }] : [];
+  const zone = zones.find((z) => name === z.name || name.endsWith("." + z.name));
+  if (!zone) return [];
+  if (type === "NS") return name === zone.name ? [{ name, type: 2, data: "ada.ns.cloudflare.com." }] : [];
+  const r = zone.dns.find((x) => x.name === name && (x.type === type || x.type === "CNAME"));
+  if (!r) return [];
+  if (r.proxied) return type === "A" ? [{ name, type: 1, data: "172.67.1.1" }] : [];
+  if (r.type !== "CNAME") return [{ name, type: 1, data: r.content }];
+  return [{ name, type: 5, data: r.content + "." }, ...(type === "A" ? dns(r.content, "A") : [])];
+}
+
+const view = (id: string) => {
+  const h = hostnames.get(id)!;
+  return { id, hostname: h.hostname, status: h.status, ssl: { status: h.ssl, method: "txt" } };
+};
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const req = new Request(input as any, init);
+  const u = new URL(req.url);
+  if (u.hostname === "cloudflare-dns.com" || u.hostname === "dns.google") return Response.json({ Status: 0, Answer: dns(u.searchParams.get("name")!, u.searchParams.get("type")!) });
+  if (u.hostname === "api.resend.com") {
+    const b = (await req.json()) as any;
+    mails.push({ to: String(b.to), subject: b.subject, text: b.text || b.html || "" });
+    return Response.json({ id: "m" + ++n });
+  }
+  if (u.hostname !== "api.cloudflare.com") throw new Error("unexpected fetch: " + u.hostname);
+  const path = u.pathname.replace("/client/v4", "");
+  const token = (req.headers.get("authorization") || "").replace("Bearer ", "");
+  const body = req.method === "POST" || req.method === "PATCH" ? ((await req.json()) as any) : undefined;
+  calls.push(`${req.method} ${path}${body ? " " + JSON.stringify(body) : ""}`);
+  let m = path.match(/^\/zones\/z_saas\/custom_hostnames(?:\/([^/]+))?$/);
+  if (m) {
+    if (req.method === "POST") {
+      const id = `ch_${++n}`;
+      hostnames.set(id, { hostname: body.hostname, status: "pending", ssl: "initializing" });
+      return ok(view(id));
+    }
+    if (!hostnames.has(m[1])) return err(404, "not found");
+    if (req.method === "DELETE") {
+      hostnames.delete(m[1]);
+      return ok({ id: m[1] });
+    }
+    return ok(view(m[1]));
+  }
+  if (path === "/zones") return ok(zones.filter((z) => z.name === u.searchParams.get("name") && z.token === token).map((z) => ({ id: z.id, name: z.name, status: z.status })));
+  m = path.match(/^\/zones\/([^/]+)(?:\/(dns_records|workers\/routes)(?:\/([^/]+))?)?$/);
+  const z = m && zones.find((x) => x.id === m![1] && x.token === token);
+  if (!m || !z) return err(404, "no such zone for this token");
+  if (zonesDown) return err(500, "down");
+  if (!m[2]) return ok({ id: z.id, name: z.name, status: z.status });
+  const list: any[] = m[2] === "dns_records" ? z.dns : z.routes;
+  if (req.method === "POST") {
+    const r = { id: `new_${++n}`, ...body };
+    list.push(r);
+    return ok(r);
+  }
+  if (!m[3]) return ok(m[2] === "dns_records" && u.searchParams.get("name") ? list.filter((r) => r.name === u.searchParams.get("name")) : list);
+  const r = list.find((x) => x.id === m![3]);
+  if (!r) return err(404, "no such record");
+  if (req.method === "PATCH") Object.assign(r, body);
+  if (req.method === "DELETE") list.splice(list.indexOf(r), 1);
+  return ok(r);
+}) as typeof fetch;
+
+// ---------- Setting things up ----------
+
+const cname = (name: string, proxied = true, content = US): Rec => ({ id: `rec_${++n}`, type: "CNAME", name, content, proxied });
+/** A zone in our registrar account (owner: its company), or a founder's own */
+function zoneOf(name: string, recs: Rec[], o: { owner?: string | null; status?: string } = {}): Zone {
+  const z: Zone = { id: "z_" + name, name, token: o.owner === null ? "theirs" : "tok_reg", status: o.status || "active", dns: recs, routes: [] };
+  zones.push(z);
+  const company = o.owner === undefined ? "c1" : o.owner;
+  if (company) {
+    const t = ago(20 * DAY);
+    db.prepare(
+      `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, zone_id, imported_at, created_at, updated_at)
+       VALUES (?, ?, ?, (SELECT user_id FROM "company" WHERE id = ?), 'site', 1, 'registered', 0, 1000, 1000, 1100, '{}', ?, ?, ?, ?, ?)`
+    ).run("dr_" + name, name, company, company, t, z.id, t, t, t);
+  }
+  return z;
+}
+/** A connected address as the bug left it: a move that never saw its record */
+function connected(hostname: string, o: { days?: number; cf?: [string, string]; live?: boolean; warnedDaysAgo?: number; company?: string } = {}) {
+  const [status, ssl] = o.cf || ["active", "active"];
+  const id = `ch_${++n}`;
+  hostnames.set(id, { hostname, status, ssl });
+  const t = ago((o.days ?? 3) * DAY);
+  db.prepare(
+    `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, verification, active_at, live_emailed_at, move, zone, provider, expiry_warned_at, stuck_emailed_at, created_at, updated_at)
+     VALUES (?, ?, 'site', 'production', 'ownership-token', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'cloudflare', ?, ?, ?, ?)`
+  ).run(
+    hostname, o.company || "c1", t, id, o.live ? status : "pending", ssl, JSON.stringify({ cf_status: status, ssl_method: "txt" }), o.live ? t : null, o.live ? t : null, o.live ? "done" : "waiting",
+    hostname.split(".").slice(-2).join("."), o.warnedDaysAgo ? ago(o.warnedDaysAgo * DAY) : null, o.warnedDaysAgo ? ago(o.warnedDaysAgo * DAY) : null, t, ago(2 * 3600_000)
+  );
+  return id;
+}
+const row = (h: string) => db.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).get(h) as any;
+const alias = (h: string) => db.prepare(`SELECT * FROM domain_alias WHERE hostname = ?`).get(h) as any;
+const founderMails = () => mails.filter((m) => m.to.includes("ada@"));
+const dnsWrites = () => calls.filter((c) => /^(PATCH|POST|DELETE) .*dns_records/.test(c));
+
+// ---------- A zone of ours ----------
+
+await test("our zone, a proxied CNAME to us: set to DNS only by the cron, the move completes, live; no stuck email", async () => {
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com"), { id: "mx", type: "MX", name: "bakery-one.com", content: "mx.mail-co.com" }, cname("shop.bakery-one.com", true, "shops.other-co.com")]);
+  connected("www.bakery-one.com");
+  await checkPendingDomains(env);
+  assert.equal(z.dns[0].proxied, false);
+  assert.equal(z.dns[2].proxied, true, "another record is left alone");
+  assert.equal(dnsWrites().length, 1);
+  assert.equal(dnsWrites()[0].endsWith('{"proxied":false}'), true, "only the proxy changes");
+  const r = row("www.bakery-one.com");
+  assert.deepEqual([r.move, r.status, r.ssl_status, !!r.active_at], ["done", "active", "active", true]);
+  assert.deepEqual(founderMails().map((m) => m.subject), ["www.bakery-one.com is live"]);
+  await checkPendingDomains(env);
+  assert.equal(dnsWrites().length, 1, "nothing left to do");
+});
+
+await test("already warned 8 days ago: healed, not released", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+  connected("www.bakery-one.com", { days: 15, warnedDaysAgo: 8 });
+  await checkPendingDomains(env);
+  assert.equal(isLiveRow("www.bakery-one.com"), true);
+  assert.ok(!mails.some((m) => /removed|isn't connected/.test(m.subject)));
+});
+function isLiveRow(h: string) {
+  const r = row(h);
+  return !!r && r.status === "active" && r.ssl_status === "active" && !!r.active_at;
+}
+
+await test("the certificate isn't ready: the proxy stays on (visitors use its certificate) until it is; no email meanwhile", async () => {
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+  const id = connected("www.bakery-one.com", { days: 8, cf: ["active", "pending_validation"] });
+  await checkPendingDomains(env);
+  assert.equal(z.dns[0].proxied, true);
+  assert.equal(founderMails().length, 0);
+  assert.equal(row("www.bakery-one.com").expiry_warned_at, null);
+  assert.equal(mails.filter((m) => m.to.includes("admin@")).length, 1, "a week: the admins look");
+  await checkPendingDomains(env);
+  assert.equal(mails.length, 1, "once a day");
+  hostnames.get(id)!.ssl = "active";
+  await checkPendingDomains(env);
+  assert.equal(isLiveRow("www.bakery-one.com"), true);
+  await checkPendingDomains(env);
+  await liveRecheck("www.bakery-one.com");
+  assert.equal(z.dns[0].proxied, false);
+});
+async function liveRecheck(h: string) {
+  db.prepare(`UPDATE custom_domain SET updated_at = ? WHERE hostname = ?`).run(ago(2 * 3600_000), h);
+  db.prepare(`UPDATE domain_alias SET updated_at = ? WHERE hostname = ?`).run(ago(2 * 3600_000), h);
+  await checkPendingDomains(env);
+}
+
+await test("Cloudflare doesn't answer for our zone: no email, no warning, no release", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+  connected("www.bakery-one.com", { days: 15, warnedDaysAgo: 8 });
+  zoneOf("bakery-two.com", [cname("www.bakery-two.com")]);
+  connected("www.bakery-two.com");
+  zonesDown = true;
+  await checkPendingDomains(env);
+  assert.ok(row("www.bakery-one.com"));
+  assert.equal(founderMails().length, 0);
+  const s = await domainStatus(env, (await getDomainByHostname(env, "www.bakery-two.com")) as any);
+  assert.doesNotMatch(JSON.stringify(s!.diagnosis), /orange|grey/);
+});
+
+await test("live and proxied in our zone: set to DNS only by the hourly recheck; marked moved: recovers without a lapse email", async () => {
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com"), cname("app.bakery-one.com")]);
+  connected("www.bakery-one.com", { live: true });
+  const moved = connected("app.bakery-one.com", { live: true, cf: ["moved", "active"] });
+  await checkPendingDomains(env);
+  assert.deepEqual(z.dns.map((r) => r.proxied), [false, false]);
+  assert.ok(calls.some((c) => c.startsWith(`PATCH /zones/z_saas/custom_hostnames/${moved}`)), "asked to check again");
+  hostnames.get(moved)!.status = "active";
+  await liveRecheck("app.bakery-one.com");
+  assert.equal(isLiveRow("app.bakery-one.com"), true);
+  assert.equal(founderMails().length, 0);
+});
+
+await test("a bare domain (domain_alias) proxied in our zone: connected, live, never dropped after 7 days", async () => {
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com", false), cname("bakery-one.com")]);
+  connected("www.bakery-one.com", { live: true });
+  const add = (age: number) =>
+    db.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, created_at, updated_at) VALUES ('bakery-one.com', 'www.bakery-one.com', 'c1', ?, ?, ?)`).run(ago(DAY), ago(age * DAY), ago(DAY));
+  add(8);
+  await checkPendingDomains(env);
+  const a = alias("bakery-one.com");
+  assert.ok(a?.cf_id, "not released; its hostname made");
+  assert.equal(z.dns[1].proxied, false);
+  Object.assign(hostnames.get(a.cf_id)!, { status: "active", ssl: "active" });
+  await liveRecheck("bakery-one.com");
+  assert.ok(alias("bakery-one.com").active_at);
+});
+
+await test('a catch-all: its "*" stays proxied; the hostname\'s own record goes to DNS only and its route without a worker goes', async () => {
+  const z = zoneOf("bakery-one.com", [cname("*.bakery-one.com"), cname("www.bakery-one.com"), cname("api.bakery-one.com", true, "api.other-co.com")]);
+  z.routes = [{ id: "r1", pattern: "*.bakery-one.com/*", script: EDGE_SCRIPT }, { id: "r2", pattern: "www.bakery-one.com/*" }, { id: "r3", pattern: "api.bakery-one.com/*" }];
+  db.prepare(
+    `INSERT INTO domain_catchall (zone, company_id, app_name, env, account, zone_id, route_id, skip_routes, dns_proxied_id, state, synced_at, created_at, updated_at)
+     VALUES ('bakery-one.com', 'c1', 'site', 'production', 'registrar', ?, 'r1', ?, ?, 'live', ?, ?, ?)`
+  ).run(z.id, JSON.stringify({ "www.bakery-one.com": "r2", "api.bakery-one.com": "r3" }), z.dns[0].id, ago(0), ago(DAY), ago(DAY));
+  connected("www.bakery-one.com");
+  await checkPendingDomains(env);
+  assert.deepEqual(z.dns.map((r) => r.proxied), [true, false, true]);
+  assert.deepEqual(z.routes.map((r) => r.id), ["r1", "r3"]);
+});
+
+await test("not ours to touch: another account's zone, a zone whose nameservers aren't in use, an unproven hostname", async () => {
+  const a = zoneOf("bakery-one.com", [cname("www.bakery-one.com")], { owner: "c2" });
+  connected("www.bakery-one.com");
+  const b = zoneOf("bakery-two.com", [cname("www.bakery-two.com")], { status: "pending" });
+  connected("www.bakery-two.com");
+  const c = zoneOf("bakery-three.com", [cname("www.bakery-three.com")]);
+  connected("www.bakery-three.com");
+  db.exec(`UPDATE custom_domain SET verified_at = NULL, cf_id = NULL WHERE hostname = 'www.bakery-three.com'`);
+  await checkPendingDomains(env);
+  assert.deepEqual([a, b, c].map((z) => z.dns[0].proxied), [true, true, true]);
+  // Another company of the same owner may be on it
+  const d = zoneOf("bakery-four.com", [cname("www.bakery-four.com")], { owner: "c1b" });
+  connected("www.bakery-four.com");
+  await checkPendingDomains(env);
+  assert.equal(d.dns[0].proxied, false);
+});
+
+await test("a real problem keeps its emails and its release: no record, a proxied one to another site, a founder's own zone", async () => {
+  zoneOf("bakery-one.com", []);
+  connected("www.bakery-one.com");
+  const z = zoneOf("bakery-two.com", [cname("www.bakery-two.com", true, "sites.other-co.com")]);
+  connected("www.bakery-two.com", { days: 15, warnedDaysAgo: 8 });
+  zoneOf("bakery-three.com", [cname("www.bakery-three.com", false, "sites.other-co.com")], { owner: null });
+  connected("www.bakery-three.com", { days: 8 });
+  await checkPendingDomains(env);
+  assert.deepEqual(founderMails().map((m) => m.subject).sort(), ["We removed www.bakery-two.com from Acme", "www.bakery-one.com: one step left", "www.bakery-three.com isn't connected yet"]);
+  assert.equal(row("www.bakery-two.com"), undefined);
+  assert.equal(z.dns[0].proxied, true, "not our record: left alone");
+});
+
+await test("what a release does: Cloudflare's hostname goes and our worker answers 404 on the address", async () => {
+  const id = connected("www.bakery-one.com");
+  await releaseDomain(env, row("www.bakery-one.com"), true);
+  assert.equal(hostnames.has(id), false);
+  const r = await worker.fetch(new Request("https://www.bakery-one.com/"), env, { waitUntil() {}, passThroughOnException() {} } as any);
+  assert.equal(r.status, 404);
+});
+
+await test("the AI's checkDomain doesn't ask for a record change either", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
+  connected("www.bakery-one.com", { cf: ["active", "pending_validation"] });
+  const out = JSON.stringify(await checkDomainForAi(env.DB, "c1", "site", "production", env));
+  assert.match(out, /The record for www\.bakery-one\.com is right/);
+  assert.doesNotMatch(out, /orange/);
+  assert.doesNotMatch(JSON.stringify(await checkDomainForAi(env.DB, "c1")), /orange/);
+});
+
+// ---------- The DNS copy ----------
+
+await test('copy-dns: CNAMEs to us arrive as DNS only, the rest as it was; "*" stays proxied only with a catch-all', async () => {
+  for (const catchall of [false, true]) {
+    reset();
+    const source: Zone = { id: "z_src", name: "bakery-one.com", token: "source-token-0123456789abcdef0123456789", status: "active", routes: [], dns: [cname("www.bakery-one.com"), cname("*.bakery-one.com"), cname("shop.bakery-one.com", true, "shops.other-co.com")] };
+    const z = zoneOf("bakery-one.com", []);
+    zones.push(source);
+    if (catchall) db.prepare(`INSERT INTO domain_catchall (zone, company_id, app_name, env, account, zone_id, state, created_at, updated_at) VALUES ('bakery-one.com', 'c1', 'site', 'production', 'registrar', ?, 'live', ?, ?)`).run(z.id, ago(0), ago(0));
+    const r = (await copyDns(env, { domain: "bakery-one.com", sourceToken: source.token, apply: true })) as any;
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(z.dns.map((x) => [x.name, !!x.proxied]), [["www.bakery-one.com", false], ["*.bakery-one.com", catchall], ["shop.bakery-one.com", true]]);
+  }
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

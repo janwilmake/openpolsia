@@ -444,6 +444,10 @@ export interface Check {
   fix?: string;
 }
 
+/** A name that shows only Cloudflare's addresses: "us" (we looked, it
+ *  reaches us) or "unknown" (we couldn't look); see domain-reach.ts */
+export type Proxied = "us" | "unknown" | null;
+
 export interface Diagnosis {
   stage: Stage;
   /** One line for the founder (and the AI) */
@@ -455,6 +459,9 @@ export interface Diagnosis {
   /** A move without downtime (domain-move.ts): which of step 1's records
    *  DNS showed (fqdn -> seen) */
   moveSeen?: Record<string, boolean>;
+  /** DNS shows only Cloudflare's proxy for the website address: what we
+   *  found behind it */
+  proxied?: Proxied;
 }
 
 const CF_V4 = [
@@ -498,6 +505,14 @@ function show(list: string[]): string {
   return list.slice(0, 3).join(", ") + (list.length > 3 ? ", ..." : "");
 }
 
+/** Public DNS shows only Cloudflare's own addresses for this name: its
+ *  record is proxied (orange cloud), so DNS can't say whether it reaches us. */
+export function behindProxy(n: NameDns | null, snap: Pick<DnsSnapshot, "ours">, provider: ProviderKey): boolean {
+  if (!n || provider !== "cloudflare" || n.servfail || n.cname || reachesUs(n, snap.ours)) return false;
+  const all = [...n.a, ...n.aaaa];
+  return all.length > 0 && all.every(isCloudflareIp);
+}
+
 /** Check the record for one name (the website address, or the bare domain). */
 function checkName(
   hostname: string,
@@ -505,7 +520,8 @@ function checkName(
   snap: DnsSnapshot,
   provider: Provider,
   isApex: boolean,
-  doubled: NameDns | null
+  doubled: NameDns | null,
+  proxied: Proxied = null
 ): Check {
   const title = `${hostname} record`;
   const need = isApex
@@ -546,7 +562,11 @@ function checkName(
   }
   if (n.a.length || n.aaaa.length) {
     const all = [...n.a, ...n.aaaa];
-    if (provider.key === "cloudflare" && all.every(isCloudflareIp)) {
+    if (behindProxy(n, snap, provider.key)) {
+      if (proxied === "us") return { ok: true, title };
+      if (proxied === "unknown") {
+        return { ok: false, title, weSee: `We couldn't check the record for ${hostname} just now.`, fix: "Nothing to do: we check again within 15 minutes." };
+      }
       return {
         ok: false,
         title,
@@ -612,6 +632,9 @@ export function diagnose(opts: {
   cfErrors?: string[];
   /** The bare domain is part of the setup (an alias hostname exists) */
   apexHostname?: string | null;
+  /** What is behind Cloudflare's proxy, for a name that is (behindProxy) */
+  proxied?: Proxied;
+  apexProxied?: Proxied;
 }): Diagnosis {
   const { hostname, snap } = opts;
   const provider = PROVIDERS[opts.provider] || PROVIDERS.other;
@@ -628,7 +651,7 @@ export function diagnose(opts: {
       fix: "Check the spelling. If you bought the domain just now, wait an hour and we'll check again.",
     });
   }
-  const hostCheck = snap.zoneFound ? checkName(hostname, snap.host, snap, provider, hostname === snap.zone, snap.doubled) : null;
+  const hostCheck = snap.zoneFound ? checkName(hostname, snap.host, snap, provider, hostname === snap.zone, snap.doubled, opts.proxied) : null;
   if (hostCheck) checks.push(hostCheck);
   if (snap.txtFound === false) {
     checks.push({
@@ -656,7 +679,7 @@ export function diagnose(opts: {
 
   let apex: Diagnosis["apex"] = null;
   if (opts.apexHostname && snap.apex) {
-    const c = checkName(opts.apexHostname, snap.apex, snap, provider, true, null);
+    const c = checkName(opts.apexHostname, snap.apex, snap, provider, true, null, opts.apexProxied);
     if (c.ok && snap.apexTxtFound === false) {
       apex = {
         hostname: opts.apexHostname,
@@ -678,10 +701,12 @@ export function diagnose(opts: {
     ? `${hostname} is live.`
     : stage === "ssl"
       ? `The record for ${hostname} is right. Now the secure connection (the padlock) is being set up; this usually takes a few minutes.`
-      : checks.find((c) => !c.ok)?.weSee
+      : opts.proxied === "unknown" && hostCheck
+        ? `${hostCheck.weSee} ${hostCheck.fix}`
+        : checks.find((c) => !c.ok)?.weSee
         ? `Not connected yet. We see: ${checks.find((c) => !c.ok)!.weSee} ${checks.find((c) => !c.ok)!.fix || ""}`.trim()
         : `Looking for your record for ${hostname}.`;
-  return { stage, summary, recordOk, checks, apex };
+  return { stage, summary, recordOk, checks, apex, ...(opts.proxied ? { proxied: opts.proxied } : {}) };
 }
 
 /** The first thing that's wrong, in one line (the dashboard card and the

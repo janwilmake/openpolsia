@@ -129,8 +129,10 @@ async function cf<T>(which: EdgeAccount, token: string, method: string, path: st
     return { ok: false, status: 0, denied: false, error: "Couldn't reach Cloudflare." };
   }
 }
+/** For the records of connected hostnames in our zones (domain-reach.ts) */
+export { cf as edgeCall };
 
-interface DnsRec {
+export interface DnsRec {
   id: string;
   type: string;
   name: string;
