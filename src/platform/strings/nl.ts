@@ -113,6 +113,10 @@ export const nl: Strings = {
     confirm: "Als {email}.",
     signsOut: "Je bent ingelogd als {email}: dat account wordt uitgelogd."
   },
+  routines: {
+    one: "Stel mijn {brand}-routines in om mijn bedrijf op te bouwen.",
+    many: "Stel mijn {brand}-routines in om mijn bedrijf op te bouwen, voor al mijn bedrijven."
+  },
   mail: {
     subject: "Inloggen bij {brand}",
     hi: "Hoi,",

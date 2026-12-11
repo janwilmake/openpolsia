@@ -113,6 +113,10 @@ export const de: Strings = {
     confirm: "Als {email}.",
     signsOut: "Du bist als {email} angemeldet: Dieses Konto wird abgemeldet."
   },
+  routines: {
+    one: "Richte meine {brand}-Routinen ein, um mein Unternehmen aufzubauen.",
+    many: "Richte meine {brand}-Routinen ein, um mein Unternehmen aufzubauen, für alle meine Unternehmen."
+  },
   mail: {
     subject: "Anmelden bei {brand}",
     hi: "Hallo,",

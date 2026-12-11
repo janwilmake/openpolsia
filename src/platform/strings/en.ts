@@ -116,6 +116,11 @@ export const en = {
     confirm: "As {email}.",
     signsOut: "You're signed in as {email}: this signs you out."
   },
+  // What the dashboard's "Set up routines" hands to the founder's AI: theirs to edit
+  routines: {
+    one: "Set up my {brand} routines to build my business.",
+    many: "Set up my {brand} routines to build my business, for all my businesses."
+  },
   mail: {
     subject: "Sign in to {brand}",
     hi: "Hi,",

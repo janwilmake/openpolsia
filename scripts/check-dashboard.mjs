@@ -134,6 +134,18 @@ const check = (name, ok, detail) => {
     html.includes(`href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener"`) &&
       m.dashboardHTML({ email, companies: [] }).includes('href="/start">Get started</a>')
   );
+  {
+    const claude = { ref: "claude", name: "Claude", host: "" };
+    const odd = { ref: null, name: 'Bot"><img src=x>', host: "bot.example" };
+    const on = (clients, companies = [company]) => m.dashboardHTML({ email, companies, routines: { clients, lang: "en", phone: false } });
+    check(
+      "dashboard: Set up routines next to Add to Claude, in the head; not without a company",
+      on([claude]).includes('href="https://claude.ai/new?q=') && on([claude]).indexOf("Set up routines<") < on([claude]).indexOf("Add to Claude</a>") &&
+        on([]).includes('href="/start/ai">Set up routines</a>') && !on([claude], []).includes("Set up routines") && !html.includes("Set up routines")
+    );
+    const menu = on([claude, odd]);
+    check("dashboard: an AI that names itself is text in the menu, without a link", menu.includes("Bot&quot;&gt;&lt;img") && !menu.includes("<img src=x") && !/href="[^"]*bot\.example/.test(menu));
+  }
   check("dashboard: the company's name escaped, its live domain a link", html.includes("Acme &lt;b&gt;") && !html.includes("Acme <b>") && html.includes('href="https://www.acme.test"'));
   const companyHtml = m.companyPageHTML({ email, company });
   const row = html.slice(html.indexOf('<span class="doms">'), html.indexOf("</li>", html.indexOf('<span class="doms">')));

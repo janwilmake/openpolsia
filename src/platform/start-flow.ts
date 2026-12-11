@@ -24,7 +24,8 @@
 // Who is in the flow: start_flow (migration 0118), a row for everyone who
 // reached /start signed in without a company. They are done when an AI is
 // connected (a live mcp_grant), also if they have a company by then. Anyone
-// else with a company gets the dashboard.
+// else with a company gets the dashboard, except at /start/ai and
+// /start/connect while they have no AI connected: they join there.
 //
 // Counted (startFunnel, /admin/metrics): before sign-in, totals per day
 // only (start_count); after it, once per person (start_flow, funnel_event,
@@ -206,7 +207,7 @@ function page(html: string, o: { nonce: string; frameSrc?: string[]; status?: nu
   return new Response(html, { status: o.status ?? 200, headers });
 }
 
-const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") === "?1" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(request.headers.get("user-agent") || "");
+export const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") === "?1" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(request.headers.get("user-agent") || "");
 
 /** /start and its steps, and the two calls its pages make; null for any
  *  other path. POSTs are same-origin only (worker.ts isCrossSiteWrite). */
@@ -266,7 +267,10 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const drop = cookie ? [startCookie(url, null, 0)] : [];
   const noCompany = await hasNoCompany(env.DB, user.id);
   const carried = given && "answer" in given ? given.answer : (cookie?.answer ?? null);
-  if (!flow && (!noCompany || (!carried && !form && (await inATeam(env.DB, user.id))))) return see("/dashboard", drop);
+  // With a company and never in the flow: the dashboard, except to connect
+  // their first AI (the dashboard's "Set up routines" without one)
+  const connecting = (step === "ai" || step === "connect") && !flow && !(await liveGrants(env.DB, user.id)).length;
+  if (!flow && !connecting && (!noCompany || (!carried && !form && (await inATeam(env.DB, user.id))))) return see("/dashboard", drop);
 
   if (given && "error" in given) return askAgain(given.error, given.text);
   if (carried && noCompany) {
@@ -291,7 +295,8 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (form) return see(START_PATH, drop);
 
   const answer = await pendingOnboarding(env.DB, user.id);
-  const answered = !noCompany || !!answer;
+  // Connecting an AI asks no question of someone who only works in others' companies
+  const answered = !noCompany || !!answer || ((step === "ai" || step === "connect" || step === "done") && (await inATeam(env.DB, user.id)));
   const grants = await liveGrants(env.DB, user.id);
   const ai = flow?.ai ?? null;
   if (!step) {

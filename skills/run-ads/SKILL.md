@@ -63,7 +63,7 @@ Videos work on Meta and Snapchat, instead of images (`videos`). Each video is it
 
 ## 5. Every day
 
-Offer a daily check as a scheduled task: setup-routines, prompt "Ads daily", once the first campaign runs. It:
+Offer a daily check as a scheduled task: setup-routines, the ads job of its daily routine, once the first campaign runs. It:
 
 - **reads** `ads` (status and report per campaign), `adBalance`, `getAnalytics` (the ad's ?ref=, 1 and 7 days) and `listCards`;
 - **pauses** a campaign by itself (`ads` "pause": it only stops spend, no card) only on clear waste: it spent at least 2 days of its daily budget with no click, or its landing page doesn't load (`screenshotPage`);

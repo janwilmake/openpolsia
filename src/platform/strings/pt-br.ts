@@ -113,6 +113,10 @@ export const ptBr: Strings = {
     confirm: "Como {email}.",
     signsOut: "Você entrou como {email}: essa conta vai sair."
   },
+  routines: {
+    one: "Configure minhas rotinas do {brand} para fazer meu negócio crescer.",
+    many: "Configure minhas rotinas do {brand} para fazer meu negócio crescer, para todos os meus negócios."
+  },
   mail: {
     subject: "Entrar em {brand}",
     hi: "Olá,",

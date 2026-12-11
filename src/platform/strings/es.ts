@@ -113,6 +113,10 @@ export const es: Strings = {
     confirm: "Como {email}.",
     signsOut: "Has iniciado sesión como {email}: esa sesión se cerrará."
   },
+  routines: {
+    one: "Configura mis rutinas de {brand} para hacer crecer mi negocio.",
+    many: "Configura mis rutinas de {brand} para hacer crecer mi negocio, para todos mis negocios."
+  },
   mail: {
     subject: "Inicia sesión en {brand}",
     hi: "Hola:",
