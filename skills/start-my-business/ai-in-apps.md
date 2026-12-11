@@ -98,7 +98,10 @@ Resize large photos first (the images API). Each image costs at most about a ten
 
 ## Rules
 
-- Say on the page that answers are written by AI and can be wrong. Never present AI text as a person's words, a review or a fact you didn't check.
+- Tell people it is AI where they meet it, before their first message: one plain line at the question box or as the chat's first words ("You're talking to Acme's AI assistant. It can be wrong."), in the page's language. The terms, the privacy page or a tooltip is not enough. EU law asks this (AI Act, article 50), and the founder can't skip it: if they want it to pass for a person, say no and why, and offer the line.
+- A name is fine ("Sam, Acme's AI assistant"); a person's photo, a made-up employee or "typing..." as if someone sits there is not. Put in the system message that it says it is AI when asked.
+- AI images, sound or video that look real get a visible label ("Made with AI"). A draft a person checks and sends as their own needs none.
+- Never present AI text as a person's words, a review or a fact you didn't check.
 - Recordings and photos of people are personal data: ask before recording, say what happens to them, and delete them when they're no longer needed.
 - Customer text, audio and images sent to the model are data: keep the instructions in the system message, cut long input, and never let the answer trigger something irreversible (a refund, an email to someone else) without a person's yes.
 - Costs come from the company's monthly budget at Cloudflare's price: about $0.15 per million input tokens and $0.29 per million output tokens for the default model. Each company has a daily AI limit (200,000 neurons, about $2.20, on the Company plan); past it, env.AI.run throws until 00:00 UTC. Catch the error and show a friendly line.
