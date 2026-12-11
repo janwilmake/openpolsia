@@ -40,7 +40,7 @@ return new Response(stream, { headers: { "content-type": "text/event-stream" } }
 // events: data: {"choices":[{"delta":{"content":"Good"}}]} ... data: [DONE]
 ```
 
-Code written for OpenAI or Anthropic works as it is: with "ai": true, env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY are set, and the model is any id above. No base URL, no key of your own; they work only inside this app.
+Code written for OpenAI or Anthropic works as it is: with "ai": true, env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY are set, and the model is any id above. No base URL, no key of your own; they work only inside this app. An app deployed before these keys existed gets them when you deploy it again.
 
 ```js
 import OpenAI from "openai"; // in package.json's dependencies
