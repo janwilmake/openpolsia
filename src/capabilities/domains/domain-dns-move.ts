@@ -22,7 +22,9 @@
 // Refused: a domain registered here, a zone already in our accounts, DNSSEC
 // on (a DS record: the domain would stop resolving), and records that are
 // Cloudflare's own addresses (the old DNS is proxied by another Cloudflare
-// account: the origin behind it can't be seen, so it can't be copied). Same
+// account: the origin behind it can't be seen, so it can't be copied); a
+// name that shows our fallback's addresses (flattened to it) is copied as a
+// CNAME to it, never as those addresses (Error 1000 in our zone). Same
 // plan rule as an own domain (ELIGIBLE_SQL); 3 moves per company a day (paid: 10x).
 // DNS answers are untrusted text from the internet: checked by shape, only
 // ever written as records of the zone being made.
@@ -241,14 +243,36 @@ async function nsPointAtUs(row: DnsMoveRow): Promise<boolean | null> {
   return r.answers.some((a) => a.type === TYPE_NO.NS && ours.has(host(a.data)));
 }
 
-/** A/AAAA records that are Cloudflare's own addresses (not our fallback's):
- *  another Cloudflare account proxies them, the origin is hidden */
-async function cloudflareProxied(records: CopyRecord[]): Promise<string[]> {
-  const hits = records.filter((r) => (r.type === "A" || r.type === "AAAA") && isCloudflareIp(r.content));
-  if (!hits.length) return [];
+/** Our fallback's own addresses (Cloudflare's), as public DNS shows them */
+async function fallbackAddresses(): Promise<Set<string>> {
   const ours = new Set<string>();
   for (const t of ["A", "AAAA"] as const) for (const a of (await dohFull(CNAME_TARGET, t))?.answers || []) if (a.type === TYPE_NO[t]) ours.add(a.data.toLowerCase());
-  return [...new Set(hits.filter((r) => !ours.has(r.content.toLowerCase())).map((r) => r.name))];
+  return ours;
+}
+
+const isAddress = (r: CopyRecord) => r.type === "A" || r.type === "AAAA";
+
+/** A/AAAA records that are Cloudflare's own addresses (not our fallback's):
+ *  another Cloudflare account proxies them, the origin is hidden */
+function cloudflareProxied(records: CopyRecord[], ours: Set<string>): string[] {
+  return [...new Set(records.filter((r) => isAddress(r) && isCloudflareIp(r.content) && !ours.has(r.content.toLowerCase())).map((r) => r.name))];
+}
+
+/** A name that shows only our fallback's addresses (a flattened CNAME or
+ *  an ALIAS to it at the current DNS) becomes a CNAME to it: copied as
+ *  A/AAAA records, Cloudflare's addresses in a Cloudflare zone answer
+ *  Error 1000 ("DNS points to prohibited IP") and the address's custom
+ *  hostname can't see that it points at us. Not below the zone when the name
+ *  has other records (MX, TXT: a CNAME can't stand next to them; the zone
+ *  itself can, Cloudflare flattens it). */
+export function pointAtFallback(zone: string, records: CopyRecord[], ours: Set<string>): CopyRecord[] {
+  const isOurs = (r: CopyRecord) => isAddress(r) && ours.has(r.content.toLowerCase());
+  const names = [...new Set(records.filter(isOurs).map((r) => r.name))].filter((name) => {
+    const rest = records.filter((r) => r.name === name && !isOurs(r));
+    return !rest.some(isAddress) && !rest.some((r) => r.type === "CNAME") && (name === zone || !rest.length);
+  });
+  if (!names.length) return records;
+  return [...records.filter((r) => !(names.includes(r.name) && isOurs(r))), ...names.map((name): CopyRecord => ({ type: "CNAME", name, content: CNAME_TARGET, ttl: 1, proxied: false }))];
 }
 
 /** setupDomain firmkitDns: start (or show) the move of a domain's DNS. */
@@ -309,7 +333,8 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   // What public DNS shows (the addresses connected here first), before anything is made
   const { results: hosts } = await env.DB.prepare(`SELECT hostname FROM custom_domain WHERE hostname = ?1 OR hostname LIKE ?2`).bind(zone, `%.${zone}`).all<{ hostname: string }>();
   const scan = await scanPublicDns(zone, (hosts || []).map((h) => h.hostname));
-  const proxied = await cloudflareProxied(scan.records);
+  const ours = scan.records.some((r) => isAddress(r) && isCloudflareIp(r.content)) ? await fallbackAddresses() : new Set<string>();
+  const proxied = cloudflareProxied(scan.records, ours);
   if (proxied.length)
     return {
       ok: false,
@@ -342,7 +367,7 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   // is served from it yet)
   const have = await listDns(env, zoneId);
   const haveKeys = new Set((have.ok ? have.result || [] : []).map(keyOf));
-  const add = scan.records.filter((r) => !haveKeys.has(keyOf(r)));
+  const add = pointAtFallback(zone, scan.records, ours).filter((r) => !haveKeys.has(keyOf(r)));
   const { added, failed } = await addRecords(env, zoneId, add);
   await env.DB.prepare(`UPDATE dns_move SET copied = ? WHERE zone = ?`).bind(JSON.stringify(added), zone).run();
   const row = (await getDnsMove(env.DB, zone))!;
