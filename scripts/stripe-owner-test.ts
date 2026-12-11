@@ -1,5 +1,5 @@
 // Checks for the founder's own Stripe account, for all companies only they
-// are in (src/capabilities/payments/stripe-owner.ts, migration 0114): node
+// are in (src/capabilities/payments/stripe-owner.ts, migration 0115): node
 // scripts/check.mjs stripe-owner. D1 on SQLite with every migration and a
 // batch that is one transaction, the real tools, confirm link and webhook,
 // and a fake Stripe that keeps its own accounts, links and checkouts.

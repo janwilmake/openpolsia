@@ -18,7 +18,7 @@
 // of account secrets, secrets.ts, without its override) and never for a
 // client: the owner says so per company, on the first link's confirm page.
 // While it shares, nobody can join and it can't change hands (migration
-// 0114's triggers). All its links together never sell for more than
+// 0115's triggers). All its links together never sell for more than
 // SHARED_LIMIT_CENTS. It ends when its last link is off.
 import { reserveDailyCap } from "../../platform/caps";
 import { accountSecretsFor } from "../../platform/secrets";

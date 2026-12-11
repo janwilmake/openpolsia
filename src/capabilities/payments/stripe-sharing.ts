@@ -2,7 +2,7 @@
 // (stripe-owner.ts), for whoever adds people or hands companies over
 // (members.ts). No imports: members.ts is loaded by almost everything.
 
-/** Before migration 0114 there is none of this. */
+/** Before migration 0115 there is none of this. */
 const missing = (e: unknown) => /no such table: .*stripe_(owner|shared)_/i.test(String((e as Error)?.message ?? e));
 export async function sharedRead<T>(q: () => Promise<T>, none: T): Promise<T> {
   try {
