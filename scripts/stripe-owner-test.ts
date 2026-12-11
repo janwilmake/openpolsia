@@ -166,7 +166,7 @@ async function world() {
     return (dos[id] = { sql });
   };
   const env: any = {
-    DB, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", STRIPE_CONNECT_LIVE_KEY: "sk_live_fake", SHARED_STRIPE: "on",
+    DB, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", STRIPE_CONNECT_LIVE_KEY: "sk_live_fake", SHARED_STRIPE: "on", FEE_RETURNS_FROM: "2026-01-01T00:00:00Z",
     COMPANY_DO: {
       idFromName: (id: string) => id,
       get: (id: string) => ({
@@ -544,6 +544,35 @@ await test("only the confirm link approves: decideCard over MCP can't, and a car
   const full: any = { actions: () => ({ stripe_shared_link: async () => ({ result: "" }), other: async () => ({ result: "" }) }) };
   assert.deepEqual(Object.keys(await mcpFounderDeps(full).actions()), ["other"]);
   assert.match(((await createSharedLink(w.env, { companyId: "c1", ref: "r1", form: new URLSearchParams("a=b").toString() })) as any).error, /can't sell through/);
+});
+
+await test("handed over or deleted: a refund of an old payment still returns OpenPolsia's fee on it and lowers the company's revenue; the new owner sees no event and gets no email, the founder does", async () => {
+  for (const gone of [false, true]) {
+    const w = await world();
+    await w.owner();
+    const l = await made(w, "c1");
+    const paid = { application_fee: "fee_1", application_fee_amount: 100 };
+    await w.event("charge.succeeded", charge(l, "ch_1", 1000, paid));
+    await removeCompanySharing(w.env, "c1");
+    w.main.exec(gone ? `DELETE FROM "company" WHERE id = 'c1'` : `UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+    const events = w.q("SELECT * FROM stripe_event").length;
+    const fee = { id: "fee_1", object: "application_fee", amount: 100, amount_refunded: 0, currency: "eur", charge: "ch_1", account: "acct_owner" };
+    const refund = { id: "re_1", object: "refund", charge: "ch_1", amount: 1000, currency: "eur", status: "succeeded", created: Math.floor(Date.now() / 1000), metadata: {} };
+    const back: string[] = [];
+    w.stripe.fail = (c) => {
+      if (c.path === "/v1/application_fees/fee_1/refunds" && c.method === "POST") return back.push(c.body.get("amount")!), Response.json({ id: "fr_1", object: "fee_refund", amount: 100 });
+      if (c.path === "/v1/application_fees/fee_1/refunds") return Response.json({ object: "list", data: [], has_more: false });
+      if (c.path === "/v1/application_fees/fee_1") return Response.json(fee);
+      if (c.path === "/v1/refunds") return Response.json({ object: "list", data: [refund], has_more: false });
+      if (c.path === "/v1/charges/ch_1") return Response.json(charge(l, "ch_1", 1000, { ...paid, amount_refunded: 1000 }));
+      return null;
+    };
+    assert.equal(await w.event("charge.refunded", charge(l, "ch_1", 1000, { ...paid, amount_refunded: 1000 })), 200);
+    assert.deepEqual(back, ["100"], "the fee goes back");
+    assert.equal(w.q("SELECT refunded FROM stripe_charge WHERE charge_id = 'ch_1'")[0].refunded, gone ? 0 : 1000);
+    assert.equal(w.q("SELECT * FROM stripe_event").length, events);
+    assert.deepEqual(w.emails.map((e) => String(e.to)), ["ada@owner.example"]);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

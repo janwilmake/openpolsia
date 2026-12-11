@@ -1002,15 +1002,19 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   let acct = await env.DB.prepare("SELECT company_id, requirements_due FROM stripe_account WHERE account_id = ? AND mode = ?")
     .bind(event.account, mode)
     .first<{ company_id: string; requirements_due: string | null }>();
-  // A founder's own account (stripe-owner.ts): the company the payment is
-  // tagged with. Money that is no company's here: the founder hears, nobody else
+  // Money on a founder's own account (stripe-owner.ts) that is no company's
+  // here: the founder hears, nobody else. Else the company the payment is
+  // tagged with. Handed over or deleted since: the amounts and OpenPolsia's
+  // fee on a refund go on, the rest of the event is the founder's alone
+  let former: "former" | "gone" | null = null;
   const owner = !acct && mode === "live" ? await ownerAccountById(env.DB, event.account) : null;
   if (owner) {
     try {
       if (event.type === "account.updated" && event.data?.object?.id === event.account) await saveOwnerAccountStatus(env.DB, event.account, event.data.object);
-      const companyId = await sharedEventCompany(env, event.account, event);
-      if (companyId) acct = { company_id: companyId, requirements_due: null };
-      else waitUntil(tellOwner(env, owner, event).catch((e) => console.log("stripe owner not told", String(e).slice(0, 200))));
+      const of = await sharedEventCompany(env, event.account, event);
+      if (of) acct = { company_id: of.company_id, requirements_due: null };
+      if (of && of.whose !== "theirs") former = of.whose;
+      if (!of || former) waitUntil(tellOwner(env, owner, event).catch((e) => console.log("stripe owner not told", String(e).slice(0, 200))));
     } catch (e) {
       console.error("stripe event on a founder's account not placed", event.id, String((e as Error)?.message || e).slice(0, 200));
       return Response.json({ error: "Try again" }, { status: 500 });
@@ -1031,7 +1035,7 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // Revenue (idempotent: amounts only go up to what Stripe says), also for
   // an event seen before; when it fails Stripe sends the event again
   try {
-    await addRevenue(env.DB, company.company_id, mode, event);
+    if (former !== "gone") await addRevenue(env.DB, company.company_id, mode, event);
     // A payment of a checked month that is over changed (a refund, a late
     // capture): the month's fee is checked again (stripe-fee-rebates.ts)
     const o = event.data?.object;
@@ -1069,13 +1073,13 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       if (isTransientStripeError(e)) return Response.json({ error: "Try again" }, { status: 500 });
     }
   }
-  const stored = await env.DB.prepare(
+  const stored = former ? null : await env.DB.prepare(
     "INSERT INTO stripe_event (id, company_id, mode, type, payload, received_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
   )
     .bind(event.id, company.company_id, mode, event.type.slice(0, 100), payload, new Date().toISOString())
     .run();
   // Seen before (Stripe sends again when an answer was lost): done already
-  if (stored.meta?.changes) {
+  if (stored?.meta?.changes) {
     // (Apps take nothing from the founder's own account)
     if (!owner) waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
     // Live refunds and disputes: the founder hears about every one

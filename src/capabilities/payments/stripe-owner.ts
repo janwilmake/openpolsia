@@ -549,39 +549,43 @@ export async function sharedView(env: Env, sql: any, companyId: string): Promise
 // ---------- Events ----------
 
 const ID = /^[A-Za-z0-9_]{3,100}$/;
-/** SQL: row l's company exists and is still the account holder's (after a
- *  handover or a deletion, a refund is the founder's matter) */
-const STILL_THEIRS = `EXISTS (SELECT 1 FROM stripe_owner_account a JOIN "company" c ON c.user_id = a.user_id WHERE a.account_id = l.account_id AND c.id = l.company_id)`;
+/** SQL: whose row l's company is now: the account holder's ('theirs'),
+ *  someone else's after a handover ('former'), or deleted ('gone') */
+const WHOSE = `(SELECT CASE WHEN c.id IS NULL THEN 'gone' WHEN c.user_id = a.user_id THEN 'theirs' ELSE 'former' END FROM stripe_owner_account a LEFT JOIN "company" c ON c.id = l.company_id WHERE a.account_id = l.account_id)`;
+export interface SharedEventCompany {
+  company_id: string;
+  ref: string;
+  whose: "theirs" | "former" | "gone";
+}
+
 /** A charge's company by the tag we put on its payment, checked against the
  *  link it names. */
-async function companyOfTag(db: D1Database, accountId: string, metadata: any): Promise<{ company_id: string; ref: string } | null> {
+async function companyOfTag(db: D1Database, accountId: string, metadata: any): Promise<SharedEventCompany | null> {
   const company = metadata?.openpolsia_company;
   const ref = metadata?.openpolsia_ref;
   if (typeof company !== "string" || typeof ref !== "string") return null;
-  return db.prepare(`SELECT l.company_id, l.ref FROM stripe_shared_link l WHERE l.ref = ? AND l.company_id = ? AND l.account_id = ? AND ${STILL_THEIRS}`).bind(ref, company, accountId).first<{ company_id: string; ref: string }>();
+  return db.prepare(`SELECT l.company_id, l.ref, ${WHOSE} AS whose FROM stripe_shared_link l WHERE l.ref = ? AND l.company_id = ? AND l.account_id = ?`).bind(ref, company, accountId).first<SharedEventCompany>();
 }
 
 /** Whose event on a founder's account this is: by the tag on the object, or
  *  for a refund or dispute by its charge. null: no company's. Throws when
  *  Stripe or the database can't be read (Stripe then sends it again). */
-export async function sharedEventCompany(env: Env, accountId: string, event: any): Promise<string | null> {
+export async function sharedEventCompany(env: Env, accountId: string, event: any): Promise<SharedEventCompany | null> {
   const db = env.DB;
   const o = event?.data?.object;
   if (!o || typeof o !== "object") return null;
   const chargeId = o.object === "charge" ? o.id : typeof o.charge === "string" ? o.charge : null;
-  if (chargeId && ID.test(chargeId)) {
-    const known = await db.prepare(`SELECT l.company_id, ${STILL_THEIRS} AS theirs FROM stripe_shared_charge l WHERE l.charge_id = ? AND l.account_id = ?`).bind(chargeId, accountId).first<{ company_id: string; theirs: number }>();
-    if (known) return known.theirs ? known.company_id : null;
-    const ch = o.object === "charge" ? o : await platformCall(env, "live", "GET", `/v1/charges/${chargeId}`, undefined, { account: accountId });
-    const tag = await companyOfTag(db, accountId, ch?.metadata);
-    if (!tag) return null;
-    await db
-      .prepare(`INSERT INTO stripe_shared_charge (charge_id, payment_intent, company_id, account_id, ref, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(charge_id) DO NOTHING`)
-      .bind(chargeId, typeof ch.payment_intent === "string" ? ch.payment_intent : null, tag.company_id, accountId, tag.ref, new Date().toISOString())
-      .run();
-    return tag.company_id;
-  }
-  return (await companyOfTag(db, accountId, o.metadata))?.company_id ?? null;
+  if (!chargeId || !ID.test(chargeId)) return companyOfTag(db, accountId, o.metadata);
+  const known = await db.prepare(`SELECT l.company_id, l.ref, ${WHOSE} AS whose FROM stripe_shared_charge l WHERE l.charge_id = ? AND l.account_id = ?`).bind(chargeId, accountId).first<SharedEventCompany>();
+  if (known) return known;
+  const ch = o.object === "charge" ? o : await platformCall(env, "live", "GET", `/v1/charges/${chargeId}`, undefined, { account: accountId });
+  const tag = await companyOfTag(db, accountId, ch?.metadata);
+  if (!tag) return null;
+  await db
+    .prepare(`INSERT INTO stripe_shared_charge (charge_id, payment_intent, company_id, account_id, ref, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(charge_id) DO NOTHING`)
+    .bind(chargeId, typeof ch.payment_intent === "string" ? ch.payment_intent : null, tag.company_id, accountId, tag.ref, new Date().toISOString())
+    .run();
+  return tag;
 }
 
 /** Money on the founder's account that is no company's here: they hear
