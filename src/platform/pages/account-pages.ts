@@ -472,7 +472,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
     ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1>${addToClaude(brand)}</div>
 <div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
-<div class="empty"><span class="muted">None yet. Start one in Claude.</span>${addToClaude(brand, true)}<span class="hint">Then ask Claude in a chat or in the Code tab.</span></div>`;
+<div class="empty"><span class="muted">None yet.</span><a class="cta big" href="/start">Get started</a></div>`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
 }
 

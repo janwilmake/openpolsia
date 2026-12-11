@@ -471,5 +471,5 @@ export function sitemapXml(origin: string): string {
 /** /robots.txt of a brand's site: everything but the signed-in and API
  *  paths, and where the sitemap is */
 export function robotsTxt(origin: string): string {
-  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect/\n\nSitemap: ${origin}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect/\nDisallow: /start\n\nSitemap: ${origin}/sitemap.xml\n`;
 }

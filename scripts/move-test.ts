@@ -375,11 +375,9 @@ await test("/dashboard: the website only once deployed (its company_app row, rep
   }
 });
 
-await test("/dashboard with no companies: one line and Add to Claude with the Code tab hint", () => {
+await test("/dashboard with no companies: one line and Get started", () => {
   const html = dashboardHTML({ email: "x@example.com", companies: [] });
-  assert.match(html, /None yet\. Start one in Claude\./);
-  assert.match(html, /class="cta big"[^>]*>.*Add to Claude<\/a>/);
-  assert.match(html, /Then ask Claude in a chat or in the Code tab\./);
+  assert.match(html, /None yet\.<\/span><a class="cta big" href="\/start">Get started<\/a>/);
 });
 
 await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 repos: two D1 reads, every company listed", async () => {
@@ -519,7 +517,7 @@ await test("/mcp in a browser: signed in, the connected agents with Revoke (esca
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.ok(html.includes('value="https://openpolsia.com/mcp"'));
   assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}"`));
-  assert.ok(html.includes(alsoWorksIn()) && mcpHtml.includes(alsoWorksIn()), "the landing page's \"Also works in\" row");
+  assert.ok(html.includes(alsoWorksIn()), "the \"Also works in\" row");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
   assert.match(agentsPageHTML({ email: "x", grants: [] }), /None yet\./);
   // Signed out, or a session that isn't one: the landing page, as before
@@ -795,11 +793,10 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   assert.ok(!/AI credits?/i.test(pricing), "no AI credits");
   assert.ok(!/AI employee|chat with/i.test(pricing), "no company AI");
   assert.ok(!pricing.includes('href="/dashboard">Start'), "no trial button on the dashboard");
-  // The landing page and pricing: the same GitHub pill in the menu
+  // Pricing: the GitHub pill in the menu (the landing page: Source in its footer)
   const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
-  assert.ok(pill(mcpHtml)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(mcpHtml)!.includes('id="gh-stars"'));
-  assert.equal(pill(pricing), pill(mcpHtml));
-  for (const html of [mcpHtml, pricing]) assert.ok(html.includes('fetch("/api/github-stars")'));
+  assert.ok(pill(pricing)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(pricing)!.includes('id="gh-stars"'));
+  assert.ok(pricing.includes('fetch("/api/github-stars")') && mcpHtml.includes('<a href="https://github.com/janwilmake/openpolsia">Source</a>'));
 });
 
 await test("/about: gone, a 301 to the landing page", async () => {
@@ -1536,7 +1533,7 @@ await test("OAuth-only sign-up (an MCP client, no landing page): the client is t
 
 const FK = "https://firmkit.ai";
 
-await test("Firmkit: firmkit.ai serves the landing page in Firmkit (its Add to Claude link to firmkit.ai/mcp, the same logo and GitHub pill); openpolsia.com's byte for byte as before", async () => {
+await test("Firmkit: firmkit.ai serves the landing page in Firmkit (the same logo); openpolsia.com's byte for byte as before", async () => {
   for (const path of ["/", "/mcp"]) {
     const res = await call(FK + path, { headers: { accept: "text/html" } });
     assert.equal(res.status, 200, path);
@@ -1544,8 +1541,8 @@ await test("Firmkit: firmkit.ai serves the landing page in Firmkit (its Add to C
     assert.equal(html, brandText(mcpHtml, BRANDS.firmkit), path);
     assert.doesNotMatch(html, /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
-    assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "Add to Claude: firmkit.ai");
-    assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "the GitHub pill: the same repo");
+    assert.ok(html.includes('<link rel="canonical" href="https://firmkit.ai/" />'));
+    assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "Source: the same repo");
   }
   assert.equal(await (await call("/")).text(), mcpHtml, "openpolsia.com unchanged");
   // The same logo on both
