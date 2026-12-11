@@ -237,6 +237,21 @@ const MEETING_SPEC: Spec = {
   recording_config: RECORDING_OPTIONS,
   status: ["ACTIVE", "INACTIVE"]
 };
+/** RealtimeKit's fields that the platform does itself (meet-transcribe.ts):
+ *  RealtimeKit's own transcription covers the whole call, also what was said
+ *  before recording, so it always gets false for these two. */
+const RTK_OFF = { transcribe_on_end: false, summarize_on_end: false };
+/** A separate audio file with every recording: what the transcript is made of */
+const audioFile = (v: unknown) => ({ codec: "MP3", channel: "mono", ...((v || {}) as Record<string, unknown>), export_file: true });
+
+interface OurFields {
+  maxParticipants?: number;
+  notes?: boolean;
+  followUp?: FollowUp | null;
+  transcribe?: boolean;
+  summarize?: boolean;
+  aiConfig?: Record<string, unknown>;
+}
 /** Ours, beside RealtimeKit's: kept in D1, never sent */
 const OUR_MEETING_KEYS = ["maxParticipants", "notes", "followUp"];
 
@@ -254,11 +269,11 @@ function followUpOf(v: unknown): FollowUp | null {
 }
 
 /** A meeting's body for RealtimeKit and our own fields, checked. */
-export function meetingInput(raw: unknown, appEnv: AppEnv, forCreate: boolean, replace = false): { body: Record<string, unknown>; ours: { maxParticipants?: number; notes?: boolean; followUp?: FollowUp | null } } {
+export function meetingInput(raw: unknown, appEnv: AppEnv, forCreate: boolean, replace = false): { body: Record<string, unknown>; ours: OurFields } {
   const o = raw === undefined || raw === null ? {} : raw;
   if (typeof o !== "object" || Array.isArray(o)) throw new MeetError(400, "Give the meeting's options as an object, e.g. { title: \"Intro call\" }.");
   const rest: Record<string, unknown> = {};
-  const ours: { maxParticipants?: number; notes?: boolean; followUp?: FollowUp | null } = {};
+  const ours: OurFields = {};
   for (const [k, v] of Object.entries(o as Record<string, unknown>)) {
     if (!OUR_MEETING_KEYS.includes(k)) {
       rest[k] = v;
@@ -286,8 +301,14 @@ export function meetingInput(raw: unknown, appEnv: AppEnv, forCreate: boolean, r
   // Every recording of a meeting stops after MEET_LIMITS.recordingMaxSeconds
   if (forCreate || replace || body.recording_config) {
     const rc = (body.recording_config || {}) as Record<string, unknown>;
-    body.recording_config = { ...rc, max_seconds: Math.min(Number(rc.max_seconds) || MEET_LIMITS.recordingMaxSeconds, MEET_LIMITS.recordingMaxSeconds) };
+    body.recording_config = { ...rc, audio_config: audioFile(rc.audio_config), max_seconds: Math.min(Number(rc.max_seconds) || MEET_LIMITS.recordingMaxSeconds, MEET_LIMITS.recordingMaxSeconds) };
   }
+  // Transcripts and summaries are the platform's, of recordings only
+  if (replace || typeof body.transcribe_on_end === "boolean") ours.transcribe = body.transcribe_on_end === true;
+  if (replace || typeof body.summarize_on_end === "boolean") ours.summarize = body.summarize_on_end === true;
+  if (replace || body.ai_config) ours.aiConfig = (body.ai_config as Record<string, unknown>) || {};
+  delete body.ai_config;
+  if (forCreate || replace || ours.transcribe !== undefined || ours.summarize !== undefined) Object.assign(body, RTK_OFF);
   return { body, ours };
 }
 
@@ -363,14 +384,14 @@ export function lenientMeetSettings(v: unknown): MeetAppSettings | null {
   return "error" in s ? null : s;
 }
 
-/** deployApp's note for an app with "meet". */
-export function meetDeployNote(s: MeetAppSettings) {
+/** deployApp's note for an app with "meet" (perRecordedMinute: the notice's date has come). */
+export function meetDeployNote(s: MeetAppSettings, perRecordedMinute = false) {
   return {
     env: s.webhook ? MEET_ENV_NAMES : ["MEET"],
     how:
-      'const m = await env.MEET.createMeeting({ title, notes: true }); const p = await env.MEET.addParticipant(m.id, { name, preset_name: "group_call_guest" }); the browser joins with p.token (RealtimeKit\'s web UI kit or SDK). Presets: group_call_host, group_call_participant, group_call_guest (waiting room), webinar_presenter, webinar_viewer, or your own (createPreset). Recordings, transcripts and summaries land in the company\'s files under meetings/<meeting id>/ (env.MEET.files(id)); notes: true writes a meetings/<date>-<title>.md document. Recipe: skill add-meetings.',
+      'const m = await env.MEET.createMeeting({ title, notes: true }); const p = await env.MEET.addParticipant(m.id, { name, preset_name: "group_call_guest" }); the browser joins with p.token (RealtimeKit\'s web UI kit or SDK). Presets: group_call_host, group_call_participant, group_call_guest (waiting room), webinar_presenter, webinar_viewer, or your own (createPreset). With transcribe_on_end (and summarize_on_end) each recording (startRecording) gets a transcript (and the call a summary) within half an hour: only what was recorded, never what was said before. Recordings, transcripts and summaries land in the company\'s files under meetings/<meeting id>/ (env.MEET.files(id)); notes: true writes a meetings/<date>-<title>.md document. Recipe: skill add-meetings.',
     limits: `${MEET_LIMITS.participants.production} people per call (${MEET_LIMITS.participants.preview} in a preview), ${MEET_LIMITS.dailyMinutes.toLocaleString("en-US")} participant minutes a day per company, tokens last ${MEET_LIMITS.tokenHours} hours, recordings at most ${MEET_LIMITS.recordingMaxSeconds / 3600} hours.`,
-    cost: `Billed to the monthly budget (RealtimeKit's price + ${MEET_MARKUP_BPS / 100}%): ${meetPriceText("meet_minutes")} per minute per person, ${meetPriceText("meet_recording_minutes")} per recorded minute, transcription ${meetPriceText("meet_transcript_minutes")} per minute per person, live captions ${meetPriceText("meet_caption_minutes")} per minute per person.`,
+    cost: `Billed to the monthly budget (RealtimeKit's price + ${MEET_MARKUP_BPS / 100}%): ${meetPriceText("meet_minutes")} per minute per person, ${meetPriceText("meet_recording_minutes")} per recorded minute, its transcript ${perRecordedMinute ? `${meetPriceText("meet_transcribed_minutes")} per recorded minute (${meetPriceText("meet_transcribed_other_minutes")} in a language other than English, Spanish, French, German, Hindi, Russian, Portuguese, Japanese, Italian or Dutch, recorded as MP3, the default)` : `${meetPriceText("meet_transcript_minutes")} per recorded minute per person`}, live captions ${meetPriceText("meet_caption_minutes")} per minute per person.`,
     ...(s.webhook ? { webhook: `RealtimeKit's events for this app's meetings go to ${s.webhook} (POST, JSON), with header ${MEET_SIGNATURE_HEADER}: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" with env.MEET_WEBHOOK_SECRET>. Header x-openpolsia-event-id is the same on every try: skip a repeat. Check it, and answer 2xx.` } : {})
   };
 }
@@ -407,7 +428,11 @@ export interface MeetingRow {
   max_participants: number;
   notes: number;
   follow_up: string | null;
+  /** Its recordings are written out, and summarized (meet-transcribe.ts) */
   transcribe: number;
+  summarize: number;
+  /** The app's ai_config, as JSON */
+  ai_config: string | null;
   created_at: string;
 }
 
@@ -436,6 +461,22 @@ function onlyOf(data: any, keep: (x: any) => boolean, key: string): any {
   if (Array.isArray(data)) return data.filter(keep);
   if (data && typeof data === "object" && Array.isArray(data[key])) return { ...data, [key]: data[key].filter(keep) };
   return { [key]: [] };
+}
+
+/** The folder of a session's files in its meeting's. */
+export const sessionFolder = (sessionId: string) => sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 60);
+
+/** A session's summary, made by the cron (again, when it has one). */
+export async function queueSummary(db: D1Database, meeting: { id: string; company_id: string }, sessionId: string, nowIso: string): Promise<void> {
+  const name = `${sessionFolder(sessionId)}/summary.md`;
+  await db
+    .prepare(
+      `INSERT INTO meet_file (key, meeting_id, company_id, session_id, name, kind, source_url, status, attempts, created_at)
+       VALUES (?, ?, ?, ?, ?, 'summary', NULL, 'pending', 0, ?)
+       ON CONFLICT(key) DO UPDATE SET status = 'pending', source_url = NULL, attempts = 0, next_at = NULL, note = NULL`
+    )
+    .bind(`${meeting.id}/${name}`, meeting.id, meeting.company_id, sessionId, name, nowIso)
+    .run();
 }
 
 // ---------- The proxy ----------
@@ -496,7 +537,7 @@ export class MeetProxy {
     try {
       followUp = row.follow_up ? JSON.parse(row.follow_up) : null;
     } catch {}
-    return { ...(data && typeof data === "object" ? data : {}), id: row.id, maxParticipants: row.max_participants, notes: !!row.notes, followUp, app: row.app, env: row.env };
+    return { ...(data && typeof data === "object" ? data : {}), id: row.id, maxParticipants: row.max_participants, notes: !!row.notes, transcribe_on_end: !!row.transcribe, summarize_on_end: !!row.summarize, followUp, app: row.app, env: row.env };
   }
 
   // ----- Meetings -----
@@ -513,12 +554,12 @@ export class MeetProxy {
     const max = ours.maxParticipants ?? MEET_LIMITS.participants[this.c.env];
     await this.d.db
       .prepare(
-        `INSERT INTO meet_meeting (id, company_id, app, env, tier, title, max_participants, notes, follow_up, transcribe, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO meet_meeting (id, company_id, app, env, tier, title, max_participants, notes, follow_up, transcribe, summarize, ai_config, rtk_off, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
       )
-      .bind(id, this.c.companyId, this.c.app, this.c.env, this.c.tier, String(body.title || "").slice(0, 200), max, ours.notes ? 1 : 0, ours.followUp ? JSON.stringify(ours.followUp) : null, body.transcribe_on_end ? 1 : 0, new Date(this.now).toISOString())
+      .bind(id, this.c.companyId, this.c.app, this.c.env, this.c.tier, String(body.title || "").slice(0, 200), max, ours.notes ? 1 : 0, ours.followUp ? JSON.stringify(ours.followUp) : null, ours.transcribe ? 1 : 0, ours.summarize ? 1 : 0, ours.aiConfig ? JSON.stringify(ours.aiConfig) : null, new Date(this.now).toISOString())
       .run();
-    return this.shape({ id, app: this.c.app, env: this.c.env, max_participants: max, notes: ours.notes ? 1 : 0, follow_up: ours.followUp ? JSON.stringify(ours.followUp) : null } as MeetingRow, data);
+    return this.shape({ id, app: this.c.app, env: this.c.env, max_participants: max, notes: ours.notes ? 1 : 0, follow_up: ours.followUp ? JSON.stringify(ours.followUp) : null, transcribe: ours.transcribe ? 1 : 0, summarize: ours.summarize ? 1 : 0 } as MeetingRow, data);
   }
 
   async getMeeting(meetingId: unknown) {
@@ -550,8 +591,21 @@ export class MeetProxy {
     if (ours.notes !== undefined) (sets.push("notes = ?"), args.push(ours.notes ? 1 : 0));
     if (ours.followUp !== undefined) (sets.push("follow_up = ?"), args.push(ours.followUp ? JSON.stringify(ours.followUp) : null));
     if (typeof body.title === "string") (sets.push("title = ?"), args.push(body.title));
-    if (typeof body.transcribe_on_end === "boolean") (sets.push("transcribe = ?"), args.push(body.transcribe_on_end ? 1 : 0));
+    if (ours.transcribe !== undefined) (sets.push("transcribe = ?"), args.push(ours.transcribe ? 1 : 0));
+    if (ours.summarize !== undefined) (sets.push("summarize = ?"), args.push(ours.summarize ? 1 : 0));
+    if (ours.aiConfig) (sets.push("ai_config = ?"), args.push(JSON.stringify(ours.aiConfig)));
+    if (body.transcribe_on_end === false) sets.push("rtk_off = 1");
     if (sets.length) await this.d.db.prepare(`UPDATE meet_meeting SET ${sets.join(", ")} WHERE id = ?`).bind(...args, row.id).run();
+    // Switched on while it records: that recording is written out too, not
+    // one that stopped before. Switched off: what was recorded until then
+    // still is, and nothing after it, also when the recording goes on
+    const running = "meeting_id = ? AND metered = 0 AND stopped_at IS NULL AND status NOT IN ('UPLOADING', 'UPLOADED', 'ERRORED')";
+    if (ours.transcribe || ours.summarize)
+      await this.d.db
+        .prepare(`UPDATE meet_recording SET transcribe = MAX(transcribe, ?1), summarize = MAX(summarize, ?2), off_at = CASE WHEN ?1 THEN NULL ELSE off_at END WHERE ${running.replace("?", "?3")}`)
+        .bind(ours.transcribe ? 1 : 0, ours.summarize ? 1 : 0, row.id)
+        .run();
+    if (ours.transcribe === false) await this.d.db.prepare(`UPDATE meet_recording SET off_at = ? WHERE transcribe = 1 AND off_at IS NULL AND ${running}`).bind(this.now, row.id).run();
     const fresh = (await this.d.db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(row.id).first<MeetingRow>()) || row;
     return this.shape(fresh, data ?? rtkData(await this.rtk()("GET", `/meetings/${row.id}`), "The meeting"));
   }
@@ -714,13 +768,14 @@ export class MeetProxy {
   async startRecording(meetingId: unknown, options: unknown = {}) {
     const row = await this.own(meetingId);
     const o = checkSpec(options, RECORDING_OPTIONS, "options");
-    const body = { meeting_id: row.id, ...o, max_seconds: Math.min(Number(o.max_seconds) || MEET_LIMITS.recordingMaxSeconds, MEET_LIMITS.recordingMaxSeconds) };
+    const body = { meeting_id: row.id, ...o, audio_config: audioFile(o.audio_config), max_seconds: Math.min(Number(o.max_seconds) || MEET_LIMITS.recordingMaxSeconds, MEET_LIMITS.recordingMaxSeconds) };
     const data = rtkData(await this.rtk()("POST", "/recordings", body), "Starting the recording");
     await this.noteRecording(data?.id, row);
     return data;
   }
 
-  /** Separate audio per person (webm per participant). */
+  /** Separate audio per person (webm per participant): not written out, only
+   *  startRecording's is. */
   async startTrackRecording(meetingId: unknown, options: unknown = {}) {
     const row = await this.own(meetingId);
     const o = checkSpec(options, { user_ids: "strings", layers: (v: unknown, at: string) => {
@@ -733,15 +788,15 @@ export class MeetProxy {
       return out;
     } }, "options");
     const data = rtkData(await this.rtk()("POST", "/recordings/track", { meeting_id: row.id, ...o }), "Starting the track recording");
-    await this.noteRecording(data?.recording?.id ?? data?.id, row);
+    await this.noteRecording(data?.recording?.id ?? data?.id, row, false);
     return data;
   }
 
-  private async noteRecording(id: unknown, row: MeetingRow) {
+  private async noteRecording(id: unknown, row: MeetingRow, spoken = true) {
     if (typeof id !== "string" || !ANY_ID.test(id)) return;
     await this.d.db
-      .prepare("INSERT OR IGNORE INTO meet_recording (recording_id, meeting_id, company_id, metered, created_at) VALUES (?, ?, ?, 0, ?)")
-      .bind(id, row.id, this.c.companyId, new Date(this.now).toISOString())
+      .prepare("INSERT OR IGNORE INTO meet_recording (recording_id, meeting_id, company_id, metered, transcribe, summarize, created_at) VALUES (?, ?, ?, 0, ?, ?, ?)")
+      .bind(id, row.id, this.c.companyId, spoken && row.transcribe ? 1 : 0, spoken && row.summarize ? 1 : 0, new Date(this.now).toISOString())
       .run();
   }
 
@@ -834,40 +889,48 @@ export class MeetProxy {
     const id = await this.ownSession(sessionId);
     return rtkData(await this.rtk()("GET", `/sessions/${id}/chat`), "The session's chat");
   }
-  /** RealtimeKit's transcript (a download link; csv, json, srt or vtt). */
-  async transcript(sessionId: unknown, format: unknown = "json") {
+  /** The session's transcripts, one per recording: { transcripts: [{ name,
+   *  csv }] } ("start ms","peer","user","custom","name","text"). Ours
+   *  (meet-transcribe.ts): only what was recorded. */
+  async transcript(sessionId: unknown) {
     const id = await this.ownSession(sessionId);
-    const f = ["csv", "json", "srt", "vtt"].includes(String(format)) ? String(format) : "json";
-    return rtkData(await this.rtk()("GET", `/sessions/${id}/transcript`, undefined, { format: f }), "The transcript");
+    const transcripts = (await this.texts(id, "transcript")).map((t) => ({ name: t.name, csv: t.text }));
+    if (!transcripts.length) throw new MeetError(404, "There is no transcript of this session (yet): only a recording is written out, within half an hour of its end.");
+    return { sessionId: id, transcripts };
   }
+  /** The session's summary: { summary, name }. */
   async summary(sessionId: unknown) {
     const id = await this.ownSession(sessionId);
-    return rtkData(await this.rtk()("GET", `/sessions/${id}/summary`), "The summary");
+    const [t] = await this.texts(id, "summary");
+    if (!t) throw new MeetError(404, "There is no summary of this session (yet).");
+    return { sessionId: id, summary: t.text, name: t.name };
   }
-  /** Once per session: an AI run over the whole transcript (the
-   *  automatic summary, summarize_on_end, is part of the transcription's
-   *  price; another one would cost again). */
+  /** Asks for a summary of a session with a transcript (for a meeting
+   *  without summarize_on_end); once per session: it is an AI run. */
   async generateSummary(sessionId: unknown) {
     const id = await this.ownSession(sessionId);
-    const meetingId = await this.d.db.prepare("SELECT meeting_id FROM meet_session WHERE session_id = ?").bind(id).first<{ meeting_id: string }>();
-    if (!meetingId) {
-      const data = rtkData(await this.rtk()("GET", `/sessions/${id}`), "The session");
-      const sess = data?.session ?? data;
-      await this.d.db
-        .prepare("INSERT OR IGNORE INTO meet_session (session_id, meeting_id, company_id) VALUES (?, ?, ?)")
-        .bind(id, String(sess?.associated_id || sess?.meeting_id || "").toLowerCase(), this.c.companyId)
-        .run();
-    }
+    const t = await this.d.db.prepare("SELECT meeting_id FROM meet_file WHERE session_id = ? AND company_id = ? AND kind = 'transcript' AND status = 'stored' LIMIT 1").bind(id, this.c.companyId).first<{ meeting_id: string }>();
+    if (!t) throw new MeetError(409, "There is no transcript of this session to summarize (yet): only a recording is written out.");
+    await this.d.db.prepare("INSERT OR IGNORE INTO meet_session (session_id, meeting_id, company_id) VALUES (?, ?, ?)").bind(id, t.meeting_id, this.c.companyId).run();
     const first = await this.d.db.prepare("UPDATE meet_session SET summary_asked = 1 WHERE session_id = ? AND summary_asked = 0 RETURNING session_id").bind(id).first();
     if (!first) throw new MeetError(409, "A summary of this session was asked for already: summary() gives it.");
-    try {
-      return rtkData(await this.rtk()("POST", `/sessions/${id}/summary`), "Making the summary");
-    } catch (e) {
-      await this.d.db.prepare("UPDATE meet_session SET summary_asked = 0 WHERE session_id = ?").bind(id).run();
-      throw e;
-    }
+    await queueSummary(this.d.db, { id: t.meeting_id, company_id: this.c.companyId }, id, new Date(this.now).toISOString());
+    return { sessionId: id, queued: true };
   }
 
+  /** The stored text files of a session, oldest first. */
+  private async texts(sessionId: string, kind: "transcript" | "summary"): Promise<{ name: string; text: string }[]> {
+    const { results } = await this.d.db
+      .prepare("SELECT meeting_id, name FROM meet_file WHERE session_id = ? AND company_id = ? AND kind = ? AND status = 'stored' ORDER BY created_at")
+      .bind(sessionId, this.c.companyId, kind)
+      .all<{ meeting_id: string; name: string }>();
+    const out: { name: string; text: string }[] = [];
+    for (const r of results || []) {
+      const f = await this.file(r.meeting_id, r.name);
+      if (f) out.push({ name: r.name, text: await new Response(f.body).text() });
+    }
+    return out;
+  }
 
   // ----- Presets -----
 
@@ -1135,8 +1198,8 @@ export class AppMeet extends WorkerEntrypoint<Env, AppMeetProps> {
   sessionChat(sid: string) {
     return this.#run((m) => m.sessionChat(sid));
   }
-  transcript(sid: string, format?: string) {
-    return this.#run((m) => m.transcript(sid, format));
+  transcript(sid: string) {
+    return this.#run((m) => m.transcript(sid));
   }
   summary(sid: string) {
     return this.#run((m) => m.summary(sid));

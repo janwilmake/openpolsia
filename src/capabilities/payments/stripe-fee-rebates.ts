@@ -56,6 +56,12 @@
 // failed that way goes through once the key is gone (the month is tried
 // again every 6 hours), never twice.
 //
+// A company that sells, or sold, through its founder's own Stripe account
+// (stripe-owner.ts) has its payments there read too: those with its tag and
+// a link of its own. Both accounts' payments are one month of the company,
+// with the brackets once; another company's on the same account are never
+// counted or refunded here.
+//
 // A refund of a payment from a month that is over (and goes by the
 // brackets) doesn't get 20% of it back by itself (stripe-connect.ts,
 // stripe-proxy.ts): it marks the month due, and the next check here gives
@@ -74,6 +80,7 @@
 
 import type { Env } from "../../platform/types";
 import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
+import { sharedChargesOf, sharedRead } from "./stripe-owner";
 import { bracketFee, bracketMonths, checkedMonth, feeBrackets, feeTiersFrom, inBrackets, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS, type BracketMonths } from "./fee-tiers";
 import { FEE_BPS, companyFeeBps, feeCurrencyKnown, feeFlatFrom, paymentFee } from "./fee";
 
@@ -112,6 +119,8 @@ export interface MonthFee {
   id: string;
   charge: string;
   currency: string;
+  /** The account it was paid on, when the month has more than one */
+  account?: string;
   /** What OpenPolsia may still give back of it (left, less Stripe's pending share) */
   remaining: number;
   /** amount_refunded as read */
@@ -241,13 +250,25 @@ export function planMonth(input: {
   for (const l of rated) {
     l.target = Math.min(l.kept, Math.ceil(l.kept * share - 1e-9));
     l.owed = l.kept - l.target;
-    let left = l.owed;
-    for (const f of fees.filter((x) => x.currency === l.currency).sort((a, b) => b.remaining - a.remaining || byId(a, b))) {
-      if (left <= 0) break;
-      const amount = Math.min(f.remaining, left);
-      l.refunds.push({ fee: f.id, charge: f.charge, amount, refundedBefore: f.refunded });
-      left -= amount;
-    }
+    // Each account its part of what was kept on it: after a handover they
+    // are two people's (one account, the usual: all of it)
+    const its = fees.filter((x) => x.currency === l.currency).sort((a, b) => b.remaining - a.remaining || byId(a, b));
+    const accounts = [...new Set(its.map((f) => f.account))];
+    let kept = 0;
+    let given = 0;
+    accounts.forEach((account, i) => {
+      const list = its.filter((f) => f.account === account);
+      kept += list.reduce((n, f) => n + f.remaining, 0);
+      const upTo = i === accounts.length - 1 ? l.owed : Math.floor((l.owed * kept) / l.kept);
+      let left = upTo - given;
+      given = upTo;
+      for (const f of list) {
+        if (left <= 0) break;
+        const amount = Math.min(f.remaining, left);
+        l.refunds.push({ fee: f.id, charge: f.charge, amount, refundedBefore: f.refunded });
+        left -= amount;
+      }
+    });
   }
   return plan;
 }
@@ -338,9 +359,14 @@ export async function rebateMonth(
   const result: RebateResult = { month, mode, apply: opts.apply, revenueEur: 0, flatRevenueEur: 0, keptEur: 0, targetEur: 0, currencies: [], pending: false };
   const hold = opts.holdPending !== false;
   if (!hold) result.released = true;
+  const { start, end } = monthRange(month);
+  // Its own account, and the founder's it sold through (only its own payments there)
   const acct = await getAccount(env.DB, companyId, mode);
-  if (!acct) return result;
-  const account = acct.account_id;
+  const sources: { account: string; its: (ch: any) => boolean }[] = [
+    ...(acct ? [{ account: acct.account_id, its: () => true }] : []),
+    ...(mode === "live" ? await sharedChargesOf(env.DB, companyId, end) : [])
+  ];
+  if (!sources.length) return result;
   const budget = opts.budget || { calls: Infinity };
   let refundsDone = 0;
   const call: Call = async (...a) => {
@@ -348,32 +374,38 @@ export async function rebateMonth(
     budget.calls--;
     return platformCall(...a);
   };
-  const { start, end } = monthRange(month);
 
   // The month's payments with their balance transaction (what they settle
   // in), refunds and OpenPolsia's fee in one list; without the fee when
   // Stripe won't expand it here (then each fee is read on its own)
   const charges: any[] = [];
+  const accountOf = new Map<any, string>();
   let expand = ["data.balance_transaction", "data.refunds", "data.application_fee", "data.application_fee.balance_transaction"];
-  let after: string | undefined;
-  for (let page = 0; ; page++) {
-    if (page >= REBATE_LIMITS.maxPages) throw new Error(`more than ${REBATE_LIMITS.maxPages * 100} payments in ${month}`);
-    const params = { created: { gte: start, lt: end }, limit: 100, expand, ...(after ? { starting_after: after } : {}) };
-    let list: any;
-    try {
-      list = await call(env, mode, "GET", "/v1/charges", params, { account });
-    } catch (e) {
-      // Any 4xx but a rate limit: the list again without the fee (read on its own then)
-      if (!(e instanceof StripeApiError && e.status >= 400 && e.status < 500 && e.status !== 429 && expand.length > 2)) throw e;
-      console.warn(`stripe fee rebate: charge list with fees refused (${e.status}), reading fees one by one`, String(e.message).slice(0, 200));
-      expand = ["data.balance_transaction", "data.refunds"];
-      page--;
-      continue;
+  for (const { account, its } of sources) {
+    let after: string | undefined;
+    for (let page = 0; ; page++) {
+      if (page >= REBATE_LIMITS.maxPages) throw new Error(`more than ${REBATE_LIMITS.maxPages * 100} payments in ${month}`);
+      const params = { created: { gte: start, lt: end }, limit: 100, expand, ...(after ? { starting_after: after } : {}) };
+      let list: any;
+      try {
+        list = await call(env, mode, "GET", "/v1/charges", params, { account });
+      } catch (e) {
+        // Any 4xx but a rate limit: the list again without the fee (read on its own then)
+        if (!(e instanceof StripeApiError && e.status >= 400 && e.status < 500 && e.status !== 429 && expand.length > 2)) throw e;
+        console.warn(`stripe fee rebate: charge list with fees refused (${e.status}), reading fees one by one`, String(e.message).slice(0, 200));
+        expand = ["data.balance_transaction", "data.refunds"];
+        page--;
+        continue;
+      }
+      const data: any[] = Array.isArray(list?.data) ? list.data : [];
+      for (const ch of data) {
+        if (!its(ch)) continue;
+        charges.push(ch);
+        accountOf.set(ch, account);
+      }
+      if (!list?.has_more || !data.length) break;
+      after = String(data[data.length - 1].id);
     }
-    const data: any[] = Array.isArray(list?.data) ? list.data : [];
-    charges.push(...data);
-    if (!list?.has_more || !data.length) break;
-    after = String(data[data.length - 1].id);
   }
 
   const payments: { currency: string; revenue: number; flat: boolean; flatFee?: number }[] = [];
@@ -388,6 +420,7 @@ export async function rebateMonth(
   const rebatedBefore: Record<string, number> = {};
   for (const ch of charges) {
     if (!ch || ch.object !== "charge" || typeof ch.id !== "string") continue;
+    const account = accountOf.get(ch)!;
     if (typeof ch.livemode === "boolean" && ch.livemode !== (mode === "live")) continue;
     // Only this month's (the list's own filter, checked again)
     if (!(Number(ch.created) >= start && Number(ch.created) < end)) continue;
@@ -457,7 +490,7 @@ export async function rebateMonth(
     if (Math.max(0, stripeOwes - Math.max(0, feeRefunded - ours)) > 1) result.pending = true;
     // Its due: the payment's own fee, when it is in the fee's currency and that currency's minimum is known (fee.ts FEE_MIN)
     const due = ownFee !== undefined && feeCur === chCur && feeCurrencyKnown(chCur) ? ownFee : undefined;
-    fees.push({ id: String(fee.id), charge: ch.id, currency: feeCur, remaining: Math.max(0, fee.amount - feeRefunded - stripePending), refunded: feeRefunded, ...(due !== undefined ? { due } : {}) });
+    fees.push({ id: String(fee.id), charge: ch.id, currency: feeCur, account, remaining: Math.max(0, fee.amount - feeRefunded - stripePending), refunded: feeRefunded, ...(due !== undefined ? { due } : {}) });
     feeObjects.set(String(fee.id), fee);
     // The rate to euros: what OpenPolsia's fee became in its euro balance
     if (feeCur !== "eur") {
@@ -529,6 +562,8 @@ export async function rebateMonth(
     if (charge && Number.isInteger(fee?.amount))
       await env.DB.prepare("UPDATE stripe_charge SET fee = ? WHERE charge_id = ? AND company_id = ? AND fee IS NULL").bind(fee.amount, charge, companyId).run().catch(() => null);
   }
+  // A deleted company's fee still goes back (to the founder's account), but nothing of its payments is stored again
+  const gone = !(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(companyId).first());
   for (const line of result.currencies) {
     const done = line.done.reduce((n, r) => n + r.amount, 0);
     await env.DB.prepare(
@@ -539,7 +574,7 @@ export async function rebateMonth(
       .bind(companyId, mode, month, line.currency, line.payments, line.revenue, line.kept - done, line.target, line.rebatedBefore + done, result.skipped || line.skipped || null, now)
       .run();
     // The dashboard's rows: the fee less what was refunded of it
-    for (const r of line.done) {
+    for (const r of gone ? [] : line.done) {
       const ch = charges.find((c) => c.id === r.charge);
       if (ch) await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } }).catch(() => null);
       await env.DB.prepare("UPDATE stripe_charge SET fee_refunded = MAX(fee_refunded, ?), updated_at = ? WHERE charge_id = ? AND company_id = ?")
@@ -706,6 +741,19 @@ export async function runFeeRebates(env: Env, nowMs = Date.now(), limits = REBAT
       )
         .bind(m, iso(monthRange(m).end * 1000 + limits.graceMs), mode)
         .run();
+      // ... and per company with a link on its founder's account that month (deleted since, too: the fee is the founder's)
+      if (mode !== "live") continue;
+      await sharedRead(
+        () =>
+          env.DB.prepare(
+            `INSERT INTO stripe_fee_month (company_id, mode, month, state, due_at) SELECT DISTINCT company_id, 'live', ?1, 'due', ?2 FROM stripe_shared_link
+             WHERE link_id IS NOT NULL AND created_at < ?3 AND (off_at IS NULL OR off_at >= ?4)
+             ON CONFLICT(company_id, mode, month) DO NOTHING`
+          )
+            .bind(m, iso(monthRange(m).end * 1000 + limits.graceMs), iso(monthRange(m).end * 1000), iso(monthRange(m).start * 1000))
+            .run(),
+        null as any
+      );
     }
   }
   // Only rows this run can check (a month from FEE_TIERS_FROM on, a mode with a key)

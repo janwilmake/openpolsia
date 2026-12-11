@@ -59,6 +59,7 @@ import {
   refreshAccount,
   getAccount
 } from "./capabilities/payments/stripe-connect";
+import { giveOwnAccounts, settleSharedLinks } from "./capabilities/payments/stripe-owner";
 import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
 import { renderPricePage } from "./platform/pages/price-pages";
@@ -77,7 +78,7 @@ import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
-import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink } from "./mcp/mcp-members";
+import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
 import { companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
@@ -452,6 +453,15 @@ const worker = {
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
+      // ... and payment links on a founder's own account that should be off (stripe-owner.ts)
+      // ... those of a company whose own account is ready moved to it, and then the invites that waited (mcp-members.ts)
+      ctx.waitUntil(
+        settleSharedLinks(env)
+          .catch((e) => console.log("stripe shared links not settled", String(e).slice(0, 120)))
+          .then(() => giveOwnAccounts(env))
+          .then(() => sendHeldInvites(env))
+          .catch((e) => console.log("stripe links not moved, or invites not sent", String(e).slice(0, 120)))
+      );
       // ... and the Connect webhook endpoints, checked at Stripe hourly
       ctx.waitUntil(checkConnectWebhooks(env).catch((e) => console.log("stripe webhook check failed", String(e).slice(0, 120))));
       // ... and new accounts whose status may be behind Stripe

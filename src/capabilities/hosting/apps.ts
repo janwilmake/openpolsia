@@ -156,6 +156,7 @@ import {
 import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
+import { aiKeyEnv, handleAppAiApi, isAppAiRequest } from "./app-ai-api";
 import { BROWSER_DAILY } from "./app-browser";
 import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
@@ -347,7 +348,7 @@ import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, han
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
-import { appConfigOf, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
+import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
 import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
@@ -418,6 +419,8 @@ const QUEUE_SHARDS_RUNTIME = "r20";
  *  (the rest goes on from the alarm). */
 const STOP_BATCH = 50;
 const STOP_PER_RUN = 500;
+/** A deleted app's object that can't be stopped or wiped is tried this often. */
+const SWEEP_TRIES = 5;
 
 /** Databases of apps' Durable Objects: APP_OBJECT_LIMITS (app-serve.ts). */
 export { APP_OBJECT_LIMITS } from "./app-serve";
@@ -785,6 +788,20 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       }
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
+    // AI through OpenAI's and Anthropic's own addresses with our placeholder
+    // key, answered here for this app (app-ai-api.ts); any other key is a
+    // normal fetch below. Not an outgoing request: it has its own limits
+    if (isAppAiRequest(request)) {
+      if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      const res = await handleAppAiApi(
+        request,
+        this.env,
+        { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview", tier: props.tier === "paid" ? "paid" : "free" },
+        (p) => this.ctx?.waitUntil?.(p)
+      );
+      log(`ai:${res.status}`);
+      return res;
+    }
     // A sign-up form's newsletter consent (handleSignup, app-runtime.ts):
     // Turnstile checked here, the double opt-in in the company DO
     // (newsletter.ts). Its own limits; not an outgoing request
@@ -1024,6 +1041,7 @@ export function ensureAppTables(sql: any) {
 
 /** The Durable Objects of apps (AppHosts, app-host.ts), registered when
  *  first used (the limits count them), with their database size; and the
+ *  objects of deleted apps still to stop or wipe (sweepObjects); and the
  *  old database copies kept after the earlier move of class App databases
  *  out of this DO, until sweepRetiredFacets deletes them. */
 const APP_OBJECT_SQL = `
@@ -1037,6 +1055,17 @@ const APP_OBJECT_SQL = `
     created_at TEXT NOT NULL,
     updated_at TEXT,
     PRIMARY KEY (app, env, cls, name)
+  );
+  CREATE TABLE IF NOT EXISTS app_object_sweep (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, -- never one used before: a run deletes its rows by id
+    op TEXT NOT NULL,
+    app TEXT NOT NULL,
+    app_key TEXT NOT NULL,
+    env TEXT NOT NULL,
+    cls TEXT NOT NULL,
+    name TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS app_db_move (
     id TEXT PRIMARY KEY,
@@ -1648,6 +1677,8 @@ export interface AppView {
   crons: CronView[];
   /** Its Durable Objects besides App "main" (class, name, bytes; at most 100 each) */
   objects: { preview: { cls: string; name: string; bytes: number }[]; production: { cls: string; name: string; bytes: number }[] };
+  /** How many there are in all */
+  objectCount: { preview: number; production: number };
 }
 
 export interface CronView {
@@ -1942,6 +1973,7 @@ export class CompanyApps {
     // companies send many)
     const maxAge = fresh === true ? -1 : fresh === "report" ? 1000 : USAGE_STATUS_MS;
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
+    this.usage.expireHolds(now);
     this.usage.markupFrom = usageMarkupStart(this.o.env);
     this.seedStorage(now);
     await this.refreshReconciled(fresh === true);
@@ -1982,6 +2014,63 @@ export class CompanyApps {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
     }
     return status;
+  }
+
+  /** The mark-up on what calls running now may still cost, at most. */
+  private heldCost(st: UsageStatus, extra: number): number {
+    const pending = this.usage.heldUsd() + extra;
+    const marked = st.wallet && monthMarkedUp(st.month, this.usage.markupFrom);
+    return pending + (marked ? (Math.min(pending, Math.max(0, st.cost + pending - st.included)) * USAGE_MARKUP_BPS) / 10_000 : 0);
+  }
+
+  /** An app's AI call (app-ai.ts) before it runs: the most it can cost is
+   *  held in the monthly budget next to every other call running now, or
+   *  why not. Checked and held in one synchronous step, so calls at once
+   *  can't pass the budget together. The app must be there, on, and ask
+   *  for "ai": its key is worth nothing after a move, a handover or a turn
+   *  off. */
+  async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
+    if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
+    const most = neurons * USAGE_PRICES.ai_neurons;
+    const refused = (): string | null => {
+      const a = validAppName(name) ? this.app(name) : undefined;
+      const v = a && !a.disabled_at ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
+      return !v ? "AI isn't available: this app is turned off or no longer here." : !this.usesOf(v).ai ? 'AI isn\'t on for this app: add "ai": true to its openpolsia.json and deploy.' : null;
+    };
+    this.usage.expireHolds();
+    await this.usageStatus();
+    for (let tries = 0; ; tries++) {
+      const tier = await this.tier();
+      const now = Date.now();
+      const month = monthOf(now);
+      const raise = this.raiseAllowed(tier);
+      // Synchronous from here to the hold
+      const no = refused();
+      if (no) return no;
+      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null);
+      const cost = st.cost + this.heldCost(st, most);
+      if (cost <= st.cap) {
+        this.usage.addHold(id, name, neurons, now);
+        return null;
+      }
+      // Not yet: more of the account's allowance, then of its wallet
+      const asked = { ...st, cost };
+      const more = tries < 3 && ((this.usage.allowanceMode && (await this.drawAllowanceFor(asked, month, now))) || (!!st.wallet?.drawable && raise && (await this.wallet.draw(asked, now))));
+      if (!more) {
+        const left = Math.max(0, st.cap - st.cost - this.heldCost(st, 0));
+        return `The company's monthly budget can't cover this call: it could cost up to $${most.toFixed(most < 0.01 ? 4 : 2)}, and $${left.toFixed(left < 0.01 ? 4 : 2)} is left${this.usage.heldUsd() > 0 ? " next to the calls running now" : ""}. Send less or a lower max_tokens, or the founder tops up the wallet or raises its cap on the billing page.`;
+      }
+    }
+  }
+
+  /** That call is over: what it used (0: it didn't run) takes the hold's
+   *  place. Told twice, it counts once. */
+  async aiSettle(id: string, neurons: number): Promise<void> {
+    if (!this.usage.settleHold(id, Number.isFinite(neurons) ? neurons : 0)) return;
+    if (neurons > 0) {
+      await this.usageStatus("report");
+      this.mirrorLater();
+    }
   }
 
   /** The monthly budget is set from the admin API only (CompanyDO
@@ -2075,7 +2164,7 @@ export class CompanyApps {
 
   /** Bytes of an app's databases: its objects (by their reports). */
   private appStorageBytes(name: string): number {
-    return Number(([...this.sql.exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM app_object WHERE app = ?", name)][0] as any)?.n) || 0;
+    return this.objectStats().apps.get(name)?.bytes || 0;
   }
 
   /** Storage is metered from the first look on (once per instance: apps
@@ -2248,12 +2337,7 @@ export class CompanyApps {
         }
         if (done >= STOP_PER_RUN) {
           // The rest from the alarm (a fresh invocation, fresh subrequests)
-          const storage = (this.o.state as any)?.storage;
-          if (storage?.setAlarm) {
-            const at = Date.now() + 1000;
-            const cur = await storage.getAlarm();
-            if (cur === null || cur === undefined || cur > at) await storage.setAlarm(at);
-          }
+          await this.alarmWithin(1000);
           return;
         }
         await Promise.all(
@@ -2283,12 +2367,17 @@ export class CompanyApps {
   /** Objects busy now: app:env:cls:name -> until when (ms) */
   private leases = new Map<string, number>();
   busyObjectsMax = BUSY_OBJECTS_MAX;
+  /** When the last refused alarm comes back (ms) */
+  private alarmTurn = 0;
 
   /** An AppHost's object is busy: a place among the company's busy
    *  objects (BUSY_OBJECTS_MAX), for BUSY_LEASE_MS; `free`: how many places
    *  are left after it (a queue grows only while enough are, app-runtime.ts
-   *  QUEUE_LIMITS.leaseReserve). */
-  objectLease(name: string, env: AppEnv, cls: string, objName: string, now = Date.now()): { ok: true; ms: number; free: number } | { error: string } {
+   *  QUEUE_LIMITS.leaseReserve). A refused alarm gets its turn (retryMs):
+   *  they come back one after another, as fast as places come free. All of
+   *  them every minute would be thousands of calls a second with 250,000
+   *  objects, which nothing meters. */
+  objectLease(name: string, env: AppEnv, cls: string, objName: string, now = Date.now(), alarm = false): { ok: true; ms: number; free: number } | { error: string; retryMs?: number } {
     const key = `${name}:${env}:${cls}:${objName}`;
     const held = this.leases.get(key);
     let busy = 0;
@@ -2297,7 +2386,10 @@ export class CompanyApps {
       else if (k !== key) busy++;
     }
     if ((held === undefined || held <= now) && busy >= this.busyObjectsMax) {
-      return { error: `This company has ${this.busyObjectsMax} Durable Objects busy at once, the most: try again in a few seconds.` };
+      const error = `This company has ${this.busyObjectsMax} Durable Objects busy at once, the most: try again in a few seconds.`;
+      if (!alarm) return { error };
+      this.alarmTurn = Math.max(now + 60_000, this.alarmTurn + BUSY_LEASE_MS / this.busyObjectsMax);
+      return { error, retryMs: this.alarmTurn - now };
     }
     this.leases.set(key, now + BUSY_LEASE_MS);
     return { ok: true, ms: BUSY_LEASE_MS, free: Math.max(0, this.busyObjectsMax - busy - 1) };
@@ -2617,7 +2709,9 @@ export class CompanyApps {
       emails: "$1.00 per 1,000 emails",
       meet_minutes: `${meetPriceText("meet_minutes")} per minute per person`,
       meet_recording_minutes: `${meetPriceText("meet_recording_minutes")} per recorded minute`,
-      meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per minute per person`,
+      meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per recorded minute per person`,
+      meet_transcribed_minutes: `${meetPriceText("meet_transcribed_minutes")} per recorded minute`,
+      meet_transcribed_other_minutes: `${meetPriceText("meet_transcribed_other_minutes")} per recorded minute`,
       meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
     };
     // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms
@@ -2930,7 +3024,8 @@ export class CompanyApps {
         lastError: a.last_error ? { env: a.last_error_env, at: a.last_error_at, message: a.last_error } : null,
         scriptRuns: this.recentRuns(a.name),
         crons: this.cronViews(a),
-        objects: { preview: this.objectsOf(a.name, "preview"), production: this.objectsOf(a.name, "production") }
+        objects: { preview: this.objectsOf(a.name, "preview"), production: this.objectsOf(a.name, "production") },
+        objectCount: { preview: this.objectStats().apps.get(a.name)?.preview || 0, production: this.objectStats().apps.get(a.name)?.production || 0 }
       };
     });
   }
@@ -3251,6 +3346,10 @@ export class CompanyApps {
       if (config.queues?.consumers && !hasQueueHandler(serverCode)) {
         configNotes.push(`${cfg.file} has queue consumers (${Object.keys(config.queues.consumers).join(", ")}), but no queue handler was found in the code: export default { fetch, async queue(batch, env, ctx) { ... } }. Until there is one, messages wait.`);
       }
+      // Data can't be pinned to a region (the runtime throws on the call)
+      if (callsJurisdiction(serverCode)) {
+        configNotes.push(`The code calls jurisdiction() on Durable Objects: OpenPolsia can't keep data in one region yet, so a call that asks for one (like jurisdiction("eu")) throws. Tell the founder; remove the call only if they accept storage without that guarantee.`);
+      }
       // The company's live crons with this app's (Cloudflare: 1,000 per
       // account): this app's own live ones are replaced on promote
       if (appCrons.length) {
@@ -3281,6 +3380,7 @@ export class CompanyApps {
     const current = existing ? this.version(existing.preview_version) : undefined;
     const token = existing?.preview_token || newPreviewToken();
     const previewUrl = this.address(name, slug, "preview", token);
+    if (kind === "worker" && appUses.ai) config.aiKeys = true;
     const configJson = Object.keys(config).length ? JSON.stringify(config) : null;
     // (a preview on an older runtime is deployed again: deploys get the current one)
     if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson && this.runtimeOf(current).id === this.runtimes.current) {
@@ -3381,12 +3481,12 @@ export class CompanyApps {
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
       ...(appUses.ai
-        ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models, and Claude, GPT and Gemini for text (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        ? { ai: `env.AI.run(model, inputs): text (stream: true, tools), embeddings, speech-to-text and vision models, and Claude, GPT and Gemini (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
         : {}),
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
         : {}),
-      ...(appMeet ? { meet: meetDeployNote(appMeet) } : {}),
+      ...(appMeet ? { meet: meetDeployNote(appMeet, pricingV3BillingOn(this.o.env as { PRICING_V3_BILLING_FROM?: string })) } : {}),
       ...(appCrons.length
         ? { crons: appCrons.map((c) => ({ name: c.name, schedule: c.cron || c.schedule })), cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),
@@ -3725,7 +3825,7 @@ export class CompanyApps {
     // Its schedule (rebuilt from the live version by a restore)
     this.sql.exec("DELETE FROM app_cron WHERE app = ?", name);
     this.o.onCronsChanged?.();
-    this.abortHosts(a, "This app was deleted.");
+    this.abortHosts(a);
     // Its storage stays counted while it is in the trash (it is still
     // stored); the purge ends it
     this.invalidateSignups(name);
@@ -3736,16 +3836,8 @@ export class CompanyApps {
 
   /** Stop every object of an app on its AppHost (open sockets close; data
    *  stays), in the background. */
-  private abortHosts(a: AppRow, reason: string) {
-    const objects = [...this.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ?", a.name)] as { env: AppEnv; cls: string; name: string }[];
-    if (!objects.length || !this.o.env?.APP_HOST) return;
-    const p = (async () => {
-      const companyId = await this.o.companyId();
-      for (const o of objects) await this.host(a, o.env, companyId, o.cls, o.name).abortApp(reason).catch(() => {});
-    })().catch((e) => console.error("apps: objects not stopped", String(e).slice(0, 200)));
-    try {
-      this.o.state.waitUntil?.(p);
-    } catch {}
+  private abortHosts(a: AppRow) {
+    this.sweepLater(a, "stop");
   }
 
   /** restoreFromTrash for an app: its row comes back as it was (the same
@@ -3794,6 +3886,7 @@ export class CompanyApps {
     const cols = Object.keys(back).filter((c) => have.has(c));
     this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (back as any)[c] ?? null));
     if (trashId) this.sql.exec("DELETE FROM trash WHERE id = ? AND kind = 'app'", trashId);
+    this.sql.exec("DELETE FROM app_object_sweep WHERE op = 'stop' AND app = ? AND incarnation = ?", name, row.created_at);
     // Its objects were left read-only by the move: they write again
     if (movedTo) await this.moveOut.unfreeze(row.name, row as any).catch((e) => console.error("restore: objects not unfrozen", String(e).slice(0, 200)));
     // The rest can't undo that, and a failure doesn't fail the restore
@@ -3871,6 +3964,7 @@ export class CompanyApps {
     // Its Durable Objects (AppHosts) and their data go, in the background
     this.destroyHosts(a);
     this.sql.exec("DELETE FROM app_object WHERE app = ?", name);
+    this.forgetObjectStats();
     this.sql.exec("DELETE FROM app_do_import WHERE app = ?", name);
     this.sql.exec("DELETE FROM app_import_failed WHERE job IN (SELECT id FROM app_import_job WHERE app = ?)", name);
     this.sql.exec("DELETE FROM app_import_page WHERE job IN (SELECT id FROM app_import_job WHERE app = ?)", name);
@@ -3999,6 +4093,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_cron");
     this.sql.exec("DELETE FROM app_cron_run");
     this.sql.exec("DELETE FROM app_object");
+    this.forgetObjectStats();
     this.sql.exec("DELETE FROM app_do_import");
     this.sql.exec("DELETE FROM app_import_failed");
     this.sql.exec("DELETE FROM app_import_page");
@@ -4374,9 +4469,14 @@ export class CompanyApps {
     const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, await this.phoneKey()) : {};
     // vars (app-config.ts) first: a secret or a key of the same name wins
     // (deployApp refuses such a clash)
+    const config = this.configOf(v);
+    const vars = config?.vars || {};
+    // AI in the libraries' own formats: the placeholder only AppGateway
+    // takes (app-ai-api.ts), unless the app names its own
+    const aiEnv = uses.ai && config?.aiKeys ? aiKeyEnv([...Object.keys(vars), ...this.secretsOf(v)]) : {};
     return {
       ...code,
-      env: { ...(this.configOf(v)?.vars || {}), ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
+      env: { ...aiEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
       ...(uses.ai || uses.browser || uses.meet ? { uses } : {})
     };
   }
@@ -4580,7 +4680,33 @@ export class CompanyApps {
 
   /** Bytes of all the company's objects (their last reports). */
   private objectBytes(): number {
-    return Number(([...this.sql.exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM app_object")][0] as any).n) || 0;
+    return this.objectStats().bytes;
+  }
+
+  /** The company's objects counted: all bytes, how many besides App "main",
+   *  and the same per app. Read once per instance, then kept with each new
+   *  object and size report: counting every row each time would cost more
+   *  with every object (a company can have APP_OBJECT_LIMITS.objects).
+   *  Anything that deletes rows of app_object calls forgetObjectStats. */
+  private stats: { bytes: number; extra: number; apps: Map<string, { bytes: number; preview: number; production: number }> } | null = null;
+  private objectStats() {
+    if (this.stats) return this.stats;
+    const stats = { bytes: 0, extra: 0, apps: new Map<string, { bytes: number; preview: number; production: number }>() };
+    const rows = [...this.sql.exec(
+      `SELECT app, env, SUM(bytes) AS bytes, SUM(NOT (cls = '${MAIN_CLASS}' AND name = '${MAIN_OBJECT}')) AS extra FROM app_object GROUP BY app, env`
+    )] as { app: string; env: string; bytes: number; extra: number }[];
+    for (const r of rows) {
+      const s = stats.apps.get(r.app) || { bytes: 0, preview: 0, production: 0 };
+      s.bytes += Number(r.bytes) || 0;
+      s[r.env === "preview" ? "preview" : "production"] += Number(r.extra) || 0;
+      stats.apps.set(r.app, s);
+      stats.bytes += Number(r.bytes) || 0;
+      stats.extra += Number(r.extra) || 0;
+    }
+    return (this.stats = stats);
+  }
+  forgetObjectStats() {
+    this.stats = null;
   }
 
   /** The company's objects are over their total (APP_OBJECT_LIMITS.total,
@@ -4652,18 +4778,22 @@ export class CompanyApps {
    *  and counted against the company's limits (App "main" is free; nothing
    *  else on the free plan or while the company's objects are full). */
   async registerObject(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ ok: true } | { error: string }> {
+    const main = cls === MAIN_CLASS && objName === MAIN_OBJECT;
+    // The plan first: nothing waits between reading the app and its row and
+    // writing the row (two first calls at once would count an object twice,
+    // and an app deleted meanwhile would get a row)
+    const tier = main ? null : await this.tier();
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.created_at !== incarnation) return { error: "This app doesn't exist anymore." };
     if (!validClassName(cls) || !validObjectName(objName)) return { error: "Invalid object." };
-    const have = [...this.sql.exec("SELECT incarnation FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string } | undefined;
+    const have = [...this.sql.exec("SELECT incarnation, bytes FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string; bytes: number } | undefined;
     if (have && have.incarnation === incarnation) return { ok: true };
     // Its objects are being copied to another company: no new one now
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
-    if (!(cls === MAIN_CLASS && objName === MAIN_OBJECT)) {
-      const tier = await this.tier();
+    if (tier) {
       const limit = APP_OBJECT_LIMITS[tier].objects;
-      const n = Number(([...this.sql.exec(`SELECT COUNT(*) AS n FROM app_object WHERE NOT (cls = '${MAIN_CLASS}' AND name = '${MAIN_OBJECT}')`)][0] as any).n) || 0;
-      if (n >= limit) {
+      // An object of an earlier app of the name counts already (replaced below)
+      if (this.objectStats().extra - (have ? 1 : 0) >= limit) {
         return {
           error: tier === "paid"
             ? `This company has ${limit.toLocaleString("en-US")} Durable Objects, the limit: delete data in existing ones or reuse them.`
@@ -4682,6 +4812,18 @@ export class CompanyApps {
       incarnation,
       new Date().toISOString()
     );
+    if (this.stats) {
+      const s = this.stats.apps.get(name) || { bytes: 0, preview: 0, production: 0 };
+      if (have) {
+        // Replaced: it counted already, its bytes start again
+        s.bytes -= Number(have.bytes) || 0;
+        this.stats.bytes -= Number(have.bytes) || 0;
+      } else if (!main) {
+        s[env]++;
+        this.stats.extra++;
+      }
+      this.stats.apps.set(name, s);
+    }
     return { ok: true };
   }
 
@@ -4693,7 +4835,15 @@ export class CompanyApps {
     if (!a || !Number.isFinite(bytes) || bytes < 0) return;
     const tier: Tier = this.paidCache?.value === false ? "free" : "paid";
     const before = this.objectsFull(tier);
-    this.sql.exec("UPDATE app_object SET bytes = ?, updated_at = ? WHERE app = ? AND env = ? AND cls = ? AND name = ?", Math.round(bytes), new Date().toISOString(), name, env, cls, objName);
+    const stats = this.objectStats();
+    const prev = [...this.sql.exec("SELECT bytes FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { bytes: number } | undefined;
+    if (prev) {
+      this.sql.exec("UPDATE app_object SET bytes = ?, updated_at = ? WHERE app = ? AND env = ? AND cls = ? AND name = ?", Math.round(bytes), new Date().toISOString(), name, env, cls, objName);
+      const delta = Math.round(bytes) - (Number(prev.bytes) || 0);
+      stats.bytes += delta;
+      const s = stats.apps.get(name);
+      if (s) s.bytes += delta;
+    }
     if (cls === MAIN_CLASS && objName === MAIN_OBJECT) this.noteDbBytes(a, env, bytes);
     this.storageChanged(name);
     if (this.objectsFull(tier) !== before) this.recordsChanged();
@@ -4710,22 +4860,95 @@ export class CompanyApps {
    *  incarnation (a.created_at), and each wipes only when it still belongs
    *  to it, so a new app of the same name is never touched. */
   private destroyHosts(a: AppRow) {
-    const objects = [...this.sql.exec("SELECT app, env, cls, name, incarnation FROM app_object WHERE app = ? AND incarnation = ?", a.name, a.created_at)] as any[];
-    if (!objects.length || !this.o.env.APP_HOST) return;
-    const key = a.facet_key || a.name;
-    const p = (async () => {
-      const companyId = await this.o.companyId();
-      for (const o of objects) {
-        try {
-          await hostStub(this.o.env, { companyId, key, env: o.env as AppEnv }, o.cls, o.name).destroy(a.created_at);
-        } catch (e) {
-          console.error("apps: object not deleted", a.name, o.cls, o.name, String(e).slice(0, 200));
-        }
-      }
-    })();
+    this.sweepLater(a, "wipe");
+  }
+
+  /** An app's objects on the list to stop or wipe (app_object_sweep): an
+   *  app can have more than one invocation reaches, and its app_object
+   *  rows go before its objects do. */
+  private sweepLater(a: AppRow, op: "stop" | "wipe") {
+    if (!this.o.env?.APP_HOST) return;
+    // A wipe stops them too
+    this.sql.exec("DELETE FROM app_object_sweep WHERE op = 'stop' AND app = ? AND incarnation = ?", a.name, a.created_at);
+    if (![...this.sql.exec("SELECT 1 FROM app_object WHERE app = ? AND incarnation = ? LIMIT 1", a.name, a.created_at)].length) return;
+    this.sql.exec(
+      `INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation)
+       SELECT ?, app, ?, env, cls, name, incarnation FROM app_object WHERE app = ? AND incarnation = ?`,
+      op,
+      a.facet_key || a.name,
+      a.name,
+      a.created_at
+    );
+    const p = this.sweepObjects()
+      .catch((e) => console.error("apps: objects not swept", String(e).slice(0, 200)));
     try {
       this.o.state.waitUntil?.(p);
     } catch {}
+  }
+
+  /** Objects still on the list to stop or wipe. */
+  sweepPending(): boolean {
+    return [...this.sql.exec("SELECT 1 FROM app_object_sweep LIMIT 1")].length > 0;
+  }
+
+  private sweeping: Promise<void> | null = null;
+  /** The list of sweepLater: STOP_BATCH at a time, STOP_PER_RUN per
+   *  invocation; the rest from the company DO's alarm a second later. One
+   *  that fails goes to the end of the list, for a later run (SWEEP_TRIES). */
+  async sweepObjects(): Promise<void> {
+    if (!this.o.env?.APP_HOST || !this.sweepPending()) return;
+    // The alarm first, each run: this instance can stop (a deploy) before
+    // the run sets the next one
+    await this.alarmWithin(60_000);
+    return this.sweepRun();
+  }
+  private sweepRun(): Promise<void> {
+    if (this.sweeping) return this.sweeping;
+    const last = Number(([...this.sql.exec("SELECT MAX(id) AS id FROM app_object_sweep")][0] as any)?.id) || 0;
+    if (!last) return Promise.resolve();
+    this.sweeping = (async () => {
+      try {
+        const companyId = await this.o.companyId();
+        for (let done = 0; done < STOP_PER_RUN; done += STOP_BATCH) {
+          const rows = [...this.sql.exec("SELECT * FROM app_object_sweep WHERE id <= ? OR tries = 0 ORDER BY id LIMIT ?", last, STOP_BATCH)] as any[];
+          if (!rows.length) break; // what failed in this run waits for the next
+          await Promise.all(
+            rows.map(async (r) => {
+              try {
+                const host = hostStub(this.o.env, { companyId, key: r.app_key, env: r.env as AppEnv }, r.cls, r.name);
+                if (r.op === "wipe") await host.destroy(r.incarnation);
+                else await host.abortApp("This app was deleted.");
+              } catch (e) {
+                // Off the list meanwhile (restored): not tried again
+                if (![...this.sql.exec("SELECT 1 FROM app_object_sweep WHERE id = ?", r.id)].length) return;
+                if (r.tries + 1 < SWEEP_TRIES) {
+                  this.sql.exec(
+                    "INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation, tries) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    r.op, r.app, r.app_key, r.env, r.cls, r.name, r.incarnation, r.tries + 1
+                  );
+                } else console.error(`apps: object not ${r.op === "wipe" ? "deleted" : "stopped"}`, r.app, r.cls, r.name, String(e).slice(0, 200));
+              }
+              this.sql.exec("DELETE FROM app_object_sweep WHERE id = ?", r.id);
+            })
+          );
+        }
+      } finally {
+        this.sweeping = null;
+      }
+      const next = [...this.sql.exec("SELECT tries FROM app_object_sweep ORDER BY id LIMIT 1")][0] as { tries: number } | undefined;
+      // A failed one waits a minute
+      if (next) await this.alarmWithin(next.tries ? 60_000 : 1000);
+    })();
+    return this.sweeping;
+  }
+
+  /** The company DO's alarm comes at most `ms` from now. */
+  private async alarmWithin(ms: number) {
+    const storage = (this.o.state as any)?.storage;
+    if (!storage?.setAlarm) return;
+    const at = Date.now() + ms;
+    const cur = await storage.getAlarm();
+    if (cur === null || cur === undefined || cur > at) await storage.setAlarm(at);
   }
 
   // ----- The old database copies -----
@@ -8184,7 +8407,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "else index.html makes a static app: always, its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
-        "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
+        "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key of the founder's) and the openai, @anthropic-ai/sdk and ai-sdk libraries with streaming and tools (env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
         "The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
         "test with testApp (testAppWrite for forms and APIs), then promoteApp. goLive: true puts it live right away (for small fixes, or after the founder agreed).",

@@ -233,7 +233,12 @@ function fakeStripe(c: StripeCall): Response {
       if (c.body.get("individual[id_number]")) drop("individual.id_number");
       if (c.body.get("individual[verification][document][front]") === "file_identity_document_success") drop("individual.verification.document");
       if (!due.length) a.charges_enabled = a.payouts_enabled = a.details_submitted = true;
-      if (c.body.get("business_profile[url]")) a.business_profile = { ...(a.business_profile || {}), url: c.body.get("business_profile[url]") };
+      // As at Stripe: an empty value clears
+      for (const [k, v] of c.body) {
+        const at = k.match(/^business_profile\[(\w+)\]$/)?.[1];
+        if (at) a.business_profile = { ...(a.business_profile || {}), [at]: v || null };
+      }
+      if (c.body.get("settings[payments][statement_descriptor]")) a.settings = { ...a.settings, payments: { statement_descriptor: c.body.get("settings[payments][statement_descriptor]") } };
     }
     return Response.json(a);
   }
@@ -1490,7 +1495,7 @@ await test("stripeStatus: taking payments, but Stripe needs details or payouts a
 });
 
 /** The AI's payment tools for c1, run as the model would. */
-const tools = () => stripeTools({ sql: c1.sql, env, companyId: "c1", slug: () => "acme", apps: c1.apps }) as any;
+const tools = (more: Record<string, unknown> = {}) => stripeTools({ sql: c1.sql, env, companyId: "c1", slug: () => "acme", apps: c1.apps, ...more }) as any;
 const run = (t: any, input: unknown = {}) => t.execute(input, { toolCallId: "t", messages: [] });
 const actions = () => stripeCardActions({ env, sql: c1.sql, companyId: async () => "c1", stripe: c1.apps.stripe });
 const cardsOf = (action: string) => [...c1.sql.exec("SELECT * FROM card WHERE json_extract(payload, '$._action') = ? ORDER BY created_at", action)] as any[];
@@ -1792,6 +1797,33 @@ await test("stripeBranding: test mode changes at once; live waits for the founde
   assert.equal(lc.headers.authorization, "Bearer sk_live_platform");
   assert.equal(lc.body.get("business_profile[name]"), "Acme Shop");
   assert.equal(uploads[uploads.length - 1].account, liveAcct);
+});
+
+await test("stripeBranding: the support phone, email, page and website are set and shown; a phone copied from another company is replaced, never cleared", async () => {
+  const live = acctOf("c1", "live");
+  // Stripe's reuse of the founder's details copied the other company's
+  accounts.get(live).business_profile = { ...accounts.get(live).business_profile, support_phone: "+31600000000", support_email: "help@other.example" };
+  const posts = () => calls.filter((x) => x.method === "POST" && x.path.startsWith("/v1/accounts/")).length;
+  const n = posts();
+  const seen = await run(tools().stripeBranding, {});
+  assert.equal(seen.shown.live.supportPhone, "+31600000000");
+  assert.equal(seen.shown.live.businessName, "Acme Shop");
+  assert.equal(posts(), n, "only read");
+  for (const [bad, why] of [[{ supportPhone: "0612345678" }, /supportPhone/], [{ supportEmail: "nobody" }, /supportEmail/], [{ supportUrl: "javascript:alert(1)" }, /supportUrl/], [{ website: "example" }, /website/], [{ website: "" }, /not cleared/], [{ supportPhone: "" }, /cannot be unset/]] as const) {
+    assert.match(String((await run(tools().stripeBranding, bad)).error), why);
+  }
+  assert.equal(posts(), n, "nothing sent for a wrong value");
+  // The founder's agent: at once, also live, with what Stripe has then
+  const out = await run(tools({ founderDriving: true }).stripeBranding, { supportPhone: "+31 20 123 4567", supportEmail: "help@acme.example", supportUrl: "https://acme.example/help", website: "https://acme.example" });
+  assert.deepEqual(out.results, { test: "updated", live: "updated" });
+  assert.deepEqual([out.shown.live.supportPhone, out.shown.live.supportEmail, out.shown.live.supportUrl, out.shown.live.website], ["+31 20 123 4567", "help@acme.example", "https://acme.example/help", "https://acme.example"]);
+  assert.equal(lastCall().body.get("business_profile[support_phone]"), "+31 20 123 4567");
+  assert.equal(lastCall().body.has("business_profile[name]"), false, "nothing else is touched");
+  // Waiting for a card: clearing survives the card
+  await run(tools().stripeBranding, { supportEmail: "" });
+  const card = cardsOf(STRIPE_BRANDING_ACTION).pop();
+  await actions()[STRIPE_BRANDING_ACTION](JSON.parse(card.payload));
+  assert.equal(accounts.get(live).business_profile.support_email, null);
 });
 
 await test("which live requests need approval: the AI's live key (all writes but a few creations) and apps' live keys (the money-moving set, customer money params)", () => {
