@@ -53,6 +53,11 @@ export const isMemberRole = (v: unknown): v is MemberRole => v === "admin" || v 
 export type InviteRole = MemberRole | "owner";
 export const isInviteRole = (v: unknown): v is InviteRole => v === "owner" || isMemberRole(v);
 
+/** The account Jan joins companies with to build their first version
+ *  (start-build.ts), and the dashboard's button that removes it */
+export const BUILDER_EMAIL = "jan-builds@firmkit.cc";
+export const REMOVE_BUILDER_PATH = "/api/builder/remove";
+
 /** People besides the owner, members and open invites together, on a free
  *  account (an abuse limit: seats are free) */
 export const MEMBERS_MAX = 10;

@@ -48,6 +48,7 @@ import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { RUNTIMES, runtimeOrder } from "../capabilities/hosting/runtimes/index";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
+import { markReady, startBuilds } from "./start-build";
 import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
@@ -447,6 +448,18 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
     return json(await startFunnel(env.DB, days));
+  }
+  // "Jan builds your first version": the companies Jan is in, each with its
+  // first message; POST <company id>/ready emails the founder (start-build.ts)
+  if (path === "/admin/api/start-builds" && method === "GET") {
+    await audit(env, actor, request);
+    return json(await startBuilds(env.DB));
+  }
+  const buildReady = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/ready$/);
+  if (buildReady && method === "POST") {
+    await audit(env, actor, request);
+    const r = await markReady(env, buildReady[1]);
+    return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
   // The funnel per acquisition source, last 30 days (?days=1..90; source-funnel.ts)
   if (path === "/admin/api/source-funnel" && method === "GET") {

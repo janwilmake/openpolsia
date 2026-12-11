@@ -97,6 +97,9 @@ export interface Env {
   /** "on": companies only their owner is in take payments through the
    *  owner's own Stripe account (stripe-owner.ts); else off */
   SHARED_STRIPE?: string;
+  /** How many new sign-ups a day may tick "Jan builds your first version"
+   *  (start-build.ts); "0" or unset: off, the box isn't shown */
+  JAN_BUILDS_PER_DAY?: string;
   /** From when (ISO time, UTC) apps' usage above the included amount is
    *  billed at cost + 10% (usage.ts usageMarkupStart: from the first month
    *  that starts then or later); unset or empty: at cost, as before */

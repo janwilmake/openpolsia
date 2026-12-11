@@ -79,7 +79,7 @@ import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } f
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
-import { companyWithRole, roleOf } from "./platform/members";
+import { REMOVE_BUILDER_PATH, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleDeleteUnlockLink, pruneDeleteUnlocks, UNLOCK_LINK_PATH } from "./platform/delete-unlock";
@@ -117,6 +117,7 @@ import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog"
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingHTML } from "./platform/pages/landing";
 import { START_PATH, countLanding, handleStart } from "./platform/start-flow";
+import { removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
 /** The landing page with its shared parts (pages/landing.ts), once */
 const LANDING_HTML = landingHTML(mcpPageHTML);
@@ -875,6 +876,14 @@ const worker = {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const out = await acceptTerms(env.DB, session.user.id, await request.json().catch(() => null));
       return "error" in out ? Response.json({ error: out.error }, { status: out.status }) : Response.json(out);
+    }
+
+    // --- "Remove Jan" on the dashboard (start-build.ts): the owner, same-origin ---
+    if (url.pathname === REMOVE_BUILDER_PATH && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return signInRedirect(request, "/dashboard");
+      await removeBuilder(env, ctx, session.user, String((await request.formData().catch(() => null))?.get("company") || ""));
+      return new Response(null, { status: 303, headers: { Location: "/dashboard" } });
     }
 
     // --- Billing: Stripe's portal (the old dashboard's Billing link;

@@ -213,14 +213,15 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
   const cookie = readStartCookie(request, url);
   // The box under the line: their tick, if they were here before
-  const box = START_DRAFT?.box?.({ lang, brand }) ?? null;
-  const view: StartView = { brand, lang, nonce, phone: isPhone(request), agree: START_DRAFT?.agree({ lang, brand }) ?? "", box: box && { ...box, ticked: cookie?.build ?? box.ticked } };
+  const box = step === "new" || step === "grow" ? ((await START_DRAFT?.box?.(env, { lang, brand, userId: session?.user.id }).catch(() => null)) ?? null) : null;
+  const view: StartView = { brand, lang, nonce, phone: isPhone(request), agree: (box && START_DRAFT?.agree({ lang, brand })) || "", box: box && { ...box, ticked: cookie?.build ?? box.ticked } };
   const form = method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 8000)) : null;
 
   // The answer, from either of the two pages with a line
   const given = form && (step === "new" || step === "grow") ? answerOf(form, step) : null;
-  // Unticked sends nothing, so the form says that it had the box
-  const build = box && form?.has("box") ? form.get("build") === "1" : undefined;
+  // Unticked sends nothing, so the form says that it had the box (there may
+  // be none by now: start() checks, and the panel says so)
+  const build = form?.has("box") ? form.get("build") === "1" : undefined;
   if (view.box && build !== undefined) view.box.ticked = build;
   const askAgain = (error: "empty" | "long", text: string) => page(step === "grow" ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: 400 });
   const ask = (answer: Onboarding | null, setCookie?: string) => {

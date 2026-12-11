@@ -50,6 +50,7 @@
 // bounce or complaint webhook of its own.
 import { tool } from "ai";
 import { z } from "zod/v4";
+import { BUILDER_EMAIL } from "./members";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { brandOf, brandOfHost, type Brand } from "./brand";
 import { sendPlatformEmail } from "../capabilities/email/mail";
@@ -341,6 +342,8 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
            AND (w.last_nudge_at IS NULL OR w.last_nudge_at <= ?5)
            AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = c.user_id)
            AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)
+           -- Not while Jan builds in it (start-build.ts)
+           AND NOT EXISTS (SELECT 1 FROM company_member m JOIN "user" b ON b.id = m.user_id WHERE m.company_id = c.id AND b.email = ?8)
            AND u.email NOT LIKE '%@trial.invalid'
            AND (
              (${connected}
@@ -355,7 +358,7 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
          ORDER BY c.created_at
          LIMIT ?6`
       )
-        .bind(iso(now - NUDGE_FIRST_AFTER_MS), iso(now - NUDGE_ACTIVE_DAYS * DAY_MS), iso(now - FRESH_DAYS * DAY_MS), NUDGE_MAX, iso(now - NUDGE_EVERY_MS), NUDGE_BATCH, NUDGE_LIFETIME_MAX)
+        .bind(iso(now - NUDGE_FIRST_AFTER_MS), iso(now - NUDGE_ACTIVE_DAYS * DAY_MS), iso(now - FRESH_DAYS * DAY_MS), NUDGE_MAX, iso(now - NUDGE_EVERY_MS), NUDGE_BATCH, NUDGE_LIFETIME_MAX, BUILDER_EMAIL)
         .all<NudgeRow>()
     ).results ?? []) as NudgeRow[];
   let sent = 0;
