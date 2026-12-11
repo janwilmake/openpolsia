@@ -42,7 +42,7 @@ import { snapshotLanding } from "../ads/ads-landing";
 import { selfFetch } from "../../platform/self-fetch";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
-import { ownerAccountFor, startSharing } from "./stripe-owner";
+import { confirmText, ownerAccountFor, startSharing } from "./stripe-owner";
 import { isSharing } from "./stripe-sharing";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
 import type { Env } from "../../platform/types";
@@ -198,12 +198,13 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   const holder = makes ? await ownerAccountFor(env.DB, company.id) : null;
   if (makes && !holder) return pageOf("Not possible", "You have no Stripe account for all your companies any more. Nothing was done.", 410);
   const askWhose = makes && !(await isSharing(env.DB, company.id));
+  const whose = askWhose ? confirmText(company.name, holder!.seller) : null;
 
   if (request.method === "GET") {
     if (ownAccount) return new Response(ownerAccountPageHTML({ companyName: company.name, seller: String(payload._seller || ""), phone: String(payload._phone || "") }, url.pathname), { headers: CONSENT_HEADERS });
     if (sharedLink) {
       const what = String(payload.what || "").split("\n").filter(Boolean).map(oneLine);
-      return new Response(sharedLinkPageHTML({ companyName: company.name, what, askSeller: askWhose ? holder!.seller : null, makes }, url.pathname), { headers: CONSENT_HEADERS });
+      return new Response(sharedLinkPageHTML({ companyName: company.name, what, confirm: whose, makes }, url.pathname), { headers: CONSENT_HEADERS });
     }
     if (ads) {
       const v = await adsApprovalView(env.DB, company, card);
@@ -250,7 +251,7 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     if (!rec.ok) return pageOf("Nothing done", rec.error, 400);
   }
   // From here this company sells through the founder's account (nobody can join while it does)
-  if (confirmed && !(await startSharing(env.DB, { companyId: company.id, userId, accountId: holder!.account_id })) && !(await isSharing(env.DB, company.id))) {
+  if (confirmed && !(await startSharing(env.DB, { companyId: company.id, userId, accountId: holder!.account_id, text: whose! })) && !(await isSharing(env.DB, company.id))) {
     return pageOf("Not possible", "This company can't sell through your own Stripe account: somebody else is, was or is invited in it, it was set up for a client, or Stripe paused your account. It can get its own account (ask your agent). Nothing was sent.", 409);
   }
   const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, session.user.email || undefined);
@@ -262,7 +263,7 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     label: session.user.email || null,
     via: "link",
     action: `card.${decision}`,
-    detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: action, ...(confirmed ? { soldBy: holder!.seller, notForClient: true } : {}) }),
+    detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: action, ...(confirmed ? { soldBy: holder!.seller, notForClient: true, confirmed: whose } : {}) }),
     ok: out.status === 200 && !!out.body.card
   });
   if (out.status !== 200 || !out.body.card) return pageOf("Not done", String(out.body.error || "That didn't work. Ask your agent for a new link."), 400);
