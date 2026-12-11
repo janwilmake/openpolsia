@@ -6,7 +6,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { handleDomainRoutes, domainPage } from "../src/capabilities/domains/domain-routes";
-import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, maybeEmailLive, storedDomainSummaries, recheckLiveDomains } from "../src/capabilities/domains/domain-setup";
+import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, maybeEmailLive, storedDomainSummaries, recheckLiveDomains, recheckLiveAliases } from "../src/capabilities/domains/domain-setup";
 import { domainStepsPage } from "../src/capabilities/domains/pages/domain-steps";
 import { DOMAIN_PANEL_SCRIPT } from "../src/capabilities/domains/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/capabilities/domains/domain-guide";
@@ -1837,6 +1837,18 @@ async function moveWithoutDowntime() {
   await recheckLiveDomains(env);
   ok(patches(pm2).length === 1 && JSON.parse(patches(pm2)[0].body).ssl.method === "txt", "pointing to us again: Cloudflare is asked to check now, with the certificate's own method");
   ok(rowOf("www.example.com").status === "active", "served again");
+
+  console.log("\n# a live bare domain (it redirects to www) marked moved, pointing to us");
+  const bareId = aliasOf("example.com").cf_id;
+  hostnames.get(bareId)!.status = "moved";
+  const pa = log.length;
+  sqlite.exec(`UPDATE domain_alias SET updated_at = '${ago(2 * 3600_000)}'`);
+  await recheckLiveAliases(env);
+  ok(patches(pa).length === 1 && aliasOf("example.com").status === "active", "the hourly recheck of live bare domains asks Cloudflare to check it again: served again");
+  const pb = log.length;
+  sqlite.exec(`UPDATE domain_alias SET updated_at = '${ago(2 * 3600_000)}'`);
+  await recheckLiveAliases(env);
+  ok(patches(pb).length === 0 && aliasOf("example.com").status === "active", "a live bare domain is read, not asked again");
   await call("DELETE", "/api/company/c1/domains/site/production");
   cnameAnswers.clear();
   txtAnswers.clear();

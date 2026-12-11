@@ -57,6 +57,7 @@ import {
   connectDomain,
   heldStatus,
   patchCustomHostname,
+  movedBack,
   saveFromCloudflare,
   MOVE_DONE,
   MOVE_WAITING,
@@ -71,6 +72,7 @@ import { companyBrand } from "../../platform/brand";
 import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
 import { createMailDomain, getMailDomain } from "../email/mail-domain";
+import { alertIfMovedLapse } from "./domain-dns-move";
 
 export const MAIN_APP = "site";
 export type DomainEnv = "production" | "preview";
@@ -465,6 +467,9 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   if (switched || (alias.move === MOVE_DONE && !alias.active_at && h.status !== "active") || waits) {
     const p = await patchCustomHostname(env, alias.cf_id!, alias.move === MOVE_WAITING || h.ssl?.status === "active" ? "txt" : "http");
     if (p.ok) h = p.result;
+  } else {
+    // "moved" (its DNS stopped pointing at us for a while): checked again once it points back
+    h = (await movedBack(env, alias, h)) || h;
   }
   await saveAlias(env.DB, alias.hostname, h, alias.move);
   return getAliasByHostname(env.DB, alias.hostname);
@@ -1370,6 +1375,7 @@ export async function checkPendingDomains(env: Env): Promise<void> {
   // Live domains are read again at Cloudflare (each about hourly): one
   // that stopped working is no longer redirected to (app-address.ts)
   await recheckLiveDomains(env, now).catch((e) => console.log("live domain recheck failed", String(e).slice(0, 120)));
+  await recheckLiveAliases(env, now).catch((e) => console.log("live bare domain recheck failed", String(e).slice(0, 120)));
 
   // Bare domains that never went live within 7 days of being added (the
   // founder never pointed them): stop (the page then offers "Use it too")
@@ -1449,6 +1455,7 @@ export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<nu
       console.log(`custom domain not served: ${fresh.status}/${fresh.ssl_status}`);
       if (!fresh.lapsed_at) {
         await env.DB.prepare(`UPDATE custom_domain SET lapsed_at = ? WHERE hostname = ? AND lapsed_at IS NULL`).bind(at, fresh.hostname).run();
+        await alertIfMovedLapse(env, fresh.hostname, `${fresh.status}/${fresh.ssl_status}`);
         continue;
       }
       if (fresh.lapse_emailed_at || now - Date.parse(fresh.lapsed_at) < LAPSE_EMAIL_AFTER_MS) continue;
@@ -1463,6 +1470,31 @@ export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<nu
     }
   }
   return emailed;
+}
+
+/** Bare domains that were live once (they redirect to their www address),
+ *  read again at Cloudflare about hourly like live domains: one that
+ *  stopped being served is seen (the redirect stops, aliasRedirect), and
+ *  one Cloudflare marked "moved" is asked to check again once it points to
+ *  us (refreshAlias, movedBack). */
+export async function recheckLiveAliases(env: Env, now = Date.now()): Promise<void> {
+  if (!cfConfigured(env)) return;
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM domain_alias WHERE active_at IS NOT NULL AND cf_id IS NOT NULL AND COALESCE(updated_at, '') < ?
+     ORDER BY COALESCE(updated_at, '') ASC LIMIT ?`
+  )
+    .bind(new Date(now - LIVE_RECHECK_MS).toISOString(), LIVE_RECHECK_BATCH)
+    .all<AliasRow>();
+  for (const a of results) {
+    try {
+      const primary = await getRow(env.DB, a.primary_hostname);
+      if (!primary) continue;
+      const fresh = await refreshAlias(env, a, primary, true);
+      if (fresh && !isLive(fresh)) await alertIfMovedLapse(env, fresh.hostname, `${fresh.status}/${fresh.ssl_status}`);
+    } catch (e) {
+      console.log("live bare domain recheck failed", String(e).slice(0, 120));
+    }
+  }
 }
 
 /** "Your domain stopped working": the openpolsia.app address serves again.

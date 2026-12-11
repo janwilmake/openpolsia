@@ -275,6 +275,36 @@ export function pointAtFallback(zone: string, records: CopyRecord[], ours: Set<s
   return [...records.filter((r) => !(names.includes(r.name) && isOurs(r))), ...names.map((name): CopyRecord => ({ type: "CNAME", name, content: CNAME_TARGET, ttl: 1, proxied: false }))];
 }
 
+/** How far back a moved zone's addresses are set at activation: past the
+ *  hourly recheck (LIVE_RECHECK_MS in domain-setup.ts), well inside the 6
+ *  hours an active row is trusted. */
+const MOVE_RECHECK_BACK_MS = 61 * 60_000;
+/** An address that stops being served within this long of its domain's DNS
+ *  moving here is the move's doing: the admins hear about it. */
+const MOVE_LAPSE_WINDOW_MS = 2 * DAY;
+
+/** An address found not served: when its domain's DNS moved here within
+ *  MOVE_LAPSE_WINDOW_MS, the admins get one email (a day) to look. */
+export async function alertIfMovedLapse(env: Env, hostname: string, status: string): Promise<void> {
+  try {
+    const m = await env.DB.prepare(
+      `SELECT zone, company_id FROM dns_move WHERE state = 'active' AND activated_at > ?1 AND (?2 = zone OR ?2 LIKE '%.' || zone) LIMIT 1`
+    )
+      .bind(new Date(Date.now() - MOVE_LAPSE_WINDOW_MS).toISOString(), hostname)
+      .first<{ zone: string; company_id: string }>();
+    if (!m) return;
+    if (!(await reserveDailyLimit(env.DB, `move-lapse:${hostname}`, 1))) return;
+    console.log("address not served after a dns move", status);
+    await alertAdmins(
+      env,
+      `${hostname} stopped working after its DNS moved here`,
+      `<p>${esc(hostname)} (company ${esc(m.company_id)}) is not served by Cloudflare (${esc(status)}) since ${esc(m.zone)}'s DNS moved to Firmkit DNS. Compare its records with the domains tool (dns) and the domain page's steps.</p>`
+    );
+  } catch (e) {
+    console.log("moved lapse alert failed", String(e).slice(0, 120));
+  }
+}
+
 /** setupDomain firmkitDns: start (or show) the move of a domain's DNS. */
 export async function startDnsMove(env: Env, companyId: string, input: unknown, opts: { actor?: string } = {}): Promise<Out> {
   if (!registrarConfigured(env)) return { ok: false, error: "Firmkit DNS isn't available yet.", status: 503 };
@@ -516,6 +546,15 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
           iso
         )
       ]);
+      // Its addresses are read again at Cloudflare within the next cron run
+      // (recheckLiveDomains, recheckLiveAliases): one the move broke is
+      // seen (and alertIfMovedLapse tells the admins) within minutes, not an
+      // hour. An hour back keeps them trusted as active (ACTIVE_TRUSTED_MS).
+      const due = new Date(now - MOVE_RECHECK_BACK_MS).toISOString();
+      for (const table of ["custom_domain", "domain_alias"] as const)
+        await env.DB.prepare(`UPDATE ${table} SET updated_at = ?1 WHERE (hostname = ?2 OR hostname LIKE '%.' || ?2) AND active_at IS NOT NULL AND COALESCE(updated_at, '') > ?1`)
+          .bind(due, row.zone)
+          .run();
       console.log("dns move active");
       continue;
     }
