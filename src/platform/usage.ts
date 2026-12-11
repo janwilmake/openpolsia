@@ -466,7 +466,13 @@ CREATE TABLE IF NOT EXISTS usage_storage (kind TEXT NOT NULL, app TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS usage_setting (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage_alert (month TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (month, kind));
 CREATE TABLE IF NOT EXISTS usage_day (day TEXT PRIMARY KEY, m TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric));`;
+CREATE TABLE IF NOT EXISTS usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric));
+CREATE TABLE IF NOT EXISTS usage_hold (id TEXT PRIMARY KEY, app TEXT NOT NULL, neurons REAL NOT NULL, at INTEGER NOT NULL);`;
+
+/** An AI call still held after this never reported back (its worker died):
+ *  it counts as its most. Above the longest stream (app-ai-wire.ts
+ *  STREAM_LIMITS.totalMs, 15 minutes). */
+export const AI_HOLD_MS = 20 * 60_000;
 
 /** Report ids are remembered this long (a retried report is counted once). */
 const REPORT_KEEP_MS = 86400_000;
@@ -546,6 +552,37 @@ export class CompanyUsage {
       this.sql.exec("DELETE FROM usage_setting WHERE k IN ('cap_usd', 'cap_forced')");
       this.setSetting("cap_v2", "1");
     }
+  }
+
+  // AI calls running now (CompanyApps.aiHold): each held at the most it
+  // can cost, then counted at what it used
+
+  addHold(id: string, app: string, neurons: number, now = Date.now()) {
+    this.ensure();
+    this.sql.exec("INSERT OR IGNORE INTO usage_hold (id, app, neurons, at) VALUES (?, ?, ?, ?)", id, app, neurons, now);
+  }
+
+  /** What the calls running now may still cost (USD, without mark-up). */
+  heldUsd(): number {
+    this.ensure();
+    return (Number(([...this.sql.exec("SELECT SUM(neurons) AS n FROM usage_hold")][0] as { n: number | null }).n) || 0) * USAGE_PRICES.ai_neurons;
+  }
+
+  /** A call is over: counted once, however often it is told. Synchronous,
+   *  so the hold goes and its use comes in one write. */
+  settleHold(id: string, neurons: number, now = Date.now()): boolean {
+    this.ensure();
+    const r = [...this.sql.exec("DELETE FROM usage_hold WHERE id = ? RETURNING app", id)][0] as { app: string } | undefined;
+    if (r && neurons > 0) this.add(r.app, { ai_neurons: neurons }, now);
+    return !!r;
+  }
+
+  /** Calls that never reported back, counted at their most. */
+  expireHolds(now = Date.now()): number {
+    this.ensure();
+    const old = [...this.sql.exec("SELECT id, neurons, at FROM usage_hold WHERE at < ?", now - AI_HOLD_MS)] as { id: string; neurons: number; at: number }[];
+    for (const h of old) this.settleHold(h.id, Number(h.neurons), Number(h.at));
+    return old.length;
   }
 
   /** A report with this id was counted already. */
