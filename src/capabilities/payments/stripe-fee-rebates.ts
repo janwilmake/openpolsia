@@ -119,6 +119,8 @@ export interface MonthFee {
   id: string;
   charge: string;
   currency: string;
+  /** The account it was paid on, when the month has more than one */
+  account?: string;
   /** What OpenPolsia may still give back of it (left, less Stripe's pending share) */
   remaining: number;
   /** amount_refunded as read */
@@ -248,13 +250,25 @@ export function planMonth(input: {
   for (const l of rated) {
     l.target = Math.min(l.kept, Math.ceil(l.kept * share - 1e-9));
     l.owed = l.kept - l.target;
-    let left = l.owed;
-    for (const f of fees.filter((x) => x.currency === l.currency).sort((a, b) => b.remaining - a.remaining || byId(a, b))) {
-      if (left <= 0) break;
-      const amount = Math.min(f.remaining, left);
-      l.refunds.push({ fee: f.id, charge: f.charge, amount, refundedBefore: f.refunded });
-      left -= amount;
-    }
+    // Each account its part of what was kept on it: after a handover they
+    // are two people's (one account, the usual: all of it)
+    const its = fees.filter((x) => x.currency === l.currency).sort((a, b) => b.remaining - a.remaining || byId(a, b));
+    const accounts = [...new Set(its.map((f) => f.account))];
+    let kept = 0;
+    let given = 0;
+    accounts.forEach((account, i) => {
+      const list = its.filter((f) => f.account === account);
+      kept += list.reduce((n, f) => n + f.remaining, 0);
+      const upTo = i === accounts.length - 1 ? l.owed : Math.floor((l.owed * kept) / l.kept);
+      let left = upTo - given;
+      given = upTo;
+      for (const f of list) {
+        if (left <= 0) break;
+        const amount = Math.min(f.remaining, left);
+        l.refunds.push({ fee: f.id, charge: f.charge, amount, refundedBefore: f.refunded });
+        left -= amount;
+      }
+    });
   }
   return plan;
 }
@@ -476,7 +490,7 @@ export async function rebateMonth(
     if (Math.max(0, stripeOwes - Math.max(0, feeRefunded - ours)) > 1) result.pending = true;
     // Its due: the payment's own fee, when it is in the fee's currency and that currency's minimum is known (fee.ts FEE_MIN)
     const due = ownFee !== undefined && feeCur === chCur && feeCurrencyKnown(chCur) ? ownFee : undefined;
-    fees.push({ id: String(fee.id), charge: ch.id, currency: feeCur, remaining: Math.max(0, fee.amount - feeRefunded - stripePending), refunded: feeRefunded, ...(due !== undefined ? { due } : {}) });
+    fees.push({ id: String(fee.id), charge: ch.id, currency: feeCur, account, remaining: Math.max(0, fee.amount - feeRefunded - stripePending), refunded: feeRefunded, ...(due !== undefined ? { due } : {}) });
     feeObjects.set(String(fee.id), fee);
     // The rate to euros: what OpenPolsia's fee became in its euro balance
     if (feeCur !== "eur") {

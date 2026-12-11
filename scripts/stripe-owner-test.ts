@@ -13,7 +13,7 @@ import { handleApprovalLink, LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps
 import { stripeCardActions, stripeReadTool, stripeTools, stripeWriteTool } from "../src/capabilities/payments/stripe-tools";
 import { ensureLiveAccount, handleConnectWebhook, retryStripeDeliveries, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
-import { rebateMonth, runFeeRebates } from "../src/capabilities/payments/stripe-fee-rebates";
+import { planMonth, rebateMonth, runFeeRebates } from "../src/capabilities/payments/stripe-fee-rebates";
 import { bracketFee, monthOf, monthRange, previousMonth } from "../src/capabilities/payments/fee-tiers";
 import { forgetChargeReads } from "../src/capabilities/payments/stripe-connect";
 import { runMembersTool, sendHeldInvites } from "../src/mcp/mcp-members";
@@ -879,6 +879,23 @@ await test("moved to its own account when events are missing or a payment is sti
   await giveOwnAccounts(w.env);
   assert.deepEqual(w.accounts.acct_c1.objects.payment_links.map((l: any) => l.sent.get("restrictions[completed_sessions][limit]")), ["7"]);
   assert.equal(await isSharing(w.DB, "c1"), false);
+});
+
+await test("the monthly check over two accounts: each gets back its own part (after a handover they are two people's), to the cent; one account: as before", () => {
+  const fee = (id: string, account: string, remaining: number) => ({ id, charge: "ch_" + id, currency: "eur", account, remaining, refunded: 0 });
+  const back = (fees: ReturnType<typeof fee>[]) => {
+    const kept = fees.reduce((s, f) => s + f.remaining, 0);
+    const p = planMonth({ payments: [{ currency: "eur", revenue: kept * 5 }], fees, rates: { eur: 1 } });
+    const by: Record<string, number> = {};
+    for (const r of p.currencies[0].refunds) by[fees.find((f) => f.id === r.fee)!.account] = (by[fees.find((f) => f.id === r.fee)!.account] || 0) + r.amount;
+    assert.equal(Object.values(by).reduce((a, b) => a + b, 0), kept - bracketFee(kept * 5));
+    for (const r of p.currencies[0].refunds) assert.ok(r.amount > 0 && r.amount <= fees.find((f) => f.id === r.fee)!.remaining);
+    return by;
+  };
+  const even = back([fee("a", "acct_owner", 18000), fee("b", "acct_new", 9000), fee("c", "acct_new", 9000)]);
+  assert.equal(even.acct_owner, even.acct_new);
+  for (let i = 1; i < 60; i++) back([fee("a", "x", 1 + ((i * 7919) % 9000)), fee("b", "y", 1 + ((i * 104729) % 7000)), fee("c", "x", 3000 + i)]);
+  assert.deepEqual(Object.keys(back([fee("a", "x", 18000), fee("b", "x", 18000)])), ["x"]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
