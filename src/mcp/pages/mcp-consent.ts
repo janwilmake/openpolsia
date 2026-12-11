@@ -24,7 +24,7 @@ const STYLE = `
   body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
   main { max-width: 480px; margin: 0 auto; padding: 40px 16px; }
   h1 { font-family: Georgia, "Times New Roman", serif; font-size: 24px; margin: 0 0 4px; word-break: break-word; }
-  .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; word-break: break-all; }
+  .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; overflow-wrap: anywhere; }
   .can { font-size: 14px; margin: 0 0 20px; }
   .can ul { margin: 8px 0 10px; padding-left: 18px; }
   .can li { margin: 3px 0; }
