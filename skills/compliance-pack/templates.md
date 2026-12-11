@@ -17,10 +17,10 @@ AI uses
 
 | Where | What it does | Model and provider | What goes in | Told before the first message? | A person checks? |
 |---|---|---|---|---|---|
-| {app, page} | {answers questions} | {model, provider} | {what visitors type} | {yes: the line | NO: fix first} | {yes/no} |
+| {app, page} | {answers questions} | {model, provider} | {what visitors type} | {yes: the line | no: proposed fix | no: {founder}'s choice, {date}} | {yes/no} |
 
 Our role: we offer this AI under our own name, so we probably count as its provider (AI Act). [CONFIRM]
-Not used for: hiring, credit, grades, or recognising people. {If one of these is used: high-risk rules apply from 2 December 2027. Ask a lawyer.}
+Not used for: hiring, credit, grades, or recognising people. {If one of these is used: some uses are banned already (AI Act, article 5, such as reading emotions of staff), high-risk rules apply from 2 December 2027. Ask a lawyer.}
 People who work with it know that it can be wrong, and what may not go in: {what}. [CONFIRM]
 ```
 

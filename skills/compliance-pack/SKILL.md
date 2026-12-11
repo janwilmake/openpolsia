@@ -42,10 +42,10 @@ No answer yet: draft with [CONFIRM] and go on.
 With `writeFile`, one document each, in this order. Skip what doesn't apply and say so.
 
 1. **"Privacy statement"**: the launch skill's privacy template, filled in. Every form, provider and cookie you found is in it; nothing that isn't there. If the site already has a privacy page, compare: list what it misses and what is no longer true.
-2. **"AI uses"**: every place with AI, what goes in, and whether people are told before their first message. An AI chat or call that doesn't say so is the first thing to fix (AI Act, article 50: the start-my-business skill's AI rules).
+2. **"AI uses"**: every place with AI, what goes in, and whether people are told before their first message. An AI chat or call that doesn't say so is the first thing to propose fixing: EU law (AI Act, article 50) asks it of the founder as the maker of the app. It is their responsibility; if they chose to leave it out, write that down and don't repeat it.
 3. **"Breach log"**: empty, with the first 72 hours on top.
 4. **"DPIA check"**: the 17 kinds of the Dutch authority against what you found. An answer per kind that comes near; the rest in one line.
-5. **"Processing register"**: last. One row per activity. Today the law asks it of most businesses with regular customer data; an EU proposal would free most companies under 1,000 people (Parliament voted on 24 November 2026, not law yet when this was written). Check the state with a web search if they ask whether they need it.
+5. **"Processing register"**: last. One row per activity. Today the law asks it of most businesses with regular customer data; an EU proposal would free companies under 1,000 people, except for high-risk processing such as health data at scale (Parliament voted on 24 November 2026, not law yet when this was written). Check the state with a web search if they ask whether they need it.
 
 ## 4. Show it
 
