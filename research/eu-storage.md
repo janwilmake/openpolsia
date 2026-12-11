@@ -57,4 +57,3 @@ Stop after step 1 if facets don't follow: apps' data couldn't be pinned then.
 
 - Now: "No EU-only storage yet."
 - After step 4: "Stored in the EU", with the list of what isn't. Never "EU only" while mail, phone or models go to the US.
-- Hyre needs its own list checked against this table first: calls, transcripts and the models it uses.
