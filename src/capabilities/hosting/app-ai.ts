@@ -953,13 +953,26 @@ interface AiHolds {
 /** What a call of one app environment needs (env.AI and app-ai-api.ts). */
 export function aiDeps(env: Env, p: AppAIProps, waitUntil: (p: Promise<unknown>) => void): AiDeps {
   const company = () => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(p.companyId)) as unknown as AiHolds;
+  const meter = (n: number) => usageBuffer.add(companySink(env), p.companyId, p.app, "ai_neurons", n, waitUntil);
+  // Calls this company couldn't hold: while a deploy rolls out, its object
+  // may still run the version before holds. Metered after, as then
+  const unheld = new Set<string>();
   return {
     ai: env.AI as unknown as AiDeps["ai"],
     db: env.DB,
-    meter: (n) => usageBuffer.add(companySink(env), p.companyId, p.app, "ai_neurons", n, waitUntil),
+    meter,
     budget: {
-      hold: (id, n) => company().appAiHold(p.app, p.env, id, n),
+      hold: async (id, n) => {
+        try {
+          return await company().appAiHold(p.app, p.env, id, n);
+        } catch (e) {
+          if (!/does not implement the method/i.test(String(e))) throw e;
+          unheld.add(id);
+          return null;
+        }
+      },
       settle: async (id, n) => {
+        if (unheld.delete(id)) return void (n > 0 && meter(n));
         for (let i = 0; ; i++) {
           try {
             return await company().appAiSettle(id, n);
