@@ -352,7 +352,7 @@ const LOCK =
  *  or an emailed link. Two same-origin forms (worker.ts isCrossSiteWrite),
  *  each carrying where to go after (next, already checked). No script.
  *  brand: the host's (brand.ts), for the name at the top. */
-export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; /** A link back, as a step of "Get started" (start-flow.ts) */ back?: { href: string; label: string } }): string {
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; /** A link back, as a step of "Get started" (start-flow.ts) */ back?: { href: string; label: string }; /** A line of ours (HTML) under the buttons */ note?: string }): string {
   const brand = v.brand || DEFAULT_BRAND;
   const next = `<input type="hidden" name="next" value="${escapeHtml(v.next)}">`;
   const action = escapeHtml(v.action);
@@ -377,7 +377,7 @@ ${v.signedInAs ? `<p class="who">You're signed in as ${escapeHtml(v.signedInAs)}
   )}"><button type="submit" name="via" value="email">Email me a link</button></div></form>
 </details>
 </div>
-<p class="trust">${LOCK}<span>No password. We never see one.</span></p>
+<p class="trust">${LOCK}<span>No password. We never see one.</span></p>${v.note ? `\n<p class="foot">${v.note}</p>` : ""}
 <p class="foot">${v.back ? `<a href="${escapeHtml(v.back.href)}">${escapeHtml(v.back.label)}</a> · ` : ""}<a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
 </main></body></html>`;
 }
