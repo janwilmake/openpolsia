@@ -394,6 +394,20 @@ export async function renewalFallback(env: Env, row: Pick<CustomDomainRow, "acti
   return r.result;
 }
 
+/** A hostname Cloudflare marked "moved" (its DNS stopped pointing at us,
+ *  e.g. while the domain's DNS moved) is never checked again by Cloudflare
+ *  on its own: once it points to us again it is asked to check now, so it
+ *  serves again without the founder removing and adding it. Returns
+ *  Cloudflare's fresh answer when it asked. */
+export async function movedBack(env: Env, row: Pick<CustomDomainRow, "hostname">, h: CfCustomHostname): Promise<CfCustomHostname | null> {
+  if (h.status !== "moved") return null;
+  if (!(await pointsToUs(row.hostname))) return null;
+  const r = await patchCustomHostname(env, h.id, h.ssl?.method === "txt" ? "txt" : "http");
+  if (!r.ok) return null;
+  console.log("moved hostname points to us again: checked again,", r.result.status);
+  return r.result;
+}
+
 async function touch(env: Env, hostname: string, errors?: string[]) {
   const now = new Date().toISOString();
   if (errors) {
@@ -527,7 +541,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
     }
     return row;
   }
-  await saveFromCloudflare(env, row, (await renewalFallback(env, row, r.result)) || r.result);
+  await saveFromCloudflare(env, row, (await movedBack(env, row, r.result)) || (await renewalFallback(env, row, r.result)) || r.result);
   return getDomainByHostname(env, row.hostname);
 }
 

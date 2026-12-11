@@ -1822,6 +1822,21 @@ async function moveWithoutDowntime() {
   sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(2 * 3600_000)}'`);
   await recheckLiveDomains(env);
   ok(patches(p2).length === 0, "a certificate that's fine is left alone (delegated renewals need nothing)");
+
+  console.log("\n# a hostname Cloudflare marked moved, pointing to us again");
+  hostnames.get(id)!.status = "moved";
+  const savedCname = cnameAnswers.get("www.example.com");
+  cnameAnswers.delete("www.example.com");
+  const pm1 = log.length;
+  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(2 * 3600_000)}'`);
+  await recheckLiveDomains(env);
+  ok(patches(pm1).length === 0 && rowOf("www.example.com").status === "moved", "not pointing to us: left as moved, not asked again");
+  cnameAnswers.set("www.example.com", savedCname ?? "fallback.openpolsia.com");
+  const pm2 = log.length;
+  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(2 * 3600_000)}'`);
+  await recheckLiveDomains(env);
+  ok(patches(pm2).length === 1 && JSON.parse(patches(pm2)[0].body).ssl.method === "txt", "pointing to us again: Cloudflare is asked to check now, with the certificate's own method");
+  ok(rowOf("www.example.com").status === "active", "served again");
   await call("DELETE", "/api/company/c1/domains/site/production");
   cnameAnswers.clear();
   txtAnswers.clear();
