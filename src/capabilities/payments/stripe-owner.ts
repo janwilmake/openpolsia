@@ -481,6 +481,7 @@ export async function sharedRequest(env: Env, sql: any, companyId: string, r: { 
   if (id) return { error: "No such payment link." };
   if (!acct.charges_enabled) return { error: "Stripe paused payments on the founder's account: it may need details. They sign in at connect.stripe.com/express_login." };
   if (path === "/v1/payment_links" && r.method === "GET") return { status: 200, body: { object: "list", data: (await sharedLinks(db, companyId)).map(linkView), has_more: false } };
+  if (path === "/v1/refunds" && r.method === "POST") return { error: "A payment on the founder's own Stripe account is refunded by the founder, in Stripe: connect.stripe.com/express_login. It shows here by itself." };
   if (path !== "/v1/payment_links" || r.method !== "POST" || r.path !== path)
     return { error: `This company sells through the founder's own Stripe account (sold by ${acct.seller}): there it makes payment links, POST /v1/payment_links with the price inside (line_items[0][price_data]), one-time and in euros. For anything else it needs its own account: setupPayments with own.` };
   const asked = checkLink(new URLSearchParams(r.form), SHARED_LIMIT_CENTS - (await usedCents(db, companyId)));

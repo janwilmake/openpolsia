@@ -407,7 +407,8 @@ await test("two companies on one account: each reads and switches off only its o
     const r = await w.readIt("c2", p);
     assert.ok(r.error || r.body.data.every((l: any) => l.id === b.link_id), p);
   }
-  for (const p of ["/v1/refunds", "/v1/products", "/v1/checkout/sessions", "/v1/payment_links?x=1"]) assert.match((await w.write("c2", p, link(100, 1))).error, /needs its own account/, p);
+  assert.match((await w.write("c2", "/v1/refunds", { charge: "ch_1" })).error, /refunded by the founder, in Stripe/);
+  for (const p of ["/v1/products", "/v1/checkout/sessions", "/v1/payment_links?x=1"]) assert.match((await w.write("c2", p, link(100, 1))).error, /needs its own account/, p);
   for (const body of [{ active: true }, { active: false, metadata: { openpolsia_company: "c1" } }, { line_items: [{ id: "x" }] }]) assert.match((await w.write("c2", `/v1/payment_links/${b.link_id}`, body)).error, /can only be switched off/);
   assert.equal(w.calls.length, before, "Stripe isn't asked for any of it");
 });
