@@ -31,6 +31,9 @@
 //   QUEUE_STORE_JS), which delivers batches to the app's own queue handler
 //   (research/queues.md). Producer and consumer are in the same app.
 //
+// "jurisdiction" on a D1 database or R2 bucket is refused (NO_JURISDICTION):
+// nothing here is pinned to a region yet (research/eu-storage.md).
+//
 // The result is stored with the version (app_version.config): a version
 // deployed before this existed has none and is served as before. Other
 // bindings of the wrangler config (services, ...) aren't set up here:
@@ -294,6 +297,16 @@ export function parseKv(raw: unknown, file: string, wrangler: boolean): { value:
   return { value: out };
 }
 
+/** Why a "jurisdiction" is refused: ignoring it would store data where the
+ *  app asked not to. Said of D1 and R2 here, of Durable Objects by the
+ *  runtime (app-runtime.ts __noJurisdiction). */
+const NO_JURISDICTION = "OpenPolsia can't keep data in one region yet, so it would be stored without that guarantee. Remove it only if the founder accepts that; otherwise keep this app where it is.";
+function jurisdictionError(b: unknown, what: string, file: string): string | null {
+  const j = isPlainObject(b) ? b.jurisdiction : undefined;
+  if (j === undefined || j === null || j === "") return null;
+  return `The ${what} ${String((b as Record<string, unknown>).binding).slice(0, 64)} in ${file} asks for jurisdiction ${JSON.stringify(j).slice(0, 40)}. ${NO_JURISDICTION}`;
+}
+
 /** D1 databases: wrangler's [{binding, database_name, database_id}] or
  *  openpolsia.json's ["DB"]. The database's name and id are Cloudflare's:
  *  here a binding is its own database (one per app environment). */
@@ -304,6 +317,8 @@ export function parseD1(raw: unknown, file: string, wrangler: boolean): { value:
   for (const b of raw) {
     const name = wrangler ? (isPlainObject(b) ? b.binding : undefined) : b;
     if (typeof name !== "string" || !BINDING_NAME.test(name)) return { error: `A D1 database in ${file} needs a binding name for env (a letter, then letters, digits and _), like ${example}.` };
+    const pinned = jurisdictionError(b, "D1 database", file);
+    if (pinned) return { error: pinned };
     if (!out.includes(name)) out.push(name);
   }
   if (out.length > MAX_D1_DATABASES) return { error: `${file} binds ${out.length} D1 databases; at most ${MAX_D1_DATABASES} per app.` };
@@ -317,6 +332,8 @@ export function parseR2(raw: unknown, file: string): { value: Record<string, str
   const out: Record<string, string> = {};
   for (const b of raw) {
     if (!isPlainObject(b) || typeof b.binding !== "string" || !ENV_NAME.test(b.binding)) return { error: `An R2 bucket in ${file} needs a binding name for env, like ${example}.` };
+    const pinned = jurisdictionError(b, "R2 bucket", file);
+    if (pinned) return { error: pinned };
     const bucket = typeof b.bucket_name === "string" && b.bucket_name ? b.bucket_name : b.binding.toLowerCase().replace(/_/g, "-");
     if (!BUCKET_NAME.test(bucket)) return { error: `The R2 bucket ${b.binding} in ${file}: "${bucket}" isn't a bucket name (3-63 lowercase letters, digits and -).` };
     out[b.binding] = bucket;
@@ -424,6 +441,12 @@ export function parseQueues(raw: unknown, file: string): { value: QueuesConfig; 
  *  (app-crons.ts), that skips a property read (batch.queue). */
 export function hasQueueHandler(files: { path: string; content: string }[]): boolean {
   return files.some((f) => /\.m?[jt]sx?$/i.test(f.path) && /(?<![.\w$])queue\s*(\(|:|=[^=>]|,|\})/.test(f.content));
+}
+
+/** Whether the code calls jurisdiction() on something: a static look, for
+ *  deployApp's note (a library can have the call without using it). */
+export function callsJurisdiction(files: { path: string; content: string }[]): boolean {
+  return files.some((f) => /\.m?[jt]sx?$/i.test(f.path) && /\.jurisdiction\s*\(/.test(f.content));
 }
 
 /** A dotted key of an object ("queues.producers"). */
