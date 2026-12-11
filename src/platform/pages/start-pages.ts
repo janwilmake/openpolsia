@@ -1,0 +1,315 @@
+// The pages of the start flow (start-flow.ts): one question or one task a
+// page, in the landing page's paper, ink and forest, light and dark. They
+// are forms and links, and work without script up to the install step; the
+// one small script copies, notes the install click and waits for the
+// connection. Every text is in strings/; brand names come from the brand
+// (no brandText here: a page can show the visitor's own line).
+import { brandText, type Brand } from "../brand";
+import { ONBOARDING_TEXT_MAX } from "../onboarding";
+import { fill, rich, stringsOf, type Lang, type Strings } from "../strings";
+import { ADD_TO_CLAUDE_URL } from "./account-pages";
+import { CLIENTS, type ClientGuide } from "./clients";
+import { LOGOS_CSS, MARK, esc, icon, logo } from "./site-kit";
+
+export interface StartView {
+  brand: Brand;
+  lang: Lang;
+  /** The page's inline script runs with it (CSP) */
+  nonce: string;
+  phone: boolean;
+  /** HTML under the button that gives the answer ("" without a draft site) */
+  agree: string;
+}
+
+/** The big ones, in this order; the rest is under Other */
+const BIG = ["claude", "chatgpt", "claude-code", "cursor"] as const;
+/** Set up on a computer: an editor, a terminal, a desktop app, or a website that doesn't offer it on phones */
+const COMPUTER = new Set(["chatgpt", "claude-code", "cursor", "codex", "gemini", "vscode", "claude-cowork", "copilot", "windsurf", "cline", "zed", "goose", "lm-studio", "raycast", "kimi"]);
+
+/** The connector's address; ref=start: this flow (mcp_grant.ref) */
+export const startMcpUrl = (brand: Brand) => `https://${brand.siteDomain}/mcp?ref=start`;
+export const startClaudeUrl = (brand: Brand) => `${brandText(ADD_TO_CLAUDE_URL, brand)}${encodeURIComponent("?ref=start")}`;
+export const startCursorUrl = (brand: Brand) =>
+  `cursor://anysphere.cursor-deeplink/mcp/install?name=${encodeURIComponent(brand.name)}&config=${encodeURIComponent(btoa(JSON.stringify({ url: startMcpUrl(brand) })))}`;
+
+const STYLE = `
+:root{--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46;--rule:rgba(20,19,15,.16);--card:#fffdf8;--leaf:rgba(47,93,70,.07);--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--serif:Georgia,'Times New Roman',serif}
+@media (prefers-color-scheme:dark){:root{--paper:#10120f;--ink:#ecebe5;--muted:#9a9a92;--forest:#8fc3a5;--rule:rgba(236,235,229,.18);--card:#171a16;--leaf:rgba(143,195,165,.09)}}
+*{box-sizing:border-box;margin:0}
+html,body{background:var(--paper);color:var(--ink)}
+body{font:16px/1.5 var(--sans);-webkit-font-smoothing:antialiased;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
+a{color:inherit;text-underline-offset:3px}
+header{padding:24px 28px 0}
+.brand{display:inline-flex;align-items:center;gap:10px;font:700 21px var(--serif);letter-spacing:-.3px;text-decoration:none}
+.brand .mark{width:26px;height:26px;flex:none}
+main{flex:1;width:100%;max-width:560px;margin:0 auto;padding:clamp(32px,9vh,96px) 20px 40px;position:relative;z-index:1}
+main.wide{max-width:860px}
+h1{font:700 clamp(32px,6vw,46px)/1.12 var(--serif);letter-spacing:-1px;margin-bottom:28px;overflow-wrap:break-word}
+.trees{display:block;width:100%;height:clamp(56px,11vh,110px);color:var(--forest);opacity:.16;flex:none}
+.opts{display:grid;gap:12px;list-style:none;padding:0}
+.opt{display:flex;align-items:center;gap:14px;width:100%;min-height:72px;padding:14px 20px;border:1px solid var(--rule);border-radius:16px;background:var(--card);color:inherit;font:600 19px/1.25 var(--sans);text-align:left;text-decoration:none;cursor:pointer;transition:border-color .15s,background-color .15s}
+.opt:hover{border-color:var(--forest);background:var(--leaf)}
+.opt>.ico{width:20px;height:20px;margin-left:auto;flex:none;color:var(--muted)}
+.opt small{display:block;font-size:14px;font-weight:400;color:var(--muted);margin-top:2px}
+.opt .tile{width:42px;height:42px;border-radius:11px;flex:none}
+.opt .tile .logo{width:23px;height:23px}
+.few{grid-template-columns:repeat(auto-fill,minmax(min(100%,165px),1fr))}
+.few .opt{min-height:58px;padding:8px 12px;font-size:15px;gap:10px}
+.few .opt .tile{width:34px;height:34px;border-radius:9px}
+.few .opt .tile .logo{width:18px;height:18px}
+label{display:block;color:var(--muted);font-size:15px;margin-bottom:8px}
+.line{width:100%;height:56px;padding:0 18px;border:1px solid var(--rule);border-radius:14px;background:var(--card);color:inherit;font:18px var(--sans)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:54px;padding:12px 28px;border:0;border-radius:999px;background:var(--ink);color:var(--paper);font:600 18px var(--sans);text-decoration:none;cursor:pointer}
+.btn:hover{opacity:.9}
+.btn.full{width:100%;margin-top:14px}
+.btn.plain{background:transparent;color:inherit;border:1px solid var(--rule);font-size:17px}
+.btn.plain:hover{border-color:var(--muted)}
+.or{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:14px;margin:16px 0 2px}
+.or::before,.or::after{content:"";flex:1;height:1px;background:var(--rule)}
+.err{color:#a3261c;font-size:15px;margin-top:8px}
+@media (prefers-color-scheme:dark){.err{color:#ff9d92}}
+.agree{color:var(--muted);font-size:13px;margin-top:14px}
+p,ol{margin-bottom:16px}
+ol{padding-left:22px}
+li{margin-bottom:8px}
+.opts li{margin:0}
+.note{color:var(--muted);font-size:14.5px}
+.copy{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--rule);border-radius:12px;background:var(--card);padding:8px 8px 8px 14px;margin:8px 0 16px}
+.copy code{flex:1;min-width:0;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px 0}
+.copy.say code{font:17px/1.45 var(--sans)}
+.copy button{flex:none;min-height:36px;padding:0 14px;border:1px solid var(--rule);border-radius:999px;background:transparent;color:inherit;font:600 14px var(--sans);cursor:pointer}
+.copy button:hover{border-color:var(--muted)}
+.as-link{border:0;background:none;padding:0;font:inherit;color:var(--forest);text-decoration:underline;cursor:pointer}
+details{margin-bottom:16px}
+summary{cursor:pointer;color:var(--muted);font-size:14.5px}
+.wait{display:flex;align-items:center;gap:10px;border-top:1px solid var(--rule);margin-top:24px;padding-top:18px;font-weight:600}
+.wait i{width:11px;height:11px;border-radius:50%;background:var(--forest);flex:none;animation:p 1.4s ease-in-out infinite}
+.wait.off i{animation:none;opacity:.35}
+.wait a{font-weight:400;font-size:15px}
+@keyframes p{50%{opacity:.25;transform:scale(.75)}}
+.foot{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:18px;font-size:15px;color:var(--muted)}
+.foot a{color:var(--muted)}
+.ok{display:inline-grid;place-items:center;width:52px;height:52px;border-radius:50%;background:var(--forest);color:var(--paper);margin-bottom:16px}
+.ok .ico{width:28px;height:28px}
+[hidden]{display:none!important}
+:is(a,button,input,summary):focus-visible{outline:3px solid var(--forest);outline-offset:2px}
+@media (max-width:480px){header{padding:20px 20px 0}.btn{width:100%}}
+@media (prefers-reduced-motion:reduce){.wait i{animation:none}}
+`;
+
+/** A row of firs along the bottom of the page */
+const TREES = (() => {
+  let d = "";
+  for (let i = 0, x = -10; x < 1640; i++) {
+    const h = 46 + ((i * 37) % 48);
+    const w = h * 0.44;
+    for (const [top, size] of [[0, 0.5], [0.26, 0.76], [0.52, 1]] as const) d += `M${x.toFixed(0)} ${(110 - h + top * h).toFixed(0)}l${((w * size) / 2).toFixed(1)} ${(h * 0.48).toFixed(1)}h-${(w * size).toFixed(1)}z`;
+    x += w * 0.9 + ((i * 13) % 26);
+  }
+  return `<svg class="trees" viewBox="0 0 1600 110" preserveAspectRatio="xMidYMax slice" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
+})();
+
+function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean } = {}): string {
+  return `<!doctype html>
+<html lang="${v.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light dark"><title>${esc(title)} · ${esc(v.brand.name)}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>${LOGOS_CSS}${STYLE}</style></head><body>
+<header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a></header>
+<main${o.wide ? ' class="wide"' : ""}>
+${body}
+</main>
+${TREES}
+${o.script ? `<script nonce="${v.nonce}">${o.script}</script>` : ""}
+</body></html>`;
+}
+
+const back = (s: Strings, href: string) => `<p class="foot"><a href="${href}">${esc(s.start.back)}</a></p>`;
+
+/** /start: a new company, or grow mine */
+export function choosePageHTML(v: StartView): string {
+  const s = stringsOf(v.lang);
+  const opt = (href: string, label: string) => `<li><a class="opt" href="${href}">${esc(label)}${icon("arrow")}</a></li>`;
+  return shell(v, s.start.choose, `<h1>${esc(s.start.choose)}</h1><ul class="opts">${opt("/start/new", s.start.chooseNew)}${opt("/start/grow", s.start.chooseGrow)}</ul>`);
+}
+
+type AnswerError = "empty" | "long";
+const line = (hint: string, text: string, error: string) =>
+  `<label for="line">${esc(hint)}</label><input class="line" id="line" name="onboarding_text" maxlength="${ONBOARDING_TEXT_MAX}" autocomplete="off" autofocus value="${esc(text)}"${error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
+    error ? `<p class="err" id="err" role="alert">${esc(error)}</p>` : ""
+  }`;
+const errorText = (s: Strings, e?: AnswerError) => (e ? s.start[e] : "");
+
+/** /start/new: the idea in one line, or "Surprise me" */
+export function newPageHTML(v: StartView, text: string, error?: AnswerError): string {
+  const s = stringsOf(v.lang);
+  return shell(
+    v,
+    s.start.idea,
+    `<h1>${esc(s.start.idea)}</h1>
+<form method="post" action="/start/new">${line(s.start.ideaHint, text, errorText(s, error))}
+<button class="btn full" name="onboarding" value="idea">${esc(s.start.build)}</button>
+<div class="or">${esc(s.start.or)}</div>
+<button class="btn plain full" name="onboarding" value="surprise">${esc(s.start.surprise)}</button>${v.agree ? `<p class="agree">${v.agree}</p>` : ""}</form>
+${back(s, "/start")}`
+  );
+}
+
+/** /start/grow: the company they already have, in one line */
+export function growPageHTML(v: StartView, text: string, error?: AnswerError): string {
+  const s = stringsOf(v.lang);
+  return shell(
+    v,
+    s.start.grow,
+    `<h1>${esc(s.start.grow)}</h1>
+<form method="post" action="/start/grow">${line(s.start.growHint, text, errorText(s, error))}
+<button class="btn full" name="onboarding" value="existing">${esc(s.start.next)}</button>${v.agree ? `<p class="agree">${v.agree}</p>` : ""}</form>
+${back(s, "/start")}`
+  );
+}
+
+/** /start/ai: which AI. more: the ones under Other */
+export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }): string {
+  const s = stringsOf(v.lang);
+  const hints: Record<(typeof BIG)[number], string> = { claude: s.ai.claude, chatgpt: s.ai.chatgpt, "claude-code": s.ai.claudeCode, cursor: s.ai.cursor };
+  const opt = (c: ClientGuide, hint = "") =>
+    `<li><button class="opt" name="ai" value="${c.ref}"><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}${hint ? `<small>${esc(hint)}</small>` : ""}</span>${o.more ? "" : icon("arrow")}</button></li>`;
+  const list = o.more
+    ? `<ul class="opts few">${CLIENTS.filter((c) => !(BIG as readonly string[]).includes(c.ref)).map((c) => opt(c)).join("")}</ul>`
+    : `<ul class="opts">${BIG.map((ref) => {
+        const c = CLIENTS.find((x) => x.ref === ref)!;
+        // On a phone: which ones need a computer
+        return opt(c, v.phone && COMPUTER.has(ref) ? `${hints[ref]}. ${s.ai.computer}` : hints[ref]);
+      }).join("")}<li><a class="opt" href="/start/ai?more=1">${esc(s.ai.other)}${icon("arrow")}</a></li></ul>`;
+  return shell(v, s.ai.title, `${o.draft ?? ""}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
+}
+
+const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean } = {}) =>
+  `<div class="copy${o.say ? " say" : ""}"><code>${esc(text)}</code><button type="button" data-copy${o.install ? " data-install" : ""}>${esc(s.connect.copy)}</button></div>`;
+
+/** The steps of one AI: as few as it needs */
+function steps(v: StartView, s: Strings, guide: ClientGuide): string {
+  const c = s.connect;
+  const vars = { brand: v.brand.name, ai: guide.name };
+  const url = startMcpUrl(v.brand);
+  const p = (text: string, cls = "") => `<p${cls ? ` class="${cls}"` : ""}>${rich(text, vars)}</p>`;
+  const open = (href: string, label: string, tab = true) => `<p><a class="btn" href="${esc(href)}"${tab ? ' target="_blank" rel="noopener"' : ""} data-install>${esc(label)}</a></p>`;
+  if (v.phone && COMPUTER.has(guide.ref)) {
+    return `${guide.ref === "chatgpt" ? p(c.chatgptNeeds) : ""}${p(c.computer)}${copyBox(s, `${v.brand.siteDomain}/start`)}
+<form method="post" action="/start/ai"><button class="btn plain" name="ai" value="claude">${esc(c.useClaude)}</button></form>`;
+  }
+  const address = `<p class="note">${esc(c.address)}</p>${copyBox(s, url)}`;
+  if (guide.ref === "claude") return `${open(startClaudeUrl(v.brand), c.claudeButton)}${p(c.claudeSteps)}${v.phone ? p(c.claudePhone, "note") : ""}${p(c.claudeNote, "note")}<details><summary>${esc(c.address)}</summary>${copyBox(s, url)}</details>`;
+  if (guide.ref === "chatgpt")
+    return `${p(c.chatgptNeeds)}<form method="post" action="/start/ai"><p class="note">${esc(c.chatgptInstead)} <button class="as-link" name="ai" value="claude">Claude</button></p></form>
+${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptStep1, vars)}</li><li>${rich(c.chatgptStep2, vars)}${copyBox(s, url)}</li><li>${rich(c.chatgptStep3, vars)}</li></ol>`;
+  if (guide.ref === "claude-code")
+    return `${p(c.terminal)}${copyBox(s, `claude mcp add --transport http --scope user ${v.brand.name} "${url}"\nclaude mcp login ${v.brand.name}`, { install: true })}${p(c.terminalNote, "note")}`;
+  if (guide.ref === "cursor")
+    return `${open(startCursorUrl(v.brand), c.cursorButton, false)}${p(c.cursorSteps)}<details><summary>${esc(c.cursorFile)}</summary>${copyBox(s, JSON.stringify({ mcpServers: { [v.brand.name]: { url } } }, null, 2))}</details>`;
+  // The rest: what its guide copies (clients.ts, our own fixed text), with this flow's ref
+  const ours = (t: string) => brandText(t, v.brand).replace(/(\/mcp\?ref=|%2Fmcp%3Fref%3D)[a-z0-9-]+/g, "$1start").replace("id=openpolsia", `id=${v.brand.id}`);
+  const add = guide.add ? `<p><a class="btn" href="${ours(guide.add.href)}" target="_blank" rel="noopener" data-install>${esc(guide.add.label)}</a></p>` : "";
+  return `${add}<p>${ours(guide.connect.text)}</p>${guide.connect.box ? copyBox(s, ours(guide.connect.box), { install: !add }) : address}<p class="note"><a href="${guide.path}" target="_blank" rel="noopener">${esc(c.allSteps)}</a></p>`;
+}
+
+/** /start/connect/<ai>: its steps, then "Connected" by itself */
+export function connectPageHTML(v: StartView, o: { guide: ClientGuide; draft?: string }): string {
+  const s = stringsOf(v.lang);
+  const title = fill(s.connect.title, { brand: v.brand.name, ai: o.guide.name });
+  return shell(
+    v,
+    title,
+    `${o.draft ?? ""}<h1>${esc(title)}</h1>
+${steps(v, s, o.guide)}
+<p class="wait" id="wait" role="status" data-ai="${o.guide.ref}" data-connected="${esc(s.connect.connected)}" data-stopped="${esc(s.connect.stopped)}"><i></i><span>${esc(s.connect.waiting)}</span><a href="/start/connect/${o.guide.ref}" id="check" hidden>${esc(s.connect.check)}</a><noscript><a href="/start/connect/${o.guide.ref}">${esc(s.connect.check)}</a></noscript></p>
+<p class="foot"><a href="/start/ai">${esc(s.connect.another)}</a></p>`,
+    { script: copyScript(s) + WAIT_SCRIPT, wide: !!o.draft }
+  );
+}
+
+/** /start/done: connected; the first message, in the AI where a link can
+ *  carry it. message: the draft's own (it can hold the company's name, so
+ *  it is only copied, never put in a link). */
+export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; draft?: string }): string {
+  const s = stringsOf(v.lang);
+  const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
+  const own = fill(o.grow ? s.done.firstGrow : s.done.firstNew, vars);
+  const title = fill(s.done.title, vars);
+  const open = o.guide?.ref === "claude" ? `https://claude.ai/new${o.message ? "" : `?q=${encodeURIComponent(own)}`}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
+  const note = o.guide?.ref === "claude" ? s.done.claudeNote : o.guide?.ref === "chatgpt" ? s.done.chatgptNote : "";
+  return shell(
+    v,
+    title,
+    `<span class="ok">${icon("check")}</span><h1>${esc(title)}</h1>
+<p>${esc(s.done.paste)}</p>${copyBox(s, o.message ?? own, { say: true })}
+${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
+${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.draft ?? ""}
+<p class="foot"><a href="/dashboard">${esc(s.done.dashboard)}</a></p>`,
+    { script: copyScript(s), wide: !!o.draft }
+  );
+}
+
+const js = (v: string) => JSON.stringify(v).replace(/</g, "\\u003c");
+
+/** Copy buttons, and the install click noted (which AI, nothing else) */
+const copyScript = (s: Strings) => `
+(function () {
+  var wait = document.getElementById("wait"), noted = false;
+  function note() {
+    if (noted || !wait) return;
+    noted = true;
+    navigator.sendBeacon("/api/start/install", wait.dataset.ai);
+  }
+  document.querySelectorAll("a[data-install]").forEach(function (a) { a.addEventListener("click", note); });
+  document.querySelectorAll("[data-copy]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var code = b.parentNode.querySelector("code");
+      function done() {
+        b.textContent = ${js(s.connect.copied)};
+        setTimeout(function () { b.textContent = ${js(s.connect.copy)}; }, 1600);
+      }
+      function select() { getSelection().selectAllChildren(code); }
+      if (navigator.clipboard) navigator.clipboard.writeText(code.textContent).then(done, select); else select();
+      if (wait) note();
+    });
+  });
+})();
+`;
+
+/** Asks every 3 seconds for 2 minutes, then every 10, and stops after 20;
+ *  not while the page is hidden, and at once when it is shown again. */
+const WAIT_SCRIPT = `
+(function () {
+  var wait = document.getElementById("wait"), text = wait.querySelector("span"), check = document.getElementById("check");
+  var began = Date.now(), timer = 0, asking = false;
+  function stop() {
+    wait.classList.add("off");
+    text.textContent = wait.dataset.stopped;
+    check.hidden = false;
+  }
+  function next() {
+    clearTimeout(timer);
+    var t = Date.now() - began;
+    if (t > 1200000) return stop();
+    timer = setTimeout(ask, t < 120000 ? 3000 : 10000);
+  }
+  function ask() {
+    clearTimeout(timer);
+    if (document.hidden || asking) return;
+    asking = true;
+    fetch("/api/start/status?ai=" + encodeURIComponent(wait.dataset.ai), { cache: "no-store" }).then(function (r) {
+      asking = false;
+      if (r.status === 401) return stop();
+      return r.json().then(function (d) {
+        if (!d.connected) return next();
+        wait.classList.add("off");
+        text.textContent = wait.dataset.connected;
+        setTimeout(function () { location.assign("/start/done"); }, 700);
+      });
+    }).catch(function () { asking = false; next(); });
+  }
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && !wait.classList.contains("off")) ask(); });
+  next();
+})();
+`;

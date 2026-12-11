@@ -25,7 +25,7 @@
 //   link (the mailbox alone would skip that provider's 2-step checks): the
 //   email says which to use instead, and the link page refuses (unused).
 // - where it goes after: only a few pages (linkNext: the dashboard, the
-//   account, an invite, a transfer), never an OAuth consent or any other
+//   account, an invite, a transfer, /start), never an OAuth consent or any other
 //   page a link someone else asked for could carry you to; an OAuth
 //   connection starts again from the AI app, signed in.
 // Asking for a link (all counted by IP, an IPv6 address by its /64; the
@@ -43,6 +43,8 @@ import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
+import { START_PATH, countStart, isStartPath } from "./start-flow";
+import { DEFAULT_LANG, stringsOf } from "./strings";
 import { withFirstTouch } from "./signup-source";
 import type { Env } from "./types";
 import { brandOfHost } from "./brand";
@@ -81,12 +83,13 @@ export function safeNext(raw: string | null | undefined, origin: string): string
 }
 
 /** Where an emailed link may go after signing in: the dashboard (a
- *  company's page), the account, an invite or a transfer, without a query;
+ *  company's page), the account, an invite, a transfer or a step of the
+ *  start flow (start-flow.ts), without a query;
  *  anything else (an OAuth consent, an approval) is the dashboard. */
 const LINK_NEXT = [/^\/dashboard(?:\/[A-Za-z0-9_-]{1,80}){0,2}$/, /^\/account$/, /^\/invite\/opiv_[A-Za-z0-9_-]{43}$/, /^\/transfer\/opxf_[A-Za-z0-9_-]{43}$/];
 export function linkNext(raw: string | null | undefined, origin: string): string {
   const next = safeNext(raw, origin);
-  return LINK_NEXT.some((re) => re.test(next)) ? next : HOME;
+  return LINK_NEXT.some((re) => re.test(next)) || isStartPath(next) ? next : HOME;
 }
 
 /** The key an IP is counted by: an IPv6 address by its /64 */
@@ -133,12 +136,14 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     if (session && url.searchParams.get("switch") !== "1") return see(url.origin + next);
     // Microsoft came back without a sign-in (microsoftUserInfo: no verified email)
     const error = url.searchParams.get("failed") === "microsoft" ? "Microsoft didn't confirm an email address for that account. Use Google or an email link." : undefined;
-    const html = signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error, signedInAs: session ? String(session.user.email || "") : undefined, brand: brandOfHost(url.hostname) });
+    const html = signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error, signedInAs: session ? String(session.user.email || "") : undefined, brand: brandOfHost(url.hostname), back: startBack(next) });
     return withFirstTouch(request, url, new Response(html, { status: 200, headers: CONSENT_HEADERS }));
   }
 
   // --- Its buttons ---
   const via = String(form?.get("via") || "");
+  // From "Get started" (start-flow.ts): the step counted, no one named
+  if (next === START_PATH && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname) }));
   if (via === "google") return (await googleSignInRedirect(auth, request, next).catch(() => null)) || pageOf("Can't sign in", "Google sign-in isn't available right now.", 503, { button: again });
   if (via === "microsoft") {
     const failed = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}&failed=microsoft`;
@@ -146,11 +151,14 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   }
   if (via === "email") {
     const email = String(form?.get("email") || "").trim().toLowerCase();
-    if (!EMAIL.test(email)) return new Response(signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error: "That isn't an email address.", email: email.slice(0, 254), brand: brandOfHost(url.hostname) }), { status: 400, headers: CONSENT_HEADERS });
+    if (!EMAIL.test(email)) return new Response(signInPageHTML({ action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), error: "That isn't an email address.", email: email.slice(0, 254), brand: brandOfHost(url.hostname), back: startBack(next) }), { status: 400, headers: CONSENT_HEADERS });
     return sendSignInEmail(request, env, ctx, url, email, next);
   }
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
 }
+
+/** The sign-in page as a step of "Get started": the way back to the answer */
+const startBack = (next: string) => (next === START_PATH ? { href: `${START_PATH}/new`, label: stringsOf(DEFAULT_LANG).signIn.back } : undefined);
 
 async function readForm(request: Request): Promise<URLSearchParams> {
   const body = await request.text().catch(() => "");
@@ -189,7 +197,7 @@ async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionCo
     return pageOf("Can't email now", "Sign-in emails are paused until tomorrow. Use Google or Microsoft.", 503, { button: { label: "Sign in", action: SIGN_IN_PATH, fields: { next } } });
   }
   ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin)).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
-  return pageOf("Check your email", `We emailed ${email} how to sign in. A link works ${EMAIL_LINK_MINUTES} minutes, once.`);
+  return pageOf("Check your email", `We emailed ${email} how to sign in. A link works ${EMAIL_LINK_MINUTES} minutes, once.${next === START_PATH ? ` ${stringsOf(DEFAULT_LANG).signIn.sameBrowser}` : ""}`);
 }
 
 /** After the answer: the address's own daily limit (over it: nothing

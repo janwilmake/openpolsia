@@ -1,0 +1,414 @@
+// The start flow: from "Get started" on the landing page to a connected AI.
+//
+//   /start                what to do: a new company, or grow mine
+//   /start/new, /grow     one line (or "Surprise me")
+//   /sign-in              the sign-in page (sign-in.ts), back to /start
+//   /start/ai             which AI
+//   /start/connect/<ai>   its install steps; waits for the connection
+//   /start/done           the first message to send
+//
+// /start goes to the step where someone is; every step has its own address
+// that works after signing in, also on another device. A step that is too
+// early (no answer yet) or done goes to the right one.
+//
+// The visitor's line is theirs: cleaned and cut by onboardingFromForm,
+// escaped on the page, never in an address or a log. Before sign-in it is
+// only in their own browser, in START_COOKIE (HttpOnly, SameSite=Lax,
+// __Host- on https, 7 days). After sign-in it goes to user.onboarding
+// (saveOnboarding: only while they have no company) and the cookie ends. So
+// it survives Google, Microsoft and an emailed link opened in the same
+// browser. Opened in another browser the two questions are asked again: the
+// link would have to carry the answer, and then anyone could ask for a link
+// to your address with their text as your company's idea.
+//
+// Who is in the flow: start_flow (migration 0118), a row for everyone who
+// reached /start signed in without a company. They are done when an AI is
+// connected (a live mcp_grant), also if they have a company by then. Anyone
+// else with a company gets the dashboard.
+//
+// Counted (startFunnel, /admin/metrics): before sign-in, totals per day
+// only (start_count); after it, once per person (start_flow, funnel_event,
+// mcp_grant, mcp_call). Bots are left out (humanPage).
+import type { Auth } from "./auth";
+import type { Env } from "./types";
+import { brandOfHost, type Brand } from "./brand";
+import { classifyAgent } from "../capabilities/analytics/analytics";
+import { ONBOARDING_TTL_MS, hasNoCompany, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, type Onboarding } from "./onboarding";
+import { recordFunnel } from "./paywall";
+import { signInRedirect } from "./sign-in";
+import { withFirstTouch } from "./signup-source";
+import { clientOf } from "./trial-funnel";
+import { notEvalUser } from "./evals";
+import { CLIENTS, type ClientGuide } from "./pages/clients";
+import { START_DRAFT, type StartStep, type StartUser } from "./start-hooks";
+import { DEFAULT_LANG, isLang, type Lang } from "./strings";
+import { aiPageHTML, choosePageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, type StartView } from "./pages/start-pages";
+
+export const START_PATH = "/start";
+export const START_STATUS_PATH = "/api/start/status";
+export const START_INSTALL_PATH = "/api/start/install";
+const STEP = /^\/start(?:\/(new|grow|ai|done)|\/connect\/([a-z0-9-]{1,32}))?$/;
+
+/** A /start address an emailed sign-in link may go back to (sign-in.ts) */
+export const isStartPath = (p: string): boolean => STEP.test(p);
+
+// ---------- The answer before sign-in: a cookie ----------
+
+const cookieName = (url: URL) => (url.protocol === "https:" ? "__Host-op_start" : "op_start");
+const COOKIE_MAX = 3800;
+
+const enc = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const dec = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
+
+/** The visitor's cookie: null without one, else their answer (null: none
+ *  yet, or too old). It comes from the browser: read back as one of ours. */
+export function readStartCookie(request: Request, url: URL): { answer: Onboarding | null } | null {
+  const name = cookieName(url);
+  for (const part of (request.headers.get("cookie") || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0 || part.slice(0, i).trim() !== name) continue;
+    const raw = part.slice(i + 1).trim();
+    if (!raw || raw.length > COOKIE_MAX) return { answer: null };
+    try {
+      const o = parseOnboarding(dec(raw));
+      return { answer: o && Date.now() - Date.parse(o.at) < ONBOARDING_TTL_MS ? o : null };
+    } catch {
+      return { answer: null };
+    }
+  }
+  return null;
+}
+
+function startCookie(url: URL, answer: Onboarding | null, maxAge = ONBOARDING_TTL_MS / 1000): string {
+  const secure = url.protocol === "https:" ? "; Secure" : "";
+  return `${cookieName(url)}=${maxAge ? enc(JSON.stringify(answer ?? {})) : ""}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+}
+
+// ---------- Where someone is ----------
+
+export interface StartFlow {
+  user_id: string;
+  started_at: string;
+  method: string | null;
+  lang: Lang;
+  brand: string | null;
+  ai: string | null;
+  ai_at: string | null;
+}
+
+/** Someone's row, or null (not in the flow, or the table isn't there). */
+export async function startFlowOf(db: D1Database, userId: string): Promise<StartFlow | null> {
+  const r = await db
+    .prepare(`SELECT user_id, started_at, method, lang, brand, ai, ai_at FROM start_flow WHERE user_id = ?`)
+    .bind(userId)
+    .first<StartFlow>()
+    .catch(() => null);
+  return r ? { ...r, lang: isLang(r.lang) ? r.lang : DEFAULT_LANG, ai: guideOf(r.ai) ? r.ai : null } : null;
+}
+
+async function noteFlow(db: D1Database, userId: string, o: { method?: string; ai?: string; lang: Lang; brand: Brand }): Promise<void> {
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO start_flow (user_id, started_at, method, lang, brand, ai, ai_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?2)
+       ON CONFLICT(user_id) DO UPDATE SET method = COALESCE(excluded.method, method), lang = excluded.lang,
+         ai = COALESCE(excluded.ai, ai), ai_at = COALESCE(excluded.ai_at, ai_at), updated_at = excluded.updated_at`
+    )
+    .bind(userId, now, o.method ?? null, o.lang, o.brand.id, o.ai ?? null, o.ai ? now : null)
+    .run()
+    .catch((e) => console.error("start flow not stored", String(e).slice(0, 120)));
+}
+
+export const guideOf = (ref: string | null | undefined): ClientGuide | null => CLIENTS.find((c) => c.ref === ref) ?? null;
+
+interface Grant {
+  client_id: string;
+  client_name: string | null;
+  created_at: string;
+}
+const liveGrants = async (db: D1Database, userId: string): Promise<Grant[]> =>
+  (await db.prepare(`SELECT client_id, client_name, created_at FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50`).bind(userId).all<Grant>()).results ?? [];
+
+const guideOfGrant = (g: Grant): ClientGuide | null => CLIENTS.find((c) => c.name.toLowerCase() === clientOf(g).toLowerCase()) ?? null;
+
+/** The connection that finishes the step for `ai`: one by that AI, or any
+ *  made since it was chosen (apps name themselves as they like). */
+function connectionFor(grants: Grant[], ai: string | null, since: string | null): Grant | null {
+  if (!ai) return grants[0] ?? null;
+  return grants.find((g) => guideOfGrant(g)?.ref === ai || (!!since && g.created_at >= since)) ?? null;
+}
+
+// ---------- Counting ----------
+
+/** A person opening a page: a known browser's own navigation. Bots by user
+ *  agent, prefetches and anything that isn't a navigation are left out
+ *  (every current browser sends Sec-Fetch-Mode; most scripts don't). */
+export function humanPage(request: Request): boolean {
+  const h = request.headers;
+  return request.method === "GET" && h.get("sec-fetch-mode") === "navigate" && !/prefetch|preview/i.test(h.get("sec-purpose") || h.get("purpose") || "") && humanAgent(request);
+}
+const humanAgent = (request: Request) => classifyAgent(request.headers.get("user-agent") || "").agent === "human";
+
+/** One more of a step today. Never throws. */
+export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin", o: { detail?: string; brand: Brand; lang?: Lang }): Promise<void> {
+  await db
+    .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
+    .bind(new Date().toISOString().slice(0, 10), step, o.detail ?? "", o.brand.id, o.lang ?? DEFAULT_LANG)
+    .run()
+    .catch((e) => console.error("start step not counted", String(e).slice(0, 120)));
+}
+
+/** The landing page was opened (not from one of our own pages). */
+export function countLanding(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): void {
+  if (!humanPage(request)) return;
+  const from = request.headers.get("referer");
+  if (from && URL.canParse(from) && new URL(from).host === url.host) return;
+  ctx.waitUntil(countStart(env.DB, "seen", { brand: brandOfHost(url.hostname) }));
+}
+
+// ---------- The routes ----------
+
+const see = (to: string, cookies: string[] = []) => {
+  const res = new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
+  for (const c of cookies) res.headers.append("Set-Cookie", c);
+  return res;
+};
+
+function page(html: string, o: { nonce: string; frameSrc?: string[]; status?: number; cookie?: string }): Response {
+  const csp = [
+    "default-src 'none'",
+    "style-src 'unsafe-inline'",
+    `script-src 'nonce-${o.nonce}'`,
+    "connect-src 'self'",
+    "img-src 'self' data:",
+    ...(o.frameSrc?.length ? [`frame-src ${o.frameSrc.join(" ")}`] : []),
+    "form-action 'self'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'"
+  ].join("; ");
+  const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": csp, "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff" });
+  if (o.cookie) headers.append("Set-Cookie", o.cookie);
+  return new Response(html, { status: o.status ?? 200, headers });
+}
+
+const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") === "?1" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(request.headers.get("user-agent") || "");
+
+/** /start and its steps, and the two calls its pages make; null for any
+ *  other path. POSTs are same-origin only (worker.ts isCrossSiteWrite). */
+export async function handleStart(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
+  const p = url.pathname;
+  const api = p === START_STATUS_PATH || p === START_INSTALL_PATH;
+  const m = p.match(STEP);
+  if (!m && !api) return null;
+  const method = request.method;
+  if (method !== "GET" && method !== "HEAD" && method !== "POST") return new Response("Method not allowed", { status: 405 });
+  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  if (api) return startApi(request, env, ctx, url, session?.user.id ?? null);
+  const step = m![1] || (m![2] ? "connect" : "");
+  const brand = brandOfHost(url.hostname);
+  const lang = DEFAULT_LANG;
+  const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
+  const cookie = readStartCookie(request, url);
+  const view: StartView = { brand, lang, nonce, phone: isPhone(request), agree: START_DRAFT?.agree({ lang, brand }) ?? "" };
+  const form = method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 8000)) : null;
+
+  // The answer, from either of the two pages with a line
+  const given = form && (step === "new" || step === "grow") ? answerOf(form, step) : null;
+  const askAgain = (error: "empty" | "long", text: string) => page(step === "grow" ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: 400 });
+  const ask = (answer: Onboarding | null, setCookie?: string) => {
+    const text = answer?.text ?? "";
+    const html = step === "new" ? newPageHTML(view, answer?.method === "idea" ? text : "") : step === "grow" ? growPageHTML(view, answer?.method === "existing" ? text : "") : choosePageHTML(view);
+    return page(html, { nonce, cookie: setCookie });
+  };
+
+  // --- Signed out ---
+  if (!session) {
+    if (step === "ai" || step === "connect" || step === "done") return signInRedirect(request, p);
+    if (form) {
+      if (!given) return see(START_PATH);
+      if ("error" in given) return askAgain(given.error, given.text);
+      if (!cookie?.answer && humanAgent(request)) ctx.waitUntil(countStart(env.DB, "choice", { detail: given.answer.method, brand, lang }));
+      return see(`/sign-in?next=${START_PATH}`, [startCookie(url, given.answer)]);
+    }
+    if (!step && cookie?.answer) return see(`/sign-in?next=${START_PATH}`);
+    // A browser's first time here: "Get started"
+    if (!cookie && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { brand, lang }));
+    return withFirstTouch(request, url, ask(cookie?.answer ?? null, cookie ? undefined : startCookie(url, null)));
+  }
+
+  // --- Signed in ---
+  const user: StartUser = { id: session.user.id, email: String(session.user.email || ""), name: String(session.user.name || "") };
+  const drop = cookie ? [startCookie(url, null, 0)] : [];
+  const noCompany = await hasNoCompany(env.DB, user.id);
+  let flow = await startFlowOf(env.DB, user.id);
+  const carried = given && "answer" in given ? given.answer : (cookie?.answer ?? null);
+  if (!flow && (!noCompany || (!carried && !form && (await inATeam(env.DB, user.id))))) return see("/dashboard", drop);
+
+  if (given && "error" in given) return askAgain(given.error, given.text);
+  if (carried && noCompany) {
+    if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
+    await saveOnboarding(env.DB, user.id, carried);
+    await noteFlow(env.DB, user.id, { method: carried.method, lang, brand });
+    await START_DRAFT?.start(env, ctx, user, carried, { lang, brand }).catch((e) => console.error("start draft failed", String(e).slice(0, 120)));
+    return see(step === "new" || step === "grow" ? START_PATH : p, drop);
+  }
+  if (!flow) {
+    await noteFlow(env.DB, user.id, { lang, brand });
+    flow = await startFlowOf(env.DB, user.id);
+  }
+  if (form && step === "ai") {
+    const ai = guideOf(form.get("ai"));
+    if (!ai) return see("/start/ai");
+    await noteFlow(env.DB, user.id, { ai: ai.ref, lang, brand });
+    await recordFunnel(env.DB, user.id, "start_ai", { feature: ai.ref });
+    return see(`/start/connect/${ai.ref}`);
+  }
+  if (form) return see(START_PATH, drop);
+
+  const answer = await pendingOnboarding(env.DB, user.id);
+  const answered = !noCompany || !!answer;
+  const grants = await liveGrants(env.DB, user.id);
+  const ai = flow?.ai ?? null;
+  if (!step) {
+    if (!answered) return ask(null);
+    if (connectionFor(grants, ai, flow?.ai_at ?? null)) return see(noCompany ? "/start/done" : "/dashboard", drop);
+    return see(ai ? `/start/connect/${ai}` : "/start/ai", drop);
+  }
+  if (step === "new" || step === "grow") return noCompany ? ask(answer) : see(START_PATH, drop);
+  if (!answered) return see(START_PATH, drop);
+
+  const panel = async (s: StartStep) => (await START_DRAFT?.panel(env, user.id, { lang, brand, nonce, step: s }).catch(() => null)) ?? null;
+  if (step === "ai") {
+    const draft = await panel("ai");
+    return page(aiPageHTML(view, { more: url.searchParams.has("more"), draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });
+  }
+  if (step === "connect") {
+    const guide = guideOf(m![2]);
+    if (!guide) return see("/start/ai");
+    if (connectionFor(grants, guide.ref, guide.ref === ai ? (flow?.ai_at ?? null) : null)) return see("/start/done");
+    const draft = await panel("connect");
+    return page(connectPageHTML(view, { guide, draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });
+  }
+  // done
+  const live = connectionFor(grants, ai, flow?.ai_at ?? null) ?? grants[0];
+  if (!live) return see(START_PATH);
+  const draft = await panel("done");
+  const message = (await START_DRAFT?.firstMessage(env, user.id, { lang, brand }).catch(() => null)) ?? null;
+  const grow = (answer?.method ?? flow?.method) === "existing";
+  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });
+}
+
+/** The answer in a form of /start/new or /start/grow. */
+function answerOf(form: URLSearchParams, step: "new" | "grow"): { answer: Onboarding } | { error: "empty" | "long"; text: string } {
+  const method = step === "grow" ? "existing" : form.get("onboarding") === "surprise" ? "surprise" : "idea";
+  // "Surprise me" has no line: what was typed for an idea is left out
+  const r = onboardingFromForm(new URLSearchParams({ onboarding: method, onboarding_text: method === "surprise" ? "" : form.get("onboarding_text") || "" }));
+  if ("error" in r) return { error: "long", text: r.input.text };
+  return r.onboarding ? { answer: r.onboarding } : { error: "empty", text: "" };
+}
+
+/** In someone else's company (members.ts) */
+async function inATeam(db: D1Database, userId: string): Promise<boolean> {
+  return !!(await db.prepare(`SELECT 1 AS x FROM company_member WHERE user_id = ? LIMIT 1`).bind(userId).first().catch(() => null));
+}
+
+/** What the install page asks and says, for the signed-in user only. */
+async function startApi(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, userId: string | null): Promise<Response> {
+  const noStore = { "Cache-Control": "no-store" };
+  if (!userId) return Response.json({ error: "Unauthorized" }, { status: 401, headers: noStore });
+  if (url.pathname === START_INSTALL_PATH) {
+    if (request.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405, headers: noStore });
+    const ai = guideOf((await request.text().catch(() => "")).slice(0, 40));
+    if (ai) ctx.waitUntil(recordFunnel(env.DB, userId, "start_install", { feature: ai.ref }));
+    return new Response(null, { status: 204, headers: noStore });
+  }
+  const ai = guideOf(url.searchParams.get("ai"))?.ref ?? null;
+  const flow = await startFlowOf(env.DB, userId);
+  const connected = !!connectionFor(await liveGrants(env.DB, userId), ai, ai === flow?.ai ? (flow?.ai_at ?? null) : null);
+  return Response.json({ connected }, { headers: noStore });
+}
+
+// ---------- The numbers (/admin/metrics, GET /admin/api/start-funnel) ----------
+
+export const START_STEPS = ["seen", "start", "choice", "signin", "signedUp", "ai", "install", "connected", "firstCall"] as const;
+export type StartStepName = (typeof START_STEPS)[number];
+type Counts = Record<StartStepName, number>;
+
+export interface StartFunnelReport {
+  days: number;
+  since: string;
+  total: Counts;
+  /** Newest day first */
+  perDay: ({ day: string } & Counts)[];
+  /** From the choice of the AI on, per AI */
+  byAi: { ai: string; chosen: number; install: number; connected: number; firstCall: number }[];
+  /** What was chosen, and how people signed in */
+  details: { step: string; detail: string; n: number }[];
+}
+
+/** The steps of the last `days` days. Before sign-in: totals. From sign-up
+ *  on: people (no eval users) who came through /start, each once per step,
+ *  on the day they first reached it. The tool calls go back 30 days. */
+export async function startFunnel(db: D1Database, days = 30, now = Date.now()): Promise<StartFunnelReport> {
+  const since = new Date(now - days * 86400_000).toISOString();
+  const all = async <T>(sql: string, ...b: unknown[]) => (await db.prepare(sql).bind(...b).all<T>()).results ?? [];
+  const perDay = new Map<string, Counts>();
+  const zero = () => Object.fromEntries(START_STEPS.map((s) => [s, 0])) as Counts;
+  const total = zero();
+  const add = (day: string, step: StartStepName, n = 1) => {
+    if (!perDay.has(day)) perDay.set(day, zero());
+    perDay.get(day)![step] += n;
+    total[step] += n;
+  };
+  const counts = await all<{ day: string; step: StartStepName; detail: string; n: number }>(`SELECT day, step, detail, SUM(n) AS n FROM start_count WHERE day >= ? GROUP BY day, step, detail`, since.slice(0, 10));
+  const details = new Map<string, number>();
+  for (const c of counts) {
+    if (!START_STEPS.includes(c.step)) continue;
+    add(c.day, c.step, Number(c.n));
+    if (c.detail) details.set(`${c.step}\n${c.detail}`, (details.get(`${c.step}\n${c.detail}`) ?? 0) + Number(c.n));
+  }
+  // New accounts: made within the hour before they reached /start
+  for (const r of await all<{ day: string }>(
+    `SELECT substr(f.started_at, 1, 10) AS day FROM start_flow f JOIN "user" u ON u.id = f.user_id
+      WHERE f.started_at >= ?1 AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
+    since
+  ))
+    add(r.day, "signedUp");
+  const byAi = new Map<string, { chosen: Set<string>; install: Set<string>; connected: Set<string>; firstCall: Set<string> }>();
+  const aiRow = (ai: string) => byAi.get(ai) ?? byAi.set(ai, { chosen: new Set(), install: new Set(), connected: new Set(), firstCall: new Set() }).get(ai)!;
+  const once = new Set<string>();
+  const first = (day: string, step: StartStepName, user: string) => {
+    if (once.has(step + user)) return;
+    once.add(step + user);
+    add(day, step);
+  };
+  for (const e of await all<{ user_id: string; kind: string; feature: string; first_at: string }>(
+    `SELECT user_id, kind, feature, first_at FROM funnel_event WHERE kind IN ('start_ai', 'start_install') AND first_at >= ?1 AND ${notEvalUser("user_id")} ORDER BY first_at`,
+    since
+  )) {
+    const name = guideOf(e.feature)?.name ?? e.feature;
+    aiRow(name)[e.kind === "start_ai" ? "chosen" : "install"].add(e.user_id);
+    first(e.first_at.slice(0, 10), e.kind === "start_ai" ? "ai" : "install", e.user_id);
+  }
+  for (const g of await all<Grant & { user_id: string; call_at: string | null }>(
+    `SELECT g.user_id, g.client_id, g.client_name, g.created_at, (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id) AS call_at
+       FROM mcp_grant g JOIN start_flow f ON f.user_id = g.user_id AND g.created_at >= f.started_at
+      WHERE g.created_at >= ?1 AND ${notEvalUser("g.user_id")} ORDER BY g.created_at`,
+    since
+  )) {
+    const row = aiRow(guideOfGrant(g)?.name ?? clientOf(g));
+    row.connected.add(g.user_id);
+    first(g.created_at.slice(0, 10), "connected", g.user_id);
+    if (!g.call_at) continue;
+    row.firstCall.add(g.user_id);
+    first(g.call_at.slice(0, 10), "firstCall", g.user_id);
+  }
+  return {
+    days,
+    since,
+    total,
+    perDay: [...perDay].map(([day, c]) => ({ day, ...c })).sort((a, b) => b.day.localeCompare(a.day)),
+    byAi: [...byAi].map(([ai, s]) => ({ ai, chosen: s.chosen.size, install: s.install.size, connected: s.connected.size, firstCall: s.firstCall.size })).sort((a, b) => b.chosen - a.chosen || b.connected - a.connected || a.ai.localeCompare(b.ai)),
+    details: [...details].map(([k, n]) => ({ step: k.split("\n")[0], detail: k.split("\n")[1], n })).sort((a, b) => a.step.localeCompare(b.step) || b.n - a.n)
+  };
+}

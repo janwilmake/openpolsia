@@ -13,6 +13,7 @@ import { mcpMetrics } from "../../mcp/mcp";
 import { trialMetrics } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
+import { START_STEPS, startFunnel, type StartFunnelReport, type StartStepName } from "../start-flow";
 import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
 import { retentionReport, type RetentionReport } from "../retention";
 import { countryReport, type CountryCounts, type CountryReport } from "../founder-country";
@@ -217,6 +218,36 @@ export function signupSourcesSection(r: SignupSourceReport | null): string {
 <p class="note">${r.total} sign-ups · polsia-related ${r.polsiaRelated} · unknown (before tracking) ${r.unknown}. JSON: /admin/api/signup-sources</p>
 <div class="box"><table><thead><tr><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${totals || '<tr><td colspan="2">None yet</td></tr>'}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Day</th><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${days || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
+}
+
+const START_WORDS: Record<StartStepName, [name: string, title: string]> = {
+  seen: ["Page seen", "The landing page opened, not from one of our own pages. Views, not people; bots left out"],
+  start: ["Get started", "A browser's first time on /start in 7 days"],
+  choice: ["Choice", "New company, surprise me or grow mine"],
+  signin: ["Sign-in", "Google, Microsoft or an email link asked for"],
+  signedUp: ["Signed up", "A new account that came through /start"],
+  ai: ["AI chosen", "People, once each"],
+  install: ["Install", "The install button or Copy clicked"],
+  connected: ["Connected", "The AI has access"],
+  firstCall: ["First call", "The AI used a tool (kept 30 days)"]
+};
+
+/** The start flow, landing page to first tool call (start-flow.ts): in all
+ *  and per day, then per AI. */
+export function startFunnelSection(r: StartFunnelReport | null): string {
+  const head = `<h2>Landing page to connected (last ${r ? r.days : 30} days)</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
+  const ths = START_STEPS.map((s) => `<th title="${esc(START_WORDS[s][1])}">${START_WORDS[s][0]}</th>`).join("");
+  const all = START_STEPS.map((s, i) => {
+    const before = i ? r.total[START_STEPS[i - 1]] : 0;
+    return `<td>${r.total[s]}${before ? ` <small>${Math.round((100 * r.total[s]) / before)}%</small>` : ""}</td>`;
+  }).join("");
+  const days = r.perDay.map((d) => `<tr><td>${esc(d.day)}</td>${START_STEPS.map((s) => `<td>${d[s]}</td>`).join("")}</tr>`).join("");
+  const ais = r.byAi.map((a) => `<tr><td>${esc(a.ai)}</td><td>${a.chosen}</td><td>${a.install}</td><td>${a.connected}</td><td>${a.firstCall}</td></tr>`).join("");
+  return `${head}
+<p class="note">${r.details.map((d) => `${esc(d.detail)} ${d.n}`).join(" · ") || "No choices yet"}. JSON: /admin/api/start-funnel</p>
+<div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody><tr><td><strong>All</strong></td>${all}</tr>${days}</tbody></table></div>
+<div class="box"><table><thead><tr><th>AI</th><th>Chosen</th><th>Install</th><th>Connected</th><th>First call</th></tr></thead><tbody>${ais || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
 }
 
 const FUNNEL_HEAD = `<th title="First MCP connection in the period">Connected</th><th title="Has a company">Company</th><th title="An app promoted to live">Live</th><th title="A live app took a form post or POST /signup">Sign-up</th><th title="A live Stripe payment through the company">Sale</th><th title="A tool call 7–14 days after connecting / founders past day 14">Wk 2</th>`;
@@ -463,6 +494,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("signup sources failed", String(e).slice(0, 200));
     return null;
   });
+  const start = await startFunnel(db).catch((e) => {
+    console.error("start funnel failed", String(e).slice(0, 200));
+    return null;
+  });
   const funnelBySource = await sourceFunnel(env).catch((e) => {
     console.error("source funnel failed", String(e).slice(0, 200));
     return null;
@@ -569,6 +604,7 @@ ${mail ? `<div class="kpi"${mail.warn ? ' style="border-color:#b00020;color:#b00
 <p class="note">Cost and sign-ups are customers' only. "Admin &amp; evals": admin runs and everything eval companies cost; it counts in the margin.</p>
 <p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and cost (marked est.) is estimated from each week's AI steps at the measured old-model rate.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Revenue</th><th>Cost</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>
+${startFunnelSection(start)}
 ${sourceFunnelSection(funnelBySource)}
 ${trialFunnelSection(trialReport)}
 ${signupSourcesSection(sources)}

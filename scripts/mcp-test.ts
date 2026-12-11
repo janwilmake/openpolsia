@@ -708,8 +708,8 @@ await test("GET /mcp: the page for browsers, 405 for an MCP client's stream; POS
   assert.match(page.headers.get("content-type") || "", /^text\/html/);
   const html = await page.text();
   assert.ok(
-    html.includes("https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp"),
-    "the Add to Claude link"
+    html.includes('<a class="cta" href="/start">Get started</a>'),
+    "the landing page: Get started"
   );
   for (const accept of ["text/event-stream", "text/event-stream, text/html", "application/json"]) {
     const res = await call(MCP_URL, { headers: { Accept: accept } });
@@ -3402,8 +3402,11 @@ await test("onboarding: Allow stores the choice; empty is skipped; Cancel, cross
   const ok = await postConsent(five, fields, { onboarding: "idea", onboarding_text: "Dog treats in Ghent" });
   const tok2 = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: codeOf(ok), redirect_uri: REDIRECT, client_id: stepClient, code_verifier: verifier, resource: MCP_URL }) });
   assert.equal(tok2.status, 200);
-  // The page shows the stored choice
-  assert.match((await consentPageOf(five)).html, /id="ob-idea" checked>[\s\S]*value="Dog treats in Ghent">/);
+  // Said already (here, or in /start): not asked again, and connecting another AI keeps it
+  const asked = await consentPageOf(five);
+  assert.doesNotMatch(asked.html, /Your first company|name="onboarding/);
+  assert.equal((await postConsent(five, asked.fields, {})).status, 302);
+  assert.deepEqual(onboardingOf("ob5"), { method: "idea", text: "Dog treats in Ghent" });
   // existing; surprise with a bare domain, and without a link; emptied: nothing waits
   const sixForm = (await consentPageOf(six)).fields;
   await postConsent(six, sixForm, { onboarding: "existing", onboarding_text: "bakery.example.com, a bakery in Gent" });
@@ -6892,10 +6895,9 @@ await test("Firmkit: OAuth metadata, the 401 and the issuer follow the host (fir
     assert.equal(res.status, 401);
     assert.equal(res.headers.get("www-authenticate"), `Bearer resource_metadata="${site}/.well-known/oauth-protected-resource"`);
   }
-  // The MCP page for browsers on firmkit.cc (kept there, not redirected):
-  // Add to Claude with firmkit.ai, where new connections go
+  // The MCP page for browsers on firmkit.cc (kept there, not redirected)
   const page = await (await call(FK_MCP, { headers: { Accept: "text/html" } })).text();
-  assert.ok(page.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "the Add to Claude link");
+  assert.ok(page.includes('<a class="cta" href="/start">Get started</a>'));
   assert.doesNotMatch(page, /Open ?Polsia/);
 });
 
