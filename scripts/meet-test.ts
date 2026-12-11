@@ -9,7 +9,7 @@
 // days, the notes document and its follow-up card, delivery to the app
 // signed with MEET_WEBHOOK_SECRET (retried by the cron), a deleted
 // company's rows. RealtimeKit is a fake that answers like its REST API;
-// D1 is Node's SQLite with migrations/0078_meet.sql; R2 is in memory.
+// D1 is Node's SQLite with migrations/0078_meet.sql and 0114; R2 is in memory.
 // Run: node scripts/check.mjs meet
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany, sqlShim } from "./app-fakes";
 import { AppMeet, MEET_LIMITS, MeetProxy, meetingInput, presetBlockReason, parseMeetSettings, presetPrefix, meetSignature, meetWebhookSecret, rtkData, MEET_SIGNATURE_HEADER, meetDeployNote, type RtkCall } from "../src/capabilities/meet/meet";
 import { MEET_PUBLIC_KEY_URL, copyPendingFiles, deleteExpiredFiles, forgetMeet, handleMeetWebhook, meetCron, resetMeetKeyCache, transcriptLines, type MeetEventDeps, type MeetNotesInput } from "../src/capabilities/meet/meet-events";
+import { NOVA, SUMMARY_MODEL, WHISPER, transcribeAudio } from "../src/capabilities/meet/meet-transcribe";
 import { followUpDraft, titleSlug, writeMeetNotes } from "../src/capabilities/meet/meet-notes";
 import { USAGE_PRICES, MEET_LIST_PRICES, MEET_MARKUP_BPS } from "../src/platform/usage";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
@@ -51,6 +52,7 @@ function d1() {
     CREATE TABLE company (id TEXT, slug TEXT, name TEXT, user_id TEXT);`);
   raw.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
   raw.exec(readFileSync(join(ROOT, "migrations/0078_meet.sql"), "utf8"));
+  raw.exec(readFileSync(join(ROOT, "migrations/0114_meet_transcripts.sql"), "utf8"));
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
     first: async <T = any>() => ((raw.prepare(q).get(...args) as T) ?? null),
@@ -186,7 +188,10 @@ const rejects = async (p: Promise<unknown>, re: RegExp, status?: number) =>
 
 await test("meetingInput: RealtimeKit's fields an app may set; livestreams, SIP and custom storage refused; ours apart; recordings capped at 4 hours", () => {
   const ok = meetingInput({ title: "Intro", transcribe_on_end: true, summarize_on_end: true, ai_config: { summarization: { text_format: "markdown" }, transcription: { language: "nl" } }, notes: true, followUp: { email: "Ann@Example.com", name: "Ann" }, maxParticipants: 4 }, "production", true);
-  assert.deepEqual(ok.ours, { notes: true, followUp: { email: "ann@example.com", name: "Ann" }, maxParticipants: 4 });
+  assert.deepEqual(ok.ours, { notes: true, followUp: { email: "ann@example.com", name: "Ann" }, maxParticipants: 4, transcribe: true, summarize: true, aiConfig: { summarization: { text_format: "markdown" }, transcription: { language: "nl" } } });
+  assert.deepEqual([ok.body.transcribe_on_end, ok.body.summarize_on_end, ok.body.ai_config], [false, false, undefined], "RealtimeKit transcribes the whole call: never on there");
+  assert.deepEqual((ok.body.recording_config as any).audio_config, { codec: "MP3", channel: "mono", export_file: true }, "a sound file to write out");
+  assert.equal("transcribe_on_end" in meetingInput({ title: "x" }, "production", false).body, false, "an update that doesn't mention it leaves it");
   assert.equal(ok.body.title, "Intro");
   assert.equal((ok.body.recording_config as any).max_seconds, MEET_LIMITS.recordingMaxSeconds, "every recording stops after 4 hours");
   assert.equal("notes" in ok.body, false, "ours never go to RealtimeKit");
@@ -245,7 +250,7 @@ await test("prices: RealtimeKit's list prices, rounded up, + 10% (MEET_MARKUP_BP
   assert.equal(USAGE_PRICES.requests, 0.3 / 1e6);
   assert.equal(USAGE_PRICES.ai_neurons, 0.011 / 1000);
   const note = meetDeployNote({} as any).cost;
-  for (const t of ["$0.0022 per minute per person", "$0.011 per recorded minute", "transcription $0.0011", "live captions $0.011", "+ 10%"]) assert.ok(note.includes(t), t);
+  for (const t of ["$0.0022 per minute per person", "$0.011 per recorded minute", "its transcript $0.0011 per recorded minute per person", "live captions $0.011", "+ 10%"]) assert.ok(note.includes(t), t);
 });
 
 // ---------- The proxy: only the company's own ----------
@@ -284,7 +289,8 @@ await test("updateMeeting: RealtimeKit's fields and ours; transcription follows 
   assert.deepEqual(u.followUp, { email: "g@example.com" });
   assert.equal(db.raw.prepare("SELECT transcribe FROM meet_meeting WHERE id = ?").get(m.id).transcribe, 1);
   const patch = rtk.calls.find((c) => c.method === "PATCH")!;
-  assert.deepEqual(patch.body, { transcribe_on_end: true, summarize_on_end: true });
+  assert.deepEqual(patch.body, { transcribe_on_end: false, summarize_on_end: false }, "ours, never RealtimeKit's");
+  assert.deepEqual([u.transcribe_on_end, u.summarize_on_end], [true, true], "the app reads back what it asked");
   await proxy().updateMeeting(m.id, { followUp: null });
   assert.equal(db.raw.prepare("SELECT follow_up FROM meet_meeting WHERE id = ?").get(m.id).follow_up, null);
 });
@@ -390,9 +396,12 @@ await test("review fixes: no breakout rooms in presets; presets per environment;
   await rejects(proxy().startTrackRecording(m.id, { layers: { default: { file_name_prefix: "a b" } } }), /letters, digits, _ and -/);
   assert.ok(await proxy().startRecording(m.id, { file_name_prefix: "intro_call-1" }));
   rtk.sessions.set("s-sum", { associated_id: m.id });
+  await rejects(proxy().generateSummary("s-sum"), /no transcript of this session/, 409);
+  db.raw.prepare("INSERT INTO meet_file (key, meeting_id, company_id, session_id, name, kind, status, created_at) VALUES ('t', ?, 'c1', 's-sum', 's-sum/transcript-r.csv', 'transcript', 'stored', 'x')").run(m.id);
   await proxy().generateSummary("s-sum");
   await rejects(proxy().generateSummary("s-sum"), /asked for already/, 409);
-  assert.equal(rtk.calls.filter((c) => c.method === "POST" && c.path === "/sessions/s-sum/summary").length, 1);
+  assert.equal(rtk.calls.filter((c) => c.path === "/sessions/s-sum/summary").length, 0, "ours, not RealtimeKit's");
+  assert.equal(db.raw.prepare("SELECT status FROM meet_file WHERE kind = 'summary'").get().status, "pending");
   assert.equal(db.raw.prepare("SELECT meeting_id FROM meet_session WHERE session_id = 's-sum'").get().meeting_id, m.id);
 });
 
@@ -438,6 +447,32 @@ const fetcher = (async (input: any) => {
   return new Response(bytes, { status: d.status || 200, headers: d.length === false ? {} : { "content-length": String(bytes.byteLength) } });
 }) as typeof fetch;
 
+/** Workers AI: what the models would hear in a download. A file's body says
+ *  the language and the turns: "nl|0:Hoi|1:Dag". */
+const aiCalls: { model: string; input: any; heard?: string }[] = [];
+let aiFails = 0;
+const ai = {
+  run: async (model: string, input: any) => {
+    const call: { model: string; input: any; heard?: string } = { model, input };
+    aiCalls.push(call);
+    if (aiFails > 0) {
+      aiFails--;
+      throw new Error("8007: model busy");
+    }
+    if (model === WHISPER) {
+      call.heard = atob(input.audio);
+      const [lang, ...turns] = call.heard.split("|");
+      return { transcription_info: { language: lang, duration: 60 }, segments: turns.map((t: string, i: number) => ({ start: i * 5, end: i * 5 + 4, text: t.slice(2) })) };
+    }
+    if (model === NOVA) {
+      call.heard = await new Response(input.audio.body).text();
+      const turns = call.heard.split("|").slice(1);
+      return { results: { channels: [{ alternatives: [{ transcript: "", paragraphs: { paragraphs: turns.map((t: string, i: number) => ({ speaker: Number(t[0]), start: i * 10, end: i * 10 + 9, sentences: [{ text: t.slice(2) }] })) } }] }] } };
+    }
+    return { choices: [{ message: { content: "### Summary\nAgreed on a pilot." } }] };
+  }
+};
+
 /** The platform side of the webhook, with a fake company DO. */
 function hookSetup() {
   const base = setup();
@@ -449,7 +484,7 @@ function hookSetup() {
   const seenReports = new Set<string>();
   const waits: Promise<unknown>[] = [];
   const deps: MeetEventDeps = {
-    env: { DB: base.db, FILES: base.r2 } as any,
+    env: { DB: base.db, FILES: base.r2, AI: ai } as any,
     rtk: base.rtk.call,
     company: (id) => ({
       // Like the company DO: a report id counts once
@@ -501,7 +536,7 @@ await test("webhook: RealtimeKit's RSA signature over the raw body; others are r
   assert.deepEqual([h.delivered[0].company, h.delivered[0].app, h.delivered[0].env, h.delivered[0].eventId], ["c1", "meet", "production", "u-start"]);
 });
 
-await test("minutes: a person's minutes when they leave, once per peer and per delivery; the day's count; the company's budget; transcription once per session when its transcript comes", async () => {
+await test("minutes: a person's minutes when they leave, once per peer and per delivery; the day's count; the company's budget", async () => {
   const h = hookSetup();
   const m: any = await h.proxy().createMeeting({ title: "Weekly", transcribe_on_end: true });
   const joined = new Date(clock).toISOString();
@@ -521,12 +556,6 @@ await test("minutes: a person's minutes when they leave, once per peer and per d
   // A leave whose join never came brings its own join time
   await h.post({ ...left, participant: { ...left.participant, peerId: "peer-b", joinedAt: new Date(clock - 60_000).toISOString() } }, { uuid: "l2" });
   assert.equal(h.reports.flatMap((r) => r.usage).pop().m.meet_minutes, 1);
-  // The transcript: everyone's minutes of the session, once
-  const tr = { event: "meeting.transcript", meeting: meetingOf(m.id), transcriptDownloadUrl: "https://files.rtk-test.com/none.csv" };
-  await h.post(tr, { uuid: "t1" });
-  await h.post(tr, { uuid: "t2" });
-  const t = h.reports.flatMap((r) => r.usage).filter((u) => u.m.meet_transcript_minutes);
-  assert.deepEqual(t.map((u) => u.m.meet_transcript_minutes), [14]);
 });
 
 await test("metering survives a failure: the webhook answers 500, RealtimeKit's retry meters the minutes and the recording (once)", async () => {
@@ -628,29 +657,196 @@ await test("recordings: metered once when uploaded (RealtimeKit's duration); vid
   assert.equal(h.db.raw.prepare("SELECT status FROM meet_file WHERE key = 'k2'").get().status, "skipped");
 });
 
-await test("notes: transcript and summary kept in the company's files; the notes document written from them; the follow-up from the summary, once", async () => {
+/** A call of two people with one recording in the middle of it: 10:00 start,
+ *  recorded 10:10 to 10:20, ended 10:30. */
+async function recordedCall(h: ReturnType<typeof hookSetup>, m: any, o: { body: string; rec?: string; session?: string }) {
+  const t0 = clock;
+  const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+  const session = o.session || "sess-1";
+  const rec = o.rec || "rec-1";
+  const meeting = { ...meetingOf(m.id, session), startedAt: at(0) };
+  await h.post({ event: "meeting.started", meeting });
+  for (const p of ["a", "b"]) await h.post({ event: "meeting.participantJoined", meeting, participant: { peerId: `${session}-${p}`, customParticipantId: p, joinedAt: at(0) } });
+  await h.post({ event: "recording.statusUpdate", meeting, recording: { id: rec, status: "RECORDING", startedTime: at(10) } });
+  clock = t0 + 20 * 60_000;
+  downloads.set(`https://files.rtk-test.com/${rec}.mp3`, { body: o.body });
+  downloads.set(`https://files.rtk-test.com/${rec}.mp4`, { body: "MP4" });
+  const uploaded = () => h.post({ event: "recording.statusUpdate", meeting, recording: { id: rec, status: "UPLOADED", startedTime: at(10), stoppedTime: at(20), recordingDuration: 600, downloadUrl: `https://files.rtk-test.com/${rec}.mp4`, audioDownloadUrl: `https://files.rtk-test.com/${rec}.mp3` } });
+  const end = async () => {
+    clock = t0 + 30 * 60_000;
+    for (const p of ["a", "b"]) await h.post({ event: "meeting.participantLeft", meeting, participant: { peerId: `${session}-${p}`, customParticipantId: p, joinedAt: at(0), leftAt: at(30) } });
+    await h.post({ event: "meeting.ended", meeting: { ...meeting, endedAt: at(30) } });
+  };
+  return { uploaded, end, meeting };
+}
+
+await test("transcripts: only the recording is written out; RealtimeKit's transcript of the whole call is never downloaded, kept, billed or passed on", async () => {
   const h = hookSetup();
+  aiCalls.length = 0;
   const m: any = await h.proxy().createMeeting({ title: "Intro call", notes: true, transcribe_on_end: true, summarize_on_end: true, followUp: { email: "guest@example.com", name: "Guest" } });
-  await h.post({ event: "meeting.started", meeting: meetingOf(m.id) }, { uuid: "s" });
-  downloads.set("https://files.rtk-test.com/t.csv", { body: '"1000","peer-1","u1","ann","Ann","Hello, everyone"\n"65000","peer-2","u2","bob","Bob","Hi ""Ann"""\n', length: false });
-  downloads.set("https://files.rtk-test.com/s.md", { body: "## Summary\n- Agreed on a pilot." });
-  await h.post({ event: "meeting.transcript", meeting: meetingOf(m.id), transcriptDownloadUrl: "https://files.rtk-test.com/t.csv" }, { uuid: "t" });
+  const c = await recordedCall(h, m, { body: 'en|0:Hello, everyone|1:Hi "Ann"' });
+  h.rtk.sessions.set("sess-1", { associated_id: m.id });
+  await c.uploaded();
+  assert.equal(aiCalls.length, 0, "not in the webhook: it can take minutes");
+  // The whole call, as RealtimeKit would send it
+  let fetchedWhole = 0;
+  const real = h.deps.fetcher!;
+  h.deps.fetcher = (async (u: any) => (String(u).includes("whole") ? (fetchedWhole++, new Response("SAID BEFORE")) : real(u))) as any;
+  const before = h.delivered.length;
+  for (const [event, key] of [["meeting.transcript", "transcriptDownloadUrl"], ["meeting.summary", "summaryDownloadUrl"]]) {
+    const r = await h.post({ event, meeting: c.meeting, [key]: "https://files.rtk-test.com/whole.csv" }, { uuid: event });
+    assert.match(await r.text(), /covers the whole call/);
+    assert.equal(h.db.raw.prepare("SELECT COUNT(*) AS n FROM meet_event WHERE id = ?").get(event).n, 0);
+  }
+  assert.equal(h.delivered.length, before);
+  await meetCron(h.deps);
+  assert.equal(fetchedWhole, 0);
+  // The transcript: the recording's words, at their time in the call
+  assert.deepEqual(aiCalls.map((x) => x.model), [WHISPER, NOVA], "the language first; no summary while the call goes on");
   assert.equal(h.notes.length, 1);
-  assert.equal(h.notes[0].summary, null);
+  assert.equal(h.notes[0].transcript, '**Speaker 1** (10:00): Hello, everyone\n\n**Speaker 2** (10:10): Hi "Ann"');
   assert.equal(h.notes[0].followUp, null, "no follow-up before the summary");
-  assert.deepEqual(h.notes[0].people, ["Ann", "Bob"]);
-  assert.equal(h.notes[0].transcript, '**Ann** (00:01): Hello, everyone\n\n**Bob** (01:05): Hi "Ann"');
-  await h.post({ event: "meeting.summary", meeting: meetingOf(m.id), summaryDownloadUrl: "https://files.rtk-test.com/s.md" }, { uuid: "sum" });
+  await c.end();
+  await meetCron(h.deps);
+  assert.equal(aiCalls[2].model, SUMMARY_MODEL);
+  assert.match(aiCalls[2].input.messages[1].content, /Speaker 2 \(10:10\): Hi/);
   assert.equal(h.notes.length, 2);
   assert.equal(h.notes[1].doc, "meetings/2027-02-10-intro-call.md", "the same document again");
   assert.deepEqual(h.notes[1].followUp, { email: "guest@example.com", name: "Guest" });
   assert.match(String(h.notes[1].summary), /pilot/);
-  assert.equal(h.r2.text(`c1/files/meetings/${m.id}/sess-1/transcript.csv`)?.slice(0, 6), '"1000"');
-  // A repeat of the summary (a new delivery id): no second follow-up
-  await h.post({ event: "meeting.summary", meeting: meetingOf(m.id), summaryDownloadUrl: "https://files.rtk-test.com/s.md" }, { uuid: "sum2" });
-  assert.ok(h.notes.slice(2).every((n) => n.followUp === null));
-  // Transcripts and summaries stay (no expiry)
+  // Billed: the recorded minutes of both, once
+  const billed = h.reports.flatMap((x) => x.usage).filter((u) => u.m.meet_transcript_minutes).map((u) => u.m.meet_transcript_minutes);
+  assert.deepEqual(billed, [20]);
+  // The app: our events, with the stored file
+  const ours = h.delivered.map((x) => x.payload).filter((p) => /transcript|summary/.test(p.event));
+  assert.deepEqual(ours.map((p) => [p.event, p.file]), [["meeting.transcript", "sess-1/transcript-rec-1.csv"], ["meeting.summary", "sess-1/summary.md"]]);
+  const t: any = await h.proxy().transcript("sess-1");
+  assert.match(t.transcripts[0].csv, /"Speaker 1","Hello, everyone"/);
+  assert.match(((await h.proxy().summary("sess-1")) as any).summary, /pilot/);
+  await rejects(h.proxy("c2").transcript("sess-1"), /no session/, 404);
+  // Transcripts and summaries stay (no expiry); a later cron does nothing more
   assert.equal(h.db.raw.prepare("SELECT COUNT(*) AS n FROM meet_file WHERE kind IN ('transcript', 'summary') AND expires_at IS NOT NULL").get().n, 0);
+  clock += 3600_000;
+  await meetCron(h.deps);
+  await c.uploaded();
+  await meetCron(h.deps);
+  assert.equal(aiCalls.length, 3);
+});
+
+await test("transcripts: none without transcribe_on_end; on at some moment while it records is enough; two recordings make one summary, after the call", async () => {
+  const h = hookSetup();
+  aiCalls.length = 0;
+  const m: any = await h.proxy().createMeeting({ title: "Room", notes: true });
+  const plain = await recordedCall(h, m, { body: "en|0:Off the record", rec: "r-plain", session: "s-plain" });
+  await plain.uploaded();
+  await plain.end();
+  await meetCron(h.deps);
+  assert.equal(aiCalls.length, 0);
+  assert.equal(h.notes.length, 0);
+  // As the meet template does: on at the start, off at the stop, uploaded later
+  const one = await recordedCall(h, m, { body: "en|0:First part", rec: "r-1", session: "s-2" });
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: true, summarize_on_end: true });
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: false, summarize_on_end: false });
+  await one.uploaded();
+  assert.equal(h.db.raw.prepare("SELECT COUNT(*) AS n FROM meet_file WHERE kind = 'transcript'").get().n, 1);
+  // A second recording in the same call, not uploaded yet when the call ends
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: true, summarize_on_end: true });
+  await h.post({ event: "recording.statusUpdate", meeting: one.meeting, recording: { id: "r-2", status: "RECORDING", startedTime: new Date(clock + 60_000).toISOString() } });
+  await one.end();
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: false, summarize_on_end: false });
+  await meetCron(h.deps);
+  assert.ok(!aiCalls.some((x) => x.model === SUMMARY_MODEL), "waits for the second recording");
+  downloads.set("https://files.rtk-test.com/r-2.mp3", { body: "en|0:Second part" });
+  await h.post({ event: "recording.statusUpdate", meeting: one.meeting, recording: { id: "r-2", status: "UPLOADED", recordingDuration: 60, audioDownloadUrl: "https://files.rtk-test.com/r-2.mp3" } });
+  clock += 3600_000;
+  await meetCron(h.deps);
+  const sums = aiCalls.filter((x) => x.model === SUMMARY_MODEL);
+  assert.equal(sums.length, 1);
+  assert.match(sums[0].input.messages[1].content, /First part[^]*Second part/);
+  assert.ok(!/Off the record/.test(sums[0].input.messages[1].content));
+});
+
+await test("transcripts: a language Nova-3 doesn't know goes through Whisper, in parts; a failure is tried again later; silence makes none; RealtimeKit's own is switched off at older meetings", async () => {
+  const h = hookSetup();
+  aiCalls.length = 0;
+  const m: any = await h.proxy().createMeeting({ title: "Rozmowa", transcribe_on_end: true });
+  const pl = await recordedCall(h, m, { body: "pl|0:Dobry|1:Tak", rec: "r-pl", session: "s-pl" });
+  await pl.uploaded();
+  aiFails = 1;
+  await meetCron(h.deps);
+  const file = () => h.db.raw.prepare("SELECT status, attempts, note FROM meet_file WHERE name = 's-pl/transcript-r-pl.csv'").get();
+  assert.deepEqual([file().status, file().attempts], ["pending", 1]);
+  clock += 3600_000;
+  await meetCron(h.deps);
+  assert.equal(file().status, "stored");
+  assert.ok(aiCalls.every((x) => x.model === WHISPER));
+  assert.equal(aiCalls[aiCalls.length - 1].input.language, "pl");
+  assert.match(h.r2.text(`c1/files/meetings/${m.id}/s-pl/transcript-r-pl.csv`)!, /"Speaker","Dobry"/);
+  const quiet = await recordedCall(h, m, { body: "en", rec: "r-q", session: "s-q" });
+  await quiet.uploaded();
+  await meetCron(h.deps);
+  assert.equal(h.db.raw.prepare("SELECT status FROM meet_file WHERE name = 's-q/transcript-r-q.csv'").get().status, "skipped");
+  // A long Whisper recording is cut in parts, each at its own time
+  const long = "pl|0:x" + " ".repeat(5 * 1024 * 1024);
+  const lines = await transcribeAudio(ai, async () => new Response(long).body!, { contentType: "audio/mpeg", mp3: true, language: "pl-PL" });
+  assert.equal(lines.length, 1);
+  assert.equal(aiCalls.slice(-2)[0].input.audio.length, Math.ceil((4 * 1024 * 1024) / 3) * 4);
+  // A meeting from before: on at RealtimeKit until the cron
+  h.db.raw.prepare("UPDATE meet_meeting SET rtk_off = 0 WHERE id = ?").run(m.id);
+  const mark = h.rtk.calls.length;
+  await meetCron(h.deps);
+  await meetCron(h.deps);
+  assert.deepEqual(h.rtk.calls.slice(mark).filter((x) => x.method === "PATCH").map((x) => [x.path, x.body]), [[`/meetings/${m.id}`, { transcribe_on_end: false, summarize_on_end: false }]]);
+  assert.equal(h.db.raw.prepare("SELECT transcribe FROM meet_meeting WHERE id = ?").get(m.id).transcribe, 1, "its recordings are still written out");
+});
+
+await test("transcripts: a recording made before transcription was switched on isn't written out; nor is what is said after it was switched off; paused time isn't billed", async () => {
+  const h = hookSetup();
+  aiCalls.length = 0;
+  const m: any = await h.proxy().createMeeting({ title: "Room", notes: true });
+  // Recorded without transcription, stopped; the next one is with it, before the first is uploaded
+  const first = await recordedCall(h, m, { body: "en|0:Only recorded", rec: "r-a", session: "s-a" });
+  await h.post({ event: "recording.statusUpdate", meeting: first.meeting, recording: { id: "r-a", status: "UPLOADING", startedTime: new Date(clock - 600_000).toISOString(), stoppedTime: new Date(clock).toISOString() } });
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: true });
+  await first.uploaded();
+  await meetCron(h.deps);
+  assert.equal(aiCalls.length, 0);
+  await first.end();
+  // Someone stops it 5 seconds in (off), but the recording itself goes on: RealtimeKit didn't stop it
+  const t0 = clock;
+  const second = await recordedCall(h, m, { body: "en|0:Before the stop|1:After the stop", rec: "r-b", session: "s-b" });
+  clock = t0 + 10 * 60_000 + 5000;
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: false });
+  clock = t0 + 20 * 60_000;
+  await second.uploaded();
+  await meetCron(h.deps);
+  const csv = h.r2.text(`c1/files/meetings/${m.id}/s-b/transcript-r-b.csv`)!;
+  assert.match(csv, /Before the stop/);
+  assert.ok(!/After the stop/.test(csv));
+  await second.end();
+  // Recorded 2 minutes of 10: the rest was paused
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: true });
+  const third = await recordedCall(h, m, { body: "en|0:Short", rec: "r-c", session: "s-c" });
+  h.reports.length = 0;
+  const at = (ms: number) => new Date(clock - 600_000 + ms).toISOString();
+  await h.post({ event: "recording.statusUpdate", meeting: third.meeting, recording: { id: "r-c", status: "UPLOADED", startedTime: at(0), stoppedTime: at(600_000), recordingDuration: 120, audioDownloadUrl: "https://files.rtk-test.com/r-c.mp3" } });
+  await meetCron(h.deps);
+  assert.deepEqual(h.reports.flatMap((x) => x.usage).map((u) => u.m.meet_transcript_minutes).filter(Boolean), [4], "2 minutes of two people");
+});
+
+await test("transcripts: a run cut off every time (the worker stopped, the budget not reached) ends after 8 tries: each one costs an AI run", async () => {
+  const h = hookSetup();
+  aiCalls.length = 0;
+  const m: any = await h.proxy().createMeeting({ title: "Long", transcribe_on_end: true });
+  const c = await recordedCall(h, m, { body: "en|0:Hi", rec: "r-cut", session: "s-cut" });
+  await c.uploaded();
+  h.failReports(1000);
+  for (let i = 0; i < 20; i++) {
+    await meetCron(h.deps);
+    clock += 7 * 3600_000;
+  }
+  assert.equal(aiCalls.filter((x) => x.model === NOVA).length, 8);
+  assert.equal(h.db.raw.prepare("SELECT status FROM meet_file WHERE name = 's-cut/transcript-r-cut.csv'").get().status, "skipped");
 });
 
 await test("transcriptLines: RealtimeKit's CSV, quotes and commas in the text", () => {
