@@ -1108,6 +1108,8 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     console.error(`stripe fee on a refund not returned (${mode})`, company.company_id, String((e as Error)?.message || e).slice(0, 200));
     if (isTransientStripeError(e)) return Response.json({ error: "Try again" }, { status: 500 });
   }
+  // A deleted company stays deleted: what the fee's return wrote goes
+  if (former === "gone") await env.DB.prepare("DELETE FROM stripe_charge WHERE company_id = ?").bind(company.company_id).run();
   return Response.json({ received: true });
 }
 

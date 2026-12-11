@@ -672,7 +672,7 @@ await test("handed over or deleted: a refund of an old payment still returns Ope
     };
     assert.equal(await w.event("charge.refunded", charge(l, "ch_1", 1000, { ...paid, amount_refunded: 1000 })), 200);
     assert.deepEqual(back, ["100"], "the fee goes back");
-    assert.equal(w.q("SELECT refunded FROM stripe_charge WHERE charge_id = 'ch_1'")[0].refunded, gone ? 0 : 1000);
+    assert.deepEqual(w.q("SELECT refunded FROM stripe_charge WHERE charge_id = 'ch_1'"), gone ? [] : [{ refunded: 1000 }]);
     assert.equal(w.q("SELECT * FROM stripe_event").length, events);
     assert.deepEqual(w.emails.map((e) => String(e.to)), ["ada@owner.example"]);
   }
