@@ -188,7 +188,9 @@ await test("openai: an agent loop with two tools on Claude (chat completions tra
   const messages: any[] = [{ role: "system", content: "Be brief." }, { role: "user", content: "Weather in Breda, and the time?" }];
   let text = "";
   for (let i = 0; i < 5; i++) {
-    const answer = await client.chat.completions.stream({ model: "claude-haiku-5-5", messages, tools: openAiTools }).finalChatCompletion();
+    const answer = await client.chat.completions.stream({ model: "claude-haiku-5-5", messages, tools: openAiTools, stream_options: { include_usage: true } }).finalChatCompletion();
+    // (the library takes the usage only from a chunk with an id)
+    assert.deepEqual([answer.usage?.prompt_tokens, answer.usage?.completion_tokens], [1250, 30]);
     const m = answer.choices[0].message;
     messages.push(m);
     if (!m.tool_calls?.length) {

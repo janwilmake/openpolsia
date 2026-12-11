@@ -42,6 +42,7 @@ export default {
       for (let i = 0; i < 4; i++) {
         const s = openai.chat.completions.stream({ model, messages, tools, stream_options: { include_usage: true } }).on("chunk", () => chunks++);
         const a = await s.finalChatCompletion();
+        if (!a.usage) throw new Error("no usage in the stream");
         usage.push(a.usage);
         const m = a.choices[0].message;
         messages.push(m);

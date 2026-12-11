@@ -597,7 +597,11 @@ class Mapper {
   }
   /** The event as chat completion chunks, the same from every provider. */
   private chunks(o: Obj): Obj[] {
-    if (this.claude) return this.claude.event(o);
+    if (this.claude) {
+      const chunks = this.claude.event(o);
+      if (chunks.length) this.last = { id: chunks[0].id, created: chunks[0].created };
+      return chunks;
+    }
     this.last = { id: o.id ?? this.last.id, created: o.created ?? this.last.created };
     // The usage goes in a chunk of its own at the end, when asked for
     const choices = (Array.isArray(o.choices) ? o.choices : []).map((c: Obj) => ({ index: c.index ?? 0, delta: c.delta ?? {}, finish_reason: c.finish_reason ?? null, logprobs: c.logprobs ?? null }));
