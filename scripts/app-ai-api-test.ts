@@ -12,11 +12,11 @@ import { generateText, streamText, tool, stepCountIs } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { z } from "zod";
-import { NEURON_USD, neuronsFor, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
+import { NEURON_USD, aiDeps, neuronsFor, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
 import { APP_AI_KEY, aiKeyEnv, handleAppAiApi, isAppAiRequest, resolveModel } from "../src/capabilities/hosting/app-ai-api";
 import { FRONTIER_MODELS, frontierUseNeurons, frontierUsd } from "../src/capabilities/hosting/app-ai-frontier";
 import { UsageMeter, checkChat, checkMessages, pumpStream, type WireLimits } from "../src/capabilities/hosting/app-ai-wire";
-import { AI_HOLD_MS, USAGE_PRICES } from "../src/platform/usage";
+import { AI_HOLD_MS, USAGE_PRICES, companySink, usageBuffer } from "../src/platform/usage";
 import { fakeCompany } from "./app-fakes";
 
 let passed = 0;
@@ -351,6 +351,37 @@ await test("a stream cut off without its count is charged at the gateway's own c
   near(p.settled[0], (0.002 * 1.05) / NEURON_USD, "the gateway's cost with the fee");
 });
 
+await test("a thinking model stopped before its count: at least what it writes in that time, also when the gateway logs the prompt alone", async () => {
+  const now = Date.now;
+  for (const gatewayUsd of [undefined, 0.0000001]) {
+    const p = platform({ gatewayUsd, frontier: () => new Response(sse(data({ id: "1", choices: [{ index: 0, delta: { role: "assistant" } }] }), "hang"), { headers: { "cf-aig-log-id": "l" } }) });
+    const timeout = globalThis.setTimeout;
+    // Its limits at once, 20 seconds later on the clock
+    globalThis.setTimeout = ((f: () => void) => timeout(() => ((Date.now = () => now() + 20_000), f()), 5)) as any;
+    try {
+      const res = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify({ model: "gpt-5.5", stream: true, messages: [{ role: "user", content: "x" }] }) });
+      await res.text();
+      await p.done();
+    } finally {
+      globalThis.setTimeout = timeout;
+      Date.now = now;
+    }
+    const out = (n: number) => (n * 30 * 1.05) / 1e6 / NEURON_USD;
+    assert.ok(p.settled[0] >= out(1000) && p.settled[0] < out(1100), String(p.settled[0]));
+  }
+});
+
+await test("a whole answer that can't be read: the gateway's cost, or (it has none) the most", async () => {
+  for (const gatewayUsd of [0.002, undefined]) {
+    const p = platform({ gatewayUsd, frontier: () => new Response("not json", { headers: { "cf-aig-log-id": "l" } }) });
+    const res = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify({ model: LUNA, max_tokens: 10_000, messages: [{ role: "user", content: "x" }] }) });
+    assert.equal(res.status, 502);
+    assert.equal(p.held.size, 0);
+    if (gatewayUsd) near(p.settled[0], (gatewayUsd * 1.05) / NEURON_USD, "the gateway's");
+    else assert.ok(p.settled[0] > ((10_000 * 0.5 * 1.05) / 1e6 / NEURON_USD) * 0.99);
+  }
+});
+
 await test("each provider's counts: OpenAI's cached tokens are in the prompt, Claude's aren't, Gemini's thinking is output", () => {
   const read = (provider: any, ...o: unknown[]) => {
     const m = new UsageMeter(provider);
@@ -388,6 +419,38 @@ await test("only what can be metered and runs in the app: no provider tools, lin
   assert.match(claude({ mcp_servers: [] }), /Not available: mcp_servers/);
   assert.match(claude({ messages: [{ role: "user", content: [{ type: "document" }] }] }), /type document/);
   assert.match(claude({ messages: [{ role: "user", content: [{ type: "image", source: { type: "url", url: "https://x" } }] }] }), /base64/);
+});
+
+await test("only an image's own data is left out of a prompt's size: a tool's field called data or url is text", () => {
+  const l: WireLimits = { provider: "anthropic", images: true, maxChars: 10_000, defaultTokens: 4096, minTokens: 1024, maxTokens: 16_384 };
+  const big = "A".repeat(20_000);
+  const ask = { role: "user", content: "x" };
+  const use = (input: object) => ({ max_tokens: 2000, messages: [ask, { role: "assistant", content: [{ type: "tool_use", id: "t", name: "f", input }] }, { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] }] });
+  const schema = { messages: [ask], tools: [{ type: "function", function: { name: "f", parameters: { type: "object", url: "data:" + big } } }] };
+  for (const out of [checkMessages(use({ data: big }), l), checkMessages(use({ type: "base64", media_type: "image/png", data: big }), l), checkChat(schema, { ...l, provider: "openai" }), checkChat(schema, l)]) assert.match((out as any).error, /at most 10,000/);
+  const image = checkMessages({ max_tokens: 2000, messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: big } }] }] }, l) as any;
+  const url = checkChat({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64," + big } }] }] }, l) as any;
+  for (const c of [image, url]) assert.ok(c.inTokens > 4800 && c.inTokens < 5000 && !c.caches, String(c.inTokens));
+  // A prompt that may be written to Claude's cache is held at that price
+  const cache_control = { type: "ephemeral" };
+  assert.ok((checkChat({ messages: [ask], cache_control }, l) as any).caches);
+  assert.ok((checkMessages({ max_tokens: 2000, system: [{ type: "text", text: "x", cache_control }], messages: [ask] }, l) as any).caches);
+});
+
+await test("while a deploy rolls out: a company whose object has no holds yet is metered as before", async () => {
+  const { d1 } = fakeD1();
+  const reports: any[] = [];
+  const env: any = { DB: d1, AI: { run: async () => ({ response: "hi", usage: u(40, 6) }) }, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({
+    appAiHold: async () => { throw new TypeError('The RPC receiver does not implement the method "appAiHold".'); },
+    appAiSettle: async () => assert.fail("nothing is held"),
+    appEdgeReport: async (r: any) => void reports.push(r)
+  }) } };
+  const waits: Promise<unknown>[] = [];
+  const out: any = await runAppAi(aiDeps(env, P, (p) => void waits.push(p)), P, CF, { prompt: "Hi" });
+  assert.equal(out.response, "hi");
+  await usageBuffer.flush(companySink(env));
+  await Promise.all(waits);
+  near(reports.flatMap((r) => JSON.stringify(r).match(/"ai_neurons":([\d.]+)/)?.[1] ?? []).map(Number).reduce((a, b) => a + b, 0), neuronsFor(CF, { inTokens: 40, outTokens: 6 }), "metered");
 });
 
 await test("the key: only with \"ai\", never over the app's own; only our placeholder is answered here", () => {
@@ -484,6 +547,12 @@ await test("a worker app with \"ai\" has the keys in its env, and keeps its own"
     };
     assert.deepEqual(await keys("one", { ai: true }), [APP_AI_KEY, APP_AI_KEY]);
     assert.deepEqual(await keys("two", {}), [null, null]);
+    // A version from before the keys (its config says nothing of them): none,
+    // until the same code is deployed again
+    c.sql.exec("UPDATE app_version SET config = NULL WHERE app = 'one'");
+    const read = async () => JSON.parse(((await c.apps.test({ name: "one", path: "/" }, "acme")) as any).body);
+    assert.deepEqual(await read(), [null, null]);
+    assert.deepEqual(await keys("one", { ai: true }), [APP_AI_KEY, APP_AI_KEY]);
     assert.deepEqual(await keys("three", { ai: true, vars: { OPENAI_API_KEY: "mine" } }), ["mine", APP_AI_KEY]);
   } finally {
     c.cleanup();

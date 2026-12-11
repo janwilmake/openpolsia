@@ -38,6 +38,8 @@ export interface WireCall {
   /** The most it can use: the prompt (estimated) and the answer */
   inTokens: number;
   maxOut: number;
+  /** It names a cache_control: Claude may write the prompt to its cache */
+  caches?: boolean;
 }
 
 export interface WireLimits {
@@ -87,24 +89,31 @@ function outTokens(n: unknown, name: string, l: WireLimits): number | Bad {
 /** Counts images and refuses what isn't a small enough data URL. */
 class Images {
   n = 0;
+  /** The objects that hold an image's data (image_url, source): only these
+   *  are left out of the prompt's size (measure), by identity, so a tool's
+   *  field that is also called "data" or "url" is counted as the text it is */
+  readonly holders = new Set<unknown>();
   constructor(private l: WireLimits) {}
-  add(b64: string): string | null {
+  add(b64: string, holder: object): string | null {
     if (!this.l.images) return "This model reads text only: env.AI.models() says which read images.";
     if (Math.floor((b64.length * 3) / 4) > AI_MAX_IMAGE_BYTES) return `An image is at most ${AI_MAX_IMAGE_BYTES / 1024 / 1024} MB: make it smaller first.`;
+    this.holders.add(holder);
     return ++this.n > AI_MAX_IMAGES ? `At most ${AI_MAX_IMAGES} images per call.` : null;
   }
 }
 
 /** The size check and the estimate of the prompt, images apart. */
-function measure(body: Obj, images: Images, l: WireLimits): { inTokens: number } | Bad {
+function measure(body: Obj, images: Images, l: WireLimits): { inTokens: number; caches: boolean } | Bad {
   let text: string;
   try {
-    text = JSON.stringify(body, (k, v) => (typeof v === "string" && ((k === "url" && v.startsWith("data:")) || (k === "data" && v.length > 1000)) ? "" : v));
+    text = JSON.stringify(body, function (this: unknown, k, v) {
+      return (k === "url" || k === "data") && images.holders.has(this) ? "" : v;
+    });
   } catch {
     return { error: "The inputs must be plain JSON." };
   }
   if (text.length > l.maxChars) return { error: `The inputs are ${text.length.toLocaleString("en-US")} characters; at most ${l.maxChars.toLocaleString("en-US")} per call. Send less, such as only the latest messages.` };
-  return { inTokens: estimateTokens(text) + images.n * imageTokens(l.provider) + (body.tools ? AI_TOOL_PROMPT_TOKENS : 0) };
+  return { inTokens: estimateTokens(text) + images.n * imageTokens(l.provider) + (body.tools ? AI_TOOL_PROMPT_TOKENS : 0), caches: text.includes('"cache_control"') };
 }
 
 // ---------- chat completions ----------
@@ -144,11 +153,12 @@ function chatMessage(m: unknown, l: WireLimits, images: Images): Obj | Bad {
         const url = isObj(p.image_url) ? p.image_url.url : undefined;
         const d = typeof url === "string" ? DATA_IMAGE.exec(url) : null;
         if (!d) return { error: "An image is a data URL: data:image/jpeg;base64,... (JPEG, PNG, WebP or GIF). Links to images aren't accepted: read the image and send its bytes as base64." };
-        const bad = images.add(d[2]);
-        if (bad) return { error: bad };
         const detail = p.image_url.detail;
         if (detail !== undefined && !["auto", "low", "high"].includes(detail)) return { error: 'detail is "auto", "low" or "high".' };
-        parts.push({ type: "image_url", image_url: { url, ...(detail ? { detail } : {}) } });
+        const image = { url, ...(detail ? { detail } : {}) };
+        const bad = images.add(d[2], image);
+        if (bad) return { error: bad };
+        parts.push({ type: "image_url", image_url: image });
       } else return { error: `A part of a ${role} message is { type: "text", text }${role === "user" ? ' or { type: "image_url", image_url: { url } }' : ""}.` };
     }
     // Text alone as one string: every model takes that
@@ -213,7 +223,7 @@ export function checkChat(raw: unknown, l: WireLimits): WireCall | Bad {
   const wantsUsage = isObj(raw.stream_options) && raw.stream_options.include_usage === true;
   const size = measure(body, images, l);
   if ("error" in size) return size;
-  const done = (b: Obj): WireCall => ({ body: b, stream, wantsUsage, inTokens: size.inTokens, maxOut });
+  const done = (b: Obj): WireCall => ({ body: b, stream, wantsUsage, inTokens: size.inTokens, maxOut, caches: size.caches || "cache_control" in b });
   if (l.provider === "anthropic") {
     const m = toMessages(body, maxOut);
     if ("error" in m) return m as Bad;
@@ -361,7 +371,7 @@ function claudeBlock(b: unknown, images: Images): string | null {
       return null;
     case "image":
       if (!isObj(b.source) || b.source.type !== "base64" || typeof b.source.data !== "string" || !IMAGE_MEDIA.has(b.source.media_type)) return "An image's source is { type: \"base64\", media_type, data } (JPEG, PNG, WebP or GIF): links and file ids aren't accepted.";
-      return images.add(b.source.data);
+      return images.add(b.source.data, b.source);
     case "tool_result":
       for (const x of Array.isArray(b.content) ? b.content : []) {
         const bad = isObj(x) && (x.type === "text" || x.type === "image") ? claudeBlock(x, images) : "A tool result's content is text and images.";
@@ -406,7 +416,7 @@ export function checkMessages(raw: unknown, l: WireLimits): WireCall | Bad {
   }
   const size = measure(body, images, l);
   if ("error" in size) return size;
-  return { body, stream: raw.stream === true, wantsUsage: true, inTokens: size.inTokens, maxOut };
+  return { body, stream: raw.stream === true, wantsUsage: true, inTokens: size.inTokens, maxOut, caches: size.caches };
 }
 
 // ---------- The tokens used ----------

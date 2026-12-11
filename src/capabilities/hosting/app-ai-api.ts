@@ -13,7 +13,9 @@
 // for the app its own props name. So it is no secret, works in no other app
 // and nowhere else, and stops with the app (aiHold checks it is on). A call
 // with any other key (the founder's own) is a normal fetch. An app that has
-// its own secret or var of that name keeps that one (aiKeyEnv).
+// its own secret or var of that name keeps that one (aiKeyEnv). A version
+// deployed before the keys existed has none until it is deployed again
+// (app-config.ts aiKeys).
 //
 // Endpoints: /v1/chat/completions and /v1/responses (every text model),
 // /v1/messages (Claude), /v1/models. env.AI.run with stream, and a frontier
@@ -135,6 +137,10 @@ function workersAiError(model: string, e: unknown): AiError {
   return new AiError(failureText(msg), 502, "model_failed");
 }
 
+/** What a frontier model writes a second, on the low side (a stream cut off
+ *  before its count). */
+const LEAST_TOKENS_PER_SECOND = 50;
+
 export type WireAnswer = { stream: ReadableStream<Uint8Array> } | { json: Obj };
 
 /** One checked call: reserved, run and metered. */
@@ -144,7 +150,7 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
   const doFetch: typeof fetch = deps.fetch || ((...a) => fetch(...a));
   const meta = { companyId: caller.companyId, app: caller.app || "" };
   // Writing a prompt to Claude's cache costs up to twice its input price
-  const cached = provider === "anthropic" && JSON.stringify(call.body).includes('"cache_control"');
+  const cached = provider === "anthropic" && !!call.caches;
   const none = { cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 };
   const most = neuronsOf(model, cached ? { ...none, input: 0, cacheWriteLong: call.inTokens, output: call.maxOut } : { ...none, input: call.inTokens, output: call.maxOut });
   const held = await reserveAi(deps, caller, most, true);
@@ -182,14 +188,16 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
   }
 
   /** What it cost: by the provider's counts, or (none: cut off) by the
-   *  gateway's own cost, or by what was heard */
-  const settle = async (use: TokenUse, exact: boolean) => {
+   *  gateway's own cost, or by what was heard. `atMost`: `use` is the most
+   *  it can have been, else the least */
+  const settle = async (use: TokenUse, exact: boolean, atMost = false) => {
     let neurons = neuronsOf(model, use);
     if (!exact && logId && cfg) {
       const wait = deps.wait || ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
       await wait(3000);
       const usd = await gatewayCost(cfg, deps.ai, doFetch, logId).catch(() => null);
-      if (typeof usd === "number" && usd > 0) neurons = (usd * (1 + UNIFIED_BILLING_FEE)) / NEURON_USD;
+      // (a call cut off may be logged with its prompt's cost alone)
+      if (typeof usd === "number" && usd > 0) neurons = Math.max(atMost ? 0 : neurons, (usd * (1 + UNIFIED_BILLING_FEE)) / NEURON_USD);
     }
     await held.settle(neurons);
     if (!exact) console.warn(JSON.stringify({ app_ai_estimated: Math.round(neurons), model, company: caller.companyId, app: caller.app }));
@@ -205,6 +213,9 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
       await held.settle(most);
       throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
     }
+    const began = Date.now();
+    // (not `call` in the stream's work: it holds the request, images and all)
+    const { maxOut } = call;
     const { stream, done } = pumpStream({
       upstream,
       provider,
@@ -213,7 +224,12 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
       wantsUsage: call.wantsUsage,
       promptEstimate: call.inTokens,
       abort: () => abort.abort(),
-      settle: (r) => settle(r.use, r.exact)
+      settle: (r) => {
+        // We stopped it while it wrote. These models think first and don't
+        // send it, but bill it: at least what they write in that time
+        const quiet = r.cut && !r.exact && provider !== "workers-ai" ? Math.min(maxOut, Math.floor(((Date.now() - began) / 1000) * LEAST_TOKENS_PER_SECOND)) : 0;
+        return settle({ ...r.use, output: Math.max(r.use.output, quiet) }, r.exact);
+      }
     });
     const work = done.catch((e) => console.error("app ai stream failed", String((e as Error)?.name || "Error")));
     deps.waitUntil?.(work);
@@ -227,7 +243,7 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
     out = isObj(raw) && "result" in raw && "success" in raw ? raw.result : raw;
     if (!isObj(out)) throw new Error("no answer");
   } catch {
-    await held.settle(most);
+    await settle({ ...none, input: call.inTokens, output: call.maxOut }, false, true);
     throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
   }
   const meter = new UsageMeter(provider);
