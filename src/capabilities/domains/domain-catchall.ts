@@ -130,7 +130,7 @@ async function cf<T>(which: EdgeAccount, token: string, method: string, path: st
   }
 }
 /** For the records of connected hostnames in our zones (domain-reach.ts) */
-export { cf as edgeCall };
+export { cf as edgeCall, findZone as edgeZone, listRoutes as edgeRoutes };
 
 export interface DnsRec {
   id: string;
@@ -613,6 +613,17 @@ export async function catchallTick(env: Env, now = Date.now()): Promise<void> {
 export async function resyncCatchallZone(env: Env, zone: string): Promise<void> {
   const row = await getCatchall(env.DB, zone).catch(beforeMigration(null));
   if (row && row.state !== "removing") await syncCatchall(env, row).catch((e) => console.log("catch-all sync failed", String(e).slice(0, 120)));
+}
+
+/** A route pattern (host part, "*" allowed at its start) covers this hostname. */
+function routeCovers(pattern: string, host: string): boolean {
+  const p = pattern.toLowerCase().replace(/^[a-z*]+:\/\//, "").split("/")[0];
+  return p.startsWith("*") ? host.endsWith(p.slice(1)) : p === host;
+}
+/** A Worker that isn't our edge worker answers (part of) this hostname in
+ *  the zone: it runs only while the hostname's record is proxied. */
+export function otherWorkerOn(routes: RouteRec[], host: string): boolean {
+  return routes.some((r) => !!r.script && r.script !== EDGE_SCRIPT && routeCovers(r.pattern, host));
 }
 
 /** What the domain page and the AI show for a zone */

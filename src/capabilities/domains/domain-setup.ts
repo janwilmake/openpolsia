@@ -66,7 +66,7 @@ import {
 import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns, seenRecords, servesElsewhere, startMove, storedVerification, type MoveView } from "./domain-move";
 import { behindProxy, buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, reachesUs, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
 import { dnsReach, dnsSnapshot, findZone, hasTxt } from "./domain-dns";
-import { ownRecord, reachesUsNow, redirectsTo, throughProxy } from "./domain-reach";
+import { cfActive, ownRecord, reachesUsNow, redirectsTo, throughProxy } from "./domain-reach";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertAdmins } from "../../platform/owner-alert";
 import { isPrivateIp } from "../../platform/net-guard";
@@ -876,7 +876,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
     },
     checkedAt: r.dns_checked_at || null,
     createdAt: r.created_at,
-    releaseAt: r.expiry_warned_at && !r.active_at && !sendsTo && !diagnosis?.proxied ? new Date(Date.parse(r.expiry_warned_at) + RELEASE_GRACE_MS).toISOString() : null,
+    releaseAt: r.expiry_warned_at && !r.active_at && !sendsTo && (!diagnosis?.proxied || diagnosis.proxied === "unclear") ? new Date(Date.parse(r.expiry_warned_at) + RELEASE_GRACE_MS).toISOString() : null,
     extra: extras && (extras.preview || extras.wildcard || extras.email) ? { preview: extras.preview, wildcard: extras.wildcard, email: !!extras.email } : undefined,
   };
 }
@@ -1422,11 +1422,14 @@ export async function checkPendingDomains(env: Env): Promise<void> {
 
 /** A bare domain never live in time that isn't dropped: its record in our own
  *  zone points to us (ours to finish), or it is behind Cloudflare's proxy
- *  and it reaches us or we can't tell. */
+ *  and it reaches us. When we can't tell: while Cloudflare has it active,
+ *  else twice the usual time (its hostname is made and checked meanwhile). */
 async function notToDrop(env: Env, row: AliasRow): Promise<boolean> {
   const own = await ownRecord(env, row);
   if (own && own.toUs !== false) return true;
-  return (await dnsReach(row.hostname)) === "proxy" && !!(await throughProxy(env, row)).proxied;
+  if ((await dnsReach(row.hostname)) !== "proxy") return false;
+  const { proxied } = await throughProxy(env, row);
+  return proxied === "unclear" ? cfActive(row) || Date.now() - Date.parse(row.created_at) < 2 * BARE_GIVE_UP_MS : !!proxied;
 }
 
 /** Live domains are read again at Cloudflare once older than this. A row's
@@ -1587,19 +1590,35 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
     if (isLive(r)) return r;
   }
   const age = now - Date.parse(r.created_at);
+  // An earlier warning doesn't count anymore once the address works or is held:
+  // one later check that sees it differently must warn again, not release at once
+  const forgetWarning = async () => {
+    if (r.expiry_warned_at) await env.DB.prepare(`UPDATE custom_domain SET expiry_warned_at = NULL WHERE hostname = ?`).bind(r.hostname).run();
+  };
   // It sends visitors to another live address of the company: it works for
   // them, so nothing to write about, and nothing to gain from a release
-  if (diagnosis.redirectsTo) return;
-  // Behind Cloudflare's proxy and it reaches us, or we can't tell: no email
-  // says it doesn't work, and it is never released for that. Still not live
-  // after a week: the admins look, once a week.
-  if (diagnosis.proxied) {
+  if (diagnosis.redirectsTo) {
+    await forgetWarning();
+    return;
+  }
+  // Behind Cloudflare's proxy and it reaches us, or we couldn't look: no
+  // email says it doesn't work, and it is never released for that. Still
+  // not live after a week: the admins look, once a week. The same for a record
+  // in our own zone that leads to us without the proxy (we may have turned it
+  // off just now, and the certificate is on its way): the founder can't do
+  // anything. It gave no usable answer (unclear): only while Cloudflare has
+  // it active. Else it doesn't work, whoever added it: no "one step left"
+  // email, but the warning and the release as for any other.
+  const unclear = diagnosis.proxied === "unclear";
+  const held = unclear ? cfActive(r) : diagnosis.proxied || (age > STUCK_AFTER_MS && diagnosis.recordOk && (await ownRecord(env, r))?.toUs ? "us" : null);
+  if (held) {
+    await forgetWarning();
     if (age > WARN_AFTER_MS && Math.floor(age / DAY) % 7 === 0 && (await reserveDailyLimit(env.DB, `proxied-stuck:${r.hostname}`, 1))) {
       const at = `${storedVerification(r.verification).cf_status || r.status}/${r.ssl_status}`;
       await alertAdmins(
         env,
-        `${r.hostname} isn't live after 7 days, behind Cloudflare's proxy`,
-        `<p>${escapeHtml(r.hostname)} (company ${escapeHtml(r.company_id)}): ${diagnosis.proxied === "us" ? "it reaches us" : "we can't tell whether it reaches us"}; its custom hostname is ${escapeHtml(at)}. The founder isn't emailed and it isn't released.</p>`
+        `${r.hostname} isn't live after 7 days${diagnosis.proxied ? ", behind Cloudflare's proxy" : ""}`,
+        `<p>${escapeHtml(r.hostname)} (company ${escapeHtml(r.company_id)}): ${held === "us" ? "it reaches us" : "we can't tell whether it reaches us (no answer, or another Worker in its zone answers it)"}; its custom hostname is ${escapeHtml(at)}. The founder isn't emailed and it isn't released.</p>`
       );
     }
     return;
@@ -1668,7 +1687,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
   }
 
   // 48 hours: what's wrong, once
-  if (age > STUCK_AFTER_MS && !r.stuck_emailed_at) {
+  if (age > STUCK_AFTER_MS && !r.stuck_emailed_at && !unclear) {
     const share = await shareUrl(env, r);
     await emailOnce(env, r, "stuck_emailed_at", `${r.hostname}: one step left`, (name, company) =>
       [

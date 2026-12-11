@@ -13,7 +13,9 @@
 // Turning the proxy off never interrupts visitors: through the proxy they
 // get the zone's certificate, without it the custom hostname's. So it
 // waits until Cloudflare has the hostname and its certificate active, or
-// until the hostname isn't served anyway.
+// until the hostname isn't served anyway. A hostname that a Worker of
+// someone's own answers in that zone (a route, which needs the proxy) is
+// left as it is: its visitors reach that Worker, not us.
 //
 // In a founder's own zone we ask the address itself (probe): GET
 // https://<hostname>/.well-known/firmkit-reach/<random>, and only this
@@ -21,18 +23,23 @@
 // hostname and its row (worker.ts answers it through reachAnswer, before
 // any redirect). The random value is new each time, so an answer can't be
 // kept or cached, and it says nothing about the ownership token. It proves
-// where requests go, never who owns the name: rows are proven before
-// (verified_at), and only someone who controls the hostname's traffic
-// could pass our answer on, for their own hostname. Outcomes:
+// where requests go, never who owns the name: a new hostname is connected
+// without any proof (domains.ts needsOwnershipProof), and one held by a
+// company that doesn't own it keeps its owner out. Only someone who controls
+// the hostname's traffic could pass our answer on. Outcomes:
 // - our answer: it reaches us;
 // - a redirect to a live address of the same company: visitors arrive;
 // - any other answer (2xx, 3xx, 404...): it doesn't reach us;
-// - nothing usable (a timeout, 403, 429, 5xx): we can't tell, so nothing is
-//   said or released because of it. One exception: a fetch from this
-//   worker to a hostname of our own Cloudflare for SaaS zone can't come
-//   back to it (Cloudflare answers 522, as in apps.ts). So with a
-//   Cloudflare 52x we go by Cloudflare: it makes a hostname whose DNS is
-//   at Cloudflare active only when its record leads to us.
+// - nothing usable (a timeout, 403, 429, 5xx): we can't tell. It doesn't
+//   count as connected, and it is kept only while Cloudflare has the
+//   hostname active (cfActive); else it is warned about and released like
+//   any other, so a site that blocks us holds no name forever.
+// One exception: a fetch from this worker to a hostname of our own
+// Cloudflare for SaaS zone can't come back to it (Cloudflare answers 522, as
+// in apps.ts). So with a 522 we go by Cloudflare: it makes a hostname whose
+// DNS is at Cloudflare active only when its record leads to us, and "moved"
+// when it doesn't anymore. Only 522: the other 52x come from a server that
+// isn't ours (521 refused, 525 and 526 its certificate).
 
 import type { Env } from "../../platform/types";
 import { b64url, timingSafeEqual } from "../../platform/encode";
@@ -40,7 +47,7 @@ import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { isActiveDomain } from "../hosting/app-address";
 import { signForward } from "./edge-forward";
 import { getCustomHostname, isPlatformHost, isServable, type CustomDomainRow } from "./domains";
-import { edgeAccount, edgeCall, resyncCatchallZone, zoneOwner, type DnsRec } from "./domain-catchall";
+import { edgeAccount, edgeCall, edgeRoutes, edgeZone, otherWorkerOn, resyncCatchallZone, zoneOwner, type DnsRec, type ZoneOwner } from "./domain-catchall";
 import { dnsReach } from "./domain-dns";
 import { CNAME_TARGET, type Proxied } from "./domain-guide";
 import { getDomain } from "tldts";
@@ -51,15 +58,22 @@ export type ReachRow = Pick<CustomDomainRow, "hostname" | "company_id" | "verifi
 const clean = (s: string) => s.toLowerCase().replace(/\.$/, "");
 
 /** The hostname's record in our own zone of its domain. toUs: it is a CNAME
- *  to our target (null: Cloudflare didn't say). Proxied: set to DNS only
- *  when that is safe. null: the zone isn't ours, isn't the one in use, or
- *  belongs to another account than the hostname's company. */
+ *  to our target (null: we couldn't tell). Proxied: set to DNS only when
+ *  that is safe. null: the zone isn't ours (anymore), isn't the one in use,
+ *  or belongs to another account than the hostname's company. */
 export async function ownRecord(env: Env, row: ReachRow): Promise<{ toUs: boolean | null } | null> {
   if (!row.verified_at) return null;
   const host = clean(row.hostname);
   const zone = getDomain(host, { allowPrivateDomains: true });
-  const owner = zone ? await zoneOwner(env.DB, zone).catch(() => null) : null;
-  if (!zone || !owner?.zoneId) return null;
+  if (!zone) return null;
+  let owner: ZoneOwner | null;
+  try {
+    owner = await zoneOwner(env.DB, zone);
+  } catch (e) {
+    // D1 didn't answer: not the same as "not ours"
+    return /no such table/i.test(String(e)) ? null : { toUs: null };
+  }
+  if (!owner) return null;
   if (owner.companyId !== row.company_id) {
     const same = await env.DB.prepare(`SELECT 1 FROM "company" a JOIN "company" b ON b.user_id = a.user_id WHERE a.id = ? AND b.id = ?`)
       .bind(owner.companyId, row.company_id)
@@ -68,16 +82,32 @@ export async function ownRecord(env: Env, row: ReachRow): Promise<{ toUs: boolea
   }
   const acct = edgeAccount(env, owner.account);
   if (!acct) return { toUs: null };
-  const z = `/zones/${encodeURIComponent(owner.zoneId)}`;
+  // A row without its zone's id (imported before the zone was made)
+  let zoneId = owner.zoneId;
+  if (!zoneId) {
+    const found = await edgeZone(owner.account, acct, zone);
+    if (!found.ok) return { toUs: null };
+    if (!found.result) return null;
+    zoneId = found.result.id;
+  }
+  const z = `/zones/${encodeURIComponent(zoneId)}`;
   const list = await edgeCall<DnsRec[]>(owner.account, acct.token, "GET", `${z}/dns_records?name=${encodeURIComponent(host)}&per_page=100`);
-  if (!list.ok) return { toUs: null };
+  if (!list.ok) {
+    // The zone is gone from our account (its domain left): not ours anymore,
+    // so it isn't held for that
+    const found = await edgeZone(owner.account, acct, zone);
+    return found.ok && found.result?.id !== zoneId ? null : { toUs: null };
+  }
   const rec = (list.result || []).find((r) => r.type === "CNAME" && clean(r.name) === host && clean(r.content) === CNAME_TARGET);
   if (!rec) return { toUs: false };
   // A zone whose nameservers aren't in use (yet) says nothing about the traffic
   const zoneNow = await edgeCall<{ status?: string }>(owner.account, acct.token, "GET", z);
   if (!zoneNow.ok) return { toUs: null };
   if (zoneNow.result.status !== "active") return null;
-  if (rec.proxied && (await mayTurnOff(env, row))) {
+  if (!rec.proxied) return { toUs: true };
+  const routes = await edgeRoutes(owner.account, acct.token, zoneId);
+  if (!routes.ok || otherWorkerOn(routes.result || [], host)) return { toUs: null };
+  if (await mayTurnOff(env, row)) {
     const r = await edgeCall(owner.account, acct.token, "PATCH", `${z}/dns_records/${encodeURIComponent(rec.id)}`, { proxied: false });
     console.log(r.ok ? "own zone: a connected hostname's proxy turned off" : "own zone: proxy not turned off");
     // The catch-all keeps a route for each proxied name
@@ -139,20 +169,22 @@ async function probe(env: Env, row: ReachRow): Promise<{ at: "us" | "cloudflare 
     }
     if (res.status === 403 || res.status === 429 || res.status >= 500) {
       await res.body?.cancel();
+      console.log("domain reach: status", res.status, cfActive(row) ? "active at Cloudflare" : "not active at Cloudflare");
       // Our own zone (above): Cloudflare's word for it
-      return { at: res.status >= 520 && res.status < 530 && cfActive(row) ? "cloudflare says us" : "unclear" };
+      return { at: res.status === 522 && cfActive(row) ? "cloudflare says us" : "unclear" };
     }
     const body = await readCapped(res, 1024, () => ((tooLarge = true), new Error("not our answer")));
     const ours = await signReach(env.BETTER_AUTH_SECRET, nonce, row);
     return { at: res.status === 200 && timingSafeEqual(new TextDecoder().decode(body), ours) ? "us" : "elsewhere" };
   } catch (e) {
     if (tooLarge) return { at: "elsewhere" };
-    console.log("domain reach: no answer", String(e).slice(0, 80));
+    console.log("domain reach: no answer", String(e).slice(0, 80), cfActive(row) ? "active at Cloudflare" : "not active at Cloudflare");
     return { at: "unclear" };
   }
 }
 
-function cfActive(row: ReachRow): boolean {
+/** Cloudflare had the hostname active at our last read (its own status, not a held one). */
+export function cfActive(row: Pick<ReachRow, "verification">): boolean {
   try {
     return JSON.parse(row.verification || "{}")?.cf_status === "active";
   } catch {
