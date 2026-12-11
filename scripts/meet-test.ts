@@ -21,6 +21,7 @@ import { MEET_PUBLIC_KEY_URL, copyPendingFiles, deleteExpiredFiles, forgetMeet, 
 import { NOVA, SUMMARY_MODEL, WHISPER, transcribeAudio } from "../src/capabilities/meet/meet-transcribe";
 import { followUpDraft, titleSlug, writeMeetNotes } from "../src/capabilities/meet/meet-notes";
 import { USAGE_PRICES, MEET_LIST_PRICES, MEET_MARKUP_BPS } from "../src/platform/usage";
+import { v3Blocks } from "../src/platform/pages/price-pages";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL, listCards } from "../src/platform/cards";
@@ -241,16 +242,25 @@ await test("withBindings: env.MEET only for a sandbox whose code asks for it; a 
 
 await test("prices: RealtimeKit's list prices, rounded up, + 10% (MEET_MARKUP_BPS); the texts say the same", () => {
   assert.equal(MEET_MARKUP_BPS, 1000);
-  assert.deepEqual(MEET_LIST_PRICES, { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_caption_minutes: 0.01 });
+  assert.deepEqual(MEET_LIST_PRICES, { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_transcribed_minutes: 0.0052, meet_caption_minutes: 0.01 });
   assert.equal(USAGE_PRICES.meet_minutes, 0.0022);
   assert.equal(USAGE_PRICES.meet_recording_minutes, 0.011);
   assert.equal(USAGE_PRICES.meet_transcript_minutes, 0.0011);
+  assert.equal(USAGE_PRICES.meet_transcribed_minutes, 0.0057, "charged as it is written");
   assert.equal(USAGE_PRICES.meet_caption_minutes, 0.011);
   // Apps' other usage stays at Cloudflare's list prices
   assert.equal(USAGE_PRICES.requests, 0.3 / 1e6);
   assert.equal(USAGE_PRICES.ai_neurons, 0.011 / 1000);
   const note = meetDeployNote({} as any).cost;
   for (const t of ["$0.0022 per minute per person", "$0.011 per recorded minute", "its transcript $0.0011 per recorded minute per person", "live captions $0.011", "+ 10%"]) assert.ok(note.includes(t), t);
+  assert.match(meetDeployNote({} as any, true).cost, /its transcript \$0\.0057 per recorded minute, live captions/);
+  // The skill, the pricing page (until the date and from it) and the notice say the same
+  const file = (f: string) => readFileSync(join(ROOT, f), "utf8");
+  assert.match(file("skills/add-meetings/SKILL.md"), /transcription \$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: \$0\.0057 per recorded minute, however many people\)/);
+  const page = file("public/pricing.html");
+  assert.match(v3Blocks(page, false), /\$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: \$0\.0057 per recorded minute, however many people\)\.</);
+  assert.match(v3Blocks(page, true), /the written text \$0\.0057 per recorded minute, however many people\.</);
+  assert.match(file("research/notice-mailer.md"), /\n- Writing out a recorded call costs \$0\.0057 per recorded minute, however many people are in it\. Now it is \$0\.0011 per person\.\n/);
 });
 
 // ---------- The proxy: only the company's own ----------
@@ -798,6 +808,30 @@ await test("transcripts: a language Nova-3 doesn't know goes through Whisper, in
   await meetCron(h.deps);
   assert.deepEqual(h.rtk.calls.slice(mark).filter((x) => x.method === "PATCH").map((x) => [x.path, x.body]), [[`/meetings/${m.id}`, { transcribe_on_end: false, summarize_on_end: false }]]);
   assert.equal(h.db.raw.prepare("SELECT transcribe FROM meet_meeting WHERE id = ?").get(m.id).transcribe, 1, "its recordings are still written out");
+});
+
+await test("the transcript's price: from the notice's date per recorded minute, however many people; a recording that started before it keeps the old price, also when it is written out later", async () => {
+  const bill = async (from: (t0: number) => string | undefined, part: { seconds?: number; started_at?: null } = {}) => {
+    const h = hookSetup();
+    const t0 = clock;
+    const v = from(t0);
+    if (v !== undefined) (h.deps.env as any).PRICING_V3_BILLING_FROM = v;
+    const m: any = await h.proxy().createMeeting({ title: "Price", transcribe_on_end: true });
+    const c = await recordedCall(h, m, { body: "en|0:Hello" });
+    await c.uploaded();
+    for (const [k, v] of Object.entries(part)) h.db.raw.prepare(`UPDATE meet_recording SET ${k} = ?`).run(v as any);
+    await meetCron(h.deps);
+    await meetCron(h.deps);
+    return h.reports.flatMap((x) => x.usage).map((u) => Object.fromEntries(Object.entries(u.m).filter(([k]) => /transcri/.test(k)))).filter((x) => Object.keys(x).length);
+  };
+  const iso = (ms: number) => new Date(ms).toISOString();
+  // Recorded from minute 10 to 20, two people in the call
+  assert.deepEqual(await bill(() => undefined), [{ meet_transcript_minutes: 20 }], "no date set: the old price");
+  assert.deepEqual(await bill((t0) => iso(t0 + 11 * 60_000)), [{ meet_transcript_minutes: 20 }], "started before the date, written out after it");
+  assert.deepEqual(await bill((t0) => iso(t0 + 10 * 60_000)), [{ meet_transcribed_minutes: 10 }], "started at the date");
+  assert.deepEqual(await bill(() => "2020-01-01T00:00:00Z", { seconds: 120 }), [{ meet_transcribed_minutes: 2 }], "paused time isn't billed");
+  // Without a start time nothing says it is a new one
+  assert.deepEqual(await bill(() => "2020-01-01T00:00:00Z", { started_at: null }), [{ meet_transcript_minutes: 20 }]);
 });
 
 await test("transcripts: a recording made before transcription was switched on isn't written out; nor is what is said after it was switched off; paused time isn't billed", async () => {

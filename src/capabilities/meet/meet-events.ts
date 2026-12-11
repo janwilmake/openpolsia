@@ -33,6 +33,7 @@ import type { Env } from "../../platform/types";
 import type { AppEnv } from "../hosting/app-serve";
 import { addDailyAmount, capDay } from "../../platform/caps";
 import { companySink } from "../../platform/usage";
+import { pricingV3BillingStart } from "../../platform/pricing";
 import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { ScopedFiles, FilesError, MAX_FILE_BYTES } from "../files/files";
 import { MEET_LIMITS, minutesToday, liveInMeeting, queueSummary, rtkClient, sessionFolder, type MeetingRow, type RtkCall } from "./meet";
@@ -266,12 +267,18 @@ async function closePresence(d: MeetEventDeps, row: MeetingRow, peer: string, le
   if (closed) await addDailyAmount(db, `meet_min:${row.company_id}`, minutes, capDay(left));
 }
 
-/** A transcript's minutes, once per recording: the recorded minutes of
- *  everyone in the call meanwhile. */
+/** A transcript's minutes, once per recording. Recorded from the notice's
+ *  date on (PRICING_V3_BILLING_FROM): the recorded minutes, however many
+ *  people. Before it, and while it is unset: those of everyone in the call
+ *  meanwhile (the old price, usage.ts MEET_LIST_PRICES). */
 async function meterTranscript(d: MeetEventDeps, row: MeetingRow, rec: RecordingRow) {
   const from = Number(rec.started_at) || 0;
   const to = Math.min(Number(rec.stopped_at) || (d.now || Date.now)(), Number(rec.off_at) || Infinity);
   const recorded = Number(rec.seconds) * 1000 || Infinity; // pauses aren't billed
+  if (from >= pricingV3BillingStart(d.env)) {
+    const ms = Math.min(to - from, recorded);
+    return meter(d, row, { meet_transcribed_minutes: ms > 0 ? minutesOf(ms) : 0 }, `transcript:${rec.recording_id}`);
+  }
   const { results } = await d.env.DB.prepare("SELECT joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(row.id, rec.session_id).all<{ joined_at: number; left_at: number | null }>();
   const minutes = (results || []).reduce((a, r) => {
     const ms = Math.min(Math.min(Number(r.left_at) || to, to) - Math.max(Number(r.joined_at), from), recorded);

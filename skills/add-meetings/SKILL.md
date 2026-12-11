@@ -56,7 +56,7 @@ Who joined: `queryAppDb` env production, `SELECT name, email, host, datetime(cre
 
 ## Costs and limits
 
-Billed to the company's monthly budget (`appUsage`), at RealtimeKit's price + 10%: $0.0022 per person per minute, $0.011 per recorded minute, transcription $0.0011 per person per recorded minute, live captions $0.011 per person per minute. At most 10 people in a call (3 in a preview) and 1,000 person-minutes a day per company; a guest who can't join sees why.
+Billed to the company's monthly budget (`appUsage`), at RealtimeKit's price + 10%: $0.0022 per person per minute, $0.011 per recorded minute, transcription $0.0011 per person per recorded minute (recordings from 1 February 2027 on: $0.0057 per recorded minute, however many people), live captions $0.011 per person per minute. At most 10 people in a call (3 in a preview) and 1,000 person-minutes a day per company; a guest who can't join sees why.
 
 Add a line to the privacy text (the launch skill's legal pages): calls run on Cloudflare RealtimeKit; a call is recorded, and that recording transcribed and summarized by AI, only when the host turns it on, which everyone in it sees; recordings are kept 30 days, transcripts and summaries in the company's files.
 

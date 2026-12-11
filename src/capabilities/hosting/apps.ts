@@ -345,7 +345,7 @@ import { sha256Hex } from "../../platform/encode";
 import { paywall, paywallError } from "../../platform/paywall";
 import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
-import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
+import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, transcriptPriceText, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
 import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
@@ -2636,7 +2636,8 @@ export class CompanyApps {
       emails: "$1.00 per 1,000 emails",
       meet_minutes: `${meetPriceText("meet_minutes")} per minute per person`,
       meet_recording_minutes: `${meetPriceText("meet_recording_minutes")} per recorded minute`,
-      meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per recorded minute per person`,
+      meet_transcript_minutes: transcriptPriceText(false),
+      meet_transcribed_minutes: transcriptPriceText(true),
       meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
     };
     // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms
@@ -3410,7 +3411,7 @@ export class CompanyApps {
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
         : {}),
-      ...(appMeet ? { meet: meetDeployNote(appMeet) } : {}),
+      ...(appMeet ? { meet: meetDeployNote(appMeet, pricingV3BillingOn(this.o.env as { PRICING_V3_BILLING_FROM?: string })) } : {}),
       ...(appCrons.length
         ? { crons: appCrons.map((c) => ({ name: c.name, schedule: c.cron || c.schedule })), cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),

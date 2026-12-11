@@ -204,6 +204,7 @@ Your companies on Firmkit are now free, as many as you like.
 From 1 February 2027:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
 - Our fee on your sales is 10% of each payment, at least €0.30, Stripe's fees included.
+- Writing out a recorded call costs $0.0057 per recorded minute, however many people are in it. Now it is $0.0011 per person.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
 - Wilmake B.V. runs Firmkit, instead of W (the sole proprietorship). Nothing else changes for you.
 
