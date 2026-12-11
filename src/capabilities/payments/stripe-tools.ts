@@ -866,7 +866,7 @@ export function stripeTools(c: StripeToolsContext) {
                 .optional()
                 .describe('Once per founder: make this company\'s verified, still unused Stripe account the founder\'s own, so every company only they are in takes payments by payment link with no Stripe form. The name customers buy from, e.g. "Wilmake B.V." (ask). Answers with a confirm link. Never for a client\'s company'),
               supportPhone: z.string().optional().describe("With seller: the support phone customers see, like +31612345678 (ask: else the one Stripe has stays, maybe another company's)"),
-              own: z.boolean().optional().describe("This company's own Stripe account, although the founder's own could take its payments: for more than payment links, or before someone joins or it is handed over")
+              own: z.boolean().optional().describe("This company's own Stripe account, although the founder's own could take its payments: for more than payment links, or before someone joins: its links move there by themselves")
             }
           : {})
       }),
@@ -937,7 +937,7 @@ export function stripeTools(c: StripeToolsContext) {
           {
             kind: "decision",
             title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
-            body: `Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}; the rest goes to your bank.`,
+            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account. Its payment links move there by themselves, at the same prices; then people can join. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}; the rest goes to your bank.`,
             payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
           },
           "operator",

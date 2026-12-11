@@ -7,12 +7,13 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { SHARED_LIMIT_CENTS, checkLink, createSharedLink, endIdleSharing, makeOwnerAccount, ownerAccountOf, removeCompanySharing, settleSharedLinks, sharedLinks, startSharing } from "../src/capabilities/payments/stripe-owner";
+import { SHARED_LIMIT_CENTS, checkLink, createSharedLink, endIdleSharing, giveOwnAccounts, makeOwnerAccount, ownerAccountOf, removeCompanySharing, settleSharedLinks, sharedLinks, startSharing } from "../src/capabilities/payments/stripe-owner";
 import { isSharing, refusedBySharing } from "../src/capabilities/payments/stripe-sharing";
 import { handleApprovalLink, LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps } from "../src/capabilities/payments/stripe-approval-link";
 import { stripeCardActions, stripeReadTool, stripeTools, stripeWriteTool } from "../src/capabilities/payments/stripe-tools";
 import { ensureLiveAccount, handleConnectWebhook, retryStripeDeliveries, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
+import { runMembersTool, sendHeldInvites } from "../src/mcp/mcp-members";
 import { founderCard } from "../src/platform/founder-cards";
 import { acceptInvite, completeOwnerInvite, completeTransfer, insertInvite, transferBlockers } from "../src/platform/members";
 import { CARD_TABLE_SQL, formatCard } from "../src/platform/cards";
@@ -149,6 +150,7 @@ async function world() {
       const it = list.find((x) => x.id === id);
       if (!it) return no(404, "No such object");
       if (c.body.get("active") === "false") it.active = false;
+      if (c.body.get("inactive_message")) it.message = c.body.get("inactive_message");
       return Response.json(it);
     };
     const r = answer();
@@ -171,6 +173,7 @@ async function world() {
       idFromName: (id: string) => id,
       get: (id: string) => ({
         fetch: async () => Response.json({}),
+        teamNote: async () => null,
         mcpAppData: async () => ({ cards: [...doOf(id).sql.exec("SELECT * FROM card")].map(formatCard) }),
         mcpLinkCardDecision: async (_c: unknown, cardId: string, decision: string) => founderCard(deps(id), cardId, "decide", { action: decision }),
         outreachContact: async () => null,
@@ -195,6 +198,18 @@ async function world() {
     const res = await handleApprovalLink(new Request(u, post ? { method: "POST", body: new URLSearchParams(post).toString() } : {}), env, u, auth);
     return { status: res.status, html: (await res.text()).replace(/^[^]*<main>/, "").replace(/&#39;/g, "'") };
   };
+  const members = async (id: string, args: any): Promise<any> => {
+    const co = main.prepare(`SELECT id, name, slug, user_id FROM "company" WHERE id = ?`).get(id) as any;
+    const state: any = { grant: { id: "g1", user_id: "u1", company_id: id, client_id: "cl", client_name: "Claude" }, sessionHash: null, company: { ...co, role: "owner", owner_id: co.user_id, active: 1 }, origin: "https://firmkit.cc" };
+    const a: any = await runMembersTool(env, (p) => void waits.push(p), state, args);
+    while (waits.length) await waits.shift();
+    return { text: JSON.stringify(a), ...(a.structuredContent || {}) };
+  };
+  /** The company's own account, verified */
+  const ownAccount = (id: string) => {
+    accounts["acct_" + id] = { id: "acct_" + id, metadata: {}, profile: {}, objects: {} };
+    main.prepare(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, payouts_enabled, details_submitted, created_at, updated_at) VALUES (?, 'live', ?, 1, 1, 1, 'x', 'x')`).run(id, "acct_" + id);
+  };
   const waits: Promise<unknown>[] = [];
   const event = async (type: string, object: any, account = "acct_owner", id = "evt_" + ++n) => {
     const payload = JSON.stringify({ id, object: "event", type, livemode: true, account, created: Math.floor(Date.now() / 1000), data: { object } });
@@ -203,7 +218,7 @@ async function world() {
     return res.status;
   };
   const owner = async () => assert.deepEqual(await makeOwnerAccount(env, { companyId: "c0", userId: "u1", seller: "Ada Holding B.V.", supportEmail: "ada@owner.example" }), { ok: true, phone: "+31600000000" });
-  return { main, DB, q, env, accounts, calls, emails, stripe, doOf, write, readIt, setup, status, page, event, owner, now };
+  return { main, DB, q, env, accounts, calls, emails, stripe, doOf, write, readIt, setup, status, members, ownAccount, page, event, owner, now };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -537,6 +552,94 @@ await test("a deleted company: its links stop, also when Stripe didn't answer th
   assert.match(w.emails.at(-1).subject, /A refund on your Stripe account belongs to no company/);
 });
 
+// ---------- The way out ----------
+
+await test("someone invited while it sells: the invite waits (no email, no link); once the company's own account is ready its links are made again there with what is left to sell, the old ones stop and say where, the founder gets old and new, and the invite goes out once; the new member joins", async () => {
+  const w = await world();
+  await w.owner();
+  const l = await made(w, "c1", link(1000, 10));
+  const sold = await made(w, "c1", link(500, 1, "Last one"));
+  await w.event("charge.succeeded", charge(l, "ch_1", 1000));
+  await w.event("charge.succeeded", charge(sold, "ch_2", 500));
+  const inv = await w.members("c1", { action: "invite", email: "bob@other.example" });
+  assert.match(inv.text, /Not sent yet/);
+  assert.ok(!/\/invite\//.test(inv.text), "no link to hand out");
+  await giveOwnAccounts(w.env);
+  assert.equal(await sendHeldInvites(w.env), 0);
+  assert.equal(w.emails.length, 0);
+  assert.match((await w.members("c1", { action: "invite", email: "eve@other.example", role: "owner" })).text, /through its owner's own Stripe account/, "a handover doesn't wait: it needs the links off");
+  w.ownAccount("c1");
+  await giveOwnAccounts(w.env);
+  const own = w.accounts.acct_c1.objects.payment_links;
+  assert.equal(own.length, 1, "nothing left to sell on the other");
+  const sent = own[0].sent as URLSearchParams;
+  assert.equal(sent.get("restrictions[completed_sessions][limit]"), "9");
+  assert.equal(sent.get("line_items[0][price_data][unit_amount]"), "1000");
+  assert.ok(![...sent.keys()].some((k) => /openpolsia|custom_text|payment_intent_data/.test(k)), "nothing of the founder's account on it");
+  const old = w.accounts.acct_owner.objects.payment_links;
+  assert.deepEqual(old.map((x: any) => x.active), [false, false]);
+  assert.equal(old[0].message, `You can pay here now: ${own[0].url}`);
+  assert.equal(await isSharing(w.DB, "c1"), false);
+  assert.equal(w.emails.length, 1);
+  assert.ok(w.emails[0].text.includes(`old: ${l.url}`) && w.emails[0].text.includes(`new: ${own[0].url}`), w.emails[0].text);
+  assert.equal(await sendHeldInvites(w.env), 1);
+  assert.equal(await sendHeldInvites(w.env), 0);
+  await giveOwnAccounts(w.env);
+  assert.equal(w.emails.length, 2);
+  const url = w.emails[1].text.match(/Join: (\S+)/)[1];
+  assert.equal(await acceptInvite(w.DB, w.q("SELECT token_hash FROM company_invite WHERE email = 'bob@other.example'")[0].token_hash, { id: "u2" }), true);
+  assert.match(url, /^https:\/\/firmkit\.cc\/invite\/opiv_/);
+  // What was sold before: still the founder's account, the company's numbers, the founder's email
+  await w.event("charge.refunded", charge(l, "ch_1", 1000, { amount_refunded: 1000, refunded: true }));
+  assert.equal(w.q("SELECT refunded FROM stripe_charge WHERE charge_id = 'ch_1'")[0].refunded, 1000);
+  assert.equal(String(w.emails.at(-1).to), "ada@owner.example");
+  assert.equal((await w.status("c1")).paymentLinksOnFoundersAccount[0].new_url, own[0].url);
+});
+
+await test("the other way out: payments off, the invite goes; a withdrawn one doesn't", async () => {
+  const w = await world();
+  await w.owner();
+  const l = await made(w, "c1");
+  await w.members("c1", { action: "invite", email: "bob@other.example" });
+  await w.members("c1", { action: "invite", email: "eve@other.example" });
+  await w.members("c1", { action: "revoke", email: "eve@other.example" });
+  await w.page((await w.write("c1", `/v1/payment_links/${l.link_id}`, { active: false })).approvalUrl, { decision: "approve" });
+  assert.equal(await sendHeldInvites(w.env), 1);
+  assert.deepEqual(w.emails.map((e) => String(e.to)), ["bob@other.example"]);
+});
+
+await test("a link its own account refuses: it keeps working where it is, nobody joins, the founder hears once; Stripe down: tried again, never two links", async () => {
+  const w = await world();
+  await w.owner();
+  await made(w, "c1");
+  w.ownAccount("c1");
+  w.stripe.fail = (c) => (c.account === "acct_c1" ? Response.json({ error: { message: "bad image" } }, { status: 400 }) : null);
+  for (let i = 0; i < 3; i++) await giveOwnAccounts(w.env);
+  assert.equal(w.accounts.acct_owner.objects.payment_links[0].active, true);
+  assert.equal(await isSharing(w.DB, "c1"), true);
+  assert.equal(w.emails.length, 1);
+  assert.match(w.emails[0].text, /bad image/);
+  w.stripe.fail = (c) => (c.account === "acct_c1" ? "lost" : null);
+  await giveOwnAccounts(w.env);
+  assert.equal(await isSharing(w.DB, "c1"), true);
+  w.stripe.fail = null;
+  await giveOwnAccounts(w.env);
+  assert.equal(w.accounts.acct_c1.objects.payment_links.length, 1);
+  assert.equal(await isSharing(w.DB, "c1"), false);
+});
+
+await test("handed over after its links are off: a dispute of an old payment goes to the founder whose account it is, not to the new owner", async () => {
+  const w = await world();
+  await w.owner();
+  const l = await made(w, "c1");
+  await w.event("charge.succeeded", charge(l, "ch_1"));
+  await w.page((await w.write("c1", `/v1/payment_links/${l.link_id}`, { active: false })).approvalUrl, { decision: "approve" });
+  w.main.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  await w.event("charge.dispute.created", { id: "dp_1", object: "dispute", charge: "ch_1", amount: 1000, currency: "eur", status: "needs_response" });
+  assert.deepEqual(w.emails.map((e) => String(e.to)), ["ada@owner.example"]);
+  assert.equal(w.q("SELECT * FROM stripe_event WHERE type LIKE 'charge.dispute%'").length, 0);
+});
+
 await test("only the confirm link approves: decideCard over MCP can't, and a card approved without the box makes nothing", async () => {
   const w = await world();
   await w.owner();
@@ -690,6 +793,18 @@ await test("sharing started at the same moment as any way in: a member, an admin
     w.main.exec(`UPDATE stripe_shared_company SET ended_at = 'x'`);
     assert.ok(await accept(w), name + " afterwards");
   }
+});
+
+await test("moved to its own account when events are missing or a payment is still clearing: what Stripe counts is sold, the new link sells only the rest; all sold: no new link", async () => {
+  const w = await world();
+  await w.owner();
+  const [a, b] = [await made(w, "c1", link(1000, 10)), await made(w, "c1", link(500, 1, "Last one"))];
+  const done = (l: any, i: number) => ({ id: `cs_${l.ref}_${i}`, payment_link: l.link_id, status: "complete", payment_status: i ? "paid" : "unpaid" });
+  w.accounts.acct_owner.objects["checkout/sessions"] = [done(a, 0), done(a, 1), done(a, 2), done(b, 0)];
+  w.ownAccount("c1");
+  await giveOwnAccounts(w.env);
+  assert.deepEqual(w.accounts.acct_c1.objects.payment_links.map((l: any) => l.sent.get("restrictions[completed_sessions][limit]")), ["7"]);
+  assert.equal(await isSharing(w.DB, "c1"), false);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

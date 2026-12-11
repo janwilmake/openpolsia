@@ -20,6 +20,14 @@
 // While it shares, nobody can join and it can't change hands (migration
 // 0115's triggers). All its links together never sell for more than
 // SHARED_LIMIT_CENTS. It ends when its last link is off.
+//
+// The way out, before someone joins: the company's own account (setupPayments
+// with own). Once Stripe verified it, its links are made again there at the
+// same price and the old ones stop (giveOwnAccounts, the 15-minute cron);
+// an invite made meanwhile waits and then goes out by itself
+// (mcp-members.ts sendHeldInvites). What was sold before stays on the
+// founder's account: its refunds and disputes are theirs, also after a
+// handover (sharedEventCompany).
 import { reserveDailyCap } from "../../platform/caps";
 import { accountSecretsFor } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
@@ -59,6 +67,9 @@ export interface SharedLinkRow {
   max_sales: number;
   params: string;
   state: "making" | "on" | "closing" | "off";
+  moved_to?: string | null;
+  moved_url?: string | null;
+  move_error?: string | null;
   sold: number;
 }
 
@@ -430,13 +441,14 @@ async function salesAtStripe(env: Env, account: string, linkId: string): Promise
  *  A failure leaves it "closing" for the cron. true: it is off. A payment
  *  already under way still counts for the company. */
 export async function switchOff(env: Env, l: SharedLinkRow, now = Date.now()): Promise<boolean> {
+  const message = l.moved_url ? { inactive_message: `You can pay here now: ${l.moved_url}` } : {};
   const db = env.DB;
   await db.prepare(`UPDATE stripe_shared_link SET state = 'closing' WHERE ref = ? AND state != 'off'`).bind(l.ref).run();
   let sales = 0;
   try {
     const id = l.link_id || (await findLink(env, l));
     if (id) {
-      await platformCall(env, "live", "POST", `/v1/payment_links/${id}`, { active: false }, { account: l.account_id });
+      await platformCall(env, "live", "POST", `/v1/payment_links/${id}`, { active: false, ...message }, { account: l.account_id });
       const open = await platformCall(env, "live", "GET", "/v1/checkout/sessions", { payment_link: id, status: "open", limit: 100 }, { account: l.account_id });
       // One paid or expired in the meantime is refused: fine
       for (const s of Array.isArray(open?.data) ? open.data : []) await platformCall(env, "live", "POST", `/v1/checkout/sessions/${s.id}/expire`, {}, { account: l.account_id }).catch((e) => { if (!(e instanceof StripeApiError) || e.status >= 500 || e.status === 429) throw e; });
@@ -488,11 +500,70 @@ export async function settleSharedLinks(env: Env, now = Date.now()): Promise<voi
   for (const l of rows) if (await switchOff(env, l, now)) await endIdleSharing(env.DB, l.company_id, now);
 }
 
+/** A company's links made again on its own account, the old ones off, and
+ *  sharing ended. The founder confirmed each link, and the move when they
+ *  set the account up. What Stripe doesn't answer is tried again; what it
+ *  refuses stays on as it was, and the founder hears once. */
+async function giveOwnAccount(env: Env, companyId: string, now: number): Promise<void> {
+  const db = env.DB;
+  const own = await getAccount(db, companyId, "live");
+  if (!own?.charges_enabled || own.created_for_email || own.onboarding_for_email || own.onboarded_by_email) return;
+  for (const l of await sharedLinks(db, companyId)) {
+    if (l.state !== "on") continue;
+    if (!l.moved_to) {
+      // Counted at Stripe too: an event may be missing, a SEPA payment still clearing
+      const left = l.max_sales - Math.max(Math.ceil(l.sold / l.amount), l.link_id ? await salesAtStripe(env, l.account_id, l.link_id) : 0);
+      if (left > 0) try {
+        const made = await platformCall(env, "live", "POST", "/v1/payment_links", { ...formOf(l.params), "restrictions[completed_sessions][limit]": String(left) }, { account: own.account_id, idempotencyKey: `openpolsia-move-${l.ref}-${own.account_id}-${left}` });
+        l.moved_to = String(made.id);
+        l.moved_url = String(made.url);
+        await db.prepare(`UPDATE stripe_shared_link SET moved_to = ?, moved_url = ?, move_error = NULL WHERE ref = ?`).bind(l.moved_to, l.moved_url, l.ref).run();
+      } catch (e) {
+        if (!(e instanceof StripeApiError) || e.status >= 500 || e.status === 409 || e.status === 429) throw e;
+        if (l.move_error) continue;
+        const why = String(e.message).slice(0, 200);
+        await db.prepare(`UPDATE stripe_shared_link SET move_error = ? WHERE ref = ?`).bind(why, l.ref).run();
+        await tellAboutMove(env, companyId, `stripe-not-moved-${l.ref}`, "a payment link couldn't move", [`The payment link for ${l.name} couldn't be made on the company's own Stripe account: ${why}`, "", "It still works on your own account, so nobody can join yet. Ask your agent to switch it off, and to make it again if you need it."]);
+        continue;
+      }
+    }
+    await switchOff(env, l, now);
+  }
+  if (!(await endIdleSharing(db, companyId, now))) return;
+  const moved = (await sharedLinks(db, companyId)).filter((l) => l.moved_url);
+  await tellAboutMove(env, companyId, `stripe-own-${companyId}-${own.account_id}`, "it has its own Stripe account now", [
+    moved.length ? "Its payment links are made again there, at the same prices. The old ones are off. Ask your agent to put the new ones where the old ones were:" : "New payment links go there by themselves.",
+    ...moved.flatMap((l) => ["", `${l.name} (${euros(l.amount)})`, `old: ${l.url}`, `new: ${l.moved_url}`]),
+    "",
+    "What was sold before stays on your own Stripe account, with its refunds."
+  ]);
+}
+
+/** The 15-minute cron: companies whose own account is ready. */
+export async function giveOwnAccounts(env: Env, now = Date.now()): Promise<void> {
+  const rows = await sharedRead(
+    async () =>
+      (
+        await env.DB.prepare(
+          `SELECT s.company_id FROM stripe_shared_company s JOIN stripe_account a ON a.company_id = s.company_id AND a.mode = 'live' AND a.charges_enabled = 1 JOIN "company" c ON c.id = s.company_id WHERE s.ended_at IS NULL LIMIT 25`
+        ).all<{ company_id: string }>()
+      ).results || [],
+    [] as { company_id: string }[]
+  );
+  for (const r of rows) await giveOwnAccount(env, r.company_id, now).catch((e) => console.error("stripe links not moved yet", r.company_id, String((e as Error)?.message || e).slice(0, 160)));
+}
+
+async function tellAboutMove(env: Env, companyId: string, key: string, subject: string, lines: string[]): Promise<void> {
+  const u = await env.DB.prepare(`SELECT u.email, c.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string }>();
+  if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "payment_email"))) return;
+  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: `${u.name}: ${subject}`, text: [...lines, "", "OpenPolsia"].join("\n") }, key).catch((e) => console.log("stripe move email failed", String(e).slice(0, 160)));
+}
+
 /** A company is deleted: its links stop (what fails, the cron does). Its
  *  payments stay the founder's, on their account. */
 export async function removeCompanySharing(env: Env, companyId: string): Promise<void> {
   for (const l of await sharedLinks(env.DB, companyId)) if (l.state !== "off") await switchOff(env, l);
-  await sharedRead(() => env.DB.prepare(`DELETE FROM stripe_shared_company WHERE company_id = ?`).bind(companyId).run(), null as any);
+  await sharedRead(() => env.DB.batch(["stripe_shared_company", "stripe_held_invite"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE company_id = ?`).bind(companyId))), null as any);
 }
 
 // ---------- stripeRead and stripeWrite ----------
@@ -557,7 +628,9 @@ const linkView = (l: SharedLinkRow) => ({
   amount: l.amount,
   currency: "eur",
   max_sales: l.max_sales,
-  sold: l.sold
+  sold: l.sold,
+  ...(l.moved_url ? { moved_to: l.moved_to, new_url: l.moved_url } : {}),
+  ...(l.move_error ? { not_moved: l.move_error } : {})
 });
 
 /** The confirmed request, sent once (the card's ref). */
@@ -595,7 +668,7 @@ export async function sharedView(env: Env, sql: any, companyId: string): Promise
   const text = !acct.charges_enabled
     ? "paused by Stripe on the founder's own account: it may need details (connect.stripe.com/express_login)"
     : sharing
-      ? `taking real payments through the founder's own Stripe account (sold by ${acct.seller}), by payment link only. ${euros(SHARED_LIMIT_CENTS)} in total per company, ${euros(left)} left for new links. Before anyone joins or it is handed over it needs its own account (setupPayments with own)`
+      ? `taking real payments through the founder's own Stripe account (sold by ${acct.seller}), by payment link only. ${euros(SHARED_LIMIT_CENTS)} in total per company, ${euros(left)} left for new links. Its own account (setupPayments with own) takes its links over once Stripe verified it; then people can join`
       : `ready, nothing to set up: a payment link (stripeWrite live, POST /v1/payment_links with line_items[0][price_data]) goes through the founder's own Stripe account (sold by ${acct.seller}), up to ${euros(SHARED_LIMIT_CENTS)} in total. Not for a client's company: that needs setupPayments with for`;
   return { sharing, text, links: links.map(linkView) };
 }
