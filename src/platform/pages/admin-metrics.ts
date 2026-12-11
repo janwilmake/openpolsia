@@ -229,7 +229,8 @@ const START_WORDS: Record<StartStepName, [name: string, title: string]> = {
   ai: ["AI chosen", "People, once each"],
   install: ["Install", "The install button or Copy clicked"],
   connected: ["Connected", "The AI has access"],
-  firstCall: ["First call", "The AI used a tool (kept 30 days)"]
+  firstCall: ["Asked", "Asked something: the AI's first tool call (kept 30 days)"],
+  built: ["Built", "Built something: a company made or changed, files written, or a deploy (kept 30 days)"]
 };
 
 /** The start flow, landing page to first tool call (start-flow.ts): in all
@@ -243,11 +244,11 @@ export function startFunnelSection(r: StartFunnelReport | null): string {
     return `<td>${r.total[s]}${before ? ` <small>${Math.round((100 * r.total[s]) / before)}%</small>` : ""}</td>`;
   }).join("");
   const days = r.perDay.map((d) => `<tr><td>${esc(d.day)}</td>${START_STEPS.map((s) => `<td>${d[s]}</td>`).join("")}</tr>`).join("");
-  const ais = r.byAi.map((a) => `<tr><td>${esc(a.ai)}</td><td>${a.chosen}</td><td>${a.install}</td><td>${a.connected}</td><td>${a.firstCall}</td></tr>`).join("");
+  const ais = r.byAi.map((a) => `<tr><td>${esc(a.ai)}</td><td>${a.chosen}</td><td>${a.install}</td><td>${a.connected}</td><td>${a.firstCall}</td><td>${a.built}</td></tr>`).join("");
   return `${head}
 <p class="note">${r.details.map((d) => `${esc(d.detail)} ${d.n}`).join(" · ") || "No choices yet"}.${r.langs.length ? ` Seen → signed up per language: ${r.langs.map((l) => `${esc(l.lang)} ${l.seen} → ${l.signedUp}`).join(" · ")}.` : ""} JSON: /admin/api/start-funnel</p>
 <div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody><tr><td><strong>All</strong></td>${all}</tr>${days}</tbody></table></div>
-<div class="box"><table><thead><tr><th>AI</th><th>Chosen</th><th>Install</th><th>Connected</th><th>First call</th></tr></thead><tbody>${ais || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
+<div class="box"><table><thead><tr><th>AI</th><th>Chosen</th><th>Install</th><th>Connected</th><th>Asked</th><th>Built</th></tr></thead><tbody>${ais || '<tr><td colspan="6">None yet</td></tr>'}</tbody></table></div>`;
 }
 
 const FUNNEL_HEAD = `<th title="First MCP connection in the period">Connected</th><th title="Has a company">Company</th><th title="An app promoted to live">Live</th><th title="A live app took a form post or POST /signup">Sign-up</th><th title="A live Stripe payment through the company">Sale</th><th title="A tool call 7–14 days after connecting / founders past day 14">Wk 2</th>`;

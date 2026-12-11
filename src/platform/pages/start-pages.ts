@@ -8,6 +8,7 @@ import { brandText, type Brand } from "../brand";
 import { ONBOARDING_TEXT_MAX } from "../onboarding";
 import { DEFAULT_LANG, LANG_MENU_CSS, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import { ADD_TO_CLAUDE_URL } from "./account-pages";
+import { PLAN_STEPS, type StartPlan } from "../start-hooks";
 import { CLIENTS, type ClientGuide } from "./clients";
 import { LOGOS_CSS, MARK, esc, icon, logo } from "./site-kit";
 
@@ -90,6 +91,12 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 .wait.off i{opacity:.35}
 .wait a{font-weight:400;font-size:15px}
 @keyframes p{50%{opacity:.25;transform:scale(.75)}}
+.plan h2{font:700 22px/1.25 var(--serif);margin-bottom:12px}
+.plan ol{padding-left:20px}
+.plan li{margin-bottom:14px;font-weight:600}
+.plan .copy{font-weight:400;margin:6px 0 0}
+.plan .copy.say code{font-size:15px}
+@media (min-width:960px){main.both{max-width:1120px}.both .pair{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:32px;align-items:start}}
 .foot{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:18px;font-size:15px;color:var(--muted)}
 .foot a{color:var(--muted)}
 .ok{display:inline-grid;place-items:center;width:52px;height:52px;border-radius:50%;background:var(--forest);color:var(--paper);margin-bottom:16px}
@@ -112,14 +119,14 @@ const TREES = (() => {
   return `<svg class="trees" viewBox="0 0 1600 110" preserveAspectRatio="xMidYMax slice" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
 })();
 
-function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean } = {}): string {
+function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean; both?: boolean } = {}): string {
   return `<!doctype html>
 <html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light dark"><title>${esc(title)} · ${esc(v.brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${LOGOS_CSS}${STYLE}${LANG_MENU_CSS}</style></head><body>
 <header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a>${langMenu(v.lang, (l) => langHref(v.path, l))}</header>
-<main${o.wide ? ' class="wide"' : ""}>
+<main${o.wide ? ` class="wide${o.both ? " both" : ""}"` : ""}>
 ${body}
 </main>
 ${TREES}
@@ -232,25 +239,30 @@ ${steps(v, s, o.guide)}
   );
 }
 
+/** The first week: short steps, each with a message to copy */
+const planHTML = (s: Strings, plan: StartPlan | null) =>
+  plan?.steps.length ? `<section class="plan"><h2>${esc(plan.title)}</h2><ol>${plan.steps.slice(0, PLAN_STEPS).map((x) => `<li>${esc(x.title)}${copyBox(s, x.message, { say: true })}</li>`).join("")}</ol></section>` : "";
+
 /** /start/done: connected; the first message, in the AI where a link can
  *  carry it. message: the draft's own (it can hold the company's name, so
  *  it is only copied, never put in a link). */
-export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; draft?: string }): string {
+export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; plan?: StartPlan | null; draft?: string }): string {
   const s = stringsOf(v.lang);
   const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
   const own = fill(o.grow ? s.done.firstGrow : s.done.firstNew, vars);
   const title = fill(s.done.title, vars);
   const open = o.guide?.ref === "claude" ? `https://claude.ai/new${o.message ? "" : `?q=${encodeURIComponent(own)}`}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
   const note = o.guide?.ref === "claude" ? s.done.claudeNote : o.guide?.ref === "chatgpt" ? s.done.chatgptNote : "";
+  const plan = planHTML(s, o.plan ?? null);
   return shell(
     v,
     title,
     `<span class="ok">${icon("check")}</span><h1>${esc(title)}</h1>
 <p>${esc(s.done.paste)}</p>${copyBox(s, o.message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
-${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.draft ?? ""}
+${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
 <p class="foot"><a href="/dashboard">${esc(s.done.dashboard)}</a></p>`,
-    { script: copyScript(s), wide: !!o.draft }
+    { script: copyScript(s), wide: !!o.draft, both: !!plan }
   );
 }
 

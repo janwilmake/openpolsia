@@ -45,6 +45,7 @@ import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
 import { START_PATH, countStart, isStartPath, readStartCookie } from "./start-flow";
 import { fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
+import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
 import type { Env } from "./types";
 import { brandOfHost } from "./brand";
@@ -147,7 +148,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     if (session && url.searchParams.get("switch") !== "1") return see(url.origin + next);
     // Microsoft came back without a sign-in (microsoftUserInfo: no verified email)
     const error = url.searchParams.get("failed") === "microsoft" ? s.microsoftFailed : undefined;
-    const html = signInPageHTML({ action: SIGN_IN_PATH, next, lang, microsoft: microsoftOn(env), error, signedInAs: session ? String(session.user.email || "") : undefined, brand: brandOfHost(url.hostname), back: startBack(request, url, next) });
+    const html = signInPageHTML({ action: SIGN_IN_PATH, next, lang, microsoft: microsoftOn(env), error, signedInAs: session ? String(session.user.email || "") : undefined, brand: brandOfHost(url.hostname), back: startBack(request, url, next), note: startNote(url, next, lang) });
     return withFirstTouch(request, url, new Response(html, { status: 200, headers: CONSENT_HEADERS }));
   }
 
@@ -162,7 +163,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   }
   if (via === "email") {
     const email = String(form?.get("email") || "").trim().toLowerCase();
-    if (!EMAIL.test(email)) return new Response(signInPageHTML({ action: SIGN_IN_PATH, next, lang, microsoft: microsoftOn(env), error: s.badEmail, email: email.slice(0, 254), brand: brandOfHost(url.hostname), back: startBack(request, url, next) }), { status: 400, headers: CONSENT_HEADERS });
+    if (!EMAIL.test(email)) return new Response(signInPageHTML({ action: SIGN_IN_PATH, next, lang, microsoft: microsoftOn(env), error: s.badEmail, email: email.slice(0, 254), brand: brandOfHost(url.hostname), back: startBack(request, url, next), note: startNote(url, next, lang) }), { status: 400, headers: CONSENT_HEADERS });
     return sendSignInEmail(request, env, ctx, url, email, next, lang);
   }
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
@@ -171,6 +172,9 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
 /** The sign-in page as a step of "Get started": the way back to the answer */
 const startBack = (request: Request, url: URL, next: string) =>
   next === START_PATH ? `${START_PATH}/${readStartCookie(request, url)?.answer?.method === "existing" ? "grow" : "new"}` : undefined;
+
+/** ... and its line about the emails we send (the draft website's) */
+const startNote = (url: URL, next: string, lang: Lang) => (isStartPath(next) ? START_DRAFT?.signInNote?.({ lang, brand: brandOfHost(url.hostname) }) : undefined);
 
 async function readForm(request: Request): Promise<URLSearchParams> {
   const body = await request.text().catch(() => "");

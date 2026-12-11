@@ -18,11 +18,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { startFunnel } from "../src/platform/start-flow";
+import { BUILT_TOOLS, startFunnel } from "../src/platform/start-flow";
+import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { donePageHTML } from "../src/platform/pages/start-pages";
+import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
+import { signInPageHTML } from "../src/mcp/pages/mcp-consent";
 import { startFunnelSection } from "../src/platform/pages/admin-metrics";
 import { pendingOnboarding } from "../src/platform/onboarding";
 import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type Lang } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
+import { brandOfHost } from "../src/platform/brand";
 import { linkNext } from "../src/platform/sign-in";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -539,6 +544,24 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
 
 // ---------- Pages, strings, numbers ----------
 
+await test("the first week's plan: next to the draft or alone, at most five steps, escaped, each with its message; the sign-in page's line", () => {
+  const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, agree: "", path: "/start/done" };
+  const o = { guide: null, name: "Claude", grow: false, message: null };
+  const plan = { title: "Your first week", steps: Array.from({ length: 7 }, (_, i) => ({ title: `<b>Step ${i}</b>`, message: `Do "${i}"` })) };
+  const none = donePageHTML(v, o);
+  assert.ok(!none.includes('class="plan"') && !none.includes('class="pair"'));
+  const alone = donePageHTML(v, { ...o, plan });
+  assert.equal((alone.match(/<li>/g) || []).length, 5);
+  assert.ok(alone.includes("&lt;b&gt;Step 0&lt;/b&gt;") && alone.includes("Do &quot;4&quot;") && !alone.includes("<b>Step"));
+  assert.equal((alone.match(/data-copy>/g) || []).length, 6);
+  assert.ok(donePageHTML(v, { ...o, plan, draft: "<i>draft</i>" }).includes('<div class="pair"><div><i>draft</i></div><section class="plan">'));
+  const page = { action: "/sign-in", next: "/start", microsoft: false, lang: "en" as const };
+  assert.ok(signInPageHTML({ ...page, note: "We email you." }).includes('<p class="foot">We email you.</p>') && !signInPageHTML(page).includes("undefined"));
+  // Both are optional for the hooks
+  const hooks: StartDraftHooks | null = START_DRAFT;
+  assert.ok(hooks === null || typeof hooks.panel === "function");
+});
+
 await test("the pages' scripts parse and carry the page's nonce; no inline handlers", async () => {
   const b = new Browser();
   await b.post("/start/new", { onboarding: "surprise" });
@@ -598,14 +621,23 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, ok, ms) VALUES (?, '', ?, 'Claude', 'whoami', 1, 5)`).run(new Date().toISOString(), g);
   assert.deepEqual([count("seen"), count("start"), count("choice", "idea"), count("signin", "email")], [1, 1, 1, 1]);
   const r = await startFunnel(DB, 30);
-  assert.deepEqual(r.total, { seen: 1, start: 1, choice: 1, signin: 1, signedUp: 1, ai: 1, install: 1, connected: 1, firstCall: 1 });
+  assert.deepEqual(r.total, { seen: 1, start: 1, choice: 1, signin: 1, signedUp: 1, ai: 1, install: 1, connected: 1, firstCall: 1, built: 0 });
   assert.equal(r.perDay.length, 1);
   assert.deepEqual(r.langs, [{ lang: "en", seen: 1, signedUp: 1 }]);
   assert.deepEqual(r.byAi, [
-    { ai: "Claude", chosen: 1, install: 1, connected: 1, firstCall: 1 },
-    { ai: "ChatGPT", chosen: 1, install: 0, connected: 0, firstCall: 0 }
+    { ai: "Claude", chosen: 1, install: 1, connected: 1, firstCall: 1, built: 0 },
+    { ai: "ChatGPT", chosen: 1, install: 0, connected: 0, firstCall: 0, built: 0 }
   ]);
   assert.ok(!JSON.stringify(r).includes("tea@") && !JSON.stringify(q("SELECT * FROM start_count")).includes("203.0.113"));
+  // Asked, then built: one that failed doesn't count
+  const call = main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, ok, ms) VALUES (?, '', ?, 'Claude', ?, ?, 5)`);
+  call.run(new Date().toISOString(), g, "deployApp", 0);
+  assert.equal((await startFunnel(DB, 30)).total.built, 0);
+  call.run(new Date().toISOString(), g, "deployApp", 1);
+  call.run(new Date().toISOString(), g, "createCompany", 1);
+  const built = await startFunnel(DB, 30);
+  assert.deepEqual([built.total.firstCall, built.total.built, built.byAi[0].built], [1, 1, 1]);
+  assert.deepEqual(BUILT_TOOLS.filter((t) => !TOOL_META[t] || TOOL_META[t].annotations.readOnlyHint), []);
   assert.ok(startFunnelSection(r).includes("<td>Claude</td><td>1</td>") && startFunnelSection(null).includes("0118"));
 });
 
