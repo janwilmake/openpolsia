@@ -117,7 +117,7 @@ import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog"
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
 import { landingLangOf, langSwitch } from "./platform/strings";
-import { START_PATH, countLanding, handleStart, landingLang } from "./platform/start-flow";
+import { START_PATH, countLanding, dropStartAnswer, handleStart, landingLang } from "./platform/start-flow";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
 /** The landing page with its shared parts, per language (pages/landing.ts) */
 const landingPage = landingServer(mcpPageHTML);
@@ -964,7 +964,9 @@ const worker = {
     // nobody out ---
     if (url.pathname === SIGN_OUT_PATH) {
       if (request.method !== "POST") return Response.redirect(url.origin + "/dashboard", 302);
-      return signOutResponse(auth, request, url.origin + "/");
+      const out = await signOutResponse(auth, request, url.origin + "/");
+      for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);
+      return out;
     }
 
     // --- The account page (pages/account-pages.ts): Export my data and

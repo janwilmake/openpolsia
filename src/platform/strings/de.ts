@@ -4,9 +4,9 @@ import type { Strings } from "./en";
 export const de: Strings = {
   landing: {
     title: "{brand}: Deine KI startet und führt deine Firma",
-    description: "Website, E-Mail, Zahlungen und Kunden, aus dem Claude oder ChatGPT, das du schon nutzt.",
+    description: "Website, E-Mail, Zahlungen und Kunden, aus der KI, die du schon nutzt.",
     h1: "Deine KI startet und *führt deine Firma*",
-    sub: "Website, E-Mail, Zahlungen und Kunden, aus dem Claude oder ChatGPT, das du schon nutzt.",
+    sub: "Website, E-Mail, Zahlungen und Kunden, aus der KI, die du schon nutzt.",
     cta: "Loslegen",
     signIn: "Anmelden",
     only: "Das einzige Tool, das du brauchst.",

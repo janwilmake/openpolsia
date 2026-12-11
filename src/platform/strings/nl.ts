@@ -4,9 +4,9 @@ import type { Strings } from "./en";
 export const nl: Strings = {
   landing: {
     title: "{brand}: je AI start en runt je bedrijf",
-    description: "Website, e-mail, betalingen en klanten, vanuit de Claude of ChatGPT die je al gebruikt.",
+    description: "Website, e-mail, betalingen en klanten, vanuit de AI die je al gebruikt.",
     h1: "Je AI start en *runt je bedrijf*",
-    sub: "Website, e-mail, betalingen en klanten, vanuit de Claude of ChatGPT die je al gebruikt.",
+    sub: "Website, e-mail, betalingen en klanten, vanuit de AI die je al gebruikt.",
     cta: "Aan de slag",
     signIn: "Inloggen",
     only: "De enige tool die je nodig hebt.",

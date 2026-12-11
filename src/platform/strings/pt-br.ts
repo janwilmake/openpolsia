@@ -4,9 +4,9 @@ import type { Strings } from "./en";
 export const ptBr: Strings = {
   landing: {
     title: "{brand}: sua IA cria e toca sua empresa",
-    description: "Site, e-mail, pagamentos e clientes, direto do Claude ou ChatGPT que você já usa.",
+    description: "Site, e-mail, pagamentos e clientes, direto da IA que você já usa.",
     h1: "Sua IA cria e *toca sua empresa*",
-    sub: "Site, e-mail, pagamentos e clientes, direto do Claude ou ChatGPT que você já usa.",
+    sub: "Site, e-mail, pagamentos e clientes, direto da IA que você já usa.",
     cta: "Começar",
     signIn: "Entrar",
     only: "A única ferramenta de que você precisa.",
