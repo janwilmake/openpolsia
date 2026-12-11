@@ -103,7 +103,8 @@ export const FILE_DAILY_OPS = {
   paid: { read: 50_000, write: 5_000 }
 } as const;
 export const MAX_FILE_PATH = 400;
-const MAX_SEGMENT = 120;
+/** One name: what file systems allow, so a download or export keeps it */
+const MAX_SEGMENT = 255;
 const MAX_DEPTH = 12;
 const MAX_LIST = 1000;
 /** R2 keys: prefix and path together, in UTF-8 (R2 allows 1024 bytes) */

@@ -184,8 +184,8 @@ const capRow = (key: string) => Number((db.raw.prepare("SELECT n FROM daily_cap 
 
 // ---------- Paths ----------
 console.log("paths");
-for (const p of ["a.pdf", "reports/q3 plan.pdf", "Café/menu (v2).docx", "日本/計画.xlsx", "a+b,c=d@e~f_g-h.zip", ".env", "x/.hidden"]) ok(filePathError(p) === null, `valid path: ${p}`, filePathError(p));
-for (const p of ["", "/a.pdf", "a/", "a//b", "../a", "a/../b", "./a", "a/./b", "a\\b", "a/b%2fc", "a?b", "a#b", "a<b>", 'a"b', "a'b", " a", "a ", "x\u0000y", "a\nb", "x".repeat(401), "a/" + "b".repeat(121), Array(13).fill("a").join("/")]) {
+for (const p of ["a.pdf", "reports/q3 plan.pdf", "Café/menu (v2).docx", "日本/計画.xlsx", "a+b,c=d@e~f_g-h.zip", ".env", "x/.hidden", "a/" + "b".repeat(255)]) ok(filePathError(p) === null, `valid path: ${p}`, filePathError(p));
+for (const p of ["", "/a.pdf", "a/", "a//b", "../a", "a/../b", "./a", "a/./b", "a\\b", "a/b%2fc", "a?b", "a#b", "a<b>", 'a"b', "a'b", " a", "a ", "x\u0000y", "a\nb", "x".repeat(401), "a/" + "b".repeat(256), Array(13).fill("a").join("/")]) {
   ok(filePathError(p) !== null, `invalid path refused: ${JSON.stringify(p.slice(0, 40))}`);
 }
 ok(folderError("") === null && folderError("reports/") === null && folderError("reports") !== null && folderError("../") !== null, "folders: empty or ending in /");
