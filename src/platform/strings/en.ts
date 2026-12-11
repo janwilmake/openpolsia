@@ -7,9 +7,9 @@
 export const en = {
   landing: {
     title: "{brand}: your AI starts and runs your company",
-    description: "Website, email, payments and customers, from the Claude or ChatGPT you already use.",
+    description: "Website, email, payments and customers, from the AI you already use.",
     h1: "Your AI starts and *runs your company*",
-    sub: "Website, email, payments and customers, from the Claude or ChatGPT you already use.",
+    sub: "Website, email, payments and customers, from the AI you already use.",
     cta: "Get started",
     signIn: "Sign in",
     only: "The only tool you need."

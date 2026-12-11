@@ -43,7 +43,7 @@ import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
-import { START_PATH, countStart, isStartPath, readStartCookie } from "./start-flow";
+import { START_PATH, countStart, dropStartAnswer, isStartPath, readStartCookie } from "./start-flow";
 import { DEFAULT_LANG, stringsOf } from "./strings";
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
@@ -288,5 +288,7 @@ async function emailLinkPage(
   ctx.waitUntil(recordCountry(env.DB, u.id, request));
   const out = see(url.origin + next);
   for (const c of r!.headers.getSetCookie()) out.headers.append("Set-Cookie", c);
+  // Another account was signed in here: what it left isn't this one's
+  if (now) for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);
   return out;
 }

@@ -17,7 +17,7 @@
 // __Host- on https, 7 days). After sign-in it goes to user.onboarding
 // (saveOnboarding: only while they have no company) and the cookie ends. So
 // it survives Google, Microsoft and an emailed link opened in the same
-// browser. Opened in another browser the two questions are asked again: the
+// browser; signing out ends it too (dropStartAnswer). Opened in another browser the two questions are asked again: the
 // link would have to carry the answer, and then anyone could ask for a link
 // to your address with their text as your company's idea.
 //
@@ -86,6 +86,10 @@ function startCookie(url: URL, answer: Onboarding | null, maxAge = ONBOARDING_TT
   const secure = url.protocol === "https:" ? "; Secure" : "";
   return `${cookieName(url)}=${maxAge ? enc(JSON.stringify({ ...answer, build })) : ""}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
 }
+
+/** Someone signs out, or another account takes over: an answer still in this
+ *  browser was typed before that, so it isn't the next person's. */
+export const dropStartAnswer = (request: Request, url: URL): string[] => (readStartCookie(request, url) ? [startCookie(url, null, 0)] : []);
 
 // ---------- Where someone is ----------
 

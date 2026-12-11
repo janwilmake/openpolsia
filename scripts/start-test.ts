@@ -137,8 +137,11 @@ for (const k of ["log", "error"] as const) {
   };
 }
 
-/** A browser: its cookies, its user agent, what it was redirected to */
+/** A browser: its cookies, its user agent, its address (sign-in emails are
+ *  limited per address), what it was redirected to */
+let browsers = 0;
 class Browser {
+  ip = `203.0.113.${++browsers}`;
   jar = new Map<string, string>();
   seen: string[] = [];
   constructor(
@@ -147,7 +150,7 @@ class Browser {
   ) {}
   async req(path: string, init: RequestInit & { headers?: Record<string, string> } = {}): Promise<Response> {
     const url = new URL(path, this.origin);
-    const headers: Record<string, string> = { "user-agent": this.ua, accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": "203.0.113.9", ...init.headers };
+    const headers: Record<string, string> = { "user-agent": this.ua, accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": this.ip, ...init.headers };
     if (this.jar.size) headers.cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
     this.seen.push(url.pathname + url.search);
     const res = await worker.fetch(new Request(url, { redirect: "manual", ...init, headers }), env, ctx);
@@ -217,6 +220,9 @@ await test("landing: one promise, one button to /start, Sign in; canonical and s
   assert.ok(html.includes("<h1>Your AI starts and <em>runs your company</em></h1>"));
   assert.ok(html.includes('<a href="/dashboard">Sign in</a>'));
   assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />') && html.includes('property="og:title"'));
+  // The same line under the headline, in the description and when shared
+  const line = "Website, email, payments and customers, from the AI you already use.";
+  assert.ok(html.includes(`<p class="sub">${line}</p>`) && html.includes(`<meta name="description" content="${line}" />`) && html.includes(`<meta property="og:description" content="${line}" />`));
   assert.doesNotMatch(html, /\{\{|\{brand\}|<script[^>]+src=|<!--lp:/);
   const fk = await (await new Browser(CHROME, FIRMKIT).get("/")).text();
   assert.doesNotMatch(fk, /\{\{|\{brand\}/);
@@ -322,6 +328,30 @@ await test("an emailed link in another browser: the questions again, nothing of 
   // Answered there, signed in: saved at once
   assert.equal((await other.followed(await other.post("/start/new", { onboarding: "surprise", onboarding_text: "not a link" }))).path, "/start/ai");
   assert.equal(onboardingOf("bea@example.com").method, "surprise");
+});
+
+await test("a shared computer: signing out, or signing in as someone else, ends an answer left in the browser", async () => {
+  const left = async (email: string) => {
+    const b = new Browser();
+    await b.post("/start/new", { onboarding: "idea", onboarding_text: "The first person's idea" });
+    // Signed in another way than the start flow: the answer still waits
+    assert.equal((await openLink(b, await emailLink(b, email, "/account"))).path, "/account");
+    assert.ok(b.jar.has("__Host-op_start"));
+    return b;
+  };
+  const b = await left("first1@example.com");
+  await b.post("/sign-out", {});
+  assert.ok(!b.jar.has("__Host-op_start"));
+  assert.equal((await signIn(b, "second1@example.com")).path, "/start");
+  assert.equal(onboardingOf("second1@example.com"), null);
+  // The emailed link replaces the session without a sign-out
+  const c = await left("first2@example.com");
+  assert.equal((await signIn(c, "second2@example.com")).path, "/start");
+  assert.equal(onboardingOf("second2@example.com"), null);
+  // Not signed out, the same person: their answer goes with them
+  const d = await left("first3@example.com");
+  assert.equal((await d.go("/start")).path, "/start/ai");
+  assert.equal(onboardingOf("first3@example.com").text, "The first person's idea");
 });
 
 await test("who goes where: a company and no start: the dashboard, the answer not stored; a guest in a team too", async () => {
