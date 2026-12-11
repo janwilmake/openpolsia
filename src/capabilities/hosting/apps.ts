@@ -3380,6 +3380,7 @@ export class CompanyApps {
     const current = existing ? this.version(existing.preview_version) : undefined;
     const token = existing?.preview_token || newPreviewToken();
     const previewUrl = this.address(name, slug, "preview", token);
+    if (kind === "worker" && appUses.ai) config.aiKeys = true;
     const configJson = Object.keys(config).length ? JSON.stringify(config) : null;
     // (a preview on an older runtime is deployed again: deploys get the current one)
     if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson && this.runtimeOf(current).id === this.runtimes.current) {
@@ -4365,11 +4366,9 @@ export class CompanyApps {
     const epochTag = epoch ? `:e${epoch}` : "";
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
-    // AI's keys in env (app-ai-api.ts)
-    const aiTag = this.usesOf(v).ai ? ":ai" : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${aiTag}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
   private shapes = new Map<string, string>();
@@ -4470,10 +4469,11 @@ export class CompanyApps {
     const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, await this.phoneKey()) : {};
     // vars (app-config.ts) first: a secret or a key of the same name wins
     // (deployApp refuses such a clash)
-    const vars = this.configOf(v)?.vars || {};
+    const config = this.configOf(v);
+    const vars = config?.vars || {};
     // AI in the libraries' own formats: the placeholder only AppGateway
     // takes (app-ai-api.ts), unless the app names its own
-    const aiEnv = uses.ai ? aiKeyEnv([...Object.keys(vars), ...this.secretsOf(v)]) : {};
+    const aiEnv = uses.ai && config?.aiKeys ? aiKeyEnv([...Object.keys(vars), ...this.secretsOf(v)]) : {};
     return {
       ...code,
       env: { ...aiEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
