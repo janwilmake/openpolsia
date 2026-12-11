@@ -72,8 +72,9 @@ export const ownerAccountFor = (db: D1Database, companyId: string) =>
 
 /** SQL: what link l sold (refunded sales count: they were sales) */
 const SOLD = `(SELECT COALESCE(SUM(s.captured), 0) FROM stripe_shared_charge h JOIN stripe_charge s ON s.charge_id = h.charge_id WHERE h.ref = l.ref)`;
-/** SQL: what company ?1 sold and can still sell through its links */
-const USED = `(SELECT COALESCE(SUM(CASE WHEN l.state = 'off' THEN ${SOLD} ELSE MAX(l.amount * l.max_sales, ${SOLD}) END), 0) FROM stripe_shared_link l WHERE l.company_id = ?1)`;
+/** SQL: what company ?1 sold and can still sell through its links (a link
+ *  that is off has the sales Stripe counted as its max_sales: switchOff) */
+const USED = `(SELECT COALESCE(SUM(MAX(l.amount * l.max_sales, ${SOLD})), 0) FROM stripe_shared_link l WHERE l.company_id = ?1)`;
 
 export const sharedLinks = (db: D1Database, companyId: string) =>
   sharedRead(
@@ -94,7 +95,6 @@ export async function onlyItsOwner(db: D1Database, sql: any, companyId: string):
   return !!s.ownerId && !s.failed && !s.shared;
 }
 
-/** The owner said "sold by X, not for a client": the company shares from
 /** Its own live account is the company's way to get paid, also while Stripe
  *  paused it (its payments and refunds are there). One still being verified
  *  isn't yet for a company that sells through the founder's account. */
@@ -125,7 +125,7 @@ export async function startSharing(db: D1Database, o: { companyId: string; userI
        ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, confirmed_at = excluded.confirmed_at, confirmed_text = excluded.confirmed_text, ended_at = NULL
          WHERE stripe_shared_company.ended_at IS NOT NULL`
     )
-    .bind(o.companyId, o.userId, o.accountId, new Date(now).toISOString(), now)
+    .bind(o.companyId, o.userId, o.accountId, new Date(now).toISOString(), now, o.text ?? null)
     .run();
   return Number(r.meta?.changes) > 0;
 }
@@ -432,6 +432,7 @@ async function salesAtStripe(env: Env, account: string, linkId: string): Promise
 export async function switchOff(env: Env, l: SharedLinkRow, now = Date.now()): Promise<boolean> {
   const db = env.DB;
   await db.prepare(`UPDATE stripe_shared_link SET state = 'closing' WHERE ref = ? AND state != 'off'`).bind(l.ref).run();
+  let sales = 0;
   try {
     const id = l.link_id || (await findLink(env, l));
     if (id) {
@@ -440,8 +441,10 @@ export async function switchOff(env: Env, l: SharedLinkRow, now = Date.now()): P
       // One paid or expired in the meantime is refused: fine
       for (const s of Array.isArray(open?.data) ? open.data : []) await platformCall(env, "live", "POST", `/v1/checkout/sessions/${s.id}/expire`, {}, { account: l.account_id }).catch((e) => { if (!(e instanceof StripeApiError) || e.status >= 500 || e.status === 429) throw e; });
       if (open?.has_more) throw new Error("more open checkouts");
+      sales = await salesAtStripe(env, l.account_id, id);
     }
-    await db.prepare(`UPDATE stripe_shared_link SET state = 'off', off_at = ?, link_id = COALESCE(link_id, ?) WHERE ref = ?`).bind(new Date(now).toISOString(), id, l.ref).run();
+    // What it sold is what it keeps of the company's limit (USED)
+    await db.prepare(`UPDATE stripe_shared_link SET state = 'off', off_at = ?, link_id = COALESCE(link_id, ?), max_sales = ? WHERE ref = ?`).bind(new Date(now).toISOString(), id, sales, l.ref).run();
     return true;
   } catch (e) {
     console.error("stripe shared link not off yet", l.ref, String((e as Error)?.message || e).slice(0, 160));
@@ -449,20 +452,17 @@ export async function switchOff(env: Env, l: SharedLinkRow, now = Date.now()): P
   }
 }
 
+/** After a payment: a link that sold its last one goes off, with the
+ *  checkouts other customers still have open on it. */
+export async function closeSoldOut(env: Env, companyId: string, ref: string): Promise<void> {
+  const l = (await sharedLinks(env.DB, companyId)).find((x) => x.ref === ref);
+  if (l?.state === "on" && l.sold >= l.amount * l.max_sales && (await switchOff(env, l))) await endIdleSharing(env.DB, companyId);
+}
+
 /** The 15-minute cron: links that should be off and aren't (Stripe didn't
  *  answer; a link whose making was cut off; a deleted company's), and
  *  sharing that never got a link (its confirm was cut off). */
 export async function settleSharedLinks(env: Env, now = Date.now()): Promise<void> {
-  const rows = await sharedRead(
-    async () =>
-      (
-        await env.DB.prepare(
-          `SELECT l.*, 0 AS sold FROM stripe_shared_link l
-           WHERE (l.state = 'closing' AND l.link_id IS NOT NULL) OR (l.state IN ('making', 'closing') AND l.created_at < ?) OR (l.state != 'off' AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.id = l.company_id)) LIMIT 25`
-        )
-          .bind(new Date(now - 10 * 60_000).toISOString())
-          .all<SharedLinkRow>()
-      ).results || [],
   await sharedRead(
     () =>
       env.DB.prepare(
@@ -473,6 +473,16 @@ export async function settleSharedLinks(env: Env, now = Date.now()): Promise<voi
         .run(),
     null as any
   );
+  const rows = await sharedRead(
+    async () =>
+      (
+        await env.DB.prepare(
+          `SELECT l.*, 0 AS sold FROM stripe_shared_link l
+           WHERE (l.state = 'closing' AND l.link_id IS NOT NULL) OR (l.state IN ('making', 'closing') AND l.created_at < ?) OR (l.state != 'off' AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.id = l.company_id)) LIMIT 25`
+        )
+          .bind(new Date(now - 10 * 60_000).toISOString())
+          .all<SharedLinkRow>()
+      ).results || [],
     [] as SharedLinkRow[]
   );
   for (const l of rows) if (await switchOff(env, l, now)) await endIdleSharing(env.DB, l.company_id, now);
@@ -531,6 +541,13 @@ export async function sharedRequest(env: Env, sql: any, companyId: string, r: { 
   };
 }
 
+/** The rest of what a link gets (where a buyer goes next, texts, images),
+ *  for the confirm page: it shows all that is sent. */
+const otherParams = (form: string): string[] =>
+  [...new URLSearchParams(form)]
+    .filter(([k]) => !["currency", "unit_amount", "product_data][name"].some((x) => k === `${PRICE}[${x}]`) && k !== "line_items[0][quantity]" && k !== "restrictions[completed_sessions][limit]")
+    .map(([k, v]) => `${k.replace(`${PRICE}[product_data]`, "product")}: ${v}`);
+
 const linkView = (l: SharedLinkRow) => ({
   id: l.link_id,
   object: "payment_link",
@@ -541,13 +558,6 @@ const linkView = (l: SharedLinkRow) => ({
   currency: "eur",
   max_sales: l.max_sales,
   sold: l.sold
-/** The rest of what a link gets (where a buyer goes next, texts, images),
- *  for the confirm page: it shows all that is sent. */
-const otherParams = (form: string): string[] =>
-  [...new URLSearchParams(form)]
-    .filter(([k]) => !["currency", "unit_amount", "product_data][name"].some((x) => k === `${PRICE}[${x}]`) && k !== "line_items[0][quantity]" && k !== "restrictions[completed_sessions][limit]")
-    .map(([k, v]) => `${k.replace(`${PRICE}[product_data]`, "product")}: ${v}`);
-
 });
 
 /** The confirmed request, sent once (the card's ref). */

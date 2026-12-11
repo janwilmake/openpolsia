@@ -49,7 +49,7 @@ import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
-import { ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedEventCompany, tellOwner } from "./stripe-owner";
+import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedEventCompany, tellOwner } from "./stripe-owner";
 import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersFrom, monthOf, tierView, type TierView } from "./fee-tiers";
 import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
 
@@ -1007,12 +1007,14 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // tagged with. Handed over or deleted since: the amounts and OpenPolsia's
   // fee on a refund go on, the rest of the event is the founder's alone
   let former: "former" | "gone" | null = null;
+  let soldRef: string | null = null;
   const owner = !acct && mode === "live" ? await ownerAccountById(env.DB, event.account) : null;
   if (owner) {
     try {
       if (event.type === "account.updated" && event.data?.object?.id === event.account) await saveOwnerAccountStatus(env.DB, event.account, event.data.object);
       const of = await sharedEventCompany(env, event.account, event);
       if (of) acct = { company_id: of.company_id, requirements_due: null };
+      if (of && event.type === "charge.succeeded") soldRef = of.ref;
       if (of && of.whose !== "theirs") former = of.whose;
       if (!of || former) waitUntil(tellOwner(env, owner, event).catch((e) => console.log("stripe owner not told", String(e).slice(0, 200))));
     } catch (e) {
