@@ -530,7 +530,7 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
       .bind(tokenHash, user.id, now, null, at)
   ];
   // Its owner started selling through their own Stripe account just now
-  // (migration 0114's trigger): nobody joined
+  // (migration 0115's trigger): nobody joined
   const [took] = await db.batch(batch).catch((e) => {
     if (refusedBySharing(e)) return [];
     throw e;
@@ -786,7 +786,7 @@ async function handOverAny(db: D1Database, way: HandoverWay, v: { companyId: str
   try {
     done = await handOver(db, way, v, false);
   } catch (e) {
-    // It sells through the old owner's Stripe account since just now (0114's trigger)
+    // It sells through the old owner's Stripe account since just now (0115's trigger)
     if (refusedBySharing(e)) return null;
     if (!clientMissing(e)) throw e;
     done = await handOver(db, way, v, true);

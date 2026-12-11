@@ -720,7 +720,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
       .prepare(`UPDATE account_deletion SET done_at = ?, companies = ?, teams = ?, last_error = NULL, wallet_refund_after = ? WHERE user_id = ?`)
       .bind(nowIso(now), companies, teamCount, refundAfter, userId)
   ]);
-  // Their own Stripe account stays at Stripe, theirs (stripe-owner.ts); before migration 0114: none
+  // Their own Stripe account stays at Stripe, theirs (stripe-owner.ts); before migration 0115: none
   await db.prepare(`DELETE FROM stripe_owner_account WHERE user_id = ?`).bind(userId).run().catch(() => null);
   console.log(JSON.stringify({ account: "deleted", companies, teams: teamCount, walletRefund: w.balance / MICROS }));
   await alertOwner(

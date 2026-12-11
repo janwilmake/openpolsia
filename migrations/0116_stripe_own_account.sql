@@ -1,4 +1,4 @@
--- A company that sells through its founder's Stripe account (migration 0114)
+-- A company that sells through its founder's Stripe account (migration 0115)
 -- gets its own before someone joins (stripe-owner.ts giveOwnAccounts).
 
 -- Its link made again on the company's own account: where, or why not.
