@@ -14,8 +14,8 @@
 //   withFeeDates);
 // - the terms' billing part of pricing v3 (pricing.ts pricingV3BillingOn:
 //   PRICING_V3_BILLING_FROM has come): <!--if:v3-->...<!--/if:v3--> and
-//   <!--if:plan-->...<!--/if:plan--> keep one of the two (only the terms
-//   have them);
+//   <!--if:plan-->...<!--/if:plan--> keep one of the two (the terms, and
+//   the transcription price on /pricing);
 //   {{FREE_ALLOWANCE_USD}} is the free allowance a month ("$2");
 //   {{COST_LINE}} is what it costs in one sentence, for a FAQ answer (the
 //   FAQ's JSON-LD strips tags, so a block there would keep both texts).

@@ -44,6 +44,7 @@
 //   (app-browser.ts), Browser Rendering's own measure of each render
 //   (X-Browser-Ms-Used).
 // - meet_minutes, meet_recording_minutes, meet_transcript_minutes,
+//   meet_transcribed_minutes, meet_transcribed_other_minutes,
 //   meet_caption_minutes: calls in apps (env.MEET, meet-events.ts), from
 //   RealtimeKit's signed webhooks: each person's minutes when they leave,
 //   a recording's minutes when it is uploaded.
@@ -92,6 +93,8 @@ export const USAGE_METRICS = {
   meet_minutes: "Call minutes (per person)",
   meet_recording_minutes: "Call recording minutes",
   meet_transcript_minutes: "Call transcription (minutes per person)",
+  meet_transcribed_minutes: "Call transcription (recorded minutes)",
+  meet_transcribed_other_minutes: "Call transcription, other languages (recorded minutes)",
   meet_caption_minutes: "Live captions in calls (minutes per person)"
 } as const;
 export type UsageMetric = keyof typeof USAGE_METRICS;
@@ -162,15 +165,21 @@ export const MEET_MARKUP_BPS = 1000;
 /** RealtimeKit's list prices per minute (USD), before the mark-up
  *  (https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/):
  *  a participant minute $0.002 (audio and video); a recording minute
- *  $0.010; transcription $0.001 per recorded minute and person, as when
- *  RealtimeKit did it (ours, meet-transcribe.ts, costs us $0.0052 per
- *  recorded minute in Nova-3's languages, however many people: a price that
- *  follows it needs a price notice first); live captions
- *  run Nova-3 over WebSocket ($0.0092 per audio minute): $0.01. */
-export const MEET_LIST_PRICES = { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_caption_minutes: 0.01 } as const;
+ *  $0.010; live captions run Nova-3 over WebSocket ($0.0092 per audio
+ *  minute): $0.01. Transcription is ours (meet-transcribe.ts):
+ *  - meet_transcript_minutes, recordings that started before the notice's
+ *    date (pricing.ts pricingV3BillingStart): $0.001 per recorded minute
+ *    and person, what RealtimeKit charged for it;
+ *  - from that date on, what the model that wrote it costs us per recorded
+ *    minute, however many people: meet_transcribed_minutes $0.0052
+ *    (Nova-3), meet_transcribed_other_minutes $0.00051 (Whisper, for the
+ *    languages Nova-3 doesn't know)
+ *    (https://developers.cloudflare.com/workers-ai/platform/pricing/). */
+export const MEET_LIST_PRICES = { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_transcribed_minutes: 0.0052, meet_transcribed_other_minutes: 0.00051, meet_caption_minutes: 0.01 } as const;
 
-/** A call price with the mark-up (USD per unit), exact to the micro-dollar. */
-const meetPrice = (usd: number): number => Math.round((usd * 1e6 * (10_000 + MEET_MARKUP_BPS)) / 10_000) / 1e6;
+/** A call price with the mark-up (USD per unit), in hundredths of a cent:
+ *  what we charge is what the pages and the notice say. */
+const meetPrice = (usd: number): number => Math.round(usd * (10_000 + MEET_MARKUP_BPS)) / 10_000;
 
 /** A meet_* price as text, like "$0.0022" (deployApp, appUsage). */
 export const meetPriceText = (m: keyof typeof MEET_LIST_PRICES): string => `$${USAGE_PRICES[m]}`;
@@ -210,6 +219,8 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   meet_minutes: meetPrice(MEET_LIST_PRICES.meet_minutes),
   meet_recording_minutes: meetPrice(MEET_LIST_PRICES.meet_recording_minutes),
   meet_transcript_minutes: meetPrice(MEET_LIST_PRICES.meet_transcript_minutes),
+  meet_transcribed_minutes: meetPrice(MEET_LIST_PRICES.meet_transcribed_minutes),
+  meet_transcribed_other_minutes: meetPrice(MEET_LIST_PRICES.meet_transcribed_other_minutes),
   meet_caption_minutes: meetPrice(MEET_LIST_PRICES.meet_caption_minutes)
 };
 

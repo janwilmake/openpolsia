@@ -1799,7 +1799,7 @@ await test("stripeBranding: test mode changes at once; live waits for the founde
   assert.equal(uploads[uploads.length - 1].account, liveAcct);
 });
 
-await test("stripeBranding: the support phone, email, page and website are set, shown and cleared; a phone copied from another company goes", async () => {
+await test("stripeBranding: the support phone, email, page and website are set and shown; a phone copied from another company is replaced, never cleared", async () => {
   const live = acctOf("c1", "live");
   // Stripe's reuse of the founder's details copied the other company's
   accounts.get(live).business_profile = { ...accounts.get(live).business_profile, support_phone: "+31600000000", support_email: "help@other.example" };
@@ -1809,15 +1809,15 @@ await test("stripeBranding: the support phone, email, page and website are set, 
   assert.equal(seen.shown.live.supportPhone, "+31600000000");
   assert.equal(seen.shown.live.businessName, "Acme Shop");
   assert.equal(posts(), n, "only read");
-  for (const [bad, why] of [[{ supportPhone: "0612345678" }, /supportPhone/], [{ supportEmail: "nobody" }, /supportEmail/], [{ supportUrl: "javascript:alert(1)" }, /supportUrl/], [{ website: "example" }, /website/], [{ website: "" }, /not cleared/]] as const) {
+  for (const [bad, why] of [[{ supportPhone: "0612345678" }, /supportPhone/], [{ supportEmail: "nobody" }, /supportEmail/], [{ supportUrl: "javascript:alert(1)" }, /supportUrl/], [{ website: "example" }, /website/], [{ website: "" }, /not cleared/], [{ supportPhone: "" }, /cannot be unset/]] as const) {
     assert.match(String((await run(tools().stripeBranding, bad)).error), why);
   }
   assert.equal(posts(), n, "nothing sent for a wrong value");
   // The founder's agent: at once, also live, with what Stripe has then
-  const out = await run(tools({ founderDriving: true }).stripeBranding, { supportPhone: "", supportEmail: "help@acme.example", supportUrl: "https://acme.example/help", website: "https://acme.example" });
+  const out = await run(tools({ founderDriving: true }).stripeBranding, { supportPhone: "+31 20 123 4567", supportEmail: "help@acme.example", supportUrl: "https://acme.example/help", website: "https://acme.example" });
   assert.deepEqual(out.results, { test: "updated", live: "updated" });
-  assert.deepEqual([out.shown.live.supportPhone, out.shown.live.supportEmail, out.shown.live.supportUrl, out.shown.live.website], [null, "help@acme.example", "https://acme.example/help", "https://acme.example"]);
-  assert.equal(lastCall().body.get("business_profile[support_phone]"), "");
+  assert.deepEqual([out.shown.live.supportPhone, out.shown.live.supportEmail, out.shown.live.supportUrl, out.shown.live.website], ["+31 20 123 4567", "help@acme.example", "https://acme.example/help", "https://acme.example"]);
+  assert.equal(lastCall().body.get("business_profile[support_phone]"), "+31 20 123 4567");
   assert.equal(lastCall().body.has("business_profile[name]"), false, "nothing else is touched");
   // Waiting for a card: clearing survives the card
   await run(tools().stripeBranding, { supportEmail: "" });
