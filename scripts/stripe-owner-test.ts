@@ -13,6 +13,9 @@ import { handleApprovalLink, LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps
 import { stripeCardActions, stripeReadTool, stripeTools, stripeWriteTool } from "../src/capabilities/payments/stripe-tools";
 import { ensureLiveAccount, handleConnectWebhook, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
+import { rebateMonth, runFeeRebates } from "../src/capabilities/payments/stripe-fee-rebates";
+import { bracketFee, monthOf, monthRange, previousMonth } from "../src/capabilities/payments/fee-tiers";
+import { forgetChargeReads } from "../src/capabilities/payments/stripe-connect";
 import { runMembersTool, sendHeldInvites } from "../src/mcp/mcp-members";
 import { founderCard } from "../src/platform/founder-cards";
 import { acceptInvite, insertInvite, transferBlockers } from "../src/platform/members";
@@ -676,6 +679,77 @@ await test("handed over or deleted: a refund of an old payment still returns Ope
     assert.equal(w.q("SELECT * FROM stripe_event").length, events);
     assert.deepEqual(w.emails.map((e) => String(e.to)), ["ada@owner.example"]);
   }
+});
+
+// ---------- The monthly fee check, and half the limit ----------
+
+await test("the monthly check: each company's payments on the shared account are its own month with the brackets once, also over two accounts after it got its own; what comes back goes to the right payments; a deleted company's too; a company without sales nothing", async () => {
+  const w = await world();
+  const LAST = previousMonth(monthOf(Date.now() / 1000));
+  w.env.FEE_TIERS_FROM = LAST;
+  await w.owner();
+  const [a, b, d] = [await made(w, "c1", link(50000, 2)), await made(w, "c2", link(50000, 2)), await made(w, "c0", link(50000, 2))];
+  // As made and sold last month
+  const then = monthRange(LAST).start + 86400;
+  w.main.exec(`UPDATE stripe_shared_link SET created_at = '${new Date(then * 1000).toISOString()}'`);
+  const fees: Record<string, any> = {};
+  const sale = (l: any, id: string, cents: number, account: string) => {
+    fees["fee_" + id] = { id: "fee_" + id, object: "application_fee", amount: cents / 5, amount_refunded: 0, currency: "eur", charge: "ch_" + id, account, refunds: { object: "list", data: [], has_more: false } };
+    (w.accounts[account].objects.charges ||= []).push(charge(l, "ch_" + id, cents, { created: then, livemode: true, application_fee: fees["fee_" + id], balance_transaction: { currency: "eur", amount: cents }, refunds: { object: "list", data: [], has_more: false } }));
+  };
+  sale(a, "a", 50000, "acct_owner");
+  sale(b, "b", 50000, "acct_owner");
+  sale(d, "d", 50000, "acct_owner");
+  // Someone's tag with another company's link: nobody's
+  sale({ company_id: "c1", ref: b.ref }, "x", 90000, "acct_owner");
+  w.ownAccount("c1");
+  sale({ company_id: "", ref: "" }, "own", 30000, "acct_c1");
+  const back: Record<string, number> = {};
+  w.stripe.fail = (c) => {
+    const id = c.path.match(/^\/v1\/application_fees\/(fee_\w+)\/refunds$/)?.[1];
+    if (!id || c.method !== "POST") return null;
+    back[id] = (back[id] || 0) + Number(c.body.get("amount"));
+    return Response.json({ id: "fr_" + ++n, object: "fee_refund", amount: Number(c.body.get("amount")) });
+  };
+  const at = (monthRange(monthOf(Date.now() / 1000)).start + 2 * 86400) * 1000;
+  const one = await rebateMonth(w.env, "live", "c1", LAST, { apply: false, nowMs: at });
+  assert.equal(one.revenueEur, 80000, "both its accounts, nothing of the others");
+  assert.equal(one.targetEur, bracketFee(80000), "the brackets once");
+  assert.equal((await rebateMonth(w.env, "live", "c2", LAST, { apply: false, nowMs: at })).revenueEur, 50000);
+  await removeCompanySharing(w.env, "c0");
+  w.main.exec(`DELETE FROM "company" WHERE id = 'c0'`);
+  const r = await runFeeRebates(w.env, at);
+  assert.equal(r.errors, 0, JSON.stringify(w.q("SELECT company_id, error FROM stripe_fee_month")));
+  assert.deepEqual(w.q("SELECT company_id FROM stripe_fee_month WHERE mode = 'live' ORDER BY company_id").map((x) => x.company_id), ["c0", "c1", "c2"]);
+  assert.equal((back.fee_a || 0) + (back.fee_own || 0), 16000 - bracketFee(80000));
+  assert.equal(back.fee_b, 10000 - bracketFee(50000));
+  assert.equal(back.fee_d, 10000 - bracketFee(50000), "the founder's, although the company is gone");
+  assert.equal(back.fee_x, undefined);
+  assert.equal(w.q("SELECT * FROM stripe_charge WHERE company_id = 'c0'").length, 0);
+});
+
+await test("a payment whose event never came: stripeStatus reads it from the shared account, only the company's own, and it counts for the limit", async () => {
+  const w = await world();
+  await w.owner();
+  const [a, b] = [await made(w, "c1"), await made(w, "c2")];
+  w.accounts.acct_owner.objects.charges = [charge(a, "ch_a"), charge(b, "ch_b", 1000), charge({ company_id: "c1", ref: "no" }, "ch_z")];
+  forgetChargeReads();
+  const s = await w.status("c1");
+  assert.equal(s.recentPayments.length, 1);
+  assert.equal(s.paymentLinksOnFoundersAccount[0].sold, 1000);
+  assert.deepEqual(w.q("SELECT charge_id, company_id FROM stripe_shared_charge"), [{ charge_id: "ch_a", company_id: "c1" }]);
+});
+
+await test("half the limit sold: the founder hears once, per company", async () => {
+  const w = await world();
+  await w.owner();
+  const l = await made(w, "c1", link(25000, 4));
+  await w.event("charge.succeeded", charge(l, "ch_1", 25000));
+  assert.equal(w.emails.length, 0);
+  await w.event("charge.succeeded", charge(l, "ch_2", 25000));
+  await w.event("charge.succeeded", charge(l, "ch_3", 25000));
+  assert.equal(w.emails.length, 1);
+  assert.match(w.emails[0].text, /It sold €500\.00 of the €1,000\.00/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
