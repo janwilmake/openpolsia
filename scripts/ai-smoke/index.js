@@ -1,7 +1,8 @@
 // A worker app that checks apps' AI on the real models: deploy this folder
 // to a test company (test-ovn-apps), open /?model=<id> per model (or / for
 // the list), and compare appUsage with the answers' usage. Each call costs
-// well under a cent, GPT-5.5 a few.
+// well under a cent, GPT-5.5 a few. /long?model=<id>&by=binding (or library)
+// streams for over a minute: read it whole, and leave it halfway.
 import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
 
@@ -26,6 +27,13 @@ export default {
     const model = new URL(request.url).searchParams.get("model");
     if (!MODELS.includes(model)) return Response.json({ use: "/?model=", MODELS });
     const openai = new OpenAI({ apiKey: env.OPENAI_API_KEY, maxRetries: 0 });
+    const url = new URL(request.url);
+    if (url.pathname === "/long") {
+      const ask = { messages: [{ role: "user", content: "Write a story of 6,000 words about a bicycle repair shop. Don't stop early." }], max_tokens: 12000, stream: true };
+      if (model.startsWith("@")) ask.max_tokens = 4096;
+      const stream = url.searchParams.get("by") === "library" ? (await openai.chat.completions.create({ model, ...ask })).toReadableStream() : await env.AI.run(model, ask);
+      return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+    }
     const out = { model };
     out.loop = await tried(async () => {
       const messages = [{ role: "user", content: question }];

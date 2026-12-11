@@ -421,6 +421,23 @@ await test("only what can be metered and runs in the app: no provider tools, lin
   assert.match(claude({ messages: [{ role: "user", content: [{ type: "image", source: { type: "url", url: "https://x" } }] }] }), /base64/);
 });
 
+await test("tools on GPT go without reasoning (its chat completions refuse the two together); Gemini's signature goes back, or Google's value when a library lost it", () => {
+  const l: WireLimits = { provider: "openai", images: true, maxChars: 10_000, defaultTokens: 4096, minTokens: 1024, maxTokens: 16_384 };
+  const ask = { role: "user", content: "x" };
+  const body = (b: object, provider: WireLimits["provider"]) => checkChat({ messages: [ask], ...b }, { ...l, provider }) as any;
+  assert.equal(body({ tools: openAiTools }, "openai").body.reasoning_effort, "none");
+  assert.equal(body({ tools: openAiTools, reasoning_effort: "none" }, "openai").body.reasoning_effort, "none");
+  assert.match(body({ tools: openAiTools, reasoning_effort: "high" }, "openai").error, /only without reasoning/);
+  assert.equal(body({ reasoning_effort: "high" }, "openai").body.reasoning_effort, "high");
+  for (const p of ["openai", "google"] as const) assert.ok(!("reasoning_effort" in body({}, p).body));
+  assert.ok(!("reasoning_effort" in body({ tools: openAiTools }, "google").body));
+  const call = (id: string, sig?: string) => ({ id, type: "function", function: { name: "time", arguments: "{}" }, ...(sig ? { extra_content: { google: { thought_signature: sig } } } : {}) });
+  const back = (provider: WireLimits["provider"], ...tool_calls: object[]) => body({ tools: openAiTools, messages: [ask, { role: "assistant", content: null, tool_calls }, { role: "tool", tool_call_id: "a", content: "12:00" }] }, provider).body.messages[1].tool_calls.map((c: any) => c.extra_content?.google.thought_signature);
+  assert.deepEqual(back("google", call("a", "real"), call("b")), ["real", undefined]);
+  assert.deepEqual(back("google", call("a"), call("b")), ["skip_thought_signature_validator", undefined]);
+  assert.deepEqual(back("openai", call("a", "real")), [undefined]);
+});
+
 await test("only an image's own data is left out of a prompt's size: a tool's field called data or url is text", () => {
   const l: WireLimits = { provider: "anthropic", images: true, maxChars: 10_000, defaultTokens: 4096, minTokens: 1024, maxTokens: 16_384 };
   const big = "A".repeat(20_000);

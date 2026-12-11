@@ -180,9 +180,15 @@ function chatMessage(m: unknown, l: WireLimits, images: Images): Obj | Bad {
         type: "function",
         function: { name: c.function.name, arguments: typeof args === "string" ? args || "{}" : JSON.stringify(args ?? {}) },
         // Gemini's thought signature, which it wants back with the call
-        ...(c.extra_content ? { extra_content: c.extra_content } : {})
+        // (the others refuse the field)
+        ...(l.provider === "google" && c.extra_content ? { extra_content: c.extra_content } : {})
       });
     }
+    // ai-sdk and the Responses API don't keep it, and Gemini refuses a
+    // step's first call without one: Google's own value for that
+    // (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures)
+    const first = out.tool_calls[0];
+    if (l.provider === "google" && !first.extra_content?.google?.thought_signature) first.extra_content = { google: { thought_signature: "skip_thought_signature_validator" } };
   }
   // Workers AI refuses null
   if (out.content === null && (l.provider === "workers-ai" || !out.tool_calls)) out.content = "";
@@ -218,6 +224,13 @@ export function checkChat(raw: unknown, l: WireLimits): WireCall | Bad {
     if ((k === "tool_choice" || k === "parallel_tool_calls") && !tools) continue;
     if ((k === "temperature" || k === "top_p") && (l.provider === "anthropic" || l.provider === "openai")) continue;
     body[k] = raw[k];
+  }
+  // OpenAI's chat completions call functions only without reasoning, and
+  // these models reason unless told not to
+  // (https://developers.openai.com/api/docs/models/gpt-6-luna)
+  if (l.provider === "openai" && tools) {
+    if (body.reasoning_effort !== undefined && body.reasoning_effort !== "none") return { error: "GPT takes tools only without reasoning here: leave out the reasoning effort, or use Claude or Gemini to think and call tools." };
+    body.reasoning_effort = "none";
   }
   const stream = raw.stream === true;
   const wantsUsage = isObj(raw.stream_options) && raw.stream_options.include_usage === true;
