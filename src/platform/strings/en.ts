@@ -12,7 +12,9 @@ export const en = {
     sub: "Website, email, payments and customers, from the Claude or ChatGPT you already use.",
     cta: "Get started",
     signIn: "Sign in",
-    only: "The only tool you need."
+    only: "The only tool you need.",
+    language: "Language",
+    english: "These pages are in English:"
   },
   start: {
     choose: "What do you want to do?",
@@ -57,6 +59,7 @@ export const en = {
     cursorSteps: "Confirm it in Cursor, then sign in and allow it.",
     cursorFile: "Button doesn't work? Put this in ~/.cursor/mcp.json",
     allSteps: "All steps",
+    english: "These steps are in English:",
     address: "Address",
     computer: "{ai} connects on a computer. Open this there and sign in:",
     useClaudeNow: "Use Claude",
@@ -80,8 +83,46 @@ export const en = {
     dashboard: "Dashboard"
   },
   signIn: {
+    title: "Sign in",
+    google: "Sign in with Google",
+    microsoft: "Sign in with Microsoft",
+    or: "or",
+    email: "Sign in with email instead",
+    emailLabel: "Email",
+    send: "Email me a link",
+    trust: "No password. We never see one.",
+    terms: "Terms",
+    privacy: "Privacy",
     back: "Back",
-    sameBrowser: "Open it in this browser to go on where you are."
+    signedInAs: "You're signed in as {email}.",
+    sameBrowser: "Open it in this browser to go on where you are.",
+    badEmail: "That isn't an email address.",
+    microsoftFailed: "Microsoft didn't confirm an email address for that account. Use Google or an email link.",
+    cant: "Can't sign in",
+    cantUse: "{provider} sign-in isn't available right now.",
+    triesTitle: "Too many tries",
+    tries: "Wait a minute, then try again.",
+    emailsTitle: "Too many emails",
+    emails: "Use the newest email, or try again tomorrow.",
+    pausedTitle: "Can't email now",
+    paused: "Sign-in emails are paused until tomorrow. Use Google or Microsoft.",
+    sentTitle: "Check your email",
+    sent: "We emailed {email} how to sign in. A link works {minutes} minutes, once.",
+    expiredTitle: "Link expired",
+    expired: "This sign-in link was used or is too old. Links work {minutes} minutes, once.",
+    useTitle: "Use {provider}",
+    use: "{email} signs in with {provider} here.",
+    confirmTitle: "Sign in?",
+    confirm: "As {email}.",
+    signsOut: "You're signed in as {email}: this signs you out."
+  },
+  mail: {
+    subject: "Sign in to {brand}",
+    hi: "Hi,",
+    as: "Sign in as {email}:",
+    use: "{email} signs in with {provider} here, not with an emailed link. Choose {provider} on the sign-in page:",
+    works: "The link works {minutes} minutes, once.",
+    ignore: "Didn't ask for it? Ignore this email."
   }
 };
 

@@ -8,7 +8,8 @@
 // link, and lost in another browser; saved only for someone with no
 // company; which AI, its install steps and links, on a phone too; waiting
 // for the connection (the signed-in user's own only), the first message;
-// back to the step where someone stopped; a company and no start: the
+// back to the step where someone stopped; the languages: which one, their
+// addresses and tags, crawlers, the menu, sign-in and its email; a company and no start: the
 // dashboard; the draft hook's place; same-origin POSTs; the page's headers
 // and script; the counts (bots out) and the numbers; every language has
 // the same keys; it runs without its tables.
@@ -20,7 +21,7 @@ import worker from "../src/worker";
 import { startFunnel } from "../src/platform/start-flow";
 import { startFunnelSection } from "../src/platform/pages/admin-metrics";
 import { pendingOnboarding } from "../src/platform/onboarding";
-import { LANGS, fill, rich } from "../src/platform/strings";
+import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type Lang } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
 import { linkNext } from "../src/platform/sign-in";
 
@@ -108,13 +109,13 @@ const env: any = {
 };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
-const mails: { to: string; text: string }[] = [];
+const mails: { to: string; subject: string; text: string }[] = [];
 let googleIdToken = "";
 globalThis.fetch = (async (input: any, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (url === "https://api.resend.com/emails") {
     const b = JSON.parse(String(init?.body));
-    mails.push({ to: b.to[0], text: b.text });
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text });
     return Response.json({ id: "em_" + mails.length });
   }
   if (url === "https://oauth2.googleapis.com/token" && googleIdToken) return Response.json({ access_token: "ya29.test", id_token: googleIdToken, token_type: "Bearer", expires_in: 3600, scope: "openid email profile" });
@@ -138,11 +139,12 @@ class Browser {
   seen: string[] = [];
   constructor(
     public ua = CHROME,
-    public origin = ORIGIN
+    public origin = ORIGIN,
+    public asks = ""
   ) {}
   async req(path: string, init: RequestInit & { headers?: Record<string, string> } = {}): Promise<Response> {
     const url = new URL(path, this.origin);
-    const headers: Record<string, string> = { "user-agent": this.ua, accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": "203.0.113.9", ...init.headers };
+    const headers: Record<string, string> = { "user-agent": this.ua, accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": "203.0.113.9", ...(this.asks ? { "accept-language": this.asks } : {}), ...init.headers };
     if (this.jar.size) headers.cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
     this.seen.push(url.pathname + url.search);
     const res = await worker.fetch(new Request(url, { redirect: "manual", ...init, headers }), env, ctx);
@@ -444,6 +446,97 @@ await test("stopped halfway: /start goes on at the step, on another device too; 
   assert.ok((await other.go("/start/done")).html.includes("Use OpenPolsia to grow my company."));
 });
 
+// ---------- Languages ----------
+
+await test("which language: the saved choice, the browser's, English", () => {
+  const asks: [string, Lang | null][] = [["nl-NL,nl;q=0.9,en;q=0.8", "nl"], ["pt-PT", "pt-br"], ["pt-BR,en;q=0.5", "pt-br"], ["ja,de;q=0.5,fr;q=0.7", "fr"], ["en-GB,nl;q=0.9", "en"], ["ja", null], ["*", null], ["nl;q=0", null], ["constructor", null], ["", null]];
+  for (const [header, want] of asks) assert.equal(browserLang(header), want, header);
+  assert.equal(browserLang(null), null);
+});
+
+await test("landing: an address per language with canonical and hreflang; the root follows people, stays English for crawlers, never redirects", async () => {
+  for (const lang of LANG_CODES) {
+    const res = await new Browser().get(landingPath(lang));
+    const html = await res.text();
+    assert.equal(res.status, 200, lang);
+    assert.ok(html.includes(`<html lang="${langTag(lang)}">`) && html.includes(`<link rel="canonical" href="${ORIGIN}${landingPath(lang)}" />`), lang);
+    for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `${lang} > ${l}`);
+    assert.ok(html.includes(`hreflang="x-default" href="${ORIGIN}/" />`));
+    assert.equal((html.match(/class="cta"/g) || []).length, 1);
+    assert.ok(html.includes(`<a class="cta" href="/start">${LANGS[lang].landing.cta}</a>`), lang);
+    assert.doesNotMatch(html, /\{\{|\{brand\}/);
+    assert.match(res.headers.get("cache-control")!, /private/);
+    assert.match(res.headers.get("vary")!, /Accept-Language.*Cookie/);
+  }
+  const nl = await new Browser(CHROME, FIRMKIT, "nl-NL,nl;q=0.9").get("/");
+  assert.equal(nl.status, 200);
+  const html = await nl.text();
+  assert.ok(html.includes(LANGS.nl.landing.cta) && html.includes('canonical" href="https://firmkit.ai/nl"'));
+  assert.doesNotMatch(html.replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  const bot = await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", ORIGIN, "nl").get("/");
+  assert.equal(bot.status, 200);
+  assert.ok((await bot.text()).includes('<html lang="en">'));
+  assert.equal((await new Browser().get("/xx")).status, 404);
+});
+
+await test("the menu: the choice saved, the same page again; a Dutch browser can have English; nothing else accepted", async () => {
+  const b = new Browser(CHROME, ORIGIN, "nl");
+  assert.ok((await b.go("/")).html.includes('href="/?lang=en"'));
+  assert.ok((await b.go("/?lang=en")).html.includes('<html lang="en">'));
+  assert.equal(b.jar.get("op_lang"), "en");
+  assert.ok((await b.go("/start")).html.includes(en.start.choose));
+  // A language's own page is a choice too
+  await b.get("/pt-br");
+  assert.ok((await b.go("/start")).html.includes(LANGS["pt-br"].start.choose));
+  const res = await b.get("/start/ai?more=1&lang=de");
+  assert.equal(res.headers.get("location"), "/start/ai?more=1");
+  assert.equal(b.jar.get("op_lang"), "de");
+  assert.match(res.headers.getSetCookie()[0], /^op_lang=de; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Lax; Secure$/);
+  const bad = await b.get("/start?lang=%22%3Ex");
+  assert.equal(bad.headers.get("location"), "/start");
+  assert.equal(bad.headers.getSetCookie().length, 0);
+  assert.equal(b.jar.get("op_lang"), "de");
+  const page = await b.go("/sign-in?next=/start&lang=fr");
+  assert.equal(page.path, "/sign-in?next=%2Fstart");
+  assert.ok(page.html.includes(LANGS.fr.signIn.google));
+});
+
+await test("in Dutch, start to end: every page, sign-in and its email; kept for another device; the consent page stays English", async () => {
+  const b = new Browser(CHROME, ORIGIN, "nl");
+  const nl = LANGS.nl;
+  const shown = (html: string, ...texts: string[]) => {
+    const plain = html.replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+    assert.ok(html.includes('<html lang="nl">'));
+    for (const t of texts) assert.ok(plain.includes(t), t);
+  };
+  shown((await b.go("/start")).html, nl.start.choose, nl.start.chooseGrow);
+  const empty = await b.post("/start/grow", { onboarding: "existing", onboarding_text: "" });
+  shown(await empty.text(), nl.start.empty);
+  const page = await b.followed(await b.post("/start/grow", { onboarding: "existing", onboarding_text: "Bakkerij in Gent" }));
+  shown(page.html, nl.signIn.google, nl.signIn.email, nl.signIn.trust, nl.signIn.terms);
+  shown(await (await b.post("/sign-in", { via: "email", email: "nope", next: "/start" })).text(), nl.signIn.badEmail);
+  const link = await emailLink(b, "bakker@example.com");
+  const mail = mails.at(-1)!;
+  assert.equal(mail.subject, "Inloggen bij OpenPolsia");
+  assert.ok(mail.text.includes("Log in als bakker@example.com:") && mail.text.includes(nl.mail.ignore) && !/\{\w+\}/.test(mail.text));
+  shown((await b.go(new URL(link).pathname + new URL(link).search)).html, nl.signIn.confirmTitle, "Als bakker@example.com.");
+  const ai = await openLink(b, link);
+  shown(ai.html, nl.ai.title, nl.ai.chatgpt);
+  for (const ref of ["claude", "chatgpt", "claude-code", "cursor", "zed"]) shown((await b.followed(await b.post("/start/ai", { ai: ref }))).html, nl.connect.waiting, ref === "zed" ? nl.connect.english : nl.connect.another);
+  assert.equal(flowOf("bakker@example.com").lang, "nl");
+  // Another device with an English browser: the language they had here
+  const other = new Browser(IPHONE, ORIGIN, "en-US");
+  shown((await signIn(other, "bakker@example.com")).html, nl.connect.waiting);
+  // ... until they choose another one
+  assert.ok((await other.go("/start?lang=en")).html.includes(en.connect.waiting));
+  assert.equal(flowOf("bakker@example.com").lang, "en");
+  grant("bakker@example.com", "Zed");
+  assert.ok((await b.go("/start")).html.includes("Zed is connected"), "their last choice goes with them");
+  shown((await b.go("/start?lang=nl")).html, "Zed is verbonden", "Gebruik OpenPolsia om mijn bedrijf te laten groeien.");
+  const consent = await b.get("/oauth/authorize");
+  assert.ok(!(await consent.text()).includes('lang="nl"'));
+});
+
 // ---------- Pages, strings, numbers ----------
 
 await test("the pages' scripts parse and carry the page's nonce; no inline handlers", async () => {
@@ -470,6 +563,9 @@ await test("strings: every language has English's keys and {names}, nothing empt
       assert.ok(t.trim() && !/[<>]/.test(t) && (t.match(/\*/g) || []).length % 2 === 0, `${lang} ${k}`);
       const names = (x: string) => [...x.matchAll(/\{\w+\}/g)].map((m) => m[0]).sort();
       assert.deepEqual(names(t), names(v), `${lang} ${k}`);
+      // Buttons and menus inside the AI apps: as the app names them
+      const bold = (x: string) => [...x.matchAll(/\*([^*]+)\*/g)].map((m) => m[1]).sort();
+      if (/^(connect|done)\./.test(k)) assert.deepEqual(bold(t), bold(v), `${lang} ${k}`);
     }
   }
   assert.equal(rich("Click *+* in {ai}", { ai: "<b>" }), "Click <strong>+</strong> in &lt;b&gt;");
@@ -504,6 +600,7 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   const r = await startFunnel(DB, 30);
   assert.deepEqual(r.total, { seen: 1, start: 1, choice: 1, signin: 1, signedUp: 1, ai: 1, install: 1, connected: 1, firstCall: 1 });
   assert.equal(r.perDay.length, 1);
+  assert.deepEqual(r.langs, [{ lang: "en", seen: 1, signedUp: 1 }]);
   assert.deepEqual(r.byAi, [
     { ai: "Claude", chosen: 1, install: 1, connected: 1, firstCall: 1 },
     { ai: "ChatGPT", chosen: 1, install: 0, connected: 0, firstCall: 0 }
