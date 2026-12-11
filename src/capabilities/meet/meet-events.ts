@@ -276,7 +276,10 @@ async function meterTranscript(d: MeetEventDeps, row: MeetingRow, rec: Recording
   const to = Math.min(Number(rec.stopped_at) || (d.now || Date.now)(), Number(rec.off_at) || Infinity);
   const recorded = Number(rec.seconds) * 1000 || Infinity; // pauses aren't billed
   if (from >= pricingV3BillingStart(d.env)) {
-    const ms = Math.min(to - from, recorded);
+    // Neither its end nor its length known: nothing, as for its recording
+    // minutes (the old price stops at when people left, this one can't)
+    const known = rec.stopped_at || rec.seconds || rec.off_at;
+    const ms = known ? Math.min(to - from, recorded) : 0;
     return meter(d, row, { [model === NOVA ? "meet_transcribed_minutes" : "meet_transcribed_other_minutes"]: ms > 0 ? minutesOf(ms) : 0 }, `transcript:${rec.recording_id}`);
   }
   const { results } = await d.env.DB.prepare("SELECT joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(row.id, rec.session_id).all<{ joined_at: number; left_at: number | null }>();

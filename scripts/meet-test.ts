@@ -257,10 +257,10 @@ await test("prices: RealtimeKit's list prices, rounded up, + 10% (MEET_MARKUP_BP
   assert.equal(USAGE_PRICES.ai_neurons, 0.011 / 1000);
   const note = meetDeployNote({} as any).cost;
   for (const t of ["$0.0022 per minute per person", "$0.011 per recorded minute", "its transcript $0.0011 per recorded minute per person", "live captions $0.011", "+ 10%"]) assert.ok(note.includes(t), t);
-  assert.match(meetDeployNote({} as any, true).cost, /its transcript \$0\.0057 per recorded minute \(\$0\.0006 in a language other than English, .* or Dutch\), live captions/);
+  assert.match(meetDeployNote({} as any, true).cost, /its transcript \$0\.0057 per recorded minute \(\$0\.0006 in a language other than English, .* or Dutch, recorded as MP3, the default\), live captions/);
   // The skill, the pricing page (until the date and from it) and the notice say the same
   const file = (f: string) => readFileSync(join(ROOT, f), "utf8");
-  assert.match(file("skills/add-meetings/SKILL.md"), /transcription \$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: however many people, \$0\.0057 per recorded minute in English, .* or Dutch, \$0\.0006 in any other language\)/);
+  assert.match(file("skills/add-meetings/SKILL.md"), /transcription \$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: however many people, \$0\.0057 per recorded minute in English, .* or Dutch, \$0\.0006 in any other language; .*an AAC recording is always \$0\.0057\)/);
   const page = file("public/pricing.html");
   assert.match(v3Blocks(page, false), /\$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: up to \$0\.0057 per recorded minute, however many people\)\.</);
   assert.match(v3Blocks(page, true), /the written text up to \$0\.0057 per recorded minute, however many people\.</);
@@ -816,7 +816,7 @@ await test("transcripts: a language Nova-3 doesn't know goes through Whisper, in
 });
 
 await test("the transcript's price: from the notice's date per recorded minute, however many people; a recording that started before it keeps the old price, also when it is written out later", async () => {
-  const bill = async (from: (t0: number) => string | undefined, part: { seconds?: number; started_at?: null } = {}, language = "en") => {
+  const bill = async (from: (t0: number) => string | undefined, part: { seconds?: null | number; started_at?: null; stopped_at?: null } = {}, language = "en", codec = "MP3") => {
     const h = hookSetup();
     const t0 = clock;
     const v = from(t0);
@@ -824,6 +824,10 @@ await test("the transcript's price: from the notice's date per recorded minute, 
     const m: any = await h.proxy().createMeeting({ title: "Price", transcribe_on_end: true });
     const c = await recordedCall(h, m, { body: `${language}|0:Hello` });
     await c.uploaded();
+    if (codec === "AAC") {
+      downloads.set("https://files.rtk-test.com/rec-1.aac", { body: `${language}|0:Hello` });
+      h.db.raw.prepare("UPDATE meet_file SET source_url = 'https://files.rtk-test.com/rec-1.aac' WHERE kind = 'transcript'").run();
+    }
     for (const [k, v] of Object.entries(part)) h.db.raw.prepare(`UPDATE meet_recording SET ${k} = ?`).run(v as any);
     await meetCron(h.deps);
     await meetCron(h.deps);
@@ -838,6 +842,10 @@ await test("the transcript's price: from the notice's date per recorded minute, 
   // Whisper wrote it (a language Nova-3 doesn't know): its own, lower price
   assert.deepEqual(await bill((t0) => iso(t0), {}, "pl"), [{ meet_transcribed_other_minutes: 10 }]);
   assert.deepEqual(await bill(() => undefined, {}, "pl"), [{ meet_transcript_minutes: 20 }], "before the date: one price");
+  // An AAC recording can't be cut in parts: Nova-3 writes it, whatever the language
+  assert.deepEqual(await bill((t0) => iso(t0), {}, "pl", "AAC"), [{ meet_transcribed_minutes: 10 }]);
+  // Neither its end nor its length known: not the time until the cron ran (its recording minutes aren't billed either)
+  assert.deepEqual(await bill((t0) => iso(t0), { seconds: null, stopped_at: null }), []);
   // Without a start time nothing says it is a new one
   assert.deepEqual(await bill(() => "2020-01-01T00:00:00Z", { started_at: null }), [{ meet_transcript_minutes: 20 }]);
 });
