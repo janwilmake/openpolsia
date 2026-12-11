@@ -37,7 +37,7 @@ import { pricingV3BillingStart } from "../../platform/pricing";
 import { hostBlockReason, readCapped } from "../../platform/net-guard";
 import { ScopedFiles, FilesError, MAX_FILE_BYTES } from "../files/files";
 import { MEET_LIMITS, minutesToday, liveInMeeting, queueSummary, rtkClient, sessionFolder, type MeetingRow, type RtkCall } from "./meet";
-import { TranscribeError, summarize, transcribeAudio, transcriptCsv, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
+import { NOVA, TranscribeError, summarize, transcribeAudio, transcriptCsv, type MeetAi, type SpokenLine, type SummaryOptions } from "./meet-transcribe";
 
 export const MEET_WEBHOOK_PATH = "/webhooks/realtimekit";
 export const MEET_PUBLIC_KEY_URL = "https://api.realtime.cloudflare.com/.well-known/webhooks.json";
@@ -269,15 +269,15 @@ async function closePresence(d: MeetEventDeps, row: MeetingRow, peer: string, le
 
 /** A transcript's minutes, once per recording. Recorded from the notice's
  *  date on (PRICING_V3_BILLING_FROM): the recorded minutes, however many
- *  people. Before it, and while it is unset: those of everyone in the call
+ *  people, at the price of the model that wrote them. Before it, and while it is unset: those of everyone in the call
  *  meanwhile (the old price, usage.ts MEET_LIST_PRICES). */
-async function meterTranscript(d: MeetEventDeps, row: MeetingRow, rec: RecordingRow) {
+async function meterTranscript(d: MeetEventDeps, row: MeetingRow, rec: RecordingRow, model: string) {
   const from = Number(rec.started_at) || 0;
   const to = Math.min(Number(rec.stopped_at) || (d.now || Date.now)(), Number(rec.off_at) || Infinity);
   const recorded = Number(rec.seconds) * 1000 || Infinity; // pauses aren't billed
   if (from >= pricingV3BillingStart(d.env)) {
     const ms = Math.min(to - from, recorded);
-    return meter(d, row, { meet_transcribed_minutes: ms > 0 ? minutesOf(ms) : 0 }, `transcript:${rec.recording_id}`);
+    return meter(d, row, { [model === NOVA ? "meet_transcribed_minutes" : "meet_transcribed_other_minutes"]: ms > 0 ? minutesOf(ms) : 0 }, `transcript:${rec.recording_id}`);
   }
   const { results } = await d.env.DB.prepare("SELECT joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(row.id, rec.session_id).all<{ joined_at: number; left_at: number | null }>();
   const minutes = (results || []).reduce((a, r) => {
@@ -644,8 +644,9 @@ async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
   };
   const ext = (/\.([a-z0-9]+)$/i.exec(u.pathname)?.[1] || "").toLowerCase();
   let lines: SpokenLine[];
+  let model: string;
   try {
-    lines = await transcribeAudio(d.env.AI as unknown as MeetAi, open, { contentType: CONTENT_TYPES[ext] || "audio/mpeg", mp3: ext === "mp3", language: aiConfig(meeting).transcription?.language });
+    ({ lines, model } = await transcribeAudio(d.env.AI as unknown as MeetAi, open, { contentType: CONTENT_TYPES[ext] || "audio/mpeg", mp3: ext === "mp3", language: aiConfig(meeting).transcription?.language }));
   } catch (e) {
     if (gone) return finish("skipped", GONE_NOTE);
     console.error("meet: transcription failed", String((e as Error)?.message || e).slice(0, 200));
@@ -654,7 +655,7 @@ async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
   // Transcription was switched off while it recorded: nothing that was said after
   if (rec.off_at && rec.started_at) lines = lines.filter((l) => Number(rec.started_at) + l.ms < Number(rec.off_at));
   // Metered before it is stored: a retry of what follows meters nothing twice
-  await meterTranscript(d, meeting, rec);
+  await meterTranscript(d, meeting, rec, model);
   if (!lines.length) return finish("skipped", "Nothing was said in the recording.");
   const bytes = new TextEncoder().encode(transcriptCsv(lines, Number(rec.started_at) || Date.parse(f.created_at)));
   try {
