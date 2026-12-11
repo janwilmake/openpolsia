@@ -13,6 +13,11 @@ export interface StartUser {
   name: string;
 }
 export type StartStep = "ai" | "connect" | "done";
+export interface StartPlan {
+  title: string;
+  steps: { title: string; message: string }[];
+}
+export const PLAN_STEPS = 5;
 
 export interface StartDraftHooks {
   /** Once, after sign-in, when the visitor's answer is stored. Returns at
@@ -23,6 +28,11 @@ export interface StartDraftHooks {
   panel(env: Env, userId: string, o: { lang: Lang; brand: Brand; nonce: string; step: StartStep }): Promise<{ html: string; frameSrc?: string[] } | null>;
   /** The first message to send, instead of the flow's own */
   firstMessage(env: Env, userId: string, o: { lang: Lang; brand: Brand }): Promise<string | null>;
+  /** The first week's plan on /start/done, next to the draft: plain texts,
+   *  each step with a message to copy. At most PLAN_STEPS are shown. */
+  plan?(env: Env, userId: string, o: { lang: Lang; brand: Brand }): Promise<StartPlan | null>;
+  /** A line (HTML) on the sign-in page of this flow: the emails we send */
+  signInNote?(o: { lang: Lang; brand: Brand }): string;
   /** A line (HTML) under the button that gives the answer */
   agree(o: { lang: Lang; brand: Brand }): string;
 }

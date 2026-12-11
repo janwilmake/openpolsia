@@ -28,7 +28,8 @@
 //
 // Counted (startFunnel, /admin/metrics): before sign-in, totals per day
 // only (start_count); after it, once per person (start_flow, funnel_event,
-// mcp_grant, mcp_call). Bots are left out (humanPage).
+// mcp_grant, mcp_call: the AI's first call is "asked", the first one that
+// makes or changes something, "built"). Bots are left out (humanPage).
 import type { Auth } from "./auth";
 import type { Env } from "./types";
 import { brandOfHost, type Brand } from "./brand";
@@ -294,8 +295,9 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (!live) return see(START_PATH);
   const draft = await panel("done");
   const message = (await START_DRAFT?.firstMessage(env, user.id, { lang, brand }).catch(() => null)) ?? null;
+  const plan = (await START_DRAFT?.plan?.(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const grow = (answer?.method ?? flow?.method) === "existing";
-  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });
+  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });
 }
 
 /** The answer in a form of /start/new or /start/grow. */
@@ -330,9 +332,11 @@ async function startApi(request: Request, env: Env, ctx: Pick<ExecutionContext, 
 
 // ---------- The numbers (/admin/metrics, GET /admin/api/start-funnel) ----------
 
-export const START_STEPS = ["seen", "start", "choice", "signin", "signedUp", "ai", "install", "connected", "firstCall"] as const;
+export const START_STEPS = ["seen", "start", "choice", "signin", "signedUp", "ai", "install", "connected", "firstCall", "built"] as const;
 export type StartStepName = (typeof START_STEPS)[number];
 type Counts = Record<StartStepName, number>;
+/** "Built something": a company made or changed, or a deploy */
+export const BUILT_TOOLS = ["createCompany", "updateCompany", "deployApp", "promoteApp", "commitFolder", "writeFile", "uploadFiles"];
 
 export interface StartFunnelReport {
   days: number;
@@ -341,7 +345,7 @@ export interface StartFunnelReport {
   /** Newest day first */
   perDay: ({ day: string } & Counts)[];
   /** From the choice of the AI on, per AI */
-  byAi: { ai: string; chosen: number; install: number; connected: number; firstCall: number }[];
+  byAi: { ai: string; chosen: number; install: number; connected: number; firstCall: number; built: number }[];
   /** What was chosen, and how people signed in */
   details: { step: string; detail: string; n: number }[];
 }
@@ -374,8 +378,8 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     since
   ))
     add(r.day, "signedUp");
-  const byAi = new Map<string, { chosen: Set<string>; install: Set<string>; connected: Set<string>; firstCall: Set<string> }>();
-  const aiRow = (ai: string) => byAi.get(ai) ?? byAi.set(ai, { chosen: new Set(), install: new Set(), connected: new Set(), firstCall: new Set() }).get(ai)!;
+  const byAi = new Map<string, Record<"chosen" | "install" | "connected" | "firstCall" | "built", Set<string>>>();
+  const aiRow = (ai: string) => byAi.get(ai) ?? byAi.set(ai, { chosen: new Set(), install: new Set(), connected: new Set(), firstCall: new Set(), built: new Set() }).get(ai)!;
   const once = new Set<string>();
   const first = (day: string, step: StartStepName, user: string) => {
     if (once.has(step + user)) return;
@@ -390,8 +394,9 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     aiRow(name)[e.kind === "start_ai" ? "chosen" : "install"].add(e.user_id);
     first(e.first_at.slice(0, 10), e.kind === "start_ai" ? "ai" : "install", e.user_id);
   }
-  for (const g of await all<Grant & { user_id: string; call_at: string | null }>(
-    `SELECT g.user_id, g.client_id, g.client_name, g.created_at, (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id) AS call_at
+  for (const g of await all<Grant & { user_id: string; call_at: string | null; built_at: string | null }>(
+    `SELECT g.user_id, g.client_id, g.client_name, g.created_at, (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id) AS call_at,
+            (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id AND c.ok = 1 AND c.tool IN (${BUILT_TOOLS.map((t) => `'${t}'`).join(", ")})) AS built_at
        FROM mcp_grant g JOIN start_flow f ON f.user_id = g.user_id AND g.created_at >= f.started_at
       WHERE g.created_at >= ?1 AND ${notEvalUser("g.user_id")} ORDER BY g.created_at`,
     since
@@ -402,13 +407,16 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     if (!g.call_at) continue;
     row.firstCall.add(g.user_id);
     first(g.call_at.slice(0, 10), "firstCall", g.user_id);
+    if (!g.built_at) continue;
+    row.built.add(g.user_id);
+    first(g.built_at.slice(0, 10), "built", g.user_id);
   }
   return {
     days,
     since,
     total,
     perDay: [...perDay].map(([day, c]) => ({ day, ...c })).sort((a, b) => b.day.localeCompare(a.day)),
-    byAi: [...byAi].map(([ai, s]) => ({ ai, chosen: s.chosen.size, install: s.install.size, connected: s.connected.size, firstCall: s.firstCall.size })).sort((a, b) => b.chosen - a.chosen || b.connected - a.connected || a.ai.localeCompare(b.ai)),
+    byAi: [...byAi].map(([ai, s]) => ({ ai, chosen: s.chosen.size, install: s.install.size, connected: s.connected.size, firstCall: s.firstCall.size, built: s.built.size })).sort((a, b) => b.chosen - a.chosen || b.connected - a.connected || a.ai.localeCompare(b.ai)),
     details: [...details].map(([k, n]) => ({ step: k.split("\n")[0], detail: k.split("\n")[1], n })).sort((a, b) => a.step.localeCompare(b.step) || b.n - a.n)
   };
 }
