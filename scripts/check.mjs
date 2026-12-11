@@ -38,6 +38,7 @@ const TESTS = {
   "app-mail": ["app-mail-test", "outreach-test"], // outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
   outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
+  "app-ai-api": ["app-ai-api-test"], // streaming, tools and the openai, @anthropic-ai/sdk and ai-sdk libraries on apps' AI (app-ai-api.ts): the libraries unchanged, the providers' streams played; metering when a visitor leaves or a stream breaks; the budget's holds
   "app-scripts": ["app-scripts-test"],
   "secret-levels": ["secret-levels-test"], // secrets on the account, the company or one app (secrets.ts): precedence, who the account level reaches, a handover, moveSecret, masking, an app's move, the page's card
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
@@ -66,6 +67,7 @@ const TESTS = {
   "social-team": ["social-team-test"], // also in social and mcp // the real worker with a fake D1
   social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram and Discord mocked (also in mcp)
   stripe: ["stripe-test", "stripe-onboarding-reminder-test"], // also the reminder to finish live onboarding
+  "stripe-owner": ["stripe-owner-test"], // the founder's own Stripe account for all companies only they are in (stripe-owner.ts): every migration, the real tools, confirm link and webhook, Stripe faked
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
   trash: ["trash-test"],
   usage: ["usage-test"],

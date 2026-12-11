@@ -77,6 +77,10 @@ export interface AppConfig {
   /** cache.enabled: the cache in front of the app (app-front.ts);
    *  crossVersion: cross_version_cache, a deploy keeps what is cached */
   cache?: { crossVersion?: true };
+  /** Deployed with "ai" since its libraries' keys exist (app-ai-api.ts): it
+   *  gets them. A version from before doesn't, until it is deployed again:
+   *  code that uses OpenAI when it finds a key would change by itself */
+  aiKeys?: true;
 }
 
 /** A queue producer binding: the queue, and its delivery_delay (seconds) */

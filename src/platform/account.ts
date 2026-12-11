@@ -330,6 +330,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       domainsBought: await by("domain_registration", "", ["contact", "registrant_email", "agreed_ip", "payment_method_id"]),
       stripe: await by("stripe_account", "", ["created_for_email", "onboarding_for_email", "onboarded_by_email"]),
       stripeRules: await by("stripe_app_rule"),
+      stripeOnYourAccount: { company: await by("stripe_shared_company"), links: await by("stripe_shared_link"), payments: await by("stripe_shared_charge") },
       social: await by("social_account", "", ["owner_email", "owner_id"]),
       routines: await by("routine_trigger"),
       weeklyReview: await by("weekly_review"),
@@ -719,6 +720,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
       .prepare(`UPDATE account_deletion SET done_at = ?, companies = ?, teams = ?, last_error = NULL, wallet_refund_after = ? WHERE user_id = ?`)
       .bind(nowIso(now), companies, teamCount, refundAfter, userId)
   ]);
+  // Their own Stripe account stays at Stripe, theirs (stripe-owner.ts); before migration 0115: none
+  await db.prepare(`DELETE FROM stripe_owner_account WHERE user_id = ?`).bind(userId).run().catch(() => null);
   console.log(JSON.stringify({ account: "deleted", companies, teams: teamCount, walletRefund: w.balance / MICROS }));
   await alertOwner(
     env,

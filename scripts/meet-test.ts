@@ -21,6 +21,8 @@ import { MEET_PUBLIC_KEY_URL, copyPendingFiles, deleteExpiredFiles, forgetMeet, 
 import { NOVA, SUMMARY_MODEL, WHISPER, transcribeAudio } from "../src/capabilities/meet/meet-transcribe";
 import { followUpDraft, titleSlug, writeMeetNotes } from "../src/capabilities/meet/meet-notes";
 import { USAGE_PRICES, MEET_LIST_PRICES, MEET_MARKUP_BPS } from "../src/platform/usage";
+import { AI_MODELS, NEURON_USD } from "../src/capabilities/hosting/app-ai";
+import { v3Blocks } from "../src/platform/pages/price-pages";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL, listCards } from "../src/platform/cards";
@@ -241,16 +243,28 @@ await test("withBindings: env.MEET only for a sandbox whose code asks for it; a 
 
 await test("prices: RealtimeKit's list prices, rounded up, + 10% (MEET_MARKUP_BPS); the texts say the same", () => {
   assert.equal(MEET_MARKUP_BPS, 1000);
-  assert.deepEqual(MEET_LIST_PRICES, { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_caption_minutes: 0.01 });
+  assert.deepEqual(MEET_LIST_PRICES, { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_transcribed_minutes: 0.0052, meet_transcribed_other_minutes: 0.00051, meet_caption_minutes: 0.01 });
   assert.equal(USAGE_PRICES.meet_minutes, 0.0022);
   assert.equal(USAGE_PRICES.meet_recording_minutes, 0.011);
   assert.equal(USAGE_PRICES.meet_transcript_minutes, 0.0011);
+  assert.equal(USAGE_PRICES.meet_transcribed_minutes, 0.0057, "charged as it is written");
+  assert.equal(USAGE_PRICES.meet_transcribed_other_minutes, 0.0006);
+  // What we pay per audio minute (app-ai.ts), by model
+  assert.deepEqual([NOVA, WHISPER].map((id) => Math.round((AI_MODELS[id] as any).perMinute * NEURON_USD * 1e5) / 1e5), [0.0052, 0.00051]);
   assert.equal(USAGE_PRICES.meet_caption_minutes, 0.011);
   // Apps' other usage stays at Cloudflare's list prices
   assert.equal(USAGE_PRICES.requests, 0.3 / 1e6);
   assert.equal(USAGE_PRICES.ai_neurons, 0.011 / 1000);
   const note = meetDeployNote({} as any).cost;
   for (const t of ["$0.0022 per minute per person", "$0.011 per recorded minute", "its transcript $0.0011 per recorded minute per person", "live captions $0.011", "+ 10%"]) assert.ok(note.includes(t), t);
+  assert.match(meetDeployNote({} as any, true).cost, /its transcript \$0\.0057 per recorded minute \(\$0\.0006 in a language other than English, .* or Dutch, recorded as MP3, the default\), live captions/);
+  // The skill, the pricing page (until the date and from it) and the notice say the same
+  const file = (f: string) => readFileSync(join(ROOT, f), "utf8");
+  assert.match(file("skills/add-meetings/SKILL.md"), /transcription \$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: however many people, \$0\.0057 per recorded minute in English, .* or Dutch, \$0\.0006 in any other language; .*an AAC recording is always \$0\.0057\)/);
+  const page = file("public/pricing.html");
+  assert.match(v3Blocks(page, false), /\$0\.0011 per person per recorded minute \(recordings from 1 February 2027 on: up to \$0\.0057 per recorded minute, however many people\)\.</);
+  assert.match(v3Blocks(page, true), /the written text up to \$0\.0057 per recorded minute, however many people\.</);
+  assert.match(file("research/notice-mailer.md"), /\n- Writing out a recorded call costs up to \$0\.0057 per recorded minute, however many people are in it\. Now it is \$0\.0011 per person\.\n/);
 });
 
 // ---------- The proxy: only the company's own ----------
@@ -788,7 +802,8 @@ await test("transcripts: a language Nova-3 doesn't know goes through Whisper, in
   assert.equal(h.db.raw.prepare("SELECT status FROM meet_file WHERE name = 's-q/transcript-r-q.csv'").get().status, "skipped");
   // A long Whisper recording is cut in parts, each at its own time
   const long = "pl|0:x" + " ".repeat(5 * 1024 * 1024);
-  const lines = await transcribeAudio(ai, async () => new Response(long).body!, { contentType: "audio/mpeg", mp3: true, language: "pl-PL" });
+  const { model, lines } = await transcribeAudio(ai, async () => new Response(long).body!, { contentType: "audio/mpeg", mp3: true, language: "pl-PL" });
+  assert.equal(model, WHISPER);
   assert.equal(lines.length, 1);
   assert.equal(aiCalls.slice(-2)[0].input.audio.length, Math.ceil((4 * 1024 * 1024) / 3) * 4);
   // A meeting from before: on at RealtimeKit until the cron
@@ -798,6 +813,41 @@ await test("transcripts: a language Nova-3 doesn't know goes through Whisper, in
   await meetCron(h.deps);
   assert.deepEqual(h.rtk.calls.slice(mark).filter((x) => x.method === "PATCH").map((x) => [x.path, x.body]), [[`/meetings/${m.id}`, { transcribe_on_end: false, summarize_on_end: false }]]);
   assert.equal(h.db.raw.prepare("SELECT transcribe FROM meet_meeting WHERE id = ?").get(m.id).transcribe, 1, "its recordings are still written out");
+});
+
+await test("the transcript's price: from the notice's date per recorded minute, however many people; a recording that started before it keeps the old price, also when it is written out later", async () => {
+  const bill = async (from: (t0: number) => string | undefined, part: { seconds?: null | number; started_at?: null; stopped_at?: null } = {}, language = "en", codec = "MP3") => {
+    const h = hookSetup();
+    const t0 = clock;
+    const v = from(t0);
+    if (v !== undefined) (h.deps.env as any).PRICING_V3_BILLING_FROM = v;
+    const m: any = await h.proxy().createMeeting({ title: "Price", transcribe_on_end: true });
+    const c = await recordedCall(h, m, { body: `${language}|0:Hello` });
+    await c.uploaded();
+    if (codec === "AAC") {
+      downloads.set("https://files.rtk-test.com/rec-1.aac", { body: `${language}|0:Hello` });
+      h.db.raw.prepare("UPDATE meet_file SET source_url = 'https://files.rtk-test.com/rec-1.aac' WHERE kind = 'transcript'").run();
+    }
+    for (const [k, v] of Object.entries(part)) h.db.raw.prepare(`UPDATE meet_recording SET ${k} = ?`).run(v as any);
+    await meetCron(h.deps);
+    await meetCron(h.deps);
+    return h.reports.flatMap((x) => x.usage).map((u) => Object.fromEntries(Object.entries(u.m).filter(([k]) => /transcri/.test(k)))).filter((x) => Object.keys(x).length);
+  };
+  const iso = (ms: number) => new Date(ms).toISOString();
+  // Recorded from minute 10 to 20, two people in the call
+  assert.deepEqual(await bill(() => undefined), [{ meet_transcript_minutes: 20 }], "no date set: the old price");
+  assert.deepEqual(await bill((t0) => iso(t0 + 11 * 60_000)), [{ meet_transcript_minutes: 20 }], "started before the date, written out after it");
+  assert.deepEqual(await bill((t0) => iso(t0 + 10 * 60_000)), [{ meet_transcribed_minutes: 10 }], "started at the date");
+  assert.deepEqual(await bill(() => "2020-01-01T00:00:00Z", { seconds: 120 }), [{ meet_transcribed_minutes: 2 }], "paused time isn't billed");
+  // Whisper wrote it (a language Nova-3 doesn't know): its own, lower price
+  assert.deepEqual(await bill((t0) => iso(t0), {}, "pl"), [{ meet_transcribed_other_minutes: 10 }]);
+  assert.deepEqual(await bill(() => undefined, {}, "pl"), [{ meet_transcript_minutes: 20 }], "before the date: one price");
+  // An AAC recording can't be cut in parts: Nova-3 writes it, whatever the language
+  assert.deepEqual(await bill((t0) => iso(t0), {}, "pl", "AAC"), [{ meet_transcribed_minutes: 10 }]);
+  // Neither its end nor its length known: not the time until the cron ran (its recording minutes aren't billed either)
+  assert.deepEqual(await bill((t0) => iso(t0), { seconds: null, stopped_at: null }), []);
+  // Without a start time nothing says it is a new one
+  assert.deepEqual(await bill(() => "2020-01-01T00:00:00Z", { started_at: null }), [{ meet_transcript_minutes: 20 }]);
 });
 
 await test("transcripts: a recording made before transcription was switched on isn't written out; nor is what is said after it was switched off; paused time isn't billed", async () => {

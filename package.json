@@ -31,6 +31,7 @@
     "check:firmkit-move": "node scripts/check.mjs firmkit-move",
     "check:app-queues": "node scripts/check.mjs app-queues",
     "check:app-d1": "node scripts/check.mjs app-d1",
+    "check:app-ai-api": "node scripts/check.mjs app-ai-api",
     "check:app-platform": "node scripts/check.mjs app-platform",
     "check:admin": "node scripts/check.mjs admin",
     "check:app-auth": "node scripts/check.mjs app-auth",
@@ -38,6 +39,7 @@
     "check:plan-wake": "node scripts/check.mjs plan-wake",
     "check:mail-domain": "node scripts/check.mjs mail-domain",
     "check:stripe": "node scripts/check.mjs stripe",
+    "check:stripe-owner": "node scripts/check.mjs stripe-owner",
     "check:payments-reminder": "node scripts/check.mjs payments-reminder",
     "check:blog": "node scripts/check.mjs blog",
     "check:booking": "node scripts/check.mjs booking",
@@ -86,9 +88,12 @@
     "wrangler": "^4.163.0"
   },
   "devDependencies": {
+    "@ai-sdk/anthropic": "^3.0.148",
+    "@ai-sdk/openai": "^3.0.148",
     "@anthropic-ai/sdk": "^1.17.0",
     "@cloudflare/workers-types": "^5.20261116.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "openai": "^7.73.0",
     "typescript": "^5.9.3",
     "yaml": "^2.8.3"
   }
