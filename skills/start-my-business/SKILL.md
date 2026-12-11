@@ -27,8 +27,8 @@ Call `whoami`. If it has `onboarding` (what the founder chose when they connecte
 Their sign-up made this company and a one-page preview of its website from the one line they typed. At once, without questions:
 
 1. Read apps/site/index.html and look at the preview (`screenshotPage`).
-2. `updateCompany`: a short slug (rules in step 2.1), a better name if needed. Make the page better with landing-page.md; keep the form and its `cf-turnstile` widget. Then steps 2.5 and 2.6.
-3. Show the founder the preview and ask in one line whether it can go live. With their yes: steps 2.7 and 2.8.
+2. `updateCompany`: a short slug (rules in step 2.1), a better name if needed. The draft is a teaser from a template: build the real website in its place. Your own design direction (landing-page.md), 5 to 7 sections that fit this business (who it's for, what they get, how it works, questions and answers), in the draft's language; keep the form and its `cf-turnstile` widget. An existing business: its own website first, when they gave one. Then steps 2.5 and 2.6.
+3. Show the founder the preview (its address) and ask in one line whether it can go live. With their yes: steps 2.7 and 2.8.
 
 A different idea: change this company, don't make a second one.
 

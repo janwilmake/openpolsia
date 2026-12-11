@@ -26,7 +26,8 @@ export interface StartDraftHooks {
   /** The draft on a step's page. Its scripts carry the nonce; its frames
    *  load from frameSrc only. */
   panel(env: Env, userId: string, o: { lang: Lang; brand: Brand; nonce: string; step: StartStep }): Promise<{ html: string; frameSrc?: string[] } | null>;
-  /** The first message to send, instead of the flow's own */
+  /** The first message to send, instead of the flow's own: fixed text, never
+   *  the visitor's words (it goes into a link) */
   firstMessage(env: Env, userId: string, o: { lang: Lang; brand: Brand }): Promise<string | null>;
   /** The first week's plan on /start/done, next to the draft: plain texts,
    *  each step with a message to copy. At most PLAN_STEPS are shown. */

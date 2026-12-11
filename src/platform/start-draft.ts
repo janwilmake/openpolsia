@@ -7,6 +7,8 @@
 // - One draft per user, ever (start_draft, migration 0119): at most three
 //   model calls (the first and two retries), DAILY_CAPS.start_draft for
 //   everyone together, and START_DRAFT "off" turns it all off.
+// - It is a teaser: one, made once. Nothing here changes it (no edit, no
+//   second try for the visitor): their own AI does, and does far better.
 // - It is an extra. The flow never waits for it, and off, capped, slow,
 //   failed or refused all look the same to the visitor: no draft, and their
 //   line waits for their AI as before (onboarding.ts).
@@ -29,6 +31,8 @@ import { clearOnboarding, pendingOnboarding, type Onboarding } from "./onboardin
 import { alertOwner } from "./owner-alert";
 import { draftLang, draftPageHTML, readDraftAnswer, DRAFT_MAX, DRAFT_THEMES, type DraftLang, type DraftText } from "./start-draft-page";
 import { draftOf, iso, setState, type StartDraft } from "./start-draft-state";
+import { DRAFT_ICONS } from "./start-draft-icons";
+import { DO, WEEK_MAX } from "./start-first-week";
 import { recordAccepted } from "./terms-versions";
 import type { Env } from "./types";
 
@@ -38,8 +42,8 @@ export const DRAFT_MODEL = "anthropic/claude-haiku-5.5";
 export const DRAFT_TRIES = 3;
 /** One call may take this long, all of them together this long (the work runs
  *  in waitUntil, which ends 30 seconds after the answer) */
-const CALL_MS = 12_000;
-const ALL_MS = 22_000;
+const CALL_MS = 15_000;
+const ALL_MS = 24_000;
 export const DRAFT_IDLE_DAYS = 30;
 export const DRAFT_TRASH_DAYS = 7;
 const SWEEP_PER_RUN = 25;
@@ -57,6 +61,7 @@ const SEEDS = [
 ];
 
 export function draftPrompt(): string {
+  const does = Object.entries(DO).map(([id, t]) => `"${id}" (${t})`).join(", ");
   const themes = Object.entries(DRAFT_THEMES).map(([id, t]) => `"${id}" (${t.fits})`).join(", ");
   return `You write the short texts for the first draft of a small business's website.
 
@@ -72,15 +77,19 @@ Answer {"refuse": true} when the business:
 - can't be made out at all: random letters, a test, a question to you, or no business in it.
 An ordinary business that merely sounds odd or small is fine.
 
-Otherwise answer {"lang", "name", "headline", "subline", "points", "button", "signup", "theme"}:
+Otherwise answer {"lang", "name", "headline", "subline", "points", "button", "signup", "theme", "icon", "week"}:
 - lang: "en", "nl", "pt-br", "es", "fr" or "de": the language the line is written in, or "language" from the message when that is unclear or not one of these. Write every text in it, as a native speaker would, with that language's own capitals (Dutch, Spanish, French and Portuguese headlines have a capital only at the start).
 - name: the business's name if the line gives one, else a short, plain one that you make up. At most ${DRAFT_MAX.name} characters, no slogan.
-- headline: what the customer gets, concrete, at most ${DRAFT_MAX.headline} characters. No "Welcome to".
+- headline: what the customer gets, concrete and short, at most ${DRAFT_MAX.headline} characters. No "Welcome to".
 - subline: who it is for and how it works, one or two sentences, at most ${DRAFT_MAX.subline} characters.
-- points: exactly three {"title", "text"}: what it does for the customer, title at most ${DRAFT_MAX.title} characters, text one sentence of at most ${DRAFT_MAX.text}.
+- points: exactly three {"title", "text", "icon"}: what it does for the customer, title at most ${DRAFT_MAX.title} characters, text one sentence of at most ${DRAFT_MAX.text}, icon a picture from the list below that fits it. Three different ones.
 - button: what you get by clicking, at most ${DRAFT_MAX.button} characters. The form only takes an email address.
 - signup: the line above the form that asks for an email address, at most ${DRAFT_MAX.signup} characters. For a new business: to hear when it opens. For an existing one: to get in touch.
 - theme: one of ${themes}.
+- icon: the large picture: the one from the list below that shows best what the business is about.
+- week: three things the founder asks their own AI assistant to do in the first week, after the website, in the best order for this business: {"do", "title", "message"}. do: three different ones of ${does}. title: what they have then, at most ${WEEK_MAX.title} characters. message: what the founder says to their assistant, one sentence of at most ${WEEK_MAX.message} characters, in the founder's own voice ("Write...", "my..."), concrete for this business. It asks for that one thing only.
+
+Pictures: ${Object.keys(DRAFT_ICONS).join(", ")}.
 
 Every text is plain text: no HTML, markdown, links, web or email addresses, emoji or quotes around it. No digits anywhere, unless they are in the business's own name in the line.
 The visitor hasn't told you more than the line. So don't write anything you can't know: no prices, discounts, "free", numbers, years, opening times, delivery times, reviews, customers, results, awards, certificates, guarantees, or words like "best", "trusted" or "certified". Don't name a place the line doesn't name. Say plainly what it is.`;
@@ -101,7 +110,7 @@ export function gatewayModel(env: Env, doFetch: typeof fetch = fetch): DraftMode
   const cfg = frontierConfig(env);
   if (!cfg) return null;
   return async (system, user, ms) => {
-    const inputs = { messages: [{ role: "system" as const, content: system }, { role: "user" as const, content: user }], max_tokens: 2048 };
+    const inputs = { messages: [{ role: "system" as const, content: system }, { role: "user" as const, content: user }], max_tokens: 4096 };
     const signal = AbortSignal.timeout(ms);
     const late = new Promise<never>((_, no) => signal.addEventListener("abort", () => no(new Error("too slow"))));
     const { out } = await Promise.race([
@@ -164,7 +173,7 @@ export async function makeDraft(env: Env, user: DraftUser, answer: Onboarding, o
     }
     // Their own agent may have made the company meanwhile (draftForCreate)
     const id = crypto.randomUUID();
-    const mine = await env.DB.prepare(`UPDATE start_draft SET state = 'building', company_id = ?2, lang = ?3, updated_at = ?4 WHERE user_id = ?1 AND state = 'making' RETURNING user_id`).bind(user.id, id, text.lang, iso()).first();
+    const mine = await env.DB.prepare(`UPDATE start_draft SET state = 'building', company_id = ?2, lang = ?3, updated_at = ?4, week = ?5 WHERE user_id = ?1 AND state = 'making' RETURNING user_id`).bind(user.id, id, text.lang, iso(), text.week ? JSON.stringify(text.week) : null).first();
     if (!mine) return "dropped";
     at = "building";
     const line = answer.method === "surprise" ? undefined : answer.text;

@@ -241,14 +241,14 @@ const planHTML = (s: Strings, plan: StartPlan | null) =>
   plan?.steps.length ? `<section class="plan"><h2>${esc(plan.title)}</h2><ol>${plan.steps.slice(0, PLAN_STEPS).map((x) => `<li>${esc(x.title)}${copyBox(s, x.message, { say: true })}</li>`).join("")}</ol></section>` : "";
 
 /** /start/done: connected; the first message, in the AI where a link can
- *  carry it. message: the draft's own (it can hold the company's name, so
- *  it is only copied, never put in a link). */
+ *  carry it. message: instead of the flow's own (start-first-week.ts: our own
+ *  fixed text too, nothing of the visitor's, so it may go in the link). */
 export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; plan?: StartPlan | null; draft?: string }): string {
   const s = stringsOf(v.lang);
   const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
   const own = fill(o.grow ? s.done.firstGrow : s.done.firstNew, vars);
   const title = fill(s.done.title, vars);
-  const open = o.guide?.ref === "claude" ? `https://claude.ai/new${o.message ? "" : `?q=${encodeURIComponent(own)}`}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
+  const open = o.guide?.ref === "claude" ? `https://claude.ai/new?q=${encodeURIComponent(o.message ?? own)}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
   const note = o.guide?.ref === "claude" ? s.done.claudeNote : o.guide?.ref === "chatgpt" ? s.done.chatgptNote : "";
   const plan = planHTML(s, o.plan ?? null);
   return shell(

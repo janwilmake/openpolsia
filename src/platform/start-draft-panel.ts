@@ -6,6 +6,8 @@ import { type Brand } from "./brand";
 import { draftSeen, readyDraft, startDraft } from "./start-draft";
 import { draftOf, idleDraft } from "./start-draft-state";
 import { draftLang, type DraftLang } from "./start-draft-page";
+import { firstMessage, firstWeek, storedWeek, type DraftWeek, type FirstWeek } from "./start-first-week";
+import { hasNoCompany, pendingOnboarding } from "./onboarding";
 import { escapeHtml, type Env } from "./types";
 
 export const START_DRAFT_PATH = "/api/start/draft";
@@ -22,8 +24,6 @@ interface Words {
   look: string;
   open: string;
   title: string;
-  /** The first message to their AI. {brand} */
-  message: string;
   /** Under the button that gives the answer. [terms] and [privacy] are links */
   agree: string;
 }
@@ -31,62 +31,56 @@ interface Words {
 const WORDS: Record<DraftLang, Words> = {
   en: {
     making: "Making a first draft of your website…",
-    connect: "A first draft, written by AI. Connect your AI to change it and put it live.",
-    done: "A first draft, written by AI. Ask your AI to change it and put it live.",
+    connect: "A first draft, written by AI. Connect your own AI and it builds the real one.",
+    done: "A first draft, written by AI. Your own AI builds the real one.",
     look: "Your draft website is ready: have a look",
     open: "Open",
     title: "Your draft website",
-    message: "Go on with my company on {brand}: make the draft website better, show it to me, then put it live.",
     agree: "By continuing, you agree to the [terms:Terms] and the [privacy:Privacy policy], and confirm you are 18 or older."
   },
   nl: {
     making: "We maken een eerste opzet van je website…",
-    connect: "Een eerste opzet, geschreven door AI. Koppel je AI om hem aan te passen en live te zetten.",
-    done: "Een eerste opzet, geschreven door AI. Vraag je AI om hem aan te passen en live te zetten.",
+    connect: "Een eerste opzet, geschreven door AI. Koppel je eigen AI, die bouwt de echte.",
+    done: "Een eerste opzet, geschreven door AI. Je eigen AI bouwt de echte.",
     look: "De eerste opzet van je website is klaar: kijk maar",
     open: "Openen",
     title: "De eerste opzet van je website",
-    message: "Ga verder met mijn bedrijf op {brand}: maak de eerste opzet van de website beter, laat hem zien en zet hem daarna live.",
     agree: "Als je doorgaat, ga je akkoord met de [terms:voorwaarden] en het [privacy:privacybeleid] en bevestig je dat je 18 jaar of ouder bent."
   },
   "pt-br": {
     making: "Criando um primeiro rascunho do seu site…",
-    connect: "Um primeiro rascunho, escrito por IA. Conecte sua IA para mudar o site e colocar no ar.",
-    done: "Um primeiro rascunho, escrito por IA. Peça à sua IA para mudar o site e colocar no ar.",
+    connect: "Um primeiro rascunho, escrito por IA. Conecte a sua própria IA e ela cria o site de verdade.",
+    done: "Um primeiro rascunho, escrito por IA. A sua própria IA cria o site de verdade.",
     look: "O rascunho do seu site está pronto: dê uma olhada",
     open: "Abrir",
     title: "O rascunho do seu site",
-    message: "Continue com a minha empresa no {brand}: melhore o rascunho do site, me mostre e depois coloque no ar.",
     agree: "Ao continuar, você concorda com os [terms:Termos] e a [privacy:Política de privacidade] e confirma que tem 18 anos ou mais."
   },
   es: {
     making: "Creando un primer borrador de tu web…",
-    connect: "Un primer borrador, escrito por IA. Conecta tu IA para cambiarlo y publicarlo.",
-    done: "Un primer borrador, escrito por IA. Pide a tu IA que lo cambie y lo publique.",
+    connect: "Un primer borrador, escrito por IA. Conecta tu propia IA y ella hace la web de verdad.",
+    done: "Un primer borrador, escrito por IA. Tu propia IA hace la web de verdad.",
     look: "El borrador de tu web está listo: échale un vistazo",
     open: "Abrir",
     title: "El borrador de tu web",
-    message: "Sigue con mi empresa en {brand}: mejora el borrador de la web, enséñamelo y después publícalo.",
     agree: "Al continuar, aceptas los [terms:Términos] y la [privacy:Política de privacidad] y confirmas que tienes 18 años o más."
   },
   fr: {
     making: "Nous préparons une première version de votre site…",
-    connect: "Une première version, écrite par une IA. Connectez votre IA pour la modifier et la mettre en ligne.",
-    done: "Une première version, écrite par une IA. Demandez à votre IA de la modifier et de la mettre en ligne.",
+    connect: "Une première version, écrite par une IA. Connectez votre propre IA : elle crée le vrai site.",
+    done: "Une première version, écrite par une IA. Votre propre IA crée le vrai site.",
     look: "La première version de votre site est prête : jetez un œil",
     open: "Ouvrir",
     title: "La première version de votre site",
-    message: "Continue avec mon entreprise sur {brand} : améliore la première version du site, montre-la-moi, puis mets-la en ligne.",
     agree: "En continuant, vous acceptez les [terms:Conditions] et la [privacy:Politique de confidentialité] et confirmez avoir 18 ans ou plus."
   },
   de: {
     making: "Wir machen einen ersten Entwurf deiner Website…",
-    connect: "Ein erster Entwurf, von einer KI geschrieben. Verbinde deine KI, um ihn zu ändern und live zu stellen.",
-    done: "Ein erster Entwurf, von einer KI geschrieben. Bitte deine KI, ihn zu ändern und live zu stellen.",
+    connect: "Ein erster Entwurf, von einer KI geschrieben. Verbinde deine eigene KI, sie baut die richtige.",
+    done: "Ein erster Entwurf, von einer KI geschrieben. Deine eigene KI baut die richtige.",
     look: "Der Entwurf deiner Website ist fertig: schau ihn dir an",
     open: "Öffnen",
     title: "Der Entwurf deiner Website",
-    message: "Mach mit meiner Firma auf {brand} weiter: verbessere den Entwurf der Website, zeig ihn mir und stell ihn danach live.",
     agree: "Wenn du weitermachst, stimmst du den [terms:Nutzungsbedingungen] und der [privacy:Datenschutzerklärung] zu und bestätigst, dass du mindestens 18 Jahre alt bist."
   }
 };
@@ -143,15 +137,32 @@ export async function handleStartDraft(env: Env, url: URL, userId: string | null
   return json({ state: "ready", html: readyHTML(ready.previewUrl, step, flow?.lang ?? "en") });
 }
 
+/** Where someone is, for their first message and first week: with a draft
+ *  nobody changed yet, or without a company. null: they're past it. */
+export async function firstWeekOf(env: Pick<Env, "DB">, userId: string, o: { lang: string; brand: Brand }): Promise<(FirstWeek & { week: DraftWeek[] | null }) | null> {
+  const draft = await draftOf(env.DB, userId);
+  const at = { lang: draftLang(o.lang), brand: o.brand };
+  if (draft?.state === "ready" && draft.company_id && (await idleDraft(env.DB, draft.company_id))) return { ...at, method: draft.method, draft: true, week: storedWeek(draft.week) };
+  if (!(await hasNoCompany(env.DB, userId))) return null;
+  return { ...at, method: (await pendingOnboarding(env.DB, userId))?.method ?? draft?.method, draft: false, week: null };
+}
+
 /** The start flow's hooks (start-hooks.ts). */
 export const startDraftHooks = {
   start: (env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: { id: string; email: string; name: string }, answer: Parameters<typeof startDraft>[3], o: { lang: string; brand: Brand }) => startDraft(env, ctx, user, answer, o),
   panel: (env: Env, userId: string, o: { lang: string; brand: Brand; nonce: string; step: Step }) => panel(env, userId, o),
-  /** While nobody changed the draft yet; after that the flow's own message */
+  /** The first message, and the first week: until something was built (after
+   *  that the flow's own, without a plan) */
   async firstMessage(env: Env, userId: string, o: { lang: string; brand: Brand }): Promise<string | null> {
-    const draft = await draftOf(env.DB, userId);
-    if (draft?.state !== "ready" || !draft.company_id || !(await idleDraft(env.DB, draft.company_id))) return null;
-    return draftWords(o.lang).message.replace("{brand}", o.brand.name);
+    const at = await firstWeekOf(env, userId, o);
+    return at && firstMessage(at);
+  },
+  async plan(env: Env, userId: string, o: { lang: string; brand: Brand }): Promise<{ title: string; steps: { title: string; message: string }[] } | null> {
+    const at = await firstWeekOf(env, userId, o);
+    if (!at) return null;
+    // The first step is the message above it on the page
+    const week = firstWeek(at);
+    return { ...week, steps: week.steps.slice(1) };
   },
   agree: (o: { lang: string; brand: Brand }) => agreeLine(o.lang)
 };

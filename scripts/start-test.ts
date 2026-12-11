@@ -415,7 +415,7 @@ await test("connected: only your own connection counts, by that AI or made after
   assert.deepEqual(await status("claude"), { connected: true });
   const done = await b.go("/start");
   assert.equal(done.path, "/start/done");
-  assert.ok(done.html.includes("Use OpenPolsia to start my company.") && done.html.includes("https://claude.ai/new?q=Use%20OpenPolsia%20to%20start%20my%20company."));
+  assert.ok(done.html.includes("Use OpenPolsia to start my company. Build a complete website for my idea") && done.html.includes("https://claude.ai/new?q=Use%20OpenPolsia%20to%20start%20my%20company.%20Build"));
   assert.ok(!done.html.includes("Kayaks"));
   // Another AI: waits for its own connection
   await b.post("/start/ai", { ai: "cursor" });
@@ -477,7 +477,7 @@ await test("with a draft website (start-draft.ts): the terms under the button; t
     assert.equal(page.path, "/start/connect/claude");
     assert.match(page.html, /<iframe class="sd-page" src="https:\/\/site--preview-abc--bread\.openpolsia\.app" sandbox=""/);
     grant("dora@example.com", "Claude");
-    assert.match((await b.go("/start/done")).html, /Go on with my company on OpenPolsia: make the draft website better/);
+    assert.match((await b.go("/start/done")).html, /Use OpenPolsia to build my business\. My draft website is there: turn it into a complete website/);
   } finally {
     delete env.COMPANY_DO;
   }

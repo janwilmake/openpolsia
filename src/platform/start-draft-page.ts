@@ -4,12 +4,16 @@
 // text, checked against the rules below and escaped. A field that breaks a
 // rule fails the whole answer (start-draft.ts asks again, at most twice).
 //
-// The page is one file with inline CSS, no script and nothing from other
-// sites, after skills/start-my-business/landing-page.md, so the founder's
+// It is a teaser: it should make someone want the real one, which their own AI
+// builds. The pictures are outline drawings the model picks by name
+// (start-draft-icons.ts). The page is one file with inline CSS, no script and
+// nothing from other sites, after skills/start-my-business/landing-page.md, so the founder's
 // agent can carry on with it. Its form posts to /signup (static-signups.ts):
 // in the preview those are test sign-ups, kept apart from the live list.
 // Where our Turnstile widget is on, the form has it, or the live page's
 // sign-ups would be refused.
+import { iconSVG, isDraftIcon, type DraftIcon } from "./start-draft-icons";
+import { readWeek, type DraftWeek } from "./start-first-week";
 import { escapeHtml } from "./types";
 
 export const DRAFT_LANGS = ["en", "nl", "pt-br", "es", "fr", "de"] as const;
@@ -63,13 +67,13 @@ export const DRAFT_THEMES = {
     fits: "writers, coaches, consultants, courses",
     bg: "#ffffff", ink: "#16181d", muted: "#565b66", band: "#f4f4f1", accent: "#1f3a5f", onAccent: "#ffffff", deep: "#16181d", onDeep: "#f6f6f3",
     display: SERIF, weight: 500, radius: "2px",
-    css: `header{border-bottom:1px solid #16181d}.points{display:block}.points li{display:grid;grid-template-columns:1fr 1.6fr;gap:.4rem 2rem;border-top:1px solid #c9cbd0;border-radius:0;background:none;padding:1.4rem 0}.points li::before{display:none}.art{border-radius:0}.art i:nth-child(1){inset:0 0 0 58%;background:#1f3a5f}.art i:nth-child(2){inset:64% 42% 0 0;background:#c8b68a}`
+    css: `header{border-bottom:1px solid #16181d}.points{display:block}.points li{display:grid;grid-template-columns:1fr 1.6fr;gap:.4rem 2rem;border-top:1px solid #c9cbd0;border-radius:0;background:none;padding:1.4rem 0}.points li{grid-template-columns:3.1rem 1fr 1.6fr;align-items:center}.points li span{margin:0}.points p{margin:0}.art{border-radius:0}.art i:nth-child(1){inset:0 0 0 72%;background:#1f3a5f}.art i:nth-child(2){inset:72% 28% 0 0;background:#c8b68a}`
   },
   bold: {
     fits: "apps, technology, gadgets, sport, nightlife",
     bg: "#0e1014", ink: "#f5f6f8", muted: "#a9afbb", band: "#181b22", accent: "#d6ff3f", onAccent: "#11140a", deep: "#d6ff3f", onDeep: "#11140a",
     display: SANS, weight: 800, radius: "10px",
-    css: `h1{letter-spacing:-.035em}.art{border-radius:24px}.art i:nth-child(1){inset:-20% -20% auto 30%;aspect-ratio:1;border-radius:50%;background:#d6ff3f}.art i:nth-child(2){inset:auto 45% -25% -15%;aspect-ratio:1;border-radius:50%;background:#5b6cff}.join .btn{background:#11140a;color:#f5f6f8}`
+    css: `h1{letter-spacing:-.035em}.art{border-radius:24px}.art i:nth-child(1){inset:-20% -20% auto 30%;aspect-ratio:1;border-radius:50%;background:#d6ff3f}.art i:nth-child(2){inset:auto 45% -25% -15%;aspect-ratio:1;border-radius:50%;background:#5b6cff}.art .big{color:#f5f6f8}.join .btn{background:#11140a;color:#f5f6f8}`
   },
   fresh: {
     fits: "services for businesses, software, cleaning, health, finance help",
@@ -87,7 +91,7 @@ export const DRAFT_THEMES = {
     fits: "wellbeing, nature, home, travel, crafts, beauty",
     bg: "#f6f5f0", ink: "#26302a", muted: "#58645b", band: "#e6e9df", accent: "#4a6146", onAccent: "#ffffff", deep: "#2f3f33", onDeep: "#f3f5ec",
     display: SERIF, weight: 500, radius: "999px",
-    css: `.hero .wrap{grid-template-columns:1fr;text-align:center;justify-items:center}.hero .lead{margin-inline:auto}.art{width:100%;aspect-ratio:21/8;border-radius:32px}.art i:nth-child(1){inset:34% -10% -60% 30%;border-radius:50%;background:#8fa586}.art i:nth-child(2){inset:48% 40% -70% -15%;border-radius:50%;background:#4a6146;opacity:.8}.points li{border-radius:24px}`
+    css: `.hero .wrap{grid-template-columns:1fr;text-align:center;justify-items:center}.hero .lead{margin-inline:auto}.art{width:100%;aspect-ratio:21/8;border-radius:32px}.art .big{inset:8% 34%}.art .tag{width:9%;padding:2.2%}.art .one{top:16%;right:22%}.art .two{bottom:16%;left:22%}.art i:nth-child(1){inset:34% -10% -60% 30%;border-radius:50%;background:#8fa586}.art i:nth-child(2){inset:48% 40% -70% -15%;border-radius:50%;background:#4a6146;opacity:.8}.points li{border-radius:24px}`
   }
 } satisfies Record<string, DraftTheme>;
 export type DraftThemeId = keyof typeof DRAFT_THEMES;
@@ -100,15 +104,21 @@ export interface DraftText {
   name: string;
   headline: string;
   subline: string;
-  points: { title: string; text: string }[];
+  /** The large picture: what the business is about */
+  icon: DraftIcon;
+  points: { title: string; text: string; icon: DraftIcon }[];
   button: string;
   signup: string;
   theme: DraftThemeId;
+  /** The steps after the first message (start-first-week.ts); null: the plain ones */
+  week: DraftWeek[] | null;
 }
 
 /** The longest each field may be (characters). */
-export const DRAFT_MAX = { name: 32, headline: 90, subline: 200, title: 48, text: 150, button: 32, signup: 130 } as const;
-const FIELDS = ["lang", "name", "headline", "subline", "points", "button", "signup", "theme"];
+export const DRAFT_MAX = { name: 32, headline: 64, subline: 200, title: 48, text: 150, button: 32, signup: 130 } as const;
+const FIELDS = ["lang", "name", "headline", "subline", "points", "button", "signup", "theme", "icon", "week"];
+/** A picture we don't have (the only field that isn't worth asking again for) */
+const icon = (v: unknown, or: DraftIcon): DraftIcon => (isDraftIcon(v) ? v : or);
 
 /** Control, direction and zero-width characters */
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
@@ -171,14 +181,14 @@ export function readDraftAnswer(raw: string, line: string): DraftAnswer {
   if (!Array.isArray(o.points) || o.points.length !== 3) return { error: "points: three" };
   const points: DraftText["points"] = [];
   for (const p of o.points as Record<string, unknown>[]) {
-    if (!p || typeof p !== "object" || Object.keys(p).some((k) => k !== "title" && k !== "text")) return { error: "points: title and text" };
+    if (!p || typeof p !== "object" || Object.keys(p).some((k) => k !== "title" && k !== "text" && k !== "icon")) return { error: "points: title, text and icon" };
     const title = plain(p.title, DRAFT_MAX.title, known);
     if (typeof title !== "string") return { error: `points: ${title.error}` };
     const body = plain(p.text, DRAFT_MAX.text, known);
     if (typeof body !== "string") return { error: `points: ${body.error}` };
-    points.push({ title, text: body });
+    points.push({ title, text: body, icon: icon(p.icon, "check") });
   }
-  return { draft: { lang: o.lang as DraftLang, name, headline: out.headline, subline: out.subline, points, button: out.button, signup: out.signup, theme: o.theme as DraftThemeId } };
+  return { draft: { lang: o.lang as DraftLang, name, headline: out.headline, subline: out.subline, points, button: out.button, signup: out.signup, theme: o.theme as DraftThemeId, icon: icon(o.icon, "sparkles"), week: readWeek(o.week, (v, max) => plain(v, max, known)) } };
 }
 
 // ---------- The page ----------
@@ -190,7 +200,10 @@ export function draftPageHTML(d: DraftText, o: { turnstile?: string | null } = {
   const w = WORDS[d.lang];
   const e = escapeHtml;
   const key = o.turnstile && /^[A-Za-z0-9_-]{1,80}$/.test(o.turnstile) ? o.turnstile : null;
-  const initial = e([...d.name.replace(/[^\p{L}\p{N}]/gu, "")][0]?.toUpperCase() ?? "");
+  // Two small pictures beside the large one, not the same again
+  const tags = d.points.map((p) => p.icon).filter((x, i, all) => x !== d.icon && all.indexOf(x) === i).slice(0, 2).map((x, i) => `<span class="tag ${i ? "two" : "one"}">${iconSVG(x)}</span>`).join("");
+  // A long headline a size down: three lines or so, not six
+  const size = d.headline.length > 44 ? "clamp(2.1rem, 4.5vw, 3.3rem)" : "clamp(2.4rem, 5.6vw, 4.2rem)";
   return `<!doctype html>
 <html lang="${w.html}">
 <head>
@@ -216,19 +229,25 @@ header .wrap { display: flex; gap: 1rem; align-items: center; justify-content: s
 .btn:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgb(0 0 0 / .18); }
 header .btn { padding: .6rem 1.1rem; font-size: .92rem; }
 h1, h2, h3 { font-family: var(--display); font-weight: ${t.weight}; line-height: 1.1; margin: 0; overflow-wrap: break-word; text-wrap: balance; }
-h1 { font-size: clamp(2.3rem, 5.6vw, 4.1rem); }
+h1 { font-size: ${size}; }
 h2 { font-size: clamp(1.7rem, 3.6vw, 2.6rem); }
 h3 { font-size: 1.25rem; line-height: 1.25; }
 .lead { font-size: 1.2rem; color: var(--muted); max-width: 36rem; margin: 1.25rem 0 2rem; text-wrap: pretty; }
 .hero .wrap { display: grid; gap: 3rem; grid-template-columns: 1.25fr 1fr; align-items: center; padding-block: clamp(2.5rem, 7vw, 5.5rem); }
 .art { position: relative; overflow: hidden; aspect-ratio: 1 / 1; background: var(--band); }
 .art i { position: absolute; display: block; }
-.art b { position: absolute; inset: 0; display: grid; place-items: center; font: ${t.weight} clamp(7rem, 16vw, 13rem)/1 var(--display); color: var(--ink); }
+.art span { position: absolute; display: grid; }
+.art svg { width: 100%; height: 100%; }
+.art .big { inset: 19%; color: var(--ink); }
+.art .big svg { stroke-width: 1.15; }
+.art .tag { width: 23%; aspect-ratio: 1; padding: 5.5%; border-radius: 50%; background: var(--bg); color: var(--accent); box-shadow: 0 10px 30px rgb(0 0 0 / .14); }
+.art .one { top: 9%; right: 8%; }
+.art .two { bottom: 8%; left: 8%; }
 .band { background: var(--band); }
 .band .wrap { padding-block: clamp(2.5rem, 6vw, 4.5rem); }
 .points { display: grid; gap: 1.25rem; grid-template-columns: repeat(3, 1fr); list-style: none; padding: 0; margin: 0; }
 .points li { background: var(--bg); border-radius: min(var(--radius), 22px); padding: 1.6rem; }
-.points li::before { content: ""; display: block; width: 2.2rem; height: .35rem; border-radius: 9px; background: var(--accent); margin-bottom: 1.1rem; }
+.points span { display: grid; width: 3.1rem; height: 3.1rem; padding: .7rem; border-radius: min(var(--radius), 18px); background: var(--accent); color: var(--on-accent); margin-bottom: 1.1rem; }
 .points p { margin: .5rem 0 0; color: var(--muted); }
 .join { background: var(--deep); color: var(--on-deep); }
 .join .wrap { display: grid; gap: 1.75rem; justify-items: center; text-align: center; padding-block: clamp(3rem, 8vw, 5.5rem); }
@@ -240,9 +259,10 @@ footer { color: var(--muted); font-size: .9rem; padding-block: 1.6rem; }
 ${t.css}
 @media (max-width: 760px) {
   .hero .wrap { grid-template-columns: 1fr; gap: 2.25rem; }
-  .art { aspect-ratio: 16 / 10; }
-  .art b { font-size: 7rem; }
-  .points, .points li { grid-template-columns: 1fr; }
+  .art { aspect-ratio: 4 / 3; }
+  .art .big { inset: 14% 22%; }
+  .art .tag { width: 18%; padding: 4.4%; }
+  .points, .points li { grid-template-columns: 1fr !important; }
   header .btn { display: none; }
   form .btn { flex: 1 1 100%; }
 }
@@ -265,11 +285,11 @@ ${t.css}
     <p class="lead">${e(d.subline)}</p>
     <a class="btn" href="#join">${e(d.button)}</a>
   </div>
-  <div class="art" aria-hidden="true"><i></i><i></i><b>${initial}</b></div>
+  <div class="art" aria-hidden="true"><i></i><i></i><span class="big">${iconSVG(d.icon)}</span>${tags}</div>
 </div></section>
 <section class="band"><div class="wrap">
   <ul class="points">
-${d.points.map((p) => `    <li><h3>${e(p.title)}</h3><p>${e(p.text)}</p></li>`).join("\n")}
+${d.points.map((p) => `    <li><span>${iconSVG(p.icon)}</span><h3>${e(p.title)}</h3><p>${e(p.text)}</p></li>`).join("\n")}
   </ul>
 </div></section>
 <section class="join" id="join"><div class="wrap">

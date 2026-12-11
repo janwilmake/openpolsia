@@ -6,6 +6,7 @@
 --   ready | failed | refused (an idea we make no draft for) | dropped (their
 --   own agent made the company first) | deleted (never used, cleaned up)
 -- tries: model calls for this user, at most three. cost_usd: theirs.
+-- week: what to ask their AI after the website, JSON (start-first-week.ts).
 -- seen_at: the founder last looked at it in the start flow.
 -- used_at: the first change their agent (or they) made in the company; a
 --   company with a ready draft and no used_at isn't an active company.
@@ -16,6 +17,7 @@ CREATE TABLE IF NOT EXISTS start_draft (
   company_id TEXT,
   state TEXT NOT NULL,
   method TEXT NOT NULL,
+  week TEXT,
   lang TEXT NOT NULL DEFAULT 'en',
   tries INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL NOT NULL DEFAULT 0,

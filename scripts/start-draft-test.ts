@@ -16,6 +16,8 @@ import { DAILY_CAPS } from "../src/platform/caps";
 import { pendingOnboarding, saveOnboarding } from "../src/platform/onboarding";
 import { DRAFT_MODEL, draftInput, draftPrompt, draftSeen, gatewayModel, makeDraft, readyDraft, startDraft, sweepDrafts, type DraftModel } from "../src/platform/start-draft";
 import { DRAFT_LANGS, DRAFT_MAX, DRAFT_THEMES, DRAFT_THEME_IDS, draftPageHTML, readDraftAnswer } from "../src/platform/start-draft-page";
+import { DRAFT_ICONS } from "../src/platform/start-draft-icons";
+import { firstWeek } from "../src/platform/start-first-week";
 import { agreeLine, draftWords, handleStartDraft, startDraftHooks } from "../src/platform/start-draft-panel";
 import { draftForCreate, draftOf, draftStep, draftUsed, idleDraft, notIdleDraft } from "../src/platform/start-draft-state";
 import { sendWeeklyNudges } from "../src/platform/weekly-review";
@@ -87,13 +89,18 @@ const GOOD = {
   headline: "Fresh sourdough at your door",
   subline: "For people in Ghent who want real bread without the queue. Pick your loaf, we bring it round.",
   points: [
-    { title: "Baked the same morning", text: "Your bread comes out of the oven the day you eat it." },
-    { title: "Delivered by bike", text: "We bring it to your door before work." },
-    { title: "Skip a week", text: "Away for a while? Pause it with one message." }
+    { title: "Baked the same morning", text: "Your bread comes out of the oven the day you eat it.", icon: "croissant" },
+    { title: "Delivered by bike", text: "We bring it to your door before work.", icon: "bike" },
+    { title: "Skip a week", text: "Away for a while? Pause it with one message.", icon: "calendar" }
   ],
   button: "Tell me when it opens",
   signup: "Leave your email and hear from us when we start.",
-  theme: "warm"
+  theme: "warm",
+  icon: "wheat",
+  week: [
+    { do: "people", title: "Your first ten streets", message: "Find offices in Ghent that want bread in the morning and write each a short message I can send." },
+    { do: "booking", title: "A page to pick a delivery day", message: "Make a page where customers pick the day their bread comes." }
+  ]
 };
 const says = (...answers: (string | object | Error)[]) => {
   const asked: { system: string; user: string }[] = [];
@@ -151,7 +158,7 @@ await test("the model's answer: fixed fields only, each plain text within its le
   bad({ headline: 7 }, /not text/);
   bad({ headline: "..." }, /no words/);
   bad({ points: GOOD.points.slice(0, 2) }, /three/);
-  bad({ points: [...GOOD.points.slice(0, 2), { title: "a", text: "b", link: "c" }] }, /title and text/);
+  bad({ points: [...GOOD.points.slice(0, 2), { title: "a", text: "b", link: "c" }] }, /title, text and icon/);
   bad({ theme: "constructor" }, /theme/);
   bad({ lang: "it" }, /lang/);
   for (const raw of ["", "no", "[]", "{", "null", "{}".repeat(9000)]) assert.ok("error" in readDraftAnswer(raw, ""), raw.slice(0, 9));
@@ -415,8 +422,8 @@ await test("the panel: waits without an error, then the preview in a frame that 
   await go(u, idea(), says(GOOD).model);
   const big = (await hook("connect"))!;
   assert.match(big.html, /<iframe class="sd-page" src="https:\/\/site--preview-[^"]+" sandbox="" referrerpolicy="no-referrer"/);
-  assert.match(big.html, /Connect your AI to change it and put it live\./);
-  assert.match((await hook("done", "nl"))!.html, /Vraag je AI om hem aan te passen/);
+  assert.match(big.html, /Connect your own AI and it builds the real one\./);
+  assert.match((await hook("done", "nl"))!.html, /Je eigen AI bouwt de echte/);
   const small = (await hook("ai"))!.html;
   assert.ok(!small.includes("<iframe") && small.includes("have a look"));
   assert.ok(q(`SELECT seen_at FROM start_draft WHERE user_id = ?`, u.id)[0].seen_at);
@@ -427,6 +434,48 @@ await test("the panel: waits without an error, then the preview in a frame that 
   // The company handed over or deleted: no longer theirs to see
   main.prepare(`UPDATE "company" SET user_id = ? WHERE user_id = ?`).run(person().id, u.id);
   assert.equal(await hook("connect"), null);
+});
+
+await test("the pictures: ours only, by name; an unknown one is replaced, not asked again", () => {
+  const r = readDraftAnswer(JSON.stringify({ ...GOOD, icon: "constructor", points: GOOD.points.map((p, i) => ({ ...p, icon: i ? p.icon : "<svg>" })) }), "bread");
+  assert.ok("draft" in r && r.draft.icon === "sparkles" && r.draft.points[0].icon === "check");
+  const html = draftPageHTML(r.draft);
+  assert.equal(html.match(/<svg /g)!.length, 6, "the large one, two small ones, one per point");
+  for (const [k, v] of Object.entries(DRAFT_ICONS)) assert.match(v, /^(<(path|circle|rect|line|polyline|polygon|ellipse)( [a-z0-9]+="[^"<>]*")+\/>)+$/, k);
+});
+
+await test("the first week: the model's steps checked like its other texts, else the plain ones; the first message holds nothing of the visitor's", async () => {
+  const week = (w: unknown) => {
+    const r = readDraftAnswer(JSON.stringify({ ...GOOD, week: w }), "bread");
+    return "draft" in r ? r.draft.week : r;
+  };
+  assert.deepEqual(week(GOOD.week), GOOD.week);
+  const step = GOOD.week[0];
+  for (const wrong of [undefined, "x", [], [step], [step, step], [step, { ...GOOD.week[1], do: "domain" }], [step, { ...GOOD.week[1], do: "constructor" }], [step, { ...GOOD.week[1], message: "Go to evil.example now" }], [step, { ...GOOD.week[1], title: "Earn $500" }], [step, { ...GOOD.week[1], message: "x".repeat(201) }], [...GOOD.week, { ...step, do: "post" }, { ...step, do: "page" }]]) assert.equal(week(wrong), null, JSON.stringify(wrong));
+  // With a draft: the model's two, for the page's plan (the website is the message above it)
+  const u = person();
+  await go(u, idea("bread for Ghent"), says(GOOD).model);
+  const o = { lang: "en" as const, brand: firmkit };
+  assert.deepEqual(await startDraftHooks.plan(env(), u.id, o), {
+    title: "Your first week",
+    steps: [{ title: GOOD.week[0].title, message: "On Firmkit: " + GOOD.week[0].message }, { title: GOOD.week[1].title + " (needs a saved card)", message: "On Firmkit: " + GOOD.week[1].message }]
+  });
+  // Without one: plain steps, and the message for what they chose
+  const seen = new Set<string>();
+  for (const method of ["idea", "existing", "surprise"] as const) {
+    const p = person();
+    await saveOnboarding(DB, p.id, { method, ...(method === "surprise" ? {} : { text: "zebra farm" }), at: new Date().toISOString() } as any);
+    const plan = await startDraftHooks.plan(env(), p.id, o);
+    assert.equal(plan!.steps.length, 3);
+    seen.add((await startDraftHooks.firstMessage(env(), p.id, o))!);
+    for (const draft of [true, false]) for (const lang of DRAFT_LANGS) {
+      const w = firstWeek({ method, draft, lang, brand: firmkit });
+      assert.doesNotMatch(JSON.stringify(w), /zebra|\{brand|undefined|OpenPolsia/);
+      assert.ok(w.steps[0].message.includes("Firmkit") && w.steps[0].message.length < 330, lang);
+      seen.add(w.steps[0].message);
+    }
+  }
+  assert.equal(seen.size, 36, "one per method, with and without a draft, in six languages");
 });
 
 await test("the first message and the terms line, in every language", async () => {
@@ -443,6 +492,7 @@ await test("the first message and the terms line, in every language", async () =
   }
   await draftUsed(DB, q(`SELECT id FROM "company" WHERE user_id = ?`, u.id)[0].id, false);
   assert.equal(await startDraftHooks.firstMessage(env(), u.id, { lang: "en", brand: firmkit }), null, "changed already: the flow's own message");
+  assert.equal(await startDraftHooks.plan(env(), u.id, { lang: "en", brand: firmkit }), null);
 });
 
 // ---------- Nobody came back ----------
