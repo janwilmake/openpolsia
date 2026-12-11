@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS stripe_shared_company (
   account_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   confirmed_at TEXT NOT NULL,
+  -- The sentence they ticked, as the page showed it
+  confirmed_text TEXT,
   ended_at TEXT
 );
 

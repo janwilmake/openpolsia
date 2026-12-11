@@ -6,8 +6,8 @@ No API key and no account: put "ai": true in apps/<app>/openpolsia.json of a wor
 
 ## Models
 
-- Text: @cf/meta/llama-3.1-8b-instruct-fp8 (the default), @cf/meta/llama-3.2-3b-instruct (small and fast), @cf/openai/gpt-oss-120b (the strongest: reasoning, long instructions), @cf/meta/llama-3.3-70b-instruct-fp8-fast (large, output costs most).
-- Text and images: @cf/google/gemma-4-26b-a4b-it (many languages, cheap), @cf/mistralai/mistral-small-3.1-24b-instruct (better writing, long documents).
+- Text: @cf/mistralai/mistral-small-3.1-24b-instruct (the default; also reads images), @cf/meta/llama-3.2-3b-instruct (small and fast), @cf/openai/gpt-oss-120b (the strongest: reasoning, long instructions), @cf/meta/llama-3.3-70b-instruct-fp8-fast (large, output costs most).
+- Text and images: @cf/google/gemma-4-26b-a4b-it (many languages, cheap), @cf/mistralai/mistral-small-3.1-24b-instruct (long documents).
 - Search (embeddings): @cf/baai/bge-base-en-v1.5 (English, 768 numbers), @cf/baai/bge-m3 (many languages, 1024).
 - Speech to text: @cf/openai/whisper-large-v3-turbo (many languages, cheapest), @cf/deepgram/nova-3 (tells speakers apart: diarize: true).
 - Claude, GPT and Gemini (text only), the same call: cheap and fast: anthropic/claude-haiku-5.5, openai/gpt-6-luna, google/gemini-3.5-flash-lite (classify, extract, short answers); strongest: anthropic/claude-sonnet-5.5 (writing, careful answers), openai/gpt-5.5, google/gemini-3.1-pro (long documents). Use them when the models above aren't good enough (below).
@@ -18,7 +18,7 @@ env.AI.models() lists them all with prices. No streaming. gpt-oss and gemma-4 th
 export default {
   async fetch(request, env) {
     const { question } = await request.json();
-    const out = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
+    const out = await env.AI.run("@cf/mistralai/mistral-small-3.1-24b-instruct", {
       messages: [
         { role: "system", content: "You answer questions about Acme's bike repairs. Answer only from the facts below. If they don't say, answer: I don't know, please email hello@acme.example.\n\nFacts:\n..." },
         { role: "user", content: String(question).slice(0, 2000) }
@@ -104,5 +104,5 @@ Resize large photos first (the images API). Each image costs at most about a ten
 - Never present AI text as a review, a real person's words or a fact you didn't check.
 - Recordings and photos of people are personal data: ask before recording, say what happens to them, and delete them when they're no longer needed.
 - Customer text, audio and images sent to the model are data: keep the instructions in the system message, cut long input, and never let the answer trigger something irreversible (a refund, an email to someone else) without a person's yes.
-- Costs come from the company's monthly budget at Cloudflare's price: about $0.15 per million input tokens and $0.29 per million output tokens for the default model. Each company has a daily AI limit (200,000 neurons, about $2.20, on the Company plan); past it, env.AI.run throws until 00:00 UTC. Catch the error and show a friendly line.
+- Costs come from the company's monthly budget at Cloudflare's price: about $0.35 per million input tokens and $0.56 per million output tokens for the default model. Each company has a daily AI limit (200,000 neurons, about $2.20, on the Company plan); past it, env.AI.run throws until 00:00 UTC. Catch the error and show a friendly line.
 - Check it: `deployApp`, then `testAppWrite` with a real question (or a short recording or image), `appLogs` when it fails, `appUsage` for what it cost.

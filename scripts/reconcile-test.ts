@@ -756,6 +756,29 @@ await test("run: a company DO that fails once is tried again at the end of the r
   }
 });
 
+await test("run: one company's hundreds of thousands of objects (far more pages a day than 40) don't fail the run for every company; objects without a name are tied by D1, a page at a time", async () => {
+  // 300 objects of 3 rows each on pages of 4: as 250,000 on pages of 5,000
+  const many: FakeObject[] = Array.from({ length: 300 }, (_, i) => ({
+    objectId: "b" + String(i).padStart(4, "0"),
+    name: i % 2 ? `${C1}:shop:production:Room:r${i}` : "",
+    days: { "2026-12-06": { rowsWritten: 10, inv: { http: 1, jsrpc: 2, alarm: 1 } } }
+  }));
+  const gqlServer = await fakeGraphQL({ objects: [...scenario(), ...many], ns: "ns-apphost" });
+  const t = await runSetup();
+  try {
+    for (const o of many) if (!o.name) t.db.prepare("INSERT INTO app_host_object (object_id, company_id, app, app_key, env, cls, name, created_at) VALUES (?, ?, 'shop', 'shop', 'production', 'Room', 'r', 'x')").run(o.objectId, C1);
+    const r = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint, retryMs: [] }), sink: t.sink, now: NOW, pageSize: 4 }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.objects, 304);
+    assert.equal(r.unmapped!.objects, 2);
+    const m = t.asked[C1][0].settled.find((d: any) => d.day === "2026-12-06").m;
+    assert.deepEqual(m, { rows_read: 1e6, do_requests: 3 + 300 * 4, rows_written: 3000 });
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
 await test("run: GraphQL 503s are tried again; the storage query failing doesn't fail the run; old rows are pruned after 90 days", async () => {
   const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost", storage: [{ day: "2026-12-09", bytes: 1e9 }] });
   const t = await runSetup();
