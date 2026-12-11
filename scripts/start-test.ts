@@ -137,8 +137,11 @@ for (const k of ["log", "error"] as const) {
   };
 }
 
-/** A browser: its cookies, its user agent, what it was redirected to */
+/** A browser: its cookies, its user agent, its address (sign-in emails are
+ *  limited per address), what it was redirected to */
+let browsers = 0;
 class Browser {
+  ip = `203.0.113.${++browsers}`;
   jar = new Map<string, string>();
   seen: string[] = [];
   constructor(
@@ -147,7 +150,7 @@ class Browser {
   ) {}
   async req(path: string, init: RequestInit & { headers?: Record<string, string> } = {}): Promise<Response> {
     const url = new URL(path, this.origin);
-    const headers: Record<string, string> = { "user-agent": this.ua, accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": "203.0.113.9", ...init.headers };
+    const headers: Record<string, string> = { "user-agent": this.ua, accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": this.ip, ...init.headers };
     if (this.jar.size) headers.cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
     this.seen.push(url.pathname + url.search);
     const res = await worker.fetch(new Request(url, { redirect: "manual", ...init, headers }), env, ctx);
