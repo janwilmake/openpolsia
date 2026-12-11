@@ -25,7 +25,7 @@ import { accountSecretsFor } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
 import { sendPlatformEmail } from "../email/mail";
 import { moneyText } from "./money";
-import { accountStatus, getAccount, platformCall, StripeApiError } from "./stripe-connect";
+import { accountStatus, getAccount, platformCall, StripeApiError, type StripeAccountRow } from "./stripe-connect";
 import { isSharing, sharedRead } from "./stripe-sharing";
 
 /** The most one company sells through its owner's account, in total (euro
@@ -95,6 +95,16 @@ export async function onlyItsOwner(db: D1Database, sql: any, companyId: string):
 }
 
 /** The owner said "sold by X, not for a client": the company shares from
+/** Its own live account is the company's way to get paid, also while Stripe
+ *  paused it (its payments and refunds are there). One still being verified
+ *  isn't yet for a company that sells through the founder's account. */
+const ownWay = (own: StripeAccountRow | null, sharing: boolean): boolean =>
+  !!own &&
+  !!(own.charges_enabled || own.created_for_email || own.onboarding_for_email || own.onboarded_by_email || (own.details_submitted && !sharing) || own.disabled_reason?.startsWith("rejected"));
+
+/** What the owner ticks on a company's first link; stored with the confirm. */
+export const confirmText = (companyName: string, seller: string): string => `${companyName} is mine: ${seller} sells it, not a client.`;
+
  *  now on. One statement with every condition, so an invite accepted at the
  *  same moment can't slip by (and the triggers stop one after it). false:
  *  something doesn't hold. */
@@ -110,8 +120,8 @@ export async function startSharing(db: D1Database, o: { companyId: string; userI
          AND NOT EXISTS (SELECT 1 FROM agent_trial WHERE company_id = ?1)
          AND NOT EXISTS (SELECT 1 FROM stripe_setup_link WHERE company_id = ?1)
          AND NOT EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?1 AND mode = 'live'
-           AND (charges_enabled = 1 OR created_for_email IS NOT NULL OR onboarding_for_email IS NOT NULL OR onboarded_by_email IS NOT NULL))
-       ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, confirmed_at = excluded.confirmed_at, ended_at = NULL
+           AND (charges_enabled = 1 OR details_submitted = 1 OR created_for_email IS NOT NULL OR onboarding_for_email IS NOT NULL OR onboarded_by_email IS NOT NULL))
+       ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, confirmed_at = excluded.confirmed_at, confirmed_text = excluded.confirmed_text, ended_at = NULL
          WHERE stripe_shared_company.ended_at IS NOT NULL`
     )
     .bind(o.companyId, o.userId, o.accountId, new Date(now).toISOString(), now)
@@ -475,7 +485,7 @@ export async function sharedRequest(env: Env, sql: any, companyId: string, r: { 
   }
   const own = await getAccount(db, companyId, "live");
   // Its own account, or one for a client (theirs, done or not)
-  if (own?.charges_enabled || own?.created_for_email || own?.onboarding_for_email || own?.onboarded_by_email || !sharedOn(env)) return null;
+  if (!sharedOn(env) || ownWay(own, await isSharing(db, companyId))) return null;
   const acct = await ownerAccountFor(db, companyId);
   if (!acct || !(await onlyItsOwner(db, sql, companyId))) return null;
   if (id) return { error: "No such payment link." };
@@ -536,7 +546,7 @@ export async function sharedView(env: Env, sql: any, companyId: string): Promise
   const sharing = await isSharing(env.DB, companyId);
   const acct = await ownerAccountFor(env.DB, companyId);
   if (!acct) return null;
-  if (!sharing && (!sharedOn(env) || !(await onlyItsOwner(env.DB, sql, companyId)))) return links.length ? { sharing, text: "", links: links.map(linkView) } : null;
+  if (!sharing && (!sharedOn(env) || ownWay(await getAccount(env.DB, companyId, "live"), false) || !(await onlyItsOwner(env.DB, sql, companyId)))) return links.length ? { sharing, text: "", links: links.map(linkView) } : null;
   const left = Math.max(0, SHARED_LIMIT_CENTS - (await usedCents(env.DB, companyId)));
   const text = !acct.charges_enabled
     ? "paused by Stripe on the founder's own account: it may need details (connect.stripe.com/express_login)"
