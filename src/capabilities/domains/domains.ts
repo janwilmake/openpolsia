@@ -397,12 +397,23 @@ export async function renewalFallback(env: Env, row: Pick<CustomDomainRow, "acti
 /** A hostname Cloudflare marked "moved" (its DNS stopped pointing at us,
  *  e.g. while the domain's DNS moved) is never checked again by Cloudflare
  *  on its own: once it points to us again it is asked to check now, so it
- *  serves again without the founder removing and adding it. Returns
+ *  serves again without the founder removing and adding it. At most once
+ *  per MOVED_RECHECK_MS per isolate and MOVED_RECHECKS_PER_DAY per hostname
+ *  (the domain page polls; public DNS can show our addresses while
+ *  Cloudflare still disagrees). An active certificate keeps its method;
+ *  otherwise HTTP (it points to us, so HTTP validation works). Returns
  *  Cloudflare's fresh answer when it asked. */
+const MOVED_RECHECK_MS = 10 * 60_000;
+const MOVED_RECHECKS_PER_DAY = 48;
+const movedAsked = new Map<string, number>();
 export async function movedBack(env: Env, row: Pick<CustomDomainRow, "hostname">, h: CfCustomHostname): Promise<CfCustomHostname | null> {
   if (h.status !== "moved") return null;
+  if (Date.now() - (movedAsked.get(row.hostname) || 0) < MOVED_RECHECK_MS) return null;
   if (!(await pointsToUs(row.hostname))) return null;
-  const r = await patchCustomHostname(env, h.id, h.ssl?.method === "txt" ? "txt" : "http");
+  movedAsked.set(row.hostname, Date.now());
+  if (movedAsked.size > 2000) movedAsked.clear();
+  if (!(await reserveDailyLimit(env.DB, `moved-recheck:${row.hostname}`, MOVED_RECHECKS_PER_DAY))) return null;
+  const r = await patchCustomHostname(env, h.id, h.ssl?.status === "active" && h.ssl?.method === "txt" ? "txt" : "http");
   if (!r.ok) return null;
   console.log("moved hostname points to us again: checked again,", r.result.status);
   return r.result;
