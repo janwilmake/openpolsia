@@ -121,7 +121,9 @@ Plan of 8 December 2026, changed on 11 December 2026. Decisions (Jan): everythin
 - Jan: the BV pays the price; KvK activity and trade names on the BV.
 
 **After**
-- Jan: the register for domain registration services (Cyberbeveiligingswet) and the letters to authorities, in the BV's name; close W (section 1).
+- Jan: the letters to authorities in the BV's name; close W (section 1).
+
+**The register of the Cyberbeveiligingswet** (domain resellers) doesn't wait for the letters. The duty (art. 44, 47) lies with whoever sells the domains: W until 1 February. The BV can register at [Mijn NCSC](https://www.ncsc.nl/cyberbeveiligingswet-nis2/registreren) as *vrijwillig* before that (NCSC's webinar of June 2026, on that page: voluntary registrations are allowed and can be changed later) and changes it within two weeks after 1 February. eHerkenning on the BV's KvK number with a mandate: EH2+ says the NCSC, level 3 says the [RDI](https://www.rdi.nl/onderwerpen/digitale-weerbaarheid/cyberbeveiligingswet/registratieplicht). Whether that covers W until 1 February: **unverified**, ask the NCSC.
 
 ## Code
 
