@@ -60,6 +60,6 @@ Billed to the company's monthly budget (`appUsage`), at RealtimeKit's price + 10
 
 Add a line to the privacy text (the launch skill's legal pages): calls run on Cloudflare RealtimeKit; a call is recorded, and that recording transcribed and summarized by AI, only when the host turns it on, which everyone in it sees; recordings are kept 30 days, transcripts and summaries in the company's files.
 
-A meet app whose page.js says "the notes cover the whole call" is from before 12 December 2026. Its new transcripts hold only the recording already, but its texts are wrong: copy `recording` and `recordAsk` from template.md's TEXT (translated when the site is), `deployApp`, `promoteApp` with the founder's yes. Tell the founder that transcripts and notes from before that day can hold what was said before recording began; `deleteFile` and `deleteDocuments` remove them.
+A meet app whose page.js says "the notes cover the whole call" is from before 12 December 2026. Its new transcripts hold only the recording already, but its texts are wrong: copy the bar's line and the Record question from template.md (TEXT; translated when the site is), `deployApp`, `promoteApp` with the founder's yes. Tell the founder that transcripts and notes from before that day can hold what was said before recording began; `deleteFile` and `deleteDocuments` remove them.
 
 To add or remove a host: edit `hosts` in config.js, `deployApp`, `promoteApp` with the founder's yes (a removed host is out at once). A lost laptop: `setAppEnabled` app "meet", enabled true, signOutUsers "production".
