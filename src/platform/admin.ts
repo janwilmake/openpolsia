@@ -29,6 +29,7 @@ import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { signupSources } from "./signup-source";
 import { sourceFunnel } from "./source-funnel";
+import { startFunnel } from "./start-flow";
 import { backfillTrialFunnel, trialFunnel } from "./trial-funnel";
 import { retentionReport, rollupFounderActivity } from "./retention";
 import { countryReport } from "./founder-country";
@@ -440,6 +441,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
     return json(await signupSources(env.DB, days));
+  }
+  // The start flow: landing page to first tool call, per day and per AI (?days=1..90; start-flow.ts)
+  if (path === "/admin/api/start-funnel" && method === "GET") {
+    await audit(env, actor, request);
+    const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
+    return json(await startFunnel(env.DB, days));
   }
   // The funnel per acquisition source, last 30 days (?days=1..90; source-funnel.ts)
   if (path === "/admin/api/source-funnel" && method === "GET") {

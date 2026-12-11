@@ -129,12 +129,10 @@ const check = (name, ok, detail) => {
   const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
   const agents = m.agentsPageHTML({ email, grants });
   const pages = [html, agents, m.accountPageHTML({ email }), m.companyPageHTML({ email, company })];
-  const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
   check(
-    "dashboard: Add to Claude uses the landing page's own link (new tab); with no company the Code tab hint",
-    landing.includes(m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")) &&
-      html.includes(`href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener"`) &&
-      m.dashboardHTML({ email, companies: [] }).includes("Then ask Claude in a chat or in the Code tab.")
+    "dashboard: Add to Claude (new tab); with no company Get started",
+    html.includes(`href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener"`) &&
+      m.dashboardHTML({ email, companies: [] }).includes('href="/start">Get started</a>')
   );
   check("dashboard: the company's name escaped, its live domain a link", html.includes("Acme &lt;b&gt;") && !html.includes("Acme <b>") && html.includes('href="https://www.acme.test"'));
   const companyHtml = m.companyPageHTML({ email, company });
@@ -344,7 +342,7 @@ const check = (name, ok, detail) => {
     check("company page: no Under select (the placement is set through Claude)", !m.companyPageHTML({ email, company }).includes('class="under"'));
     pages.push(m.companyPageHTML({ email, company }), treeHtml);
   }
-  check("agents: the landing page's \"Also works in\" row, the same markup", agents.includes(m.alsoWorksIn()) && m.landingHTML(landing).includes(m.alsoWorksIn()));
+  check("agents: the \"Also works in\" row", agents.includes(m.alsoWorksIn()));
   check(
     "agents: one compact row per agent, escaped, with Revoke",
     agents.includes("Claude &lt;img src=x onerror=&quot;alert(1)&quot;&gt;") && !agents.includes("<img src=x") && agents.includes('data-grant="g&quot;2"') && agents.includes("not used yet") && agents.includes("used 2026-12-05") && (agents.match(/>Revoke<\/button>/g) || []).length === 2
@@ -750,9 +748,9 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       ag.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dagencies")
   );
   check(
-    "/for/smb and /for/agencies: in every guide's menu and footer, and small links in the landing page's menu and footer",
+    "/for/smb and /for/agencies: in every guide's menu and footer, and in the landing page's footer",
     Object.values(m.GUIDE_PAGES).every((h) => ["/for/smb", "/for/agencies"].every((p) => (h.match(new RegExp(`<a (class="hide-s" )?href="${p}">`, "g")) || []).length >= 2)) &&
-      ["/for/smb", "/for/agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a class="hide-s for" href="${p}">`))
+      ["/for/smb", "/for/agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a href="${p}">`))
   );
 
   // /capabilities (compare.ts): a table per capability, OpenPolsia next to one other product, a price row in each; Add to Claude at the top and bottom
@@ -786,19 +784,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("landing page footer: /agents, /vs/polsia, /vs/diy", ['<a href="/agents">', '<a href="/vs/polsia">', '<a href="/vs/diy">'].every((a) => landing.includes(a)));
   // The landing page with its shared parts (pages/landing.ts)
   const lp = m.landingHTML(landing);
-  check("landing page: every part has its marker, none is left", ["head", "cta2", "also"].every((k) => landing.includes(`<!--lp:${k}-->`)) && !lp.includes("<!--lp:"));
-  check("landing page: the headline and the forest stay", lp.includes("<h1>Every business starts lost in a <em>forest of tools.</em></h1>") && lp.includes('id="stage"'));
-  check(
-    "landing page: Add to Claude first, then a smaller Other AI clients to /agents; the hint says chat or Code tab, with a small More info link to /features",
-    lp.indexOf('class="cta"') < lp.indexOf('class="cta2" href="/agents"') && lp.includes('Then ask Claude in a chat or in the Code tab. <a href="/features">More info</a></span>') && m.GUIDE_PAGES["/features"] && m.CAPABILITIES.every((k) => m.GUIDE_PAGES["/features"].includes(`href="${k.path}"`))
-  );
-  check("landing page: only the button and the logo row were added (no capability grid or step cards)", !lp.includes('class="caps"') && !lp.includes('class="card step"') && !lp.includes('class="sec"'));
-  const also = lp.slice(lp.indexOf('<div class="also">'), lp.indexOf("</div>", lp.indexOf('<div class="also">')));
+  check("landing page: every text filled in, the forest stays", !/<!--lp:|\{\{|\{brand\}/.test(lp) && lp.includes('id="stage"'));
+  check("landing page: one button, Get started", (lp.match(/class="cta"/g) || []).length === 1 && lp.includes('<a class="cta" href="/start">Get started</a>') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
+  const also = m.alsoWorksIn();
   const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
   const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);
-  check("landing page: Also works in, client pages and +N to /agents", alsoLinks.length >= 6 && alsoLinks.slice(0, -1).every((h) => m.CLIENT_GUIDES.some((g) => g.path === h)) && alsoLinks.at(-1) === "/agents" && plus === m.CLIENT_GUIDES.length - alsoLinks.length, alsoLinks.join(", ") + " +" + plus);
+  check("Also works in: client pages and +N to /agents", alsoLinks.length >= 6 && alsoLinks.slice(0, -1).every((h) => m.CLIENT_GUIDES.some((g) => g.path === h)) && alsoLinks.at(-1) === "/agents" && plus === m.CLIENT_GUIDES.length - alsoLinks.length, alsoLinks.join(", ") + " +" + plus);
   const lpScripts = [...lp.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
-  let lpParses = lpScripts.length >= 2;
+  let lpParses = lpScripts.length >= 1;
   for (const js of lpScripts) {
     try {
       new Function(js);
@@ -815,7 +808,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((x) => x[1]);
   check("sitemap.xml: a <loc> per page, all on the brand's own host", xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>') && locs.length === m.SITE_PATHS.length && locs.every((l) => l.startsWith("https://firmkit.cc/")) && locs.includes("https://firmkit.cc/claude"));
   const robots = m.robotsTxt("https://openpolsia.com");
-  check("robots.txt: allows the site, keeps out dashboard and API, names the sitemap", /^User-agent: \*$/m.test(robots) && robots.includes("Disallow: /dashboard") && robots.includes("Disallow: /api/") && robots.includes("Sitemap: https://openpolsia.com/sitemap.xml") && !/^Disallow: \/$/m.test(robots));
+  check("robots.txt: allows the site, keeps out dashboard and API, names the sitemap", /^User-agent: \*$/m.test(robots) && robots.includes("Disallow: /dashboard") && robots.includes("Disallow: /api/") && robots.includes("Disallow: /start") && robots.includes("Sitemap: https://openpolsia.com/sitemap.xml") && !/^Disallow: \/$/m.test(robots));
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
