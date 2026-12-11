@@ -1074,13 +1074,14 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     }
   }
   const stored = former ? null : await env.DB.prepare(
-    "INSERT INTO stripe_event (id, company_id, mode, type, payload, received_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+    "INSERT INTO stripe_event (id, company_id, mode, type, payload, fanned_out, received_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
   )
-    .bind(event.id, company.company_id, mode, event.type.slice(0, 100), payload, new Date().toISOString())
+    .bind(event.id, company.company_id, mode, event.type.slice(0, 100), payload, owner ? 1 : 0, new Date().toISOString())
     .run();
   // Seen before (Stripe sends again when an answer was lost): done already
   if (stored?.meta?.changes) {
-    // (Apps take nothing from the founder's own account)
+    if (soldRef) waitUntil(closeSoldOut(env, company.company_id, soldRef).catch((e) => console.log("stripe sold-out link not switched off", String(e).slice(0, 200))));
+    // (Apps take nothing from the founder's own account: its events are stored as sent)
     if (!owner) waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
     // Live refunds and disputes: the founder hears about every one
     if (mode === "live" && PAYMENT_ALERT_EVENTS.includes(event.type)) {
