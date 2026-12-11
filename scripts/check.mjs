@@ -46,6 +46,7 @@ const TESTS = {
   "client-work": ["client-work-test"], // the client-work skill's templates (login, CMS, review box, proposals, portal), deployed and run
   domains: ["domain-flow-test", "domain-hosts-test"], // real DNS, so it needs internet; domain-hosts-test: several hostnames on one app (also alone)
   "domain-hosts": ["domain-hosts-test"], // several hostnames on one app environment: GET and POST on each through the real worker, the main address for links, primary, removal, the move tool, another company's hostname, migration 0110 (Cloudflare faked)
+  "domain-proxy": ["domain-proxy-test"], // connected hostnames behind Cloudflare's proxy: our own zones set to DNS only, no wrong emails or release, the DNS copy (Cloudflare, DNS and Resend mocked)
   "domain-sales": ["domain-sales-test"], // domains bought here: Cloudflare's Registrar API, Stripe, Resend and DNS mocked
   catchall: ["catchall-test"], // the catch-all (every subdomain to one app): the edge forward's signature, ownership, the route and * record (Cloudflare mocked), routing through the real worker, removal, the tools and the page
   "dns-move": ["dns-move-test"], // Use Firmkit DNS: the zone made, the public records copied, the nameservers, activation by the cron, takeover only with the TXT proof (Cloudflare and DNS-over-HTTPS mocked)
