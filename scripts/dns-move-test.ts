@@ -308,6 +308,9 @@ await test("refused before anything is made: DNSSEC on (a DS record), records pr
   dns.delete("example.com|AAAA");
   const ok: any = await startDnsMove(env, "c1", "example.com");
   assert.equal(ok.ok, true, ok.error);
+  // ... as a CNAME to it: an A record to Cloudflare's address in a Cloudflare zone is Error 1000
+  assert.ok(recs("example.com").includes("CNAME example.com fallback.openpolsia.com"), recs("example.com").join("\n"));
+  assert.ok(!recs("example.com").some((x) => x.includes("104.18.0.1")));
   publicDns();
 });
 
