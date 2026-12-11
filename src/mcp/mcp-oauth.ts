@@ -724,18 +724,52 @@ export const EVAL_TOKEN_TTL_MS = 3 * 3600_000;
  *  deleting the eval company revokes it too (revokeEvalGrants). */
 export async function issueEvalToken(db: D1Database, userId: string, companyId: string, issuer: string): Promise<string> {
   await revokeEvalGrants(db, companyId, userId);
+  return issueBoundToken(db, { userId, companyId, issuer, clientId: EVAL_CLIENT_ID, name: "Eval runner", prefix: "opev_", ttlMs: EVAL_TOKEN_TTL_MS });
+}
+
+/** A grant on one company, with one access token and no refresh */
+async function issueBoundToken(db: D1Database, o: { userId: string; companyId: string; issuer: string; clientId: string; name: string; prefix: string; ttlMs: number }): Promise<string> {
   const grantId = crypto.randomUUID();
-  const token = randomToken("opev_");
+  const token = randomToken(o.prefix);
   const now = Date.now();
   await db.batch([
     db
       .prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`)
-      .bind(grantId, userId, companyId, MCP_SCOPE, EVAL_CLIENT_ID, "Eval runner", new Date(now).toISOString()),
+      .bind(grantId, o.userId, o.companyId, MCP_SCOPE, o.clientId, o.name, new Date(now).toISOString()),
     db
       .prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`)
-      .bind(await hashOf(token), grantId, EVAL_CLIENT_ID, resourceOf(issuer), now + EVAL_TOKEN_TTL_MS, now)
+      .bind(await hashOf(token), grantId, o.clientId, resourceOf(o.issuer), now + o.ttlMs, now)
   ]);
   return token;
+}
+
+/** The connection Jan's Claude builds one company with (start-build.ts):
+ *  bound to it like an eval run's, and buildRefuses (mcp-account.ts) keeps
+ *  it from what reaches further. It ends with Ready, Remove Jan, the
+ *  company, or after this long */
+export const BUILD_CLIENT_ID = "jan-builds";
+export const BUILD_TOKEN_TTL_MS = 3 * 86400_000;
+export const isBuildGrant = (grant: { client_id: string }) => grant.client_id === BUILD_CLIENT_ID;
+/** Works only on grant.company_id, which never changes */
+export const isBoundGrant = (grant: { client_id: string }) => isEvalGrant(grant) || isBuildGrant(grant);
+
+/** The caller checks that this user is in the company. One at a time */
+export async function issueBuildToken(db: D1Database, userId: string, companyId: string, issuer: string): Promise<string> {
+  await revokeBuildGrants(db, companyId);
+  return issueBoundToken(db, { userId, companyId, issuer, clientId: BUILD_CLIENT_ID, name: "Jan's Claude", prefix: "opjb_", ttlMs: BUILD_TOKEN_TTL_MS });
+}
+export async function revokeBuildGrants(db: D1Database, companyId: string): Promise<void> {
+  const { results } = await db.prepare(`SELECT id FROM mcp_grant WHERE client_id = ? AND company_id = ? AND revoked_at IS NULL`).bind(BUILD_CLIENT_ID, companyId).all<{ id: string }>();
+  for (const g of results ?? []) await revokeGrant(db, g.id);
+}
+
+/** Jan was removed from a company ("Remove Jan", the members tool): the
+ *  connection ends. The apps' previews have no sign-in, only an address Jan
+ *  knows: they get new ones */
+export async function endBuilderAccess(env: Pick<Env, "DB" | "COMPANY_DO">, companyId: string): Promise<void> {
+  await revokeBuildGrants(env.DB, companyId).catch((e) => console.error("builder connection not revoked", companyId, String(e).slice(0, 120)));
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { renewPreviewAddresses(): Promise<number> };
+  await stub.renewPreviewAddresses().catch((e) => console.error("preview addresses not renewed", companyId, String(e).slice(0, 120)));
 }
 
 /** The eval grants that work on this company, and with `userId` also that

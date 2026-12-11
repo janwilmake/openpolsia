@@ -342,8 +342,10 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
            AND (w.last_nudge_at IS NULL OR w.last_nudge_at <= ?5)
            AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = c.user_id)
            AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)
-           -- Not while Jan builds in it (start-build.ts)
-           AND NOT EXISTS (SELECT 1 FROM company_member m JOIN "user" b ON b.id = m.user_id WHERE m.company_id = c.id AND b.email = ?8)
+           -- Not while Jan builds its first version (start-build.ts WAITING)
+           AND NOT (EXISTS (SELECT 1 FROM company_member m JOIN "user" b ON b.id = m.user_id WHERE m.company_id = c.id AND b.email = ?8)
+             AND EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = c.id AND a.action = 'start.build')
+             AND NOT EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = c.id AND a.action = 'start.ready'))
            AND u.email NOT LIKE '%@trial.invalid'
            AND (
              (${connected}

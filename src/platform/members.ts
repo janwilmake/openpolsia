@@ -55,7 +55,7 @@ export const isInviteRole = (v: unknown): v is InviteRole => v === "owner" || is
 
 /** The account Jan joins companies with to build their first version
  *  (start-build.ts), and the dashboard's button that removes it */
-export const BUILDER_EMAIL = "jan-builds@firmkit.cc";
+export const BUILDER_EMAIL = "jan@firmkit.ai";
 export const REMOVE_BUILDER_PATH = "/api/builder/remove";
 
 /** People besides the owner, members and open invites together, on a free

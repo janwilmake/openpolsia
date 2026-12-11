@@ -47,10 +47,11 @@
 // error, and the instructions and plan answers point to the pricing page.
 import { reserveDailyLimit } from "../platform/caps";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
-import { EVAL_CLIENT_ID, grantForAccessToken, isEvalGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { EVAL_CLIENT_ID, grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
+  buildRefuses,
   SESSION_HEADER,
   actingAs,
   accountTools,
@@ -574,7 +575,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // host's brand; a ChatGPT connection's without the hidden ones
       const all = [...accountTools(chatgpt), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
-      const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all;
+      const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all.filter((t) => !buildRefuses(grant, t.name));
       return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
     }
     case "tools/call": {
@@ -622,8 +623,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           callArgs = rest;
           if (ref !== undefined && ref !== null) {
             named = await findCompany(env.DB, grant.user_id, ref);
-            // An eval run's grant: only its own eval company (isEvalGrant)
-            if (named && isEvalGrant(grant) && named.id !== grant.company_id) named = null;
+            // A bound grant: only its own company (isBoundGrant)
+            if (named && isBoundGrant(grant) && named.id !== grant.company_id) named = null;
             if (!named) (refused = notFound(ref)), (badRef = true);
           }
         }
@@ -631,9 +632,11 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         // goes to that one, and nowhere when it isn't one of the caller's
         if (name === "members" && args.company !== undefined && args.company !== null) {
           named = await findCompany(env.DB, grant.user_id, args.company);
+          if (named && isBoundGrant(grant) && named.id !== grant.company_id) named = null;
           if (!named) badRef = true;
         }
         const target = companyTool ? (named ?? state.company) : state.company;
+        if (!refused && buildRefuses(grant, name)) refused = { content: [{ type: "text", text: JSON.stringify({ error: "Not with this connection: it only builds this one company." }) }], isError: true };
         // The company this chat worked on is gone (deleted, handed over, or
         // the founder left it): a change without a company argument isn't
         // made on another company unasked, in any chat that meant it, until

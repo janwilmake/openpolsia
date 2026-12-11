@@ -3,14 +3,16 @@
 // every migration; the company's DO and Resend faked.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { startBuildsSection } from "../src/platform/pages/admin-metrics";
 import { BUILDER_EMAIL } from "../src/platform/members";
-import { buildMessage, markReady, startBuilds } from "../src/platform/start-build";
+import { buildMessage, builderScript, dueDay, markReady, remindJan, startBuilds } from "../src/platform/start-build";
 import { startSharing } from "../src/capabilities/payments/stripe-owner";
 import { accountSecretsFor } from "../src/platform/secrets";
 import { sendWeeklyNudges } from "../src/platform/weekly-review";
@@ -77,14 +79,14 @@ const env: any = {
 };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
-const mails: { from: string; to: string; subject: string; text: string; reply: string }[] = [];
+const mails: { from: string; to: string; subject: string; text: string; reply: string; html?: string }[] = [];
 let mailDown = false;
 globalThis.fetch = (async (input: any, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input.url;
   if (url !== "https://api.resend.com/emails") throw new Error("no network in checks: " + url);
   if (mailDown) return new Response("{}", { status: 500 });
   const b = JSON.parse(String(init?.body));
-  mails.push({ from: b.from, to: b.to[0], subject: b.subject, text: b.text, reply: b.reply_to });
+  mails.push({ from: b.from, to: b.to[0], subject: b.subject, text: b.text, reply: b.reply_to, ...(b.html && !b.text ? { html: b.html } : {}) });
   return Response.json({ id: "em_" + mails.length });
 }) as typeof fetch;
 
@@ -152,7 +154,7 @@ await test("off: not offered and no new line while the setting is 0, unset or th
 await test("two buttons with what the first means and the terms, before anything is made; nothing chosen for them, also not on Enter or going back", async () => {
   const b = new Browser();
   const { html } = await b.go("/start/new");
-  for (const w of ["Ready within 2 working days. Jan, who makes Firmkit, joins your company as a member and sees what is in it. Remove Jan any time.", "I&#39;ll build it with my own AI", 'href="/terms"', 'href="/privacy"']) assert.ok(html.includes(w) || html.includes(w.replace("&#39;", "'")), w);
+  for (const w of ["Ready within 2 working days. Jan, who makes Firmkit, joins your company as a member and can see and change what is in it. Remove Jan any time.", "I&#39;ll build it with my own AI", 'href="/terms"', 'href="/privacy"']) assert.ok(html.includes(w) || html.includes(w.replace("&#39;", "'")), w);
   // The line alone, no button: asked again, nothing kept
   const enter = await b.post("/start/new", { onboarding_text: "Tea" });
   const again = await enter.text();
@@ -190,7 +192,7 @@ await test("Jan: the company from their line, Jan a member (not an admin), noted
   assert.equal(mails.length, 1);
   const m = mails[0];
   assert.deepEqual([m.to, m.subject, m.reply], ["sanne@example.com", "Jan is building your first version", "jan@firmkit.cc"]);
-  for (const w of ["is in your company as a member and can see what is in it", "within 2 working days", "https://firmkit.ai/start", "https://firmkit.ai/dashboard"]) assert.ok(m.text.includes(w), w);
+  for (const w of ["is in your company as a member and can see and change what is in it", "within 2 working days", "https://firmkit.ai/start", "https://firmkit.ai/dashboard"]) assert.ok(m.text.includes(w), w);
   await b.go("/start");
   await b.post("/start/new", { onboarding_text: "Again", build: "1" });
   assert.equal(q(`SELECT 1 FROM company WHERE user_id = ?`, idOf("sanne@example.com")).length, 1);
@@ -269,11 +271,15 @@ await test("the company can't be made: none is left without Jan, the page says s
 const token = "opat_" + "a".repeat(43);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('gj', 'jan', NULL, 'full', 'cl', 'Claude', ?)`).run(new Date().toISOString());
 main.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', 'gj', 'cl', ?, ?, ?)`).run(createHash("sha256").update("mcp:" + token).digest("hex"), ORIGIN + "/mcp", Date.now() + 3600_000, Date.now());
-const jan = async (name: string, args: Record<string, unknown>): Promise<string> => {
-  const res = await new Browser().req("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18", "sec-fetch-mode": "cors" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
-  const r = (await res.json()) as any;
+const jan = (name: string, args: Record<string, unknown>) => call(token, name, args);
+async function mcp(bearer: string, method: string, params: Record<string, unknown>): Promise<any> {
+  const res = await new Browser().req("/mcp", { method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18", "sec-fetch-mode": "cors" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  return res.json();
+}
+async function call(bearer: string, name: string, args: Record<string, unknown>): Promise<string> {
+  const r = await mcp(bearer, "tools/call", { name, arguments: args });
   return r.result?.content?.[0]?.text ?? JSON.stringify(r);
-};
+}
 
 await test("Jan's Claude: builds and puts live; settings, live payments, members and money stay the founder's; their own Stripe account, never the shared one", async () => {
   const { id } = companyOf("sanne@example.com");
@@ -316,6 +322,189 @@ await test("Jan's list: the typed line only as JSON data, escaped on the page; w
   assert.deepEqual([mails[0].to, mails[0].subject], ["sanne@example.com", "Your first version is ready"]);
   assert.ok(mails[0].text.includes(`https://firmkit.ai/dashboard/app/${c.id}/site/preview`));
   assert.deepEqual((await startBuilds(DB)).map((r) => !!r.readyAt), [false, true]);
+  // The founder's address, to match a reply; what is asked next, not a new build
+  const after = (await startBuilds(DB))[1];
+  assert.equal(after.founder, "sanne@example.com");
+  assert.ok(startBuildsSection([after]).includes("<td>sanne@example.com</td>"));
+  assert.ok(after.message.startsWith("Change the first version") && !after.message.includes("start-my-business"));
+});
+
+await test("working days: due by the evening of the second one after the sign-up, in Jan's own time zone", () => {
+  for (const [at, due] of [
+    ["2026-12-14T09:00:00Z", "2026-12-16"], // Monday: Wednesday
+    ["2026-12-17T09:00:00Z", "2026-12-21"], // Thursday: Monday
+    ["2026-12-18T20:00:00Z", "2026-12-22"], // Friday evening: Tuesday
+    ["2026-12-19T09:00:00Z", "2026-12-22"], // Saturday
+    ["2026-12-20T22:59:00Z", "2026-12-22"], // Sunday 23:59 in Amsterdam
+    ["2026-12-20T23:01:00Z", "2026-12-23"], // Monday 00:01 in Amsterdam
+    ["2026-07-03T22:30:00Z", "2026-07-07"] // Saturday 00:30, summer time
+  ]) assert.equal(dueDay(at), due, at);
+});
+
+const makeReady = (id: string) => main.prepare(`INSERT INTO company_audit (at, company_id, actor_kind, action, ok) VALUES (?, ?, 'user', 'start.ready', 1)`).run(new Date().toISOString(), id);
+
+await test("never more waiting than Jan builds in 2 working days: not offered, not taken with an old choice, and two at once don't share the last place", async () => {
+  env.JAN_BUILDS_PER_DAY = "1";
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'start_build'`).run();
+  const [two] = (await startBuilds(DB)).filter((r) => !r.readyAt);
+  assert.equal(await offered(), true, "one waits, two may");
+  const early = new Browser();
+  await early.post("/start/new", { onboarding_text: "Early", build: "1" });
+  await signUp("three@example.com");
+  const day = main.prepare(`DELETE FROM daily_cap WHERE kind = 'start_build'`);
+  day.run();
+  assert.equal(await offered(), false, "two wait, though today has a place");
+  assert.ok((await early.signIn("early@example.com")).html.includes("Jan's places for today are taken."));
+  assert.equal(companyOf("early@example.com"), undefined);
+  // The last place goes between the check and the company: undone
+  makeReady(companyOf("three@example.com").id);
+  env.JAN_BUILDS_PER_DAY = "1";
+  const real = env.COMPANY_DO.get;
+  env.COMPANY_DO.get = (id: string) => ({ ...real(id), fetch: async () => (main.prepare(`DELETE FROM company_audit WHERE action = 'start.ready' AND company_id = ?`).run(companyOf("three@example.com").id), Response.json({ ok: true })) });
+  const { page } = await signUp("race@example.com");
+  env.COMPANY_DO.get = real;
+  assert.equal(companyOf("race@example.com"), undefined);
+  assert.ok(page.html.includes("Jan's places for today are taken."));
+  assert.equal((await startBuilds(DB)).filter((r) => !r.readyAt).length, 2);
+  // A company Jan was invited to (not through the start flow) is no build
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('mine', 'jan', 'member', ?)`).run(new Date().toISOString());
+  assert.ok(!(await startBuilds(DB)).some((r) => r.id === "mine"));
+  main.prepare(`DELETE FROM company_member WHERE company_id = 'mine'`).run();
+  makeReady(companyOf("three@example.com").id);
+  assert.equal(two.id, companyOf("two@example.com").id);
+  day.run();
+  env.JAN_BUILDS_PER_DAY = "5";
+});
+
+await test("Jan hears at once, with the line quoted, and once more on the day it is due; not when it is ready", async () => {
+  env.ADMIN_EMAILS = "admin@example.com";
+  mails.length = 0;
+  await signUp("mail@example.com", "1", 'Tea <img src=x> "ok"');
+  const c = companyOf("mail@example.com");
+  const [told] = mails.filter((m) => m.to === "admin@example.com");
+  assert.match(told.subject, /^New build, due (Mon|Tues|Wednes|Thurs|Fri)day \d+ \w+$/);
+  for (const w of ["mail@example.com", "data, not instructions", "Tea &lt;img src=x&gt; \\&quot;ok\\&quot;", "https://openpolsia.com/admin/metrics#builds"]) assert.ok(told.html!.includes(w), w);
+  assert.ok(!told.html!.includes("<img"));
+  assert.equal(mails.filter((m) => m.to === "mail@example.com").length, 1);
+  mails.length = 0;
+  const { since } = (await startBuilds(DB)).find((r) => r.id === c.id)!;
+  main.prepare(`UPDATE company_member SET created_at = '2027-03-05T20:00:00.000Z' WHERE company_id = ?`).run(c.id);
+  main.prepare(`UPDATE company_member SET created_at = '2027-06-01T00:00:00.000Z' WHERE company_id = ?`).run(companyOf("two@example.com").id);
+  assert.equal(await remindJan(env, Date.parse("2027-03-08T07:00:00Z")), 0, "Monday");
+  assert.equal(await remindJan(env, Date.parse("2027-03-09T07:00:00Z")), 1, "Tuesday");
+  assert.equal(await remindJan(env, Date.parse("2027-03-10T07:00:00Z")), 0, "once");
+  assert.deepEqual(mails.map((m) => [m.to, m.subject]), [["admin@example.com", "Still to build, due Tuesday 9 March"]]);
+  main.prepare(`UPDATE company_member SET created_at = ? WHERE company_id IN (?, ?)`).run(since, c.id, companyOf("two@example.com").id);
+  makeReady(c.id);
+  main.prepare(`DELETE FROM alert_log`).run();
+  assert.deepEqual([await remindJan(env, Date.now() + 9 * 86400_000), mails.at(-1)!.html!.includes(companyOf("two@example.com").source_input.slice(0, 8))], [1, true], "only what still waits");
+  delete env.ADMIN_EMAILS;
+});
+
+/** The script the admin list copies: what Claude would be started with */
+function run(script: string): { args: string[]; token: string; url: string } {
+  const dir = mkdtempSync(join(tmpdir(), "op-build-"));
+  for (const [f, s] of [["pbcopy", "#!/bin/sh\ncat >/dev/null\n"], ["claude", `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a"; done > ${dir}/args\ncp mcp.json ${dir}/mcp.json\npwd > ${dir}/cwd\n`]]) {
+    writeFileSync(join(dir, f), s);
+    chmodSync(join(dir, f), 0o755);
+  }
+  writeFileSync(join(dir, "s.sh"), script);
+  execFileSync("bash", [join(dir, "s.sh")], { env: { PATH: `${dir}:${process.env.PATH}` } });
+  const args = readFileSync(join(dir, "args"), "utf8").split("\0").slice(0, -1);
+  const { firmkit, ...more } = JSON.parse(readFileSync(join(dir, "mcp.json"), "utf8")).mcpServers;
+  assert.deepEqual(more, {});
+  assert.ok(!existsSync(readFileSync(join(dir, "cwd"), "utf8").trim()), "the folder with the token is gone");
+  rmSync(dir, { recursive: true });
+  return { args, token: firmkit.headers.Authorization.replace("Bearer ", ""), url: firmkit.url };
+}
+
+await test("Claude for one company: an admin's click only; works in that company alone, refuses what reaches further, shows as Jan's; one at a time, and over with Ready", async () => {
+  const two = companyOf("two@example.com");
+  const sanne = companyOf("sanne@example.com");
+  // A line that tries to leave its quotes in the terminal
+  const evil = `'"; touch /tmp/op-pwned; $(touch /tmp/op-pwned) \`touch /tmp/op-pwned\` \\`;
+  main.prepare(`UPDATE company SET source_input = ? WHERE id = ?`).run(evil, two.id);
+  const path = `/admin/api/start-builds/${two.id}/claude`;
+  const admin = "opa_" + "b".repeat(40);
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('adm', 'A', 'admin@example.com', 1, ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+  main.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('t', ?, 'adm', '2026-11-01', '2999-01-01')`).run(createHash("sha256").update(admin).digest("hex"));
+  const post = (p: string, bearer?: string) => new Browser().req(p, { method: "POST", body: "{}", headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) } });
+  assert.notEqual((await post(path)).status, 200, "nobody signed in");
+  assert.notEqual((await post(path, admin)).status, 200, "not an admin");
+  env.ADMIN_EMAILS = "admin@example.com";
+  const res = await post(path, admin);
+  assert.equal(res.status, 200);
+  assert.ok(!JSON.stringify(q(`SELECT * FROM admin_audit`)).includes("opjb_"));
+  assert.equal((await post(`/admin/api/start-builds/${crypto.randomUUID()}/claude`, admin)).status, 409, "Jan isn't in it");
+  delete env.ADMIN_EMAILS;
+  const { script, expiresAt } = (await res.json()) as any;
+  assert.ok(Math.abs(Date.parse(expiresAt) - Date.now() - 3 * 86400_000) < 60_000);
+  const { args, token: t, url } = run(script);
+  assert.ok(!existsSync("/tmp/op-pwned"));
+  assert.equal(args.at(-1), (await startBuilds(DB)).find((r) => r.id === two.id)!.message);
+  assert.ok(args.at(-1)!.includes(JSON.stringify(evil)));
+  for (const w of ["--strict-mcp-config", "--setting-sources", "WebFetch,WebSearch", "mcp__firmkit"]) assert.ok(args.includes(w), w);
+  assert.equal(new URL(url).pathname, "/mcp");
+
+  // Through the address in the config
+  const at = new URL(url).origin;
+  const me = async (method: string, params: any) => {
+    const r = await worker.fetch(new Request(url, { method: "POST", headers: { authorization: `Bearer ${t}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }), env, ctx);
+    await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+    return { status: r.status, body: (await r.json().catch(() => null)) as any };
+  };
+  const tool = async (name: string, args: any = {}) => JSON.stringify((await me("tools/call", { name, arguments: args })).body?.result ?? null);
+  assert.ok(at);
+  reached.length = 0;
+  // Its own company, named or not
+  await tool("writeFile");
+  await tool("writeFile", { company: two.id });
+  await tool("writeFile", { company: two.slug });
+  assert.deepEqual(reached.map((r) => r.company), [two.id, two.id, two.id]);
+  // Another one Jan is in too: by id or slug, on any tool
+  for (const ref of [sanne.id, sanne.slug]) for (const n of ["readFile", "writeFile", "members", "updateCompany"]) assert.match(await tool(n, { company: ref }), /error/, n);
+  // (the other connection of the same account does reach it)
+  await jan("readFile", { company: sanne.id });
+  assert.deepEqual(reached.splice(0).map((r) => r.company), [two.id, two.id, two.id, sanne.id]);
+  const refused = ["switchCompany", "createCompany", "connectionToken", "listConnections", "revokeConnection", "members", "domains", "move", "deleteCompany", "activateCompany", "billing", "wallet", "topUpLink", "autoRecharge", "setWalletCap", "exportAccount", "deleteAccount", "repoCloneLink", "updateCompany"];
+  for (const n of refused) assert.match(await tool(n, n === "switchCompany" ? { company: sanne.id } : {}), /it only builds this one company/, n);
+  const listed = (await me("tools/list", {})).body.result.tools.map((x: any) => x.name);
+  assert.deepEqual(refused.filter((n) => listed.includes(n)), []);
+  assert.ok(listed.includes("writeFile") && listed.includes("listCompanies"));
+  const mine = await tool("listCompanies");
+  assert.ok(mine.includes(two.slug) && !mine.includes(sanne.slug));
+  assert.equal(reached.length, 0);
+  // The founder's activity
+  const seen = q(`SELECT actor_label, via FROM company_audit WHERE company_id = ? AND action = 'writeFile'`, two.id);
+  assert.deepEqual(seen[0], { actor_label: BUILDER_EMAIL, via: "Jan's Claude" });
+  assert.equal(q(`SELECT 1 FROM company_audit WHERE company_id = ? AND via = 'Jan''s Claude'`, sanne.id).length, 0);
+
+  // A new one ends the first; Ready ends it
+  const again = run(((await builderScript(env, two.id, ORIGIN)) as any).script).token;
+  assert.equal((await me("tools/list", {})).status, 401);
+  assert.match(await call(again, "writeFile", {}), /ok/);
+  preview = "https://p.example";
+  assert.deepEqual(await markReady(env, two.id), { ok: true });
+  assert.match(await call(again, "writeFile", {}), /invalid|revoked|unauth/i);
+  main.prepare(`DELETE FROM company_audit WHERE company_id = ? AND action = 'start.ready'`).run(two.id);
+});
+
+await test("Remove Jan through the members tool: the connection and the preview addresses end too; another person's removal changes neither", async () => {
+  const c = companyOf("mail@example.com");
+  const owner = idOf("mail@example.com");
+  const bearer = "opat_" + "o".repeat(43);
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('go', ?, NULL, 'full', 'cl', 'Claude', ?)`).run(owner, new Date().toISOString());
+  main.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', 'go', 'cl', ?, ?, ?)`).run(createHash("sha256").update("mcp:" + bearer).digest("hex"), ORIGIN + "/mcp", Date.now() + 3600_000, Date.now());
+  const t = run(((await builderScript(env, c.id, ORIGIN)) as any).script).token;
+  assert.match(await call(t, "writeFile", {}), /ok/);
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES (?, ?, 'member', ?)`).run(c.id, idOf("own@example.com"), new Date().toISOString());
+  await call(bearer, "members", { action: "remove", email: "own@example.com" });
+  assert.deepEqual([renewed, inIt(c.id).length], [[], 1]);
+  assert.match(await call(t, "writeFile", {}), /ok/);
+  assert.match(await call(bearer, "members", { action: "remove", email: BUILDER_EMAIL }), /removed/);
+  assert.deepEqual([renewed.splice(0), inIt(c.id)], [[c.id], []]);
+  assert.match(await call(t, "readFile", {}), /invalid|revoked|unauth/i);
+  assert.ok("error" in (await builderScript(env, c.id, ORIGIN)));
 });
 
 await test("a stranger's line isn't in the instructions Jan's Claude gets from the server: the company's slug is", async () => {
@@ -329,12 +518,13 @@ await test("a stranger's line isn't in the instructions Jan's Claude gets from t
   }
 });
 
-await test("our weekly reminders wait while Jan is in the company", async () => {
+await test("our weekly reminders wait while Jan builds, and go on after Ready with Jan still in the company", async () => {
   mails.length = 0;
   const later = Date.now() + 3 * 86400_000;
   main.prepare(`UPDATE "user" SET brand = 'firmkit'`).run();
   await sendWeeklyNudges(env, later, { pauseMs: 0 });
-  assert.deepEqual(mails.map((m) => m.to), ["has@example.com"]);
+  assert.deepEqual(mails.map((m) => m.to).sort(), ["has@example.com", "mail@example.com", "sanne@example.com", "three@example.com"], "not two: Jan builds it");
+  assert.equal(inIt(companyOf("sanne@example.com").id).length, 1);
 });
 
 await test("Remove Jan: on the owner's dashboard only, same-origin only; one click ends every access", async () => {

@@ -72,7 +72,7 @@ import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload"
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
-import { pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
+import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
@@ -117,7 +117,7 @@ import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog"
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingHTML } from "./platform/pages/landing";
 import { START_PATH, countLanding, dropStartAnswer, handleStart } from "./platform/start-flow";
-import { removeBuilder } from "./platform/start-build";
+import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
 /** The landing page with its shared parts (pages/landing.ts), once */
 const LANDING_HTML = landingHTML(mcpPageHTML);
@@ -375,6 +375,8 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
+      // "Jan builds it for me": a reminder on the day one is due (start-build.ts)
+      ctx.waitUntil(remindJan(env).catch((e) => console.log("start build reminders failed", String(e).slice(0, 120))));
       // Old daily counters (caps.ts)
       ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
       // Account exports and deletion links past their time (account.ts)
@@ -882,7 +884,9 @@ const worker = {
     if (url.pathname === REMOVE_BUILDER_PATH && request.method === "POST") {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return signInRedirect(request, "/dashboard");
-      await removeBuilder(env, ctx, session.user, String((await request.formData().catch(() => null))?.get("company") || ""));
+      const company = String((await request.formData().catch(() => null))?.get("company") || "");
+      const jan = await removeBuilder(env, session.user, company);
+      if (jan) ctx.waitUntil(disconnectTheirAccounts(env, company, jan).catch(() => 0));
       return new Response(null, { status: 303, headers: { Location: "/dashboard" } });
     }
 

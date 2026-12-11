@@ -65,7 +65,7 @@ import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { companyBrand, linkSite } from "../platform/brand";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
-import { isEvalGrant } from "./mcp-oauth";
+import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { disconnectTheirAccounts } from "../capabilities/social/social";
 import { CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
@@ -87,6 +87,7 @@ import {
   completeOwnerInvite,
   completeTransfer,
   companyMembersMax,
+  BUILDER_EMAIL,
   deleteMember,
   insertTransfer,
   isInviteRole,
@@ -553,6 +554,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!self && !atLeast(role, "admin")) return fail(`Only an admin or the owner can remove people: you are ${article(role)}. You can leave (remove with your own email).`);
       if (!self && person.role === "admin" && role !== "owner") return fail("Only the owner removes an admin.");
       if (!(await deleteMember(db, c.id, person.user_id))) return fail(`${email} isn't in "${c.name}" anymore.`);
+      // Jan, who built its first version (start-build.ts)
+      if (person.email === BUILDER_EMAIL) await endBuilderAccess(env, c.id);
       const disconnected = await disconnectTheirAccounts(env, c.id, person.user_id).catch(() => 0);
       waitUntil(teamNote(env, c.id, self ? `${email} left the company.` : `${by} removed ${email} (${person.role}).`));
       return answer({

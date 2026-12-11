@@ -83,6 +83,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, method TEXT, created_at TEXT, active INTEGER, activated_at TEXT, last_used_at TEXT);
   CREATE TABLE company_member (company_id TEXT, user_id TEXT, role TEXT, created_at TEXT);
+  CREATE TABLE company_audit (company_id TEXT, action TEXT);
   CREATE TABLE eval_company (id TEXT PRIMARY KEY, tier TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
   CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT);
 `);
