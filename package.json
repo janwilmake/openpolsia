@@ -19,6 +19,7 @@
     "check:app-logs": "node scripts/check.mjs app-logs",
     "check:app-edge": "node scripts/check.mjs app-edge",
     "check:app-host": "node scripts/check.mjs app-host",
+    "check:app-cache": "node scripts/check.mjs app-cache",
     "check:app-gateway": "node scripts/check.mjs app-gateway",
     "check:app-runtimes": "node scripts/check.mjs app-runtimes",
     "runtime:freeze": "node scripts/runtime-freeze.mjs",

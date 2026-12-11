@@ -1,8 +1,8 @@
 // Freezes the app runtime that app-runtime.ts builds now (RUNTIME_VERSION):
 //   npm run runtime:freeze              writes src/capabilities/hosting/runtimes/<id>.js
 //   npm run runtime:freeze -- --retire r17   removes a runtime no version uses any more
-// The frozen file is app-runtime.ts's wrapperSource and runtimeModuleSource
-// bundled on their own (esbuild, not minified); app versions pinned to that
+// The frozen file is app-runtime.ts's wrapperSource, runtimeModuleSource and
+// cachesModuleSource bundled on their own (esbuild, not minified); app versions pinned to that
 // runtime run exactly it. A frozen runtime is never written again: change
 // the wrapper, bump RUNTIME_VERSION, freeze. The block between BEGIN FROZEN
 // and END FROZEN in runtimes/index.ts (imports and SHA-256s) is rewritten
@@ -62,7 +62,7 @@ if (hashes[id] || existsSync(join(dir, `${id}.js`))) {
 }
 const out = await build({
   stdin: {
-    contents: `export { RUNTIME_VERSION, wrapperSource, runtimeModuleSource } from "./app-runtime";`,
+    contents: `export { RUNTIME_VERSION, wrapperSource, runtimeModuleSource, cachesModuleSource } from "./app-runtime";`,
     resolveDir: hosting,
     loader: "ts",
     sourcefile: "runtime-freeze-entry.ts"
@@ -79,8 +79,8 @@ let rev = "";
 try {
   rev = execSync("git rev-parse --short HEAD", { cwd: root }).toString().trim();
 } catch {}
-const text = `// Frozen app runtime ${id}: wrapperSource and runtimeModuleSource of
-// app-runtime.ts as released${rev ? ` (on top of ${rev})` : ""}, written by scripts/runtime-freeze.mjs.
+const text = `// Frozen app runtime ${id}: wrapperSource, runtimeModuleSource and
+// cachesModuleSource of app-runtime.ts as released${rev ? ` (on top of ${rev})` : ""}, written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to ${id} run exactly this code.
 // The rules are at the top of app-runtime.ts.
 ${out.outputFiles[0].text}`;
@@ -92,6 +92,7 @@ import type { RuntimeBuild } from "./index";
 export declare const RUNTIME_VERSION: string;
 export declare const wrapperSource: RuntimeBuild["wrapperSource"];
 export declare const runtimeModuleSource: RuntimeBuild["runtimeModuleSource"];
+export declare const cachesModuleSource: RuntimeBuild["cachesModuleSource"];
 `
 );
 hashes[id] = sha256(text);

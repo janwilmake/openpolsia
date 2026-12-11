@@ -103,12 +103,19 @@ import {
   type ServeOutcome,
   type HostSpec,
   NotTheApp,
+  appErrorPage,
   MAIN_CLASS,
   MAIN_OBJECT,
   isNoindex,
+  runCaptured,
+  FRONT_HEADER,
+  FRONT_CRASHED,
+  type SandboxExports,
   withTrialGuard,
   trialInterstitial
 } from "./app-serve";
+import { APP_SESSION_COOKIE } from "./app-runtime";
+import type { AppFrontProps } from "./app-front";
 import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
 import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
 import { onTrialSitesDomain } from "../../platform/hosts";
@@ -268,6 +275,22 @@ interface Batch {
   lineCount: number;
   errors: { app: string; env: AppEnv; message: string }[];
   hits: unknown[];
+}
+
+/** How AppFront runs the app on a miss (FRONT_HEADER): from the record the
+ *  cache key (AppFrontProps) was made from. */
+interface FrontSpec {
+  v: Pick<RecordVersion, "id" | "loaderId" | "database" | "host">;
+  tier: AppRecord["tier"];
+  full?: boolean;
+}
+
+/** An answer the cache in front never keeps (the header that wins there;
+ *  viaFront takes it off again). */
+function notStored(res: Response): Response {
+  const out = new Response(res.body, res);
+  out.headers.set("Cloudflare-CDN-Cache-Control", "no-store");
+  return out;
 }
 
 /** A burst over the company's rate limit (APP_RATE_LIMIT). */
@@ -483,6 +506,81 @@ export class AppEdge {
     }
   }
 
+  /** The cache in front for this request (app-front.ts), or null: the app
+   *  has none, or the request goes straight to it: a write, a WebSocket, a
+   *  Range (an app that streams parts of a file answers those itself), or
+   *  a visitor signed in through our sign-in, whose pages are their own. */
+  private frontOf(rec: AppRecord, request: Request, ctx: ExecutionContext, target: AppTarget): Fetcher | null {
+    const v = rec.version;
+    const AppFront = ((ctx as any).exports as SandboxExports | undefined)?.AppFront;
+    if (!v?.cache || !v.loaderId || rec.budget || target.trial || !AppFront) return null;
+    if (request.method !== "GET" && request.method !== "HEAD") return null;
+    const h = request.headers;
+    if (h.has("upgrade") || h.has("range") || (h.get("cookie") || "").includes(APP_SESSION_COOKIE + "=")) return null;
+    const props: AppFrontProps = {
+      companyId: target.companyId,
+      app: target.app,
+      env: target.env,
+      incarnation: v.host?.incarnation || "",
+      host: new URL(request.url).host,
+      version: v.cache.crossVersion ? "any" : v.loaderId,
+      gen: v.cache.gen
+    };
+    return AppFront({ props });
+  }
+
+  private async viaFront(front: Fetcher, rec: AppRecord, request: Request): Promise<Response> {
+    const v = rec.version!;
+    const spec: FrontSpec = { v: { id: v.id, loaderId: v.loaderId, database: v.database, host: v.host }, tier: rec.tier, ...(rec.full ? { full: true } : {}) };
+    const headers = new Headers(request.headers);
+    headers.set(FRONT_HEADER, JSON.stringify(spec));
+    const res = await front.fetch(new Request(request.url, { method: request.method, headers, redirect: "manual" }));
+    const out = new Response(res.body, res);
+    out.headers.delete("Cloudflare-CDN-Cache-Control");
+    return out;
+  }
+
+  /** A miss of the cache in front (AppFront): the app answers, and what it
+   *  answers may be stored. Its console lines and errors are reported from
+   *  here: in the answer, every hit would report them again. */
+  async front(request: Request, env: Env, ctx: ExecutionContext, p: AppFrontProps): Promise<Response> {
+    const spec = JSON.parse(request.headers.get(FRONT_HEADER) || "null") as FrontSpec | null;
+    if (!spec || !p?.companyId) return notStored(unavailable());
+    if (!(await this.rateOk(env, p.companyId))) return notStored(tooManyAtOnce());
+    const target: AppTarget = { companyId: p.companyId, slug: "", app: p.app, env: p.env, via: "app-host" };
+    const rec = { tier: spec.tier, full: spec.full, version: spec.v } as AppRecord;
+    const req = visitorRequest(request, request.url);
+    const lines: CapturedLog[] = [];
+    let error: string | undefined;
+    let res: Response;
+    try {
+      const got = await runCaptured(() => this.run(env, ctx, this.control(env, p.companyId), target, rec, req), req, lines);
+      res = adjustHeaders(got);
+      // A response that says nothing about caching isn't stored (Cloudflare
+      // would keep it for hours). Nor one with a cookie: adjustHeaders may
+      // have taken its cookie off, so it is said here
+      const says = ["cache-control", "cdn-cache-control", "cloudflare-cdn-cache-control", "expires"].some((h) => got.headers.has(h));
+      if (!says || got.headers.has("set-cookie")) res = notStored(res);
+    } catch (e) {
+      if (e instanceof NotTheApp) {
+        console.error("app front: not served", p.companyId, p.app, String(e).slice(0, 200));
+        return notStored(unavailable());
+      }
+      error = String((e as Error)?.stack || (e as Error)?.message || e);
+      res = notStored(appErrorPage());
+      res.headers.set(FRONT_CRASHED, "1");
+    }
+    // The request line is the visit's own (AppEdge.serve)
+    const own = lines.filter((l) => l.level !== "request");
+    if (own.length || error !== undefined) {
+      const b = this.batch(p.companyId);
+      this.keepLines(b, p.app, p.env, own, error);
+      const sent = this.due(env, p.companyId, b, error !== undefined);
+      if (sent) ctx.waitUntil(sent);
+    }
+    return res;
+  }
+
   /** A visit to a company app (worker.ts, after the host was resolved). */
   async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget): Promise<Response> {
     // An openpolsia.app address whose live app has an active own domain:
@@ -511,9 +609,12 @@ export class AppEdge {
     if (target.ownHost && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, target.env, target.twin);
     if (gate.counted && rec.overLimit) return tooManyVisits();
     // Bursts: a per-company limit on requests that run app code
-    if (gate.counted && !rec.budget && !(await this.rateOk(env, target.companyId))) return tooManyAtOnce();
+    // (with a cache in front: only what isn't answered by it, front below)
+    const cached = this.frontOf(rec, request, ctx, target);
+    if (gate.counted && !rec.budget && !cached && !(await this.rateOk(env, target.companyId))) return tooManyAtOnce();
     const appRequest = visitorRequest(request, request.url);
     let out: ServeOutcome;
+    let crashed = false;
     const started = this.now();
     // Search engines (app-seo.ts): the app's canonical address, noindex
     const noindex = isNoindex(rec, target.noindex);
@@ -529,7 +630,12 @@ export class AppEdge {
         {
           file: (v, path) => this.file(control, target.companyId, v, path),
           image: (v, path) => this.image(control, target.companyId, v, path),
-          run: (req) => this.run(env, ctx, control, target, rec, req),
+          run: async (req) => {
+            if (!cached) return this.run(env, ctx, control, target, rec, req);
+            const res = await this.viaFront(cached, rec, req);
+            crashed = res.headers.has(FRONT_CRASHED);
+            return res;
+          },
           signup: (req) =>
             handleStaticSignup(req, {
               env,
@@ -578,11 +684,18 @@ export class AppEdge {
       );
     }
     ctx.waitUntil(
-      this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country, cpuMs }).catch((e) =>
+      this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country, cpuMs, crashed, front: !!cached && out.kind === "worker" }).catch((e) =>
         console.error("app edge: not counted", String(e).slice(0, 200))
       )
     );
     return response;
+  }
+
+  /** The company's batch, waiting to be sent. */
+  private batch(companyId: string): Batch {
+    let b = this.batches.get(companyId);
+    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [] }));
+    return b;
   }
 
   /** After the response: count, keep the lines, the error and the hit in
@@ -590,27 +703,34 @@ export class AppEdge {
   private async after(
     env: Env,
     target: AppTarget,
-    s: { counted: boolean; out: ServeOutcome; request: Request; response: Response; country: string; cpuMs?: number }
+    s: { counted: boolean; out: ServeOutcome; request: Request; response: Response; country: string; cpuMs?: number; crashed?: boolean; front?: boolean }
   ): Promise<void> {
     const { companyId, app } = target;
     const appEnv = target.env;
-    const hit = hitFrom(s.request, s.response, app, appEnv, { exception: s.out.exception, country: s.country });
+    const hit = hitFrom(s.request, s.response, app, appEnv, { exception: s.out.exception || s.crashed, country: s.country });
     if (hit?.view) hit.visitor = await visitorHash(s.request, companyId, env.BETTER_AUTH_SECRET || "");
     // Synchronous from here: the batch can't be sent in between
-    let b = this.batches.get(companyId);
-    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [] }));
+    const b = this.batch(companyId);
     if (s.counted) b.requests++;
     const uk = app + SEP + appEnv;
     let u = b.usage.get(uk);
     if (!u) b.usage.set(uk, (u = { app, env: appEnv, m: { requests: 0, cpu_ms: 0 } }));
-    u.m.requests++;
+    // The cache in front is an entrypoint of its own: a request more
+    u.m.requests += s.front ? 2 : 1;
     u.m.cpu_ms += s.cpuMs ?? EDGE_CPU_MS;
-    if (s.out.lines.length) {
+    this.keepLines(b, app, appEnv, s.out.lines, s.out.exception ? s.out.error || "Error" : undefined);
+    if (hit) b.hits.push(hit);
+    return this.due(env, companyId, b, !!s.out.exception);
+  }
+
+  /** Log lines and an error of an app into the company's batch. */
+  private keepLines(b: Batch, app: string, appEnv: AppEnv, lines: CapturedLog[], error?: string) {
+    if (lines.length) {
       const k = app + SEP + appEnv;
       let g = b.logs.get(k);
       if (!g) b.logs.set(k, (g = { app, env: appEnv, lines: [] }));
-      g.lines.push(...s.out.lines);
-      b.lineCount += s.out.lines.length;
+      g.lines.push(...lines);
+      b.lineCount += lines.length;
       // Too many waiting: the oldest lines go
       while (b.lineCount > this.limits.maxLines) {
         const first = [...b.logs.values()].find((x) => x.lines.length)!;
@@ -618,20 +738,17 @@ export class AppEdge {
         b.lineCount--;
       }
     }
-    if (s.out.exception) {
-      b.errors.push({ app, env: appEnv, message: String(s.out.error || "Error").slice(0, 4000) });
+    if (error !== undefined) {
+      b.errors.push({ app, env: appEnv, message: String(error).slice(0, 4000) });
       if (b.errors.length > this.limits.maxErrors) b.errors.shift();
     }
-    if (hit) b.hits.push(hit);
-    return this.due(env, companyId, b, !!s.out.exception);
   }
 
   /** More usage for an app environment's batch (the rest of a response
    *  body's time). */
   private meter(env: Env, target: AppTarget, m: Record<string, number>): Promise<void> | undefined {
     const { companyId, app } = target;
-    let b = this.batches.get(companyId);
-    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [] }));
+    const b = this.batch(companyId);
     const uk = app + SEP + target.env;
     let u = b.usage.get(uk);
     if (!u) b.usage.set(uk, (u = { app, env: target.env, m: {} }));
