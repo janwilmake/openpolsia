@@ -246,6 +246,50 @@ await test("spend: booked once (a repeat and two at once book it once), never mo
 
 // ---------- The company DO (apps.ts) ----------
 
+await test("CompanyApps: a draw that can't reach D1 isn't an empty wallet: no stop, no mail, asked again after a minute; a real empty stop stays while D1 fails", async () => {
+  const { db, d1 } = freshDb();
+  const c = fakeCompany({ companyId: "c1" });
+  const realNow = Date.now;
+  let down = false;
+  try {
+    c.workerEnv.DB = new Proxy(d1 as any, {
+      get: (t, p) => (p === "prepare" ? (sql: string) => { if (down) throw new Error("D1_ERROR: D1 DB is overloaded."); return t.prepare(sql); } : t[p])
+    });
+    c.workerEnv.RECONCILE_OK = "true";
+    reconciledNow(db);
+    await credit(d1, 2);
+    const told: string[] = [];
+    (c.apps as any).o.onBudget = (kind: string, s: any) => told.push(`${kind}:${s.stop ?? ""}`);
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    assert.equal((await c.apps.usageStatus(true)).reached, false);
+    c.apps.usage.add("shop", { rows_written: 10.5e6 }); // $10.50 of $10
+    down = true;
+    let s = await c.apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure], [false, true], JSON.stringify(s.wallet));
+    s = await c.apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure], [false, true], "also while it waits to ask again");
+    assert.match(String(await c.apps.aiHold("shop", "production", "h1", 1000)), /AI isn't on|couldn't be checked/);
+    assert.deepEqual(told, []);
+    down = false;
+    Date.now = () => realNow() + 61_000;
+    s = await c.apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure, s.wallet!.held], [false, undefined, 2], "D1 back: the wallet pays");
+    assert.deepEqual(told, ["warn:"]);
+    c.apps.usage.add("shop", { rows_written: 3e6 }); // $13.50: past the wallet's $2
+    s = await c.apps.usageStatus(true);
+    assert.equal(s.stop, "empty");
+    down = true;
+    Date.now = () => realNow() + 200_000;
+    s = await c.apps.usageStatus(true);
+    assert.equal(s.reached, true, "a stop isn't lifted by a failed read");
+    assert.deepEqual(told, ["warn:", "reached:empty"]);
+  } finally {
+    Date.now = realNow;
+    c.cleanup();
+  }
+});
+
 await test("CompanyApps: at $10 the wallet holds more as it is used; empty, the apps stop; a top-up lifts it at once; the cap stops it again; paused without reconciliation; booked once a day", async () => {
   const { db, d1 } = freshDb();
   const c = fakeCompany({ companyId: "c1" });

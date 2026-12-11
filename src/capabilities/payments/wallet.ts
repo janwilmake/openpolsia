@@ -698,7 +698,15 @@ export interface CompanyWalletDeps {
  */
 export class CompanyWallet {
   private checked = 0;
+  /** When a draw last couldn't reach D1 (0: the last one had an answer) */
+  private failedAt = 0;
   constructor(private d: CompanyWalletDeps) {}
+
+  /** The last draw failed on D1, less than WALLET.retryMs ago: whether the
+   *  wallet can pay isn't known, so it must not stop the apps. */
+  unsure(now = Date.now()): boolean {
+    return now - this.failedAt < WALLET.retryMs;
+  }
 
   /** The wallet's part of the budget now (no D1). */
   limit(month: string, allowed: boolean, now = Date.now()): WalletLimit {
@@ -752,19 +760,23 @@ export class CompanyWallet {
       // (a refund, a dispute, an adjustment), never by draws
       this.store(month, { held: s.held, capCents: s.capCents, available: s.available });
       if (force) this.d.usage.setWalletValue("empty_at", null);
+      this.failedAt = 0;
     } catch (e) {
       console.error("wallet: not read", String(e).slice(0, 200));
+      // Again in a minute, not after checkMs
+      this.checked = now - WALLET.checkMs + WALLET.retryMs;
     }
   }
 
   /** Whether the budget should draw now: the wallet can give more and the
    *  cost is within WALLET.lowWater of the limit. */
-  wants(st: UsageStatus): boolean {
-    return !!st.wallet?.drawable && st.cost >= st.cap - WALLET.lowWater;
+  wants(st: UsageStatus, now = Date.now()): boolean {
+    return !!st.wallet?.drawable && !this.unsure(now) && st.cost >= st.cap - WALLET.lowWater;
   }
 
   /** Draw a hold: enough to get WALLET.chunk above the cost, within the
-   *  cap. True when the limit grew. */
+   *  cap. True when the limit grew. A draw that couldn't reach D1 isn't an
+   *  empty wallet (unsure). */
   async draw(st: UsageStatus, now = Date.now()): Promise<boolean> {
     const w = st.wallet;
     const db = this.d.db();
@@ -778,6 +790,7 @@ export class CompanyWallet {
         return false;
       }
       const out = await drawHold(db, await this.d.companyId(), st.month, microsOf(want), now, this.d.v3?.() ?? false);
+      this.failedAt = 0;
       this.store(st.month, { held: out.held, ...("available" in out ? { available: out.available } : {}) });
       if ("error" in out) {
         this.d.usage.setWalletValue("empty_at", String(now));
@@ -789,7 +802,7 @@ export class CompanyWallet {
       return true;
     } catch (e) {
       console.error("wallet: draw failed", String(e).slice(0, 200));
-      this.d.usage.setWalletValue("empty_at", String(now));
+      this.failedAt = now;
       return false;
     }
   }

@@ -319,7 +319,8 @@ export interface WalletLimit {
   /** The available credit went below zero (a refund, a dispute): no more
    *  wallet spending, also of what is held, until a top-up */
   frozen: boolean;
-  /** The last try to draw found no money (or couldn't reach D1) */
+  /** The last try to draw found no money (a try that couldn't reach D1
+   *  says nothing: CompanyWallet.unsure) */
   empty: boolean;
 }
 
@@ -448,6 +449,12 @@ export interface UsageStatus {
   reached: boolean;
   /** Why it is reached (null while it isn't) */
   stop: BudgetStop | null;
+  /** D1 couldn't be asked, so nothing was decided: "reached" is what it
+   *  was before, no warning (apps.ts usageStatus) */
+  unsure?: true;
+  /** The included amount is this company's part of the account's free
+   *  allowance (allowanceMode), not an amount of its own */
+  allowance?: true;
   /** The wallet's part (paid companies; null on the free plan): used this
    *  month, what it adds now (limit: held, at most the cap), the company's
    *  cap, and whether more can be drawn */
@@ -711,6 +718,16 @@ export class CompanyUsage {
       this.ensure();
       this.sql.exec("DELETE FROM usage_setting WHERE k = ?", "wallet:" + k);
     } else this.setSetting("wallet:" + k, v);
+  }
+
+  /** What D1 last said about the owner's account ("tier", "included",
+   *  "allowance"; apps.ts), kept so a failed read after a restart goes on
+   *  with it. "" when never read. */
+  knownValue(k: string): string {
+    return this.setting("known:" + k);
+  }
+  noteKnown(k: string, v: string) {
+    if (this.knownValue(k) !== v) this.setSetting("known:" + k, v);
   }
 
   /** The last successful reconciliation this company DO read from D1
@@ -1008,6 +1025,7 @@ export class CompanyUsage {
       cloudThrough: cloud ? cloud.through : null,
       cap,
       included,
+      ...(this.allowanceMode ? { allowance: true as const } : {}),
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise, this.paidIncluded),
       ratio,

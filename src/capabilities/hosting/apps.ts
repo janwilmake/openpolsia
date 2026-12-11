@@ -394,12 +394,21 @@ const RECONCILED_CHECK_MS = 10 * 60_000;
 const RECONCILED_RETRY_MS = 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
+/** What D1 says about the owner's account (paid, the included amount, the
+ *  allowance): read again after this, or this long after a read failed. */
+const ACCOUNT_CHECK_MS = 5 * 60_000;
+const ACCOUNT_RETRY_MS = 30_000;
+interface AccountFact {
+  at: number;
+  known: boolean;
+  busy: Promise<void> | null;
+}
 /** Why the company's storage can't grow this month (apps.ts guardStorage). */
 const STORAGE_FULL_TEXT =
   "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete data first. Nothing is deleted.";
 /** Why the apps stopped (usage.ts BudgetStop), in words for the AI. */
 const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
-  included: "the plan's included amount is used",
+  included: "the included amount is used",
   paused: "the included amount is used, and wallet spending is paused (OpenPolsia's check against Cloudflare's numbers isn't running)",
   empty: "the included amount is used and the founder's wallet is empty",
   cap: "the included amount and this company's monthly wallet cap are used"
@@ -1784,7 +1793,8 @@ const EDGE_LOG_LEVELS = new Set(["debug", "log", "info", "warn", "error", "excep
 const OWN_DOMAINS_MS = 60_000;
 
 export class CompanyApps {
-  private paidCache: { value: boolean; at: number } | null = null;
+  /** known: false while D1 never answered (then value is false) */
+  private paidCache: { value: boolean; at: number; known?: boolean } | null = null;
   /** The company's active own domains (app-address.ts), read from D1 at
    *  most every OWN_DOMAINS_MS; what list(), the prompt and the tool
    *  results name as an app's address */
@@ -1970,7 +1980,9 @@ export class CompanyApps {
    *  `fresh`. When the budget is reached (or lifted: a new month, a higher
    *  budget) the records change, so the edge stops (or starts) running app
    *  code within seconds; the first warning and the first stop of a month
-   *  go to the owner (onBudget), and the stop closes the objects' sockets. */
+   *  go to the owner (onBudget), and the stop closes the objects' sockets.
+   *  Only what D1 really said counts: while a read it depends on failed
+   *  (`unsure`), nothing is stopped, lifted, mailed or written. */
   async usageStatus(fresh: boolean | "report" = false): Promise<UsageStatus> {
     const tier = await this.tier();
     const now = Date.now();
@@ -2000,11 +2012,18 @@ export class CompanyApps {
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
       status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
-      if (this.wallet.wants(status) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      if (this.wallet.wants(status, now) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
     }
-    if (walletOn) this.wallet.noteIncluded(month, status.included);
-    // Storage that the budget can't pay to the month's end doesn't grow
-    await this.guardStorage(tier, status, now, raise);
+    const unsure = this.unsureBudget(tier, status, now);
+    if (unsure) {
+      const s = this.usage.stopState();
+      const reached = s.reached && s.month === month;
+      status = { ...status, warn: false, reached, stop: reached ? (status.stop ?? "included") : null, unsure: true };
+    } else {
+      if (walletOn) this.wallet.noteIncluded(month, status.included);
+      // Storage that the budget can't pay to the month's end doesn't grow
+      await this.guardStorage(tier, status, now, raise);
+    }
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -2020,6 +2039,19 @@ export class CompanyApps {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
     }
     return status;
+  }
+
+  /** Whether the budget can't be decided now: the owner's account was never
+   *  read, or the allowance or the wallet couldn't be asked for more. What
+   *  is used meanwhile counts: the first draw that works covers it. */
+  private unsureBudget(tier: Tier, st: UsageStatus, now: number): boolean {
+    if (this.paidCache?.known === false) return true;
+    if (tier === "paid" && this.o.planIncluded && !this.planFact.known) return true;
+    if (this.o.allowanceMode && !this.modeFact.known) return true;
+    if (!st.reached) return false;
+    const allowanceFailed = this.usage.allowanceMode && now - this.allowanceFailedAt < WALLET.retryMs;
+    const reconcileUnknown = st.stop === "paused" && this.reconciled.failed && !this.reconciled.at;
+    return allowanceFailed || reconcileUnknown || (!!st.wallet?.allowed && !st.wallet.frozen && !st.wallet.empty && this.wallet.unsure(now));
   }
 
   /** The mark-up on what calls running now may still cost, at most. */
@@ -2063,6 +2095,7 @@ export class CompanyApps {
       const asked = { ...st, cost };
       const more = tries < 3 && ((this.usage.allowanceMode && (await this.drawAllowanceFor(asked, month, now))) || (!!st.wallet?.drawable && raise && (await this.wallet.draw(asked, now))));
       if (!more) {
+        if (this.unsureBudget(tier, { ...st, cost: st.cap, reached: true }, now)) return "The company's monthly budget couldn't be checked just now: try again in a minute.";
         const left = Math.max(0, st.cap - st.cost - this.heldCost(st, 0));
         return `The company's monthly budget can't cover this call: it could cost up to $${most.toFixed(most < 0.01 ? 4 : 2)}, and $${left.toFixed(left < 0.01 ? 4 : 2)} is left${this.usage.heldUsd() > 0 ? " next to the calls running now" : ""}. Send less or a lower max_tokens, or the founder tops up the wallet or raises its cap on the billing page.`;
       }
@@ -2120,7 +2153,7 @@ export class CompanyApps {
   /** When the last successful reconciliation finished, from D1 (the run
    *  record: so a company the run never had to tell keeps a raised budget),
    *  read at most every RECONCILED_CHECK_MS. */
-  private reconciled: { at: number; checked: number } = { at: 0, checked: 0 };
+  private reconciled: { at: number; checked: number; failed?: boolean } = { at: 0, checked: 0 };
   private async refreshReconciled(force = false) {
     if (this.o.env.RECONCILE_OK !== "true") return;
     if (!force && Date.now() - this.reconciled.checked < RECONCILED_CHECK_MS) return;
@@ -2128,7 +2161,7 @@ export class CompanyApps {
     if (at === null) {
       // D1 couldn't be asked: keep what was known (also across a restart:
       // usage_setting), ask again in a minute
-      this.reconciled = { at: this.reconciled.at || this.usage.seenReconciled(), checked: Date.now() - RECONCILED_CHECK_MS + RECONCILED_RETRY_MS };
+      this.reconciled = { at: this.reconciled.at || this.usage.seenReconciled(), checked: Date.now() - RECONCILED_CHECK_MS + RECONCILED_RETRY_MS, failed: true };
       return;
     }
     if (at !== this.usage.seenReconciled()) this.usage.noteSeenReconciled(at);
@@ -2421,6 +2454,11 @@ export class CompanyApps {
       this.noteCompanyStorage();
       const st = await this.usageStatus(true);
       const now = Date.now();
+      // Not decided (D1 failed): nothing of it goes to D1, again in a minute
+      if (st.unsure) {
+        this.mirroredAt = now - USAGE_MIRROR_MS + 60_000;
+        return;
+      }
       await mirrorUsage(db, await this.o.companyId(), this.usage, tier, now, this.raiseAllowed(tier), {
         counted_usd: st.cost,
         // Our 10% above the included amount (builder-share.ts reads it)
@@ -2748,9 +2786,9 @@ export class CompanyApps {
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
         (s.wallet
-          ? `The plan includes ${usd(s.included)} a month; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
+          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all of the founder's companies together` : `${usd(s.included)} a month is included`}; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
-          : `The budget is ${usd(s.cap)} a month, the plan's: neither the founder nor you can change it.`).trim(),
+          : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (wallet).`).trim(),
     };
   }
 
@@ -2901,18 +2939,47 @@ export class CompanyApps {
     return appAddress(name, slug, env, token, this.ownCache?.value, this.sitesDomain());
   }
 
-  private allowanceModeAt = 0;
-  /** Pricing v3 without a subscription (allowanceMode), read at most every 5 minutes. */
-  private async refreshAllowanceMode(): Promise<void> {
-    if (!this.o.allowanceMode || Date.now() - this.allowanceModeAt < 5 * 60_000) return;
-    this.allowanceModeAt = Date.now();
+  private modeFact: AccountFact = { at: 0, known: false, busy: null };
+  /** Pricing v3 without a subscription (allowanceMode). */
+  private refreshAllowanceMode(): Promise<void> {
+    const read = this.o.allowanceMode;
+    if (!read) return Promise.resolve();
+    return this.refreshFact(this.modeFact, "allowance", async () => ((await read()) ? "1" : "0"), (v) => (this.usage.allowanceMode = v === "1"));
+  }
+
+  /** One fact about the owner's account, read from D1 at most every
+   *  ACCOUNT_CHECK_MS. Callers at once wait for the same read (none goes on
+   *  with a default meanwhile); a failed read keeps what was last known,
+   *  also from before a restart (usage_setting), and is tried again after
+   *  ACCOUNT_RETRY_MS. `known` stays false until there is an answer. */
+  private async refreshFact(f: AccountFact, key: string, read: () => Promise<string>, set: (v: string) => void): Promise<void> {
+    if (f.busy) return f.busy;
+    if (Date.now() - f.at < ACCOUNT_CHECK_MS) return;
+    f.busy = (async () => {
+      try {
+        const v = await read();
+        set(v);
+        this.usage.noteKnown(key, v);
+        f.known = true;
+        f.at = Date.now();
+      } catch (e) {
+        console.error(`apps: ${key} not read`, String(e).slice(0, 200));
+        const was = f.known ? "" : this.usage.knownValue(key);
+        if (was) {
+          set(was);
+          f.known = true;
+        }
+        f.at = Date.now() - ACCOUNT_CHECK_MS + ACCOUNT_RETRY_MS;
+      }
+    })();
     try {
-      this.usage.allowanceMode = await this.o.allowanceMode();
-    } catch (e) {
-      console.error("apps: allowance mode not read", String(e).slice(0, 200));
+      await f.busy;
+    } finally {
+      f.busy = null;
     }
   }
 
+  private allowanceFailedAt = 0;
   /** Draw from the account's allowance (wallet.ts drawAllowance) when this
    *  month's cost nears what the company drew: true when it drew. Once the
    *  allowance is used up, no more tries this month. */
@@ -2930,42 +2997,57 @@ export class CompanyApps {
       this.usage.noteAllowanceEmpty(month);
     } catch (e) {
       console.error("apps: allowance not drawn", String(e).slice(0, 200));
+      this.allowanceFailedAt = now;
     }
     return false;
   }
 
-  private planIncludedAt = 0;
+  private planFact: AccountFact = { at: 0, known: false, busy: null };
   /** A paid company's included usage by its plan's price (usage.ts
    *  includedForPrice: $50 while still on the old price), read with the
-   *  budget at most every 5 minutes (not with the tier: requests that only
-   *  need the tier never wait on it). */
-  private async refreshPlanIncluded(tier: Tier): Promise<void> {
-    if (tier !== "paid" || !this.o.planIncluded || Date.now() - this.planIncludedAt < 5 * 60_000) return;
-    this.planIncludedAt = Date.now();
-    try {
-      this.usage.paidIncluded = await this.o.planIncluded();
-    } catch (e) {
-      console.error("apps: plan's included usage not read", String(e).slice(0, 200));
-    }
+   *  budget (not with the tier: requests that only need the tier never wait
+   *  on it). */
+  private refreshPlanIncluded(tier: Tier): Promise<void> {
+    const read = this.o.planIncluded;
+    if (tier !== "paid" || !read) return Promise.resolve();
+    return this.refreshFact(this.planFact, "included", async () => String(await read()), (v) => (this.usage.paidIncluded = Number(v)));
   }
 
-  /** Trial or paid (isTrialOrPaid), cached for 5 minutes. */
+  private paidRead: Promise<void> | null = null;
+  /** Trial or paid (isTrialOrPaid), cached for 5 minutes. A read that
+   *  failed isn't a no: the last answer stays (also the one from before a
+   *  restart), and it is asked again soon. Without any answer yet: free, so
+   *  nothing runs for an account that may not have paid, but the budget
+   *  decides nothing on it (unsureBudget). */
   async tier(): Promise<Tier> {
-    if (!this.paidCache || Date.now() - this.paidCache.at > 5 * 60_000) {
-      let value = false;
-      try {
-        value = await this.o.isPaid();
-      } catch (e) {
-        console.error("apps: subscription check failed", String(e).slice(0, 200));
-      }
-      const was = this.paidCache?.value;
-      this.paidCache = { value, at: Date.now() };
+    if (!this.paidCache || Date.now() - this.paidCache.at > ACCOUNT_CHECK_MS) {
+      this.paidRead ??= this.readPaid().finally(() => (this.paidRead = null));
+      await this.paidRead;
+    }
+    return this.paidCache?.value ? "paid" : "free";
+  }
+
+  private async readPaid(): Promise<void> {
+    const was = this.paidCache?.value;
+    try {
+      const value = await this.o.isPaid();
+      this.paidCache = { value, at: Date.now(), known: true };
+      this.usage.noteKnown("tier", value ? "paid" : "free");
       // Seen on a trial or subscription: crons paused for the plan resume
       // (app-crons.ts), and the DO schedules them again
       // (also on a new instance: a pause from before it ends here, once)
       if (value && was !== true && this.resumeCrons()) this.o.onCronsChanged?.();
+    } catch (e) {
+      console.error("apps: subscription check failed", String(e).slice(0, 200));
+      const kept = this.paidCache && this.paidCache.known !== false ? (was ? "paid" : "free") : this.usage.knownValue("tier") || this.paidThisMonth();
+      this.paidCache = { value: kept === "paid", at: Date.now() - ACCOUNT_CHECK_MS + ACCOUNT_RETRY_MS, known: kept !== "" };
     }
-    return this.paidCache.value ? "paid" : "free";
+  }
+
+  /** Before "tier" was kept here: only a paid company's budget notes an
+   *  included amount (wallet.noteIncluded), so one for this month means paid. */
+  private paidThisMonth(): "paid" | "" {
+    return this.usage.walletValue(`included:${monthOf(Date.now())}`) !== "" ? "paid" : "";
   }
 
   /** Founder-only cards still waiting about this app (a restore point, a
@@ -4554,6 +4636,9 @@ export class CompanyApps {
     // Synchronous from here to the stamp: one consistent view of the app
     const a = validAppName(name) ? this.app(name) : undefined;
     const full = this.objectsFull(tier);
+    // Whether its code may run was never read (D1 failed): no "needs a card"
+    // page for a company that may well have one; the edge answers 503
+    if (a && this.paidCache?.known === false && this.version(env === "preview" ? a.preview_version : a.production_version)?.kind === "worker") throw new Error("the owner's account couldn't be read");
     const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}), ...(budget ? { budget } : {}) };
     let rec: Omit<AppRecord, "stamp">;
     if (!a) rec = { ...base, found: false, disabled: false, previewToken: null, version: null };
@@ -8604,7 +8689,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     appUsage: tool({
       description:
         "What the company's apps cost on Cloudflare this month (calendar month, UTC) against the monthly budget: the total, the budget, each app, and each kind of use (visits, CPU, Durable Object requests and busy time, database rows read and written, storage, outgoing fetches, files) with its amount and price. " +
-        "At 100% no app code runs until the month ends (the budget is the plan's; nobody can raise it here): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
+        "At 100% no app code runs until the month ends (no tool raises the budget; the founder's wallet pays above the included amount): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
       inputSchema: z.object({}),
       execute: async () => apps.usageReport()
     }),
