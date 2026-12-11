@@ -57,17 +57,23 @@ import { moneyText as money } from "./stripe-connect";
 import type { CompanyApps } from "../hosting/apps";
 import type { CompanyStripe } from "./stripe-apps";
 import { DEFAULT_BRAND, companyBrand, linkSite } from "../../platform/brand";
+import { isSharing, sharingBlocker } from "./stripe-sharing";
+import { makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, runSharedRequest, sellerError, sharedOn, sharedRequest, sharedView, supportPhoneOf } from "./stripe-owner";
 import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
 export const STRIPE_BRANDING_ACTION = "stripe_branding_live";
 export const STRIPE_APP_RULE_ACTION = "stripe_app_rule";
+/** This company's verified, unused account becomes the founder's own, and a
+ *  payment link on it made or switched off (stripe-owner.ts) */
+export const STRIPE_OWNER_ACCOUNT_ACTION = "stripe_owner_account";
+export const STRIPE_SHARED_LINK_ACTION = "stripe_shared_link";
 /** Every card that touches the live Stripe account, which is the owner's
  *  identity (members.ts): only the owner approves or edits these; anyone
  *  else with decideCard may only reject them. A transfer closes the open
  *  ones (mcp-members.ts afterTransfer). */
-export const STRIPE_OWNER_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_BRANDING_ACTION];
+export const STRIPE_OWNER_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_BRANDING_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION];
 /** What Stripe's verification asks an individual (measured in test mode:
  *  16 fields) takes about this long. */
 export const ONBOARDING_MINUTES = 5;
@@ -227,6 +233,41 @@ export async function holdLiveRequest(
   return { cardId: out.card.id, existing: false };
 }
 
+/** A card about the founder's own account (stripe-owner.ts): decided only by
+ *  their confirm link; an open one with the same content is reused. */
+function ownerAccountCard(c: StripeToolsContext, action: string, title: string, body: string, payload: Record<string, unknown>): { cardId: string; existing: boolean } | { error: string } {
+  const key = JSON.stringify(payload);
+  const open = ([...c.sql.exec(`SELECT id, payload FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, action)] as any[]).find((row) => {
+    try {
+      return JSON.parse(row.payload)._key === key;
+    } catch {
+      return false;
+    }
+  });
+  if (open) return { cardId: open.id, existing: true };
+  if (key.length > 4000) return { error: "This is too long to ask the founder about: shorten the texts." };
+  const out = createCard(c.sql, c.slug(), { kind: "decision", title: title.slice(0, 120), body, payload: { ...payload, _key: key, _ref: crypto.randomUUID(), _action: action } }, "mcp", { allowAction: true });
+  if ("error" in out) return out;
+  c.onDataChange?.("card");
+  return { cardId: out.card.id, existing: false };
+}
+
+/** What the agent gets for a card that waits for the founder's confirm link. */
+async function waitsForFounder(c: StripeToolsContext, card: { cardId: string; existing: boolean }, request: string) {
+  const link = c.approvalLink ? await c.approvalLink(card.cardId).catch(() => ({ error: "No confirm link could be made now." })) : { error: "No confirm link from here." };
+  return {
+    waitingForFounder: true,
+    cardId: card.cardId,
+    ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : {}),
+    request,
+    note: `${card.existing ? "This was already waiting for the founder; nothing new was made. " : ""}Not done yet: it waits for the founder. ${
+      "url" in link
+        ? `Give them this link (one use, ${link.expiresInMinutes} minutes) and say in one line what it does; they open it signed in to ${linkSite(link.url).brand.name} and click Confirm.`
+        : `${link.error} decideCard approve with this card id gives the founder a confirm link.`
+    } listCards shows the result.`
+  };
+}
+
 /** After a "no", the same kind isn't asked about again for this long. */
 export const KIND_REFUSED_FOR_MS = 7 * 86400000;
 const dayText = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
@@ -347,9 +388,25 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
       if (!res.ok) return { error: `Not done: ${String(j?.error?.message || res.status).slice(0, 300)}`, close: true };
       return { result: `Done in live mode: ${[j?.object, j?.id].filter(Boolean).join(" ") || "ok"}.` };
     },
+    // This company's account becomes the founder's own, for all their companies
+    [STRIPE_OWNER_ACCOUNT_ACTION]: async (p) => {
+      const companyId = await company();
+      if (!(await onlyItsOwner(o.env.DB, o.sql, companyId))) return { error: "Somebody else is or was in this company: use the account of one only you are in.", close: true };
+      const owner = await o.env.DB.prepare(`SELECT u.id AS id, u.email AS email FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`).bind(companyId).first<{ id: string; email: string }>();
+      if (!owner?.email) return { error: "The company's owner isn't known here.", close: true };
+      const r = await makeOwnerAccount(o.env, { companyId, userId: owner.id, seller: String(p._seller || ""), supportEmail: owner.email, supportPhone: supportPhoneOf(p._phone) || null });
+      if ("error" in r) return { error: r.error, close: true };
+      return { result: `Done: every company only you are in can take payments by payment link, with ${String(p._seller)} as the seller. You confirm each company once, on its first link.${r.phone ? ` Customers see support phone ${r.phone}.` : ""}` };
+    },
+    // A payment link on it, made or switched off
+    [STRIPE_SHARED_LINK_ACTION]: async (p) => {
+      const r = await runSharedRequest(o.env, o.sql, await company(), { path: String(p._path || ""), form: String(p._form || ""), ref: String(p._ref || "") });
+      return "error" in r ? { error: r.error, close: true } : r;
+    },
     // Open Stripe's verification for live payments
     [STRIPE_ONBOARD_ACTION]: async (p) => {
       const companyId = await company();
+      if (p._for_email && (await isSharing(o.env.DB, companyId))) return { error: (await sharingBlocker(o.env.DB, companyId)) || "Not now.", close: true };
       const origin = webhookOrigin(o.env) || "https://openpolsia.com";
       const back = `${origin}/api/company/${companyId}/stripe/onboard`;
       const owner = await o.env.DB.prepare(`SELECT u.id AS id, u.email AS email, u.name AS name FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`)
@@ -532,6 +589,20 @@ async function sendStripeRequest(
   if (!c.env || !stripe?.available()) return { error: "Payments aren't available here." };
   if (!/^\/v1\/[A-Za-z0-9_\-/.]*(\?[^#\s]*)?$/.test(path) || path.includes("..")) return { error: 'path must start with /v1/, e.g. "/v1/products".' };
   if (body !== undefined && method !== "POST") return { error: "body is for POST only: a DELETE sends none." };
+  if (mode === "live") {
+    // Through the founder's own account (stripe-owner.ts), when that is the company's way
+    const s = await sharedRequest(c.env, c.sql, c.companyId, { method, path, form: body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString() });
+    if (s && "hold" in s) {
+      const title = s.hold.link ? "Live payments: switch off a payment link" : "Live payments: make a payment link";
+      const card = ownerAccountCard(c, STRIPE_SHARED_LINK_ACTION, title, `Your connected agent asks for it, on your own Stripe account. It runs once when you confirm it on ${linkSite(c.linkOrigin).host}.`, {
+        what: s.hold.what.map(oneLine).join("\n"),
+        _path: path,
+        _form: s.hold.form
+      });
+      return "error" in card ? card : waitsForFounder(c, card, `${method} ${path}`);
+    }
+    if (s) return "error" in s ? s : { status: s.status, mode, body: s.body };
+  }
   const key = mode === "live" ? await stripe.aiLiveKey(true) : await stripe.aiKey(true);
   if (!key) return { error: mode === "live" ? "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card)." : "Payments aren't set up for this company yet. Try again in a minute." };
   const form = body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString();
@@ -688,9 +759,12 @@ export function stripeTools(c: StripeToolsContext) {
         const flat = flatFeeOn(env);
         // Live payments in a client's name (setupPayments for): theirs, and Stripe's form goes to them
         const client = clientOf(await getAccount(env.DB, c.companyId, "live").catch(() => null));
+        // Through the founder's own account (stripe-owner.ts)
+        const shared = await sharedView(env, c.sql, c.companyId);
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
-          liveMode: liveModeText(s),
+          liveMode: shared?.text && !s.live.chargesEnabled ? shared.text : liveModeText(s),
+          ...(shared?.links.length ? { paymentLinksOnFoundersAccount: shared.links } : {}),
           ...(client
             ? {
                 liveInNameOf: client.verified
@@ -738,11 +812,37 @@ export function stripeTools(c: StripeToolsContext) {
             name: z.string().optional().describe("The client's name, for the email")
           })
           .optional()
-          .describe("Payments in the client's name: we email them Stripe's verification")
+          .describe("Payments in the client's name: we email them Stripe's verification"),
+        // The founder's own account for all their companies (stripe-owner.ts): only while it is on
+        ...(sharedOn(c.env)
+          ? {
+              seller: z
+                .string()
+                .optional()
+                .describe('Once per founder: make this company\'s verified, still unused Stripe account the founder\'s own, so every company only they are in takes payments by payment link with no Stripe form. The name customers buy from, e.g. "Wilmake B.V." (ask). Answers with a confirm link. Never for a client\'s company'),
+              supportPhone: z.string().optional().describe("With seller: the support phone customers see, like +31612345678 (ask: else the one Stripe has stays, maybe another company's)"),
+              own: z.boolean().optional().describe("This company's own Stripe account, although the founder's own could take its payments: for more than payment links, or before someone joins or it is handed over")
+            }
+          : {})
       }),
-      execute: async ({ country, for: client }) => {
+      execute: async (input) => {
+        const { country, for: client } = input;
+        const { seller, own, supportPhone } = input as { seller?: string; own?: boolean; supportPhone?: string };
         if (!ready()) return off;
         const env = c.env!;
+        if (sharedOn(env) && seller !== undefined) {
+          if (client !== undefined) return { error: "seller is for the founder's own account, for is for a client's: one of them." };
+          const bad = sellerError(seller);
+          if (bad) return { error: bad };
+          if (!(await onlyItsOwner(env.DB, c.sql, c.companyId))) return { error: "Somebody else is or was in this company: use the account of one only the founder is in." };
+          const can = await ownerAccountCandidate(env, c.companyId, { fresh: false });
+          if ("error" in can) return can;
+          const name = seller.trim();
+          const phone = supportPhoneOf(supportPhone);
+          if (supportPhone && !phone) return { error: "supportPhone: with the country code, like +31612345678." };
+          const card = ownerAccountCard(c, STRIPE_OWNER_ACCOUNT_ACTION, "Use this Stripe account for all your companies", `Customers of every company only you are in then buy from ${name}, by payment link. This company has no account of its own afterwards.`, { seller: name, ...(phone ? { supportPhone: phone } : {}), _seller: name, _phone: phone });
+          return "error" in card ? card : waitsForFounder(c, card, "Use this Stripe account for all the founder's companies");
+        }
         const cc = String(country || "").trim().toUpperCase();
         if (!/^[A-Z]{2}$/.test(cc)) return { error: "country must be two letters, like NL." };
         const who = client === undefined ? null : cleanClient(client);
@@ -750,6 +850,11 @@ export function stripeTools(c: StripeToolsContext) {
         const row = await getAccount(env.DB, c.companyId, "live");
         const refusal = setupRefusal(row, who?.email ?? null);
         if (refusal) return { error: refusal };
+        if (who && (await isSharing(env.DB, c.companyId))) return { error: await sharingBlocker(env.DB, c.companyId) };
+        if (!who && !own && !row?.charges_enabled && sharedOn(env)) {
+          const shared = await sharedView(env, c.sql, c.companyId);
+          if (shared?.text) return { done: true, note: `Payments are ${shared.text}.` };
+        }
         if (who) {
           // Someone in the team or invited, at a mailbox outside OpenPolsia, not the founder's own
           const owner = await env.DB.prepare(`SELECT u.email AS email FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`).bind(c.companyId).first<{ email: string | null }>().catch(() => null);

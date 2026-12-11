@@ -418,6 +418,34 @@ export function liveApprovalPageHTML(v: LiveApprovalView, action: string): strin
   );
 }
 
+/** One verified account for all the founder's companies (stripe-owner.ts). */
+export function ownerAccountPageHTML(v: { companyName: string; seller: string; phone: string }, action: string): string {
+  return page(
+    "One Stripe account for your companies",
+    `<h1>Use this Stripe account for all your companies?</h1>
+<p class="muted">The verified account of ${escapeHtml(v.companyName)}, with no sales yet.</p>
+<ul class="gone"><li>Customers buy from <strong>${escapeHtml(v.seller)}</strong>, by payment link.</li>${v.phone ? `<li>Support phone they see: ${escapeHtml(v.phone)}</li>` : ""}<li>Only for companies nobody else is in. You confirm each one.</li><li>${escapeHtml(v.companyName)} has no account of its own afterwards.</li><li>Stripe sees them as one seller: a problem with one can pause payments for all.</li></ul>
+<form method="post" action="${escapeHtml(action)}">
+<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
+</form>`
+  );
+}
+
+/** A payment link on the founder's own account. askSeller: the company's
+ *  first one, where they say it is theirs (the server checks the box). */
+export function sharedLinkPageHTML(v: { companyName: string; what: string[]; makes: boolean; askSeller: string | null }, action: string): string {
+  return page(
+    v.makes ? "Make a payment link" : "Switch a payment link off",
+    `<h1>${v.makes ? "Make this payment link" : "Switch this payment link off"}?</h1>
+<p class="muted">For ${escapeHtml(v.companyName)}, on your own Stripe account.${v.makes ? " Real money." : ""}</p>
+<ul class="gone">${v.what.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
+<form method="post" action="${escapeHtml(action)}">
+${v.askSeller ? `<div class="box"><label><input type="checkbox" name="mine" value="yes"> ${escapeHtml(v.companyName)} is mine: ${escapeHtml(v.askSeller)} sells it, not a client.</label><br>Nobody can join it while it sells this way.</div>` : ""}
+<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
+</form>`
+  );
+}
+
 /** The page frame, for confirm pages built elsewhere (ads-approval.ts). */
 export const consentPage = (title: string, body: string) => page(title, body);
 

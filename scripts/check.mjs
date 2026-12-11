@@ -65,6 +65,7 @@ const TESTS = {
   "social-team": ["social-team-test"], // also in social and mcp // the real worker with a fake D1
   social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram and Discord mocked (also in mcp)
   stripe: ["stripe-test", "stripe-onboarding-reminder-test"], // also the reminder to finish live onboarding
+  "stripe-owner": ["stripe-owner-test"], // the founder's own Stripe account for all companies only they are in (stripe-owner.ts): every migration, the real tools, confirm link and webhook, Stripe faked
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
   trash: ["trash-test"],
   usage: ["usage-test"],

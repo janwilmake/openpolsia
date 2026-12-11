@@ -106,6 +106,7 @@ import {
 import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
 import { isPaidCompany, payLifts } from "../platform/paid-limits";
+import { isSharing, sharingBlocker } from "../capabilities/payments/stripe-sharing";
 import { STRIPE_OWNER_ACTIONS } from "../capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { stopForTransfer } from "../capabilities/ads/ads";
@@ -414,6 +415,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!atLeast(role, "admin")) return fail(`Only an admin or the owner can invite people to "${c.name}": you are ${article(role)}.`);
       if (r === "admin" && role !== "owner") return fail("Only the owner invites admins. Invite them as a member; the owner can make them an admin (role).");
       if (person) return fail(`${email} is in "${c.name}" already, as ${article(person.role)}.`);
+      // It sells through its owner's own Stripe account (stripe-owner.ts)
+      const sharing = await sharingBlocker(db, c.id);
+      if (sharing) return fail(sharing);
       const handover = await openHandover(db, c.id);
       if (handover?.kind === "invite" && handover.email === email) return fail(`${email} has an owner invite open (handover). revoke (their email) withdraws it first.`);
       if (!(await reserveDailyLimit(db, `team_invite:${c.id}`, INVITES_PER_DAY))) return fail(`Limit: ${INVITES_PER_DAY} invites a day for this company. Try again tomorrow (UTC).`);
@@ -706,6 +710,7 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
         button: { label: `Join ${r.name}`, action: url.pathname }
       });
     }
+    if (await isSharing(env.DB, r.company_id)) return pageOf("Not yet", `${r.name} takes payments through its owner's own Stripe account. They sort that out first; then this link works.`, 409);
     if (!(await acceptInvite(env.DB, hash, user))) {
       const again = await read();
       if (again?.accepted_by === user.id) return pageOf(`You're in ${r.name}`, connect);

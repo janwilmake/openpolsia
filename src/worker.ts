@@ -59,6 +59,7 @@ import {
   refreshAccount,
   getAccount
 } from "./capabilities/payments/stripe-connect";
+import { settleSharedLinks } from "./capabilities/payments/stripe-owner";
 import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
 import { renderPricePage } from "./platform/pages/price-pages";
@@ -452,6 +453,8 @@ const worker = {
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
+      // ... and payment links on a founder's own account that should be off (stripe-owner.ts)
+      ctx.waitUntil(settleSharedLinks(env).catch((e) => console.log("stripe shared links not settled", String(e).slice(0, 120))));
       // ... and the Connect webhook endpoints, checked at Stripe hourly
       ctx.waitUntil(checkConnectWebhooks(env).catch((e) => console.log("stripe webhook check failed", String(e).slice(0, 120))));
       // ... and new accounts whose status may be behind Stripe

@@ -74,7 +74,7 @@ import { moneyText } from "../capabilities/payments/money";
 import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
 import { getPlan } from "../platform/plan";
 import { PLAN_PRICE, trialEndsAtOf, trialEndsIn } from "../platform/paywall";
-import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_OWNER_ACTIONS, monthText } from "../capabilities/payments/stripe-tools";
+import { STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_OWNER_ACTIONS, monthText } from "../capabilities/payments/stripe-tools";
 import { SECRET_REQUEST_ACTION } from "../platform/secrets";
 import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
@@ -799,6 +799,10 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     switch (action) {
       case STRIPE_LIVE_REQUEST_ACTION:
         return a("Live Stripe", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there sends this request to the live Stripe account, once: real money or real prices.`, { money: true });
+      case STRIPE_OWNER_ACCOUNT_ACTION:
+        return a("Stripe account", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there makes this company's Stripe account the founder's own, for all companies only they are in.`, { money: true });
+      case STRIPE_SHARED_LINK_ACTION:
+        return a("Payment link", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there does it once, on the founder's own Stripe account.`, { money: true });
       case ADS_CAMPAIGN_ACTION:
         return a("Ad campaign", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there reserves the total cap from the company's ad balance and launches the campaign.`, { money: true });
       case STRIPE_APP_RULE_ACTION:

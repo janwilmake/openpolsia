@@ -76,6 +76,7 @@
         "DISPUTE_FEE_RETURNS_FROM": "",
         "FEE_TIERS_FROM": "2026-12",
         "FEE_FLAT_FROM": "",
+        "SHARED_STRIPE": "",
         "USAGE_MARKUP_FROM": "",
         "STORAGE_BILLING_FROM": "",
         "PRICING_V3_BILLING_FROM": "",
