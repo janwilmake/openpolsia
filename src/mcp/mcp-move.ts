@@ -245,7 +245,6 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
   if (plan.objectBytes > MOVE_LIMITS.objectBytes) {
     return { ok: false, answer: fail(`${name}'s data is ${Math.ceil(plan.objectBytes / 1048576)} MB; a move takes at most ${MOVE_LIMITS.objectBytes / 1048576} MB. Write to support to move it.`), what };
   }
-  if (plan.objects.length > MOVE_LIMITS.objects) return { ok: false, answer: fail(`${name} has ${plan.objects.length} Durable Objects; a move takes at most ${MOVE_LIMITS.objects}. Write to support to move it.`), what };
   const files = await src("filesSize", { name });
   // Its own domains: move with it (withDomains), else the exact next calls
   const hosts = ((await c.env.DB.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = ? AND app_name = ? ORDER BY hostname`).bind(c.from.id, name).all<{ hostname: string; env: string }>()).results || []) as {

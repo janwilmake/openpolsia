@@ -855,6 +855,7 @@ function doStorage() {
     },
     delete: async (k: string) => kv.delete(k),
     deleteAll: async () => kv.clear(),
+    deleteAlarm: async () => void (alarm = null),
     getAlarm: async () => alarm,
     setAlarm: async (t: number) => void (alarm = t),
     clearAlarm: () => void (alarm = null)
@@ -881,7 +882,7 @@ function makeDO(st: ReturnType<typeof doStorage>) {
     flushLogs: () => {},
     sweepRetiredFacets: () => {},
     mirrorUsageNow: async () => {},
-    stopObjects: async () => {},
+    stopObjects: async () => {}, sweepObjects: async () => {}, sweepPending: () => false,
     resumeCrons: () => {},
     hasApps: () => false,
     cardActions: () => ({}),

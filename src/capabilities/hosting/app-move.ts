@@ -214,6 +214,8 @@ export class MoveOut {
     }
     if (a.disabled_at && a.disabled_by !== "founder") return err(`${name} was turned off by OpenPolsia${a.disabled_reason ? ` (${a.disabled_reason})` : ""}: it can't move. Write to support.`);
     if (this.p.scriptBusy(name)) return err(`A script runs on ${name} right now: move it after the script is done.`);
+    const count = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM app_object WHERE app = ? AND incarnation = ?", name, a.created_at)][0] as any).n) || 0;
+    if (count > MOVE_LIMITS.objects) return err(`${name} has ${count} Durable Objects; a move takes at most ${MOVE_LIMITS.objects}. Write to support to move it.`);
     const versions = this.versionsOf(name);
     const { objects, orphans } = this.objectsOf(a);
     const secrets = new Set<string>();

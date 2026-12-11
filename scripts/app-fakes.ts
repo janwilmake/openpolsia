@@ -472,7 +472,7 @@ export function hostControlOf(apps: CompanyApps) {
     appHostSpec: async (app: string, env: any, cls: string, name: string, incarnation: string) => copy(await apps.hostSpec(app, env, cls, name, incarnation)),
     appObjectRegister: async (app: string, env: any, cls: string, name: string, incarnation: string, internal?: boolean) => copy(await apps.registerObject(app, env, cls, name, incarnation, internal)),
     appObjectSize: async (app: string, env: any, cls: string, name: string, bytes: number) => apps.noteObjectSize(app, env, cls, name, bytes),
-    appObjectLease: async (app: string, env: any, cls: string, name: string) => copy(apps.objectLease(app, env, cls, name)),
+    appObjectLease: async (app: string, env: any, cls: string, name: string, alarm?: boolean) => copy(apps.objectLease(app, env, cls, name, Date.now(), alarm)),
     appEdgeReport: async (r: any) => copy(await apps.edgeReport(copy(r))),
     appEdgeFile: async (filesId: string, path: string) => apps.edgeFile(filesId, path),
     appCronDone: async (r: any) => apps.cronDone(copy(r)),

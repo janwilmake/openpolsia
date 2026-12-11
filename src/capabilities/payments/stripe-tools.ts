@@ -6,7 +6,7 @@
 // - Tools: stripeStatus (where payments stand, revenue), setupPayments (a
 //   founder-only card that opens Stripe's verification), stripeEvents (recent events and their
 //   deliveries to apps), stripeTestEvent (a test event to a preview),
-//   stripeBranding (name, icon, logo, colours, statement descriptor: test
+//   stripeBranding (name, icon, logo, colours, statement descriptor, support phone, email and page, website: test
 //   directly, live through a founder card; directly for an outside agent
 //   over MCP, which the founder drives), stripeRead and stripeWrite (MCP
 //   only: Stripe's API in test or live mode with the AI's keys, GET, and
@@ -476,7 +476,42 @@ interface BrandingInput {
   primaryColor?: string;
   secondaryColor?: string;
   statementDescriptor?: string;
+  /** Whom customers can reach, on receipts and Checkout. "" clears one:
+   *  Stripe's reuse of the founder's details copies them from their other
+   *  company's account. */
+  supportPhone?: string;
+  supportEmail?: string;
+  supportUrl?: string;
+  website?: string;
 }
+
+/** The public details and their names in Stripe's business_profile. */
+const PUBLIC_DETAILS = { supportPhone: "support_phone", supportEmail: "support_email", supportUrl: "support_url", website: "url" } as const;
+type PublicDetail = keyof typeof PUBLIC_DETAILS;
+
+/** What was really given: an empty value counts only where it clears. */
+function givenBranding(input: BrandingInput): BrandingInput {
+  return Object.fromEntries(Object.entries(input).filter(([k, v]) => v !== undefined && (v !== "" || (k in PUBLIC_DETAILS && k !== "website"))));
+}
+
+/** What customers see of an account at Stripe. */
+function publicDetails(a: any): Record<string, string | null> {
+  const b = a?.business_profile || {};
+  return {
+    businessName: b.name || null,
+    ...Object.fromEntries(Object.entries(PUBLIC_DETAILS).map(([k, at]) => [k, b[at] || null])),
+    statementDescriptor: a?.settings?.payments?.statement_descriptor || null
+  };
+}
+
+const webAddress = (v: string): boolean => {
+  try {
+    const u = new URL(v);
+    return /^https?:$/.test(u.protocol) && u.hostname.includes(".") && !u.username && !u.password && v.length <= 500;
+  } catch {
+    return false;
+  }
+};
 
 async function brandingImage(sql: any, env: Env, companyId: string, ref: string): Promise<{ bytes: Uint8Array; type: string; filename: string } | { error: string }> {
   const name = ref.trim().replace(/^\/+/, "").replace(/^docs\//, "");
@@ -500,14 +535,20 @@ async function brandingImage(sql: any, env: Env, companyId: string, ref: string)
 function brandingError(input: BrandingInput): string | null {
   const color = (v?: string) => (v === undefined || /^#[0-9a-fA-F]{6}$/.test(v) ? null : `${v} isn't a colour like #1a2b3c.`);
   const d = input.statementDescriptor;
+  const bad = (k: PublicDetail, ok: (v: string) => boolean, why: string) => (input[k] && !ok(input[k]!) ? `${k}: ${why}` : null);
   return (
+    bad("supportPhone", (v) => /^\+[0-9][0-9 ().-]{5,24}$/.test(v), 'a phone number with its country, like +31 20 123 4567 ("" clears it).') ||
+    bad("supportEmail", (v) => v.length <= 254 && /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(v), 'an email address ("" clears it).') ||
+    bad("supportUrl", webAddress, 'a web address like https://example.com/help ("" clears it).') ||
+    (input.website === "" ? "website: it can be changed, not cleared: Stripe needs one." : null) ||
+    bad("website", webAddress, "a web address like https://example.com.") ||
     color(input.primaryColor) ||
     color(input.secondaryColor) ||
     (d !== undefined && (!/^[\x20-\x7e]{5,22}$/.test(d) || !/[A-Za-z]/.test(d) || /[<>\\'"*]/.test(d)) ? "statementDescriptor: 5-22 latin characters with at least one letter, no < > \\ ' \" *." : null)
   );
 }
 
-async function applyBranding(sql: any, env: Env, companyId: string, mode: StripeMode, account: string, input: BrandingInput): Promise<{ ok: true } | { ok: false; error: string }> {
+async function applyBranding(sql: any, env: Env, companyId: string, mode: StripeMode, account: string, input: BrandingInput): Promise<{ ok: true; now: Record<string, string | null> } | { ok: false; error: string }> {
   try {
     const branding: Record<string, string> = {};
     for (const k of ["icon", "logo"] as const) {
@@ -519,13 +560,15 @@ async function applyBranding(sql: any, env: Env, companyId: string, mode: Stripe
     }
     if (input.primaryColor) branding.primary_color = input.primaryColor;
     if (input.secondaryColor) branding.secondary_color = input.secondaryColor;
-    await platformCall(env, mode, "POST", `/v1/accounts/${account}`, {
-      ...(input.businessName ? { business_profile: { name: input.businessName } } : {}),
+    const profile: Record<string, string> = input.businessName ? { name: input.businessName } : {};
+    for (const [k, at] of Object.entries(PUBLIC_DETAILS)) if (input[k as PublicDetail] !== undefined) profile[at] = input[k as PublicDetail]!;
+    const a = await platformCall(env, mode, "POST", `/v1/accounts/${account}`, {
+      ...(Object.keys(profile).length ? { business_profile: profile } : {}),
       ...(Object.keys(branding).length || input.statementDescriptor
         ? { settings: { ...(Object.keys(branding).length ? { branding } : {}), ...(input.statementDescriptor ? { payments: { statement_descriptor: input.statementDescriptor } } : {}) } }
         : {})
     });
-    return { ok: true };
+    return { ok: true, now: publicDetails(a) };
   } catch (e) {
     return { ok: false, error: `Stripe refused it: ${String((e as Error)?.message || e).slice(0, 200)}` };
   }
@@ -953,7 +996,7 @@ export function stripeTools(c: StripeToolsContext) {
 
     stripeBranding: tool({
       description:
-        "Brand the company's Stripe pages and receipts (Checkout, invoices, emails): business name, icon and logo (an image document like apps/site/images/logo.jpg, or a company file; PNG/JPG/GIF up to 512 KB), colours (#rrggbb) and the statement descriptor on bank statements (5-22 characters). " +
+        "Brand the company's Stripe pages and receipts (Checkout, invoices, emails): business name, icon and logo (an image document like apps/site/images/logo.jpg, or a company file; PNG/JPG/GIF up to 512 KB), colours (#rrggbb) and the statement descriptor on bank statements (5-22 characters). Also whom customers can reach (supportPhone, supportEmail, supportUrl) and the website; \"\" clears a support detail. Without input it changes nothing and gives what Stripe shows now. " +
         (c.founderDriving ? "Test and live mode (once set up) change at once." : "Test mode changes at once; live mode (once set up) waits for the founder's approval as a card."),
       inputSchema: z.object({
         businessName: z.string().max(100).optional(),
@@ -961,14 +1004,28 @@ export function stripeTools(c: StripeToolsContext) {
         logo: z.string().optional().describe("Image document title or company file path (wide)"),
         primaryColor: z.string().optional(),
         secondaryColor: z.string().optional(),
-        statementDescriptor: z.string().optional()
+        statementDescriptor: z.string().optional(),
+        supportPhone: z.string().optional().describe('With its country, like +31 20 123 4567; "" clears it'),
+        supportEmail: z.string().optional().describe('"" clears it'),
+        supportUrl: z.string().optional().describe('A help or contact page; "" clears it'),
+        website: z.string().optional().describe("The company's website")
       }),
-      execute: async (input) => {
+      execute: async (all) => {
         if (!ready()) return off;
         const env = c.env!;
-        const why = brandingError(input);
+        const why = brandingError(all);
         if (why) return { error: why };
-        if (!Object.values(input).some((v) => v !== undefined && v !== "")) return { error: "Give at least one thing to change." };
+        const input = givenBranding(all);
+        // Nothing to change: what customers see now, read from Stripe
+        if (!Object.keys(input).length) {
+          const shown: Record<string, unknown> = {};
+          for (const mode of ["test", "live"] as StripeMode[]) {
+            const row = await getAccount(env.DB, c.companyId, mode);
+            if (!row) continue;
+            shown[mode] = await platformCall(env, mode, "GET", `/v1/accounts/${row.account_id}`).then(publicDetails, (e) => ({ error: `Not read from Stripe: ${String((e as Error)?.message || e).slice(0, 200)}` }));
+          }
+          return { changed: false, shown };
+        }
         for (const k of ["icon", "logo"] as const) {
           if (!input[k]) continue;
           const img = await brandingImage(c.sql, env, c.companyId, input[k]!);
@@ -977,14 +1034,17 @@ export function stripeTools(c: StripeToolsContext) {
         await c.apps!.stripe.aiKey(true);
         const test = await getAccount(env.DB, c.companyId, "test");
         const results: Record<string, string> = {};
+        const shown: Record<string, unknown> = {};
         if (test) {
           const r = await applyBranding(c.sql, env, c.companyId, "test", test.account_id, input);
           results.test = r.ok ? "updated" : r.error;
+          if (r.ok) shown.test = r.now;
         }
         const live = await getAccount(env.DB, c.companyId, "live");
         if (live && c.founderDriving) {
           const r = await applyBranding(c.sql, env, c.companyId, "live", live.account_id, input);
           results.live = r.ok ? "updated" : r.error;
+          if (r.ok) shown.live = r.now;
         } else if (live) {
           const out = createCard(
             c.sql,
@@ -992,8 +1052,8 @@ export function stripeTools(c: StripeToolsContext) {
             {
               kind: "decision",
               title: "Live payments: use this branding on your Stripe pages",
-              body: "Your business name, statement descriptor and look on live Checkout pages, receipts and bank statements.",
-              payload: { ...Object.fromEntries(Object.entries(input).filter(([, v]) => v)), _action: STRIPE_BRANDING_ACTION }
+              body: "Your business name, support details, statement descriptor and look on live Checkout pages, receipts and bank statements.",
+              payload: { ...input, _action: STRIPE_BRANDING_ACTION }
             },
             "operator",
             { allowAction: true }
@@ -1001,7 +1061,7 @@ export function stripeTools(c: StripeToolsContext) {
           results.live = "error" in out ? out.error : `waiting for the founder's approval (card ${out.card.id})`;
           if (!("error" in out)) c.onDataChange?.("card");
         }
-        return { results };
+        return { results, shown };
       }
     })
   };

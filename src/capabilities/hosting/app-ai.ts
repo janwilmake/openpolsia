@@ -4,7 +4,7 @@
 // app-serve.ts) with props { companyId, app, env, tier } that the app can't
 // see or change. The same call as Cloudflare's own binding:
 //
-//   const out = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
+//   const out = await env.AI.run("@cf/mistralai/mistral-small-3.1-24b-instruct", {
 //     messages: [{ role: "system", content: "..." }, { role: "user", content: question }],
 //     max_tokens: 400
 //   });                                   // { response, usage }
@@ -128,16 +128,17 @@ const AURA_ES = ["sirio", "nestor", "carina", "celeste", "alvaro", "diana", "aqu
  *  - @cf/google/gemma-3-12b-it: deprecated by Cloudflare on 30 May 2026
  *    (gemma-4-26b-a4b-it replaces it).
  *  - @cf/myshell-ai/melotts: deprecated on 20 Nov 2026.
+ *  - @cf/meta/llama-3.1-8b-instruct-fp8 (the default until then): switched
+ *    off on 20 Nov 2026 (error 5028); calls to it run on REPLACED_MODELS.
  *  - @cf/meta/llama-3.2-11b-vision-instruct and the image input of
  *    llama-4-scout: Meta's licences don't grant the multimodal Llama models
  *    to companies with their principal place of business in the EU.
  *  - Image, video and music generation (TODO.md: a later step). */
 export const AI_MODELS: Record<string, AiModel> = {
-  "@cf/meta/llama-3.1-8b-instruct-fp8": { kind: "text", inPerM: 13778, outPerM: 26128, use: "the default: chat, summaries, drafts, extraction" },
   "@cf/meta/llama-3.2-3b-instruct": { kind: "text", inPerM: 4625, outPerM: 30475, use: "small and fast: classify, tag, short answers" },
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { kind: "text", inPerM: 26668, outPerM: 204805, use: "large; its output costs most" },
   "@cf/openai/gpt-oss-120b": { kind: "text", inPerM: 31818, outPerM: 68182, reasoning: true, use: "the strongest: reasoning, long instructions, careful answers (thinks first)" },
-  "@cf/mistralai/mistral-small-3.1-24b-instruct": { kind: "vision", inPerM: 31876, outPerM: 50488, use: "better writing, long documents; reads images" },
+  "@cf/mistralai/mistral-small-3.1-24b-instruct": { kind: "vision", inPerM: 31876, outPerM: 50488, use: "the default: chat, summaries, drafts, extraction, long documents; reads images" },
   "@cf/google/gemma-4-26b-a4b-it": { kind: "vision", inPerM: 9091, outPerM: 27273, reasoning: true, use: "many languages; reads images (photos, screenshots, receipts); cheap (thinks first)" },
   "@cf/baai/bge-small-en-v1.5": { kind: "embeddings", inPerM: 1841, dimensions: 384, use: "English search, smallest vectors" },
   "@cf/baai/bge-base-en-v1.5": { kind: "embeddings", inPerM: 6058, dimensions: 768, use: "English search" },
@@ -148,6 +149,10 @@ export const AI_MODELS: Record<string, AiModel> = {
   "@cf/deepgram/aura-2-en": { kind: "tts", perKChars: 2727.27, speakers: AURA_EN, use: "reads English text aloud (MP3)" },
   "@cf/deepgram/aura-2-es": { kind: "tts", perKChars: 2727.27, speakers: AURA_ES, use: "reads Spanish text aloud (MP3)" }
 };
+
+/** Models Cloudflare switched off, and what runs in their place (at its
+ *  own price), so apps written for them keep working. */
+export const REPLACED_MODELS: Record<string, string> = { "@cf/meta/llama-3.1-8b-instruct-fp8": "@cf/mistralai/mistral-small-3.1-24b-instruct" };
 
 /** Neurons per company and UTC day, all its apps and environments together
  *  (free: 10,000, Cloudflare's own free daily amount, about $0.11; paid:
@@ -781,6 +786,7 @@ export function failureText(message: string): string {
  *  run on Workers AI (or a frontier model on AI Gateway) and metered.
  *  Throws AiError with our words. */
 export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown): Promise<unknown> {
+  if (Object.prototype.hasOwnProperty.call(REPLACED_MODELS, model)) model = REPLACED_MODELS[model];
   if (!deps.ai && !(deps.frontier?.accountId && frontierModel(model))) throw new AiError("AI isn't available right now.");
   // At most AI_AUDIO_CONCURRENCY audio calls at once per company, taken
   // before the audio is read into memory
