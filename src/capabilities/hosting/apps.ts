@@ -156,6 +156,7 @@ import {
 import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
+import { aiKeyEnv, handleAppAiApi, isAppAiRequest } from "./app-ai-api";
 import { BROWSER_DAILY } from "./app-browser";
 import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
@@ -786,6 +787,20 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
         );
       }
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
+    }
+    // AI through OpenAI's and Anthropic's own addresses with our placeholder
+    // key, answered here for this app (app-ai-api.ts); any other key is a
+    // normal fetch below. Not an outgoing request: it has its own limits
+    if (isAppAiRequest(request)) {
+      if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      const res = await handleAppAiApi(
+        request,
+        this.env,
+        { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview", tier: props.tier === "paid" ? "paid" : "free" },
+        (p) => this.ctx?.waitUntil?.(p)
+      );
+      log(`ai:${res.status}`);
+      return res;
     }
     // A sign-up form's newsletter consent (handleSignup, app-runtime.ts):
     // Turnstile checked here, the double opt-in in the company DO
@@ -1958,6 +1973,7 @@ export class CompanyApps {
     // companies send many)
     const maxAge = fresh === true ? -1 : fresh === "report" ? 1000 : USAGE_STATUS_MS;
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
+    this.usage.expireHolds(now);
     this.usage.markupFrom = usageMarkupStart(this.o.env);
     this.seedStorage(now);
     await this.refreshReconciled(fresh === true);
@@ -1998,6 +2014,63 @@ export class CompanyApps {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
     }
     return status;
+  }
+
+  /** The mark-up on what calls running now may still cost, at most. */
+  private heldCost(st: UsageStatus, extra: number): number {
+    const pending = this.usage.heldUsd() + extra;
+    const marked = st.wallet && monthMarkedUp(st.month, this.usage.markupFrom);
+    return pending + (marked ? (Math.min(pending, Math.max(0, st.cost + pending - st.included)) * USAGE_MARKUP_BPS) / 10_000 : 0);
+  }
+
+  /** An app's AI call (app-ai.ts) before it runs: the most it can cost is
+   *  held in the monthly budget next to every other call running now, or
+   *  why not. Checked and held in one synchronous step, so calls at once
+   *  can't pass the budget together. The app must be there, on, and ask
+   *  for "ai": its key is worth nothing after a move, a handover or a turn
+   *  off. */
+  async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
+    if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
+    const most = neurons * USAGE_PRICES.ai_neurons;
+    const refused = (): string | null => {
+      const a = validAppName(name) ? this.app(name) : undefined;
+      const v = a && !a.disabled_at ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
+      return !v ? "AI isn't available: this app is turned off or no longer here." : !this.usesOf(v).ai ? 'AI isn\'t on for this app: add "ai": true to its openpolsia.json and deploy.' : null;
+    };
+    this.usage.expireHolds();
+    await this.usageStatus();
+    for (let tries = 0; ; tries++) {
+      const tier = await this.tier();
+      const now = Date.now();
+      const month = monthOf(now);
+      const raise = this.raiseAllowed(tier);
+      // Synchronous from here to the hold
+      const no = refused();
+      if (no) return no;
+      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null);
+      const cost = st.cost + this.heldCost(st, most);
+      if (cost <= st.cap) {
+        this.usage.addHold(id, name, neurons, now);
+        return null;
+      }
+      // Not yet: more of the account's allowance, then of its wallet
+      const asked = { ...st, cost };
+      const more = tries < 3 && ((this.usage.allowanceMode && (await this.drawAllowanceFor(asked, month, now))) || (!!st.wallet?.drawable && raise && (await this.wallet.draw(asked, now))));
+      if (!more) {
+        const left = Math.max(0, st.cap - st.cost - this.heldCost(st, 0));
+        return `The company's monthly budget can't cover this call: it could cost up to $${most.toFixed(most < 0.01 ? 4 : 2)}, and $${left.toFixed(left < 0.01 ? 4 : 2)} is left${this.usage.heldUsd() > 0 ? " next to the calls running now" : ""}. Send less or a lower max_tokens, or the founder tops up the wallet or raises its cap on the billing page.`;
+      }
+    }
+  }
+
+  /** That call is over: what it used (0: it didn't run) takes the hold's
+   *  place. Told twice, it counts once. */
+  async aiSettle(id: string, neurons: number): Promise<void> {
+    if (!this.usage.settleHold(id, Number.isFinite(neurons) ? neurons : 0)) return;
+    if (neurons > 0) {
+      await this.usageStatus("report");
+      this.mirrorLater();
+    }
   }
 
   /** The monthly budget is set from the admin API only (CompanyDO
@@ -3407,7 +3480,7 @@ export class CompanyApps {
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
       ...(appUses.ai
-        ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models, and Claude, GPT and Gemini for text (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        ? { ai: `env.AI.run(model, inputs): text (stream: true, tools), embeddings, speech-to-text and vision models, and Claude, GPT and Gemini (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
         : {}),
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
@@ -4292,9 +4365,11 @@ export class CompanyApps {
     const epochTag = epoch ? `:e${epoch}` : "";
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
+    // AI's keys in env (app-ai-api.ts)
+    const aiTag = this.usesOf(v).ai ? ":ai" : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${aiTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
   private shapes = new Map<string, string>();
@@ -4395,9 +4470,13 @@ export class CompanyApps {
     const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, await this.phoneKey()) : {};
     // vars (app-config.ts) first: a secret or a key of the same name wins
     // (deployApp refuses such a clash)
+    const vars = this.configOf(v)?.vars || {};
+    // AI in the libraries' own formats: the placeholder only AppGateway
+    // takes (app-ai-api.ts), unless the app names its own
+    const aiEnv = uses.ai ? aiKeyEnv([...Object.keys(vars), ...this.secretsOf(v)]) : {};
     return {
       ...code,
-      env: { ...(this.configOf(v)?.vars || {}), ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
+      env: { ...aiEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
       ...(uses.ai || uses.browser || uses.meet ? { uses } : {})
     };
   }
@@ -8328,7 +8407,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "else index.html makes a static app: always, its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
-        "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
+        "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key of the founder's) and the openai, @anthropic-ai/sdk and ai-sdk libraries with streaming and tools (env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
         "The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
         "test with testApp (testAppWrite for forms and APIs), then promoteApp. goLive: true puts it live right away (for small fixes, or after the founder agreed).",

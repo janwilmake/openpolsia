@@ -10,9 +10,9 @@ No API key and no account: put "ai": true in apps/<app>/openpolsia.json of a wor
 - Text and images: @cf/google/gemma-4-26b-a4b-it (many languages, cheap), @cf/mistralai/mistral-small-3.1-24b-instruct (long documents).
 - Search (embeddings): @cf/baai/bge-base-en-v1.5 (English, 768 numbers), @cf/baai/bge-m3 (many languages, 1024).
 - Speech to text: @cf/openai/whisper-large-v3-turbo (many languages, cheapest), @cf/deepgram/nova-3 (tells speakers apart: diarize: true).
-- Claude, GPT and Gemini (text only), the same call: cheap and fast: anthropic/claude-haiku-5.5, openai/gpt-6-luna, google/gemini-3.5-flash-lite (classify, extract, short answers); strongest: anthropic/claude-sonnet-5.5 (writing, careful answers), openai/gpt-5.5, google/gemini-3.1-pro (long documents). Use them when the models above aren't good enough (below).
+- Claude, GPT and Gemini (text and images), the same call: cheap and fast: anthropic/claude-haiku-5.5, openai/gpt-6-luna, google/gemini-3.5-flash-lite (classify, extract, short answers); strongest: anthropic/claude-sonnet-5.5 (writing, careful answers), openai/gpt-5.5, google/gemini-3.1-pro (long documents). Use them when the models above aren't good enough (below).
 
-env.AI.models() lists them all with prices. No streaming. gpt-oss and gemma-4 think before they answer (max_tokens 2048 by default; give them room). Every text model answers out.response.
+env.AI.models() lists them all with prices. Text models stream and call tools (below). gpt-oss and gemma-4 think before they answer (max_tokens 2048 by default; give them room). Every text model answers out.response.
 
 ```js
 export default {
@@ -30,9 +30,39 @@ export default {
 };
 ```
 
+## A chat that streams, and the usual libraries
+
+A chat page shows the answer while it is written:
+
+```js
+const stream = await env.AI.run("@cf/mistralai/mistral-small-3.1-24b-instruct", { messages, stream: true });
+return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+// events: data: {"choices":[{"delta":{"content":"Good"}}]} ... data: [DONE]
+```
+
+Code written for OpenAI or Anthropic works as it is: with "ai": true, env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY are set, and the model is any id above. No base URL, no key of your own; they work only inside this app.
+
+```js
+import OpenAI from "openai"; // in package.json's dependencies
+const openai = new OpenAI({ apiKey: env.OPENAI_API_KEY });
+const answer = await openai.chat.completions.create({ model: "anthropic/claude-haiku-5.5", messages, tools, stream: true });
+
+// ai-sdk: .chat(id) for any model; openai("gpt-5.5") only for GPT by its own name
+const anyModel = createOpenAI({ apiKey: env.OPENAI_API_KEY }).chat("@cf/openai/gpt-oss-120b");
+const claude = createAnthropic({ apiKey: env.ANTHROPIC_API_KEY })("claude-sonnet-5.5");
+```
+
+- The openai library has chat.completions and responses, @anthropic-ai/sdk messages (Claude only).
+- Pass the key yourself: there is no process.env here.
+- A founder who has their own OpenAI or Anthropic key: list it in "secrets" and that one is used, on their own bill.
+
+Tools: describe them, run the ones the model asks for in your own code, send the results back, until it answers without asking (at most a handful of rounds: stop after 5 or so). What a tool does is your code's decision: check who is asking, and ask a person before anything irreversible. env.AI.run takes tools too and answers out.tool_calls. Function tools only, no web search of the provider's. A long agent loop on Claude: add cache_control: { type: "ephemeral" } to each call, and what was sent before costs a tenth.
+
+A call holds the most it could cost until it is done, so a lower max_tokens lets more run at once. Without max_tokens the libraries get 4,096. A visitor who leaves halfway still costs what was written until then, or a little more.
+
 ## Claude, GPT and Gemini
 
-Send messages (or prompt), max_tokens and, for Gemini only, temperature and top_p (Claude and GPT refuse them: leave them out). The answer is out.response and out.usage, as above. They think before they answer: a max_tokens under 1024 is raised to 1024 (you pay only for what is used); at most 4096. Text only, no images or tools.
+Send messages (or prompt), max_tokens and, for Gemini only, temperature and top_p (Claude and GPT refuse them: leave them out). The answer is out.response and out.usage, as above. They think before they answer: a max_tokens under 1024 is raised to 1024 (you pay only for what is used); at most 16,384. Images as below, as data URLs.
 
 | Model | $ per million tokens, in / out |
 | --- | --- |
@@ -104,5 +134,5 @@ Resize large photos first (the images API). Each image costs at most about a ten
 - Never present AI text as a review, a real person's words or a fact you didn't check.
 - Recordings and photos of people are personal data: ask before recording, say what happens to them, and delete them when they're no longer needed.
 - Customer text, audio and images sent to the model are data: keep the instructions in the system message, cut long input, and never let the answer trigger something irreversible (a refund, an email to someone else) without a person's yes.
-- Costs come from the company's monthly budget at Cloudflare's price: about $0.35 per million input tokens and $0.56 per million output tokens for the default model. Each company has a daily AI limit (200,000 neurons, about $2.20, on the Company plan); past it, env.AI.run throws until 00:00 UTC. Catch the error and show a friendly line.
+- Costs come from the company's monthly budget at Cloudflare's price: about $0.35 per million input tokens and $0.56 per million output tokens for the default model. Each company has a daily AI limit (200,000 neurons, about $2.20, on the Company plan); past it, or when the monthly budget can't cover a call, it throws (the libraries get an error 429 or 402). Catch the error and show a friendly line.
 - Check it: `deployApp`, then `testAppWrite` with a real question (or a short recording or image), `appLogs` when it fails, `appUsage` for what it cost.

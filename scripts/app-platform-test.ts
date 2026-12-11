@@ -113,7 +113,7 @@ const nf = (model: string, inTokens: number, outTokens: number) => neuronsFor(mo
 
 // ---------- env.AI: what may be asked ----------
 
-await test("AI: only the allowed models, each with a price for its kind; image generation, deprecated models and streaming refused", () => {
+await test("AI: only the allowed models, each with a price for its kind; image generation, deprecated models and a stream of embeddings refused", () => {
   for (const m of Object.values(AI_MODELS)) {
     if (m.kind === "text" || m.kind === "vision") assert.ok(m.inPerM > 0 && m.outPerM > 0);
     else if (m.kind === "embeddings") assert.ok(m.inPerM > 0 && m.dimensions > 0);
@@ -133,8 +133,8 @@ await test("AI: only the allowed models, each with a price for its kind; image g
   for (const gone of ["@cf/google/gemma-3-12b-it", "@cf/myshell-ai/melotts", "@cf/meta/llama-3.2-11b-vision-instruct", "@cf/meta/llama-4-scout-17b-16e-instruct"]) {
     assert.ok("error" in checkAiInputs(gone, { prompt: "x" }), gone);
   }
-  const stream = checkAiInputs(TEXT, { prompt: "hi", stream: true });
-  assert.ok("error" in stream && /Streaming isn't available/.test(stream.error));
+  const stream = checkAiInputs("@cf/baai/bge-m3", { text: "hi", stream: true });
+  assert.ok("error" in stream && /Only text models stream/.test(stream.error));
   const raw = checkAiInputs(TEXT, { prompt: "hi", raw: true, lora: "x" });
   assert.ok("error" in raw && /Not available: raw, lora/.test(raw.error));
   const both = checkAiInputs(TEXT, { prompt: "hi", messages: [{ role: "user", content: "x" }] });
@@ -298,8 +298,10 @@ await test("AppAI (env.AI): props fix company and app; errors reach the app as o
   const env = {
     DB: d1,
     AI: { run: async () => ({ response: "ok", usage: { prompt_tokens: 1000, completion_tokens: 1000 } }) },
-    COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appEdgeReport: async (r: any) => reports.push({ id, r }) }) }
+    COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appEdgeReport: async (r: any) => reports.push({ id, r }), appAiHold: async (app: string, env: string, hold: string, n: number) => (holds.push({ id, app, env, hold, n }), null), appAiSettle: async (hold: string, n: number) => void settled.push({ id, hold, n }) }) }
   };
+  const holds: any[] = [];
+  const settled: any[] = [];
   const waits: Promise<unknown>[] = [];
   const e = new (AppAI as any)();
   e.env = env;
@@ -308,10 +310,13 @@ await test("AppAI (env.AI): props fix company and app; errors reach the app as o
   await assert.rejects(e.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", { prompt: "x" }), (err: Error) => err.constructor === Error && /Image generation isn't available/.test(err.message));
   assert.equal((await e.models()).length, availableModels().length, "read aloud off without AI_TTS");
   await Promise.all(waits);
-  assert.equal(reports.length, 1);
-  assert.equal(reports[0].id, "c9");
-  assert.equal(reports[0].r.usage[0].app, "chat");
-  near(reports[0].r.usage[0].m.ai_neurons, nf(TEXT, 1000, 1000), "metered for the app");
+  assert.equal(reports.length, 0, "a text model's use goes with its hold, not in a report");
+  assert.equal(holds.length, 1);
+  assert.deepEqual({ ...holds[0], hold: "", n: 0 }, { id: "c9", app: "chat", env: "preview", hold: "", n: 0 });
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].id, "c9");
+  assert.equal(settled[0].hold, holds[0].hold);
+  near(settled[0].n, nf(TEXT, 1000, 1000), "metered for the app");
   const none = new (AppAI as any)();
   none.env = env;
   none.ctx = { props: {} };
@@ -513,7 +518,7 @@ await test("AI speech to text: at most 2 recordings at once per company (memory)
   await c;
 });
 
-await test("AI errors: the app gets the status or code only; the details stay in our logs", async () => {
+await test("AI errors: the app gets the status or code only; our logs too (a provider's message can quote the prompt)", async () => {
   assert.equal(failureText("5007: model overloaded, internal host gpu-17"), "AI: the model failed (5007). Try again, or try another model.");
   assert.equal(failureText("529: {\"error\":\"overloaded\"}"), "AI: the model failed (529). Try again, or try another model.");
   assert.equal(failureText("something odd at /internal/path"), "AI: the model failed. Try again, or try another model.");
@@ -529,7 +534,8 @@ await test("AI errors: the app gets the status or code only; the details stay in
   } finally {
     console.error = orig;
   }
-  assert.ok(errors.some((l) => l.includes("internal-host-9") && l.includes('"app":"chat"')), "the whole message in our logs");
+  assert.ok(errors.some((l) => l.includes('"3010"') && l.includes('"app":"chat"')), "the code in our logs");
+  assert.ok(!errors.some((l) => l.includes("internal-host-9")), "not the message");
 });
 
 await test("AI text to speech (Aura 2): off until AI_TTS; then text up to 2,000 characters, its speakers, encodings, sample and bit rates; metered per character; the audio comes back as bytes", async () => {
