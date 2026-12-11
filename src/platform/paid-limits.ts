@@ -32,6 +32,8 @@ export const LIFTED = Number.MAX_SAFE_INTEGER;
 export const PAID_BURST = 10;
 const TTL_MS = 60_000;
 
+/** Answers kept per isolate (the oldest go) */
+const MAX_KEPT = 10_000;
 const cache = new Map<string, { paid: boolean; until: number }>();
 
 /** The daily limit for a paid account (lifted) or a free one (as it is). */
@@ -70,40 +72,61 @@ const PAID_WALLET = `SELECT 1 FROM wallet_ledger p WHERE p.user_id = ?1 AND p.ki
     AND NOT EXISTS (SELECT 1 FROM wallet_ledger w WHERE w.ref = 'dispute_won:' || substr(d.ref, 9)))
   LIMIT 1`;
 
-/** An answer kept TTL_MS in this isolate */
+/** An answer kept TTL_MS in this isolate. When D1 fails the last answer
+ *  still holds, so a hiccup doesn't put a paying company under the free
+ *  limits for a minute; without one it throws. */
 async function kept(key: string, read: () => Promise<boolean>): Promise<boolean> {
   const hit = cache.get(key);
   if (hit && hit.until > Date.now()) return hit.paid;
-  const paid = await read();
+  let paid: boolean;
+  try {
+    paid = await read();
+  } catch (e) {
+    if (!hit) throw e;
+    console.error("paid check failed, the last answer used", String(e).slice(0, 200));
+    return hit.paid;
+  }
+  cache.delete(key);
   cache.set(key, { paid, until: Date.now() + TTL_MS });
+  while (cache.size > MAX_KEPT) cache.delete(cache.keys().next().value!);
   return paid;
 }
 
-/** One of the two ways to be paid; false when its tables aren't there. */
-async function holds(db: D1Database, sql: string, ...args: unknown[]): Promise<boolean> {
+/** The first row of a read; null when its tables aren't there. Any other
+ *  failure is thrown (kept above). */
+async function firstRow<T>(db: D1Database, sql: string, ...args: unknown[]): Promise<T | null> {
   try {
-    return !!(await db.prepare(sql).bind(...args).first());
-  } catch {
-    return false;
+    return await db.prepare(sql).bind(...args).first<T>();
+  } catch (e) {
+    if (/no such (table|column)/i.test(String(e))) return null;
+    throw e;
   }
 }
 
+const accountPaid = (db: D1Database, userId: string): Promise<boolean> =>
+  kept("u:" + userId, async () => !!(await firstRow(db, PAID_SUBSCRIPTION, userId, new Date().toISOString())) || !!(await firstRow(db, PAID_WALLET, userId)));
+
+/** Not known and D1 fails: not paid (and not kept) */
+const orNotPaid = (p: Promise<boolean>): Promise<boolean> =>
+  p.catch((e) => {
+    console.error("paid check failed", String(e).slice(0, 200));
+    return false;
+  });
+
 /** Whether the account has paid (see the top of this file). */
 export async function isPaidAccount(db: D1Database, userId: string | null | undefined): Promise<boolean> {
-  if (!userId) return false;
-  return kept("u:" + userId, async () => (await holds(db, PAID_SUBSCRIPTION, userId, new Date().toISOString())) || (await holds(db, PAID_WALLET, userId)));
+  return userId ? orNotPaid(accountPaid(db, userId)) : false;
 }
 
 /** Whether the company's owner has paid. */
 export async function isPaidCompany(db: D1Database, companyId: string | null | undefined): Promise<boolean> {
   if (!companyId) return false;
-  return kept("c:" + companyId, async () => {
-    let owner: string | null = null;
-    try {
-      owner = (await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>())?.user_id ?? null;
-    } catch {}
-    return isPaidAccount(db, owner);
-  });
+  return orNotPaid(
+    kept("c:" + companyId, async () => {
+      const owner = (await firstRow<{ user_id: string }>(db, `SELECT user_id FROM "company" WHERE id = ?`, companyId))?.user_id;
+      return owner ? accountPaid(db, owner) : false;
+    })
+  );
 }
 
 /** Tests: forget what this isolate kept. */

@@ -24,7 +24,8 @@
 //
 // Limits: MAX_FILE_BYTES per file; FILE_FREE_BYTES per company without a
 // card (all its files and apps' files: one D1 file_object row per file, see
-// Usage below); FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts).
+// Usage below); FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts;
+// lifted and not counted once the company has paid, paid-limits.ts).
 // A paid company (the card gate) has no fixed limit: its files are billed
 // per byte and day from the wallet (usage.ts r2_byte_ms, Jan 9 Dec 2026:
 // "all storage should be billed per mb per day, using the wallet"). Only
@@ -45,7 +46,7 @@
 // can't take the name of one whose folder is still being deleted.
 
 import { reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
-import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
+import { isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { readCapped } from "../../platform/net-guard";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
 import type { TrashHandler } from "../../platform/trash";
@@ -97,7 +98,9 @@ function blockedText(blocked: "stopped" | "full"): string {
     ? "This company's monthly budget is used (included amount, then the wallet: empty, paused or at its monthly cap), so its files can't grow now: the founder tops up the wallet or raises the cap (wallet), or delete files first. Nothing is deleted."
     : "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete files first. Nothing is deleted.";
 }
-/** Per company per UTC day: reads (get, head, list) and writes (put, delete). */
+/** Per company per UTC day: reads (get, head, list) and writes (put,
+ *  delete). Not for a paid company (paid-limits.ts): no limit, not counted.
+ *  "paid" here is the tier: a card on file, nothing paid yet. */
 export const FILE_DAILY_OPS = {
   free: { read: 1_000, write: 200 },
   paid: { read: 50_000, write: 5_000 }
@@ -451,11 +454,17 @@ export class ScopedFiles {
     return key;
   }
 
+  /** One operation of today's limit (FILE_DAILY_OPS). A paid company has no
+   *  daily limit, so nothing is counted: a busy app's reads would all be
+   *  writes to one row of the central D1, and a D1 hiccup a 429. What stops
+   *  a runaway app of a paid company: FILE_OPS_PER_REQUEST in its sandbox,
+   *  APP_LIMITS.subRequests per run, and the metering of each operation
+   *  (app-files.ts), which ends at its monthly budget and wallet cap. */
   private async op(kind: "read" | "write") {
+    if (await isPaidCompany(this.o.db, this.o.companyId)) return;
     const limit = FILE_DAILY_OPS[this.o.tier][kind];
-    const paid = await isPaidCompany(this.o.db, this.o.companyId);
-    if (!(await reserveDailyLimit(this.o.db, `files_${kind}:${this.o.companyId}`, dailyLimit(limit, paid)))) {
-      throw new FilesError(429, `The daily limit of ${limit} file ${kind === "read" ? "reads" : "writes"} is reached. Try again tomorrow.${paid ? "" : payLifts()}`);
+    if (!(await reserveDailyLimit(this.o.db, `files_${kind}:${this.o.companyId}`, limit))) {
+      throw new FilesError(429, `The daily limit of ${limit} file ${kind === "read" ? "reads" : "writes"} is reached. Try again tomorrow.${payLifts()}`);
     }
   }
 
@@ -635,7 +644,7 @@ export class ScopedFiles {
     });
     const todo = keys.map((k, i) => (k ? i : -1)).filter((i) => i >= 0);
     if (!todo.length) return out;
-    if (!paid && !(await reserveDailyAmount(this.o.db, `files_write:${this.o.companyId}`, todo.length, dailyLimit(FILE_DAILY_OPS[this.o.tier].write, false)))) {
+    if (!paid && !(await reserveDailyAmount(this.o.db, `files_write:${this.o.companyId}`, todo.length, FILE_DAILY_OPS[this.o.tier].write))) {
       todo.forEach((i) => fail(i, new FilesError(429, `The daily limit of ${FILE_DAILY_OPS[this.o.tier].write} file writes is reached. Try again tomorrow.${payLifts()}`)));
       return out;
     }
