@@ -1,9 +1,11 @@
 // Connected hostnames behind Cloudflare's proxy (src/capabilities/domains/
 // domain-reach.ts): public DNS shows only Cloudflare's addresses then. In a
 // zone of our own the record is read and, when it is a CNAME to us, set to
-// DNS only once nothing is interrupted by it; no email, no release. Real
-// problems keep their emails. Nothing live: Cloudflare, DNS-over-HTTPS and
-// Resend are faked; Node's SQLite stands in for D1, every migration applied.
+// DNS only once nothing is interrupted by it; in a founder's zone the
+// address itself is asked, and only our signed answer counts. No email, no
+// release while it reaches us or we can't tell. Real problems keep their
+// emails. Nothing live: Cloudflare, DNS-over-HTTPS, Resend and the sites are
+// faked (a hostname that leads to us is answered by the real worker); Node's SQLite stands in for D1, every migration applied.
 // Run: npm run check:domain-proxy (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -12,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { checkDomainForAi, checkPendingDomains, domainStatus } from "../src/capabilities/domains/domain-setup";
 import { copyDns } from "../src/capabilities/domains/domain-admin";
+import { REACH_PATH, reachAnswer, throughProxy } from "../src/capabilities/domains/domain-reach";
 import { EDGE_SCRIPT } from "../src/capabilities/domains/edge-forward";
 import { getDomainByHostname, releaseDomain } from "../src/capabilities/domains/domains";
 
@@ -77,7 +80,11 @@ let calls: string[];
 let mails: { to: string; subject: string; text: string }[];
 /** Cloudflare's answers for our zones fail */
 let zonesDown: boolean;
+/** What a hostname answers; none: the real worker when its record leads to us */
+let sites: Map<string, (req: Request) => Response | Promise<Response>>;
+let probes: string[];
 let n = 0;
+const ctx = { waitUntil() {}, passThroughOnException() {} } as any;
 
 function reset() {
   db = new DatabaseSync(":memory:");
@@ -108,6 +115,8 @@ function reset() {
   calls = [];
   mails = [];
   zonesDown = false;
+  sites = new Map();
+  probes = [];
 }
 
 const ok = (result: unknown) => Response.json({ success: true, errors: [], result, result_info: { total_pages: 1 } });
@@ -138,6 +147,17 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const b = (await req.json()) as any;
     mails.push({ to: String(b.to), subject: b.subject, text: b.text || b.html || "" });
     return Response.json({ id: "m" + ++n });
+  }
+  const zone = zones.find((z) => u.hostname === z.name || u.hostname.endsWith("." + z.name));
+  if (zone) {
+    assert.equal(req.redirect, "manual");
+    probes.push(u.href);
+    const site = sites.get(u.hostname);
+    if (site) return site(req);
+    const r = zone.dns.find((x) => x.name === u.hostname && x.type === "CNAME");
+    if (!r) throw new Error("no such host");
+    if (r.content !== US) return new Response("<h1>Another site</h1>", { headers: { "content-type": "text/html" } });
+    return [...hostnames.values()].some((h) => h.hostname === u.hostname && h.status === "active") ? worker.fetch(req, env, ctx) : new Response("error code: 1014", { status: 403 });
   }
   if (u.hostname !== "api.cloudflare.com") throw new Error("unexpected fetch: " + u.hostname);
   const path = u.pathname.replace("/client/v4", "");
@@ -246,7 +266,7 @@ function isLiveRow(h: string) {
 
 await test("the certificate isn't ready: the proxy stays on (visitors use its certificate) until it is; no email meanwhile", async () => {
   const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
-  const id = connected("www.bakery-one.com", { days: 8, cf: ["active", "pending_validation"] });
+  const id = connected("www.bakery-one.com", { days: 7.5, cf: ["active", "pending_validation"] });
   await checkPendingDomains(env);
   assert.equal(z.dns[0].proxied, true);
   assert.equal(founderMails().length, 0);
@@ -355,7 +375,7 @@ await test("what a release does: Cloudflare's hostname goes and our worker answe
   const id = connected("www.bakery-one.com");
   await releaseDomain(env, row("www.bakery-one.com"), true);
   assert.equal(hostnames.has(id), false);
-  const r = await worker.fetch(new Request("https://www.bakery-one.com/"), env, { waitUntil() {}, passThroughOnException() {} } as any);
+  const r = await worker.fetch(new Request("https://www.bakery-one.com/"), env, ctx);
   assert.equal(r.status, 404);
 });
 
@@ -366,6 +386,198 @@ await test("the AI's checkDomain doesn't ask for a record change either", async 
   assert.match(out, /The record for www\.bakery-one\.com is right/);
   assert.doesNotMatch(out, /orange/);
   assert.doesNotMatch(JSON.stringify(await checkDomainForAi(env.DB, "c1")), /orange/);
+});
+
+// ---------- A founder's own zone ----------
+
+const theirs = { owner: null };
+const LIVE_MAIN = () => connected("bakery-one.com", { live: true });
+
+await test("a founder's zone, proxied to us: our signed answer; the move completes, live; their record isn't touched", async () => {
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com"), cname("bakery-one.com", false)], theirs);
+  LIVE_MAIN(); // www answers a 301 to it, but the check comes first
+  connected("www.bakery-one.com", { days: 15, warnedDaysAgo: 8 });
+  await checkPendingDomains(env);
+  assert.equal(isLiveRow("www.bakery-one.com"), true);
+  assert.ok(probes.length && probes.every((p) => p.startsWith("https://www.bakery-one.com" + REACH_PATH)));
+  assert.equal(new Set(probes).size, probes.length, "a new value each time");
+  assert.equal(z.dns[0].proxied, true);
+  assert.equal(dnsWrites().length, 0);
+  assert.ok(!founderMails().some((m) => /removed|isn't connected|one step/.test(m.subject)));
+});
+
+await test("a fetch to our own zone can't come back (522): Cloudflare's word counts, and only with a 52x", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com")], theirs);
+  connected("www.bakery-one.com");
+  sites.set("www.bakery-one.com", () => new Response("error code: 522", { status: 522 }));
+  await checkPendingDomains(env);
+  assert.equal(isLiveRow("www.bakery-one.com"), true);
+  // Not active at Cloudflare: we can't tell
+  zoneOf("bakery-two.com", [cname("www.bakery-two.com")], theirs);
+  connected("www.bakery-two.com", { cf: ["pending", "active"] });
+  sites.set("www.bakery-two.com", () => new Response("error code: 522", { status: 522 }));
+  assert.equal((await throughProxy(env, row("www.bakery-two.com"))).proxied, "unclear");
+});
+
+await test("we can't tell (timeout, network error, 403, 429, 503): no email, no warning, no release; the page says so in one line", async () => {
+  const answers: (() => Response)[] = [
+    () => {
+      throw new DOMException("timed out", "TimeoutError");
+    },
+    () => {
+      throw new TypeError("network");
+    },
+    ...[403, 429, 503].map((status) => () => new Response("challenge", { status }))
+  ];
+  for (const answer of answers) {
+    reset();
+    zoneOf("bakery-one.com", [cname("www.bakery-one.com")], theirs);
+    sites.set("www.bakery-one.com", answer);
+    connected("www.bakery-one.com", { days: 15, warnedDaysAgo: 8 });
+    await checkPendingDomains(env);
+    assert.ok(row("www.bakery-one.com"));
+    db.exec(`UPDATE custom_domain SET expiry_warned_at = NULL, stuck_emailed_at = NULL`);
+    await checkPendingDomains(env);
+    assert.equal(founderMails().length, 0);
+    assert.equal(row("www.bakery-one.com").move, "waiting", "and it doesn't count as connected");
+  }
+  const s = await domainStatus(env, { ...row("www.bakery-one.com"), move: null } as any);
+  assert.match(s!.problem!, /didn't answer our check\. DNS only \(grey cloud\) settles it/);
+  assert.equal(s!.releaseAt, null);
+});
+
+await test("it redirects to another live address of the company: works for visitors, no email, no release; not for another company's or one that isn't live", async () => {
+  const to = (h: string) => () => new Response(null, { status: 301, headers: { location: `https://${h}/` } });
+  const setup = () => {
+    zoneOf("bakery-one.com", [cname("www.bakery-one.com"), cname("bakery-one.com", false)], theirs);
+    connected("www.bakery-one.com", { days: 15, warnedDaysAgo: 8 });
+    sites.set("www.bakery-one.com", to("bakery-one.com"));
+  };
+  setup();
+  LIVE_MAIN();
+  await checkPendingDomains(env);
+  assert.ok(row("www.bakery-one.com"));
+  assert.equal(founderMails().length, 0);
+  const s = (await domainStatus(env, row("www.bakery-one.com")))!;
+  assert.deepEqual([s.live, s.badge, s.stageLabel, s.problem, s.releaseAt], [false, "live", "Sends visitors to bakery-one.com: that works.", null, null]);
+  for (const other of [() => connected("bakery-one.com", { live: true, company: "c2" }), () => connected("bakery-one.com", { live: true, cf: ["moved", "active"] }), () => {}]) {
+    reset();
+    setup();
+    other();
+    await checkPendingDomains(env);
+    assert.equal(row("www.bakery-one.com"), undefined, "released as today");
+  }
+});
+
+await test("the same redirect without a proxy (a registrar's forwarding) counts too; its lapse isn't emailed either", async () => {
+  zoneOf("bakery-one.com", [{ id: "a", type: "A", name: "www.bakery-one.com", content: "192.0.43.8" }, cname("bakery-one.com", false)], theirs);
+  LIVE_MAIN();
+  connected("www.bakery-one.com");
+  sites.set("www.bakery-one.com", () => new Response(null, { status: 302, headers: { location: "https://bakery-one.com/" } }));
+  await checkPendingDomains(env);
+  assert.equal(founderMails().length, 0);
+  db.prepare(`UPDATE custom_domain SET active_at = ?, live_emailed_at = ?, move = 'done', lapsed_at = ? WHERE hostname = 'www.bakery-one.com'`).run(ago(DAY), ago(DAY), ago(2 * 3600_000));
+  hostnames.get(row("www.bakery-one.com").cf_id)!.status = "moved";
+  await liveRecheck("www.bakery-one.com");
+  assert.equal(founderMails().length, 0);
+  // Without the redirect: the email as today
+  sites.set("www.bakery-one.com", () => new Response("a page"));
+  await liveRecheck("www.bakery-one.com");
+  assert.deepEqual(founderMails().map((m) => m.subject), ["www.bakery-one.com stopped working"]);
+});
+
+await test("a proxied name that serves another site: the same emails and release as today", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com", true, "sites.other-co.com")], theirs);
+  connected("www.bakery-one.com");
+  zoneOf("bakery-two.com", [cname("www.bakery-two.com", true, "sites.other-co.com")], theirs);
+  connected("www.bakery-two.com", { days: 8 });
+  zoneOf("bakery-three.com", [cname("www.bakery-three.com", true, "sites.other-co.com")], theirs);
+  connected("www.bakery-three.com", { days: 15, warnedDaysAgo: 8 });
+  // A page larger than our answer is an answer too
+  sites.set("www.bakery-three.com", () => new Response("x".repeat(5000)));
+  await checkPendingDomains(env);
+  assert.deepEqual(founderMails().map((m) => m.subject).sort(), ["We removed www.bakery-three.com from Acme", "www.bakery-one.com: one step left", "www.bakery-two.com isn't connected yet"]);
+  assert.match(founderMails().find((m) => /one step/.test(m.subject))!.text, /orange cloud/);
+});
+
+await test("nobody else can give our answer: a guess, an old one, one for another hostname or row, the ownership token", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com")], theirs);
+  zoneOf("bakery-two.com", [cname("www.bakery-two.com")], theirs);
+  connected("www.bakery-one.com");
+  connected("www.bakery-two.com");
+  const r = row("www.bakery-one.com");
+  const ask = (url: string) => worker.fetch(new Request(url), env, ctx);
+  assert.equal((await throughProxy(env, r)).proxied, "us");
+  const old = await (await ask(probes[0])).text();
+  assert.match(old, /^[0-9a-f]{64}$/);
+  assert.ok(!old.includes("ownership-token"));
+  const fakes: ((req: Request) => Response | Promise<Response>)[] = [
+    () => new Response("ok"),
+    (q) => new Response(new URL(q.url).pathname.slice(REACH_PATH.length)),
+    () => new Response(old),
+    () => new Response("ownership-token"),
+    (q) => ask(q.url.replace("bakery-one", "bakery-two")),
+    async (q) => new Response(await (await reachAnswer(q, { ...env, BETTER_AUTH_SECRET: "another-secret" }, "www.bakery-one.com"))!.text())
+  ];
+  for (const f of fakes) {
+    sites.set("www.bakery-one.com", f);
+    assert.equal((await throughProxy(env, r)).proxied, null);
+  }
+  // The row connected anew (another company, say): another answer
+  sites.delete("www.bakery-one.com");
+  assert.equal((await throughProxy(env, { ...r, company_id: "c2" })).proxied, null);
+  assert.equal((await throughProxy(env, { ...r, created_at: ago(0) })).proxied, null);
+});
+
+await test("the answer is given only on a connected, proven hostname, for a well-formed GET; never stored", async () => {
+  connected("www.bakery-one.com");
+  const at = (host: string, nonce = "A".repeat(22), init?: RequestInit) => worker.fetch(new Request(`https://${host}${REACH_PATH}${nonce}`, init), env, ctx);
+  const good = await at("www.bakery-one.com");
+  assert.equal(good.status, 200);
+  assert.equal(good.headers.get("cache-control"), "no-store");
+  for (const r of [await at("www.unknown-co.com"), await at("openpolsia.com")]) assert.doesNotMatch(await r.text(), /^[0-9a-f]{64}$/);
+  assert.equal(await reachAnswer(new Request(`https://www.bakery-one.com${REACH_PATH}short`), env, "www.bakery-one.com"), null);
+  assert.equal(await reachAnswer(new Request(`https://www.bakery-one.com${REACH_PATH}${"A".repeat(22)}`, { method: "POST" }), env, "www.bakery-one.com"), null);
+  db.exec(`UPDATE custom_domain SET verified_at = NULL`);
+  assert.equal(await reachAnswer(new Request(`https://www.bakery-one.com${REACH_PATH}${"A".repeat(22)}`), env, "www.bakery-one.com"), null);
+});
+
+await test("an address that isn't proxied isn't asked when DNS shows our record; one on a private address never", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com", false)], theirs);
+  connected("www.bakery-one.com", { cf: ["pending", "initializing"] });
+  zoneOf("bakery-two.com", [{ id: "a", type: "A", name: "www.bakery-two.com", content: "10.0.0.5" }], theirs);
+  connected("www.bakery-two.com");
+  await checkPendingDomains(env);
+  assert.deepEqual(probes, []);
+});
+
+await test("a founder's bare domain (domain_alias), proxied to us: its hostname is made, it goes live; never dropped while we can't tell", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com", false), cname("bakery-one.com")], theirs);
+  connected("www.bakery-one.com", { live: true });
+  db.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, created_at, updated_at) VALUES ('bakery-one.com', 'www.bakery-one.com', 'c1', ?, ?, ?)`).run(ago(DAY), ago(8 * DAY), ago(DAY));
+  await checkPendingDomains(env);
+  const a = alias("bakery-one.com");
+  assert.ok(a?.cf_id, "Cloudflare answers for it until its hostname is made: not dropped, made");
+  Object.assign(hostnames.get(a.cf_id)!, { status: "active", ssl: "active" });
+  await liveRecheck("bakery-one.com");
+  assert.ok(alias("bakery-one.com").active_at);
+  // One that serves another site: dropped after 7 days, as today
+  db.exec(`UPDATE domain_alias SET active_at = NULL, status = 'pending'`);
+  sites.set("bakery-one.com", () => new Response("another site"));
+  hostnames.get(a.cf_id)!.status = "pending";
+  await checkPendingDomains(env);
+  assert.equal(alias("bakery-one.com"), undefined);
+});
+
+await test("a founder's live address marked moved, proxied to us again: Cloudflare is asked to check it, no lapse email", async () => {
+  zoneOf("bakery-one.com", [cname("old.bakery-one.com")], theirs);
+  const id = connected("old.bakery-one.com", { live: true, cf: ["moved", "active"] });
+  await checkPendingDomains(env);
+  assert.ok(calls.some((c) => c.startsWith(`PATCH /zones/z_saas/custom_hostnames/${id}`)));
+  hostnames.get(id)!.status = "active";
+  await liveRecheck("old.bakery-one.com");
+  assert.equal(isLiveRow("old.bakery-one.com"), true);
+  assert.equal(founderMails().length, 0);
 });
 
 // ---------- The DNS copy ----------
