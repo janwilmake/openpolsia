@@ -74,7 +74,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r29";
+export const RUNTIME_VERSION = "r30";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -1184,7 +1184,7 @@ function __objectsOf(binding) {
       });
     };
     const space = { idFromName: __objectName, idFromString: (s) => String(s), newUniqueId: __uniqueName, get: (id) => stubOf(__objectName(id)), getByName: (n) => stubOf(__objectName(n)) };
-    space.jurisdiction = () => space;
+    space.jurisdiction = (j) => { __noJurisdiction(j); return space; };
     ns[cls] = Object.freeze(space);
   }
   return Object.freeze(ns);
@@ -1208,8 +1208,15 @@ function __objectName(n) {
   };
   return "n-" + h(1) + h(2);
 }
+/** No region guarantee here (research/eu-storage.md): asking for one fails
+ *  (up to r29 it was ignored). Asking for none is fine, as on Cloudflare. */
+function __noJurisdiction(j) {
+  if (j === undefined || j === null || j === "") return;
+  throw new Error("jurisdiction " + JSON.stringify(String(j).slice(0, 40)) + ": OpenPolsia can't keep Durable Objects in one region yet. Nothing was stored. Remove it only if storage without that guarantee is fine.");
+}
 /** newUniqueId(): a new random name (64 hex characters, like Cloudflare's ids). */
-function __uniqueName() {
+function __uniqueName(o) {
+  __noJurisdiction(o && o.jurisdiction);
   return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 function __envOf(env) {
