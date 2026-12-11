@@ -800,6 +800,55 @@ await test("transcripts: a language Nova-3 doesn't know goes through Whisper, in
   assert.equal(h.db.raw.prepare("SELECT transcribe FROM meet_meeting WHERE id = ?").get(m.id).transcribe, 1, "its recordings are still written out");
 });
 
+await test("transcripts: a recording made before transcription was switched on isn't written out; nor is what is said after it was switched off; paused time isn't billed", async () => {
+  const h = hookSetup();
+  aiCalls.length = 0;
+  const m: any = await h.proxy().createMeeting({ title: "Room", notes: true });
+  // Recorded without transcription, stopped; the next one is with it, before the first is uploaded
+  const first = await recordedCall(h, m, { body: "en|0:Only recorded", rec: "r-a", session: "s-a" });
+  await h.post({ event: "recording.statusUpdate", meeting: first.meeting, recording: { id: "r-a", status: "UPLOADING", startedTime: new Date(clock - 600_000).toISOString(), stoppedTime: new Date(clock).toISOString() } });
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: true });
+  await first.uploaded();
+  await meetCron(h.deps);
+  assert.equal(aiCalls.length, 0);
+  await first.end();
+  // Someone stops it 5 seconds in (off), but the recording itself goes on: RealtimeKit didn't stop it
+  const t0 = clock;
+  const second = await recordedCall(h, m, { body: "en|0:Before the stop|1:After the stop", rec: "r-b", session: "s-b" });
+  clock = t0 + 10 * 60_000 + 5000;
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: false });
+  clock = t0 + 20 * 60_000;
+  await second.uploaded();
+  await meetCron(h.deps);
+  const csv = h.r2.text(`c1/files/meetings/${m.id}/s-b/transcript-r-b.csv`)!;
+  assert.match(csv, /Before the stop/);
+  assert.ok(!/After the stop/.test(csv));
+  await second.end();
+  // Recorded 2 minutes of 10: the rest was paused
+  await h.proxy().updateMeeting(m.id, { transcribe_on_end: true });
+  const third = await recordedCall(h, m, { body: "en|0:Short", rec: "r-c", session: "s-c" });
+  h.reports.length = 0;
+  const at = (ms: number) => new Date(clock - 600_000 + ms).toISOString();
+  await h.post({ event: "recording.statusUpdate", meeting: third.meeting, recording: { id: "r-c", status: "UPLOADED", startedTime: at(0), stoppedTime: at(600_000), recordingDuration: 120, audioDownloadUrl: "https://files.rtk-test.com/r-c.mp3" } });
+  await meetCron(h.deps);
+  assert.deepEqual(h.reports.flatMap((x) => x.usage).map((u) => u.m.meet_transcript_minutes).filter(Boolean), [4], "2 minutes of two people");
+});
+
+await test("transcripts: a run cut off every time (the worker stopped, the budget not reached) ends after 8 tries: each one costs an AI run", async () => {
+  const h = hookSetup();
+  aiCalls.length = 0;
+  const m: any = await h.proxy().createMeeting({ title: "Long", transcribe_on_end: true });
+  const c = await recordedCall(h, m, { body: "en|0:Hi", rec: "r-cut", session: "s-cut" });
+  await c.uploaded();
+  h.failReports(1000);
+  for (let i = 0; i < 20; i++) {
+    await meetCron(h.deps);
+    clock += 7 * 3600_000;
+  }
+  assert.equal(aiCalls.filter((x) => x.model === NOVA).length, 8);
+  assert.equal(h.db.raw.prepare("SELECT status FROM meet_file WHERE name = 's-cut/transcript-r-cut.csv'").get().status, "skipped");
+});
+
 await test("transcriptLines: RealtimeKit's CSV, quotes and commas in the text", () => {
   assert.deepEqual(transcriptLines('"0","p","u","c","A*n_n","x, y"\n\nbad line\n'), ["**Ann** (00:00): x, y"]);
   // As RealtimeKit really writes it (seen live): epoch ms, from the session's start

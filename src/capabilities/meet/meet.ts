@@ -596,9 +596,16 @@ export class MeetProxy {
     if (ours.aiConfig) (sets.push("ai_config = ?"), args.push(JSON.stringify(ours.aiConfig)));
     if (body.transcribe_on_end === false) sets.push("rtk_off = 1");
     if (sets.length) await this.d.db.prepare(`UPDATE meet_meeting SET ${sets.join(", ")} WHERE id = ?`).bind(...args, row.id).run();
-    // Switched on while it records: that recording is written out too
-    // (switched off later, what was recorded until then still is)
-    if (ours.transcribe || ours.summarize) await this.d.db.prepare("UPDATE meet_recording SET transcribe = MAX(transcribe, ?), summarize = MAX(summarize, ?) WHERE meeting_id = ? AND metered = 0").bind(ours.transcribe ? 1 : 0, ours.summarize ? 1 : 0, row.id).run();
+    // Switched on while it records: that recording is written out too, not
+    // one that stopped before. Switched off: what was recorded until then
+    // still is, and nothing after it, also when the recording goes on
+    const running = "meeting_id = ? AND metered = 0 AND stopped_at IS NULL AND status NOT IN ('UPLOADING', 'UPLOADED', 'ERRORED')";
+    if (ours.transcribe || ours.summarize)
+      await this.d.db
+        .prepare(`UPDATE meet_recording SET transcribe = MAX(transcribe, ?1), summarize = MAX(summarize, ?2), off_at = CASE WHEN ?1 THEN NULL ELSE off_at END WHERE ${running.replace("?", "?3")}`)
+        .bind(ours.transcribe ? 1 : 0, ours.summarize ? 1 : 0, row.id)
+        .run();
+    if (ours.transcribe === false) await this.d.db.prepare(`UPDATE meet_recording SET off_at = ? WHERE transcribe = 1 AND off_at IS NULL AND ${running}`).bind(this.now, row.id).run();
     const fresh = (await this.d.db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(row.id).first<MeetingRow>()) || row;
     return this.shape(fresh, data ?? rtkData(await this.rtk()("GET", `/meetings/${row.id}`), "The meeting"));
   }

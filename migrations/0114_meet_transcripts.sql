@@ -10,13 +10,17 @@ ALTER TABLE meet_meeting ADD COLUMN ai_config TEXT;
 ALTER TABLE meet_meeting ADD COLUMN rtk_off INTEGER NOT NULL DEFAULT 0;
 UPDATE meet_meeting SET summarize = transcribe;
 
--- transcribe, summarize: on at some moment while it recorded; times in ms
+-- transcribe, summarize: on at some moment while it recorded; times in ms;
+-- off_at: transcription switched off while it recorded (what was said after
+-- it isn't written out); seconds: recorded, without the pauses
 ALTER TABLE meet_recording ADD COLUMN session_id TEXT;
 ALTER TABLE meet_recording ADD COLUMN status TEXT NOT NULL DEFAULT '';
 ALTER TABLE meet_recording ADD COLUMN transcribe INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE meet_recording ADD COLUMN summarize INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE meet_recording ADD COLUMN started_at INTEGER;
 ALTER TABLE meet_recording ADD COLUMN stopped_at INTEGER;
+ALTER TABLE meet_recording ADD COLUMN off_at INTEGER;
+ALTER TABLE meet_recording ADD COLUMN seconds INTEGER;
 
 -- Whole-call transcripts and summaries still on their way: not taken
 UPDATE meet_file SET status = 'skipped', source_url = NULL, next_at = NULL, note = 'It covered the whole call, not only the recording.' WHERE status = 'pending' AND kind IN ('transcript', 'summary');

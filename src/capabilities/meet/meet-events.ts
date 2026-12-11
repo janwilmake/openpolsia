@@ -270,10 +270,11 @@ async function closePresence(d: MeetEventDeps, row: MeetingRow, peer: string, le
  *  everyone in the call meanwhile. */
 async function meterTranscript(d: MeetEventDeps, row: MeetingRow, rec: RecordingRow) {
   const from = Number(rec.started_at) || 0;
-  const to = Number(rec.stopped_at) || (d.now || Date.now)();
+  const to = Math.min(Number(rec.stopped_at) || (d.now || Date.now)(), Number(rec.off_at) || Infinity);
+  const recorded = Number(rec.seconds) * 1000 || Infinity; // pauses aren't billed
   const { results } = await d.env.DB.prepare("SELECT joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(row.id, rec.session_id).all<{ joined_at: number; left_at: number | null }>();
   const minutes = (results || []).reduce((a, r) => {
-    const ms = Math.min(Number(r.left_at) || to, to) - Math.max(Number(r.joined_at), from);
+    const ms = Math.min(Math.min(Number(r.left_at) || to, to) - Math.max(Number(r.joined_at), from), recorded);
     return ms > 0 ? a + minutesOf(ms) : a;
   }, 0);
   await meter(d, row, { meet_transcript_minutes: minutes }, `transcript:${rec.recording_id}`);
@@ -284,6 +285,8 @@ interface RecordingRow {
   session_id: string | null;
   started_at: number | null;
   stopped_at: number | null;
+  off_at: number | null;
+  seconds: number | null;
   summarize: number;
 }
 
@@ -318,13 +321,16 @@ async function onRecording(d: MeetEventDeps, row: MeetingRow, p: any) {
   const session = eventSessionId(p);
   const ms = (v: unknown) => Date.parse(String(v || "")) || null;
   await db.prepare("INSERT OR IGNORE INTO meet_recording (recording_id, meeting_id, company_id, metered, created_at) VALUES (?, ?, ?, 0, ?)").bind(id, row.id, row.company_id, new Date((d.now || Date.now)()).toISOString()).run();
-  // Transcription on at any moment while it records: it is written out
+  // Transcription on at any moment while it records: it is written out. Not
+  // when it came on after the stop (status '': no earlier event was seen)
+  const live = ["INVOKED", "RECORDING", "PAUSED"].includes(String(r.status)) ? 1 : 0;
   await db
     .prepare(
       `UPDATE meet_recording SET status = CASE WHEN status IN ('UPLOADED', 'ERRORED') THEN status ELSE ? END, session_id = COALESCE(session_id, ?),
-       started_at = COALESCE(?, started_at), stopped_at = COALESCE(?, stopped_at), transcribe = MAX(transcribe, ?), summarize = MAX(summarize, ?) WHERE recording_id = ?`
+       started_at = COALESCE(?, started_at), stopped_at = COALESCE(?, stopped_at), seconds = COALESCE(?, seconds),
+       transcribe = CASE WHEN status = '' OR ? THEN MAX(transcribe, ?) ELSE transcribe END, summarize = CASE WHEN status = '' OR ? THEN MAX(summarize, ?) ELSE summarize END WHERE recording_id = ?`
     )
-    .bind(String(r.status || "").slice(0, 20), session || null, ms(r.startedTime), ms(r.stoppedTime), row.transcribe ? 1 : 0, row.summarize ? 1 : 0, id)
+    .bind(String(r.status || "").slice(0, 20), session || null, ms(r.startedTime), ms(r.stoppedTime), Math.ceil(Number(r.recordingDuration)) || null, live, row.transcribe ? 1 : 0, live, row.summarize ? 1 : 0, id)
     .run();
   if (r.status !== "UPLOADED") return;
   const known = await db.prepare("SELECT metered, transcribe FROM meet_recording WHERE recording_id = ?").bind(id).first<{ metered: number; transcribe: number }>();
@@ -463,8 +469,10 @@ function companyFiles(d: MeetEventDeps, companyId: string, tier: string): Scoped
 
 const CONTENT_TYPES: Record<string, string> = { mp4: "video/mp4", webm: "audio/webm", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", wav: "audio/wav", csv: "text/csv", json: "application/json", txt: "text/plain", md: "text/markdown", vtt: "text/vtt", srt: "text/plain", tar: "application/x-tar" };
 
+const FILE_TRIES = 8;
+
 /** How a queued file ends (stored, or skipped with the reason), and how it
- *  is tried again later (8 times). */
+ *  is tried again later (FILE_TRIES times). */
 function fileSteps(d: MeetEventDeps, f: any) {
   const db = d.env.DB;
   const now = (d.now || Date.now)();
@@ -475,7 +483,7 @@ function fileSteps(d: MeetEventDeps, f: any) {
       .run();
   const retry = async (note: string) => {
     const attempts = Number(f.attempts) + 1;
-    if (attempts >= 8) return finish("skipped", note);
+    if (attempts >= FILE_TRIES) return finish("skipped", note);
     await db.prepare("UPDATE meet_file SET attempts = ?, next_at = ?, note = ? WHERE key = ?").bind(attempts, new Date(now + backoffMs(attempts)).toISOString(), note, f.key).run();
   };
   return { finish, retry };
@@ -573,10 +581,12 @@ export async function writeTranscripts(d: MeetEventDeps): Promise<void> {
         try {
           if (kind === "summary" && !(await callOver(d, f.meeting_id, String(f.session_id || ""), Date.parse(f.created_at)))) continue;
           const mine = await d.env.DB
-            .prepare("UPDATE meet_file SET next_at = ? WHERE key = ? AND status = 'pending' AND (next_at IS NULL OR next_at <= ?) RETURNING key")
+            .prepare("UPDATE meet_file SET next_at = ?, attempts = attempts + 1 WHERE key = ? AND status = 'pending' AND (next_at IS NULL OR next_at <= ?) RETURNING key")
             .bind(new Date(now + CLAIM_MS).toISOString(), f.key, new Date(now).toISOString())
             .first();
-          if (mine) await (kind === "transcript" ? transcribeOne(d, f) : summarizeOne(d, f));
+          // Counted when claimed: a run that is cut off counts too, since each costs an AI run
+          if (mine && Number(f.attempts) >= FILE_TRIES) await fileSteps(d, f).finish("skipped", "Writing it out failed each time.");
+          else if (mine) await (kind === "transcript" ? transcribeOne(d, f) : summarizeOne(d, f));
         } catch (e) {
           console.error(`meet: ${kind} failed`, String(e).slice(0, 200));
         }
@@ -610,7 +620,7 @@ async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
   const meeting = await db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(f.meeting_id).first<MeetingRow>();
   if (!meeting) return finish("skipped", "The meeting is gone.");
   const rec = await db
-    .prepare("SELECT recording_id, session_id, started_at, stopped_at, summarize FROM meet_recording WHERE meeting_id = ? AND ? = 'transcript-' || recording_id || '.csv'")
+    .prepare("SELECT recording_id, session_id, started_at, stopped_at, off_at, seconds, summarize FROM meet_recording WHERE meeting_id = ? AND ? = 'transcript-' || recording_id || '.csv'")
     .bind(meeting.id, String(f.name).split("/").pop())
     .first<RecordingRow>();
   if (!rec) return finish("skipped", "Its recording is gone.");
@@ -634,6 +644,8 @@ async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
     console.error("meet: transcription failed", String((e as Error)?.message || e).slice(0, 200));
     return retry("Writing out the recording failed. Trying again later.");
   }
+  // Transcription was switched off while it recorded: nothing that was said after
+  if (rec.off_at && rec.started_at) lines = lines.filter((l) => Number(rec.started_at) + l.ms < Number(rec.off_at));
   // Metered before it is stored: a retry of what follows meters nothing twice
   await meterTranscript(d, meeting, rec);
   if (!lines.length) return finish("skipped", "Nothing was said in the recording.");
@@ -644,9 +656,10 @@ async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
     if (e instanceof FilesError && (e.status === 507 || e.status === 413)) return finish("skipped", e.message.slice(0, 300));
     return retry("Storing it failed. Trying again later.");
   }
-  await finish("stored", null, bytes.byteLength);
+  // The summary first (it waits for this one): a failure here is tried again
   const sessionId = String(f.session_id || "");
   if (rec.summarize) await queueSummary(db, meeting, sessionId, new Date((d.now || Date.now)()).toISOString());
+  await finish("stored", null, bytes.byteLength);
   await writeNotes(d, meeting, sessionId).catch((e) => console.error("meet: notes failed", String(e).slice(0, 200)));
   await tellApp(d, meeting, "meeting.transcript", sessionId, f.name);
 }
