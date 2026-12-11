@@ -675,7 +675,7 @@ await test("approve: at most the card's count of confirmed, not unsubscribed, no
     assert.equal(t.list.get(id)!.status, "sent");
     const billed = t.c.sql.exec("SELECT amount FROM usage_month WHERE app = 'newsletter' AND metric = 'emails'").toArray()[0] as any;
     assert.equal(billed.amount, 3, "two sent and the test");
-    const stat = t.db.prepare("SELECT sent FROM app_mail_stat WHERE scope = 'apps'").get() as any;
+    const stat = t.db.prepare("SELECT SUM(sent) AS sent FROM app_mail_stat WHERE scope = 'apps'").get() as any; // a row per day: the rest goes 30 minutes later, maybe after midnight
     assert.equal(stat.sent, 2, "live app email's count (the breaker's)");
     // The one who confirmed later: a card for them; once they have it, nobody is left
     const rest = await t.tool("sendToList", { id });
