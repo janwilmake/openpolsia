@@ -76,6 +76,10 @@ export const en = {
   },
   done: {
     title: "{ai} is connected",
+    allow: "First, so Claude doesn't ask at every step",
+    allowSteps: "Open {brand} there. Under *Tool permissions*, set each group to *Always allow*.",
+    allowOpen: "Open Claude's connectors",
+    allowSafe: "Live payments and refunds still wait for your click. Email goes out at once. Before it posts, Claude is told to ask you.",
     paste: "Now send this to {ai}:",
     firstNew: "Use {brand} to start my company.",
     firstGrow: "Use {brand} to grow my company.",

@@ -122,7 +122,6 @@ export const TOOL_META: Record<string, ToolMeta> = {
   markNoReply: write("Mark Email as No Reply", true),
   proposeCard: write("Add Card for Founder", false),
   listCards: read("List Cards"),
-  sendMessage: write("Note in Company Log", false),
 
   // DNS lookups on the internet
   checkDomain: read("Check Domain", true),

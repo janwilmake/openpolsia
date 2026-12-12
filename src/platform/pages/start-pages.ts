@@ -10,7 +10,7 @@ import { GOOGLE_G, MICROSOFT_LOGO } from "../../mcp/pages/mcp-consent";
 import { DEFAULT_LANG, LANG_MENU_CSS, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import { ADD_TO_CLAUDE_URL } from "./account-pages";
 import { PLAN_STEPS, type StartOffer, type StartPlan } from "../start-hooks";
-import { CLIENTS, type ClientGuide } from "./clients";
+import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
 import { LOGOS_CSS, MARK, esc, icon, logo } from "./site-kit";
 
 export interface StartView {
@@ -125,6 +125,10 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 .wait.off i{opacity:.35}
 .wait a{font-weight:400;font-size:15px}
 @keyframes p{50%{opacity:.25;transform:scale(.75)}}
+.allow{border:1px solid var(--rule);border-radius:16px;background:var(--card);padding:18px 20px;margin-bottom:24px}
+.allow h2{font:700 18px/1.3 var(--sans);margin-bottom:12px}
+.allow .btn{padding-inline:18px;text-align:center}
+.allow p:last-child{margin-bottom:0}
 .plan h2{font:700 22px/1.25 var(--serif);margin-bottom:12px}
 .plan ol{padding-left:20px}
 .plan li{margin-bottom:14px;font-weight:600}
@@ -327,6 +331,16 @@ ${steps(v, s, o.guide)}
 const planHTML = (s: Strings, plan: StartPlan | null) =>
   plan?.steps.length ? `<section class="plan"><h2>${esc(plan.title)}</h2><ol>${plan.steps.slice(0, PLAN_STEPS).map((x) => `<li>${esc(x.title)}${copyBox(s, x.message, { say: true })}</li>`).join("")}</ol></section>` : "";
 
+/** Claude asks before each tool call until its founder sets the connector's
+ *  tools to Always allow. Shown here: after Allow the browser goes straight
+ *  back to Claude, so this is the first page of ours they see again. What
+ *  still waits then: stripe-approval-link.ts LINK_ONLY_ACTIONS; a post card
+ *  doesn't (decideCard), so it says only what Claude is told. */
+const allowHTML = (v: StartView, s: Strings, vars: Record<string, string>) =>
+  `<section class="allow"><h2>${esc(s.done.allow)}</h2>
+<p><a class="btn plain less" href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">${esc(s.done.allowOpen)}</a></p><p>${rich(s.done.allowSteps, vars)}</p>${v.phone ? `<p class="note">${esc(s.connect.claudePhone)}</p>` : ""}
+<p class="note">${esc(s.done.allowSafe)}</p></section>`;
+
 /** /start/done: connected; the first message, in the AI where a link can
  *  carry it. message: the draft's own (it can hold the company's name, so
  *  it is only copied, never put in a link). */
@@ -350,7 +364,7 @@ export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name:
     title,
     `<span class="ok">${icon("check")}</span><h1>${esc(title)}</h1>${c ? `<p class="who">${esc(c.name)}</p>` : ""}
 ${c?.task && theirs ? `<p class="note">${esc(fill(s.done.joinBy, { by: c.by || c.name }))}</p>` : ""}
-<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
+${o.guide?.ref === "claude" || o.guide?.ref === "claude-cowork" ? allowHTML(v, s, vars) : ""}<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
 ${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
 <p class="foot"><a href="/dashboard${c ? `/${esc(c.id)}` : ""}">${esc(s.done.dashboard)}</a>${c ? `<a href="/start/ai">${esc(s.connect.another)}</a>` : ""}</p>`,

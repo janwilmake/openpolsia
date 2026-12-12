@@ -32,6 +32,21 @@ export function adminOrigins(env: { BETTER_AUTH_URL?: string }, url: URL): strin
   return list;
 }
 
+/** Where an admin page opened on another of our sites (firmkit.ai) goes: the
+ *  passkeys and the unlock cookie belong to openpolsia.com, so it can't be
+ *  unlocked there. A fixed host, by way of the access page (it signs in, asks
+ *  the passkey and goes on to the page). null: the page stays here (the
+ *  admin's own origin, the admin API, anything but GET and HEAD). */
+export function adminPageElsewhere(method: string, url: URL, env: { BETTER_AUTH_URL?: string }): string | null {
+  if (method !== "GET" && method !== "HEAD") return null;
+  if (url.pathname !== "/admin" && !url.pathname.startsWith("/admin/")) return null;
+  if (url.pathname.startsWith("/admin/api/")) return null;
+  const origins = adminOrigins(env, url);
+  if (origins.includes(url.origin)) return null;
+  const to = url.pathname === "/admin/access" ? url.pathname + url.search : `/admin/access?next=${encodeURIComponent(url.pathname + url.search)}`;
+  return origins[0] + to;
+}
+
 /** Why this admin request is refused, or null when it may go on. */
 export function adminWriteRefusal(request: Request, url: URL, env: { BETTER_AUTH_URL?: string }): { status: number; error: string } | null {
   if (!WRITE_METHODS.has(request.method.toUpperCase())) return null;

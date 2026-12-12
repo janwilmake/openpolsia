@@ -73,6 +73,10 @@ export const ptBr: Strings = {
   },
   done: {
     title: "{ai}: conectado",
+    allow: "Primeiro isto, para o Claude não perguntar a cada passo",
+    allowSteps: "Abra {brand} lá. Em *Tool permissions*, deixe cada grupo em *Always allow*.",
+    allowOpen: "Abrir os conectores do Claude",
+    allowSafe: "Pagamentos e reembolsos reais ainda esperam seu clique. E-mails saem na hora. Antes de publicar, o Claude deve perguntar a você.",
     paste: "Agora envie isto para {ai}:",
     firstNew: "Use {brand} para criar minha empresa.",
     firstGrow: "Use {brand} para fazer minha empresa crescer.",

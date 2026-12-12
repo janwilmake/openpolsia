@@ -14,12 +14,11 @@
 // gaps to what is covered (8 Dec 2026).
 //
 // The type is picked by the model from the list (businessFit without type
-// returns it), never by keyword matching here. What a founder's agent
-// asked for is recorded per company (migration 0071): the type's gaps
-// (business_fit, the latest per company) and each gap hit mid-work
-// (business_gap_hit), for /admin/metrics "Gaps founders hit". No personal
-// data: ids, a type, gap ids and, for a hit outside the list, a few words
-// of what was asked (one line, 120 characters). Both go with the company
+// returns it), never by keyword matching here. Counted per company (migration 0071): the
+// type's gaps (business_fit, the latest per company) and each gap looked up
+// (business_gap_hit), for /admin/metrics "Gaps founders hit". Ids only, no
+// text: nothing of the conversation is stored (rows from before 13 Dec 2026
+// can have a few words in note). Both go with the company
 // (forgetBusinessFit, companies.ts). A missing table never fails a call.
 //
 // No imports but evals.ts (none of its own): the tool (mcp/tools/fit.ts),
@@ -333,8 +332,6 @@ export const gapsWithCompanions = (): Gap[] => Object.values(GAPS).filter((x) =>
 
 /** At most this many hits a company per UTC day are recorded */
 export const HITS_PER_DAY = 50;
-/** A hit's free text, one line */
-export const HIT_NOTE_MAX = 120;
 
 /** The company's type and its gaps (the latest call wins). Never throws. */
 export async function recordFit(db: D1Database, companyId: string, typeId: string, gaps: string[], now = Date.now()): Promise<boolean> {
@@ -350,14 +347,14 @@ export async function recordFit(db: D1Database, companyId: string, typeId: strin
   }
 }
 
-/** A gap the founder ran into: a gap id, or "other" with a few words. At
+/** A gap looked up: its id only. At
  *  most HITS_PER_DAY a company a UTC day. Never throws. */
-export async function recordHit(db: D1Database, companyId: string, gapId: string, note: string | null, now = Date.now()): Promise<boolean> {
+export async function recordHit(db: D1Database, companyId: string, gapId: string, now = Date.now()): Promise<boolean> {
   try {
     const day = new Date(now).toISOString().slice(0, 10);
     const n = await db.prepare(`SELECT COUNT(*) AS n FROM business_gap_hit WHERE company_id = ? AND at >= ?`).bind(companyId, day).first<{ n: number }>();
     if (Number(n?.n) >= HITS_PER_DAY) return false;
-    await db.prepare(`INSERT INTO business_gap_hit (company_id, gap_id, note, at) VALUES (?, ?, ?, ?)`).bind(companyId, gapId, note, new Date(now).toISOString()).run();
+    await db.prepare(`INSERT INTO business_gap_hit (company_id, gap_id, at) VALUES (?, ?, ?)`).bind(companyId, gapId, new Date(now).toISOString()).run();
     return true;
   } catch (e) {
     console.log("gap hit not recorded", String(e).slice(0, 120));
