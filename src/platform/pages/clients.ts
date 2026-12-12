@@ -2,7 +2,9 @@
 // per client from these). Each client's steps were checked on that
 // client's own docs: the first seven (Claude ... VS Code) on 6 Dec 2026
 // (PR #157), the others on 6 Dec 2026 too (this file's PR; sources in the
-// PR description). A client that can't sign in with OAuth to a remote
+// PR description); Gemini (the app), Grok Bot and Dots on 12 Dec 2026, on
+// support.google.com, docs.grok.com and help.openai.com, not tried by us
+// yet. The order: the assistants most people know first. A client that can't sign in with OAuth to a remote
 // server has no page here.
 //
 // Written naming OpenPolsia and openpolsia.com (brandText renames them on
@@ -92,6 +94,9 @@ const UI = {
   copilot: { kind: "ide", bg: "#0d1117", panel: "#161b22", ink: "#e6edf3", muted: "#7d8590", accent: "#a371f7", me: "#21262d" },
   raycast: { kind: "chat", bg: "#18181a", panel: "#222225", ink: "#ececee", muted: "#8e8e93", accent: "#ff6363", me: "#2b2b2e" },
   perplexity: { kind: "chat", bg: "#191a1a", panel: "#202222", ink: "#e8e8e6", muted: "#8d9191", accent: "#20b8cd", me: "#262828" },
+  geminiApp: { kind: "chat", bg: "#ffffff", panel: "#f0f4f9", ink: "#1f1f1f", muted: "#6a6f76", accent: "#1a73e8", me: "#e9eef6" },
+  grokBot: { kind: "chat", bg: "#101113", panel: "#1b1d20", ink: "#eeeeee", muted: "#8d9096", accent: "#e6e6e6", me: "#25282c" },
+  dots: { kind: "chat", bg: "#ffffff", panel: "#f4f4f4", ink: "#0d0d0d", muted: "#6f6f6f", accent: "#0d0d0d", me: "#ededed" },
   grok: { kind: "chat", bg: "#0f0f10", panel: "#1a1a1c", ink: "#ededed", muted: "#8a8a8f", accent: "#d6d6d6", me: "#232326" },
   lechat: { kind: "chat", bg: "#fffaf5", panel: "#fbefe6", ink: "#1c1b1a", muted: "#7a726b", accent: "#e8500f", me: "#f5e4d6" },
   kimi: { kind: "terminal", bg: "#0d0f14", panel: "#151922", ink: "#e6e9ef", muted: "#8a91a0", accent: "#5b93ff", me: "#1b2030" },
@@ -158,52 +163,6 @@ export const CLIENTS: ClientGuide[] = [
       ["What does it cost?", 'Free to start. {{COST_LINE}} See <a href="/pricing">pricing</a>.']
     ]
   },
-  // ------------------------------------------------------------ Claude Code
-  {
-    path: "/claude-code",
-    ref: "claude-code",
-    name: "Claude Code",
-    maker: "Anthropic",
-    logo: { si: "claude" },
-    colors: ["#e8906c", "#8c3d22", "#1d0e08"],
-    ui: UI.claudeCode,
-    title: "OpenPolsia for Claude Code: MCP server and plugin",
-    description: "Put what Claude Code builds live: hosting, your own domain, email and Stripe. One command, or the plugin with six skills in the / menu.",
-    h1: "Ship what Claude Code builds, as a company",
-    bullets: ["One command, or the plugin with six skills", "Deploys from your folder, reads logs, tests the app", "Hosting, domain, email and Stripe in one connector"],
-    hint: "Free to start. Then run /mcp in Claude Code to sign in.",
-    hero: { ask: "Put this folder live as my company's website.", slug: "tinyledger", domain: "tinyledger.app" },
-    line: "One command, or the plugin with the six skills in the / menu.",
-    connects: "claude mcp add, or the plugin",
-    auth: "OAuth (/mcp)",
-    apps: "no",
-    connect: { text: "Run this in your terminal, then <code>/mcp</code> in Claude Code to sign in.", label: "Terminal", box: `claude mcp add --transport http --scope user OpenPolsia "${urlFor("claude-code")}"` },
-    ask: { prompt: "Put this folder live as my company's website and give me the preview link.", reply: "Uploaded 14 files and deployed a preview. <code>testApp</code> passed on / and /pricing. Say yes to put it live.", tools: ["uploadLink", "deployApp", "testApp"] },
-    steps: `<p><strong>The plugin</strong>: the connector and the six skills. In Claude Code:</p>
-      ${copyBox("Claude Code", "/plugin marketplace add firmkit-ai/firmkit-agent\n/plugin install firmkit@firmkit")}
-      <p>Then run <code>/mcp</code>, pick the server and sign in. ${signIn}</p>`,
-    more: `<p><strong>Or the connector only</strong>: the command in step 1. <code>--scope user</code> makes it work in every project. Then <code>/mcp</code> in Claude Code, pick OpenPolsia and sign in.</p>
-      <p class="note">No company yet? ${FIRST_PROMPT}</p>`,
-    works: [
-      ["Tools", "Every tool. Claude uploads and deploys straight from your folder, reads the logs and tests the app", "yes"],
-      ["Skills", "In the / menu with the plugin: /firmkit:start-my-business and five more", "yes"],
-      ["Views (MCP Apps)", "None: the overview and approvals come as text", "no"]
-    ],
-    uses: [
-      { id: "landing", prompt: "Put this folder live as my company's website and give me the preview link." },
-      { id: "repo", prompt: "Commit this app to the company's repo before you change anything." },
-      { id: "signup", prompt: "Add a waitlist form that saves sign-ups, and test it." },
-      { id: "domain", prompt: "Put the site on tinyledger.app." },
-      { id: "checkout", prompt: "Wire a Stripe checkout into /pricing, test mode first." }
-    ],
-    usesSub: "Claude Code already writes the code; OpenPolsia is where it runs, sells and answers email.",
-    faq: [
-      ["Plugin or connector only?", "The plugin adds the six skills (/firmkit:start-my-business and more) on top of the same connector. The connector alone gives every tool."],
-      ["Where do I sign in?", "Run <code>/mcp</code> in Claude Code, pick the server and sign in with Google in the browser that opens."],
-      ["Does it upload my whole folder?", "Only what you ask for: Claude asks OpenPolsia for an upload link and sends the folder you name, then deploys it to a preview."],
-      ["Why no views?", "Claude Code is a terminal: the overview and approvals come back as text with the same content."]
-    ]
-  },
   // ---------------------------------------------------------------- ChatGPT
   {
     path: "/chatgpt",
@@ -251,6 +210,251 @@ export const CLIENTS: ClientGuide[] = [
       ["Do I need a paid ChatGPT plan?", "You need custom MCP servers on chatgpt.com. In a workspace, an admin must allow creating plugins with MCPs."],
       ["How do I use it in a chat?", "Type <code>@</code>, pick OpenPolsia, then ask in plain words."],
       ["Is my company the same everywhere?", "Yes. One sign-in reaches all your companies, from ChatGPT, Claude or any other client."]
+    ]
+  },
+  // ------------------------------------------------- Gemini (web and phone)
+  // support.google.com/gemini/answer/17209137: Settings > Connected Apps >
+  // Custom apps > Add a custom app (dynamic client registration); US, 18+,
+  // personal accounts, English; every write action asks.
+  {
+    path: "/gemini",
+    ref: "gemini-app",
+    name: "Gemini",
+    maker: "Google",
+    logo: { si: "googlegemini" },
+    colors: ["#a9c7ff", "#4c6fe0", "#101a4a"],
+    ui: UI.geminiApp,
+    title: "OpenPolsia for Gemini: add it as a custom app",
+    description: "Add OpenPolsia to Google's Gemini as a custom app, on the web, then use it on your phone too: website, email, domain and Stripe. US accounts for now.",
+    h1: "Start and run a company from Gemini",
+    bullets: ["Add it once on gemini.google.com", "Then also in the Gemini app on your phone", "Website, email, domain and Stripe"],
+    hint: "Free to start. Google offers custom apps in the US only for now.",
+    hero: { ask: "@OpenPolsia start a company for my idea: homemade dog treats. Put a landing page live.", slug: "goodboy", domain: "goodboy.pet" },
+    line: "A custom app on gemini.google.com, then on your phone too. US only for now.",
+    connects: "Custom app on gemini.google.com (US)",
+    auth: "OAuth sign-in",
+    apps: "no",
+    connect: { text: 'On <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>: <strong>Settings → Connected Apps → Add a custom app</strong>.', label: "MCP server URL", box: urlFor("gemini-app") },
+    ask: { prompt: "@OpenPolsia start a company for my idea: homemade dog treats. Put a landing page live.", reply: "Created <b>Good Boy</b> with a landing page and a pre-order form. The preview works on phone and desktop. Put it live?", tools: ["createCompany", "deployApp", "testApp"] },
+    steps: `<ol>
+        <li>Open gemini.google.com in a browser, then <strong>Settings → Connected Apps</strong>.</li>
+        <li>Under <strong>Custom apps</strong>: <strong>Add a custom app</strong>. Paste the URL from step 1 and click <strong>Next</strong>.</li>
+        <li>${signIn}</li>
+        <li>In a chat, type <code>@</code> and pick OpenPolsia.</li>
+      </ol>`,
+    more: `<p><strong>On your phone</strong>: add it in the browser first. After that it's in the Gemini app too.</p>
+      <p class="note">Google's rules for custom apps: in the US, 18 or older, a personal Google account, in English, with history on. Not in the US? <a href="/claude">Claude</a> takes OpenPolsia on its free plan.</p>`,
+    works: [
+      ["Tools", "Every tool; Gemini asks you before each change", "yes"],
+      ["Where", "Added on the web; then on the web and in the phone app", "yes"],
+      ["Countries and accounts", "The US only for now; no work or school accounts", "part"],
+      ["Views (MCP Apps)", "Not documented for Gemini: the overview and approvals come as text", "no"]
+    ],
+    uses: [
+      { id: "landing", prompt: "@OpenPolsia start a company for my idea: homemade dog treats. Put a landing page live." },
+      { id: "checkout", prompt: "@OpenPolsia sell a box of 12 treats for $18, test mode first." },
+      { id: "inbox", prompt: "@OpenPolsia which customers are waiting for an answer?" },
+      { id: "social", prompt: "@OpenPolsia draft an Instagram post about the new flavor; I'll approve it." }
+    ],
+    usesSub: "Type @OpenPolsia, then ask in plain words.",
+    faq: [
+      ["I don't see Custom apps", "Google offers them to personal accounts in the US, for people of 18 and older, in English, with history on."],
+      ["Can I add it in the phone app?", "Not there. Add it at gemini.google.com in a browser; then it works in the phone app."],
+      ["Does Gemini change things by itself?", "No. Google asks you to confirm every change."],
+      ["I use Gemini in the terminal", 'See the <a href="/gemini-cli">Gemini CLI guide</a>.']
+    ]
+  },
+  // ------------------------------------------------------------------- Grok
+  {
+    path: "/grok",
+    ref: "grok",
+    name: "Grok",
+    maker: "xAI",
+    logo: { mono: ["Gk", "#141414"] },
+    colors: ["#b4bcc8", "#3a3f48", "#08080a"],
+    ui: UI.grok,
+    title: "OpenPolsia for Grok: a custom connector on grok.com",
+    description: "Add OpenPolsia to Grok as a custom connector on grok.com, or to xAI's grok terminal app: your website, email, domain and Stripe, run from Grok.",
+    h1: "Start and run a company from Grok",
+    bullets: ["A custom connector on grok.com", "Or one command in the grok terminal app", "Website, email, domain, Stripe and posts"],
+    hint: "Free to start. Business and Enterprise: an admin adds the connector first.",
+    hero: { ask: "Start a company for my idea: vintage camera repairs. Put a landing page live.", slug: "shutterfix", domain: "shutterfix.co" },
+    line: "grok.com/connectors → New Connector → Custom; or grok mcp add.",
+    connects: "grok.com connectors, or grok mcp add",
+    auth: "OAuth sign-in",
+    apps: "no",
+    connect: { text: "Go to <strong>grok.com/connectors → New Connector → Custom</strong>, paste the URL and sign in.", label: "Connector URL", box: urlFor("grok") },
+    ask: { prompt: "Start a company for my idea: vintage camera repairs. Put a landing page live.", reply: "Created <b>Shutterfix</b> with a landing page and a repair request form. The preview passed its tests. Go live?", tools: ["createCompany", "deployApp", "testApp"] },
+    steps: `<ol>
+        <li>Open <strong>grok.com/connectors</strong>, then <strong>New Connector → Custom</strong>. (Or in a chat: <strong>+ → Connectors → Add connector</strong>.)</li>
+        <li>Paste the URL from step 1 and complete the sign-in. ${signIn}</li>
+        <li>On iOS and Android it's under <strong>Settings → Connectors</strong>.</li>
+      </ol>`,
+    more: `<p><strong>The grok terminal app</strong>:</p>
+      ${copyBox("Terminal", "grok mcp add --transport http OpenPolsia \"" + urlFor("grok") + "\"")}
+      <p>A browser opens to sign in on first use. <code>--scope project</code> writes <code>.grok/config.toml</code> in the project instead.</p>
+      <p class="note">Business and Enterprise: an admin adds it (<strong>+ Add Connector → Other</strong>); members connect their own account on grok.com/connectors.</p>`,
+    works: [
+      ["Tools", "Every tool, on Grok web, iOS and Android", "yes"],
+      ["grok terminal app", "grok mcp add, sign-in in the browser on first use", "yes"],
+      ["Views (MCP Apps)", "Not documented for grok.com: the overview and approvals come as text", "no"]
+    ],
+    uses: [
+      { id: "landing", prompt: "Start a company for my idea: vintage camera repairs. Put a landing page live." },
+      { id: "social", prompt: "Draft an X post with before-and-after photos of a repair; I'll approve it." },
+      { id: "booking", prompt: "Let people book a repair drop-off slot." },
+      { id: "inbox", prompt: "Answer the repair quotes waiting in the inbox." }
+    ],
+    usesSub: "Ask Grok on the web, on your phone or in the terminal; it's the same company.",
+    faq: [
+      ["Where do I add it on grok.com?", "<strong>grok.com/connectors → New Connector → Custom</strong>, then paste the URL."],
+      ["My workspace is on Grok Business", "An admin adds the connector (<strong>+ Add Connector → Other</strong>); then you connect your own account."],
+      ["Is this the same as Grok Bot?", 'No. Grok Bot is xAI\'s always-on agent, with its own app: <a href="/grok-bot">Grok Bot guide</a>.'],
+      ["What about Grok Build?", 'Grok Build is the new name of Cursor: <a href="/cursor">Cursor guide</a>.']
+    ]
+  },
+  // --------------------------------------------------------------- Grok Bot
+  // docs.grok.com/grok-bot/computer-and-apps (Connect apps > Add a custom
+  // connector > Remote HTTPS), /mcp (OAuth: DCR and CIMD; MCP Apps inline),
+  // /x-subscription/grok-bot (the plans), /approvals-security-and-privacy
+  {
+    path: "/grok-bot",
+    ref: "grok-bot",
+    name: "Grok Bot",
+    maker: "xAI",
+    logo: { mono: ["GB", "#26292e"] },
+    colors: ["#c9ced6", "#4a515c", "#0b0c0e"],
+    ui: UI.grokBot,
+    title: "OpenPolsia for Grok Bot: your company, run by your Bot",
+    description: "Add OpenPolsia to Grok Bot, xAI's always-on agent, as a custom connector: your Bot builds your website, answers customers and posts, and asks you first.",
+    h1: "Let your Grok Bot run your company",
+    bullets: ["A custom connector in the Grok Bot app", "Works on a schedule, also when you're away", "Website, email, domain, Stripe and posts"],
+    hint: "Free to start. Grok Bot comes with The X Subscription from Premium.",
+    hero: { ask: "Start a company for my idea: custom phone cases. Put a landing page live.", slug: "casework", domain: "casework.shop" },
+    line: "Connect apps → Add a custom connector. The Bot also works while you're away.",
+    connects: "Custom connector in the Grok Bot app",
+    auth: "OAuth sign-in",
+    apps: "yes",
+    connect: { text: "In the Grok Bot desktop app: <strong>Connect apps → Add a custom connector</strong>. Type: <strong>Remote HTTPS</strong>.", label: "Server URL", box: urlFor("grok-bot") },
+    ask: { prompt: "Start a company for my idea: custom phone cases. Put a landing page live.", reply: "<b>Casework</b> has a landing page with an order form. The preview passed its test. Shall I put it live?", tools: ["createCompany", "deployApp", "testApp"] },
+    steps: `<ol>
+        <li>In the Grok Bot desktop app, open <strong>Connect apps</strong> in the sidebar, scroll down and choose <strong>Add a custom connector</strong>.</li>
+        <li>Name: OpenPolsia. Type: <strong>Remote HTTPS</strong>. Server URL: the one in step 1. Then <strong>Add plugin</strong>.</li>
+        <li>${signIn}</li>
+      </ol>`,
+    more: `<p><strong>Or ask your Bot</strong>: give it the URL and ask it to add the MCP server.</p>
+      <p>After that you can reach your Bot from the desktop app, your phone, X Chat, Slack or Teams.</p>
+      <p class="note">Grok Bot is in Premium, Super and Ultra of The X Subscription, not in Free or Plus. Tagging @bot on X isn't available in the EU, the UK, Norway, Iceland, Liechtenstein and Australia. In a team, the admin's rules decide which connectors are allowed.</p>`,
+    works: [
+      ["Tools", "Every tool; Grok Bot's Auto Review checks each action", "yes"],
+      ["On a schedule", "Ask your Bot to look at your company every morning or every week", "yes"],
+      ["Views (MCP Apps)", "The overview and approvals show in the chat", "yes"]
+    ],
+    uses: [
+      { id: "landing", prompt: "Start a company for my idea: custom phone cases. Put a landing page live." },
+      { id: "inbox", prompt: "Every morning: read the customer email and draft the replies for me." },
+      { id: "analytics", prompt: "Every Monday, tell me how many people visited and where they came from." },
+      { id: "social", prompt: "Draft an X post about this week's best design; I'll approve it." }
+    ],
+    usesSub: "Ask it once, or tell it to do it every day.",
+    faq: [
+      ["Is Grok Bot the same as Grok?", 'No. Grok is the chat on grok.com (<a href="/grok">its guide</a>). Grok Bot is an agent with its own computer that keeps working when you\'re away.'],
+      ["Which plan has Grok Bot?", "Premium, Super or Ultra of The X Subscription. OpenPolsia itself is free to start."],
+      ["Can my Bot spend money or post without me?", "No. Live payments and posts wait for your own click in OpenPolsia."]
+    ]
+  },
+  // ------------------------------------------------------- Dots (in ChatGPT)
+  // help.openai.com 20001529 and 20001530 (dots, plans, plugins shared with
+  // ChatGPT), 12584461 (custom MCP: Business and Enterprise/Edu, admins)
+  {
+    path: "/dots",
+    ref: "dots",
+    name: "ChatGPT Dots",
+    maker: "OpenAI",
+    logo: { mono: ["dot", "#0d0d0d"] },
+    colors: ["#d9d9d9", "#5d5d5d", "#0d0d0d"],
+    ui: UI.dots,
+    title: "OpenPolsia for ChatGPT Dots: a dot for your company",
+    description: "Give your ChatGPT dot your company: add OpenPolsia as a plugin in ChatGPT, and your dot uses it for your website, email and domain. Business plans for now.",
+    h1: "Give your dot a company to run",
+    bullets: ["A dot uses the plugins you connect in ChatGPT", "On the web, your phone, Slack and Teams", "Website, apps, email, domain and analytics"],
+    hint: "Free to start. Adding it takes a ChatGPT Business, Enterprise or Edu workspace for now.",
+    hero: { ask: "Start a company for my idea: weekend pottery classes. Put a landing page live.", slug: "mudroom", domain: "mudroom.studio" },
+    line: "A plugin in ChatGPT, shared with your dot. Business and Enterprise for now. No payments or billing tools.",
+    connects: "Plugin in ChatGPT (Business, Enterprise)",
+    auth: "OAuth sign-in",
+    apps: "no",
+    connect: { text: 'On <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener">chatgpt.com/plugins</a>, the workspace\'s admin: <strong>+ → Add custom MCP server</strong>. Authentication: <strong>OAuth</strong>.', label: "Server URL", box: urlFor("dots") },
+    ask: { prompt: "Start a company for my idea: weekend pottery classes. Put a landing page live.", reply: "<b>Mudroom</b> has a landing page with the class dates and a sign-up form. I tested the preview. Ready to go live?", tools: ["createCompany", "deployApp", "screenshotPage"] },
+    steps: `<ol>
+        <li>The admin opens <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener">chatgpt.com/plugins</a>, then <strong>+ → Add custom MCP server</strong>: name OpenPolsia, the URL from step 1, <strong>OAuth</strong>, <strong>Create as a plugin</strong>.</li>
+        <li>You: <strong>Plugins → OpenPolsia → Connect</strong>. ${signIn}</li>
+        <li>Open <a href="https://chatgpt.com/dots" target="_blank" rel="noopener">chatgpt.com/dots</a> and ask your dot.</li>
+      </ol>`,
+    more: `<p>On your phone: your dot's profile, then <strong>Customize → Plugins</strong>.</p>
+      <p class="note">Plus and Pro have dots, but OpenAI lets only Business, Enterprise and Edu workspaces add a custom MCP server. On Plus or Pro, use <a href="/claude">Claude</a>, <a href="/grok">Grok</a> or <a href="/agents">another AI</a> for now. Payments aren't in ChatGPT: do those at <a href="/">openpolsia.com</a>.</p>`,
+    works: [
+      ["Tools", "Websites and apps, files, email, domains, analytics, approvals", "yes"],
+      ["Payments and billing", "Not inside ChatGPT, so not in a dot either: use openpolsia.com or Claude", "no"],
+      ["Plans", "Business, Enterprise and Edu; not Plus or Pro yet", "part"]
+    ],
+    uses: [
+      { id: "landing", prompt: "Start a company for my idea: weekend pottery classes. Put a landing page live." },
+      { id: "signup", prompt: "Add a form where people choose a Saturday." },
+      { id: "inbox", prompt: "Look at the customer email each afternoon and draft the answers." },
+      { id: "analytics", prompt: "Tell me on Friday which class page got the most visits." }
+    ],
+    usesSub: "Message your dot like a colleague; it has the same tools as ChatGPT.",
+    faq: [
+      ["What is a dot?", "An assistant in ChatGPT with its own computer in the cloud. It keeps working after you close the chat."],
+      ["I have ChatGPT Plus. Can my dot use OpenPolsia?", "Not yet: OpenAI lets only Business, Enterprise and Edu workspaces add a custom MCP server."],
+      ["Do I connect it twice, for ChatGPT and for my dot?", 'No. They share the same plugins: <a href="/chatgpt">the ChatGPT guide</a> is the same connection.']
+    ]
+  },
+  // ------------------------------------------------------------ Claude Code
+  {
+    path: "/claude-code",
+    ref: "claude-code",
+    name: "Claude Code",
+    maker: "Anthropic",
+    logo: { si: "claude" },
+    colors: ["#e8906c", "#8c3d22", "#1d0e08"],
+    ui: UI.claudeCode,
+    title: "OpenPolsia for Claude Code: MCP server and plugin",
+    description: "Put what Claude Code builds live: hosting, your own domain, email and Stripe. One command, or the plugin with six skills in the / menu.",
+    h1: "Ship what Claude Code builds, as a company",
+    bullets: ["One command, or the plugin with six skills", "Deploys from your folder, reads logs, tests the app", "Hosting, domain, email and Stripe in one connector"],
+    hint: "Free to start. Then run /mcp in Claude Code to sign in.",
+    hero: { ask: "Put this folder live as my company's website.", slug: "tinyledger", domain: "tinyledger.app" },
+    line: "One command, or the plugin with the six skills in the / menu.",
+    connects: "claude mcp add, or the plugin",
+    auth: "OAuth (/mcp)",
+    apps: "no",
+    connect: { text: "Run this in your terminal, then <code>/mcp</code> in Claude Code to sign in.", label: "Terminal", box: `claude mcp add --transport http --scope user OpenPolsia "${urlFor("claude-code")}"` },
+    ask: { prompt: "Put this folder live as my company's website and give me the preview link.", reply: "Uploaded 14 files and deployed a preview. <code>testApp</code> passed on / and /pricing. Say yes to put it live.", tools: ["uploadLink", "deployApp", "testApp"] },
+    steps: `<p><strong>The plugin</strong>: the connector and the six skills. In Claude Code:</p>
+      ${copyBox("Claude Code", "/plugin marketplace add firmkit-ai/firmkit-agent\n/plugin install firmkit@firmkit")}
+      <p>Then run <code>/mcp</code>, pick the server and sign in. ${signIn}</p>`,
+    more: `<p><strong>Or the connector only</strong>: the command in step 1. <code>--scope user</code> makes it work in every project. Then <code>/mcp</code> in Claude Code, pick OpenPolsia and sign in.</p>
+      <p class="note">No company yet? ${FIRST_PROMPT}</p>`,
+    works: [
+      ["Tools", "Every tool. Claude uploads and deploys straight from your folder, reads the logs and tests the app", "yes"],
+      ["Skills", "In the / menu with the plugin: /firmkit:start-my-business and five more", "yes"],
+      ["Views (MCP Apps)", "None: the overview and approvals come as text", "no"]
+    ],
+    uses: [
+      { id: "landing", prompt: "Put this folder live as my company's website and give me the preview link." },
+      { id: "repo", prompt: "Commit this app to the company's repo before you change anything." },
+      { id: "signup", prompt: "Add a waitlist form that saves sign-ups, and test it." },
+      { id: "domain", prompt: "Put the site on tinyledger.app." },
+      { id: "checkout", prompt: "Wire a Stripe checkout into /pricing, test mode first." }
+    ],
+    usesSub: "Claude Code already writes the code; OpenPolsia is where it runs, sells and answers email.",
+    faq: [
+      ["Plugin or connector only?", "The plugin adds the six skills (/firmkit:start-my-business and more) on top of the same connector. The connector alone gives every tool."],
+      ["Where do I sign in?", "Run <code>/mcp</code> in Claude Code, pick the server and sign in with Google in the browser that opens."],
+      ["Does it upload my whole folder?", "Only what you ask for: Claude asks OpenPolsia for an upload link and sends the folder you name, then deploys it to a preview."],
+      ["Why no views?", "Claude Code is a terminal: the overview and approvals come back as text with the same content."]
     ]
   },
   // ----------------------------------------------------------------- Cursor
@@ -346,7 +550,7 @@ export const CLIENTS: ClientGuide[] = [
   },
   // ------------------------------------------------------------- Gemini CLI
   {
-    path: "/gemini",
+    path: "/gemini-cli",
     ref: "gemini",
     name: "Gemini CLI",
     maker: "Google",
@@ -390,6 +594,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Extension or MCP server?", "The extension adds the six skills on top of the connector. <code>gemini mcp add</code> adds the connector only."],
       ["I moved to Antigravity CLI. Now what?", "Run <code>agy plugin import gemini</code>: it brings the installed extension over."],
+      ["And the Gemini app?", 'That has its own guide: <a href="/gemini">Gemini on the web and your phone</a>.'],
       ["How do I sign in?", "<code>/mcp auth firmkit</code> (extension) or <code>/mcp auth OpenPolsia</code> (connector only) opens the sign-in."]
     ]
   },
@@ -871,54 +1076,6 @@ export const CLIENTS: ClientGuide[] = [
       ["Where did Connectors go?", "Perplexity renamed them Plugins. Custom ones are under <strong>Plugins → Add custom</strong>."],
       ["Which plan do I need?", "Custom MCP connectors are on Pro, Max or Enterprise. In an organization, an admin allows members to add them."],
       ["Do I need a client ID?", "No. Perplexity uses dynamic client registration when the server supports it, and OpenPolsia does."]
-    ]
-  },
-  // ------------------------------------------------------------------- Grok
-  {
-    path: "/grok",
-    ref: "grok",
-    name: "Grok",
-    maker: "xAI",
-    logo: { mono: ["Gk", "#141414"] },
-    colors: ["#b4bcc8", "#3a3f48", "#08080a"],
-    ui: UI.grok,
-    title: "OpenPolsia for Grok: a custom connector on grok.com",
-    description: "Add OpenPolsia to Grok as a custom connector on grok.com, or to xAI's grok terminal app: your website, email, domain and Stripe, run from Grok.",
-    h1: "Start and run a company from Grok",
-    bullets: ["A custom connector on grok.com", "Or one command in the grok terminal app", "Website, email, domain, Stripe and posts"],
-    hint: "Free to start. Business and Enterprise: an admin adds the connector first.",
-    hero: { ask: "Start a company for my idea: vintage camera repairs. Put a landing page live.", slug: "shutterfix", domain: "shutterfix.co" },
-    line: "grok.com/connectors → New Connector → Custom; or grok mcp add.",
-    connects: "grok.com connectors, or grok mcp add",
-    auth: "OAuth sign-in",
-    apps: "no",
-    connect: { text: "Go to <strong>grok.com/connectors → New Connector → Custom</strong>, paste the URL and sign in.", label: "Connector URL", box: urlFor("grok") },
-    ask: { prompt: "Start a company for my idea: vintage camera repairs. Put a landing page live.", reply: "Created <b>Shutterfix</b> with a landing page and a repair request form. The preview passed its tests. Go live?", tools: ["createCompany", "deployApp", "testApp"] },
-    steps: `<ol>
-        <li>Open <strong>grok.com/connectors</strong>, then <strong>New Connector → Custom</strong>. (Or in a chat: <strong>+ → Connectors → Add connector</strong>.)</li>
-        <li>Paste the URL from step 1 and complete the sign-in. ${signIn}</li>
-        <li>On iOS and Android it's under <strong>Settings → Connectors</strong>.</li>
-      </ol>`,
-    more: `<p><strong>The grok terminal app</strong>:</p>
-      ${copyBox("Terminal", "grok mcp add --transport http OpenPolsia \"" + urlFor("grok") + "\"")}
-      <p>A browser opens to sign in on first use. <code>--scope project</code> writes <code>.grok/config.toml</code> in the project instead.</p>
-      <p class="note">Business and Enterprise: an admin adds it (<strong>+ Add Connector → Other</strong>); members connect their own account on grok.com/connectors.</p>`,
-    works: [
-      ["Tools", "Every tool, on Grok web, iOS and Android", "yes"],
-      ["grok terminal app", "grok mcp add, sign-in in the browser on first use", "yes"],
-      ["Views (MCP Apps)", "Not documented for grok.com: the overview and approvals come as text", "no"]
-    ],
-    uses: [
-      { id: "landing", prompt: "Start a company for my idea: vintage camera repairs. Put a landing page live." },
-      { id: "social", prompt: "Draft an X post with before-and-after photos of a repair; I'll approve it." },
-      { id: "booking", prompt: "Let people book a repair drop-off slot." },
-      { id: "inbox", prompt: "Answer the repair quotes waiting in the inbox." }
-    ],
-    usesSub: "Ask Grok on the web, on your phone or in the terminal; it's the same company.",
-    faq: [
-      ["Where do I add it on grok.com?", "<strong>grok.com/connectors → New Connector → Custom</strong>, then paste the URL."],
-      ["My workspace is on Grok Business", "An admin adds the connector (<strong>+ Add Connector → Other</strong>); then you connect your own account."],
-      ["What about Grok Build?", 'Grok Build is the new name of Cursor: <a href="/cursor">Cursor guide</a>.']
     ]
   },
   // ------------------------------------------------------ Le Chat / Mistral
