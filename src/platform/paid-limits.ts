@@ -45,12 +45,12 @@ export const PAID_CEILING = 10;
 export const paidCeiling = (limit: number, paid: boolean): number => (paid ? limit * PAID_CEILING : limit);
 
 /** The one line a free account's refusal ends with (`raises`: a limit
- *  with a paid ceiling); the billing page's link when the caller's site is
+ *  with a paid ceiling, or how many times higher it gets); the billing page's link when the caller's site is
  *  known. None for ChatGPT, which sees no plan, upgrade or pay text
  *  (mcp-chatgpt.ts). */
-export const payLifts = (origin?: string | null, chatgpt = false, raises = false): string => {
+export const payLifts = (origin?: string | null, chatgpt = false, raises: boolean | number = false): string => {
   if (chatgpt) return "";
-  const does = raises ? `raises this limit ${PAID_CEILING}×` : "lifts this limit";
+  const does = raises ? `raises this limit ${raises === true ? PAID_CEILING : raises}×` : "lifts this limit";
   return origin ? ` Paying ${does} (a wallet top-up, topUpLink, or the billing page: ${billingUrl(origin)}).` : ` Paying (a wallet top-up or the plan) ${does}.`;
 };
 /** Any payLifts line, for a refusal made where the client isn't known:

@@ -21,20 +21,24 @@
 // push it there. In order, before anything reaches Resend:
 //
 // - APP_MAIL_OFF (a var): all app email off at once.
-// - The circuit breaker (D1 app_mail_breaker, APP_MAIL_BREAKER): trips by
-//   itself when live app email's bounce or complaint rate (all companies;
-//   the Resend webhook's events) nears Resend's limits, and stops all app
-//   email until the owner resets it (admin API). Company email (sendMail,
-//   replies) counts here too; mail to sign-ups stops for it, replies keep going.
+// - The circuit breaker (D1 app_mail_breaker, APP_MAIL_BREAKER): when the
+//   bounce or complaint rate of all companies' app email, newsletters and
+//   company email (sendMail, replies; the Resend webhook's events) nears
+//   Resend's limits, the companies that cause it are paused first (their
+//   numbers then no longer count, takeOut). Only when the rest is still over
+//   does it trip: all app email stops until the owner resets it (admin API);
+//   mail to sign-ups stops for it, replies keep going. The owner hears
+//   earlier (APP_MAIL_WARN).
 // - The company's pause (APP_MAIL_PAUSE): its own bounces and complaints,
 //   from the webhook (tags op_company, op_app, op_env), pause its live app
-//   email; the founder gets a card and an email, the owner an alert. Only
+//   email, newsletters and sendMail to sign-ups; the founder gets a card and an email, the owner an alert. Only
 //   the owner turns it back on.
 // - The company's suppression list: hard bounces, complaints, addresses
 //   Resend suppressed, and unsubscribes (List-Unsubscribe one-click on
 //   every live email, UNSUBSCRIBE_PATH). Checked before every send.
 // - Limits (APP_MAIL_LIMITS): per company and day by plan (half in the
-//   company's first 7 days), per recipient (3 an hour, 10 a day: sign-up
+//   company's first 7 days; over unpaidDaily only once money was received),
+//   per recipient (3 an hour, 10 a day: sign-up
 //   bombing; addresses compared by addressKey: no +tag, Gmail without
 //   dots), per company per minute, one company's share of the account's
 //   daily volume, and 6 app emails a second for all companies (Resend's
@@ -74,7 +78,8 @@ import { companyBrand } from "../../platform/brand";
 import { FORWARD_KIND, forwardBounced } from "./mail-routes";
 import { COMPANY_MAIL_KIND, OUTREACH_KIND, outreachDoor, platformSuppress } from "./outreach";
 import { reserveDailyLimit } from "../../platform/caps";
-import { alertOwner } from "../../platform/owner-alert";
+import { knownPaidCompany, payLifts } from "../../platform/paid-limits";
+import { alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
 import { wrapUntrusted } from "../../platform/cards";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { PLATFORM_DOMAIN } from "../../platform/hosts";
@@ -87,6 +92,9 @@ export const RESEND_API_HOST = "api.resend.com";
 export const APP_MAIL_LIMITS = {
   /** Live app email per company and UTC day, by plan */
   daily: { free: 50, paid: 500 } as Record<Tier, number>,
+  /** ... at most this until money was received (isPaidCompany): a saved card
+   *  or a trial alone isn't enough for more */
+  unpaidDaily: 100,
   /** A company's first days: this share of its daily limit */
   newCompanyDays: 7,
   newCompanyShare: 0.5,
@@ -133,8 +141,8 @@ export const APP_MAIL_LIMITS = {
 /** When a company's live app email pauses (production only; last
  *  windowDays): a number and a rate together, so a small company's few
  *  typos don't stop it and a bad list does within its first emails. Rates
- *  are of the different people mailed each day: mailing the same good
- *  addresses again hides nothing. */
+ *  are of the different people mailed in those days (app_mail_person):
+ *  mailing the same good addresses again hides nothing. */
 export const APP_MAIL_PAUSE = {
   windowDays: 7,
   /** People who marked an email as spam: this many, and this share */
@@ -158,8 +166,16 @@ export const APP_MAIL_BREAKER = {
    *  complaintRate, once at least complaintMinSends */
   complaintRate: 0.0008,
   complaintMin: 5,
-  complaintMinSends: 1000
+  complaintMinSends: 1000,
+  /** Which companies are paused first: over bounceRate with at least this
+   *  many bounces, or over complaintRate with at least this many complaints */
+  causeBounces: 8,
+  causeComplaints: 2
 };
+
+/** When the owner is told, long before the breaker (Resend's limits are 4%
+ *  and 0.08%, also for an account that sends little). */
+export const APP_MAIL_WARN = { bounces: 10, bounceRate: 0.03, complaints: 2, complaintRate: 0.0008 };
 
 export const UNSUBSCRIBE_PATH = "/unsubscribe/app-mail";
 
@@ -423,6 +439,8 @@ export interface AppMailDoor {
   appMailSend(app: string, env: AppEnv, email: AppEmail, idempotencyKey?: string): Promise<AppMailAnswer>;
   appMailEvent(ev: AppMailEvent): Promise<{ ok: true }>;
   appMailSuppress(address: string, reason: SuppressReason): Promise<{ ok: true }>;
+  /** Paused because it pushed all companies' rates over (checkBreaker): whether it wasn't paused yet */
+  appMailStop(reason: string): Promise<{ paused: boolean }>;
 }
 
 export function appMailDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): AppMailDoor {
@@ -526,15 +544,22 @@ export function shareCap(g: { accountSent: number; appsSent: number }): number {
 }
 
 /** Add n (one) to a day's count. scope "account": every email of the
- *  Resend account; "apps": live app email of all companies (newsletters
- *  too, newsletter.ts: a batch counts all its emails). */
-export async function countMailStat(db: D1Database, scope: "account" | "apps", field: "sent" | "bounced" | "complained", now = Date.now(), n = 1): Promise<void> {
+ *  Resend account; "apps": live app email, newsletters (a batch counts all
+ *  its emails) and company email of all companies, also counted for the
+ *  company itself (scope "c:<id>"). */
+export async function countMailStat(db: D1Database, scope: "account" | "apps", field: "sent" | "bounced" | "complained", now = Date.now(), n = 1, companyId?: string | null): Promise<void> {
   const col = field === "sent" ? "sent" : field === "bounced" ? "bounced" : "complained";
   const k = Math.max(1, Math.floor(n));
+  const scopes = scope === "apps" && companyId ? [scope, `c:${companyId}`] : [scope];
   await db
-    .prepare(`INSERT INTO app_mail_stat (day, scope, ${col}) VALUES (?, ?, ?) ON CONFLICT(day, scope) DO UPDATE SET ${col} = ${col} + excluded.${col}`)
-    .bind(dayOf(now), scope, k)
+    .prepare(`INSERT INTO app_mail_stat (day, scope, ${col}) VALUES ${scopes.map(() => "(?, ?, ?)").join(", ")} ON CONFLICT(day, scope) DO UPDATE SET ${col} = ${col} + excluded.${col}`)
+    .bind(...scopes.flatMap((s) => [dayOf(now), s, k]))
     .run();
+}
+
+/** Companies' own counts past the breaker's window (the daily cron). */
+export async function pruneMailStat(db: D1Database, now = Date.now()): Promise<void> {
+  await db.prepare(`DELETE FROM app_mail_stat WHERE scope NOT IN ('account', 'apps') AND day < ?`).bind(dayOf(now - APP_MAIL_BREAKER.windowDays * DAY_MS)).run();
 }
 
 /** The account's numbers over the breaker's window. */
@@ -552,7 +577,7 @@ export interface MailRates {
 
 export async function accountRates(db: D1Database, now = Date.now()): Promise<MailRates> {
   const since = dayOf(now - (APP_MAIL_BREAKER.windowDays - 1) * DAY_MS);
-  const { results } = await db.prepare(`SELECT day, scope, sent, bounced, complained FROM app_mail_stat WHERE day >= ? ORDER BY day DESC, scope`).bind(since).all<any>();
+  const { results } = await db.prepare(`SELECT day, scope, sent, bounced, complained FROM app_mail_stat WHERE day >= ? AND scope IN ('account', 'apps') ORDER BY day DESC, scope`).bind(since).all<any>();
   const r: MailRates = { sent: 0, bounced: 0, complained: 0, appsSent: 0, appsBounced: 0, appsComplained: 0, days: results || [] };
   for (const x of results || []) {
     if (x.scope === "account") {
@@ -582,23 +607,123 @@ export function breakerReason(r: { appsSent: number; appsBounced: number; appsCo
   return null;
 }
 
-/** After a bounce or complaint: trip the breaker when the account's rates
- *  call for it (once; the owner gets an alert). Returns the reason when it
- *  tripped now. */
-export async function checkBreaker(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY">, now = Date.now()): Promise<string | null> {
-  const reason = breakerReason(await accountRates(env.DB, now));
-  if (!reason) return null;
+interface CompanyRates {
+  id: string;
+  slug: string;
+  sent: number;
+  bounced: number;
+  complained: number;
+}
+
+/** Each company's own numbers over the window (those with a bounce or complaint). */
+async function companyRates(db: D1Database, now: number): Promise<CompanyRates[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT s.id, c.slug, s.sent, s.bounced, s.complained FROM
+         (SELECT substr(scope, 3) AS id, SUM(sent) AS sent, SUM(bounced) AS bounced, SUM(complained) AS complained FROM app_mail_stat WHERE day >= ? AND substr(scope, 1, 2) = 'c:' GROUP BY scope) s
+       LEFT JOIN "company" c ON c.id = s.id WHERE s.bounced > 0 OR s.complained > 0`
+    )
+    .bind(dayOf(now - (APP_MAIL_BREAKER.windowDays - 1) * DAY_MS))
+    .all<CompanyRates>();
+  return (results || []).map((r) => ({ id: String(r.id), slug: String(r.slug || r.id), sent: Number(r.sent) || 0, bounced: Number(r.bounced) || 0, complained: Number(r.complained) || 0 }));
+}
+
+/** A paused company's numbers no longer count for the others (they stay
+ *  under "out:<id>"). What it still gets back counts again, and takes it
+ *  out again. Two checks at once: only one gets the rows. */
+async function takeOut(db: D1Database, companyId: string): Promise<void> {
+  const { results } = await db.prepare(`DELETE FROM app_mail_stat WHERE scope = ? RETURNING day, sent, bounced, complained`).bind(`c:${companyId}`).all<{ day: string; sent: number; bounced: number; complained: number }>();
+  if (!results?.length) return;
+  await db.batch(
+    results.flatMap((r) => [
+      db.prepare(`UPDATE app_mail_stat SET sent = MAX(0, sent - ?), bounced = MAX(0, bounced - ?), complained = MAX(0, complained - ?) WHERE day = ? AND scope = 'apps'`).bind(r.sent, r.bounced, r.complained, r.day),
+      db
+        .prepare(
+          `INSERT INTO app_mail_stat (day, scope, sent, bounced, complained) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(day, scope) DO UPDATE SET sent = sent + excluded.sent, bounced = bounced + excluded.bounced, complained = complained + excluded.complained`
+        )
+        .bind(r.day, `out:${companyId}`, r.sent, r.bounced, r.complained)
+    ])
+  );
+}
+
+/** "8 of 120 emails bounced", "2 of 120 emails were marked as spam" */
+const ratesText = (c: CompanyRates, spam: boolean) => {
+  const n = spam ? c.complained : c.bounced;
+  return `${n} of ${Math.max(c.sent, n)} emails ${spam ? "were marked as spam" : "bounced"}`;
+};
+
+/** After a bounce or complaint: when all companies' rates are over, pause
+ *  the companies that cause it, worst first, until the rest is under; trip
+ *  the breaker only when it isn't then (once). The owner gets one alert.
+ *  Returns the reason when it tripped now. */
+export async function checkBreaker(env: Pick<Env, "DB" | "COMPANY_DO" | "ADMIN_EMAILS" | "RESEND_API_KEY">, now = Date.now()): Promise<string | null> {
+  const B = APP_MAIL_BREAKER;
+  let reason = breakerReason(await accountRates(env.DB, now));
+  if (!reason) {
+    await warnOwner(env, now);
+    return null;
+  }
+  const first = reason;
+  const paused: string[] = [];
+  const left = await companyRates(env.DB, now);
+  while (reason) {
+    const spam: boolean = reason.includes("complaints");
+    const [n, min, rate] = spam ? (["complained", B.causeComplaints, B.complaintRate] as const) : (["bounced", B.causeBounces, B.bounceRate] as const);
+    const above = (c: CompanyRates) => c[n] - rate * c.sent;
+    const worst = left.filter((c) => c[n] >= min && above(c) > 0).sort((a, b) => above(b) - above(a))[0];
+    if (!worst) break;
+    left.splice(left.indexOf(worst), 1);
+    const text = ratesText(worst, spam);
+    try {
+      const r = await appMailDoor(env, worst.id).appMailStop(`${text} in the last ${B.windowDays} days.`);
+      if (r.paused) paused.push(`${worst.slug}: ${text}`);
+      await takeOut(env.DB, worst.id);
+    } catch (e) {
+      // Not paused: its numbers stay in, and the next one is looked at
+      console.error("app mail: company not paused", worst.id, String(e).slice(0, 200));
+      continue;
+    }
+    reason = breakerReason(await accountRates(env.DB, now));
+  }
+  const list = paused.length ? `<p>Paused:</p><ul>${paused.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>` : "";
+  if (!reason) {
+    if (paused.length) {
+      // (Once each: only who wasn't paused yet is in the list)
+      await sendOwnerEmail(env, `Email paused for ${paused.length === 1 ? "a company" : `${paused.length} companies`} that bounced too much`, `${list}<p>All companies together were over (${escapeHtml(first)}); the rest goes on. Unpause: POST /admin/api/company/&lt;id&gt;/app-mail {"paused": false}</p>`).catch((e) => console.error("owner not told", String(e).slice(0, 200)));
+    }
+    return null;
+  }
   const tripped = await tripBreaker(env.DB, reason, now);
   if (tripped) {
     await alertOwner(
       env,
       "app_mail_breaker",
       "App email stopped for all companies (circuit breaker)",
-      `<p>All app email is paused: ${escapeHtml(reason)}.</p><p>Platform mail (sign-in, alerts) and the AI's mail keep going. Find the cause (GET /admin/api/app-mail), then reset: POST /admin/api/app-mail/breaker {"on": false}.</p>`,
+      `<p>All app email is paused: ${escapeHtml(reason)}.</p><p>Platform mail (sign-in, alerts) and the AI's mail keep going. Find the cause (GET /admin/api/app-mail), then reset: POST /admin/api/app-mail/breaker {"on": false}.</p>${list}`,
       3600_000
     ).catch(() => false);
   }
   return tripped ? reason : null;
+}
+
+/** The owner hears of a bad rate at low volume too (at most once a day). */
+async function warnOwner(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY">, now: number): Promise<void> {
+  const W = APP_MAIL_WARN;
+  const r = await accountRates(env.DB, now);
+  const over = (n: number, min: number, rate: number) => n >= min && n / Math.max(r.appsSent, n) >= rate;
+  const spam = over(r.appsComplained, W.complaints, W.complaintRate);
+  if (!spam && !over(r.appsBounced, W.bounces, W.bounceRate)) return;
+  const n = (c: CompanyRates) => (spam ? c.complained : c.bounced);
+  const worst = (await companyRates(env.DB, now)).filter((c) => n(c) > 0).sort((a, b) => n(b) - n(a)).slice(0, 5);
+  const all = ratesText({ id: "", slug: "", sent: r.appsSent, bounced: r.appsBounced, complained: r.appsComplained }, spam);
+  await alertOwner(
+    env,
+    spam ? "app_mail_warn_spam" : "app_mail_warn",
+    spam ? "Companies' email is marked as spam" : "Companies' email bounces a lot",
+    `<p>${escapeHtml(all)} in the last ${APP_MAIL_BREAKER.windowDays} days, all companies together. Resend's limits are 4% bounces and 0.08% spam. Nothing was stopped.</p><ul>${worst.map((c) => `<li>${escapeHtml(`${c.slug}: ${ratesText(c, spam)}`)}</li>`).join("")}</ul>`,
+    DAY_MS
+  ).catch(() => false);
 }
 
 /** Trip the breaker (the first reason stays); true when it wasn't tripped. */
@@ -617,11 +742,13 @@ export async function resetBreaker(db: D1Database): Promise<void> {
 /** For the admin API: the breaker and the account's last 7 days. */
 export async function appMailOverview(env: Pick<Env, "DB" | "APP_MAIL_OFF">): Promise<Record<string, unknown>> {
   const now = Date.now();
-  const [g, r] = await Promise.all([globalMail(env.DB, now), accountRates(env.DB, now)]);
+  const [g, r, companies] = await Promise.all([globalMail(env.DB, now), accountRates(env.DB, now), companyRates(env.DB, now)]);
   return {
     off: appMailOff(env),
     breaker: g.breaker,
     last7Days: { account: { sent: r.sent, bounced: r.bounced, complained: r.complained }, apps: { sent: r.appsSent, bounced: r.appsBounced, complained: r.appsComplained } },
+    // Who bounced or was marked as spam, most first (a company paused for it starts again at 0)
+    companies: companies.sort((a, b) => b.bounced - a.bounced || b.complained - a.complained).slice(0, 50),
     days: r.days,
     shareCapToday: shareCap(g),
     thresholds: { limits: APP_MAIL_LIMITS, pause: APP_MAIL_PAUSE, breaker: APP_MAIL_BREAKER }
@@ -797,9 +924,9 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
     // Live app email and every company email (mail.ts counts its sends as
     // "apps") are what the breaker watches; preview copies
     // and platform mail are not
-    const risky = tags?.env === "production" || !!companyMailTag(d.tags);
-    if (risky && countedBounce) await countMailStat(env.DB, "apps", "bounced");
-    if (risky && complaint) await countMailStat(env.DB, "apps", "complained");
+    const risky = tags?.env === "production" ? tags.companyId : companyMailTag(d.tags);
+    if (risky && countedBounce) await countMailStat(env.DB, "apps", "bounced", Date.now(), 1, risky);
+    if (risky && complaint) await countMailStat(env.DB, "apps", "complained", Date.now(), 1, risky);
     if (risky && (countedBounce || complaint)) await checkBreaker(env);
   } catch (e) {
     console.log("app mail stats failed", String(e).slice(0, 120));
@@ -897,6 +1024,10 @@ export const APP_MAIL_SQL = `
     at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS app_mail_rcpt_by_address ON app_mail_rcpt (address, at);
+  CREATE TABLE IF NOT EXISTS app_mail_person (
+    address TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS app_mail_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -925,8 +1056,9 @@ export interface AppMailHost {
   log: (app: string, env: AppEnv, level: "info" | "warn", text: string) => void;
   /** Emails Resend sent, for the monthly budget */
   bill: (app: string, n: number) => void;
-  /** The company's live app email was paused just now */
-  onPaused?: (reason: string) => void;
+  /** The company's live app email was paused just now (ownerKnows: the
+   *  owner's alert about it goes out elsewhere) */
+  onPaused?: (reason: string, ownerKnows?: boolean) => void;
   waitUntil?: (p: Promise<unknown>) => void;
 }
 
@@ -992,10 +1124,10 @@ export class CompanyAppMail {
   }
 
   /** Pause live app email (once; onPaused tells the founder and the owner). */
-  pause(reason: string, now = Date.now()): boolean {
+  pause(reason: string, now = Date.now(), ownerKnows = false): boolean {
     if (this.paused()) return false;
     this.sql.exec("INSERT INTO app_mail_state (key, value) VALUES ('paused', ?) ON CONFLICT(key) DO NOTHING", JSON.stringify({ at: new Date(now).toISOString(), reason }));
-    this.h.onPaused?.(reason);
+    this.h.onPaused?.(reason, ownerKnows);
     return true;
   }
 
@@ -1008,8 +1140,14 @@ export class CompanyAppMail {
     return { ok: true, wasPaused: was };
   }
 
-  /** Today's live limit for this company. */
-  dailyLimit(tier: Tier, createdAt: string | null, now = Date.now()): { limit: number; young: boolean } {
+  /** Today's live limit for this company. paid: money was received (or D1
+   *  couldn't say: then the limit doesn't drop). */
+  dailyLimit(tier: Tier, createdAt: string | null, now = Date.now(), paid = true): { limit: number; young: boolean; unpaid?: true } {
+    const L = this.planLimit(tier, createdAt, now);
+    return paid || L.limit <= APP_MAIL_LIMITS.unpaidDaily ? L : { limit: APP_MAIL_LIMITS.unpaidDaily, young: L.young, unpaid: true };
+  }
+
+  private planLimit(tier: Tier, createdAt: string | null, now: number): { limit: number; young: boolean } {
     const base = APP_MAIL_LIMITS.daily[tier] ?? APP_MAIL_LIMITS.daily.free;
     const made = createdAt ? Date.parse(createdAt) : NaN;
     const young = Number.isFinite(made) && now - made < APP_MAIL_LIMITS.newCompanyDays * DAY_MS;
@@ -1021,6 +1159,7 @@ export class CompanyAppMail {
     this.prunedAt = now;
     this.sql.exec("DELETE FROM app_mail_rcpt WHERE at < ?", now - DAY_MS);
     this.sql.exec("DELETE FROM app_mail_event WHERE at < ?", now - APP_MAIL_PAUSE.windowDays * DAY_MS);
+    this.sql.exec("DELETE FROM app_mail_person WHERE at < ?", now - APP_MAIL_PAUSE.windowDays * DAY_MS);
     this.sql.exec("DELETE FROM app_email WHERE at < ?", now - APP_MAIL_LIMITS.logDays * DAY_MS);
     this.sql.exec("DELETE FROM mail_quota WHERE day < ?", dayOf(now - 8 * DAY_MS));
   }
@@ -1082,18 +1221,22 @@ export class CompanyAppMail {
     return Number(row?.n) || 0;
   }
 
-  /** Different people mailed in the last 7 days, counted per day (mail_quota
-   *  "app_mail_people"; a day from before it was counted: its emails). */
+  /** Different people mailed in the last 7 days (app_mail_person: one row a
+   *  person, the last time). Emails from before it was kept count as a
+   *  person each: at most the first 7 days after it was deployed. */
   private peopleInWindow(now: number): number {
-    const since = dayOf(now - (APP_MAIL_PAUSE.windowDays - 1) * DAY_MS);
-    const row = [
-      ...this.sql.exec(
-        `SELECT COALESCE(SUM(COALESCE((SELECT p.n FROM mail_quota p WHERE p.day = m.day AND p.kind = 'app_mail_people'), m.n)), 0) AS n
-         FROM mail_quota m WHERE m.kind = 'app_mail' AND m.day >= ?`,
-        since
-      )
-    ][0] as { n: number } | undefined;
-    return Number(row?.n) || 0;
+    const since = now - APP_MAIL_PAUSE.windowDays * DAY_MS;
+    const people = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_person WHERE at >= ?", since)][0] as { n: number }).n);
+    const from = this.peopleFrom();
+    const firstDay = dayOf(now - (APP_MAIL_PAUSE.windowDays - 1) * DAY_MS);
+    const row = [...this.sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM mail_quota WHERE kind = 'app_mail' AND day >= ? AND day < ?", firstDay, from?.day ?? "9999")][0] as { n: number };
+    return people + (Number(row.n) || 0) + (from && from.day >= firstDay ? from.before : 0);
+  }
+
+  /** The day people are kept from, and the emails sent that day before it. */
+  private peopleFrom(): { day: string; before: number } | null {
+    const row = [...this.sql.exec("SELECT value FROM app_mail_state WHERE key = 'people_from'")][0] as { value: string } | undefined;
+    return row ? JSON.parse(row.value) : null;
   }
 
   /** Different addresses that bounced hard or complained since then. */
@@ -1203,13 +1346,14 @@ export class CompanyAppMail {
       }
       undo.push(() => releaseDailyCount(this.sql, "app_mail_preview"));
     } else {
-      const { limit, young } = this.dailyLimit(tier, facts.createdAt, now);
+      const { limit, young, unpaid } = this.dailyLimit(tier, facts.createdAt, now, tier !== "paid" || (await knownPaidCompany(this.h.env.DB, await this.h.companyId())) !== false);
+      if (!this.peopleFrom()) this.sql.exec("INSERT INTO app_mail_state (key, value) VALUES ('people_from', ?)", JSON.stringify({ day: dayOf(now), before: dailyCount(this.sql, "app_mail") }));
       const share = shareCap(g);
       if (share < limit && dailyCount(this.sql, "app_mail") >= share) {
         return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${share} emails today: one company's share of OpenPolsia's shared sending (${APP_MAIL_LIMITS.share * 100}% of its daily volume). Try again tomorrow.`));
       }
       if (!reserveDailyCount(this.sql, "app_mail", limit)) {
-        return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${limit} emails today, the daily limit${young ? ` for a company's first ${APP_MAIL_LIMITS.newCompanyDays} days` : ""}. Try again tomorrow.`));
+        return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${limit} emails today, the daily limit${unpaid ? " until the first payment" : young ? ` for a company's first ${APP_MAIL_LIMITS.newCompanyDays} days` : ""}. Try again tomorrow.${unpaid ? payLifts(null, false, APP_MAIL_LIMITS.daily.paid / limit) : ""}`));
       }
       undo.push(() => releaseDailyCount(this.sql, "app_mail"));
       // One company's live email per minute (every live send has a row here)
@@ -1229,18 +1373,13 @@ export class CompanyAppMail {
           fail(429, "rate_limit_exceeded", `${email.to} already got ${hour >= APP_MAIL_LIMITS.perRecipientHour ? `${hour} emails in the last hour` : `${day} emails in the last day`} from this company's apps: at most ${APP_MAIL_LIMITS.perRecipientHour} an hour and ${APP_MAIL_LIMITS.perRecipientDay} a day per recipient.`)
         );
       }
-      // A person not mailed before today, for the bounce and complaint rates.
-      // (The day's first count starts from the emails already counted, so
-      // the day this was deployed doesn't look emptier than it was)
-      const today = Date.parse(`${dayOf(now)}T00:00:00Z`);
-      if (!count(today - 1)) {
-        this.sql.exec(
-          "INSERT INTO mail_quota (day, kind, n) VALUES (?, 'app_mail_people', ?) ON CONFLICT(day, kind) DO UPDATE SET n = n + 1",
-          dayOf(now),
-          dailyCount(this.sql, "app_mail")
-        );
-        undo.push(() => releaseDailyCount(this.sql, "app_mail_people"));
-      }
+      // Who was mailed, for the bounce and complaint rates
+      const was = ([...this.sql.exec("SELECT at FROM app_mail_person WHERE address = ?", key)][0] as { at: number } | undefined)?.at;
+      this.sql.exec("INSERT INTO app_mail_person (address, at) VALUES (?, ?) ON CONFLICT(address) DO UPDATE SET at = excluded.at", key, now);
+      undo.push(() => {
+        if (was === undefined) this.sql.exec("DELETE FROM app_mail_person WHERE address = ? AND at = ?", key, now);
+        else this.sql.exec("UPDATE app_mail_person SET at = ? WHERE address = ? AND at = ?", was, key, now);
+      });
       const rid = ([...this.sql.exec("INSERT INTO app_mail_rcpt (address, at) VALUES (?, ?) RETURNING rowid AS r", key, now)][0] as { r: number }).r;
       undo.push(() => this.sql.exec("DELETE FROM app_mail_rcpt WHERE rowid = ?", rid));
     }
@@ -1272,7 +1411,7 @@ export class CompanyAppMail {
     // All companies' app email: a slot in this second (D1; refused when D1 fails)
     if (!(await sendSlot(this.h.env.DB))) {
       giveBack();
-      return refuse(fail(429, "rate_limit_exceeded", "OpenPolsia's app email is busy right now. Try again in a minute.", { "retry-after": "60" }));
+      return refuse(fail(429, "rate_limit_exceeded", "OpenPolsia's app email is busy right now. Try again in a few seconds.", { "retry-after": "5" }));
     }
 
     const name = (email.fromName || displayName(`${facts.name} <x@x.x>`) || facts.slug).replace(/"/g, "");
@@ -1321,7 +1460,7 @@ export class CompanyAppMail {
     const attached = (email.attachments || []).reduce((n, a) => n + a.bytes, 0);
     this.h.bill(app, 1 + Math.ceil(attached / (1024 * 1024)));
     if (env === "production") {
-      const p = countMailStat(this.h.env.DB, "apps", "sent", now).catch((e) => console.error("app mail stat failed", String(e).slice(0, 200)));
+      const p = countMailStat(this.h.env.DB, "apps", "sent", now, 1, companyId).catch((e) => console.error("app mail stat failed", String(e).slice(0, 200)));
       if (this.h.waitUntil) this.h.waitUntil(p);
       else await p;
     }
@@ -1377,7 +1516,8 @@ export class CompanyAppMail {
     let limit: number | null = null;
     try {
       const facts = await this.facts();
-      limit = this.dailyLimit(await this.h.tier(), facts?.createdAt || null, now).limit;
+      const paid = (await knownPaidCompany(this.h.env.DB, await this.h.companyId())) !== false;
+      limit = this.dailyLimit(await this.h.tier(), facts?.createdAt || null, now, paid).limit;
     } catch {}
     const since = now - APP_MAIL_PAUSE.windowDays * DAY_MS;
     return {
@@ -1420,7 +1560,7 @@ export class CompanyAppMail {
 
   /** Company deleted. */
   destroy() {
-    for (const t of ["app_email", "app_mail_suppression", "app_mail_event", "app_mail_rcpt", "app_mail_state"]) this.sql.exec(`DELETE FROM ${t}`);
+    for (const t of ["app_email", "app_mail_suppression", "app_mail_event", "app_mail_rcpt", "app_mail_person", "app_mail_state"]) this.sql.exec(`DELETE FROM ${t}`);
   }
 }
 

@@ -37,7 +37,8 @@
 //   mail_suppression: HMAC of the address with OUTREACH_HASH_KEY; hard
 //   bounces, Resend's suppressions and complaints of anything the shared
 //   account sent; bounces expire after a year). Mail to a sign-up carries a
-//   link to stop (optOutLine, List-Unsubscribe) and stops with the breaker.
+//   link to stop (optOutLine, List-Unsubscribe) and stops with the breaker
+//   and with the company's own pause.
 // - Someone who never wrote (a sign-up, a subscriber, a guest) gets at most
 //   perPerson emails in 7 days, and none once they unsubscribed.
 // - Anyone else: refused.
@@ -55,7 +56,7 @@ import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { PLATFORM_DOMAIN } from "../../platform/hosts";
 import { releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { addressKey, releaseDailyCount, reserveDailyCount, singleAddress } from "./mail";
-import { breakerTripped, countMailStat } from "./app-mail";
+import { breakerTripped, countMailStat, pruneMailStat } from "./app-mail";
 
 /** Why a first email or a follow-up to a stranger doesn't go out */
 export const COLD_MAIL_REFUSAL =
@@ -413,6 +414,7 @@ export async function pruneOutreach(db: D1Database): Promise<void> {
   const now = Date.now();
   await db.prepare(`DELETE FROM mail_suppression WHERE expires_at IS NOT NULL AND expires_at < ?`).bind(new Date(now).toISOString()).run();
   await db.prepare(`DELETE FROM outreach_first WHERE at < ?`).bind(new Date(now - 31 * DAY_MS).toISOString()).run();
+  await pruneMailStat(db, now);
 }
 
 // ---------- Blocks (said no, bounced, complained) ----------
@@ -485,7 +487,11 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
   const known = knownBecause(sql, key);
   if (known === "wrote") return { ok: true };
   const enough = { error: `Not sent: ${to} never wrote to the company and got ${UNPROVEN_LIMITS.perPerson} emails from it in 7 days, the limit. Once they answer, you can write again.` };
+  // The company's email is paused (app-mail.ts): nothing to sign-ups
+  const paused = { error: "Not sent: this company's email is paused, too much of it bounced or was marked as spam. Answers to people who wrote still go." };
+  const isPaused = maybe(sql, "SELECT 1 AS ok FROM app_mail_state WHERE key = 'paused'").length > 0;
   if (known === "subscriber") {
+    if (isPaused) return paused;
     const release = reservePerson(sql, key);
     return release ? { ok: true, release } : enough;
   }
@@ -517,6 +523,7 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
     return listed === null ? unread : listed ? refusal : { ok: true };
   }
   if (unproven === "signup") {
+    if (isPaused) return paused;
     if (maybe(sql, "SELECT 1 AS ok FROM app_mail_suppression WHERE address = ?", key).length) {
       return { error: `Not sent: ${to} is on this company's suppression list (an earlier email bounced, was marked as spam, or they unsubscribed).` };
     }
@@ -583,8 +590,8 @@ export async function optOutExtras(s: OutreachSender, to: string, body: string):
 
 /** A company email went out: counted in the shared breaker's
  *  numbers too (its bounces and complaints are, app-mail.ts). Never throws. */
-export function countCompanyMailSent(db: D1Database): Promise<unknown> {
-  return countMailStat(db, "apps", "sent").catch((e) => console.log("company mail stat failed", String(e).slice(0, 120)));
+export function countCompanyMailSent(db: D1Database, companyId: string | undefined): Promise<unknown> {
+  return countMailStat(db, "apps", "sent", Date.now(), 1, companyId).catch((e) => console.log("company mail stat failed", String(e).slice(0, 120)));
 }
 
 /** An event of the Resend webhook for one of the company's emails

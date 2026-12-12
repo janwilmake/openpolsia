@@ -198,8 +198,8 @@ export class CompanyDO extends DurableObject<Env> {
       // Eval companies send no app email (dry run)
       evalCompany: () => this.isEvalCompany(),
       // Live app email paused for its bounces or complaints (app-mail.ts)
-      onAppMailPaused: (reason) => {
-        this.ctx.waitUntil(this.appMailPausedAlert(reason).catch((e) => console.error("app mail pause alert failed", String(e).slice(0, 200))));
+      onAppMailPaused: (reason, ownerKnows) => {
+        this.ctx.waitUntil(this.appMailPausedAlert(reason, ownerKnows).catch((e) => console.error("app mail pause alert failed", String(e).slice(0, 200))));
       },
       // A newsletter approved: the alarm sends it in batches (newsletter.ts)
       onNewsletterQueued: () => {
@@ -557,14 +557,21 @@ export class CompanyDO extends DurableObject<Env> {
     return { ok: true, paused: this.apps.mail.pause(String(reason || "paused by OpenPolsia.").slice(0, 300)) };
   }
 
+  /** All companies' rates were over and this one caused it (app-mail.ts
+   *  checkBreaker, which tells the owner): paused. */
+  async appMailStop(reason: string): Promise<{ paused: boolean }> {
+    await this.ensureInit();
+    return { paused: this.apps.mail.pause(String(reason).slice(0, 300), Date.now(), true) };
+  }
+
   /** Live app email was paused: a card and an email for the founder, an
-   *  alert for the owner. */
-  private async appMailPausedAlert(reason: string) {
+   *  alert for the owner (unless they know). */
+  private async appMailPausedAlert(reason: string, ownerKnows = false) {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const title = "Your apps' email is paused";
-    const line = `Your apps stopped sending email: ${reason} This protects the delivery of your email and everyone's on OpenPolsia.`;
+    const title = "Your company's email is paused";
+    const line = `Email from your apps, newsletters and email to sign-ups stopped: ${reason} Answers to people who wrote still go. This protects the delivery of your email and everyone's on OpenPolsia.`;
     const next =
       "Check that your forms only email the person who filled them in, with what they asked for (a confirmation, a receipt), and that a bot can't type in other people's addresses. In Claude, ask Open Polsia to show the app email log (appEmailLog). Once it is fixed, write to OpenPolsia and we turn it back on.";
     try {
@@ -572,7 +579,7 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       console.error("app mail card failed", String(e).slice(0, 200));
     }
-    await alertOwner(this.env, `app_mail_paused:${companyId}`, `App email paused: ${slug}`, `<p>Live app email of ${escapeHtml(slug)} (${escapeHtml(companyId)}) is paused: ${escapeHtml(reason)}</p><p>Unpause: POST /admin/api/company/${escapeHtml(companyId)}/app-mail {"paused": false}</p>`).catch(() => false);
+    if (!ownerKnows) await alertOwner(this.env, `app_mail_paused:${companyId}`, `App email paused: ${slug}`, `<p>Live app email of ${escapeHtml(slug)} (${escapeHtml(companyId)}) is paused: ${escapeHtml(reason)}</p><p>Unpause: POST /admin/api/company/${escapeHtml(companyId)}/app-mail {"paused": false}</p>`).catch(() => false);
     const to = (await this.ctx.storage.get("userEmail")) as string;
     if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "app_mail_email"))) return;
     await sendPlatformEmail(

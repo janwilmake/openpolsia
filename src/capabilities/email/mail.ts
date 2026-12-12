@@ -523,7 +523,7 @@ export async function sendCompanyEmail(
       to,
       new Date().toISOString()
     );
-    if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db);
+    if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db, from.companyId);
   };
 
   if (from.mailDryRun) {

@@ -34,6 +34,7 @@ import {
 import { handleResendInbound } from "../src/capabilities/email/inbound-mail";
 import { sendPlatformEmail, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { outreachSuppress, recordContact } from "../src/capabilities/email/outreach";
+import { forgetPaidAccounts, withoutPayLines } from "../src/platform/paid-limits";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { fakeCompany, hostControlOf } from "./app-fakes";
@@ -81,6 +82,9 @@ function platformDb() {
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
+  // u1 paid once (a wallet top-up)
+  db.exec(`CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY, user_id TEXT, kind TEXT, amount_micros INTEGER, stripe_id TEXT, ref TEXT, created_at TEXT)`);
+  db.prepare(`INSERT INTO wallet_ledger VALUES (1, 'u1', 'topup', 10000000, 'pi_w1', 'topup:1', '2026-12-01')`).run();
   db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Founder')`).run();
   db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u2', 'other@beta.example', 'Other')`).run();
   db.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Bookings', 'acme', '2026-01-01T00:00:00Z')`).run();
@@ -150,7 +154,8 @@ function setup(opts: { companyId?: string; paid?: boolean; brand?: string } = {}
         ...hostControlOf(c.apps),
         appMailSend: async (app: string, env: any, email: any, idem?: string) => copy(await c.apps.appMailSend(app, env, copy(email), idem)),
         appMailEvent: async (ev: any) => copy(c.apps.appMailEvent(copy(ev))),
-        appMailSuppress: async (a: string, r: any) => copy(c.apps.appMailSuppress(a, r))
+        appMailSuppress: async (a: string, r: any) => copy(c.apps.appMailSuppress(a, r)),
+        appMailStop: async (reason: string) => ({ paused: c.apps.mail.pause(reason, Date.now(), true) })
       };
     }
   };
@@ -202,6 +207,7 @@ const reset = () => {
   resend.status = 200;
   sandboxGateway = null;
   fetchCounter.reset(); // each test its own database
+  forgetPaidAccounts();
 };
 const email = (over: Record<string, unknown> = {}) => ({ from: "Acme <hi@acme.example>", to: "visitor@example.com", subject: "Welcome", html: "<p>Hi</p>", ...over });
 const json = async (r: Response) => (await r.json()) as any;
@@ -573,6 +579,18 @@ await test("per company and day: 500 paid, half in the first 7 days, 50 free; on
     const limit = await t.send(gw, email({ to: "a4@example.com" }));
     assert.equal(limit.status, 429);
     assert.match((await json(limit)).message, /sent 500 emails today, the daily limit\./);
+    // A saved card or a trial, but no money received yet: 100
+    t.db.exec("DELETE FROM wallet_ledger");
+    forgetPaidAccounts();
+    const unpaid = /sent 100 emails today, the daily limit until the first payment\. Try again tomorrow\. Paying \(a wallet top-up or the plan\) raises this limit 5×\.$/;
+    setToday(99);
+    assert.equal((await t.send(gw, email({ to: "n1@example.com" }))).status, 200);
+    assert.match((await json(await t.send(gw, email({ to: "n2@example.com" })))).message, unpaid);
+    assert.equal(((await mail.status()) as any).today.limit, 100);
+    assert.deepEqual(mail.dailyLimit("free", "2026-01-01", Date.now(), false), { limit: 50, young: false }, "a free company keeps its 50");
+    assert.deepEqual(withoutPayLines({ m: "x. Paying (a wallet top-up or the plan) raises this limit 5×." }), { m: "x." }, "not shown in ChatGPT");
+    t.db.prepare(`INSERT INTO wallet_ledger VALUES (1, 'u1', 'topup', 10000000, 'pi_w1', 'topup:1', '2026-12-01')`).run();
+    forgetPaidAccounts();
     // A young company
     t.db.prepare(`UPDATE company SET created_at = ? WHERE id = 'c1'`).run(new Date().toISOString());
     (mail as any).factsCache = null;
@@ -698,16 +716,21 @@ await test("auto-pause: 2 people's complaints in 7 days pause live app email (fo
   }
 });
 
-await test("auto-pause: 8 people's hard bounces that are 5% of the people mailed, not fewer or less; few emails; many emails to one person; a burst alone doesn't pause", async () => {
+await test("auto-pause: 8 people's hard bounces that are 5% of the different people mailed in 7 days, not fewer or less; few emails; the same good addresses again and again hide nothing; a burst alone doesn't pause", async () => {
   const bounce = (t: any, to: string, at = Date.now(), subType = "General") =>
     t.c.apps.appMailEvent({ type: "bounced", resendId: "re_" + to, app: "site", env: "production", to, bounceType: "Permanent", bounceSubType: subType, at });
   const day = (ago: number) => new Date(Date.now() - ago * 86400_000).toISOString().slice(0, 10);
   const set = (t: any, kind: string, n: number, ago = 0) => t.c.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, ?, ?) ON CONFLICT(day, kind) DO UPDATE SET n = excluded.n", day(ago), kind, n);
-  const fresh = async (people: number) => {
+  // A company that mailed this many different people
+  const people = (t: any, n: number) => {
+    t.c.sql.exec("DELETE FROM app_mail_person");
+    for (let i = 0; i < n; i++) t.c.sql.exec("INSERT INTO app_mail_person (address, at) VALUES (?, ?)", `p${i}@example.com`, Date.now() - 1000);
+  };
+  const fresh = async (n: number) => {
     reset();
     const t = await withMailApp({ live: true });
-    set(t, "app_mail", people);
-    set(t, "app_mail_people", people);
+    t.c.sql.exec("INSERT INTO app_mail_state (key, value) VALUES ('people_from', ?)", JSON.stringify({ day: "2026-01-01", before: 0 }));
+    people(t, n);
     return t;
   };
   const reason = (t: any) => t.c.apps.mail.paused()?.reason ?? null;
@@ -728,7 +751,7 @@ await test("auto-pause: 8 people's hard bounces that are 5% of the people mailed
   try {
     for (let i = 0; i < 8; i++) bounce(t, `r${i}@example.com`);
     assert.equal(reason(t), null, "4.97%");
-    set(t, "app_mail_people", 160);
+    people(t, 160);
     assert.match(String(t.c.apps.mail.pauseReason()), /^8 of the 160 people/);
   } finally {
     t.c.cleanup();
@@ -753,28 +776,54 @@ await test("auto-pause: 8 people's hard bounces that are 5% of the people mailed
   } finally {
     t.c.cleanup();
   }
-  // One person with many emails counts once a day; a day from before people
-  // were counted counts its emails; older than 7 days doesn't count
-  t = await fresh(0);
+  // The same 23 good addresses every day, and 8 bad ones over the week
+  reset();
+  t = await withMailApp({ live: true });
+  const realNow = Date.now;
   try {
     const gw = t.gateway("site", "production");
-    t.c.sql.exec("DELETE FROM mail_quota");
-    const people = async () => (await t.c.apps.mail.status() as any).last7Days;
+    const base = realNow();
+    const send = async (to: string) => {
+      t.c.sql.exec("UPDATE app_mail_rcpt SET at = at - 61000");
+      assert.equal((await t.send(gw, email({ to }))).status, 200, to);
+    };
+    for (let d = 6; d >= 0; d--) {
+      Date.now = () => base - d * 86400_000;
+      for (let i = 0; i < 23; i++) await send(`own${i}@example.com`);
+      assert.equal(reason(t), null);
+      for (let i = 0; i < (d ? 1 : 2); i++) {
+        await send(`bad${d}x${i}@example.com`);
+        bounce(t, `bad${d}x${i}@example.com`);
+      }
+    }
+    assert.equal(reason(t), "8 of the 31 people your apps emailed in the last 7 days bounced.");
+    // A week later none of it counts, and the rows are gone
+    Date.now = () => base + 7 * 86400_000 + 7200_000;
+    assert.equal(t.c.apps.mail.pauseReason(), null);
+    t.c.apps.mail.unpause();
+    await send("new@example.com");
+    assert.equal(Number((t.c.sql.exec("SELECT COUNT(*) AS n FROM app_mail_person").toArray()[0] as any).n), 1);
+  } finally {
+    Date.now = realNow;
+    t.c.cleanup();
+  }
+  // One person under several addresses is one; a refused send gives its place
+  // back; emails from before people were kept count one each, for 7 days
+  reset();
+  t = await withMailApp({ live: true });
+  try {
+    const gw = t.gateway("site", "production");
+    const last = async () => (await t.c.apps.mail.status() as any).last7Days;
+    set(t, "app_mail", 400);
+    set(t, "app_mail", 30, 2);
+    set(t, "app_mail", 100, 7);
+    assert.equal((await last()).people, 430, "before the first send");
     for (const to of ["ann@example.com", "Ann+1@example.com", "ann+2@example.com", "bob@example.com"]) assert.equal((await t.send(gw, email({ to }))).status, 200);
-    assert.deepEqual({ ...(await people()) }, { sent: 4, people: 2, hardBounces: 0, complaints: 0 });
-    // A refused send gives its place back
+    assert.deepEqual({ ...(await last()) }, { sent: 434, people: 432, hardBounces: 0, complaints: 0 });
     resend.status = 422;
     assert.equal((await t.send(gw, email({ to: "carl@example.com" }))).status, 422);
     resend.status = 200;
-    assert.equal((await people()).people, 2);
-    set(t, "app_mail", 30, 2);
-    set(t, "app_mail", 100, 7);
-    assert.equal((await people()).people, 32);
-    // The day it starts counting: the emails already sent today count
-    t.c.sql.exec("DELETE FROM mail_quota");
-    set(t, "app_mail", 400);
-    assert.equal((await t.send(gw, email({ to: "dora@example.com" }))).status, 200);
-    assert.equal((await people()).people, 401);
+    assert.equal((await last()).people, 432);
   } finally {
     t.c.cleanup();
   }
@@ -873,6 +922,170 @@ await test("circuit breaker: trips on live app email's rates only (not preview, 
   }
 });
 
+await test("all companies' rates over: the companies that cause it are paused first, worst first, and the rest goes on; everyone stops only when the rest is still over; one alert names them", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const bounced = (to: string, tags: Record<string, string>) => ({ type: "email.bounced", created_at: new Date().toISOString(), data: { email_id: "re_" + to.split("@")[0], to: [to], bounce: { type: "Permanent", subType: "General" }, tags } });
+  /** Companies by [sent, bounced, complained]; their DOs only remember the pause */
+  const many = (list: Record<string, [number, number, number?]>, opts: { down?: string[] } = {}) => {
+    reset();
+    const t = setup();
+    t.db.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
+    const total = [0, 0, 0];
+    const stat = t.db.prepare(`INSERT INTO app_mail_stat (day, scope, sent, bounced, complained) VALUES (?, ?, ?, ?, ?)`);
+    for (const [id, [sent, b, c = 0]] of Object.entries(list)) {
+      if (id !== "c1" && id !== "c2") t.db.prepare(`INSERT INTO company (id, user_id, name, slug) VALUES (?, 'u2', ?, ?)`).run(id, id, `slug-${id}`);
+      stat.run(today, `c:${id}`, sent, b, c);
+      [sent, b, c].forEach((n, i) => (total[i] += n));
+    }
+    stat.run(today, "apps", total[0], total[1], total[2]);
+    const stopped: Record<string, string> = {};
+    (t.c.workerEnv as any).COMPANY_DO = {
+      idFromName: (n: string) => n,
+      get: (id: string) => ({
+        appMailEvent: async () => ({ ok: true }),
+        outreachEvent: async () => ({ ok: true }),
+        appMailStop: async (reason: string) => {
+          if (opts.down?.includes(id)) throw new Error("down");
+          const paused = !stopped[id];
+          stopped[id] ??= reason;
+          return { paused };
+        }
+      })
+    };
+    const event = (id: string, kind: "app" | "newsletter" | "mail", n: string) =>
+      signed(t.c.workerEnv, bounced(`${n}@example.com`, kind === "mail" ? { op_company: id, op_kind: "mail" } : { op_company: id, op_app: "site", op_env: "production", ...(kind === "newsletter" ? { op_kind: "newsletter" } : {}) }));
+    const breaker = () => (t.db.prepare("SELECT reason FROM app_mail_breaker").get() as any)?.reason ?? null;
+    const alerts = () => resend.calls.filter((c) => c.body.from?.includes("Monitor")).map((c) => ({ subject: c.body.subject, html: c.body.html }));
+    const scope = (s: string) => ({ ...(t.db.prepare("SELECT COALESCE(SUM(sent), 0) AS sent, COALESCE(SUM(bounced), 0) AS bounced, COALESCE(SUM(complained), 0) AS complained FROM app_mail_stat WHERE scope = ?").get(s) as any) });
+    return { t, stopped, event, breaker, alerts, scope };
+  };
+  // One company at 4% (never over its own 5%), 600 clean emails of others
+  let m = many({ bad: [625, 24], good: [600, 0] });
+  try {
+    await m.event("bad", "app", "x24");
+    assert.deepEqual(m.stopped, { bad: "25 of 625 emails bounced in the last 7 days." });
+    assert.equal(m.breaker(), null);
+    assert.deepEqual(m.scope("apps"), { sent: 600, bounced: 0, complained: 0 }, "its numbers no longer count for the others");
+    assert.deepEqual(m.scope("out:bad"), { sent: 625, bounced: 25, complained: 0 });
+    assert.equal(m.alerts().length, 1);
+    assert.match(m.alerts()[0].html, /slug-bad: 25 of 625 emails bounced/);
+    // Its late bounces: taken out again, nobody is told twice, the others go on
+    for (let i = 0; i < 30; i++) await m.event("bad", "newsletter", `late${i}`);
+    assert.equal(m.breaker(), null);
+    assert.ok(m.scope("apps").bounced < 25);
+    assert.equal(m.alerts().filter((a) => /paused for/.test(a.subject)).length, 1);
+  } finally {
+    m.t.c.cleanup();
+  }
+  // Company email (sendMail) and newsletters count for their company; worst first, only as many as needed
+  for (const kind of ["mail", "newsletter"] as const) {
+    m = many({ worst: [100, 30], second: [300, 9], good: [2000, 8] });
+    try {
+      await m.event("worst", kind, "w");
+      assert.deepEqual(Object.keys(m.stopped), ["worst"], kind);
+      assert.deepEqual(m.scope("apps"), { sent: 2300, bounced: 17, complained: 0 });
+      assert.equal(m.breaker(), null);
+    } finally {
+      m.t.c.cleanup();
+    }
+  }
+  // 7 bounces are nobody's cause, 8 are; exactly 2% isn't over it
+  m = many({ a: [100, 7], b: [100, 7], c: [100, 7], d: [100, 7] });
+  try {
+    await m.event("good", "app", "g");
+    assert.deepEqual(m.stopped, {}, "four companies with 7 each");
+    assert.match(String(m.breaker()), /hard bounces over 7 days/);
+    assert.equal(m.alerts().length, 1);
+  } finally {
+    m.t.c.cleanup();
+  }
+  m = many({ a: [100, 7], b: [100, 7], c: [100, 6], d: [100, 5] });
+  try {
+    await m.event("a", "app", "g");
+    assert.deepEqual(m.stopped, { a: "8 of 100 emails bounced in the last 7 days." });
+    assert.equal(m.breaker(), null);
+  } finally {
+    m.t.c.cleanup();
+  }
+  m = many({ edge: [1000, 20], x: [100, 5] });
+  try {
+    await m.event("x", "app", "g");
+    assert.deepEqual(m.stopped, {}, "20 of 1,000 is exactly 2%");
+    assert.ok(m.breaker());
+  } finally {
+    m.t.c.cleanup();
+  }
+  // The rest is still over: the causes are paused and everyone stops; one alert names them
+  m = many({ worst: [100, 40], x: [100, 7], y: [100, 7], z: [100, 7], w: [100, 7] });
+  try {
+    await m.event("worst", "app", "w");
+    assert.deepEqual(Object.keys(m.stopped), ["worst"]);
+    assert.match(String(m.breaker()), /\(28 of 400/);
+    assert.equal(m.alerts().length, 1);
+    assert.match(m.alerts()[0].html, /slug-worst: 41 of 100 emails bounced/);
+  } finally {
+    m.t.c.cleanup();
+  }
+  // A company that can't be paused just now stays in the total
+  m = many({ bad: [100, 40], good: [600, 0] }, { down: ["bad"] });
+  try {
+    await m.event("bad", "app", "w");
+    assert.ok(m.breaker());
+    assert.deepEqual(m.scope("apps"), { sent: 700, bounced: 41, complained: 0 });
+  } finally {
+    m.t.c.cleanup();
+  }
+  // Two checks at once take the numbers out once
+  m = many({ bad: [625, 24], good: [600, 10] });
+  try {
+    await Promise.all([m.event("bad", "app", "p1"), m.event("bad", "app", "p2"), m.event("bad", "app", "p3")]);
+    assert.equal(m.breaker(), null);
+    const left = m.scope("apps");
+    assert.deepEqual([left.sent, left.bounced - m.scope("c:bad").bounced], [600, 10]);
+    assert.equal(m.scope("out:bad").bounced + m.scope("c:bad").bounced, 27);
+  } finally {
+    m.t.c.cleanup();
+  }
+  // Complaints: the company they are about
+  m = many({ spam: [500, 0, 4], good: [1500, 0, 0] });
+  try {
+    await signed(m.t.c.workerEnv, { type: "email.complained", data: { email_id: "re_c", to: ["a@example.com"], tags: { op_company: "spam", op_app: "site", op_env: "production" } } });
+    assert.deepEqual(m.stopped, { spam: "5 of 500 emails were marked as spam in the last 7 days." });
+    assert.equal(m.breaker(), null);
+  } finally {
+    m.t.c.cleanup();
+  }
+});
+
+await test("the owner hears of a bad rate at low volume: 10 bounces and 3%, or 2 complaints and 0.08%, once a day, and nothing stops", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const run = async (sent: number, bouncedSoFar: number, type = "email.bounced", complainedSoFar = 0) => {
+    reset();
+    const t = await withMailApp({ live: true });
+    const stat = t.db.prepare(`INSERT INTO app_mail_stat (day, scope, sent, bounced, complained) VALUES (?, ?, ?, ?, ?)`);
+    for (const s of ["apps", "c:c1"]) stat.run(today, s, sent, bouncedSoFar, complainedSoFar);
+    for (let i = 0; i < 2; i++) {
+      await signed(t.c.workerEnv, { type, data: { email_id: `re_${i}`, to: [`w${i}@example.com`], ...(type === "email.bounced" ? { bounce: { type: "Permanent", subType: "General" } } : {}), tags: { op_company: "c1", op_app: "site", op_env: "production" } } });
+      if (i === 0 && type === "email.bounced" && bouncedSoFar < 9) break;
+    }
+    const alerts = resend.calls.filter((c) => c.body.from?.includes("Monitor"));
+    assert.equal(t.db.prepare("SELECT 1 FROM app_mail_breaker").get(), undefined);
+    if (type === "email.bounced") assert.equal(t.c.apps.mail.paused(), null);
+    t.c.cleanup();
+    return alerts;
+  };
+  assert.equal((await run(200, 8)).length, 0, "9 bounces");
+  const told = await run(200, 9);
+  assert.equal(told.length, 1, "10 and 11 bounces: told once");
+  assert.match(told[0].body.html, /10 of 200 emails bounced in the last 7 days, all companies together/);
+  assert.match(told[0].body.html, /acme: 10 of 200 emails bounced/);
+  assert.equal((await run(400, 9)).length, 0, "11 of 400 is under 3%");
+  assert.equal((await run(3000, 0, "email.complained")).length, 0, "2 of 3,000 is under 0.08%");
+  const spam = await run(2500, 0, "email.complained");
+  assert.equal(spam.length, 1);
+  assert.match(spam[0].body.html, /2 of 2500 emails were marked as spam/);
+});
+
 await test("security review: per-company minute cap, address keys, concurrent Idempotency-Key, the fetch cap, the slot a second, platform mail retried on 429", async () => {
   reset();
   const t = await withMailApp({ live: true });
@@ -928,7 +1141,11 @@ await test("security review: per-company minute cap, address keys, concurrent Id
     const second = new Date().toISOString().slice(11, 19);
     p.db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, 1)`).run(new Date().toISOString().slice(0, 10), `app_mail_s:${second}`);
     const busy = await p.send(gw, email());
-    if (new Date().toISOString().slice(11, 19) === second) assert.equal(busy.status, 429);
+    if (new Date().toISOString().slice(11, 19) === second) {
+      assert.equal(busy.status, 429);
+      assert.equal(busy.headers.get("retry-after"), "5");
+      assert.match((await json(busy)).message, /Try again in a few seconds\.$/);
+    }
     resend.queue.push(429);
     const n = resend.calls.length;
     assert.equal(await sendPlatformEmail("re_platform_key", { to: "founder@acme.example", subject: "Sign in", text: "link" }), true);

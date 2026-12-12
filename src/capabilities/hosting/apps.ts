@@ -1697,7 +1697,7 @@ export interface AppsHostOptions {
   evalCompany?: () => Promise<boolean>;
   /** The company's live app email was paused (app-mail.ts): tell the
    *  founder (card, email) and the owner */
-  onAppMailPaused?: (reason: string) => void;
+  onAppMailPaused?: (reason: string, ownerKnows?: boolean) => void;
   /** A newsletter was approved (newsletter.ts): the alarm sends it */
   onNewsletterQueued?: () => void;
   /** A bulk import started or resumed: the alarm runs its steps (import-jobs.ts) */
@@ -1945,7 +1945,7 @@ export class CompanyApps {
       },
       log: (app, env, level, text) => void this.recordLogs(app, env, [{ at: Date.now(), level, text, status: null }]),
       bill: (app, n) => this.usage.add(app, { emails: n }),
-      onPaused: (reason) => this.o.onAppMailPaused?.(reason),
+      onPaused: (reason, ownerKnows) => this.o.onAppMailPaused?.(reason, ownerKnows),
       waitUntil: (p) => this.o.state?.waitUntil?.(p)
     });
     this.newsletter = new CompanyList({

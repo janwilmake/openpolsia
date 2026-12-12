@@ -878,5 +878,26 @@ await test("an outreach card interrupted while it was sent keeps saying so over 
   assert.equal(r(await t.send("known@x.example")).sent, true, "people who wrote don't need it");
 });
 
+await test("a company whose email is paused (its bounces, app-mail.ts): nothing to sign-ups and subscribers; answers to people who wrote, and buyers, go on; each send counts for its company", async () => {
+  const t = setup();
+  t.c.co.exec(`CREATE TABLE static_signup (id INTEGER PRIMARY KEY, app TEXT, env TEXT, email TEXT); CREATE TABLE list_subscriber (env TEXT, address TEXT, status TEXT); CREATE TABLE app_mail_state (key TEXT PRIMARY KEY, value TEXT)`);
+  t.c.co.prepare(`INSERT INTO static_signup (app, env, email) VALUES ('site', 'production', 'new@x.example')`).run();
+  t.c.co.prepare(`INSERT INTO list_subscriber VALUES ('production', 'sub@x.example', 'confirmed')`).run();
+  t.c.co.prepare(`INSERT INTO app_mail_state VALUES ('paused', '{}')`).run();
+  for (const to of ["new@x.example", "sub@x.example"]) assert.match(String(r(await t.send(to)).error), /this company's email is paused/, to);
+  assert.equal(places(t), 0);
+  t.wrote("known@x.example");
+  inbox(t.c.co, "asks@x.example");
+  recordStripeContact(t.c.sql, "buyer@x.example", "pi_1");
+  for (const to of ["known@x.example", "asks@x.example", "buyer@x.example"]) assert.equal(r(await t.send(to)).sent, true, to);
+  assert.deepEqual((t.main.prepare(`SELECT scope, sent FROM app_mail_stat ORDER BY scope`).all() as any[]).map((x) => [x.scope, x.sent]), [["apps", 3], ["c:c1", 3]]);
+  t.c.co.exec(`DELETE FROM app_mail_state`);
+  for (const to of ["new@x.example", "sub@x.example"]) assert.equal(r(await t.send(to)).sent, true, to);
+  // Companies' own counts go after the breaker's 7 days, the totals stay
+  t.main.prepare(`UPDATE app_mail_stat SET day = ?`).run(days(8).toISOString().slice(0, 10));
+  await pruneOutreach(t.DB);
+  assert.deepEqual((t.main.prepare(`SELECT scope FROM app_mail_stat`).all() as any[]).map((x) => x.scope), ["apps"]);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
