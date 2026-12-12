@@ -1879,7 +1879,7 @@ export class CompanyApps {
     const port = this.movePort();
     this.moveOut = new MoveOut(port);
     this.moveIn = new MoveIn(port);
-    this.usage = new CompanyUsage(o.sql);
+    this.usage = new CompanyUsage(o.sql, (fn) => (o.state.storage?.transactionSync ? o.state.storage.transactionSync(fn) : fn()));
     // Usage above the included amount at cost + 10% from USAGE_MARKUP_FROM on
     this.usage.markupFrom = usageMarkupStart(o.env);
     this.wallet = new CompanyWallet({
@@ -2783,29 +2783,39 @@ export class CompanyApps {
   }
 
   /** What waits is written now, or (`wait`, WritePace) within WINDOW_MS:
-   *  sooner with many lines, or once it is worth HELD_USD. */
+   *  usage sooner once it is worth HELD_USD, lines once there are many. */
   private writeSoon(wait: boolean) {
-    if (!wait || this.logBuffer.size >= APP_LOG_LIMITS.flushLines || this.usage.heldCost >= HELD_USD) this.writeHeld();
-    else if (!this.heldTimer) this.heldTimer = setTimeout(() => this.writeHeld(), WINDOW_MS);
+    if (!wait || this.usage.heldCost >= HELD_USD) return this.writeHeld();
+    if (this.logBuffer.size >= APP_LOG_LIMITS.flushLines) this.flushLogs();
+    this.armHeld();
+  }
+  /** The timer for what waits. None when nothing does: it keeps this
+   *  object awake (billed). */
+  private armHeld() {
+    if (!this.heldTimer && (this.logBuffer.size || this.heldRequests || this.usage.waits)) this.heldTimer = setTimeout(() => this.writeHeld(), WINDOW_MS);
   }
 
-  /** Write all that waits (its timer, the alarm). Never throws: a failed
-   *  write loses what it was about (never counted twice). */
+  /** Write all that waits (its timer, the alarm). Never throws: counts and
+   *  usage whose write failed still wait, for the next try. */
   writeHeld() {
     if (this.heldTimer) clearTimeout(this.heldTimer);
     this.heldTimer = null;
     this.flushLogs();
     try {
-      this.writeRequests();
       this.usage.writeHeld();
     } catch (e) {
       console.error("apps: usage not written", String(e).slice(0, 200));
     }
+    try {
+      this.writeRequests();
+    } catch (e) {
+      console.error("apps: visits not written", String(e).slice(0, 200));
+    }
+    this.armHeld();
   }
   private writeRequests() {
-    const k = this.heldRequests;
+    if (this.heldRequests) addDailyCount(this.sql, "app_request", this.heldRequests);
     this.heldRequests = 0;
-    if (k) addDailyCount(this.sql, "app_request", k);
   }
   /** Today's visits (the daily limit), with the ones not written yet. */
   private requestsToday(): number {
@@ -5261,34 +5271,34 @@ export class CompanyApps {
       return { overLimit: this.requestsToday() >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
     }
     const wait = this.pace.wait();
-    // With an id (AppHosts) it comes again until its sender heard of it:
-    // counted as before, written now, so what was answered is never lost
-    const hold = wait && !r?.id;
-    const metered = Array.isArray(r?.usage) ? r.usage.slice(0, 200) : [];
-    let extra = 0;
-    for (const u of metered) {
-      const app = typeof u?.app === "string" && validAppName(u.app) ? u.app : "";
-      const m = cleanAmounts(u?.m);
+    const now = Date.now();
+    const metered = (Array.isArray(r?.usage) ? r.usage.slice(0, 200) : []).map((u) => {
       // Dated by when it happened (an AppHost may hold a little a moment)
-      const now = Date.now();
       const at = Number(u?.at);
-      const when = Number.isFinite(at) && at < now && at > now - 3600_000 ? at : now;
-      if (r.id) this.usage.add(app, m, when);
-      else this.usage.hold(app, m, when);
-      extra += usageCost(m).total;
-    }
-    // The files grew or shrank (files.ts, through usageBuffer.addFiles)
-    const filesDelta = Number(r?.files);
-    if (Number.isFinite(filesDelta) && filesDelta !== 0) this.noteFilesDelta(Math.max(-1e15, Math.min(1e15, filesDelta)));
+      return { app: typeof u?.app === "string" && validAppName(u.app) ? u.app : "", m: cleanAmounts(u?.m), when: Number.isFinite(at) && at < now && at > now - 3600_000 ? at : now };
+    });
+    const extra = metered.reduce((n, u) => n + usageCost(u.m).total, 0);
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
+    const filesDelta = Number(r?.files);
+    const grew = Number.isFinite(filesDelta) && filesDelta !== 0;
+    // Its id and its counts in one synchronous step: a report sent again
+    // after it is dropped, one that failed before it counts. With an id of
+    // its own (AppHosts: it comes until its sender heard of it) written now,
+    // or it throws; else in memory, where nothing can fail, and from there
+    // until a write worked (writeHeld)
+    if (r?.id) this.usage.addOnce(r.id, metered);
+    else {
+      this.usage.noteSent(r?.retryId);
+      for (const u of metered) this.usage.hold(u.app, u.m, u.when);
+    }
     this.heldRequests += k;
-    if (!hold) this.writeRequests();
+    // The files grew or shrank (files.ts, through usageBuffer.addFiles):
+    // their size is written at once, so its id too
+    if (grew) this.noteFilesDelta(Math.max(-1e15, Math.min(1e15, filesDelta)));
+    // Here, not after the rest of the report: that may throw
+    if (!wait || grew) this.writeHeld();
+    else this.armHeld();
     const n = this.requestsToday();
-    // Its id is kept in the same synchronous step as its counts (written
-    // together): a resend after this is dropped, one before this counts
-    this.usage.markSeen(r?.id);
-    this.usage.noteSent(r?.retryId);
-    if (!hold) this.usage.writeHeld();
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
     for (const g of (Array.isArray(r?.logs) ? r.logs : []).slice(0, 100)) {
       const env = envOf(g?.env);
@@ -5324,7 +5334,7 @@ export class CompanyApps {
     // ... or may need a new hold from the wallet (within WALLET.lowWater of the limit)
     const crosses =
       !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
-    const st = await this.usageStatus(crosses ? true : metered.length > 0 || (Number.isFinite(filesDelta) && filesDelta !== 0) ? "report" : false);
+    const st = await this.usageStatus(crosses ? true : metered.length > 0 || grew ? "report" : false);
     this.mirrorLater();
     return { overLimit: n >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
   }

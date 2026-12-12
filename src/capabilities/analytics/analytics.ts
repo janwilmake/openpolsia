@@ -520,6 +520,12 @@ export class AnalyticsBuffer {
     return true;
   }
 
+  /** An app is deleted: what it counted isn't written anymore. */
+  drop(app: string) {
+    for (const m of [this.counters, this.dims, this.visitors]) for (const k of m.keys()) if (k.startsWith(app + SEP)) m.delete(k);
+    if (!this.counters.size) this.size = 0;
+  }
+
   /** Write everything counted so far; returns how many hits were written. */
   flush(sql: Sql, now = Date.now()): number {
     pruneAnalytics(sql, now);

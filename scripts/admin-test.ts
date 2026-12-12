@@ -33,6 +33,7 @@ import { countrySection, retentionSection, signupSourcesSection, sourceFunnelSec
 import { countryOf, countryReport, recordCountry } from "../src/platform/founder-country";
 import { isDoingTool, maskEmail, retentionReport, rollupFounderActivity } from "../src/platform/retention";
 import { funnelEmailHTML, wafEmailHTML } from "../src/platform/monitor";
+import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { companyFunnelFacts, sourceFunnel, sourceOf, weekOf } from "../src/platform/source-funnel";
 // @ts-ignore plain JS module
 import { parseScenario, evaluateChecks, combineRuns, buildXlsx, skillPreface } from "./evals/scenario.mjs";
@@ -503,6 +504,15 @@ async function main() {
     ok(eq(companyFunnelFacts(sql), { live: true, signup: true }), "DO facts: a live version; a POST /signup to the live app");
     doDb.exec(`DELETE FROM an_dim; INSERT INTO an_day VALUES ('site', 'production', '2026-12-02', 1);`);
     ok(companyFunnelFacts(sql).signup, "DO facts: a form post to the live app");
+    // As it is stored now: a row of counts a day (analytics.ts)
+    const now = shim(new DatabaseSync(":memory:"));
+    ensureAnalytics(now);
+    const post = { app: "site", path: "/signup", method: "POST", status: 200, agent: "human", api: true };
+    const at = Date.now();
+    applyHits(now, [{ ...post, env: "preview", at }], at);
+    ok(!companyFunnelFacts(now).signup, "DO facts: a preview's POST /signup doesn't count");
+    applyHits(now, [{ ...post, env: "production", at }], at);
+    ok([...now.exec("SELECT 1 FROM an_dim")].length === 0 && companyFunnelFacts(now).signup, "DO facts: a POST /signup, counted in a day's row");
   }
 
   // ---------- Weekly active founders (retention.ts) ----------

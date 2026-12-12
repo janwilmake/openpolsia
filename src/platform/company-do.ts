@@ -220,6 +220,7 @@ export class CompanyDO extends DurableObject<Env> {
           })().catch((e) => console.error("app files cleanup failed", String(e).slice(0, 200)))
         );
         // Its numbers go too (a new app with this name starts at zero)
+        this.analyticsBuffer.drop(name);
         try {
           clearAnalytics(this.ctx.storage.sql, name);
         } catch {}

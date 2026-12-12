@@ -12,6 +12,7 @@ import { fakeCompany } from "./app-fakes";
 import { AnalyticsBuffer, analyticsSummary, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { WINDOW_MS, WritePace } from "../src/platform/write-pace";
+import { reportId } from "../src/platform/usage";
 
 const realSetImmediate = setImmediate;
 const settle = async () => {
@@ -64,9 +65,9 @@ async function traffic(visits: number, seconds: number, before = 1100) {
       errors: [],
       hits: [hit],
       usage: [{ app: "site", env: "production", m: { requests: 1, cpu_ms: 1 } }],
-      retryId: crypto.randomUUID()
+      retryId: reportId()
     } as any);
-    await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "site", env: "production", m: { requests: 1, cpu_ms: 4 } }], retryId: crypto.randomUUID() } as any);
+    await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "site", env: "production", m: { requests: 1, cpu_ms: 4 } }], retryId: reportId() } as any);
   };
   const run = async (n: number, ms: number, from: number) => {
     for (let i = 0; i < n; i++) {

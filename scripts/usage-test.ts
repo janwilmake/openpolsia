@@ -22,6 +22,8 @@ import {
   CPU_CHARGE_MAX_MS,
   mirrorUsage,
   monthOf,
+  reportId,
+  sendReport,
   usageBuffer,
   usageCost,
   usd,
@@ -239,7 +241,7 @@ await test("UsageBuffer: fetches and file operations go to the company DO as one
   assert.equal(sent.length, 2, "one report per company");
   const c1 = sent.find((r) => r.companyId === "c1");
   assert.deepEqual(c1.usage, [{ app: "shop", env: "production", m: { fetches: 3, r2_class_b: 2 } }]);
-  assert.match(c1.retryId, /^[0-9a-f-]{36}$/);
+  assert.match(c1.retryId, /^[0-9a-f]{16}$/);
   tried.length = 0;
   down = 2;
   b.add(sink, "c1", "shop", "fetches", 5);
@@ -252,6 +254,22 @@ await test("UsageBuffer: fetches and file operations go to the company DO as one
   down = 0;
   await b.flush(sink);
   assert.equal(sent.length, 3, "dropped after three");
+  // Not again when the object is overloaded (the flag, or workerd's text)
+  for (const e of [Object.assign(new Error("busy"), { overloaded: true }), new Error("Durable Object is overloaded. Too many requests queued.")]) {
+    let calls = 0;
+    const to = () => ({
+      appEdgeReport: async () => {
+        calls++;
+        throw e;
+      }
+    });
+    await assert.rejects(sendReport(to, {}, [1, 1]), e);
+    assert.equal(calls, 1);
+  }
+  // A database that is (asked while the report was handled) is another matter
+  let d1 = 0;
+  await sendReport(() => ({ appEdgeReport: async () => (d1++ ? {} : Promise.reject(new Error("D1_ERROR: D1 DB is overloaded."))) }), {}, [1]);
+  assert.equal(d1, 2);
   // At flushAt items it goes at once
   const quick = new UsageBuffer({ flushMs: 60_000, flushAt: 3 });
   const w2: Promise<unknown>[] = [];
@@ -326,7 +344,7 @@ await test("usage that waits stops the apps at the budget like written usage; a 
   const c = fakeCompany();
   try {
     c.apps.usage.setCap(2);
-    const rows = (n: number) => ({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { rows_written: n } }], retryId: crypto.randomUUID() }) as any;
+    const rows = (n: number) => ({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { rows_written: n } }], retryId: reportId() }) as any;
     for (let i = 0; i <= REPORTS; i++) await c.apps.edgeReport(rows(1));
     const stored = () => Number((c.db.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM usage_month WHERE metric = 'rows_written'").get() as any).n);
     const was = stored();

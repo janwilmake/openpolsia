@@ -1295,7 +1295,7 @@ await test("metering: every visit and its CPU (a worker's run by its wall time, 
     assert.ok(reports.length >= 1, "sent in a batch");
     const byApp: Record<string, Record<string, number>> = {};
     for (const report of reports) {
-      assert.match(String(report.retryId), /^[0-9a-f-]{36}$/);
+      assert.match(String(report.retryId), /^[0-9a-f]{16}$/);
       for (const u of report.usage || []) {
         const m = (byApp[u.app] ||= {});
         for (const [k, v] of Object.entries(u.m)) m[k] = (m[k] || 0) + v;
@@ -1330,7 +1330,7 @@ await test("a report that failed goes again with its id: one that did arrive, it
           ids.push(r.retryId);
           if (ids.length > 1) return inner.appEdgeReport(r);
           if (arrived) await inner.appEdgeReport(r);
-          throw new Error("Durable Object is overloaded. Too many requests queued.");
+          throw new Error("Network connection lost.");
         }
       })
     });

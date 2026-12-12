@@ -504,9 +504,14 @@ export interface CloudAnswer {
   status: { cost: number; ourCost: number; cloudCost: number | null; cap: number; reached: boolean };
 }
 
-/** Ids of reports that may come again are kept this long (sendReport's
- *  tries end well before) */
-const RETRY_KEEP_MS = 60_000;
+/** Ids of reports that may come again (sendReport's tries end well before)
+ *  are kept this long at least, and twice that at most: in two groups, the
+ *  older one goes when the newer is this old, or full. Full is at 800
+ *  reports a second; twice that many ids are 1.7 MB at most in their one
+ *  row (SQLite in a Durable Object takes 2 MB). */
+const SENT_KEEP_MS = 30_000;
+export const SENT_IDS_MAX = 25_000;
+const SENT_ID = /^[\w-]{1,32}$/;
 
 /** Stored data's amounts are written at most this often (integrate) */
 const STORAGE_WRITE_MS = 3600_000;
@@ -541,7 +546,8 @@ export class CompanyUsage {
    *  the included amount is what this company drew of the account's free
    *  allowance this month (allowanceDrawn), not the plan's. Set by CompanyApps. */
   allowanceMode = false;
-  constructor(private sql: any) {}
+  /** atomic: its writes all or nothing (the DO's transactionSync) */
+  constructor(private sql: any, private atomic: (write: () => void) => void = (write) => write()) {}
 
   /** What this company drew of the account's allowance in `month` (USD). */
   allowanceDrawn(month: string): number {
@@ -692,51 +698,66 @@ export class CompanyUsage {
     this.heldCost += usageCost(m).total;
   }
 
-  /** Reports counted in the last RETRY_KEEP_MS (sendReport may send one
-   *  again): id and time, read once per instance */
-  private sent: Map<string, number> | null = null;
+  /** Reports counted a short while ago (sendReport may send one again):
+   *  their ids, read once per instance */
+  private sent: { old: Set<string>; now: Set<string>; since: number } | null = null;
   private sentChanged = false;
-  private sentIds(): Map<string, number> {
-    if (!this.sent) {
-      this.sent = new Map();
-      try {
-        this.sent = new Map(JSON.parse(this.setting("sent_reports") || "[]"));
-      } catch {}
-    }
-    return this.sent;
+  private sentIds() {
+    return (this.sent ??= { old: new Set(this.setting("sent_reports").split(" ").filter(Boolean)), now: new Set(), since: Date.now() });
   }
   wasSent(id: unknown): boolean {
-    return typeof id === "string" && this.sentIds().has(id);
+    return typeof id === "string" && (this.sentIds().now.has(id) || this.sentIds().old.has(id));
   }
   /** Remember it: in the same synchronous step as its amounts (hold), and
    *  written with them, so a restart forgets both or neither. */
   noteSent(id: unknown, now = Date.now()) {
-    if (typeof id !== "string" || !id || id.length > 100) return;
-    const sent = this.sentIds();
-    for (const [k, at] of sent) {
-      if (now - at < RETRY_KEEP_MS) break;
-      sent.delete(k);
-    }
-    sent.set(id, now);
+    if (typeof id !== "string" || !SENT_ID.test(id)) return;
+    const s = this.sentIds();
+    if (s.now.size >= SENT_IDS_MAX || now - s.since >= SENT_KEEP_MS || now < s.since) this.sent = { old: s.now, now: new Set(), since: now };
+    this.sentIds().now.add(id);
     this.sentChanged = true;
   }
 
+  /** Amounts wait to be written. */
+  get waits(): boolean {
+    return this.held.months.size > 0;
+  }
+
   /** Write what hold kept: a row per app and metric, the day's, and the
-   *  ids of their reports. */
+   *  ids of their reports. All of it or, when a write fails (it throws),
+   *  nothing: then it all still waits. */
   writeHeld() {
-    const held = this.held;
-    const ids = this.sentChanged;
-    if (!held.months.size && !ids) return;
+    if (!this.waits && !this.sentChanged) return;
+    this.allOrNothing(() => {
+      for (const h of this.held.months.values()) this.addMonth(h.month, h.app, h.metric, h.v);
+      for (const [day, m] of this.held.days) this.addDay(day, m);
+      if (this.sentChanged) this.setSetting("sent_reports", [...this.sentIds().old, ...this.sentIds().now].join(" "));
+    });
     this.dropHeld();
-    this.ensure();
-    if (ids) this.setSetting("sent_reports", JSON.stringify([...this.sentIds()]));
-    for (const h of held.months.values()) this.addMonth(h.month, h.app, h.metric, h.v);
-    for (const [day, m] of held.days) this.addDay(day, m);
   }
   dropHeld() {
     this.held = new Held();
     this.heldCost = 0;
     this.sentChanged = false;
+  }
+
+  /** An AppHost's report: its amounts and its id, all or nothing. */
+  addOnce(id: string, amounts: { app: string; m: UsageAmounts; when: number }[]) {
+    this.allOrNothing(() => {
+      for (const u of amounts) this.add(u.app, u.m, u.when);
+      this.markSeen(id);
+    });
+  }
+
+  private allOrNothing(write: () => void) {
+    this.ensure();
+    try {
+      this.atomic(write);
+    } catch (e) {
+      // noteDaySince's row may be undone too
+      this.daySince = "";
+      throw e;
+    }
   }
 
   private addMonth(month: string, app: string, metric: UsageMetric, v: number) {
@@ -1277,20 +1298,23 @@ export class UsageBuffer {
 export const RETRY_MS: readonly number[] = [1_000, 5_000];
 
 /** A report to the company DO: tried again when it failed (the object
- *  restarts or is overloaded), with an id, so one that did arrive isn't
+ *  restarted, the network), with an id, so one that did arrive isn't
  *  counted twice (CompanyUsage.wasSent); `to` gives a new stub each time
- *  (one that threw may stay broken). Throws after the last try. */
+ *  (one that threw may stay broken). Not when the object is overloaded: more
+ *  calls make that worse. Throws after the last try. */
 export async function sendReport<R extends object, A>(to: () => { appEdgeReport(report: R & { retryId?: string }): Promise<A> }, report: R, waits: readonly number[] = RETRY_MS): Promise<A> {
-  const r = { ...report, retryId: crypto.randomUUID() };
+  const r = { ...report, retryId: reportId() };
   for (let i = 0; ; i++) {
     try {
       return await to().appEdgeReport(r);
     } catch (e) {
-      if (i >= waits.length) throw e;
+      if (i >= waits.length || (e as { overloaded?: boolean })?.overloaded || /Durable Object is overloaded/i.test(String(e))) throw e;
       await new Promise((done) => setTimeout(done, waits[i]));
     }
   }
 }
+/** 16 hex digits: short, as many are kept at once (SENT_IDS_MAX) */
+export const reportId = () => crypto.randomUUID().replace(/-/g, "").slice(-16);
 
 /** UsageBuffer's way to a company's DO from a worker or a DO. */
 export function companySink(env: { COMPANY_DO?: DurableObjectNamespace }): (companyId: string) => UsageSink | null {

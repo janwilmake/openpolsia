@@ -405,6 +405,7 @@ test("retention: 90 days, today's visitor hashes, no hourly table", () => {
   pruneAnalytics(sql, NOW, true);
   const days = sql.exec("SELECT day FROM an_day ORDER BY day").toArray().map((r: any) => r.day);
   assert.deepEqual(days, ["2026-09-02", "2026-11-28", "2026-11-29", "2026-11-30"]);
+  assert.deepEqual(sql.exec("SELECT day FROM an_dims ORDER BY day").toArray().map((r: any) => r.day), days, "the counts per key as long as the day's");
   assert.deepEqual(sql.exec("SELECT DISTINCT day FROM an_seen").toArray().map((r: any) => r.day), ["2026-11-30"]);
   assert.equal(one(sql, "SELECT COUNT(*) AS c FROM sqlite_master WHERE name = 'an_hour'").c, 0);
   // The daily guard: a second prune the same day does nothing
