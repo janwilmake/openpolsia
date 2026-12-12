@@ -122,24 +122,35 @@ await test("/security on both brands: every section, the sub-processors, the con
 
 await test("/dpa on both brands: controller and processor, the party named as /terms names it, sub-processors on /security, 30 days, 48 hours, deletion, audits, SCCs", async () => {
   const flat = (s: string) => s.replace(/\s+/g, " ");
-  const terms = flat(await (await call("https://openpolsia.com/terms")).text());
   const party = "W, a sole proprietorship in Groningen, the Netherlands";
-  assert.ok(terms.includes(party) && terms.includes("KvK 64843769, VAT NL002291615B66"), "the terms name the party so");
-  for (const host of SITES) {
-    const res = await call(`https://${host}/dpa`);
-    assert.equal(res.status, 200, host);
-    const html = flat(await res.text());
-    assert.ok(html.includes(party) && html.includes("(KvK 64843769, VAT NL002291615B66)"), `${host}: the party`);
-    assert.ok(html.includes("<strong>controller</strong>") && html.includes("<strong>processor</strong>"));
-    assert.ok(html.includes('href="/security#subprocessors"'));
-    assert.ok(html.includes("at least 30 days before we add or replace one"));
-    assert.ok(html.includes("within 48 hours"));
-    assert.ok(html.includes("we delete its end-user data at once"));
-    assert.ok(html.includes("through documentation"));
-    assert.ok(html.includes("EU Standard Contractual Clauses"));
-    assert.ok(!/Wilmake B\.V\./.test(html), "no other party than the terms name");
-    if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
+  // Before and after the new accounts are the BV's (entity.ts; the two dates: notices-test)
+  for (const BV_FROM of ["", "2026-12-01T00:00:00Z"]) {
+    env.BV_FROM = BV_FROM;
+    const terms = flat(await (await call("https://openpolsia.com/terms")).text());
+    assert.ok(terms.includes(party) && terms.includes("KvK 64843769, VAT NL002291615B66"), "the terms name the party so");
+    assert.equal(terms.includes("made on or after 1 December 2026: Wilmake B.V."), !!BV_FROM);
+    for (const host of SITES) {
+      const res = await call(`https://${host}/dpa`);
+      assert.equal(res.status, 200, host);
+      const html = flat(await res.text());
+      assert.ok(html.includes(party) && html.includes("(KvK 64843769, VAT NL002291615B66)"), `${host}: the party`);
+      assert.equal(html.includes("made on or after 1 December 2026: Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands (KvK 42216559, VAT NL870221140B01)"), !!BV_FROM);
+      if (!BV_FROM) assert.ok(!/Wilmake B\.V\./.test(html), "no other party than the terms name");
+      assert.ok(html.includes("<strong>controller</strong>") && html.includes("<strong>processor</strong>"));
+      assert.ok(html.includes('href="/security#subprocessors"'));
+      assert.ok(html.includes("at least 30 days before we add or replace one"));
+      assert.ok(html.includes("within 48 hours after we become aware of a breach"));
+      assert.ok(html.includes("we delete its end-user data at once"));
+      assert.ok(html.includes("through documentation"));
+      assert.ok(html.includes("EU Standard Contractual Clauses"));
+      assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
+      if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
+      const sub = flat(await (await call(`https://${host}/security`)).text());
+      assert.equal(sub.includes("runs the systems for Wilmake B.V."), !!BV_FROM, "W, the BV's sub-processor until the move");
+      assert.doesNotMatch(sub, /\{\{|<!--\/?if:/);
+    }
   }
+  delete env.BV_FROM;
 });
 
 // ---------- /status ----------

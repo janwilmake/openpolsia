@@ -103,14 +103,22 @@
     </div>
 
     <h2>Data Processing Agreement</h2>
-    <p class="updated">Last updated: 8 December 2026</p>
+    <p class="updated">Last updated: <!--if:w-->8 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3>1. Who</h3>
     <p>
       <strong>You</strong>, the customer who uses the service for your companies, are the <strong>controller</strong> of
-      your companies' end-user data. <strong>We</strong> are the <strong>processor</strong>: W, a sole proprietorship in
+      your companies' end-user data. <strong>We</strong> are the <strong>processor</strong><!--if:w-->: W, a sole proprietorship in
       Groningen, the Netherlands (KvK 64843769, VAT NL002291615B66), which makes and runs &#79;penPolsia and Firmkit.
+    </p><!--/if:w--><!--if:bv-->, the one your contract is with:
     </p>
+    <ul>
+      <li>Account made on or after {{BV_FROM}}: Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands (KvK
+        42216559, VAT NL870221140B01).</li>
+      <li>Account made before {{BV_FROM}}: W, a sole proprietorship in Groningen, the Netherlands (KvK 64843769, VAT
+        NL002291615B66), up to and including {{W_UNTIL}}; Wilmake B.V. from {{BV_ALL_FROM}}. Nothing else in this
+        agreement changes.</li>
+    </ul><!--/if:bv-->
     <p>
       This agreement is part of our <a href="/terms">terms</a> and applies when you accept them; no signature is needed.
       Where it and the terms differ about personal data, this agreement wins. Your own account data is not covered here:
@@ -181,14 +189,15 @@
 
     <h3>10. Liability, law and changes</h3>
     <p>
-      The terms' sections on liability (15), changes (16) and law (17) apply to this agreement too.
+      The terms' sections on liability, changes and law apply to this agreement too.
     </p>
 
     <h3>11. Contact</h3>
     <p>
       Privacy: <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>. Security:
       <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.<br />
-      W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
+      <!--if:bv-->Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands. KvK 42216559, VAT NL870221140B01.<br />
+      <!--/if:bv-->W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
     </p>
 
     <hr class="divider" />
