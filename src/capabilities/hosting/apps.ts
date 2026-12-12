@@ -353,6 +353,7 @@ import {
   runView,
   storedUndo,
   undoOf,
+  refusedText,
   undoneText,
   type ScriptRunRow,
   type ScriptUndo
@@ -6349,7 +6350,7 @@ export class CompanyApps {
       out.restorePoint = !undo
         ? "None (withoutUndo)."
         : undo.kind === "rows"
-          ? `Made (run ${id}). If this turns out wrong, restoreAppDb {app, run} asks the founder to undo what this script changed; what others save meanwhile stays.`
+          ? `Made (run ${id}). If this turns out wrong, restoreAppDb {app, run} asks the founder to undo what this script changed; what others save meanwhile stays. Check the result now: once its rows are changed or their ids taken, the undo is partial or refused.`
           : `Made before the run (run ${id}), as a copy of the whole database. If this turns out wrong, restoreAppDb {app, run} asks the founder to put it back; what is saved after the run is then lost, so check the result now.`;
     }
     out.next = noBackup
@@ -6458,9 +6459,11 @@ export class CompanyApps {
         body:
           undo.kind === "rows"
             ? `This undoes what ${run.path} changed in the live database of ${a.name} (${at} UTC)${undo.rows ? `: ${undo.rows} row${undo.rows === 1 ? "" : "s"}` : ""}. ` +
-              `What was saved since stays, and a value changed again since keeps its newer value.` +
+              `What was saved since stays.` +
               (undo.added?.length ? ` What the script added is removed, with everything saved in it: ${undo.added.join(", ")}.` : "") +
-              ` This can't be undone.`
+              ` If one of its rows was changed since, that row may stay as it is now, and then nothing the script added is removed. ` +
+              `If a row it deleted can't come back (its id or email is taken), nothing changes and you see why. ` +
+              `The undo can't see a value the script moved between two existing rows, or an id or email that is someone else's by now. This can't be undone.`
             : `This puts the live database of ${a.name} back to how it was right before ${run.path} ran (${at} UTC). ` +
               `Everything saved after that is lost: the script's changes, later script runs, and what visitors saved since (sign-ups, orders, messages). This can't be undone.`,
         payload: { app: a.name, run: run.id, undo: undo.kind, _action: APP_RESTORE_DB_ACTION }
@@ -6526,12 +6529,13 @@ export class CompanyApps {
       if (this.scriptBusy.get(key) === token) this.scriptBusy.delete(key);
     }
     if (data.ok !== true) {
-      const msg = String(data.error || "The restore failed.");
+      const msg = String(data.error || "The restore failed.").replace(/^Error: /, "").split("\n")[0];
       const gone = msg.includes("NO_RESTORE_POINT:");
-      await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Undo of ${run.path} failed: ${msg.slice(0, 300)}` }]);
+      await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Undo of ${run.path} failed: ${msg.slice(0, 700)}` }]);
       // (Its database settings start fresh: __withoutKeys)
       this.stopFacet(a, "production", obj);
-      return { error: `Nothing was changed: ${msg.replace(/^(?:Error: )?NO_RESTORE_POINT: /, "").slice(0, 300)}`, close: gone };
+      if (msg.startsWith("CANT_UNDO: ")) return { error: refusedText(run.path, msg.slice(11, 900)) };
+      return { error: `Nothing was changed: ${msg.replace(/^NO_RESTORE_POINT: /, "").slice(0, 300)}`, close: gone };
     }
     const now = new Date().toISOString();
     this.sql.exec("UPDATE app_script_run SET restored_at = ? WHERE id = ?", now, run.id);

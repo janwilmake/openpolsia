@@ -47,7 +47,7 @@ import * as r35 from "./r35.js";
 export const FROZEN: Record<string, RuntimeBuild> = { r34, r35 };
 export const FROZEN_SHA256: Record<string, string> = {
   r34: "b0516b7cab660efbb7e2644c7675b099cfa9985b045269fd3ad6f59c9bc415b4",
-  r35: "e641612dd32a0b6b7efcae2c031f0ce7c7d18f712099de0313c816959ece6055"
+  r35: "6e9f70b8aabfe723ce4b99dbc9f0d190e8b86d59208f2f93c3dd220162cb9b7f"
 };
 // END FROZEN
 

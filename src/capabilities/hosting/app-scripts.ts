@@ -289,6 +289,7 @@ export function undoneText(path: string, startedAt: string, r: any): string {
   if (r?.kind !== "rows") return `Put back to before ${path} ran (${at}): ${Number(r?.tables) || 0} tables, ${Number(r?.rows) || 0} rows.`;
   const out = [`Undid ${path} (${at}): ${countRows(Number(r.back) || 0)} put back.`];
   const left = Number(r.left) || 0;
+  const partial = r.partial === true;
   if (left) {
     const where = (Array.isArray(r.tables) ? r.tables : []).filter((t: any) => Number(t.left) > 0);
     const list = where.slice(0, 5).map((t: any) => {
@@ -296,13 +297,22 @@ export function undoneText(path: string, startedAt: string, r: any): string {
       return `${dbNames([t.name])[0]}: ${Number(t.left)}${ids.length ? ` (row ${ids.join(", ")}${Number(t.left) > ids.length ? ", ..." : ""})` : ""}`;
     });
     if (where.length > 5) list.push(`${where.length - 5} more tables`);
-    out.push(`${countRows(left)} not put back, or only partly, because of what was saved after the script (${list.join("; ")}): newer values stay.`);
+    out.push(`${countRows(left)} stay${left === 1 ? "s" : ""} as now, or went back only partly, because of what was saved since (${list.join("; ")}).`);
   }
   const removed = [...(Array.isArray(r.removed) ? r.removed : []).slice(0, 10).map((t: any) => `${dbNames([t.name])[0]} (${countRows(Number(t.rows) || 0)})`), ...dbNames(r.columns)];
   if (removed.length) out.push(`Removed, as the script had added it: ${removed.join(", ")}.`);
   const stayed = dbNames(r.stayed);
-  if (stayed.length) out.push(`Still there, because something newer uses it: ${stayed.join(", ")}.`);
+  if (partial) {
+    const added = [...(Number(r.kept) ? [countRows(Number(r.kept))] : []), ...stayed];
+    if (added.length) out.push(`What the script added stays too, as it may hold the only copy of an old value: ${added.join(", ")}.`);
+  } else if (stayed.length) out.push(`Still there, because something newer uses it: ${stayed.join(", ")}.`);
   return out.join(" ");
+}
+
+/** Why an undo changed nothing: rows that can't come back (`list`: from
+ *  app-undo.ts). */
+export function refusedText(path: string, list: string): string {
+  return `Nothing was changed. ${path} deleted these rows or gave them another key, and they can't come back: ${list}. Make room for them and approve again, or put the data right with a new script.`;
 }
 
 /** A run as the AI and the dashboard see it (no output: that is untrusted

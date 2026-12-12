@@ -320,7 +320,7 @@ await test("undo: a founder card puts back what the script changed, schema and d
     const card = c.sql.exec("SELECT * FROM card WHERE id = ?", ask.cardId).toArray()[0] as any;
     assert.equal(JSON.parse(card.payload)._action, APP_RESTORE_DB_ACTION);
     assert.match(prod.restorePoint, /undo what this script changed; what others save meanwhile stays/);
-    assert.match(card.body, /^This undoes what scripts\/migrate\.sql changed in the live database of booking \(.* UTC\): 1 row\. What was saved since stays, and a value changed again since keeps its newer value\. What the script added is removed, with everything saved in it: signups\.plan\. This can't be undone\.$/);
+    assert.match(card.body, /^This undoes what scripts\/migrate\.sql changed in the live database of booking \(.* UTC\): 1 row\. What was saved since stays\. What the script added is removed, with everything saved in it: signups\.plan\. If one of its rows was changed since, .* If a row it deleted can't come back .* This can't be undone\.$/);
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any)).error, /already waiting/);
     const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
     const byAi = await decideCard(sender, ask.cardId, "approve");
@@ -354,9 +354,32 @@ await test("undo: rows changed again since keep the newer value, and the answer 
     await c.both("later.sql", "UPDATE signups SET name = 'newer' WHERE id = 2");
     const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any);
     const done = await c.approve(ask.cardId);
-    assert.match(String(done.card?.result), /: 1 row put back\. 1 row not put back, or only partly, because of what was saved after the script \(signups: 1 \(row 2\)\): newer values stay\.$/, JSON.stringify(done));
+    assert.match(String(done.card?.result), /: 1 row put back\. 1 row stays as now, or went back only partly, because of what was saved since \(signups: 1 \(row 2\)\)\.$/, JSON.stringify(done));
     assert.deepEqual((await c.rows("production")).map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "newer"]]);
     assert.match(undoneText("s", "2026-12-12T10:00:00Z", { kind: "rows", back: 0, left: 0, tables: [], removed: [{ name: "a'b\n", rows: 1 }], columns: [], stayed: ["t"] }), /^Undid s \(2026-12-12 10:00 UTC\): 0 rows put back\. Removed, as the script had added it: a\?b\? \(1 row\)\. Still there, because something newer uses it: t\.$/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("undo: in part, and refused: the founder reads what stayed, or why nothing changed, and can approve again", async () => {
+  const c = await setup();
+  try {
+    let run = await c.both("move.sql", "CREATE TABLE old_names AS SELECT id, name FROM signups; INSERT INTO signups (email) VALUES ('bot@x.com'); UPDATE signups SET name = NULL");
+    await c.both("later.sql", "UPDATE signups SET name = 'newer' WHERE id = 2");
+    const done = await c.approve((await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any)).cardId);
+    console.log("     " + done.card?.result);
+    assert.match(String(done.card?.result), /: 1 row put back\. 1 row stays as now, or went back only partly, because of what was saved since \(signups: 1 \(row 2\)\)\. What the script added stays too, as it may hold the only copy of an old value: 1 row, old_names\.$/);
+    run = await c.both("clean.sql", "DELETE FROM signups WHERE id = 1");
+    await c.visit("a@x.com");
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any);
+    console.log("     " + c.card(ask.cardId).body);
+    const no = await c.approve(ask.cardId);
+    console.log("     " + no.error);
+    assert.equal(no.error, "Nothing was changed. scripts/clean.sql deleted these rows or gave them another key, and they can't come back: signups: 1 row (1), their key or another unique value is taken. Make room for them and approve again, or put the data right with a new script.");
+    await c.both("room.sql", "DELETE FROM signups WHERE email = 'a@x.com'");
+    const ok = await c.approve(ask.cardId);
+    assert.match(String(ok.card?.result), /1 row put back\.$/, JSON.stringify(ok));
   } finally {
     c.cleanup();
   }
