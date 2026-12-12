@@ -550,7 +550,7 @@ const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
   const kept: unknown[] = [];
   const settled = (a: unknown) => void kept.push(a);
   let more = 0;
-  const first = one.get("k", after(80, "slow"), { settled });
+  const first = one.get("k", after(60, "slow"), { settled });
   const others = Array.from({ length: 10 }, () => one.get("k", () => (more++, after(500, "late")()), { settled }));
   const got = await Promise.race([Promise.all([first, ...others.slice(1)]), after(300, "nobody")()]);
   ok(Array.isArray(got) && got.every((x) => x === "slow") && more === 1, "one at a time: a read that takes long gets one more next to it; the first answer is everyone's", { got, more });
@@ -558,6 +558,46 @@ const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
   ok(JSON.stringify(kept) === '[{"value":"slow"}]', "... and is the only one kept", kept);
   const errors = await Promise.all([1, 2, 3].map(() => one.get("e", async () => Promise.reject(new Error("no"))).catch((e) => e.message)));
   ok(errors.join() === "no,no,no" && (await one.get("e", after(1, "yes"))) === "yes", "one at a time: an error is everyone's too, and isn't kept", errors);
+  // However long it takes: everyone gets the first answer when it comes, one more read per turn at most
+  const turn = 100;
+  const runs = await Promise.all(
+    [2.9, 3.1, 10].flatMap((turns) => [20, 500].map(async (n) => {
+      const long = new OneAtATime<string>(turn);
+      let reads = 0;
+      const at = Date.now();
+      const all = await Promise.all(Array.from({ length: n + 1 }, () => long.get("k", () => (reads++, after(turns * turn, "v")()))));
+      return { turns, n, reads, took: (Date.now() - at) / turn, right: all.every((x) => x === "v") };
+    }))
+  );
+  ok(runs.every((r) => r.right && r.reads <= Math.ceil(r.turns) + 1 && r.took < r.turns + 1.5), "one at a time: reads of 2.9, 3.1 and 10 turns, 20 and 500 waiting: one answer for all, a read per turn", runs);
+  // An error only counts when nobody else is reading: the slow one still answers everyone
+  const two = new OneAtATime<string>(40);
+  const slow = two.get("k", after(100, "slow"));
+  const rest = Array.from({ length: 5 }, () => two.get("k", async () => Promise.reject(new Error("no"))).catch((e) => e.message));
+  const got2 = await Promise.all([slow, ...rest]);
+  ok(got2[0] === "slow" && got2.filter((x) => x === "slow").length >= 4, "one at a time: a second read that fails doesn't take the first one's answer away", got2);
+  // ... nor does a read that never answers keep the others waiting for good
+  const hung = new OneAtATime<string>(10);
+  hung.get("k", () => new Promise<string>(() => {})).catch(() => {});
+  const last = await Promise.race([Promise.all([1, 2, 3].map(() => hung.get("k", async () => Promise.reject(new Error("no"))).catch((e) => e.message))), after(2000, "nobody")()]);
+  ok(String(last) === "no,no,no", "one at a time: next to a read that never answers, errors still reach their callers", last);
+  // One read hangs, the next fails once, then all is well: 3 seconds after the error, not a whole turn more (on a clock 50 times as fast)
+  const realTimeout = globalThis.setTimeout;
+  const realNow = Date.now;
+  const t0 = realNow();
+  (globalThis as any).setTimeout = (fn: any, ms?: number, ...a: any[]) => realTimeout(fn, (ms ?? 0) / 50, ...a);
+  Date.now = () => t0 + (realNow() - t0) * 50;
+  for (const alone of [30_000, 6_000]) {
+    const one = new OneAtATime<string>(alone);
+    let n = 0;
+    let third = 0;
+    const start = Date.now();
+    const seen = await Promise.all(Array.from({ length: 20 }, () => one.get("k", () => (++n === 1 ? new Promise<string>(() => {}) : n === 2 ? Promise.reject(new Error("once")) : ((third = Date.now() - start), Promise.resolve("well")))).then((v) => v, (e) => e.message)));
+    const took = Date.now() - start;
+    ok(seen.filter((x) => x === "well").length >= 19 && n === 3 && third >= alone + 2_900 && third < alone + 5_500 && took < alone + 8_500, `one at a time: a hung read, then an error: the next one reads ${alone / 1000 + 3} s after the start, and even the hung one's caller gets that`, { seen, n, third, took });
+  }
+  globalThis.setTimeout = realTimeout;
+  Date.now = realNow;
 }
 // One company's apps can't take the shared database: above the rate a put waits, then 503
 {

@@ -1095,6 +1095,91 @@ await test("a slow DO with no record yet (3 s): the request waits and is served;
   }
 });
 
+await test("a record check that answers late doesn't bring back the version before; code that loads slowly is kept, also after its visitor gave up, and an older version's doesn't throw out the newer one's", async () => {
+  let gate: Promise<void> | null = null;
+  let codeGate: Promise<void> | null = null;
+  const open = () => {
+    let go = () => {};
+    const p = new Promise<void>((r) => (go = r));
+    return { p, go };
+  };
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const t = setup({
+    limits: { checkGiveUpMs: 30, codeTimeoutMs: 200 },
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        const g = gate;
+        gate = null;
+        const r = await inner.appEdgeRecord(...a);
+        await g;
+        return r;
+      },
+      appEdgeCode: async (...a) => {
+        const g = codeGate;
+        codeGate = null;
+        const r = await inner.appEdgeCode(...a);
+        await g;
+        return r;
+      }
+    })
+  });
+  const app = (v: string) => ({ "index.js": `export default { fetch() { return new Response("${v}") } }` });
+  const see = async () => (await t.visit("api")).text();
+  try {
+    // The record
+    await t.deploy("api", app("v1"));
+    assert.equal(await see(), "v1");
+    await t.settle();
+    const late = open();
+    gate = late.p;
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    await see();
+    await pause(40);
+    await t.deploy("api", app("v2"));
+    await see();
+    await pause(20);
+    assert.equal(await see(), "v2");
+    late.go();
+    await t.settle();
+    assert.equal(await see(), "v2", "the check of before the deploy answered last");
+    // The code: v3's load is still running when v4 is live and loaded
+    await t.deploy("api", app("v3"));
+    const slow = open();
+    codeGate = slow.p;
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    await see();
+    await pause(20);
+    const third = t.visit("api");
+    await pause(20);
+    await t.deploy("api", app("v4"));
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    const also = t.visit("api");
+    await pause(20);
+    assert.equal(await see(), "v4");
+    const loads = t.rpc.code;
+    slow.go();
+    await Promise.all([third, also, t.settle()]);
+    assert.equal(await see(), "v4");
+    assert.equal(t.rpc.code, loads, "v4's code is still there");
+    const kept = JSON.stringify([...(t.edge as any).codes.items.values()].map((x: any) => x.value));
+    assert.ok(kept.includes("v4") && !kept.includes("v3"), "v3's code, and its secrets, aren't kept");
+    // Slower than the timeout: that visitor gets a 503, the next one the app, with one load
+    await t.deploy("slow", app("slow"));
+    const tooSlow = open();
+    codeGate = tooSlow.p;
+    const before = t.rpc.code;
+    assert.equal((await t.visit("slow")).status, 503);
+    tooSlow.go();
+    await t.settle();
+    assert.equal(await (await t.visit("slow")).text(), "slow");
+    assert.equal(t.rpc.code, before + 1);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
 await test("two companies with the same app name and code: separate sandboxes, secrets, env.FILES and gateway", async () => {
   const shared = fakeLoader();
   const a = setup({ companyId: "c1", edgeLoader: shared });

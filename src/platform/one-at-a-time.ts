@@ -8,18 +8,30 @@
 
 /** A read is waited for this long before someone else reads too. */
 export const READ_ALONE_MS = 3_000;
+/** A read that hasn't answered after this many of those isn't counted on
+ *  anymore (its answer still counts when it comes first). */
+const GIVEN_UP_AFTER = 10;
 
 export type Answer<T> = { value: T } | { error: unknown };
 
+/** It never rejects: one that does is of a request that is gone */
+interface Read<T> {
+  p: Promise<Answer<T>>;
+  at: number;
+}
+
 interface Running<T> {
+  /** Until then nobody else reads */
   until: number;
-  /** The reads that may still answer, the last few. They never reject: one
-   *  that does is of a request that is gone */
-  reads: Promise<Answer<T>>[];
+  /** The reads that may still answer */
+  reads: Read<T>[];
+  /** The first value; or an error when nobody else was reading anymore.
+   *  Kept here for whoever wakes up after it */
+  answer?: Answer<T>;
 }
 
 interface Options<T> {
-  /** Called once, for the first answer or error */
+  /** Called once, for the answer everyone gets */
   settled?: (a: Answer<T>) => void;
   /** ctx.waitUntil: the read outlives its request */
   keep?: (p: Promise<unknown>) => void;
@@ -29,14 +41,26 @@ export class OneAtATime<T> {
   private running = new Map<string, Running<T>>();
   constructor(private aloneMs = READ_ALONE_MS) {}
 
-  /** How long the caller waits in all is up to the caller. */
+  /** How long the caller waits in all is up to the caller. It reads once at
+   *  most, and may get another one's answer before its own. */
   async get(key: string, read: () => Promise<T>, o: Options<T> = {}): Promise<T> {
+    let r = this.running.get(key);
+    if (!r) this.running.set(key, (r = { until: 0, reads: [] }));
+    let mine: Promise<Answer<T>> | undefined;
+    let failed: { error: unknown } | undefined;
     for (;;) {
-      const r = this.running.get(key);
-      const a = !r || Date.now() >= r.until ? await this.lead(key, r, read, o) : await this.follow(r);
-      if (!a) continue;
-      if ("error" in a) throw a.error;
-      return a.value;
+      if (r.answer) {
+        if ("error" in r.answer) throw r.answer.error;
+        return r.answer.value;
+      }
+      if (Date.now() >= r.until) {
+        if (failed) throw failed.error;
+        if (!mine) {
+          mine = this.read(key, r, read, o);
+          mine.then((a) => "error" in a && (failed = a));
+        }
+      }
+      await this.wait(r);
     }
   }
 
@@ -44,39 +68,45 @@ export class OneAtATime<T> {
     this.running.clear();
   }
 
-  private async follow(r: Running<T>): Promise<Answer<T> | null> {
-    const until = r.until;
+  /** Until something answers, a read turns out to be gone, or the next one
+   *  may read; on a timer of the one who waits. */
+  private async wait(r: Running<T>): Promise<void> {
+    const left = r.until - Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), until - Date.now())));
-    const answer = async (p: Promise<Answer<T>>) => {
+    const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, left > 0 ? left : Math.min(this.aloneMs, READ_ALONE_MS))));
+    const answer = async (x: Read<T>) => {
       try {
-        return await p;
+        await x.p;
       } catch {
-        r.reads = r.reads.filter((x) => x !== p);
-        return null;
+        r.reads = r.reads.filter((y) => y !== x);
+        // Nobody reads anymore: the first to see it does
+        if (!r.reads.length) r.until = 0;
       }
     };
-    const a = await Promise.race([late, ...r.reads.map(answer)]);
+    await Promise.race([late, ...r.reads.map(answer)]);
     clearTimeout(timer);
-    // Too late, or the last one who read is gone: the first to see it reads
-    if (!a && r.until === until && (Date.now() >= until || !r.reads.length)) r.until = 0;
-    return a;
   }
 
-  private lead(key: string, before: Running<T> | undefined, read: () => Promise<T>, o: Options<T>): Promise<Answer<T>> {
-    const r: Running<T> = before ?? { until: 0, reads: [] };
+  private read(key: string, r: Running<T>, read: () => Promise<T>, o: Options<T>): Promise<Answer<T>> {
+    const now = Date.now();
     const over = (a: Answer<T>) => {
-      if (this.running.get(key) === r) {
-        this.running.delete(key);
-        o.settled?.(a);
+      r.reads = r.reads.filter((x) => x !== mine);
+      if (r.answer) return a;
+      // Someone else may still get it. Or that read hangs: the next one
+      // tries soon, not only when this turn would have ended
+      if ("error" in a && r.reads.some((x) => Date.now() < x.at + GIVEN_UP_AFTER * this.aloneMs)) {
+        r.until = Math.min(r.until, Date.now() + READ_ALONE_MS);
+        return a;
       }
+      r.answer = a;
+      if (this.running.get(key) === r) this.running.delete(key);
+      o.settled?.(a);
       return a;
     };
-    const mine = (async () => read())().then((value) => over({ value }), (error) => over({ error }));
-    r.until = Date.now() + this.aloneMs;
-    r.reads = [...r.reads.slice(-2), mine];
-    this.running.set(key, r);
-    o.keep?.(mine);
-    return mine;
+    const mine: Read<T> = { p: (async () => read())().then((value) => over({ value }), (error) => over({ error })), at: now };
+    r.until = now + this.aloneMs;
+    r.reads = [...r.reads.filter((x) => now < x.at + GIVEN_UP_AFTER * this.aloneMs), mine];
+    o.keep?.(mine.p);
+    return mine.p;
   }
 }
