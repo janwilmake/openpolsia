@@ -380,7 +380,7 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     assert.equal((out as any).status.cap, 100);
     assert.equal((out as any).status.capMax, 500);
     // The AI hears it, and that nobody changes it from the chat
-    assert.match(String((await c.apps.usageReport()).note), /The plan includes \$100 a month; above it the founder's prepaid wallet pays, up to \$50\.00 a month for this company \(the founder sets it\)\.$/);
+    assert.match(String((await c.apps.usageReport()).note), / \$100 a month is included; above it the founder's prepaid wallet pays, up to \$50\.00 a month for this company \(the founder sets it\)\.$/);
     // Never told by a run (no usage to reconcile): the raise holds as long
     // as D1 has a recent successful run, and lapses when it hasn't
     db.exec("DELETE FROM usage_reconcile_run WHERE id = 'new'");
@@ -394,7 +394,7 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     const s = await c.apps.usageStatus(true);
     assert.equal(s.cap, 10);
     assert.equal(s.capMax, 10);
-    assert.match(String((await c.apps.usageReport()).note), /The plan includes \$10\.00 a month; above it the founder's prepaid wallet pays.*Wallet spending is paused/);
+    assert.match(String((await c.apps.usageReport()).note), /\$10\.00 a month is included; above it the founder's prepaid wallet pays.*Wallet spending is paused/);
   } finally {
     c.cleanup();
   }
@@ -750,6 +750,29 @@ await test("run: a company DO that fails once is tried again at the end of the r
     assert.equal(r.error, undefined);
     assert.equal(calls, 2);
     assert.equal((t.db.prepare("SELECT failed_runs FROM usage_reconcile_company WHERE company_id = ?").get(C1) as any).failed_runs, 0);
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
+await test("run: one company's hundreds of thousands of objects (far more pages a day than 40) don't fail the run for every company; objects without a name are tied by D1, a page at a time", async () => {
+  // 300 objects of 3 rows each on pages of 4: as 250,000 on pages of 5,000
+  const many: FakeObject[] = Array.from({ length: 300 }, (_, i) => ({
+    objectId: "b" + String(i).padStart(4, "0"),
+    name: i % 2 ? `${C1}:shop:production:Room:r${i}` : "",
+    days: { "2026-12-06": { rowsWritten: 10, inv: { http: 1, jsrpc: 2, alarm: 1 } } }
+  }));
+  const gqlServer = await fakeGraphQL({ objects: [...scenario(), ...many], ns: "ns-apphost" });
+  const t = await runSetup();
+  try {
+    for (const o of many) if (!o.name) t.db.prepare("INSERT INTO app_host_object (object_id, company_id, app, app_key, env, cls, name, created_at) VALUES (?, ?, 'shop', 'shop', 'production', 'Room', 'r', 'x')").run(o.objectId, C1);
+    const r = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint, retryMs: [] }), sink: t.sink, now: NOW, pageSize: 4 }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.objects, 304);
+    assert.equal(r.unmapped!.objects, 2);
+    const m = t.asked[C1][0].settled.find((d: any) => d.day === "2026-12-06").m;
+    assert.deepEqual(m, { rows_read: 1e6, do_requests: 3 + 300 * 4, rows_written: 3000 });
   } finally {
     t.c.cleanup();
     await gqlServer.close();

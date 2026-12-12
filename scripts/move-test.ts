@@ -375,11 +375,9 @@ await test("/dashboard: the website only once deployed (its company_app row, rep
   }
 });
 
-await test("/dashboard with no companies: one line and Add to Claude with the Code tab hint", () => {
+await test("/dashboard with no companies: one line and Get started", () => {
   const html = dashboardHTML({ email: "x@example.com", companies: [] });
-  assert.match(html, /None yet\. Start one in Claude\./);
-  assert.match(html, /class="cta big"[^>]*>.*Add to Claude<\/a>/);
-  assert.match(html, /Then ask Claude in a chat or in the Code tab\./);
+  assert.match(html, /None yet\.<\/span><a class="cta big" href="\/start">Get started<\/a>/);
 });
 
 await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 repos: two D1 reads, every company listed", async () => {
@@ -519,7 +517,7 @@ await test("/mcp in a browser: signed in, the connected agents with Revoke (esca
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.ok(html.includes('value="https://openpolsia.com/mcp"'));
   assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}"`));
-  assert.ok(html.includes(alsoWorksIn()) && mcpHtml.includes(alsoWorksIn()), "the landing page's \"Also works in\" row");
+  assert.ok(html.includes(alsoWorksIn()), "the \"Also works in\" row");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
   assert.match(agentsPageHTML({ email: "x", grants: [] }), /None yet\./);
   // Signed out, or a session that isn't one: the landing page, as before
@@ -795,11 +793,10 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   assert.ok(!/AI credits?/i.test(pricing), "no AI credits");
   assert.ok(!/AI employee|chat with/i.test(pricing), "no company AI");
   assert.ok(!pricing.includes('href="/dashboard">Start'), "no trial button on the dashboard");
-  // The landing page and pricing: the same GitHub pill in the menu
+  // Pricing: the GitHub pill in the menu (the landing page: Source in its footer)
   const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
-  assert.ok(pill(mcpHtml)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(mcpHtml)!.includes('id="gh-stars"'));
-  assert.equal(pill(pricing), pill(mcpHtml));
-  for (const html of [mcpHtml, pricing]) assert.ok(html.includes('fetch("/api/github-stars")'));
+  assert.ok(pill(pricing)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(pricing)!.includes('id="gh-stars"'));
+  assert.ok(pricing.includes('fetch("/api/github-stars")') && mcpHtml.includes('<a href="https://github.com/janwilmake/openpolsia">Source</a>'));
 });
 
 await test("/about: gone, a 301 to the landing page", async () => {
@@ -912,8 +909,14 @@ function doStorage() {
       if (typeof k === "string") kv.set(k, structuredClone(v));
       else for (const [x, y] of Object.entries(k)) kv.set(x, structuredClone(y));
     },
-    delete: async (k: string) => kv.delete(k),
-    deleteAll: async () => kv.clear(),
+    delete: async (k: string | string[]) => [k].flat().map((x) => kv.delete(x)).some(Boolean),
+    list: async (o: { limit?: number } = {}) => new Map([...kv].sort(([a], [b]) => (a < b ? -1 : 1)).slice(0, o.limit)),
+    // (as at our compatibility date: the alarm stays)
+    deleteAll: async () => {
+      kv.clear();
+      for (const t of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]) db.exec(`DROP TABLE "${t.name}"`);
+    },
+    deleteAlarm: async () => void (alarm = null),
     getAlarm: async () => alarm,
     setAlarm(t: number) {
       this.alarms.push(t);
@@ -945,6 +948,8 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
     sweepRetiredFacets: () => {},
     mirrorUsageNow: async () => {},
     stopObjects: async () => {},
+    sweepObjects: async () => {},
+    sweepPending: () => false,
     resumeCrons: () => {},
     hasApps: () => withApps,
     // (deciding a card)
@@ -1151,6 +1156,62 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
   await settle();
   assert.deepEqual(rows(), [], "a deleted company's repos go from D1");
   assert.deepEqual(apps(), [], "and its apps");
+});
+
+await test("a deleted company with more app objects than one invocation wipes: only their list stays, and the alarm finishes it", async () => {
+  const st = doStorage();
+  const { d } = makeDO(st);
+  await doReq(d, "/init", "POST", { method: "surprise", companyId: "big", companyName: "Big", companySlug: "big-1", userEmail: "founder@example.com" });
+  for (let i = 0; i < 3; i++) st.sql.exec("INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation) VALUES ('wipe', 'a', 'a', 'production', 'Room', ?, 'x')", "o" + i);
+  d.trash = async () => ({ purgeAll: async () => {} });
+  d._apps.destroyAll = () => {};
+  const left = () => Number(sqlRows(st, "SELECT COUNT(*) AS n FROM app_object_sweep")[0].n);
+  d._apps.sweepPending = () => left() > 0;
+  d._apps.sweepObjects = async () => void st.sql.exec("DELETE FROM app_object_sweep WHERE id = (SELECT MIN(id) FROM app_object_sweep)");
+  await doReq(d, "/destroy", "DELETE");
+  assert.equal(left(), 2, "the list is kept");
+  assert.deepEqual(sqlRows(st, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").map((r) => r.name), ["app_object_sweep"], "everything else goes");
+  assert.deepEqual([...st.kv.keys()].sort(), ["companyId", "destroyed"]);
+  assert.ok(await st.getAlarm(), "the alarm goes on with it");
+  // Asked to delete it again (a later step of the deletion failed): fine
+  assert.equal((await doReq(d, "/destroy", "DELETE")).status, 200);
+  // The alarm in a new instance (a deploy): the company's tables don't come
+  // back, so what its objects still report is dropped, not billed
+  const { d: d2 } = makeDO(st);
+  d2._apps.sweepPending = d._apps.sweepPending;
+  d2._apps.sweepObjects = d._apps.sweepObjects;
+  await d2.alarm();
+  assert.equal(left(), 1);
+  const tables = () => sqlRows(st, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").map((r) => r.name);
+  assert.deepEqual(tables(), ["app_object_sweep"]);
+  assert.deepEqual(await d2.appEdgeReport({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "a", env: "production", m: { do_requests: 5 } }] }), { overLimit: false });
+  await d2.alarm();
+  assert.equal(st.kv.size, 0, "done: nothing is left");
+  assert.deepEqual(tables(), []);
+  assert.equal(await st.getAlarm(), null, "no alarm that would make the tables again");
+});
+
+await test("a deletion that stops halfway (a deploy while the tables go): the alarm finishes it, the company doesn't come back", async () => {
+  const st = doStorage();
+  const { d } = makeDO(st);
+  await doReq(d, "/init", "POST", { method: "surprise", companyId: "half", companyName: "Half", companySlug: "half-1", userEmail: "founder@example.com" });
+  st.sql.exec("INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation) VALUES ('wipe', 'a', 'a', 'production', 'Room', ?, 'x')", "o1");
+  d.trash = async () => ({ purgeAll: async () => {} });
+  d._apps.destroyAll = () => {};
+  const left = () => Number(sqlRows(st, "SELECT COUNT(*) AS n FROM app_object_sweep")[0].n);
+  d._apps.sweepPending = () => left() > 0;
+  const list = st.list;
+  (st as any).list = async () => {
+    throw new Error("reset");
+  };
+  await assert.rejects(doReq(d, "/destroy", "DELETE"), /reset/);
+  st.list = list;
+  const { d: d2 } = makeDO(st);
+  d2._apps.sweepPending = d._apps.sweepPending;
+  d2._apps.sweepObjects = async () => void st.sql.exec("DELETE FROM app_object_sweep");
+  await d2.alarm();
+  assert.equal(st.kv.size, 0);
+  assert.equal(await st.getAlarm(), null);
 });
 
 await test("the company DO's /init: no setup tasks and no routines; a restart adds none", async () => {
@@ -1472,7 +1533,7 @@ await test("OAuth-only sign-up (an MCP client, no landing page): the client is t
 
 const FK = "https://firmkit.ai";
 
-await test("Firmkit: firmkit.ai serves the landing page in Firmkit (its Add to Claude link to firmkit.ai/mcp, the same logo and GitHub pill); openpolsia.com's byte for byte as before", async () => {
+await test("Firmkit: firmkit.ai serves the landing page in Firmkit (the same logo); openpolsia.com's byte for byte as before", async () => {
   for (const path of ["/", "/mcp"]) {
     const res = await call(FK + path, { headers: { accept: "text/html" } });
     assert.equal(res.status, 200, path);
@@ -1480,8 +1541,8 @@ await test("Firmkit: firmkit.ai serves the landing page in Firmkit (its Add to C
     assert.equal(html, brandText(mcpHtml, BRANDS.firmkit), path);
     assert.doesNotMatch(html, /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
-    assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "Add to Claude: firmkit.ai");
-    assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "the GitHub pill: the same repo");
+    assert.ok(html.includes('<link rel="canonical" href="https://firmkit.ai/" />'));
+    assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "Source: the same repo");
   }
   assert.equal(await (await call("/")).text(), mcpHtml, "openpolsia.com unchanged");
   // The same logo on both

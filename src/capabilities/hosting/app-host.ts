@@ -81,6 +81,7 @@ import {
   type CapturedLog,
   type EdgeReport,
   type ReportAnswer,
+  plainStop,
   type HostSpec,
   type ObjectsProps,
   type SandboxCode,
@@ -165,7 +166,7 @@ export interface HostControl {
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
-  appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number; free?: number } | { error: string }>;
+  appObjectLease(app: string, env: AppEnv, cls: string, name: string, alarm?: boolean): Promise<{ ok: true; ms: number; free?: number } | { error: string; retryMs?: number }>;
   appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
 }
 
@@ -285,6 +286,10 @@ function crash(e: unknown): Response {
   return res;
 }
 
+/** The log line of a call or alarm Cloudflare stopped at a limit
+ *  (plainStop): the app's wrapper couldn't write one. */
+const stopLine = (spec: HostSpec, what: string, e: Error): CapturedLog => ({ at: Date.now(), level: "exception", text: `${spec.cls} ${spec.name}: ${what}: ${String(e.stack || e.message)}`.slice(0, 4000) });
+
 /** Metrics that may wait in memory for the next report (HOST_LIMITS.keepUsd):
  *  requests, busy time, rows read, WebSocket messages. */
 const KEEPABLE_METRICS = new Set(["do_requests", "do_ms", "rows_read", "ws_messages"]);
@@ -344,6 +349,8 @@ export class AppHost extends DurableObject<Env> {
    *  only while enough are free) */
   private leaseUntil = 0;
   private leasesFree: number | null = null;
+  /** How long a refused alarm waits */
+  private leaseRetryMs = 60_000;
   private leasing: Promise<string | null> | null = null;
   /** This object's id is in D1 (app_host_object), checked once per instance */
   private mapped = false;
@@ -480,14 +487,17 @@ export class AppHost extends DurableObject<Env> {
       const facet = await this.start({ ...s, internal: false }, {});
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
+      const stopped: CapturedLog[] = [];
       try {
         out = await facet.__openpolsiaCall(method, args, s.name, this.modeFor(s), this.hostInfo());
       } catch (e) {
-        out = { error: String((e as Error)?.message || e).slice(0, 3000) };
+        const stop = plainStop(e, s) as Error;
+        out = { error: String(stop?.message || stop).slice(0, 3000) };
+        if (stop !== e) stopped.push(stopLine(s, `call ${method}`, stop));
       }
       this.count(s, usageOfAnswer(out?.usage));
       await this.spent(s, out);
-      this.queueLines(s, linesOf(out?.logs, `call ${method}`), out?.error ? `call ${method}: ${out.error}` : null);
+      this.queueLines(s, [...linesOf(out?.logs, `call ${method}`), ...stopped], out?.error ? `call ${method}: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
       if (out?.error) throw new Error(String(out.error));
       return out?.value;
@@ -546,9 +556,11 @@ export class AppHost extends DurableObject<Env> {
       await this.host.storage.setAlarm(this.frozenUntil! + 1000);
       return;
     }
-    // Too many of the company's objects busy: the alarm comes back in a minute
-    if (await this.lease(spec)) {
-      await this.host.storage.setAlarm(Date.now() + 60_000);
+    // Too many of the company's objects busy: the alarm comes back in a
+    // minute, or when its turn comes (more of them wait)
+    this.leaseRetryMs = 60_000;
+    if (await this.lease(spec, true)) {
+      await this.host.storage.setAlarm(Date.now() + this.leaseRetryMs);
       return;
     }
     // A facet out of subrequests that couldn't restart yet: now, when idle
@@ -557,7 +569,13 @@ export class AppHost extends DurableObject<Env> {
     try {
       const facet = await this.start({ ...spec, internal: true }, {});
       if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
-      const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, this.modeFor(spec), this.hostInfo());
+      const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, this.modeFor(spec), this.hostInfo()).catch((e: unknown) => {
+        // Stopped by Cloudflare (a limit), not thrown by the app: without
+        // this line its log says nothing
+        const stop = plainStop(e, spec) as Error;
+        if (stop !== e) this.queueLines(spec, [stopLine(spec, "alarm", stop)], `alarm: ${stop.message}`);
+        throw stop;
+      });
       this.count(spec, usageOfAnswer(out?.usage));
       await this.spent(spec, out);
       this.queueLines(spec, linesOf(out?.logs, "alarm"), out?.ok === false ? `alarm: ${out.error}` : null);
@@ -727,7 +745,7 @@ export class AppHost extends DurableObject<Env> {
       return page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
     }
     const bindings = sandboxBindings(this.host.exports, !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier }, objectsProps(spec));
-    const worker: AppWorker = this.bindings.LOADER.get(spec.loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }) : withBindings(code, bindings)));
+    const worker: AppWorker = this.bindings.LOADER.get(spec.loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }, spec) : withBindings(code, bindings, spec)));
     // A running facet keeps the class (and env) it started with: restart it
     // when the sandbox changed. While a script runs, other requests use its
     // sandbox, so they don't restart the facet under it.
@@ -795,7 +813,7 @@ export class AppHost extends DurableObject<Env> {
         try {
           return (await facet.fetch(inner)) as Response;
         } catch (e) {
-          return crash(e);
+          return crash(plainStop(e, spec));
         } finally {
           if (opts.script && this.scriptRun?.id === spec.loaderId) this.scriptRun = null;
         }
@@ -917,13 +935,16 @@ export class AppHost extends DurableObject<Env> {
    *  outside the sandbox): kept a few seconds and renewed while this object
    *  is used. The refusal's text, or null. When the company DO can't be
    *  asked, the object goes on (the budget still counts it). */
-  private lease(spec: HostSpec): Promise<string | null> {
+  private lease(spec: HostSpec, alarm = false): Promise<string | null> {
     if (Date.now() < this.leaseUntil - HOST_LIMITS.leaseRenewMs) return Promise.resolve(null);
     if (!this.leasing) {
       this.leasing = this.control(spec.companyId)
-        .appObjectLease(spec.app, spec.env, spec.cls, spec.name)
+        .appObjectLease(spec.app, spec.env, spec.cls, spec.name, alarm)
         .then((r) => {
-          if ("error" in r) return r.error;
+          if ("error" in r) {
+            this.leaseRetryMs = Math.max(60_000, Number(r.retryMs) || 0);
+            return r.error;
+          }
           this.leaseUntil = Date.now() + r.ms;
           this.leasesFree = typeof r.free === "number" ? r.free : null;
           return null;

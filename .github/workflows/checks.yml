@@ -65,13 +65,13 @@ jobs:
           - group: mcp
             sets: mcp
           - group: apps
-            sets: app-build app-wrangler do-import-workerd d1-workerd firmkit-move app-edge app-host app-gateway app-runtimes app-platform app-crons app-logs app-scripts secret-levels app-auth app-mail files repos repo-public sites trash move-company
+            sets: app-build app-wrangler app-cpu do-import-workerd d1-workerd firmkit-move app-edge app-host app-gateway app-runtimes app-platform app-ai-api app-cache app-crons app-logs app-scripts secret-levels app-auth app-mail files repos repo-public sites trash move-company
           - group: payments
-            sets: stripe wallet ads usage reconcile funnel domain-sales domain-hosts catchall dns-move mail-domain plan-wake phone
+            sets: stripe stripe-owner wallet ads usage reconcile funnel domain-sales domain-hosts domain-proxy catchall dns-move mail-domain plan-wake phone
           - group: recipes
             sets: booking client-work meetings meet support brand-kit books shop customers pipeline waitlist survey short-links newsletter
           - group: account
-            sets: admin ai-recommend analytics business-fit move members company-tree sign-in account trial trust notices connect-welcome weekly-review blog
+            sets: admin ai-recommend analytics business-fit move members company-tree sign-in start start-build account trial trust notices connect-welcome weekly-review blog
     name: checks (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v4

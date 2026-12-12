@@ -21,6 +21,7 @@ const TESTS = {
   "app-build-survey": ["app-build-survey"], // not a check: deployApp over a folder of worker repos (OP_SURVEY_DIR), a table of what fails and why
   "queue-sim": ["queue-sim"], // not a check: the queue shard curve of prototypes/queue-bench simulated on a runtime's queue code (OP_RUNTIME, OP_Q, OP_RATE, OP_SECS)
   "app-wrangler": ["app-wrangler-test", "app-bindings-test", "app-d1-test", "app-queues-test", "do-import-test"], // a Cloudflare Worker repo as it is: wrangler assets, Durable Object bindings, vars, "redirect", IndexNow and the own domain; app-bindings-test: KV namespaces, R2 buckets on env.FILES, cron triggers; app-d1-test: D1 databases (the D1 API on one SQLite per binding) and importAppData from "d1"; app-queues-test: queues (producers, consumers, retries, the dead-letter queue); do-import-test: the move kit on the old worker, Durable Object data and secrets moved here
+  "app-cpu": ["app-cpu-test"], // an app's own limits.cpu_ms on every path, what its log says when stopped
   "app-queues": ["app-queues-test"], // also in app-wrangler
   "app-bindings": ["app-bindings-test"], // KV, R2, wrangler crons, importAppData pages and bulk jobs; also in app-wrangler
   "app-d1": ["app-d1-test", "d1-workerd-test"], // D1 databases: the D1 API on one SQLite per binding, importAppData from "d1" (app-d1-test, also in app-wrangler) and d1-workerd (below): both, for npm run check:app-d1
@@ -31,12 +32,14 @@ const TESTS = {
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
-  "app-gateway": ["app-gateway-test", "app-gateway-workerd-test"], // an app's fetch() through AppGateway, like a Worker's subrequest: no timeout of ours, the body streamed up to 100 MiB (413 past it), the answer streamed; blocked hosts, the daily limit, metering, redirects; app-gateway-workerd: the body past the cap in workerd itself
+  "app-cache": ["app-front-test", "app-cache-workerd-test"], // the cache in front of an app (cache.enabled) and the Cache API (caches): whose an entry is, what is never stored, purge, deploys, turned off, logs and metering; app-cache-workerd: the app's caches in workerd itself
+  "app-gateway": ["app-gateway-test", "app-gateway-workerd-test", "dropped-request-workerd-test"], // an app's fetch() through AppGateway, like a Worker's subrequest: no timeout of ours, the body streamed up to 100 MiB (413 past it), the answer streamed; blocked hosts, the daily limit, metering, redirects; app-gateway-workerd: the body past the cap in workerd itself; dropped-request-workerd: what a request that went away leaves behind in the isolate (an app's files and code, file pacing, the shared reads)
   "app-runtimes": ["app-runtimes-test"], // app runtimes (runtimes/index.ts): the frozen files, each one's sandbox as recorded (runtimes/sandboxes.json), a version pinned to its runtime, deploys, upgradeRuntime, insecure runtimes, the basic app suite on every kept runtime
   "app-logs": ["app-logs-test"],
   "app-mail": ["app-mail-test", "outreach-test"], // outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
   outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
+  "app-ai-api": ["app-ai-api-test"], // streaming, tools and the openai, @anthropic-ai/sdk and ai-sdk libraries on apps' AI (app-ai-api.ts): the libraries unchanged, the providers' streams played; metering when a visitor leaves or a stream breaks; the budget's holds
   "app-scripts": ["app-scripts-test"],
   "secret-levels": ["secret-levels-test"], // secrets on the account, the company or one app (secrets.ts): precedence, who the account level reaches, a handover, moveSecret, masking, an app's move, the page's card
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
@@ -44,6 +47,7 @@ const TESTS = {
   "client-work": ["client-work-test"], // the client-work skill's templates (login, CMS, review box, proposals, portal), deployed and run
   domains: ["domain-flow-test", "domain-hosts-test"], // real DNS, so it needs internet; domain-hosts-test: several hostnames on one app (also alone)
   "domain-hosts": ["domain-hosts-test"], // several hostnames on one app environment: GET and POST on each through the real worker, the main address for links, primary, removal, the move tool, another company's hostname, migration 0110 (Cloudflare faked)
+  "domain-proxy": ["domain-proxy-test"], // connected hostnames behind Cloudflare's proxy: our own zones set to DNS only, no wrong emails or release, the DNS copy (Cloudflare, DNS and Resend mocked)
   "domain-sales": ["domain-sales-test"], // domains bought here: Cloudflare's Registrar API, Stripe, Resend and DNS mocked
   catchall: ["catchall-test"], // the catch-all (every subdomain to one app): the edge forward's signature, ownership, the route and * record (Cloudflare mocked), routing through the real worker, removal, the tools and the page
   "dns-move": ["dns-move-test"], // Use Firmkit DNS: the zone made, the public records copied, the nameservers, activation by the cron, takeover only with the TXT proof (Cloudflare and DNS-over-HTTPS mocked)
@@ -55,6 +59,8 @@ const TESTS = {
   mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
   "move-company": ["company-move-test"], // the move tool (mcp-move.ts): an app between two fake companies of one owner (data, KV, files, secrets, crons, the freeze, a failure), the domain kind in domain-sales, the repo kind in repos
+  "start-build": ["start-build-test"], // "Jan builds it for me": the two buttons, the company and the member, the two emails, Jan's list, Remove Jan
+  start: ["start-test"], // the landing page and the start flow (/start): the questions, the answer kept over sign-in, which AI, the install steps, connected, going on where someone stopped, the counts, the strings of every language
   newsletter: ["newsletter-test"], // the list: double opt-in, Turnstile, unsubscribe, sendToList's card, the first slice, batches, caps, breaker
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
@@ -65,6 +71,7 @@ const TESTS = {
   "social-team": ["social-team-test"], // also in social and mcp // the real worker with a fake D1
   social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram and Discord mocked (also in mcp)
   stripe: ["stripe-test", "stripe-onboarding-reminder-test"], // also the reminder to finish live onboarding
+  "stripe-owner": ["stripe-owner-test"], // the founder's own Stripe account for all companies only they are in (stripe-owner.ts): every migration, the real tools, confirm link and webhook, Stripe faked
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
   trash: ["trash-test"],
   usage: ["usage-test"],
@@ -100,8 +107,8 @@ if (!TESTS[name]) {
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-// Inside node_modules, so the bundle finds its packages (stripe and
-// miniflare stay external: Node loads them as they are)
+// Inside node_modules, so the bundle finds its packages (stripe,
+// miniflare and esbuild stay external: Node loads them as they are)
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
@@ -121,7 +128,7 @@ try {
       platform: "node",
       outfile: out,
       logLevel: "error",
-      external: ["stripe", "miniflare"],
+      external: ["stripe", "miniflare", "esbuild"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
       loader: { ".html": "text", ".md": "text", ".png": "binary" },

@@ -10,7 +10,8 @@
 //   its MCP calls a day this week as a sparkline (when any), this month's
 //   visitors (with a trend) and sign-ups, revenue and cost (the owner's),
 //   its phone numbers, its connected social accounts (the network's logo
-//   and the handle, to the profile); Add to Claude.
+//   and the handle, to the profile); Set up routines (routines-button.ts)
+//   and Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
@@ -32,8 +33,10 @@ import { escapeHtml } from "../types";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
+import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
+import { ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
 import { SIMPLE_ICONS } from "./brand-icons";
 import { moneyText } from "../../capabilities/payments/money";
 
@@ -218,7 +221,7 @@ footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
   .rows.cos li.d3{margin-left:36px}
   .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{left:-9px;width:5px}
 }
-${ACCOUNT_NAV_CSS}${ALSO_CSS}`;
+${ACCOUNT_NAV_CSS}${ALSO_CSS}${ROUTINES_CSS}`;
 
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
@@ -274,6 +277,10 @@ function people(c: OverviewCompany): string {
   const more = c.people.length - MAX_FACES;
   return `<span class="ppl">${c.people.slice(0, MAX_FACES).map((p) => avatar(p)).join("")}${more > 0 ? `<span class="more">+${more}</span>` : ""}</span>`;
 }
+
+/** The owner's button while Jan builds in it (start-build.ts) */
+const removeJan = (c: OverviewCompany): string =>
+  c.role === "owner" && c.people.some((p) => p.email === BUILDER_EMAIL) ? `<form method="post" action="${REMOVE_BUILDER_PATH}"><button name="company" value="${escapeHtml(c.id)}">Remove Jan</button></form>` : "";
 
 /** One entry of a company's list on /dashboard: an app (the website too),
  *  a repo without an app, or a domain without an app (parked). key: what
@@ -452,7 +459,7 @@ function extrasHtml(c: OverviewCompany): string {
  *  company (depth 1 to 3): indented one step per level. */
 function companyRow(c: OverviewCompany): string {
   const depth = Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
-  return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
+  return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
     .join("")}${extrasHtml(c)}</span></li>`;
 }
@@ -465,15 +472,15 @@ const addToClaude = (brand: Brand, big = false) =>
   `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
 /** /dashboard: every company of the founder's, one row each. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: Omit<RoutinesButton, "companies"> }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   const body = n
-    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1>${addToClaude(brand)}</div>
-<div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>`
+    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton({ ...i.routines, companies: n }, brand) : ""}${addToClaude(brand)}</div></div>
+${i.routines ? ROUTINES_LINE : ""}<div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
-<div class="empty"><span class="muted">None yet. Start one in Claude.</span>${addToClaude(brand, true)}<span class="hint">Then ask Claude in a chat or in the Code tab.</span></div>`;
-  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
+<div class="empty"><span class="muted">None yet.</span><a class="cta big" href="/start">Get started</a></div>`;
+  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n && i.routines ? ROUTINES_SCRIPT : ""] });
 }
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and

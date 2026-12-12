@@ -1,7 +1,7 @@
 // Skills over MCP (MCP only, step 5: research/mcp-only.md). The company
 // AI's know-how and voice, as skills the founder's own Claude loads from
 // this server: start-my-business, weekly-review, grow, answer-email,
-// launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, setup-routines, client-work. Each is a folder skills/<name>/ in the repo
+// launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, setup-routines, client-work, compliance-pack. Each is a folder skills/<name>/ in the repo
 // (SKILL.md with YAML frontmatter, plus supporting files), bundled into
 // the worker as text (wrangler.json "rules"; md.d.ts).
 //
@@ -70,6 +70,7 @@ import booksTemplateApp from "../../skills/bookkeeping/template-app.md";
 import adsSkill from "../../skills/run-ads/SKILL.md";
 import adsCreatives from "../../skills/run-ads/creatives.md";
 import routinesSkill from "../../skills/setup-routines/SKILL.md";
+import routinesClients from "../../skills/setup-routines/clients.md";
 import routinesPrompts from "../../skills/setup-routines/prompts.md";
 import clientSkill from "../../skills/client-work/SKILL.md";
 import clientLib from "../../skills/client-work/lib.md";
@@ -78,6 +79,8 @@ import clientReview from "../../skills/client-work/review.md";
 import clientProposal from "../../skills/client-work/proposal.md";
 import clientMonthly from "../../skills/client-work/monthly.md";
 import clientPortal from "../../skills/client-work/portal.md";
+import complianceSkill from "../../skills/compliance-pack/SKILL.md";
+import complianceTemplates from "../../skills/compliance-pack/templates.md";
 
 export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 /** How long a host may treat a listing or a file as current */
@@ -97,8 +100,9 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "add-support": { "SKILL.md": supportSkill, "template.md": supportTemplate },
   bookkeeping: { "SKILL.md": booksSkill, "template.md": booksTemplate, "template-app.md": booksTemplateApp },
   "run-ads": { "SKILL.md": adsSkill, "creatives.md": adsCreatives },
-  "setup-routines": { "SKILL.md": routinesSkill, "prompts.md": routinesPrompts },
-  "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal }
+  "setup-routines": { "SKILL.md": routinesSkill, "clients.md": routinesClients, "prompts.md": routinesPrompts },
+  "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal },
+  "compliance-pack": { "SKILL.md": complianceSkill, "templates.md": complianceTemplates }
 };
 
 export interface SkillFile {

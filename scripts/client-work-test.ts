@@ -139,7 +139,8 @@ function filesD1(stub: any) {
     run: async () => (local(q) ? db.prepare(q).run(...args) : stub.prepare(q).bind(...args).run()),
     all: async () => (local(q) ? { results: db.prepare(q).all(...args) } : stub.prepare(q).bind(...args).all())
   });
-  return { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }) };
+  const batch = async (stmts: any[]) => Promise.all(stmts.map((s) => s.all()));
+  return { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }), batch };
 }
 
 // ---------- A company with one app of a recipe ----------

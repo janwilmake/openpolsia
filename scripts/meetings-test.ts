@@ -138,7 +138,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
 
 function meetD1(stub: any) {
   const db = new DatabaseSync(":memory:");
-  for (const f of ["0013_daily_caps.sql", "0078_meet.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  for (const f of ["0013_daily_caps.sql", "0078_meet.sql", "0114_meet_transcripts.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
   const local = (q: string) => /\b(daily_cap|meet_[a-z_]+)\b/.test(q);
   const stmt = (q: string, args: any[]) => ({
     first: async () => (local(q) ? ((db.prepare(q).get(...args) as any) ?? null) : stub.prepare(q).bind(...args).first()),
@@ -421,7 +421,7 @@ await test("recording: only a host starts it; anyone in the call stops it (their
     assert.equal(started.length, 1);
     assert.equal(started[0].body.meeting_id, id);
     const patch = rtk.calls.slice(before).find((x) => x.method === "PATCH" && x.path === `/meetings/${id}`)!;
-    assert.deepEqual(patch.body, { transcribe_on_end: true, summarize_on_end: true });
+    assert.deepEqual(patch.body, { transcribe_on_end: false, summarize_on_end: false }, "never RealtimeKit's: that covers the whole call");
     assert.equal(t.meetingRow(id).transcribe, 1);
     assert.deepEqual(JSON.parse(t.meetingRow(id).follow_up), { email: "ann@client.example", name: "Ann" }, "the call's guest, not the later one in the waiting room");
     // The waiting-room visitor's ticket is valid, but they aren't in the call
@@ -445,7 +445,7 @@ await test("recording: only a host starts it; anyone in the call stops it (their
     clock += 25 * HOUR;
     assert.equal((await t.record({ meetingId: id, action: "stop", ticket: guest.j.ticket })).status, 403);
     clock = START + HOUR;
-    // The guest's own ticket, no session: stopped, and transcription off first
+    // The guest's own ticket, no session: stopped, and a next recording isn't written out by itself
     const mark = rtk.calls.length;
     const off = await t.record({ meetingId: id, action: "stop", ticket: guest.j.ticket });
     assert.deepEqual(off, { status: 200, j: { recording: false } });

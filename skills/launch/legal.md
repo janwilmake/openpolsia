@@ -20,6 +20,7 @@ What you know already: hosting, visit counts and email go through OpenPolsia; pa
 - Sign-up forms: one line under the button: what the email is used for, and a link to /privacy.
 - Selling online to EU consumers: a "Withdraw from contract here" link in the footer to /withdraw (since 19 June 2026, Directive (EU) 2023/2673; how strictly each country applies it varies). Two steps: a form (name, email, order, what to withdraw from), then a confirm button. On the Company plan it stores the request like the start-my-business skill's sign-up form; on the free plan a mailto: link with the subject "Withdrawal". Each request gets a reply by email the same day, confirming receipt: you draft it, `sendMail` after the founder's yes.
 - `deployApp` "site", `testApp` each page, show the founder the preview with the list of [CONFIRM] items left. `promoteApp` only when none are left and the founder says yes.
+- A live privacy page that names "W, Groningen" as the host: from 15 January 2027 that is Wilmake B.V. (for an account made on or after 14 December 2026 already now). Offer to change it, with both names before that date (the template's line); `promoteApp` with the founder's yes.
 - No link to the EU's ODR platform: it closed on 20 July 2025.
 
 ## Terms
@@ -73,7 +74,7 @@ Email
 When you email us we keep the conversation to answer you, for {period} [CONFIRM].
 
 Who processes it for us
-- OpenPolsia (W, Groningen, the Netherlands): hosting of this site, visit counts and our email. It uses Cloudflare (hosting, databases, receiving email{, AI models}{, calls and their recordings}) and Resend (sending email){; Google and Microsoft for "Sign in with Google" and "Sign in with Microsoft"}{; Anthropic, OpenAI or Google for the AI features}{; Twilio for phone calls and texts}. (Each app's openpolsia.json says which it uses: "meet", "auth", "ai", "phone".)
+- OpenPolsia ({account made before 14 December 2026: until 14 January 2027 W, Groningen, the Netherlands; from 15 January 2027 }Wilmake B.V., Amsterdam, the Netherlands): hosting of this site, visit counts and our email. It uses Cloudflare (hosting, databases, receiving email{, AI models}{, calls and their recordings}) and Resend (sending email){; Google and Microsoft for "Sign in with Google" and "Sign in with Microsoft"}{; Anthropic, OpenAI or Google for the AI features}{; Twilio for phone calls and texts}. (Each app's openpolsia.json says which it uses: "meet", "auth", "ai", "phone".)
 - {If payments} Stripe: payments.
 - {Each other provider found in the site's code, and what it receives} [CONFIRM]
 Some of them process data outside the EU, under the EU Standard Contractual Clauses or the EU-US Data Privacy Framework.

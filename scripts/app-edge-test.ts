@@ -9,6 +9,7 @@
 // Worker Loader, facets, SQLite and the DO's RPC are fakes
 // (scripts/app-fakes.ts), not workerd: no isolates, no CPU limits.
 // Run: npm run check:app-edge (scripts/check.mjs bundles this).
+import { TROUBLE_KEEP_MS, forgetTrouble, isDbTrouble, retryRead } from "../src/platform/db-retry";
 import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, TRIAL_NONCE_MS, trialNonce, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
@@ -810,6 +811,125 @@ await test("host names are resolved once per hostMs (no D1 query per request); r
   assert.equal(misses, 2);
 });
 
+await test("host names while the database has trouble: the last target until staleMs, then (and for an unknown host, after two more tries) a 503, never a 404; asked again after 2 s; any other error is thrown", async () => {
+  let now = 1_000_000;
+  const edge = new AppEdge({ now: () => now });
+  const overloaded = new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.");
+  const target = { companyId: "c1", slug: "acme", app: "shop", env: "production", via: "subdomain" } as any;
+  let asked = 0;
+  const fails = async () => {
+    asked++;
+    throw overloaded;
+  };
+  assert.equal(await edge.target("a.example", async () => target), target);
+  now += 11_000;
+  assert.equal(await edge.target("a.example", fails), target, "the last target");
+  assert.equal(await edge.target("a.example", fails), target);
+  assert.equal(asked, 1, "not asked again for each request");
+  now += 50_000; // over staleMs
+  const gone = (await edge.target("a.example", fails)) as Response;
+  assert.deepEqual([gone.status, gone.headers.get("retry-after"), gone.headers.get("cache-control")], [503, "5", "no-store"]);
+  assert.equal(asked, 4, "asked three times");
+  assert.equal(((await edge.target("a.example", fails)) as Response).status, 503);
+  assert.equal(asked, 4, "remembered");
+  now += 2_001;
+  assert.equal(await edge.target("a.example", async () => target), target, "2 s later it is asked again");
+  let n = 0;
+  assert.equal(await edge.target("b.example", async () => (n++ ? target : fails())), target, "a short error: the visitor doesn't notice");
+  const bug = () => edge.target("c.example", async () => Promise.reject(new Error("D1_ERROR: no such column: x: SQLITE_ERROR")));
+  await assert.rejects(bug, /no such column/);
+  await assert.rejects(bug, /no such column/, "a bug isn't hidden as a 503");
+});
+
+await test("host names: 100 visits at once are one lookup, also while the database fails; each redirect keeps its own path", async () => {
+  let now = 1_000_000;
+  const edge = new AppEdge({ now: () => now });
+  const target = { companyId: "c1", slug: "acme", app: "shop", env: "production", via: "subdomain" } as any;
+  const wait = () => new Promise((r) => setTimeout(r, 5));
+  let asked = 0;
+  const ok = async () => (asked++, await wait(), target);
+  const fails = async () => {
+    asked++;
+    await wait();
+    throw new Error("D1_ERROR: D1 DB is overloaded. Too many requests queued.");
+  };
+  const many = (host: string, f: () => Promise<any>) => Promise.all(Array.from({ length: 100 }, () => edge.target(host, f)));
+  assert.ok((await many("a.example", ok)).every((t) => t === target));
+  assert.equal(asked, 1);
+  asked = 0;
+  assert.ok((await many("b.example", fails)).every((t: any) => t.status === 503));
+  assert.equal(asked, 3, "one lookup, tried twice more");
+  now += 11_000;
+  asked = 0;
+  assert.ok((await many("a.example", fails)).every((t) => t === target));
+  assert.equal(asked, 1);
+  const to = await Promise.all(["/x", "/y?z=1"].map((p) => edge.target("old.example", async () => (await wait(), Response.redirect("https://new.example" + p, 301)))));
+  assert.deepEqual(to.map((r: any) => r.headers.get("location")), ["https://new.example/x", "https://new.example/y?z=1"]);
+});
+
+await test("host names: a domain that was removed, or now redirects, doesn't come back when the database fails later; also when that answer came late", async () => {
+  let now = 1_000_000;
+  const edge = new AppEdge({ now: () => now, limits: { rpcTimeoutMs: 20 } });
+  const target = { companyId: "c1", slug: "acme", app: "shop", env: "production", via: "custom-domain" } as any;
+  const fails = async () => {
+    throw new Error("Network connection lost.");
+  };
+  for (const gone of [null, Response.redirect("https://elsewhere.example/", 301)]) {
+    for (const late of [false, true]) {
+      const host = `${gone ? "moved" : "removed"}-${late}.example`;
+      assert.equal(await edge.target(host, async () => target), target);
+      now += 11_000;
+      const t = await edge.target(host, async () => (late && (await new Promise((r) => setTimeout(r, 60))), gone as any));
+      assert.equal(t, late ? target : gone, "a slow lookup: the last target once more");
+      await new Promise((r) => setTimeout(r, 60));
+      now += 3_000;
+      assert.equal(((await edge.target(host, fails)) as Response).status, 503, host);
+    }
+  }
+});
+
+await test("a 503 of ours: a page for a browser, JSON or a line of text for other clients", async () => {
+  const edge = new AppEdge({ now: () => 1 });
+  const fails = async () => {
+    throw new Error("Network connection lost.");
+  };
+  for (const [accept, type] of [["text/html,*/*", /^text\/html/], ["application/json", /^application\/json/], ["*/*", /^text\/plain/], ["", /^text\/plain/]] as const) {
+    const r = (await edge.target("a.example", fails, { request: new Request("https://a.example/x", accept ? { headers: { accept } } : {}) })) as Response;
+    assert.equal(r.status, 503);
+    assert.match(r.headers.get("content-type")!, type);
+    assert.match(await r.text(), /Temporarily unavailable/);
+  }
+});
+
+await test("retryRead: a short error isn't noticed; 100 callers of one key make 102 reads, then none for 2 s; other keys and other errors aren't held", async () => {
+  forgetTrouble();
+  const realNow = Date.now;
+  try {
+    let n = 0;
+    const down = async () => {
+      n++;
+      await new Promise((r) => setTimeout(r, 1));
+      throw new Error("D1 DB is overloaded. Too many requests queued.");
+    };
+    const all = await Promise.allSettled(Array.from({ length: 100 }, () => retryRead(down, "k", [5, 5])));
+    assert.ok(all.every((x) => x.status === "rejected"));
+    assert.equal(n, 102);
+    const e = await retryRead(down, "k").then(() => null, (x) => x);
+    assert.equal(n, 102);
+    assert.ok(isDbTrouble(e), "still answered as the database's trouble, not as a missing token");
+    assert.equal(await retryRead(async () => 5, "other"), 5);
+    Date.now = () => realNow() + TROUBLE_KEEP_MS + 1;
+    let m = 0;
+    assert.equal(await retryRead(async () => (m++ ? 7 : down()), "k", [1, 1]), 7);
+    let w = 0;
+    await assert.rejects(() => retryRead(async () => { w++; throw new Error("no such column: x: SQLITE_ERROR"); }, "k"), /no such column/);
+    assert.equal(w, 1);
+  } finally {
+    Date.now = realNow;
+    forgetTrouble();
+  }
+});
+
 await test("a worker app without the plan: paused, the website's files stay readable, nothing runs", async () => {
   const t = setup();
   try {
@@ -972,6 +1092,91 @@ await test("a slow DO with no record yet (3 s): the request waits and is served;
     await t2.settle();
   } finally {
     t2.cleanup();
+  }
+});
+
+await test("a record check that answers late doesn't bring back the version before; code that loads slowly is kept, also after its visitor gave up, and an older version's doesn't throw out the newer one's", async () => {
+  let gate: Promise<void> | null = null;
+  let codeGate: Promise<void> | null = null;
+  const open = () => {
+    let go = () => {};
+    const p = new Promise<void>((r) => (go = r));
+    return { p, go };
+  };
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const t = setup({
+    limits: { checkGiveUpMs: 30, codeTimeoutMs: 200 },
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        const g = gate;
+        gate = null;
+        const r = await inner.appEdgeRecord(...a);
+        await g;
+        return r;
+      },
+      appEdgeCode: async (...a) => {
+        const g = codeGate;
+        codeGate = null;
+        const r = await inner.appEdgeCode(...a);
+        await g;
+        return r;
+      }
+    })
+  });
+  const app = (v: string) => ({ "index.js": `export default { fetch() { return new Response("${v}") } }` });
+  const see = async () => (await t.visit("api")).text();
+  try {
+    // The record
+    await t.deploy("api", app("v1"));
+    assert.equal(await see(), "v1");
+    await t.settle();
+    const late = open();
+    gate = late.p;
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    await see();
+    await pause(40);
+    await t.deploy("api", app("v2"));
+    await see();
+    await pause(20);
+    assert.equal(await see(), "v2");
+    late.go();
+    await t.settle();
+    assert.equal(await see(), "v2", "the check of before the deploy answered last");
+    // The code: v3's load is still running when v4 is live and loaded
+    await t.deploy("api", app("v3"));
+    const slow = open();
+    codeGate = slow.p;
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    await see();
+    await pause(20);
+    const third = t.visit("api");
+    await pause(20);
+    await t.deploy("api", app("v4"));
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    const also = t.visit("api");
+    await pause(20);
+    assert.equal(await see(), "v4");
+    const loads = t.rpc.code;
+    slow.go();
+    await Promise.all([third, also, t.settle()]);
+    assert.equal(await see(), "v4");
+    assert.equal(t.rpc.code, loads, "v4's code is still there");
+    const kept = JSON.stringify([...(t.edge as any).codes.items.values()].map((x: any) => x.value));
+    assert.ok(kept.includes("v4") && !kept.includes("v3"), "v3's code, and its secrets, aren't kept");
+    // Slower than the timeout: that visitor gets a 503, the next one the app, with one load
+    await t.deploy("slow", app("slow"));
+    const tooSlow = open();
+    codeGate = tooSlow.p;
+    const before = t.rpc.code;
+    assert.equal((await t.visit("slow")).status, 503);
+    tooSlow.go();
+    await t.settle();
+    assert.equal(await (await t.visit("slow")).text(), "slow");
+    assert.equal(t.rpc.code, before + 1);
+    await t.settle();
+  } finally {
+    t.cleanup();
   }
 });
 

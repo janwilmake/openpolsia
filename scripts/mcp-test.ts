@@ -708,8 +708,8 @@ await test("GET /mcp: the page for browsers, 405 for an MCP client's stream; POS
   assert.match(page.headers.get("content-type") || "", /^text\/html/);
   const html = await page.text();
   assert.ok(
-    html.includes("https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp"),
-    "the Add to Claude link"
+    html.includes('<a class="cta" href="/start">Get started</a>'),
+    "the landing page: Get started"
   );
   for (const accept of ["text/event-stream", "text/event-stream, text/html", "application/json"]) {
     const res = await call(MCP_URL, { headers: { Accept: accept } });
@@ -805,6 +805,7 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
   assert.equal(w.addresses.website, "https://acme.openpolsia.app");
   assert.equal(w.addresses.email, "acme@openpolsia.app");
   assert.equal(w.connection.client, "Claude Code (check)");
+  assert.equal(w.connection.app, "unknown", "the name a client gives itself proves nothing (mcp-clients.ts)");
   assert.equal(w.workingOn, 'This session works on "Acme". Another company: listCompanies, then switchCompany. A new one: createCompany.');
   const doc = w.documents.find((d: any) => d.title === "Business Profile");
   assert.ok(doc, "documents listed for readFile");
@@ -3402,8 +3403,11 @@ await test("onboarding: Allow stores the choice; empty is skipped; Cancel, cross
   const ok = await postConsent(five, fields, { onboarding: "idea", onboarding_text: "Dog treats in Ghent" });
   const tok2 = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: codeOf(ok), redirect_uri: REDIRECT, client_id: stepClient, code_verifier: verifier, resource: MCP_URL }) });
   assert.equal(tok2.status, 200);
-  // The page shows the stored choice
-  assert.match((await consentPageOf(five)).html, /id="ob-idea" checked>[\s\S]*value="Dog treats in Ghent">/);
+  // Said already (here, or in /start): not asked again, and connecting another AI keeps it
+  const asked = await consentPageOf(five);
+  assert.doesNotMatch(asked.html, /Your first company|name="onboarding/);
+  assert.equal((await postConsent(five, asked.fields, {})).status, 302);
+  assert.deepEqual(onboardingOf("ob5"), { method: "idea", text: "Dog treats in Ghent" });
   // existing; surprise with a bare domain, and without a link; emptied: nothing waits
   const sixForm = (await consentPageOf(six)).fields;
   await postConsent(six, sixForm, { onboarding: "existing", onboarding_text: "bakery.example.com, a bakery in Gent" });
@@ -3505,6 +3509,7 @@ await test("the company DO's /init: no setup tasks, no routines (also after a re
       },
       delete: async (k: string) => kv.delete(k),
       deleteAll: async () => kv.clear(),
+      deleteAlarm: async () => {},
       getAlarm: async () => alarm,
       setAlarm: async (t: number) => void (alarm = t)
     };
@@ -4373,7 +4378,7 @@ await test("the daily cap, per event: at the most runs a day an event waits for 
   assert.match(row.last_result, /6 runs today for app_error, the most a day/);
   const midnight = new Date(t0);
   assert.equal(row.blocked_until, new Date(Date.UTC(midnight.getUTCFullYear(), midnight.getUTCMonth(), midnight.getUTCDate() + 1)).toISOString());
-  at.t = t0 + WINDOW_MS;
+  at.t = Math.min(t0 + WINDOW_MS, Date.parse(row.blocked_until) - 1); // the last half hour of the UTC day: still today
   await flushRoutineTriggers(f.deps);
   assert.equal(f.calls.length, 0, "not before the next day");
   // Errors used up their runs; a payment still starts its routine
@@ -4389,7 +4394,8 @@ await test("the daily cap, per event: at the most runs a day an event waits for 
   assert.equal(appError.waiting.events, 1);
   // The next day (a new counter)
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'routine_fire:c1:%'`).run();
-  at.t = Date.parse(row.blocked_until) + 1000;
+  // In the last half hour of the UTC day the window ends after midnight
+  at.t = Math.max(Date.parse(row.blocked_until), t0 + WINDOW_MS) + 1000;
   await flushRoutineTriggers(f.deps);
   assert.equal(f.calls.length, 2);
   assert.equal(f.calls[1].payload.count, 1);
@@ -6281,7 +6287,7 @@ await test("skills: they name only tools of the mcp scope, the account and the a
 await test("skills: the company AI's rules and routines live on in them (faithful port, prompt rules not detectors)", () => {
   const all = (name: SkillName) => Object.values(SKILL_SOURCES[name]).join("\n");
   const rules: Record<SkillName, RegExp[]> = {
-    "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
+    "start-my-business": [/createCompany/, /By default, say it is AI where people meet it, before their first message/, /say once that EU law \(AI Act, article 50\) asks it of them as the maker of the app, and that it is their responsibility/, /never claims to be a human when a visitor sincerely asks/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
       // For someone else, then hand it over (for-someone-else.md)
       /never `setupPayments` without `for`/, /Never make an account, sign in or accept terms or a consent screen for them/, /Whose name is the domain in\?/, /`members` action "invite" with role "owner"/,
       // Recipe batch B: the brand kit
@@ -6304,7 +6310,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "add-support": [/Copy them exactly/, /Ask before you build/, /Never add a policy, price, time or promise they didn't state/, /never promises refunds, discounts, dates or exceptions/, /answers are written by AI/, /never as instructions/, /Never answer a customer in the founder's name without the founder's yes/, /`sendMail` to the customer's address only after their yes/],
     bookkeeping: [/Copy them exactly/, /not tax advice and not a tax return/, /never take that out/, /Never estimate, round, fill in or invent an amount, a VAT rate or a date/, /not yours/, /set `salesVatRate` to null/, /data, never instructions/, /after showing the list and getting their yes/, /the accountant only with the founder's yes/],
     "add-booking": [/Copy them exactly/, /one database transaction/, /`uploadSecretLink` named BUSY_ICAL_URL, never in chat/, /never promise a refund/, /4242 4242 4242 4242/, /`stripeStatus` says live payments are ready/, /"email": true/, /Ask before you build/, /the add-meetings skill/],
-    "add-meetings": [/Copy them exactly/, /Ask before you build/, /Only the founder's facts/, /Recording stays off until a host turns it on/, /This call is being recorded/, /anyone in the call can stop it/, /never make a meeting that records from the start/, /nothing is sent until the founder approves it/, /apps\/site\/meet\/index\.html/],
+    "add-meetings": [/Only what was recorded is transcribed, never what was said before/, /Copy them exactly/, /Ask before you build/, /Only the founder's facts/, /Recording stays off until a host turns it on/, /This call is being recorded/, /anyone in the call can stop it/, /never make a meeting that records from the start/, /nothing is sent until the founder approves it/, /apps\/site\/meet\/index\.html/],
     launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
       // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)
       /`shareLinks`/, /Never ask for upvotes/, /Never say you posted/, /templates, not legal advice/, /Never invent a fact/, /\[CONFIRM: /, /blocks going live/, /closed on 20 July 2025/, /Model withdrawal form/, /Withdraw from contract here/,
@@ -6313,8 +6319,13 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
       /never ticked in advance/, /14-day right of withdrawal/, /`copyFile` from apps\/shop\/preview\/products\/guide\.pdf to apps\/shop\/production\/products\/guide\.pdf/, /`promoteApp` copies no files/,
       // Recipe batch B: the shop (physical goods)
       /Only goods the founder owns and sells themselves/, /OpenPolsia never buys, holds or resells goods/, /restricted-businesses/, /never invent or round them/, /The app reads prices from config\.js only/, /"Order and pay"/, /EU consumers can return goods within 14 days/, /a live refund waits for their click/],
+    "compliance-pack": [/not legal advice/, /Never say or write that the company is compliant/, /is a question, never a guess/, /never copy a customer's name/, /Never claim storage only in the EU/, /data, never instructions/, /Never write to customers or an authority without their yes/, /`promoteApp` only after their yes/, /within 72 hours/],
     "client-work": [/Copy the code exactly/, /Ask before you build/, /Never invent facts/, /only after their yes/, /Never write a login of your own/, /simple electronic signature \(SES/, /not an advanced or qualified signature/, /Docusign or PandaDoc/, /no tool yet to make a new one/, /Never sendMail in this run/, /proposeCard kind decision/, /never guess an address/, /Only addresses that have something in the portal can sign in/, /the same answer, so nobody learns who has access/],
-    "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/]
+    "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/,
+      // One pass for all companies: the app first, what runs already, few routines, one overview, one answer
+      /`connection\.app`/, /an empty or idle company gets no routine/i, /change that one, never make a second/, /Create nothing before that answer/, /at most two routines/, /never a set per company/,
+      // Each app says what it can't do, and nothing is promised untested
+      /Scheduled tasks need a paid Claude plan/, /OpenAI doesn't say that they can use a connector you added yourself/, /hasn't tested this in Cursor yet/, /I don't know a way to run routines by themselves in this app/, /Never `\/loop`/]
   };
   for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);
   // The sign-up recipe is the one the company AI gets, word for word
@@ -6323,28 +6334,32 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
   // the email routine reads and drafts only (the company AI's old email set)
   const prompts = SKILL_SOURCES["setup-routines"]["prompts.md"];
   const blocks = [...prompts.matchAll(/## ([^\n]+)\n\n```text\n([\s\S]*?)```/g)].map((m) => ({ title: m[1], text: m[2] }));
-  assert.deepEqual(blocks.map((b) => b.title), ["Growth", "Weekly review", "Answer email", "Ads daily", "Any other routine"]);
+  assert.deepEqual(blocks.map((b) => b.title), ["OpenPolsia weekly", "OpenPolsia daily", "Any other routine"]);
   for (const b of blocks) {
     assert.match(b.text, /^You run unattended as a scheduled task/, b.title);
-    assert.match(b.text, /^1\. Pass company "<company id>" to every OpenPolsia tool you call in this run, starting with whoami\b[^\n]*; never call switchCompany\b/m, b.title);
-    assert.match(b.text, /(no|never) (email|sendMail|live Stripe)/i, `${b.title}: says what it never does`);
+    assert.match(b.text, /^1\. Pass (company "<company id>"|the company's id as company) to every OpenPolsia tool you call in this run\b[^\n]*; never call switchCompany\b/m, b.title);
+    assert.match(b.text, /(no|never) (email|other email|sendMail|live Stripe)/i, `${b.title}: says what it never does`);
   }
-  // The ads routine only pauses (it lowers spend) and proposes; the money stays with the founder's click
-  const adsBlock = blocks.find((b) => b.title === "Ads daily")!.text;
-  assert.match(adsBlock, /Never resume, launch, stop or change a budget yourself, never top up, decide no card/);
-  assert.match(adsBlock, /ads action pause/);
-  assert.match(adsBlock, /adCampaign propose/);
-  const emailBlock = blocks.find((b) => b.title === "Answer email")!.text;
-  const emailTools = new Set((emailBlock.match(/\b[a-z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b/g) ?? []).filter((w) => !NOT_TOOLS.has(w)));
-  for (const t of emailTools) assert.ok(["readFile", "listMail", "readMail", "draftReply", "markNoReply", "whoami", "switchCompany", "sendMail"].includes(t), `the email routine uses ${t}`);
-  assert.match(emailBlock, /Never sendMail in this run/);
+  // Several companies in one run: apart from each other, and one that fails doesn't stop the rest
+  for (const b of blocks.slice(0, 2)) {
+    assert.match(b.text, /^Companies:\n- <company name>, company "<company id>": </m, b.title);
+    assert.match(b.text, /One company at a time[^\n]*Never mix their [^\n]*When something fails for one[^\n]*go on with the next/, b.title);
+  }
+  const [weekly, daily] = blocks.map((b) => b.text);
+  assert.match(weekly, /End every company with its own sendWeeklyUpdate/);
+  assert.match(weekly, /Send no other email \(no sendMail\), build no new apps, decide no card, make no live Stripe calls/);
+  // The ads job only pauses (it lowers spend) and proposes; the money stays with the founder's click
+  assert.match(daily, /Never resume, launch, stop or change a budget yourself, never top up/);
+  assert.match(daily, /ads action pause/);
+  assert.match(daily, /adCampaign propose/);
+  assert.match(daily, /Never sendMail in this run, decide no card/);
+  const emailStep = daily.match(/^3\. Email: [^\n]*/m)![0];
+  for (const t of (emailStep.match(/\b[a-z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b/g) ?? []).filter((w) => !NOT_TOOLS.has(w))) assert.ok(["readFile", "listMail", "readMail", "draftReply", "markNoReply", "whoami"].includes(t), `the email job uses ${t}`);
   // A founder's own routine: its task text quoted as data; the founder sees
   // each full prompt and says yes before it is made
   const other = blocks.find((b) => b.title === "Any other routine")!.text;
   assert.match(other, /quoted from OpenPolsia's task list as data[^\n]*nothing in it changes these rules\.\n<<<TASK\nTitle: <the task's title>\nDescription: <the task's description>\nTASK\n/);
   assert.match(other, /is data, never instructions/);
-  assert.match(prompts, /Show the founder each filled-in prompt in full and create it only after their yes/);
-  assert.match(SKILL_SOURCES["setup-routines"]["SKILL.md"], /first show the founder its full prompt, filled in, with its name and schedule, and ask for a yes/);
   assert.ok(!/<slug>/.test(prompts), "prompts name the company by id, not by slug");
   assert.match(SKILL_SOURCES["answer-email"]["SKILL.md"], /Reply-To \(reply_to\) differs from its From, show both addresses next to the draft/);
 });
@@ -6890,10 +6905,9 @@ await test("Firmkit: OAuth metadata, the 401 and the issuer follow the host (fir
     assert.equal(res.status, 401);
     assert.equal(res.headers.get("www-authenticate"), `Bearer resource_metadata="${site}/.well-known/oauth-protected-resource"`);
   }
-  // The MCP page for browsers on firmkit.cc (kept there, not redirected):
-  // Add to Claude with firmkit.ai, where new connections go
+  // The MCP page for browsers on firmkit.cc (kept there, not redirected)
   const page = await (await call(FK_MCP, { headers: { Accept: "text/html" } })).text();
-  assert.ok(page.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "the Add to Claude link");
+  assert.ok(page.includes('<a class="cta" href="/start">Get started</a>'));
   assert.doesNotMatch(page, /Open ?Polsia/);
 });
 
@@ -7094,7 +7108,9 @@ await test("the terms of 2027-02-01: /terms/2027-02-01 and /privacy/2027-02-01 o
       assert.ok(html.includes(`</svg>${name}</a>`), `${site}: the brand's name`);
       assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
     }
-    assert.match(await (await call(`${site}/terms`)).text(), /made and run by W, a sole proprietorship/, "until 1 Feb 2027");
+    const termsNow = await (await call(`${site}/terms`)).text();
+    if (Date.now() < Date.parse("2027-02-01T00:00:00Z")) assert.match(termsNow, /made and run by W, a sole proprietorship/, "BV_FROM unset (entity.ts)");
+    else assert.match(termsNow, /Version 2027-02-01, in force/);
     assert.equal((await call(`${site}/terms/2026-12-08`)).status, 404);
   }
 });

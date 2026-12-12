@@ -1,0 +1,176 @@
+// Every text of the landing page and the start flow (/start) in English:
+// one file per language, all with exactly these keys (scripts/start-test.ts).
+// Plain text, no HTML: {brand}, {ai} and {site} are filled in, and *words*
+// are emphasised. Button and menu names inside Claude, ChatGPT and the
+// other apps are written as the visitor sees them there.
+
+export const en = {
+  landing: {
+    title: "{brand}: AI that runs your company while you sleep",
+    description: "Website, email, payments and customers, from the AI you already use.",
+    h1: "AI that runs your company *while you sleep*",
+    sub: "Website, email, payments and customers, from the AI you already use.",
+    cta: "Get started",
+    signIn: "Sign in",
+    only: "The only tool you need.",
+    language: "Language",
+    english: "These pages are in English:"
+  },
+  start: {
+    choose: "What do you want to do?",
+    chooseNew: "Start a new company",
+    chooseGrow: "Grow my company",
+    idea: "What's your idea?",
+    ideaHint: "One line is enough",
+    build: "Build my idea",
+    or: "or",
+    surprise: "Surprise me",
+    grow: "Which company?",
+    growHint: "Its name or website, and what it does",
+    next: "Continue",
+    empty: "Write one line first.",
+    long: "At most 500 characters.",
+    many: "That's many new companies for one day. Go on tomorrow, or from your dashboard.",
+    back: "Back"
+  },
+  ai: {
+    title: "Which AI do you use?",
+    other: "Other",
+    claude: "Every plan, also Free",
+    chatgpt: "Business, Enterprise or Edu plan",
+    claudeCode: "In your terminal",
+    cursor: "The app on your computer",
+    computer: "On a computer"
+  },
+  connect: {
+    title: "Add {brand} to {ai}",
+    claudeButton: "Add to Claude",
+    claudeSteps: "Then click *Continue*, *Add* and *Connect*, and allow it.",
+    claudePhone: "Use your phone's browser, not the Claude app. It's in the app afterwards.",
+    claudeNote: "Free plan: room for one custom connector. Team and Enterprise: an Owner adds it.",
+    chatgptNeeds: "This needs ChatGPT Business, Enterprise or Edu, and an admin who allows it.",
+    chatgptInstead: "Another plan? Claude's free plan works.",
+    chatgptButton: "Open ChatGPT plugins",
+    chatgptStep1: "Click *+*, then *Add custom MCP server*.",
+    chatgptStep2: "Name: *{brand}*. Authentication: *OAuth*. Server URL:",
+    chatgptStep3: "*I understand and want to continue*, *Create as a plugin*, install it and sign in.",
+    terminal: "Paste this in your terminal. A browser opens: sign in and allow it.",
+    terminalNote: "No login command? Type /mcp in Claude Code.",
+    cursorButton: "Add to Cursor",
+    cursorSteps: "Confirm it in Cursor, then sign in and allow it.",
+    cursorFile: "Button doesn't work? Put this in ~/.cursor/mcp.json",
+    allSteps: "All steps",
+    english: "These steps are in English:",
+    address: "Address",
+    computer: "{ai} connects on a computer. Open this there and sign in:",
+    useClaudeNow: "Use Claude",
+    useClaude: "Use Claude on this phone",
+    copy: "Copy",
+    copied: "Copied",
+    waiting: "Waiting for the connection",
+    stopped: "Not connected yet.",
+    check: "Check again",
+    connected: "Connected",
+    another: "Use another AI"
+  },
+  done: {
+    title: "{ai} is connected",
+    paste: "Now send this to {ai}:",
+    firstNew: "Use {brand} to start my company.",
+    firstGrow: "Use {brand} to grow my company.",
+    ready: "Your new company is ready",
+    newIdea: "Use {brand} to build my company {company} and put its website live.",
+    newSurprise: "Use {brand} to surprise me: pick a business that fits me and build it in my company {company}.",
+    growThis: "Use {brand} to grow my company {company}.",
+    open: "Open {ai}",
+    claudeNote: "Not working? In the chat: *+*, *Connectors*, turn on {brand}.",
+    chatgptNote: "First type @ in the chat and pick {brand}.",
+    dashboard: "Dashboard"
+  },
+  signIn: {
+    title: "Sign in",
+    google: "Sign in with Google",
+    microsoft: "Sign in with Microsoft",
+    or: "or",
+    email: "Sign in with email instead",
+    emailLabel: "Email",
+    send: "Email me a link",
+    trust: "No password. We never see one.",
+    terms: "Terms",
+    privacy: "Privacy",
+    back: "Back",
+    signedInAs: "You're signed in as {email}.",
+    sameBrowser: "Open it in this browser to go on where you are.",
+    badEmail: "That isn't an email address.",
+    microsoftFailed: "Microsoft didn't confirm an email address for that account. Use Google or an email link.",
+    cant: "Can't sign in",
+    cantUse: "{provider} sign-in isn't available right now.",
+    triesTitle: "Too many tries",
+    tries: "Wait a minute, then try again.",
+    emailsTitle: "Too many emails",
+    emails: "Use the newest email, or try again tomorrow.",
+    pausedTitle: "Can't email now",
+    paused: "Sign-in emails are paused until tomorrow. Use Google or Microsoft.",
+    sentTitle: "Check your email",
+    sent: "We emailed {email} how to sign in. A link works {minutes} minutes, once.",
+    expiredTitle: "Link expired",
+    expired: "This sign-in link was used or is too old. Links work {minutes} minutes, once.",
+    useTitle: "Use {provider}",
+    use: "{email} signs in with {provider} here.",
+    confirmTitle: "Sign in?",
+    confirm: "As {email}.",
+    signsOut: "You're signed in as {email}: this signs you out."
+  },
+  // What the dashboard's "Set up routines" hands to the founder's AI: theirs to edit
+  routines: {
+    one: "Set up my {brand} routines to build my business.",
+    many: "Set up my {brand} routines to build my business, for all my businesses."
+  },
+  mail: {
+    subject: "Sign in to {brand}",
+    hi: "Hi,",
+    as: "Sign in as {email}:",
+    use: "{email} signs in with {provider} here, not with an emailed link. Choose {provider} on the sign-in page:",
+    works: "The link works {minutes} minutes, once.",
+    ignore: "Didn't ask for it? Ignore this email."
+  },
+  // "Jan builds it for me" (start-build.ts); "Remove Jan" is a button on the
+  // dashboard, which is in English
+  build: {
+    yes: "Jan builds it for me",
+    note: "Ready within {days} working days. Jan, who makes {brand}, joins your company as a member and can see and change what is in it. Remove Jan any time.",
+    no: "I'll build it with my own AI",
+    full: "Jan's places for today are taken.",
+    own: "Your own AI can build it now.",
+    agree: "By continuing you agree to the {terms} and the {privacy}.",
+    terms: "Terms",
+    privacy: "Privacy policy",
+    joined: "*Jan is building your first version.* You get an email when it's ready, within {days} working days. You can connect your AI now.",
+    onlyNew: "Jan builds only a new account's first company.",
+    missed: "Jan didn't join, and no company was made. Connect your AI now: it builds your first version with you.",
+    first: "Use {brand} to look at my company. Jan is building its website, so don't build one. Help me work out who it is for, what I sell and at what price.",
+    hi: "Hi,",
+    hiName: "Hi {name},",
+    receivedSubject: "Jan is building your first version",
+    received: `You asked us to build the first version of "{company}". What happens now:
+
+- Jan, who makes {brand}, is in your company as a member and can see and change what is in it.
+- Jan builds your website with Claude. You get an email when it's ready, within {days} working days. It only goes live when you say so.
+- You can connect your own AI already: {site}/start
+
+Something it must have? Reply to this email: Jan reads it.
+
+Changed your mind? Click "Remove Jan": {site}/dashboard`,
+    readySubject: "Your first version is ready",
+    ready: `The first version of "{company}" is ready. See it here (sign in first):
+{preview}
+
+To change it or put it live:
+- Connect your own AI and ask it: {site}/start
+- Or reply to this email with what you want, and Jan does it.
+
+Jan is still a member of your company, to help. To end that, click "Remove Jan": {site}/dashboard`
+  }
+};
+
+export type Strings = typeof en;

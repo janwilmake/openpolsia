@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{lang}}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Open Polsia: skip the forest of tools</title>
-  <meta name="description" content="Hosting, a database, email, payments, a domain, analytics: Open Polsia is all of them, already set up, inside Claude." />
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}" />
+  <!--lp:head-->
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
@@ -60,12 +61,8 @@
     .links { display: flex; align-items: center; gap: 24px; font-family: var(--sans); font-size: 15px; }
     .links a { text-decoration: none; color: var(--muted); white-space: nowrap; }
     .links a:hover { color: var(--ink); }
-    .links a.gh { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; line-height: 1; padding: 6px 11px; border: 1px solid var(--rule); border-radius: 999px; }
-    .links a.gh:hover { border-color: var(--muted); }
-    .gh svg { width: 15px; height: 15px; fill: currentColor; }
-    .gh-stars { min-width: 5ch; padding-left: 8px; border-left: 1px solid var(--rule); font-variant-numeric: tabular-nums; visibility: hidden; }
 
-    main.wrap { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-top: clamp(80px, 14vh, 150px); padding-bottom: 40px; }
+    main.wrap { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-top: clamp(56px, 11vh, 130px); padding-bottom: 40px; }
     h1 {
       font-size: clamp(38px, 5.4vw, 66px);
       line-height: 1.1;
@@ -79,14 +76,13 @@
       line-height: 1.5;
       color: var(--muted);
       max-width: 34em;
-      margin-top: 36px;
+      margin-top: 24px;
     }
-    .sub b { color: var(--ink); font-weight: 400; }
 
     .stage {
       position: relative;
       height: clamp(220px, 24vw, 280px);
-      margin: 32px 0 28px;
+      margin: 40px 0 0;
       overflow: hidden;
     }
     .tool {
@@ -161,7 +157,8 @@
       color: var(--muted);
     }
 
-    .act { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+    .act { margin-top: 36px; }
+    a:focus-visible { outline: 3px solid var(--forest); outline-offset: 3px; }
     .cta {
       display: inline-flex;
       align-items: center;
@@ -177,8 +174,6 @@
       transition: transform 0.15s ease;
     }
     .cta:hover { transform: translateY(-1px); }
-    .cta svg { width: 18px; height: 18px; }
-    .hint { font-family: var(--sans); font-size: 14px; color: var(--muted); }
 
     footer {
       font-family: var(--sans);
@@ -193,8 +188,6 @@
 
     @media (max-width: 640px) {
       .links { gap: 18px; }
-      .links a.for { display: none; }
-      .gh-word { display: none; }
       .tool span { width: 42px; height: 42px; border-radius: 11px; }
       .tool svg { width: 22px; height: 22px; }
       .tool.far { display: none; }
@@ -203,9 +196,6 @@
       .brand { font-size: 19px; gap: 8px; white-space: nowrap; }
       .brand svg { width: 22px; height: 22px; }
       .links { gap: 14px; font-size: 14px; }
-      .links a.hide-s { display: none; }
-      .links a.gh { padding: 6px 9px; }
-      .gh-stars { min-width: 4ch; padding-left: 6px; }
     }
     @media (prefers-color-scheme: dark) {
       .tool span { background: #f2f1ec; border-color: transparent; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
@@ -213,42 +203,32 @@
     @media (prefers-reduced-motion: reduce) {
       .tool span { animation: none; }
     }
+    {{langCss}}
   </style>
-  <!--lp:head-->
 </head>
 <body>
   <div class="wrap">
     <nav>
       <a class="brand" href="/"><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</a>
-      <div class="links">
-        <a class="hide-s for" href="/for/smb">For SMBs</a>
-        <a class="hide-s for" href="/for/agencies">For agencies</a>
-        <a class="hide-s" href="/pricing">Pricing</a>
-        <a href="/dashboard">Sign in</a>
-        <a class="gh" href="https://github.com/janwilmake/openpolsia" target="_blank" rel="noopener" aria-label="Open Polsia on GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span class="gh-word">GitHub</span><span class="gh-stars" id="gh-stars">&#9733;</span></a>
-      </div>
+      <div class="links">{{menu}}<a href="/dashboard">{{signIn}}</a></div>
     </nav>
   </div>
 
   <main class="wrap">
-    <h1>Every business starts lost in a <em>forest of tools.</em></h1>
-    <p class="sub">Which host, which database, which email, which payments? Then accounts, keys and bills for each, and wiring them together. <b>Open Polsia is all of it, already set up, inside Claude.</b></p>
+    <h1>{{h1}}</h1>
+    <p class="sub">{{sub}}</p>
+
+    <div class="act"><a class="cta" href="/start">{{cta}}</a></div>
 
     <div class="stage" id="stage" aria-hidden="true">
       <svg class="bin" id="bin" viewBox="0 0 80 96" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="40" cy="93" rx="27" ry="2.6" fill="currentColor" stroke="none" opacity="0.16"/><path d="M14 28 H66 L61.6 85.2 A6 6 0 0 1 55.6 90.8 H24.4 A6 6 0 0 1 18.4 85.2 Z" fill="currentColor" fill-opacity="0.1" stroke-width="3"/><path d="M30 39 V80 M40 39 V80 M50 39 V80" stroke-width="3" opacity="0.55"/><g class="lid"><path d="M31 15 V10.5 A3.5 3.5 0 0 1 34.5 7 H45.5 A3.5 3.5 0 0 1 49 10.5 V15" stroke-width="3"/><rect x="8" y="15" width="64" height="8" rx="4" fill="currentColor" stroke="none"/></g></svg>
-      <div class="one" id="one"><svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia<small>The only tool you need.</small></div>
+      <div class="one" id="one"><svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia<small>{{only}}</small></div>
     </div>
 
-    <div class="act">
-      <a class="cta" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add to Claude</a>
-      <!--lp:cta2-->
-      <span class="hint">Free to start. Then ask Claude in a chat or in the Code tab. <a href="/features">More info</a></span>
-    </div>
-    <!--lp:also-->
   </main>
 
   <div class="wrap">
-    <footer>
+    <footer>{{english}}
       <a href="/pricing">Pricing</a>
       <a href="/docs">Docs</a>
       <a href="/blog">Blog</a>
@@ -265,16 +245,6 @@
       <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>
     </footer>
   </div>
-  <script>
-    // The repo's star count (the worker asks GitHub at most once an hour)
-    fetch("/api/github-stars").then(function (r) { return r.json(); }).then(function (d) {
-      var el = document.getElementById("gh-stars");
-      if (typeof d.stars !== "number") { el.remove(); return; }
-      el.textContent = "★ " + (d.stars > 999 ? (d.stars / 1000).toFixed(1).replace(/\.0$/, "") + "k" : d.stars);
-      el.style.visibility = "visible";
-    }).catch(function () { var el = document.getElementById("gh-stars"); if (el) el.remove(); });
-  </script>
-
   <script>
     (function () {
       // The forest: familiar tools a business usually sets up one by one

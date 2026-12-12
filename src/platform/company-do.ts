@@ -1,4 +1,5 @@
 import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
+import { budgetAlertText } from "./budget-alert";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
@@ -21,7 +22,7 @@ import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecide
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { includedForPrice, usd, usageAppLabel, type CloudAnswer, type UsageStatus } from "./usage";
+import { includedForPrice, usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
@@ -72,10 +73,13 @@ import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
-import { alertOwner } from "./owner-alert";
+import { alertAdmins, alertOwner } from "./owner-alert";
 import { writeMeetNotes } from "../capabilities/meet/meet-notes";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
+
+/** Storage key of a deleted company whose apps' objects are still being wiped. */
+const DESTROYED_KEY = "destroyed";
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
@@ -124,10 +128,21 @@ export class CompanyDO extends DurableObject<Env> {
    *  worker checked the session is in the company (worker.ts). null: no
    *  such app, no preview, or turned off. */
   async appPreviewUrl(name: string): Promise<string | null> {
+    return (await this.appPreview(name))?.url ?? null;
+  }
+  /** ... and the version it shows now (start-build.ts putLive) */
+  async appPreview(name: string): Promise<{ url: string; version: string } | null> {
     await this.ensureInit();
     await this.apps.ownDomains().catch(() => null);
     const app = this.apps.list(await this.storedSlug()).find((a) => a.name === String(name));
-    return app && !app.disabled ? app.previewUrl : null;
+    return app && !app.disabled && app.previewUrl && app.preview ? { url: app.previewUrl, version: app.preview.id } : null;
+  }
+
+  /** New preview addresses for every app: someone who knew the old ones is
+   *  out (start-build.ts removeBuilder). How many changed. */
+  async renewPreviewAddresses(): Promise<number> {
+    await this.ensureInit();
+    return this.hasApps() ? this.apps.rotatePreviewTokens() : 0;
   }
 
   /** The company's apps (see apps.ts). */
@@ -166,6 +181,10 @@ export class CompanyDO extends DurableObject<Env> {
       // once a month each (a stop once per reason)
       onBudget: (kind, status) => {
         this.ctx.waitUntil(this.budgetAlert(kind, status).catch((e) => console.error("budget alert failed", String(e).slice(0, 200))));
+      },
+      // ... or the wallet couldn't be charged: the platform's own problem
+      onUnchecked: (status, dbTrouble) => {
+        this.ctx.waitUntil(this.budgetUnchecked(status, dbTrouble).catch((e) => console.error("budget admin alert failed", String(e).slice(0, 200))));
       },
       // The wallet (wallet.ts): after a draw, auto-recharge or the
       // wallet-low email, in the background (wallet-stripe.ts)
@@ -282,6 +301,13 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.edgeCode(String(app), env === "preview" ? "preview" : "production", String(versionId));
   }
 
+  /** An app empties its cache (ctx.cache.purge, app-cache.ts). */
+  async appCachePurge(app: string, env: AppEnv): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    this.apps.purgeCache(String(app), env === "preview" ? "preview" : "production");
+  }
+
   /** An app's own domain went live (domain-setup.ts): its live pages
    *  offered to search engines there (IndexNow). */
   async appDomainLive(app: string): Promise<number> {
@@ -311,6 +337,18 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
     return this.apps.edgeReport(report);
+  }
+
+  /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
+  async appAiHold(app: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
+    if (!this.hasApps()) return "This company has no apps.";
+    await this.ensureInit();
+    return this.apps.aiHold(String(app), this.envOf(env), String(id), Number(neurons));
+  }
+  async appAiSettle(id: string, neurons: number): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    await this.apps.aiSettle(String(id), Number(neurons));
   }
 
   // --- The AppHosts' door (RPC from app-host.ts): an app's Durable Objects ---
@@ -632,10 +670,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** An object's database size. */
   /** An object is busy: its place among the company's busy objects. */
-  async appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number; free: number } | { error: string }> {
+  async appObjectLease(app: string, env: AppEnv, cls: string, name: string, alarm = false): Promise<{ ok: true; ms: number; free: number } | { error: string; retryMs?: number }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
-    return this.apps.objectLease(String(app), this.envOf(env), String(cls), String(name));
+    return this.apps.objectLease(String(app), this.envOf(env), String(cls), String(name), Date.now(), alarm === true);
   }
 
   async appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void> {
@@ -1438,6 +1476,11 @@ export class CompanyDO extends DurableObject<Env> {
       } catch {}
       return Response.json({ apps });
     }
+    // Deleted already, its apps' objects still being wiped: asked again
+    if (url.pathname === "/destroy" && request.method === "DELETE" && (await this.ctx.storage.get(DESTROYED_KEY))) {
+      await this.keepOnlySweep();
+      return Response.json({ ok: true });
+    }
     await this.ensureInit();
     // Counted visits are written before anything (the admin API, the MCP
     // tools) reads numbers; serving doesn't wait for it
@@ -1469,7 +1512,13 @@ export class CompanyDO extends DurableObject<Env> {
       await deleteAllRepos(sql, this.env.ARTIFACTS);
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
-      await this.ctx.storage.deleteAll();
+      // Its apps' objects are wiped on their own: with more than one
+      // invocation reaches, the list of them stays until the alarm has
+      // done it (wipeDestroyed)
+      if (this.apps.sweepPending()) {
+        await this.keepOnlySweep();
+        await this.wipeDestroyed().catch((e) => console.error("objects not swept", String(e).slice(0, 200)));
+      } else await this.deleteEverything();
       this.repoIndexWritten = undefined;
       return Response.json({ ok: true });
     }
@@ -1833,38 +1882,7 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const resets = new Date(s.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
-    const top = s.apps[0] ? ` Most of it: ${usageAppLabel(s.apps[0].app)} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
-    // Counted with Cloudflare's own numbers, which were higher than ours
-    // (only while it counts: RECONCILE_ENFORCE)
-    const cloud = s.cloudCost !== null && s.cost - s.markup > s.ourCost
-      ? ` This uses Cloudflare's own measurement of your app databases (through ${new Date(s.cloudThrough + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" })}), which came out higher than OpenPolsia's count (${usd(s.ourCost)}).`
-      : "";
-    const w = s.wallet;
-    // What the founder can do next
-    const next = !w || s.stop === "paused"
-      ? `It starts again on ${resets}. In Claude, ask Open Polsia what costs most (appUsage).`
-      : s.stop === "cap"
-        ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: setWalletCap; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
-        : `It starts again on ${resets}, or as soon as you add credit (in Claude: topUpLink, or autoRecharge). Ask Open Polsia what costs most (appUsage).`;
-    const after = !w
-      ? 'At 100% they pause until next month: visitors see a "paused for this month" page.'
-      : w.allowed
-        ? `Above it, your prepaid wallet pays, up to ${usd(w.cap)} a month for this company; without credit they pause: visitors see a "paused for this month" page.`
-        : 'Above it they pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare\'s): visitors see a "paused for this month" page.';
-    const why = {
-      included: `your whole ${usd(s.cap)} budget`,
-      paused: `the ${usd(s.included)} the plan includes, and wallet spending is paused for now (OpenPolsia's check of usage against Cloudflare's own numbers isn't running)`,
-      empty: `the ${usd(s.included)} the plan includes${w && w.used > 0 ? ` and ${usd(w.used)} from your wallet` : ""}, and your wallet has no credit left`,
-      cap: `the ${usd(s.included)} the plan includes and this company's ${usd(w?.cap ?? 0)} monthly wallet cap`
-    }[s.stop || "included"];
-    const [title, line] =
-      kind === "warn"
-        ? [`Your apps used ${Math.round((s.cost / Math.max(s.included, 0.01)) * 100)}% of this month's included amount`, `Your apps cost ${usd(s.cost)} so far this month, of the ${usd(s.included)} your plan includes.${cloud}${top} ${after}`]
-        : [
-            s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : "Your apps are paused: this month's budget is used",
-            `Your apps cost ${usd(s.cost)} this month: ${why}.${cloud}${top} They don't run until then: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`
-          ];
+    const { title, line, next } = budgetAlertText(kind, s);
     try {
       asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
@@ -1877,6 +1895,15 @@ export class CompanyDO extends DurableObject<Env> {
       { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
       `usage-${kind}${s.stop && s.stop !== "included" ? "-" + s.stop : ""}-${companyId}-${s.month}`
     );
+  }
+
+  /** A company's apps stopped because its usage couldn't be charged: an
+   *  email to the admins (no D1 needed), once a month per company. */
+  private async budgetUnchecked(s: UsageStatus, dbTrouble: boolean) {
+    const id = ((await this.ctx.storage.get("companyId")) as string) || "";
+    const why = dbTrouble ? "D1 gave no answer for too long" : "the draw itself fails (see the logs: wallet: draw failed, apps: allowance not drawn)";
+    console.error(JSON.stringify({ budget_unchecked: id, db_trouble: dbTrouble, cost: s.cost, cap: s.cap }));
+    await alertAdmins(this.env, "Budget: a company's apps stopped, its usage couldn't be charged", `<p>Company ${id.replace(/[^\w-]/g, "")}: ${usd(s.cost)} used this month, ${usd(s.cap)} covered; ${why}. They start again with the first draw that works.</p>`);
   }
 
   /** An agent trial nobody claimed yet and that hasn't ended (agent_trial,
@@ -1897,7 +1924,8 @@ export class CompanyDO extends DurableObject<Env> {
   /** The owner has an active trial or paid subscription. */
   /** The apps' included usage (USD) by the owner's plan price (usage.ts
    *  includedForPrice): $50 while the subscription is on the old price or
-   *  the price isn't known, $10 on the $20 price. Never throws. */
+   *  the price isn't known, $10 on the $20 price. Throws when D1 fails (the
+   *  caller keeps what it knew). */
   private async planIncluded(): Promise<number> {
     try {
       const companyId = (await this.ctx.storage.get("companyId")) as string;
@@ -1906,9 +1934,10 @@ export class CompanyDO extends DurableObject<Env> {
         .bind(companyId)
         .first<{ plan_unit_cents: number | null; plan_legacy_until: string | null }>();
       return includedForPrice(row?.plan_unit_cents ?? null, row?.plan_legacy_until ?? null);
-    } catch {
+    } catch (e) {
       // Before migration 0069: every subscription is on the old price
-      return includedForPrice(null);
+      if (/no such (table|column)/i.test(String(e))) return includedForPrice(null);
+      throw e;
     }
   }
 
@@ -2049,7 +2078,45 @@ export class CompanyDO extends DurableObject<Env> {
     if (type === "trash" || type === "schedule") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }
 
+  /** A deleted company with objects still to wipe: everything goes but
+   *  that list (and the id they are found by). */
+  private async keepOnlySweep() {
+    const sql = this.ctx.storage.sql;
+    // First: from here on the alarm finishes it, also after a restart
+    await this.ctx.storage.put(DESTROYED_KEY, true);
+    await this.ctx.storage.setAlarm(Date.now() + 1000);
+    const tables = [...sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'")] as unknown as { name: string }[];
+    for (const { name } of tables) {
+      if (name === "app_object_sweep" || /^(_cf_|sqlite_)/i.test(name)) continue;
+      sql.exec(`DROP TABLE IF EXISTS "${name.replace(/"/g, '""')}"`);
+    }
+    for (;;) {
+      const keys = [...(await this.ctx.storage.list({ limit: 128 })).keys()].filter((k) => k !== "companyId" && k !== DESTROYED_KEY);
+      if (!keys.length) break;
+      await this.ctx.storage.delete(keys);
+    }
+  }
+
+  /** All storage, and the alarm: deleteAll leaves that one (our
+   *  compatibility date), and it would make the tables again. */
+  private async deleteEverything() {
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /** The alarm of a deleted company: the rest of its apps' objects, then
+   *  the list itself. False for every other company. */
+  private async wipeDestroyed(): Promise<boolean> {
+    if (!(await this.ctx.storage.get(DESTROYED_KEY))) return false;
+    await this.apps.sweepObjects();
+    if (this.apps.sweepPending()) return true;
+    await this.deleteEverything();
+    return true;
+  }
+
   async alarm() {
+    // Before ensureInit, which would make a deleted company's tables again
+    if (await this.wipeDestroyed()) return;
     // A fresh instance's ensureInit leaves the cron alarm to this handler
     // (it would set a past one: the cron that is due right now)
     this.inAlarm = true;
@@ -2111,6 +2178,8 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)
     this.ctx.waitUntil(this.apps.stopObjects());
+    // Deleted apps' objects still to stop or wipe (in batches too)
+    this.ctx.waitUntil(this.apps.sweepObjects().catch((e) => console.error("objects not swept", String(e).slice(0, 200))));
     // A newsletter being sent: its next batch, and the alarm for the one after
     if (this.hasApps()) {
       try {

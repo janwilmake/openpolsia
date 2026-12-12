@@ -11,10 +11,11 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
-import type { AppEnv } from "./app-serve";
+import { APP_LIMITS, cpuPart, stoppedText, type AppEnv, type SandboxCpu } from "./app-serve";
+import { appEdge } from "./app-edge";
 import { usageBuffer, companySink } from "../../platform/usage";
 
-export interface AppTailProps {
+export interface AppTailProps extends SandboxCpu {
   companyId: string;
   app: string;
   env: AppEnv;
@@ -34,6 +35,18 @@ export function cpuOfTraces(events: unknown): { cpuMs: number; invocations: numb
   return { cpuMs, invocations };
 }
 
+/** Runs Cloudflare stopped at a limit after their answer had begun: the
+ *  visitor's page was cut off, and the app's log has nothing about it yet
+ *  (one stopped before that failed its fetch: app-edge.ts logs it). */
+export function cutOffs(events: unknown): { why: "cpu" | "memory"; cpuTime: number }[] {
+  const out: { why: "cpu" | "memory"; cpuTime: number }[] = [];
+  for (const e of Array.isArray(events) ? events : []) {
+    const why = e?.outcome === "exceededCpu" ? "cpu" : e?.outcome === "exceededMemory" ? "memory" : null;
+    if (why && !e.durableObjectId && e.event?.response) out.push({ why, cpuTime: Number(e.cpuTime) || 0 });
+  }
+  return out;
+}
+
 export class AppTail extends WorkerEntrypoint<Env, AppTailProps> {
   async tail(events: unknown[]): Promise<void> {
     const p = (this.ctx.props || {}) as Partial<AppTailProps>;
@@ -44,5 +57,11 @@ export class AppTail extends WorkerEntrypoint<Env, AppTailProps> {
     // The app's real CPU, and this tail's own invocation (a billed request)
     usageBuffer.add(companySink(this.env), p.companyId, String(p.app || ""), "cpu_ms", cpuMs, wait);
     usageBuffer.add(companySink(this.env), p.companyId, String(p.app || ""), "requests", 1, wait);
+    for (const { why, cpuTime } of cutOffs(events)) {
+      // Stopped before its own limit: it ran with the default (runCpu)
+      const cpu: SandboxCpu = { ...cpuPart(p), ...(p.cpuMs && cpuTime < p.cpuMs && p.cpuMs > APP_LIMITS.cpuMs ? { cut: true as const } : {}) };
+      const sent = appEdge.cutOff(this.env, { companyId: p.companyId, app: String(p.app || ""), env: p.env === "preview" ? "preview" : "production" }, stoppedText(why, cpu));
+      if (sent) wait(sent);
+    }
   }
 }

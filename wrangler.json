@@ -64,7 +64,9 @@
     { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files-dev" }],
-  "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1002", "simple": { "limit": 5000, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1006", "simple": { "limit": 5, "period": 60 } }],
+  "cache": { "enabled": false, "cross_version_cache": true },
+  "exports": { "AppFront": { "type": "worker", "cache": { "enabled": true } } },
+  "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1002", "simple": { "limit": 5000, "period": 10 } }, { "name": "APP_CPU_RATE", "namespace_id": "1010", "simple": { "limit": 100, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1006", "simple": { "limit": 5, "period": 60 } }, { "name": "FILES_RATE", "namespace_id": "1008", "simple": { "limit": 500, "period": 10 } }],
 
   "env": {
     "prod": {
@@ -76,13 +78,17 @@
         "DISPUTE_FEE_RETURNS_FROM": "",
         "FEE_TIERS_FROM": "2026-12",
         "FEE_FLAT_FROM": "",
+        "SHARED_STRIPE": "a9a1bea4-e561-4f4c-a19e-f990279b5774",
+        "JAN_BUILDS_PER_DAY": "0",
         "USAGE_MARKUP_FROM": "",
         "STORAGE_BILLING_FROM": "",
         "PRICING_V3_BILLING_FROM": "",
+        "BV_FROM": "",
         "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",
         "RECONCILE_OK": "true",
         "RECONCILE_ENFORCE": "false",
+        "RESEND_DOMAIN_LIMIT": "110",
         "AI_GATEWAY_ID": "firmkit-apps",
         "AI_GATEWAY_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
         "CF_REGISTRAR_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
@@ -92,6 +98,8 @@
         "ADS_SHARED_ACCOUNT_COMPANY": "d80881c8-ef25-4d74-8513-aed68df725d4",
         "TWILIO_PRIMARY_PROFILE_SID": "BU6a1fedf2e348e7945a7dcb808be98f18"
       },
+      "cache": { "enabled": false, "cross_version_cache": true },
+      "exports": { "AppFront": { "type": "worker", "cache": { "enabled": true } } },
       "triggers": {
         "crons": ["0 7 * * *", "15 * * * *", "*/15 * * * *", "40 5 * * *"]
       },
@@ -105,7 +113,7 @@
         { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" }
       ],
       "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files" }],
-      "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1001", "simple": { "limit": 5000, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1003", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1005", "simple": { "limit": 5, "period": 60 } }],
+      "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1001", "simple": { "limit": 5000, "period": 10 } }, { "name": "APP_CPU_RATE", "namespace_id": "1009", "simple": { "limit": 100, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1003", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1005", "simple": { "limit": 5, "period": 60 } }, { "name": "FILES_RATE", "namespace_id": "1007", "simple": { "limit": 500, "period": 10 } }],
       "d1_databases": [
         {
           "binding": "DB",

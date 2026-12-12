@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeCompany } from "./app-fakes";
-import { RUNTIME_VERSION, WRAPPER_MODULE, RUNTIME_MODULE, KV_CLASS, QUEUE_CLASS, wrapperSource, runtimeModuleSource, type WrapperOptions } from "../src/capabilities/hosting/app-runtime";
+import { RUNTIME_VERSION, WRAPPER_MODULE, RUNTIME_MODULE, KV_CLASS, QUEUE_CLASS, CACHES_MODULE, wrapperSource, runtimeModuleSource, cachesModuleSource, type WrapperOptions } from "../src/capabilities/hosting/app-runtime";
 import { BASELINE_RUNTIME, FROZEN, FROZEN_SHA256, RUNTIMES, runtimeFor, runtimeOrder, type RuntimeBuild, type RuntimeRegistry } from "../src/capabilities/hosting/runtimes/index";
 
 let passed = 0;
@@ -67,6 +67,7 @@ const OPTION_CASES: WrapperOptions[] = [
     queues: { producers: { JOBS: { queue: "jobs", delay: 30 }, LOG: { queue: "x" } }, consumers: { jobs: { batchSize: 3, timeout: 2, retries: 2, dlq: "jobs-dlq" } } }
   }
 ];
+OPTION_CASES.push({ soft: 5, hard: 6, classes: [], appClass: false, caches: true, cache: true }, { soft: 5, hard: 6, classes: ["App"], appClass: true, caches: true });
 const FILE_CASES: Record<string, string>[] = [{}, { "index.html": "<h1>Hi \"there\" ${x} `y`</h1>", "style.css": "a{}", "data/x.json": '{"a":1}' }];
 
 await test("RUNTIME_VERSION is frozen, and app-runtime.ts builds exactly its frozen file (else: bump RUNTIME_VERSION and npm run runtime:freeze)", () => {
@@ -80,6 +81,7 @@ await test("RUNTIME_VERSION is frozen, and app-runtime.ts builds exactly its fro
     );
   }
   for (const f of FILE_CASES) assert.equal(runtimeModuleSource(f), frozen.runtimeModuleSource(f), `app-runtime.ts changed the helper module (${RUNTIME_MODULE}) but RUNTIME_VERSION is still ${RUNTIME_VERSION}: bump it and run npm run runtime:freeze`);
+  assert.equal(cachesModuleSource(), frozen.cachesModuleSource?.(), `app-runtime.ts changed the app's caches (${CACHES_MODULE}) but RUNTIME_VERSION is still ${RUNTIME_VERSION}: bump it and run npm run runtime:freeze`);
 });
 
 await test("runtimeFor: its own runtime; NULL is the baseline; an insecure or retired one runs on the current, saying why", () => {

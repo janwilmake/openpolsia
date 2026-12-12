@@ -1,4 +1,5 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
+import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
@@ -38,6 +39,7 @@ import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-rou
 import { checkRenewalPrices, domainSalesTick, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
+import { REACH_PATH, reachAnswer } from "./capabilities/domains/domain-reach";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
 import { catchallTarget, catchallTick } from "./capabilities/domains/domain-catchall";
 import { dnsMoveTick } from "./capabilities/domains/domain-dns-move";
@@ -59,6 +61,7 @@ import {
   refreshAccount,
   getAccount
 } from "./capabilities/payments/stripe-connect";
+import { giveOwnAccounts, settleSharedLinks } from "./capabilities/payments/stripe-owner";
 import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
 import { renderPricePage } from "./platform/pages/price-pages";
@@ -71,14 +74,15 @@ import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload"
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
-import { pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
+import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
+import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
-import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink } from "./mcp/mcp-members";
-import { companyWithRole, roleOf } from "./platform/members";
+import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
+import { REMOVE_BUILDER_PATH, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleDeleteUnlockLink, pruneDeleteUnlocks, UNLOCK_LINK_PATH } from "./platform/delete-unlock";
@@ -114,10 +118,13 @@ import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
-import { landingHTML } from "./platform/pages/landing";
+import { landingServer } from "./platform/pages/landing";
+import { landingLangOf, langOf, langSwitch } from "./platform/strings";
+import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
+import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
-/** The landing page with its shared parts (pages/landing.ts), once */
-const LANDING_HTML = landingHTML(mcpPageHTML);
+/** The landing page with its shared parts, per language (pages/landing.ts) */
+const landingPage = landingServer(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
@@ -129,6 +136,10 @@ export { CompanyDO } from "./platform/company-do";
 export { AppGateway } from "./capabilities/hosting/apps";
 // env.FILES of worker apps (their own folder in R2, via ctx.exports)
 export { AppFiles } from "./capabilities/hosting/app-files";
+// caches (the Cache API) of worker apps (app-cache.ts), and the cache in
+// front of apps with cache.enabled (app-front.ts; wrangler.json "exports")
+export { AppCache } from "./capabilities/hosting/app-cache";
+export { AppFront } from "./capabilities/hosting/app-front";
 // env.ASSETS of worker apps with a wrangler assets binding (app-assets.ts)
 export { AppAssets } from "./capabilities/hosting/app-assets";
 // env.AI (Workers AI) and env.BROWSER (Browser Rendering) of worker apps
@@ -173,14 +184,15 @@ export type { Env } from "./platform/types";
  * and the Delete button of an account's deletion link (/account/,
  * account-routes.ts); and the menu's Sign out (/sign-out, account-nav.ts);
  * and the sign-in page's buttons and email form and its emailed link's
- * button (/sign-in, /sign-in/link, sign-in.ts);
+ * button (/sign-in, /sign-in/link, sign-in.ts); and the start flow's
+ * forms (/start, start-flow.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -367,6 +379,8 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
+      // "Jan builds it for me": a reminder on the day one is due (start-build.ts)
+      ctx.waitUntil(remindJan(env).catch((e) => console.log("start build reminders failed", String(e).slice(0, 120))));
       // Old daily counters (caps.ts)
       ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
       // Account exports and deletion links past their time (account.ts)
@@ -452,6 +466,15 @@ const worker = {
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
+      // ... and payment links on a founder's own account that should be off (stripe-owner.ts)
+      // ... those of a company whose own account is ready moved to it, and then the invites that waited (mcp-members.ts)
+      ctx.waitUntil(
+        settleSharedLinks(env)
+          .catch((e) => console.log("stripe shared links not settled", String(e).slice(0, 120)))
+          .then(() => giveOwnAccounts(env))
+          .then(() => sendHeldInvites(env))
+          .catch((e) => console.log("stripe links not moved, or invites not sent", String(e).slice(0, 120)))
+      );
       // ... and the Connect webhook endpoints, checked at Stripe hourly
       ctx.waitUntil(checkConnectWebhooks(env).catch((e) => console.log("stripe webhook check failed", String(e).slice(0, 120))));
       // ... and new accounts whose status may be behind Stripe
@@ -557,10 +580,16 @@ const worker = {
       return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300" } });
     }
 
+    // --- "Does this hostname reach us?" (domain-reach.ts), before any redirect ---
+    if (url.pathname.startsWith(REACH_PATH)) {
+      const answer = await reachAnswer(request, env, hostname);
+      if (answer) return answer;
+    }
+
     // --- Company websites and apps (subdomain, app hosts, custom domains):
     // static apps and worker apps without a database are answered here,
     // apps with a database by the company DO (app-edge.ts) ---
-    const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname));
+    const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname), { request, waitUntil: (p) => ctx.waitUntil(p) });
     if (target instanceof Response) return target;
     if (target) return appEdge.serve(request, env, ctx, target);
     // Any other name on openpolsia.app (a.b.openpolsia.app, ...): never
@@ -641,6 +670,11 @@ const worker = {
     const signInRes = await handleSignIn(request, env, ctx, url, auth);
     if (signInRes) return signInRes;
 
+    // --- "Get started": what to do, sign in, which AI, connected
+    // (start-flow.ts; its POSTs same-origin only, above) ---
+    const startRes = await handleStart(request, env, ctx, url, auth);
+    if (startRes) return startRes;
+
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)
     if (url.pathname.startsWith(SECRET_LINK_PATH)) return handleMcpSecretLink(request, env, ctx, url, auth);
@@ -689,7 +723,7 @@ const worker = {
       const resolve: ResolveAppHost = (to) => {
         const host = to.hostname.toLowerCase().replace(/\.$/, "");
         if (onPlatformDomain(host) || isSitesApex(host)) return Promise.resolve(null);
-        return appEdge.target(host, () => resolveCompanyHost(new Request(to.toString()), env, host));
+        return appEdge.target(host, () => resolveCompanyHost(new Request(to.toString()), env, host), { request, waitUntil: (p) => ctx.waitUntil(p) });
       };
       return appAuthStart ? handleAppAuthStart(request, env, url, resolve) : handleAppAuthCallback(request, env, url, resolve);
     }
@@ -856,6 +890,16 @@ const worker = {
       return "error" in out ? Response.json({ error: out.error }, { status: out.status }) : Response.json(out);
     }
 
+    // --- "Remove Jan" on the dashboard (start-build.ts): the owner, same-origin ---
+    if (url.pathname === REMOVE_BUILDER_PATH && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return signInRedirect(request, "/dashboard");
+      const company = String((await request.formData().catch(() => null))?.get("company") || "");
+      const jan = await removeBuilder(env, session.user, company);
+      if (jan) ctx.waitUntil(disconnectTheirAccounts(env, company, jan).catch(() => 0));
+      return new Response(null, { status: 303, headers: { Location: "/dashboard" } });
+    }
+
     // --- Billing: Stripe's portal (the old dashboard's Billing link;
     // subscribing goes through the billing tool over MCP) ---
     if (url.pathname.startsWith("/api/billing")) {
@@ -934,7 +978,14 @@ const worker = {
             : null;
         return html(companyPageHTML({ ...page, company, secrets }));
       }
-      return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id, page.brand.siteDomain) }));
+      const [companies, clients] = await Promise.all([
+        accountOverview(env.DB, session.user.id, page.brand.siteDomain),
+        connectedClients(env.DB, session.user.id).catch((e) => {
+          console.error("connected clients not read", String(e).slice(0, 120));
+          return null;
+        })
+      ]);
+      return html(dashboardHTML({ ...page, companies, ...(clients ? { routines: { clients, lang: langOf(request), phone: isPhone(request) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same
@@ -942,7 +993,9 @@ const worker = {
     // nobody out ---
     if (url.pathname === SIGN_OUT_PATH) {
       if (request.method !== "POST") return Response.redirect(url.origin + "/dashboard", 302);
-      return signOutResponse(auth, request, url.origin + "/");
+      const out = await signOutResponse(auth, request, url.origin + "/");
+      for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);
+      return out;
     }
 
     // --- The account page (pages/account-pages.ts): Export my data and
@@ -994,10 +1047,18 @@ const worker = {
       }));
     }
 
-    // --- Static pages ("/" is the page that says how to add OpenPolsia to
-    // Claude, also at /mcp for browsers: mcp.ts) ---
+    // --- Static pages ("/" is the landing page, also at /mcp for browsers:
+    // mcp.ts) ---
+    // The landing page: English at /, each language at its own address
+    // (strings/index.ts). A first visit remembers where it came from.
+    if (landingLangOf(url.pathname)) {
+      const lang = landingLang(request, url);
+      const switched = langSwitch(request, url);
+      if (switched) return switched;
+      countLanding(request, env, ctx, url, lang);
+      return withFirstTouch(request, url, landingPage(request, url, lang));
+    }
     const staticPages: Record<string, string> = {
-      "/": LANDING_HTML,
       // From a scheduled version's date, its text (terms-versions.ts)
       "/terms": legalPageAt("terms"),
       "/privacy": legalPageAt("privacy"),
@@ -1065,7 +1126,20 @@ const worker = {
 };
 // The handler in-process, for our own pages read from inside the worker (self-fetch.ts: the ads' landing page check)
 setSelfHandler((request, env, ctx) => worker.fetch(request, env, ctx));
-export default worker;
+export default {
+  ...worker,
+  // The database in trouble: a 503 instead of Cloudflare's error 1101
+  // (db-retry.ts). Any other error is a bug and stays one
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    try {
+      return await worker.fetch(request, env, ctx);
+    } catch (e) {
+      if (!isDbTrouble(e)) throw e;
+      console.error("database trouble: answered 503", new URL(request.url).pathname.slice(0, 100), String(e).slice(0, 200));
+      return dbTroubleResponse(request);
+    }
+  }
+};
 
 /** GET /mcp from a browser (mcp.ts mcpPageWanted): signed in, the
  *  founder's connected agents with Revoke (pages/account-pages.ts); signed

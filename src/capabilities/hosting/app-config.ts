@@ -30,6 +30,15 @@
 //   the queue, a Durable Object of the app per queue (app-runtime.ts
 //   QUEUE_STORE_JS), which delivers batches to the app's own queue handler
 //   (research/queues.md). Producer and consumer are in the same app.
+// - cache {enabled, cross_version_cache}: Cloudflare's Workers Cache in front
+//   of the app (app-front.ts). The same key in openpolsia.json.
+//
+// - limits {cpu_ms}: CPU time per request (app-serve.ts APP_LIMITS,
+//   APP_CPU_MAX_MS). More than the default only for companies that have
+//   paid (apps.ts cpuOf). The same key in openpolsia.json.
+//
+// "jurisdiction" on a D1 database or R2 bucket is refused (NO_JURISDICTION):
+// nothing here is pinned to a region yet (research/eu-storage.md).
 //
 // The result is stored with the version (app_version.config): a version
 // deployed before this existed has none and is served as before. Other
@@ -41,6 +50,7 @@ import { parseJsonc } from "./app-build";
 import type { AssetsSetting, NotFoundHandling } from "./app-assets";
 import { wranglerCrons, type CronSpec } from "./app-crons";
 import { QUEUE_LIMITS } from "./app-runtime";
+import { APP_CPU_MAX_MS, APP_LIMITS } from "./app-serve";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
@@ -69,6 +79,15 @@ export interface AppConfig {
   /** Queues: producers (env name -> queue) and consumers (queue -> settings);
    *  one Durable Object of class QUEUE_CLASS per queue */
   queues?: QueuesConfig;
+  /** cache.enabled: the cache in front of the app (app-front.ts);
+   *  crossVersion: cross_version_cache, a deploy keeps what is cached */
+  cache?: { crossVersion?: true };
+  /** limits.cpu_ms: CPU time per request, at most APP_CPU_MAX_MS */
+  cpuMs?: number;
+  /** Deployed with "ai" since its libraries' keys exist (app-ai-api.ts): it
+   *  gets them. A version from before doesn't, until it is deployed again:
+   *  code that uses OpenAI when it finds a key would change by itself */
+  aiKeys?: true;
 }
 
 /** A queue producer binding: the queue, and its delivery_delay (seconds) */
@@ -231,6 +250,28 @@ export function parseAssets(raw: unknown, file: string): AssetsSetting | { error
   return out;
 }
 
+/** "cache" of a wrangler config or openpolsia.json: undefined when off. */
+export function parseCache(raw: unknown, file: string): { value?: AppConfig["cache"] } | { error: string } {
+  const bad = (v: unknown) => v !== undefined && typeof v !== "boolean";
+  if (!isPlainObject(raw) || bad(raw.enabled) || bad(raw.cross_version_cache)) return { error: `"cache" in ${file} is a table like "cache": {"enabled": true} (and "cross_version_cache": true to keep what is cached over a deploy).` };
+  if (!raw.enabled) return {};
+  return { value: raw.cross_version_cache ? { crossVersion: true } : {} };
+}
+
+/** "limits" of a wrangler config or openpolsia.json: its cpu_ms (undefined
+ *  when not set). subrequests is the platform's own (APP_LIMITS). A value
+ *  that can't be used is left out, and said: it never stops a deploy. So is
+ *  one under the default: it counted for nothing before, and an app that
+ *  runs fine could start to fail. */
+export function parseLimits(raw: unknown, file: string): { value?: number; notes: string[] } {
+  const ms = isPlainObject(raw) ? raw.cpu_ms : null;
+  if (ms === undefined) return { notes: [] };
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1) return { notes: [`"limits" in ${file} isn't used: it is a table like "limits": {"cpu_ms": 5000} (milliseconds of CPU time per request, up to ${APP_CPU_MAX_MS}).`] };
+  if (ms < APP_LIMITS.cpuMs) return { notes: [`limits.cpu_ms in ${file} is ${ms}: that isn't used, under ${APP_LIMITS.cpuMs} (what every app has) it can't be set here.`] };
+  if (ms > APP_CPU_MAX_MS) return { value: APP_CPU_MAX_MS, notes: [`limits.cpu_ms in ${file} is ${ms}: ${APP_CPU_MAX_MS} is the most here, so that is used.`] };
+  return { value: ms, notes: [] };
+}
+
 /** Durable Object bindings: wrangler's [{name, class_name}] or
  *  openpolsia.json's {"NAME": "Class"}. */
 export function parseObjects(raw: unknown, file: string, wrangler: boolean): { value: Record<string, string> } | { error: string } {
@@ -294,6 +335,16 @@ export function parseKv(raw: unknown, file: string, wrangler: boolean): { value:
   return { value: out };
 }
 
+/** Why a "jurisdiction" is refused: ignoring it would store data where the
+ *  app asked not to. Said of D1 and R2 here, of Durable Objects by the
+ *  runtime (app-runtime.ts __noJurisdiction). */
+const NO_JURISDICTION = "OpenPolsia can't keep data in one region yet, so it would be stored without that guarantee. Remove it only if the founder accepts that; otherwise keep this app where it is.";
+function jurisdictionError(b: unknown, what: string, file: string): string | null {
+  const j = isPlainObject(b) ? b.jurisdiction : undefined;
+  if (j === undefined || j === null || j === "") return null;
+  return `The ${what} ${String((b as Record<string, unknown>).binding).slice(0, 64)} in ${file} asks for jurisdiction ${JSON.stringify(j).slice(0, 40)}. ${NO_JURISDICTION}`;
+}
+
 /** D1 databases: wrangler's [{binding, database_name, database_id}] or
  *  openpolsia.json's ["DB"]. The database's name and id are Cloudflare's:
  *  here a binding is its own database (one per app environment). */
@@ -304,6 +355,8 @@ export function parseD1(raw: unknown, file: string, wrangler: boolean): { value:
   for (const b of raw) {
     const name = wrangler ? (isPlainObject(b) ? b.binding : undefined) : b;
     if (typeof name !== "string" || !BINDING_NAME.test(name)) return { error: `A D1 database in ${file} needs a binding name for env (a letter, then letters, digits and _), like ${example}.` };
+    const pinned = jurisdictionError(b, "D1 database", file);
+    if (pinned) return { error: pinned };
     if (!out.includes(name)) out.push(name);
   }
   if (out.length > MAX_D1_DATABASES) return { error: `${file} binds ${out.length} D1 databases; at most ${MAX_D1_DATABASES} per app.` };
@@ -317,6 +370,8 @@ export function parseR2(raw: unknown, file: string): { value: Record<string, str
   const out: Record<string, string> = {};
   for (const b of raw) {
     if (!isPlainObject(b) || typeof b.binding !== "string" || !ENV_NAME.test(b.binding)) return { error: `An R2 bucket in ${file} needs a binding name for env, like ${example}.` };
+    const pinned = jurisdictionError(b, "R2 bucket", file);
+    if (pinned) return { error: pinned };
     const bucket = typeof b.bucket_name === "string" && b.bucket_name ? b.bucket_name : b.binding.toLowerCase().replace(/_/g, "-");
     if (!BUCKET_NAME.test(bucket)) return { error: `The R2 bucket ${b.binding} in ${file}: "${bucket}" isn't a bucket name (3-63 lowercase letters, digits and -).` };
     out[b.binding] = bucket;
@@ -426,6 +481,12 @@ export function hasQueueHandler(files: { path: string; content: string }[]): boo
   return files.some((f) => /\.m?[jt]sx?$/i.test(f.path) && /(?<![.\w$])queue\s*(\(|:|=[^=>]|,|\})/.test(f.content));
 }
 
+/** Whether the code calls jurisdiction() on something: a static look, for
+ *  deployApp's note (a library can have the call without using it). */
+export function callsJurisdiction(files: { path: string; content: string }[]): boolean {
+  return files.some((f) => /\.m?[jt]sx?$/i.test(f.path) && /\.jurisdiction\s*\(/.test(f.content));
+}
+
 /** A dotted key of an object ("queues.producers"). */
 function at(o: Record<string, any>, key: string): unknown {
   return key.split(".").reduce<any>((v, k) => (v && typeof v === "object" ? v[k] : undefined), o);
@@ -462,6 +523,16 @@ export function appConfigOf(
       const o = parseObjects(dob, w.file, true);
       if ("error" in o) return o;
       if (Object.keys(o.value).length) config.objects = o.value;
+    }
+    if (d.cache !== undefined) {
+      const c = parseCache(d.cache, w.file);
+      if ("error" in c) return c;
+      if (c.value) config.cache = c.value;
+    }
+    if (d.limits !== undefined) {
+      const l = parseLimits(d.limits, w.file);
+      if (l.value) config.cpuMs = l.value;
+      notes.push(...l.notes);
     }
     if (d.vars !== undefined) {
       const v = parseVars(d.vars, w.file);
@@ -513,6 +584,17 @@ export function appConfigOf(
       const o = parseObjects(settings.objects, sf, false);
       if ("error" in o) return o;
       config.objects = { ...config.objects, ...o.value };
+    }
+    if (settings.cache !== undefined) {
+      const c = parseCache(settings.cache, sf);
+      if ("error" in c) return c;
+      if (c.value) config.cache = c.value;
+      else delete config.cache;
+    }
+    if (settings.limits !== undefined) {
+      const l = parseLimits(settings.limits, sf);
+      if (l.value) config.cpuMs = l.value;
+      notes.push(...l.notes);
     }
     if (settings.vars !== undefined) {
       const v = parseVars(settings.vars, sf);
