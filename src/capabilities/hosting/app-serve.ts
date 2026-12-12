@@ -24,6 +24,7 @@ import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } fro
 import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
 import { FAVICON_SVG } from "../../platform/brand";
 import type { AppFrontProps } from "./app-front";
+import { payLifts } from "../../platform/paid-limits";
 import { findAsset, notFoundAsset, isNavigation, workerFirst, type AssetsBinding, type AppAssetsProps, type AssetsSetting } from "./app-assets";
 
 export type AppEnv = "preview" | "production";
@@ -42,6 +43,52 @@ export const APP_COMPAT_DATE = "2026-11-01";
  *  (AppTail, app-tail.ts), and this limit bounds what one request can cost
  *  before that charge arrives. */
 export const APP_LIMITS = { cpuMs: 1_000, subRequests: 1_000 } as const;
+
+/** The most CPU per request an app's own "limits": {"cpu_ms"} (wrangler.json,
+ *  app-config.ts) can ask for, for companies that have paid (paid-limits.ts).
+ *  What it can cost before the budget stop: the CPU is known when the run
+ *  ends (10 s; Cloudflare stops a run late, measured at up to 3.5 times a
+ *  1 s limit, so up to the 30 s of the plan), then 2 s in AppTail's buffer
+ *  and 2 s to the edge's next record check. At the burst limit
+ *  (APP_RATE_LIMIT: 500 a second per company and location) that is $0.10 to
+ *  $0.30 a second per location, so $1.50 to $10 past the budget per
+ *  location; one isolate runs one request's code at a time, $0.00002 a
+ *  second. env.FILES writes could already cost as much per second. */
+export const APP_CPU_MAX_MS = 10_000;
+
+/** An app version's CPU limit where it isn't APP_LIMITS.cpuMs: what it
+ *  asked for and gets, or (cpuWaits) that it asked for more and the company
+ *  hasn't paid yet. Part of the sandbox id, like the plan. */
+export interface SandboxCpu {
+  cpuMs?: number;
+  cpuWaits?: true;
+}
+export const cpuPart = (c: SandboxCpu): SandboxCpu => ({ ...(c.cpuMs ? { cpuMs: c.cpuMs } : {}), ...(c.cpuWaits ? { cpuWaits: true as const } : {}) });
+
+/** The limits one run gets. Both the sandbox's code and getEntrypoint take
+ *  them, and Cloudflare uses the lower of the two: always pass both. */
+export const appLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number } => ({ ...APP_LIMITS, ...(c?.cpuMs ? { cpuMs: Math.min(c.cpuMs, APP_CPU_MAX_MS) } : {}) });
+
+/** Why Cloudflare stopped a run, in plain words for the app's log. */
+export function stoppedText(why: "cpu" | "memory", c: SandboxCpu = {}): string {
+  if (why === "memory") return "Stopped by the memory limit: the app used more than 128 MB. This limit can't be raised: read large files as a stream, a part at a time.";
+  const { cpuMs } = appLimits(c);
+  const what = `Stopped by the CPU limit: this run used more than ${cpuMs.toLocaleString("en-US")} ms of CPU time. `;
+  if (cpuMs >= APP_CPU_MAX_MS) return what + "That is the most an app can have: do less per request, or split the work (a queue).";
+  if (c.cpuWaits) return what + `wrangler.json's "limits" asks for more, which isn't on for this company yet.${payLifts()}`;
+  return what + `"limits": {"cpu_ms": ${Math.min(Math.max(cpuMs * 2, 5_000), APP_CPU_MAX_MS)}} in wrangler.json raises it (up to ${APP_CPU_MAX_MS}) with the next deploy.`;
+}
+
+/** An error Cloudflare stopped a run with, said in plain words (its own
+ *  text and stack below it: where it was); any other error as it is. */
+export function plainStop(e: unknown, c?: SandboxCpu): unknown {
+  const own = String((e as Error)?.message || e);
+  const why = /exceeded (its )?CPU time limit/i.test(own) ? "cpu" : /exceeded (its )?memory limit/i.test(own) ? "memory" : null;
+  if (!why) return e;
+  const out = new Error(stoppedText(why, c));
+  out.stack = `${out.message}\n${String((e as Error)?.stack || own)}`;
+  return out;
+}
 
 /** Per company per day (UTC), all apps together. App requests are counted
  *  in the company DO: at the edge in batches (a few seconds late, see
@@ -266,7 +313,7 @@ export interface SandboxExports {
   /** env.MEET (meet.ts) */
   AppMeet?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   /** The tail of stateless sandboxes: their real CPU (app-tail.ts) */
-  AppTail?: (opts: { props: { companyId: string; app: string; env: AppEnv } }) => Fetcher;
+  AppTail?: (opts: { props: { companyId: string; app: string; env: AppEnv } & SandboxCpu }) => Fetcher;
   /** The app's caches (app-cache.ts) */
   AppCache?: (opts: { props: { companyId: string; app: string; env: AppEnv } }) => Fetcher;
   /** The cache in front of an app (app-front.ts) */
@@ -329,7 +376,7 @@ export function hostName(h: Pick<HostRef, "companyId" | "key" | "env">, cls: str
 /** What a caller tells an AppHost with each request (header HOST_SPEC_HEADER
  *  or the op RPC): which object it is, which sandbox to run and the plan.
  *  Only OpenPolsia's code holds the APP_HOST binding. */
-export interface HostSpec extends HostRef {
+export interface HostSpec extends HostRef, SandboxCpu {
   cls: string;
   name: string;
   versionId: string;
@@ -370,7 +417,7 @@ export function sandboxBindings(
   hasFiles: boolean,
   p: { companyId: string; app: string; env: AppEnv; tier: Tier },
   objects?: ObjectsProps,
-  opts: { tail?: boolean } = {}
+  opts: { tail?: boolean; cpu?: SandboxCpu } = {}
 ): SandboxBindings {
   if (!exports?.AppGateway) console.error("apps: AppGateway not in ctx.exports; app runs without network");
   const gateway = exports?.AppGateway ? exports.AppGateway({ props: { companyId: p.companyId, app: p.app, tier: p.tier, env: p.env } }) : null;
@@ -378,7 +425,7 @@ export function sandboxBindings(
   // The app's Durable Objects: the wrapper turns this into env.OBJECTS
   if (objects && objects.classes.length && exports?.AppObjects) files.__OBJECTS = exports.AppObjects({ props: objects });
   // A stateless sandbox's real CPU, from its traces (app-tail.ts)
-  const tails = opts.tail && exports?.AppTail ? [exports.AppTail({ props: { companyId: p.companyId, app: p.app, env: p.env } })] : undefined;
+  const tails = opts.tail && exports?.AppTail ? [exports.AppTail({ props: { companyId: p.companyId, app: p.app, env: p.env, ...cpuPart(opts.cpu || {}) } })] : undefined;
   // env.AI, env.BROWSER and env.MEET: made here, given only to a sandbox whose code
   // asks for them (withBindings, code.uses)
   const platform = {
@@ -410,7 +457,7 @@ export function tracedCpu(exports: SandboxExports | undefined): boolean {
  *  env.FILES (a secret named FILES never replaces it), env.AI and
  *  env.BROWSER when its openpolsia.json asked for them (code.uses), no
  *  other bindings, fetch() through the gateway, and the per-request limits. */
-export function withBindings(code: SandboxCode, b: SandboxBindings): AppWorkerCode {
+export function withBindings(code: SandboxCode, b: SandboxBindings, cpu?: SandboxCpu): AppWorkerCode {
   const platform: Record<string, Fetcher> = {};
   if (code.uses?.ai && b.platform?.AI) platform.AI = b.platform.AI();
   if (code.uses?.browser && b.platform?.BROWSER) platform.BROWSER = b.platform.BROWSER();
@@ -426,7 +473,7 @@ export function withBindings(code: SandboxCode, b: SandboxBindings): AppWorkerCo
     modules: code.modules,
     env: { ...code.env, ...b.files, ...platform },
     globalOutbound: b.gateway,
-    limits: { ...APP_LIMITS },
+    limits: appLimits(cpu),
     ...(b.tails && b.tails.length ? { tails: b.tails } : {})
   };
 }
@@ -435,7 +482,7 @@ export function withBindings(code: SandboxCode, b: SandboxBindings): AppWorkerCo
 
 /** One version as the serving code needs it. Versions never change after
  *  deploy, so everything here except the sandbox id is fixed per id. */
-export interface RecordVersion {
+export interface RecordVersion extends SandboxCpu {
   /** app_version id */
   id: string;
   /** Where its files are (a live version uses its preview's files) */

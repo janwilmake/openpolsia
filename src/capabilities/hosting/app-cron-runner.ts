@@ -48,7 +48,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { hostStub, hostOp } from "./app-host";
-import { APP_LIMITS, sandboxBindings, withBindings, runCaptured, type AppEnv, type CapturedLog, type HostSpec, type ObjectsProps, type SandboxCode, type SandboxExports, type Tier } from "./app-serve";
+import { appLimits, plainStop, type SandboxCpu, sandboxBindings, withBindings, runCaptured, type AppEnv, type CapturedLog, type HostSpec, type ObjectsProps, type SandboxCode, type SandboxExports, type Tier } from "./app-serve";
 import { OP_HEADER, SCHEDULED_OP } from "./app-runtime";
 
 declare module "../../platform/types" {
@@ -99,7 +99,7 @@ export interface CronJob {
   timeoutMs: number;
   dispatchedAt: number;
   /** Where it runs: App "main" (a class App), or the app's sandbox */
-  target: { host: HostSpec } | { sandbox: { versionId: string; loaderId: string; tier: Tier; objects?: ObjectsProps } };
+  target: { host: HostSpec } | { sandbox: { versionId: string; loaderId: string; tier: Tier; objects?: ObjectsProps } & SandboxCpu };
 }
 
 /** A run's result, to the company DO (CompanyDO.appCronDone). */
@@ -374,9 +374,14 @@ export class AppCronRunner extends DurableObject<Env> {
     if (!loader) throw new Error("Worker apps aren't available here (no LOADER binding).");
     const s = t.sandbox;
     const p = { companyId: job.companyId, app: job.app, env: job.env, tier: s.tier };
-    const bindings = sandboxBindings(this.st.exports, !!this.bindings.FILES, p, s.objects, { tail: true });
-    const worker = loader.get(s.loaderId, async () => withBindings(await this.control(job.companyId).appHostCode(job.app, job.env, s.versionId), bindings));
-    return worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request, { signal });
+    const bindings = sandboxBindings(this.st.exports, !!this.bindings.FILES, p, s.objects, { tail: true, cpu: s });
+    const worker = loader.get(s.loaderId, async () => withBindings(await this.control(job.companyId).appHostCode(job.app, job.env, s.versionId), bindings, s));
+    return worker
+      .getEntrypoint(null, { limits: appLimits(s) })
+      .fetch(request, { signal })
+      .catch((e) => {
+        throw plainStop(e, s);
+      });
   }
 }
 
