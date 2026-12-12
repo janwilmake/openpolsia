@@ -4378,7 +4378,7 @@ await test("the daily cap, per event: at the most runs a day an event waits for 
   assert.match(row.last_result, /6 runs today for app_error, the most a day/);
   const midnight = new Date(t0);
   assert.equal(row.blocked_until, new Date(Date.UTC(midnight.getUTCFullYear(), midnight.getUTCMonth(), midnight.getUTCDate() + 1)).toISOString());
-  at.t = t0 + WINDOW_MS;
+  at.t = Math.min(t0 + WINDOW_MS, Date.parse(row.blocked_until) - 1); // the last half hour of the UTC day: still today
   await flushRoutineTriggers(f.deps);
   assert.equal(f.calls.length, 0, "not before the next day");
   // Errors used up their runs; a payment still starts its routine
@@ -4394,7 +4394,8 @@ await test("the daily cap, per event: at the most runs a day an event waits for 
   assert.equal(appError.waiting.events, 1);
   // The next day (a new counter)
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'routine_fire:c1:%'`).run();
-  at.t = Date.parse(row.blocked_until) + 1000;
+  // In the last half hour of the UTC day the window ends after midnight
+  at.t = Math.max(Date.parse(row.blocked_until), t0 + WINDOW_MS) + 1000;
   await flushRoutineTriggers(f.deps);
   assert.equal(f.calls.length, 2);
   assert.equal(f.calls[1].payload.count, 1);

@@ -49,8 +49,8 @@
 import { type Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { reserveDailyLimit } from "../platform/caps";
-import { dailyLimit, isPaidAccount, payLifts } from "../platform/paid-limits";
-import { deleteCompanyEverything, createCompanyRecord } from "../platform/companies";
+import { payLifts } from "../platform/paid-limits";
+import { NEW_COMPANIES_PER_DAY, createCompanyRecord, deleteCompanyEverything, mayMakeCompany } from "../platform/companies";
 import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
 import { connectionApp } from "./mcp-clients";
@@ -89,8 +89,6 @@ export const DELETE_LINK_PATH = "/mcp/delete/";
 export const DELETE_LINK_TTL_MS = 15 * 60_000;
 /** New sessions per grant and day (more: answered without a session) */
 const SESSIONS_PER_DAY = 500;
-/** createCompany per user and day */
-export const NEW_COMPANIES_PER_DAY = 10;
 /** deleteCompany links per grant and day */
 const DELETE_LINKS_PER_DAY = 20;
 const SESSION_ID = /^mcps_[A-Za-z0-9_-]{43}$/;
@@ -565,8 +563,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (placed && "error" in placed) return fail(placed.error);
       const user = await founder(env, userId);
       if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
-      const paid = await isPaidAccount(db, userId);
-      if (!(await reserveDailyLimit(db, `mcp_new_company:${userId}`, dailyLimit(NEW_COMPANIES_PER_DAY, paid)))) {
+      if (!(await mayMakeCompany(db, userId))) {
         return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).${payLifts(state.origin, state.chatgpt)}`);
       }
       // Made over firmkit.ai (or firmkit.cc): a Firmkit company, whatever host the founder

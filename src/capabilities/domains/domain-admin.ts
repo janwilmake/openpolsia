@@ -52,7 +52,8 @@ import {
   type DnsRecord
 } from "./registrar";
 import { MAIN_APP } from "./domain-setup";
-import { handleCatchallAdmin } from "./domain-catchall";
+import { getCatchall, handleCatchallAdmin } from "./domain-catchall";
+import { CNAME_TARGET } from "./domain-guide";
 
 const DAY = 86_400_000;
 const DOMAIN = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -337,6 +338,15 @@ export const keyOf = (r: CopyRecord) => {
   return [r.type, r.name.toLowerCase(), content, r.type === "MX" ? (r.priority ?? "") : ""].join("|");
 };
 
+/** A record as it goes into the new zone: as it was, but a CNAME to us is
+ *  DNS only (behind the proxy we can't see that it reaches us, and nobody
+ *  but us can change it there later). "*" stays proxied for a zone with a
+ *  catch-all, which needs it. */
+export function copiedAs<T extends CopyRecord>(r: T, catchall: boolean): T {
+  const toUs = r.type === "CNAME" && String(r.content || "").toLowerCase().replace(/\.$/, "") === CNAME_TARGET;
+  return toUs && r.proxied && !(catchall && r.name.startsWith("*.")) ? { ...r, proxied: false } : r;
+}
+
 /** Records added to a zone of the registrar account as they are (proxied,
  *  TTL, priority, comment): copyDns and Use Firmkit DNS (domain-dns-move.ts). */
 export async function addRecords(env: Env, zoneId: string, add: CopyRecord[]): Promise<{ added: string[]; failed: string[] }> {
@@ -387,7 +397,8 @@ async function sourceRecords(token: string, domain: string): Promise<{ ok: true;
 
 /** The source zone's records against the registrar account's zone of the
  *  domain; on apply, that zone made (when missing) and the missing records
- *  added (as they are: proxied, TTL, priority, comment). Nothing deleted. */
+ *  added (as they are: proxied, TTL, priority, comment; CNAMEs to us as DNS
+ *  only, copiedAs). Nothing deleted. */
 export async function copyDns(env: Env, b: Record<string, unknown>): Promise<Out> {
   const domain = cleanDomain(b.domain);
   if (!domain || parse(domain).domain !== domain) return { ok: false, error: "domain: the registrable domain, e.g. example.com" };
@@ -407,6 +418,7 @@ export async function copyDns(env: Env, b: Record<string, unknown>): Promise<Out
     have = l.result || [];
   }
   const haveKeys = new Set(have.map(keyOf));
+  const catchall = !!(await getCatchall(env.DB, domain).catch(() => null));
   const skipped: string[] = [];
   const add: DnsRecord[] = [];
   const same: string[] = [];
@@ -419,7 +431,7 @@ export async function copyDns(env: Env, b: Record<string, unknown>): Promise<Out
     }
     srcKeys.add(keyOf(r));
     if (haveKeys.has(keyOf(r))) same.push(show(r));
-    else add.push(r);
+    else add.push(copiedAs(r, catchall));
   }
   const targetOnly = have.filter((r) => !srcKeys.has(keyOf(r)) && !notCopied(r, domain)).map(show);
   const diff = { toAdd: add.map(show), alreadyThere: same, onlyInTarget: targetOnly, notCopied: skipped };

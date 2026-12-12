@@ -342,11 +342,11 @@ details[open] summary{display:none}
 @media (max-width:420px){.card{padding:26px 18px 18px}.mail{flex-direction:column}.mail input{flex:none;width:100%}.mail button{width:100%}}`;
 
 /** Google's "G" (its sign-in branding guide), as drawn there */
-const GOOGLE_G =
+export const GOOGLE_G =
   '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 
 /** Microsoft's four squares (its sign-in branding guide) */
-const MICROSOFT_LOGO =
+export const MICROSOFT_LOGO =
   '<svg viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#F25022"/><rect x="11" y="1" width="9" height="9" fill="#7FBA00"/><rect x="1" y="11" width="9" height="9" fill="#00A4EF"/><rect x="11" y="11" width="9" height="9" fill="#FFB900"/></svg>';
 
 const LOCK =
@@ -355,8 +355,9 @@ const LOCK =
 /** The sign-in page (/sign-in, sign-in.ts): Google, Microsoft (when on),
  *  or an emailed link. Two same-origin forms (worker.ts isCrossSiteWrite),
  *  each carrying where to go after (next, already checked). No script.
- *  brand: the host's (brand.ts), for the name at the top. */
-export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; lang: Lang; /** A link back, as a step of "Get started" (start-flow.ts) */ back?: string; /** A line of ours (HTML) under the buttons */ note?: string }): string {
+ *  brand: the host's (brand.ts), for the name at the top. As a step of
+ *  "Get started" it looks like the other steps: signInStepHTML (start-pages.ts). */
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; lang: Lang}): string {
   const brand = v.brand || DEFAULT_BRAND;
   const s = stringsOf(v.lang).signIn;
   const t = (k: keyof typeof s) => escapeHtml(s[k]);
@@ -383,8 +384,8 @@ ${v.signedInAs ? `<p class="who">${escapeHtml(fill(s.signedInAs, { email: v.sign
   )}"><button type="submit" name="via" value="email">${t("send")}</button></div></form>
 </details>
 </div>
-<p class="trust">${LOCK}<span>${t("trust")}</span></p>${v.note ? `\n<p class="foot">${v.note}</p>` : ""}
-<p class="foot">${v.back ? `<a href="${escapeHtml(v.back)}">${t("back")}</a> · ` : ""}<a href="/terms">${t("terms")}</a> · <a href="/privacy">${t("privacy")}</a></p>
+<p class="trust">${LOCK}<span>${t("trust")}</span></p>
+<p class="foot"><a href="/terms">${t("terms")}</a> · <a href="/privacy">${t("privacy")}</a></p>
 </main></body></html>`;
 }
 

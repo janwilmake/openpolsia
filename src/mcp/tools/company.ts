@@ -141,7 +141,7 @@ export function companyInfoTools(ctx: ToolContext) {
             ? buyAsAgent(ctx, name, years ?? 1)
             : name
               ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt })
-              : checkDomainForAi(ctx.db, ctx.companyId, app, env)
+              : checkDomainForAi(ctx.db, ctx.companyId, app, env, ctx.env)
     }),
 
     assignDomain: tool({

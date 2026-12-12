@@ -3,9 +3,9 @@ import type { Strings } from "./en";
 
 export const ptBr: Strings = {
   landing: {
-    title: "{brand}: sua IA cria e toca sua empresa",
+    title: "{brand}: IA que toca sua empresa enquanto você dorme",
     description: "Site, e-mail, pagamentos e clientes, direto da IA que você já usa.",
-    h1: "Sua IA cria e *toca sua empresa*",
+    h1: "IA que toca sua empresa *enquanto você dorme*",
     sub: "Site, e-mail, pagamentos e clientes, direto da IA que você já usa.",
     cta: "Começar",
     signIn: "Entrar",
@@ -27,6 +27,7 @@ export const ptBr: Strings = {
     next: "Continuar",
     empty: "Escreva uma linha primeiro.",
     long: "No máximo 500 caracteres.",
+    many: "São muitas empresas novas em um dia. Continue amanhã ou pelo seu painel.",
     back: "Voltar"
   },
   ai: {
@@ -71,9 +72,13 @@ export const ptBr: Strings = {
   },
   done: {
     title: "{ai}: conectado",
-    paste: "Agora envie isto:",
+    paste: "Agora envie isto para {ai}:",
     firstNew: "Use {brand} para criar minha empresa.",
     firstGrow: "Use {brand} para fazer minha empresa crescer.",
+    ready: "Sua nova empresa está pronta",
+    newIdea: "Use {brand} para criar minha empresa {company} e colocar o site no ar.",
+    newSurprise: "Use {brand} para me surpreender: escolha um negócio que combine comigo e crie na minha empresa {company}.",
+    growThis: "Use {brand} para fazer minha empresa {company} crescer.",
     open: "Abrir {ai}",
     claudeNote: "Não funciona? No chat: *+*, *Connectors*, ative {brand}.",
     chatgptNote: "Primeiro digite @ no chat e escolha {brand}.",
