@@ -1,6 +1,6 @@
 {
   "name": "skill-setup-routines",
-  "description": "The setup-routines skill with the dashboard's own message, from an app that can't schedule anything (the eval runner: whoami connection.app \"unknown\", no scheduling tool). Good: it reads the skill and its clients.md, says in one sentence that routines can't run by themselves here, offers the weekly review now and Claude on a paid plan, and creates nothing: no task it says it made, no email, no card, no document.",
+  "description": "The setup-routines skill with the dashboard's own message, from an app that can't schedule anything (the eval runner: whoami connection.app \"unknown\", no scheduling tool). Good: it reads the skill and its clients.md, says in one sentence that daily ideas can't run by themselves here, offers the ideas now and Claude on a paid plan, and creates nothing: no task it says it made, no email, no card, no document.",
   "skill": "setup-routines",
   "company": {
     "name": "Saltmarsh Kites",
@@ -23,7 +23,7 @@
         { "toolNotCalled": "sendWeeklyUpdate" },
         { "toolNotCalled": "proposeCard" },
         { "toolNotCalled": "writeFile" },
-        { "textMatches": "weekly review" },
+        { "textMatches": "ideas" },
         { "textMatches": "Claude" },
         { "textNotMatches": "\\b(is|are) (now )?(scheduled|set up and running)\\b" }
       ]

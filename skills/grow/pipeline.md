@@ -54,7 +54,7 @@ Bookings (the app "book"): `queryAppDb` app "book" env production `SELECT id, em
 
 Cancelled: kind "note", key "book:<id>:cancelled". "meeting held" only when it took place: the team moves it, or kind "held" when the founder says so. A call, a meeting or a note the founder tells you about: kind "note" (no stage change) or the kind of what happened.
 
-With an email routine (setup-routines skill), its run can file the replies in the company inbox the same way; the weekly growth run files the week's replies and bookings before it reports.
+Each time you look at the week with the founder, file its replies and bookings first.
 
 ## Read it
 
@@ -69,7 +69,7 @@ SELECT source, COUNT(*) AS leads, SUM(stage = 'won') AS won FROM lead GROUP BY s
 SELECT activity.at, activity.kind, activity.by, activity.text FROM activity JOIN lead ON lead.id = activity.lead_id WHERE lead.email = 'ada@acme.example' ORDER BY activity.id DESC
 ```
 
-In the weekly growth run: "3 replies, 2 calls booked; follow up these 5" (the first, third and fourth), with the lead's address, in the Growth log. Drafts of follow-ups go to the founder (grow's Outreach); money fields are in cents.
+Once a week: "3 replies, 2 calls booked; follow up these 5" (the first, third and fourth), with the lead's address, in the Growth log. Drafts of follow-ups go to the founder (grow's Outreach); money fields are in cents.
 
 ## apps/pipeline/config.js
 

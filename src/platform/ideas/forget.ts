@@ -1,0 +1,10 @@
+/** A company is deleted or changes owner: its daily ideas (their links and
+ *  codes stop working) and facts go, so a new owner never sees the old
+ *  one's. On its own: members.ts and companies.ts load nothing more for it. */
+export const forgetCompanyIdeas = (db: D1Database, companyId: string): Promise<unknown> =>
+  db.batch([
+    // An email about it that the mail provider didn't confirm isn't tried again
+    db.prepare(`UPDATE ideas_email SET mail = NULL WHERE mail IS NOT NULL AND id IN (SELECT email_id FROM idea WHERE company_id = ?)`).bind(companyId),
+    db.prepare(`DELETE FROM idea WHERE company_id = ?`).bind(companyId),
+    db.prepare(`DELETE FROM ideas_fact WHERE company_id = ?`).bind(companyId)
+  ]);

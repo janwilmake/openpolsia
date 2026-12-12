@@ -61,15 +61,15 @@ Videos work on Meta and Snapchat, instead of images (`videos`). Each video is it
 4. When the launch after the click didn't go through, `ads` shows the last error: fix it (often the ad balance), then `adCampaign` "launch".
 5. A video ad waits until the network has processed the video. Meanwhile `ads` shows it "approved", with "still processing". It launches by itself within 15 minutes. Don't launch it again yourself.
 
-## 5. Every day
+## 5. Between weeks
 
-Offer a daily check as a scheduled task: setup-routines, the ads job of its daily routine, once the first campaign runs. It:
+Each time the founder asks about ads, or starts an idea about them, once the first campaign runs:
 
-- **reads** `ads` (status and report per campaign), `adBalance`, `getAnalytics` (the ad's ?ref=, 1 and 7 days) and `listCards`;
-- **pauses** a campaign by itself (`ads` "pause": it only stops spend, no card) only on clear waste: it spent at least 2 days of its daily budget with no click, or its landing page doesn't load (`screenshotPage`);
-- **proposes** at most one change a day as a card, only after 3 days of numbers: a new version without the weakest variation, a budget moved to the better campaign, or a stop (also when clicks bring no visits or sign-ups from its ?ref=). A new version is `adCampaign` draft and propose; the old one stops only with the founder's yes;
-- never resumes, launches, raises a budget, tops up or stops by itself;
-- writes one line a day to the document "Ads log".
+- **read** `ads` (status and report per campaign), `adBalance`, `getAnalytics` (the ad's ?ref=, 1 and 7 days) and `listCards`;
+- **pause** a campaign without asking (`ads` "pause": it only stops spend, no card) only on clear waste: it spent at least 2 days of its daily budget with no click, or its landing page doesn't load (`screenshotPage`);
+- **propose** at most one change a day as a card, only after 3 days of numbers: a new version without the weakest variation, a budget moved to the better campaign, or a stop (also when clicks bring no visits or sign-ups from its ?ref=). A new version is `adCampaign` draft and propose; the old one stops only with the founder's yes;
+- never resume, launch, raise a budget, top up or stop without their yes;
+- write one line to the document "Ads log".
 
 ## 6. Every week
 

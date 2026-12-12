@@ -34,6 +34,8 @@ export const DAILY_CAPS = {
   /** Reminders to set up the weekly review (weekly-review.ts; at most 4
    *  per company, one a week, one a day per founder). */
   weekly_nudge_email: 1000,
+  /** Daily ideas emails (ideas/; one a day per founder) */
+  ideas_email: 3000,
   /** Emails to founders whose apps' email was paused (app-mail.ts; once
    *  per pause) */
   app_mail_email: 500,

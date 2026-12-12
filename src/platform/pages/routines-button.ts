@@ -29,7 +29,8 @@ import { escapeHtml } from "../types";
 export const routinesMessage = (brand: Brand, lang: Lang, companies: number): string =>
   fill(stringsOf(lang).routines[companies > 1 ? "many" : "one"], { brand: brand.name });
 
-const LINKS: Partial<Record<AppRef, { href: (message: string) => string; copy?: true; computer?: true }>> = {
+/** (also the daily ideas' links: ideas/links.ts) */
+export const LINKS: Partial<Record<AppRef, { href: (message: string) => string; copy?: true; computer?: true }>> = {
   claude: { href: (m) => `https://claude.ai/new?q=${encodeURIComponent(m)}` },
   chatgpt: { href: (m) => `https://chatgpt.com/?prompt=${encodeURIComponent(m)}`, copy: true },
   "claude-code": { href: (m) => `claude-cli://open?q=${encodeURIComponent(m)}`, copy: true, computer: true },

@@ -1691,9 +1691,9 @@ export function isAutomatedEmail(
   if (/^(bulk|junk|list|auto_reply)$/i.test((headers.get("precedence") || "").trim())) return true;
   if (headers.get("x-autoreply") || headers.get("x-autorespond")) return true;
   if (/multipart\/report/i.test(headers.get("content-type") || "")) return true;
-  const subject = (decodedSubject ?? headers.get("subject") ?? "").trim();
+  const subject = (decodedSubject ?? headers.get("subject") ?? "").normalize("NFC").trim();
   if (
-    /^(undeliver(able|ed)|delivery (status notification|failure|has failed|incomplete)|mail delivery (failed|failure|subsystem)|returned mail|failure notice|auto(matic)?[- ]?(reply|response)|out of (the )?office)/i.test(
+    /^(undeliver(able|ed)|delivery (status notification|failure|has failed|incomplete)|mail delivery (failed|failure|subsystem)|returned mail|failure notice|auto(matic)?[- ]?(reply|response)|out of (the )?office|automatisch antwoord|automatische antwort|abwesenheitsnotiz|r[ée]ponse automatique|respuesta autom[áa]tica|resposta autom[áa]tica)/i.test(
       subject
     )
   ) {
