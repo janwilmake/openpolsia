@@ -407,6 +407,9 @@ export interface HostSpec extends HostRef, SandboxCpu {
   tier: Tier;
   /** The Durable Object classes the version exports (env.OBJECTS) */
   classes: string[];
+  /** The names its config gives its KV namespaces and D1 databases, by class
+   *  (missing in a record from before: none known) */
+  stores?: Record<string, string[]>;
   /** Log lines are captured by the AppHost (requests and calls through
    *  env.OBJECTS, whose caller is the app itself); otherwise the caller
    *  captures them */
@@ -515,8 +518,8 @@ export interface RecordVersion extends SandboxCpu {
   /** Exports class App: requests go to its object "main" (AppHost) */
   database: boolean;
   /** A worker: its AppHost key and incarnation (HostRef), and the Durable
-   *  Object classes it exports (env.OBJECTS) */
-  host?: { key: string; incarnation: string; classes: string[] };
+   *  Object classes it exports (env.OBJECTS); stores: HostSpec */
+  host?: { key: string; incarnation: string; classes: string[]; stores?: HostSpec["stores"] };
   /** Every file path of the version */
   files: string[];
   /** .js files with import/export: never served as files */
