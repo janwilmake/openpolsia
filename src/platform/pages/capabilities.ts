@@ -282,7 +282,7 @@ export const CAPABILITIES: Capability[] = [
     title: "Social posts your AI drafts, you approve | OpenPolsia",
     description: "Your AI drafts posts for LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord; each goes out from your own account when you approve it, now or at a time you pick.",
     h1: "Posts your AI drafts. Out when you approve.",
-    bullets: ["Your own accounts, connected once", "LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord", "Nothing posts without your OK; schedule it if you like"],
+    bullets: ["Your own accounts, connected once", "LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord", "You say yes to each post; schedule it if you like"],
     mock: {
       ask: "Write a launch post for LinkedIn and X.",
       rows: [
@@ -310,7 +310,7 @@ export const CAPABILITIES: Capability[] = [
       ["TikTok", "You choose who sees each video; comments, duets and stitches are off unless you turn them on"]
     ],
     faq: [
-      ["Can my AI post without me?", "No. A post goes out only when you approve its card."],
+      ["Can my AI post without me?", "A post waits as a card. Say yes in the chat and your AI approves it for you; it is told never to do that without your yes."],
       ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Threads, Mastodon, Telegram and Discord. TikTok posts privately until TikTok has reviewed our app; YouTube is in Google's testing; Pinterest, Instagram, Facebook Pages and LinkedIn company pages wait for the networks' approval."],
       ["Does it schedule posts?", "Yes. A post can wait for a time you pick; you still approve it first, and you can move or delete it."]
     ]

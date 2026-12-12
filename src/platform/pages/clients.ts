@@ -75,6 +75,11 @@ export interface ClientGuide {
 }
 
 const signIn = "Sign in with Google and allow the connection. One connection reaches all your companies.";
+/** The founder's connectors in Claude (claude.com/docs/connectors/getting-started,
+ *  12 Dec 2026); Claude documents no link to one connector's page */
+export const CLAUDE_CONNECTORS_URL = "https://claude.ai/customize/connectors/yours";
+/** Its tools without a tap each time: per group, no switch for all at once */
+const ALWAYS_ALLOW = `Open OpenPolsia in <a href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">your connectors</a>. Under <strong>Tool permissions</strong>, set each group to <strong>Always allow</strong>, so Claude doesn't ask at every step.`;
 const FIRST_PROMPT = "Start a company for my idea: [your idea]. Put a landing page live.";
 
 // The colours of each client's own UI, for its window mock
@@ -136,9 +141,11 @@ export const CLIENTS: ClientGuide[] = [
         <li><strong>Customize → Connectors</strong>, then <strong>+ Add → Add custom connector</strong>.</li>
         <li>Paste the URL, then <strong>Continue</strong> and <strong>Add</strong>.</li>
         <li><strong>Connect</strong>. ${signIn}</li>
+        <li>${ALWAYS_ALLOW}</li>
         <li>In a chat: <strong>+ → Connectors</strong>, turn OpenPolsia on.</li>
       </ol>`,
-    more: `<p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors.</p>
+    more: `<p><strong>With Always allow</strong>: live payments and refunds, ad campaigns and deleting a company still wait for your click. Email goes out at once. Before it posts, Claude is told to ask you.</p>
+      <p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors. Claude keeps asking before changes unless an Owner turns on <strong>Allow "Always allow" for connector tools</strong> in Organization settings.</p>
       <p class="note">The Free plan allows one custom connector. Claude Cowork uses the same connector: <a href="/claude-cowork">Cowork guide</a>.</p>
       <p><strong>On your phone</strong>: add it once at claude.ai (in the phone's browser is fine). It then shows in the Claude app on iOS and Android, voice mode too. More: <a href="/phone">your phone</a>.</p>`,
     works: [
@@ -159,7 +166,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Which Claude plans can add it?", "Every plan can add a custom connector; the Free plan allows one. On Team and Enterprise an Owner adds it for the organization first."],
       ["Does it work on my phone?", "Yes. A connector you add on claude.ai is there in the desktop and mobile apps too."],
-      ["Can Claude spend money or post without me?", "No. A live Stripe write waits for your click on a confirmation link, and a post goes out only when you approve its card."],
+      ["Can Claude spend money or post without me?", "A live Stripe write waits for your click on a confirmation link. With a saved card and auto-recharge or a monthly top-up, Claude can buy a domain or a phone number within your limits. A post waits as a card, and Claude is told to approve it only when you say so."],
       ["What does it cost?", 'Free to start. {{COST_LINE}} See <a href="/pricing">pricing</a>.']
     ]
   },
@@ -360,7 +367,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Is Grok Bot the same as Grok?", 'No. Grok is the chat on grok.com (<a href="/grok">its guide</a>). Grok Bot is an agent with its own computer that keeps working when you\'re away.'],
       ["Which plan has Grok Bot?", "Premium, Super or Ultra of The X Subscription. OpenPolsia itself is free to start."],
-      ["Can my Bot spend money or post without me?", "No. Live payments and posts wait for your own click in OpenPolsia."]
+      ["Can my Bot spend money or post without me?", "A live payment waits for your own click in OpenPolsia. With a saved card and auto-recharge or a monthly top-up, your Bot can buy a domain or a phone number within your limits. A post waits as a card, and your Bot is told to approve it only when you say so."]
     ]
   },
   // ------------------------------------------------------- Dots (in ChatGPT)
@@ -672,6 +679,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>At claude.ai: <strong>Customize → Connectors</strong>, then <strong>+ Add → Add custom connector</strong>.</li>
         <li>Paste the URL and <strong>Continue</strong>. Sign-in method: <strong>OAuth</strong>. Then <strong>Add</strong>.</li>
         <li><strong>Connect</strong>. ${signIn}</li>
+        <li>${ALWAYS_ALLOW}</li>
         <li>Pick <strong>Cowork</strong> in the message box. The connector is there; it syncs at the start of each session.</li>
       </ol>`,
     more: `<p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members <strong>Connect</strong> it.</p>

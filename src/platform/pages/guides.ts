@@ -81,7 +81,7 @@ function capStrip(): string {
 const HOW_IT_WORKS = `<div class="grid g3 hiw">
       <div class="card"><span class="cap-ic">${icon("plug")}</span><h3>One connector</h3><p>One URL gives your AI the website, email, domain, Stripe, social posts and files. Nothing to host yourself.</p></div>
       <div class="card"><span class="cap-ic">${icon("lock")}</span><h3>Sign in, no keys</h3><p>OAuth: you sign in with Google and allow the client. One connection reaches all your companies; revoke it any time.</p></div>
-      <div class="card"><span class="cap-ic">${icon("shield")}</span><h3>Your OK where it counts</h3><p>Live Stripe writes, posts, replies to customers and deleting a company wait for you. Your AI can't approve them.</p></div>
+      <div class="card"><span class="cap-ic">${icon("shield")}</span><h3>Your OK where it counts</h3><p>Live Stripe writes, ad campaigns and deleting a company wait for your own click. Before it posts, your AI is told to ask you.</p></div>
     </div>`;
 
 function clientCards(list: ClientGuide[], here = ""): string {
@@ -116,7 +116,7 @@ export function stepCards(c: ClientGuide, box: { label: string; text: string } =
         <h3>${c.add ? c.add.label : "Add the connector"}</h3><p>${c.connect.text}</p>${copyBox(box.label, box.text)}</div>
       <div class="card step"><div class="step-h"><span class="num">2</span>Approve<span class="badge">${icon("clock")}30 seconds</span></div>
         <h3>Sign in and allow</h3><p>Sign in with Google and allow ${c.name}. One connection reaches all your companies.</p>
-        <div class="consent"><div class="who">${tile(c.logo, c.name)}<span class="arr">→</span>${MARK}OpenPolsia</div><div class="row">${icon("check")}Works on all your companies</div><div class="row">${icon("shield")}Live payments and posts still wait for you</div><span class="allow">Allow</span></div></div>
+        <div class="consent"><div class="who">${tile(c.logo, c.name)}<span class="arr">→</span>${MARK}OpenPolsia</div><div class="row">${icon("check")}Works on all your companies</div><div class="row">${icon("shield")}Live payments still wait for your click</div><span class="allow">Allow</span></div></div>
       <div class="card step"><div class="step-h"><span class="num">3</span>Ask<span class="badge live">live in ${c.name}</span></div>
         <h3>Ask for what you need</h3>${exchange({ ask: c.ask.prompt, reply: c.ask.reply, tools: c.ask.tools })}</div>
     </div>`;

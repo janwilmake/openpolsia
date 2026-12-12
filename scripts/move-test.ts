@@ -1389,12 +1389,10 @@ await test("a founder's email: stored in the inbox, no chat turn (no /inbound/fo
   // (The founder_email routine fires: mail-domain-test.ts)
 });
 
-await test("the MCP instructions and sendMessage don't point the founder at the company chat (there is none)", () => {
+await test("the MCP instructions don't point the founder at the company chat (there is none)", () => {
   const mcpSrc = readFileSync(join(ROOT, "src/mcp/mcp.ts"), "utf8");
   assert.ok(!/shows as a line in the company|company chat, so the founder/.test(mcpSrc));
   assert.match(mcpSrc, /recorded, with who made it, in the company's activity \(members activity\), which the founder doesn't read on their own: tell the founder yourself what you changed/);
-  const op = readFileSync(join(ROOT, "src/mcp/tools/company.ts"), "utf8");
-  assert.match(op, /description: "Keep a note in the company's internal log \(for OpenPolsia support; the founder doesn't see it\)/);
 });
 
 // ---------- Where sign-ups come from (signup-source.ts) ----------
