@@ -20,7 +20,7 @@ declare module "../../platform/types" {
 }
 
 /** double1, double2, ... in this order. Only ever add at the end. */
-export const VISIT_NUMBERS = ["total", "host", "record", "code", "load", "app", "objects", "first", "first-isolate", "first-wake", "first-lease", "first-code", "first-run"] as const;
+export const VISIT_NUMBERS = ["total", "host", "record", "code", "load", "app", "objects", "first", "first-isolate", "first-wake", "first-lease", "first-code", "first-run", "file", "front", "run"] as const;
 
 /** What kind of answer it was. */
 export function kindOf(res: Response): string {
@@ -32,16 +32,19 @@ export function kindOf(res: Response): string {
   return type.includes("html") ? "page" : type.includes("json") ? "api" : "file";
 }
 
-/** The step that took longest, of steps that don't overlap. "other": our own
- *  work, the cache in front, or an app that is one object (class App). */
+/** The step that took longest, of steps that don't overlap. "run": the app,
+ *  where its sandbox doesn't tell its parts (live apps). "other": our own
+ *  work between the steps. */
 export function biggestStep(t: Timing): string {
   const ms = (name: string) => t.ms(name);
   const steps: Record<string, number> = { host: ms("host"), record: ms("record"), code: ms("code"), load: ms("load") };
-  steps.other = ms("total") - steps.host - steps.record - steps.code - steps.load - ms("app");
+  for (const name of ["file", "front"]) steps[name] = ms(name);
+  steps.run = Math.max(0, ms("run") - ms("load") - ms("app"));
+  steps.other = ms("total") - Object.values(steps).reduce((a, b) => a + b) - ms("app");
   // (calls side by side add up to more than the app took)
   steps.app = Math.max(0, ms("app") - ms("objects"));
   steps["later-calls"] = Math.min(ms("app"), ms("objects")) - ms("first");
-  for (const name of VISIT_NUMBERS.slice(8)) steps[name] = ms(name);
+  for (const name of VISIT_NUMBERS.slice(8, 13)) steps[name] = ms(name);
   return Object.entries(steps).reduce((a, b) => (b[1] > a[1] ? b : a))[0];
 }
 

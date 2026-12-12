@@ -73,7 +73,7 @@ function setup(o: { paid: boolean; stop?: (id: string) => boolean; error?: strin
   };
   c.workerEnv.DB = {
     prepare: (q: string) =>
-      /SELECT user_id FROM "company"/.test(q)
+      /^SELECT user_id FROM "company"/.test(q)
         ? { bind: () => ({ first: async () => (reads(), { user_id: "u1" }) }) }
         : /wallet_ledger p WHERE/.test(q)
           ? { bind: () => ({ first: async () => (reads(), o.paid ? { 1: 1 } : null) }) }

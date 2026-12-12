@@ -8,6 +8,12 @@
 //   record         which version, and from where (region, company; no source:
 //                  this server had it, or was getting it already)
 //   code           its code (copy, company)
+//   file           a file of the version read (a static site, an image)
+//   front          the cache in front answered (cache.enabled), or the app
+//                  behind it
+//   run            the sandbox or class App answered: the app's code and all
+//                  it waited for. All a live app's visit says; in a
+//                  preview's also, in it:
 //   load           until the app's handler began: its sandbox compiled, its
 //                  modules run
 //   app            the handler, until its answer's headers; in it:
@@ -34,6 +40,8 @@ export const runtimeOf = (loaderId: string | null | undefined): string => loader
 export class Timing {
   private parts: { name: string; ms: number; desc?: string }[] = [];
   private last: number;
+  /** When the sandbox was asked */
+  private asking = 0;
   /** The app's sandbox was asked, ... */
   ran = false;
   /** ... it was told to add its numbers (TIMING_HEADER, a preview) ... */
@@ -54,10 +62,11 @@ export class Timing {
   }
 
   /** What was waited for since the last step. */
-  step(name: "host" | "record" | "code", from?: "region" | "company" | "copy") {
+  step(name: "host" | "record" | "code" | "file" | "front" | "run", from?: "region" | "company" | "copy") {
     const now = this.now();
     this.add(name, now - this.last, from);
     this.last = now;
+    if (name === "code") this.asking = now;
   }
 
   /** The sandbox's own numbers: only numbers pass (app code runs there). */
@@ -65,7 +74,7 @@ export class Timing {
     const n = (header || "").split(",").map(Number);
     if (!header || n.length > PARTS || !n.every(Number.isFinite)) return;
     const [at, app, calls, ms, first, host, own, lease, code, run, started] = n;
-    this.add("load", at - this.last);
+    this.add("load", at - this.asking);
     this.add("app", app);
     if (!calls) return;
     this.add("objects", ms, `${Math.round(calls)} calls`);
@@ -78,9 +87,9 @@ export class Timing {
     this.add("first-run", run, started ? "started" : undefined);
   }
 
-  /** A part's ms (0: it wasn't there); "total": until now. */
+  /** A part's ms, added up (0: it wasn't there); "total": until now. */
   ms(name: string): number {
-    return name === "total" ? Math.max(0, Math.round(this.now() - this.began)) : this.parts.find((p) => p.name === name)?.ms || 0;
+    return name === "total" ? Math.max(0, Math.round(this.now() - this.began)) : this.parts.reduce((sum, p) => sum + (p.name === name ? p.ms : 0), 0);
   }
 
   /** The first object's own code was loaded for this call. */
