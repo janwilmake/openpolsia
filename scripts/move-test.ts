@@ -939,6 +939,7 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
   d.notifySSE = () => {};
   const runs = { crons: 0 };
   d._apps = {
+    near: { retry() {} },
     nextCronAt: () => nextCron,
     startDueCrons: async () => {
       runs.crons++;

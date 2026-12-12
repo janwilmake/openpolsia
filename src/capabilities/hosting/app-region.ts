@@ -61,6 +61,9 @@ export const REGION_LIMITS = {
   pushMs: 2_000,
   retryMs: 5_000,
   retryMaxMs: 600_000,
+  /** The copy of replaced code is deleted again after this: later than any
+   *  isolate that still had the old record could write it back */
+  codeLateMs: 600_000,
   /** The code's new copy comes before the push, if it takes no longer */
   copyMs: 800
 };
@@ -261,7 +264,7 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
 /** app_region: who is told of an app environment's changes: the record it has
  *  (stamp), when it last asked, and pending, which each change raises and the
  *  region's confirmation sets to 0. app_near: the record's number, and the
- *  code and files last copied. */
+ *  code and files last copied. app_code_old: copies of code to delete. */
 export const APP_REGION_SQL = `
   CREATE TABLE IF NOT EXISTS app_region (
     region TEXT NOT NULL, app TEXT NOT NULL, env TEXT NOT NULL,
@@ -272,6 +275,10 @@ export const APP_REGION_SQL = `
     app TEXT NOT NULL, env TEXT NOT NULL, n INTEGER NOT NULL, stamp TEXT NOT NULL,
     code TEXT, files TEXT,
     PRIMARY KEY (app, env)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS app_code_old (
+    id TEXT NOT NULL, app TEXT NOT NULL, env TEXT NOT NULL, at INTEGER NOT NULL, tried INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (id, app, env)
   ) WITHOUT ROWID;
 `;
 
@@ -310,15 +317,22 @@ export class RegionPush {
     const on = !!this.o.env?.APP_NEAR;
     if (on && key) this.fresh.set(`${key.env}/${key.app}`, key);
     if (this.rows("SELECT 1 FROM app_region LIMIT 1").length) this.o.sql.exec("UPDATE app_region SET pending = pending + 1");
-    else if (!on) return;
+    else if (!on && !this.rows("SELECT 1 FROM app_near WHERE code IS NOT NULL LIMIT 1").length) return;
     this.start();
   }
 
   private start() {
     this.again = true;
     this.running ??= this.run()
-      .catch((e) => console.error("apps: regions not told", String(e).slice(0, 200)))
-      .finally(() => (this.running = null));
+      .then(
+        () => true,
+        (e) => (console.error("apps: regions not told", String(e).slice(0, 200)), false)
+      )
+      .then((ok) => {
+        this.running = null;
+        // (a change that came just as it ended)
+        if (ok && this.again) this.start();
+      });
     this.o.waitUntil(this.running);
   }
 
@@ -349,7 +363,7 @@ export class RegionPush {
   /** What regions didn't confirm: from the company DO's alarm, and when it
    *  starts. */
   retry() {
-    if (this.owed()) this.start();
+    if (this.owed() || this.rows("SELECT 1 FROM app_code_old WHERE tried = 0 OR at < ? LIMIT 1", Date.now() - REGION_LIMITS.codeLateMs).length) this.start();
   }
   private owed(): boolean {
     return this.rows("SELECT 1 FROM app_region WHERE pending > 0 LIMIT 1").length > 0;
@@ -379,6 +393,7 @@ export class RegionPush {
     const copied = this.rows("SELECT 1 FROM app_near LIMIT 1").length > 0;
     this.o.sql.exec("DELETE FROM app_region");
     this.o.sql.exec("DELETE FROM app_near");
+    this.o.sql.exec("DELETE FROM app_code_old");
     this.again = false;
     if (!regions.length && !copied) return;
     const go = async () => {
@@ -401,6 +416,7 @@ export class RegionPush {
     while (this.again) {
       this.again = false;
       if (!nearOn(this.o.env, companyId)) {
+        for (const r of this.rows<Key & { code: string }>("SELECT app, env, code FROM app_near WHERE code IS NOT NULL")) this.replaced(r, null);
         await Promise.all(this.regions().map((region) => this.forgotten(companyId, region)));
         continue;
       }
@@ -410,6 +426,33 @@ export class RegionPush {
       await Promise.all([...keys.values()].map((k) => this.tell(companyId, k)));
     }
     this.tries = this.owed() ? this.tries + 1 : 0;
+    // (nobody waits for this: KV can be slow)
+    this.o.waitUntil(this.dropOld(companyId).catch((e) => console.error("apps: old code not deleted", String((e as Error)?.name || "error").slice(0, 60))));
+  }
+
+  /** This code isn't the app's anymore: its copy is to be deleted. */
+  private replaced({ app, env, code }: Key & { code: string }, now: string | null) {
+    this.o.sql.exec("INSERT OR REPLACE INTO app_code_old (id, app, env, at) VALUES (?, ?, ?, ?)", code, app, env, Date.now());
+    this.o.sql.exec("UPDATE app_near SET code = ? WHERE app = ? AND env = ?", now, app, env);
+  }
+
+  /** Each is deleted at once, and again after codeLateMs; one that fails is
+   *  tried again then. */
+  private async dropOld(companyId: string): Promise<void> {
+    const late = Date.now() - REGION_LIMITS.codeLateMs;
+    if (!this.rows("SELECT 1 FROM app_code_old LIMIT 1").length) return;
+    await this.o.alarmWithin(REGION_LIMITS.codeLateMs + 1_000);
+    for (const { id, app, env, at } of this.rows<Key & { id: string; at: number }>("SELECT * FROM app_code_old WHERE tried = 0 OR at < ?", late)) {
+      // (the app may be back on that code: its copy stays)
+      const back = this.rows("SELECT 1 FROM app_near WHERE code = ? AND app = ? AND env = ?", id, app, env).length > 0;
+      this.o.sql.exec("UPDATE app_code_old SET tried = 1 WHERE id = ? AND app = ? AND env = ?", id, app, env);
+      try {
+        if (!back) await within(dropCode(this.o.env, { companyId, app, env, id }), REGION_LIMITS.pushMs);
+        if (back || at < late) this.o.sql.exec("DELETE FROM app_code_old WHERE id = ? AND app = ? AND env = ? AND at = ?", id, app, env, at);
+      } catch (e) {
+        console.error("apps: old code not deleted", String((e as Error)?.name || "error").slice(0, 60));
+      }
+    }
   }
 
   /** Off for this company: a region has nothing of it anymore. */
@@ -447,14 +490,15 @@ export class RegionPush {
     );
   }
 
-  /** The code and files of this record in KV, the code before it gone (it may
-   *  hold a secret that was replaced). */
+  /** The code and files of this record in KV, the code before it to be
+   *  deleted (it may hold a secret that was replaced). */
   private async copy(companyId: string, rec: NearRecord): Promise<void> {
     const { app, env, version: v } = rec;
     const of = { companyId, app, env };
     const was = this.rows<{ code: string | null; files: string | null }>("SELECT code, files FROM app_near WHERE app = ? AND env = ?", app, env)[0];
     if (!rec.found) {
       if (!was?.code && !was?.files) return;
+      if (was.code) this.replaced({ app, env, code: was.code }, null);
       this.o.sql.exec("UPDATE app_near SET code = NULL, files = NULL WHERE app = ? AND env = ?", app, env);
       return dropCopies(this.o.env, companyId, { app, filesIds: this.o.filesIds(app) });
     }
@@ -463,8 +507,8 @@ export class RegionPush {
     // (a live version has its preview's files: copied once)
     const files = this.rows("SELECT 1 FROM app_near WHERE files = ? LIMIT 1", v.filesId).length > 0;
     if (was && was.code === id && files && was.files === v.filesId) return;
+    if (was?.code && was.code !== id) this.replaced({ app, env, code: was.code }, id);
     this.o.sql.exec("UPDATE app_near SET code = ?, files = ? WHERE app = ? AND env = ?", id, v.filesId, app, env);
-    if (was?.code && was.code !== id) await dropCode(this.o.env, { ...of, id: was.code });
     if (!files) {
       const paths = v.files.filter((p) => !v.serverModules.includes(p));
       this.o.waitUntil(writeFiles(this.o.env, companyId, v.filesId, paths, (p) => this.o.file(v.filesId, p)).catch((e) => console.error("apps: files not copied", String((e as Error)?.name || "error").slice(0, 60))));

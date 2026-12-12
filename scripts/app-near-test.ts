@@ -54,7 +54,9 @@ function fakeKv() {
       kv.puts++;
       data.set(key, { value: typeof value === "string" ? value : new Uint8Array(value), metadata: o.metadata, ttl: o.expirationTtl });
     },
+    noDelete: false,
     async delete(key: string) {
+      if (kv.noDelete) throw new Error("KV is down");
       data.delete(key);
     },
     async list({ prefix }: { prefix: string }) {
@@ -499,6 +501,55 @@ await test("a replaced secret: the new value everywhere, the copy with the old o
     assert.equal(t.kv.puts, puts);
   }));
 
+await test("old code's copy is deleted also when KV fails at first, or someone writes it back; the new one is written anyway", () =>
+  run({}, async (t) => {
+    const save = async (value: string) => {
+      t.tick(1_000);
+      const saved = await saveSecret(t.c.sql as any, t.env.BETTER_AUTH_SECRET, "c1", { name: "API_KEY", value: "value-" + value });
+      assert.ok(!("error" in saved), JSON.stringify(saved));
+      t.c.apps.recordsChanged();
+      await t.c.apps.near.told();
+      await t.settle();
+      return t.kv.keys("c/c1/api/production/");
+    };
+    const retry = async () => {
+      t.tick(REGION_LIMITS.codeLateMs + 1_000);
+      t.c.apps.near.retry();
+      await t.settle();
+    };
+    await save("one");
+    await t.deploy("api", { "index.js": WORKER("v1"), "openpolsia.json": '{"secrets":["API_KEY"]}' });
+    await t.settle();
+    const [one] = t.kv.keys("c/c1/api/production/");
+    const sealed = t.kv.data.get(one)!;
+    t.kv.noDelete = true;
+    assert.equal((await save("two")).length, 2);
+    t.kv.noDelete = false;
+    t.alarms.length = 0;
+    await retry();
+    const two = t.kv.keys("c/c1/api/production/");
+    assert.ok(two.length === 1 && two[0] !== one);
+    const three = await save("three");
+    assert.equal(three.length, 1);
+    assert.ok(t.alarms.length, "once more later");
+    t.kv.data.set(two[0], sealed);
+    await retry();
+    assert.deepEqual(t.kv.keys("c/c1/api/production/"), three);
+    assert.equal([...t.c.sql.exec("SELECT * FROM app_code_old")].length, 0);
+    // Off: they go too
+    t.env.APP_NEAR = "";
+    (t.c.apps as any).recordCache.clear();
+    assert.equal((await save("four")).length, 0);
+  }));
+
+await test("what is in a sandbox's env: when this changes, raise CODE_FORMAT (app-copies.ts), or copies of before are used", () =>
+  run({}, async (t) => {
+    await t.deploy("all", { "index.js": WORKER("v1"), "openpolsia.json": '{"email":true,"auth":true,"ai":true,"browser":true}' });
+    const v = (await t.c.apps.record("all", "production")).version!;
+    const { env } = (await t.c.apps.nearCode("all", "production", v.id)).code;
+    assert.equal(Object.keys(env).sort().join(), "ANTHROPIC_API_KEY,AUTH_SECRET,AUTH_URL,OPENAI_API_KEY,RESEND_KEY");
+  }));
+
 await test("copies are written again while they are read, and go with their app and company", () =>
   run({}, async (t) => {
     await t.deploy("site", { "index.html": "home" });
@@ -540,7 +591,7 @@ await test("an app with a database: its AppHost reads the code's copy", () =>
 await test("off: no region, no copy, the record as it was; off after it was on: the regions forget, so on again shows nothing old", () =>
   run({ near: "" }, async (t) => {
     const quiet = async (v: string) => {
-      const before = [t.kv.puts, t.kv.data.size];
+      const { puts } = t.kv;
       t.kv.mode = "hang";
       t.reset();
       await t.deploy("api", { "index.js": WORKER(v) });
@@ -551,7 +602,7 @@ await test("off: no region, no copy, the record as it was; off after it was on: 
       assert.equal(await t.c.apps.near.told(), null);
       await t.settle();
       t.kv.mode = "";
-      assert.deepEqual([t.kv.puts, t.kv.data.size], before);
+      assert.deepEqual([t.kv.puts, t.kv.keys("c/").length], [puts, 0]);
     };
     await quiet("v1");
     assert.equal(t.regions.size, 0);

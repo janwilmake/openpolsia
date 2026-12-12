@@ -12,7 +12,10 @@
 // Code holds decrypted secrets, so its copy is encrypted: AES-GCM, with a
 // key of its own derived from BETTER_AUTH_SECRET, and whose it is (company,
 // app, environment, codeId) as additional data: a copy under another key
-// doesn't open. Copies go by themselves after TTL_S unless they are read.
+// doesn't open. Code that was replaced (a secret may have been) is deleted,
+// and once more later for whoever was just writing it (app-region.ts
+// app_code_old); one that slips through stays, encrypted, for ttlS at most.
+// Copies go by themselves after ttlS unless they are read.
 // Whatever goes wrong here, the caller asks the company's object, as without
 // copies.
 
