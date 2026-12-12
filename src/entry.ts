@@ -6,7 +6,7 @@
 import { forwardedRequest } from "./capabilities/domains/edge-forward";
 import { isPlatformHost } from "./capabilities/domains/hostname";
 import { appEdge } from "./capabilities/hosting/app-edge";
-import { resolveCompanyHost } from "./capabilities/hosting/company-host";
+import { hostLookup } from "./capabilities/hosting/host-near";
 import { late } from "./late";
 import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
 import { firstHere } from "./platform/fresh-server";
@@ -70,7 +70,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, seen: {
   if (fwd) request = fwd.request;
   const host = companysHost(new URL(request.url), env);
   if (host) {
-    const target = await appEdge.target(host, () => resolveCompanyHost(request, env, host), { request, waitUntil: (p) => ctx.waitUntil(p) });
+    const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
+    const { resolve, near } = hostLookup(request, env, host, waitUntil);
+    const target = await appEdge.target(host, resolve, { request, waitUntil, near });
     if (target instanceof Response) return target;
     if (target) seen.companyId = target.companyId;
     if (target) return appEdge.serve(request, env, ctx, target, began, fresh);

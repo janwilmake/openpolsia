@@ -3,6 +3,7 @@
 // resolveCompanyHost, apps.ts resolveAppHost).
 import { isDbTrouble } from "../../platform/db-retry";
 import type { CustomDomainRow } from "../domains/domains";
+import { isServable } from "../domains/hostname";
 import { ACTIVE_DOMAINS_SQL, activeOwnDomains, ownDomainsOf, type DomainLike, type OwnDomains } from "./app-address";
 import { COMPANY_SEO_COLUMNS } from "./app-seo";
 import type { AppEnv } from "./app-serve";
@@ -19,6 +20,10 @@ export interface HostFacts {
   /** The address's own row, asked by hostname */
   domain: CustomDomainRow | null;
 }
+
+/** How an address is looked up (company-host.ts): hostFacts, or near the
+ *  visitor (host-near.ts) */
+export type AskHost = (by: keyof typeof COMPANY, value: string) => Promise<HostFacts>;
 
 /** The company's id, by what the address has: ?1 */
 const COMPANY = {
@@ -63,6 +68,34 @@ async function oneByOne(db: D1Database, by: keyof typeof COMPANY, value: string)
       return null;
     });
   return { company, trial: trialOf(trial), own: await activeOwnDomains(db, company.id), domain };
+}
+
+/** All addresses of one company, as a region's object keeps them for a few
+ *  seconds (app-region.ts). */
+export interface CompanyHosts extends Omit<HostFacts, "domain"> {
+  domains: CustomDomainRow[];
+}
+
+export async function companyHosts(db: D1Database, companyId: string): Promise<CompanyHosts> {
+  const [company, trial, own, domains] = await db.batch<any>(
+    [companySql("?1"), trialSql("?1"), ACTIVE_DOMAINS_SQL("?1"), `SELECT * FROM custom_domain WHERE company_id = ?1`].map((sql) => db.prepare(sql).bind(companyId))
+  );
+  return { company: company.results[0] ?? null, trial: trialOf(trial.results[0]), own: ownDomainsOf(own.results as DomainLike[]), domains: domains.results };
+}
+
+/** An own domain is listed once its row is this old: far longer than any
+ *  list is used (REGION_LIMITS.hostsMs), so the list of the company it was
+ *  moved from has ended by then: no two companies list it. Each write that
+ *  gives a domain to a company sets updated_at (host-near-test checks). */
+export const LISTED_AFTER_MS = 60_000;
+
+/** What hostFacts says about an address, when this list has it and it
+ *  serves; null: ask D1. */
+export function listedFacts({ domains, ...of }: CompanyHosts, by: keyof typeof COMPANY, value: string): HostFacts | null {
+  if (!of.company || of.trial !== "none") return null;
+  if (by === "slug") return of.company.slug === value ? { ...of, domain: null } : null;
+  const domain = by === "hostname" && domains.find((d) => d.hostname === value);
+  return domain && isServable(domain) && Date.now() - Date.parse(domain.updated_at || "") >= LISTED_AFTER_MS ? { ...of, domain } : null;
 }
 
 /** How a host of this company may be served, as far as agent trials go

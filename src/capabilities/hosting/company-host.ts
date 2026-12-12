@@ -8,7 +8,7 @@ import { isPlatformHost, isServable, targetOf } from "../domains/hostname";
 import { aliasRedirect, catchallTarget } from "../domains/host-routes";
 import { seoTarget } from "./app-seo";
 import { MAIN_APP, page, type AppEnv, type AppTarget } from "./app-serve";
-import { hostFacts, trialHostState } from "./host-lookup";
+import { hostFacts, trialHostState, type AskHost } from "./host-lookup";
 
 /** Lowercase letters, digits and single hyphens, 2-30 characters, no "--"
  *  (that separates app, environment and company in the host name). A new
@@ -62,8 +62,8 @@ function parseAppLabel(label: string | null): AppHost | null {
  *  app's production lives on the subdomain itself), or a 404 page. A host
  *  on firmkit.dev (parseTrialAppHost) serves only an unclaimed trial's
  *  preview. */
-export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
-  const { company, trial: unclaimed, own } = await hostFacts(env.DB, "slug", host.slug);
+export async function resolveAppHost(request: Request, env: Env, host: AppHost, ask: AskHost = (by, value) => hostFacts(env.DB, by, value)): Promise<AppTarget | Response> {
+  const { company, trial: unclaimed, own } = await ask("slug", host.slug);
   if (!company) return page(404, "App not found", "There is no app at this address.");
   // An agent trial nobody claimed: previews on firmkit.dev only;
   // firmkit.dev: nothing else
@@ -113,19 +113,19 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
  * (<slug>-repos.openpolsia.com, the raw host, is handled before this:
  * see repos-host.ts)
  */
-export async function resolveCompanyHost(request: Request, env: Env, hostname: string): Promise<AppTarget | Response | null> {
+export async function resolveCompanyHost(request: Request, env: Env, hostname: string, ask: AskHost = (by, value) => hostFacts(env.DB, by, value)): Promise<AppTarget | Response | null> {
   // The trials' firmkit.dev (hosts.ts TRIAL_SITES_DOMAIN): an unclaimed
   // agent trial's previews only; the apex and every other name: 404
   if (onTrialSitesDomain(hostname)) {
     const trialHost = parseTrialAppHost(hostname);
-    return trialHost ? resolveAppHost(request, env, trialHost) : new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    return trialHost ? resolveAppHost(request, env, trialHost, ask) : new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   }
   const appHost = parseAppHost(hostname);
-  if (appHost) return resolveAppHost(request, env, appHost);
+  if (appHost) return resolveAppHost(request, env, appHost, ask);
 
   const label = siteLabel(hostname);
   if (label && label !== "www") {
-    const { company, trial, own } = await hostFacts(env.DB, "slug", label);
+    const { company, trial, own } = await ask("slug", label);
     if (!company) return new Response("Company not found", { status: 404 });
     // An agent trial nobody claimed has no live website (mcp-trial.ts)
     if (trialHostState(trial, "production") !== "ok") return new Response("Company not found", { status: 404 });
@@ -146,7 +146,7 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
   // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname
   // is a company's own domain, or unknown
   if (!isPlatformHost(hostname, env)) {
-    const { domain, company, trial, own } = await hostFacts(env.DB, "hostname", hostname.toLowerCase());
+    const { domain, company, trial, own } = await ask("hostname", hostname.toLowerCase());
     // A bare domain (example.com) of a www address: visitors go on to www
     // (domain_alias, see domain-setup.ts)
     if (!domain || !isServable(domain)) {
@@ -158,7 +158,7 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
     if (!domain) {
       const c = await catchallTarget(env.DB, hostname);
       if (c) {
-        const { company, trial } = await hostFacts(env.DB, "id", c.companyId);
+        const { company, trial } = await ask("id", c.companyId);
         if (!company || trialHostState(trial, "production") !== "ok") return new Response("Not found", { status: 404 });
         return { companyId: company.id, slug: company.slug, app: c.app, env: c.env, via: "custom-domain", ...seoTarget(company, hostname, "", c.env, hostname) };
       }
