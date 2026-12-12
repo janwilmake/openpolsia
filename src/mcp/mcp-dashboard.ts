@@ -33,8 +33,8 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { getPlan, passesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
-import { ownDns, ownDnsStatus, ownDnsText } from "../capabilities/domains/domain-own-dns";
-import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
+import { addRecordCall, ownDns } from "../capabilities/domains/domain-own-dns";
+import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, dnsHere, domainStatus, getAlias, getAppDomain, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { moveText } from "../capabilities/domains/domain-move";
 import { releaseDomain } from "../capabilities/domains/domains";
@@ -191,9 +191,10 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       continue;
     }
     // Its DNS is here (bought or moved here): no provider, no Connect with Cloudflare
-    const here = s.live ? null : await ownDns(env, ctx.companyId, row.hostname, false);
+    const now = (await ctx.db.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(row.hostname).first<DomainRow>()) || row;
+    const here = s.live ? null : await dnsHere(env, now, s);
     if (here) {
-      addresses.push({ ...addressView(s, {}), ...role, dnsHere: true, status: ownDnsStatus(here), steps: ownDnsText(here, s.env), dns: undefined, problem: undefined });
+      addresses.push({ ...addressView(s, {}), ...role, dnsHere: true, ...here, dns: undefined, problem: undefined });
       continue;
     }
     const q = new URLSearchParams({ company: ctx.companyId, app: s.app, env: s.env, host: s.hostname });
@@ -209,11 +210,16 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   const wildcards = [];
   for (const w of (await companyWildcards(ctx.db, ctx.companyId)).filter((w) => zones.has(w.zone) || host.endsWith("." + w.zone))) {
     const s = await wildcardStatus(env, w, { refresh: eligible });
+    const here = s.live ? null : await ownDns(env, { hostname: w.zone, company_id: ctx.companyId });
     wildcards.push({
       name: s.name,
       live: s.live,
       status: s.live ? "live: assignDomain puts apps on subdomains here" : s.verified ? "waiting for the record" : "waiting for the ownership record",
-      records: s.live ? undefined : s.records.map((r) => `${s.labels.type}: ${r.type} | ${s.labels.name}: ${r.name} | ${s.labels.value}: ${r.value}${s.proxy && r.type === "CNAME" ? " | Proxy status: DNS only" : ""}`)
+      records: s.live
+        ? undefined
+        : here
+          ? s.records.map((r) => addRecordCall(w.zone, r.type, r.name, r.value.replace(/\.$/, "")))
+          : s.records.map((r) => `${s.labels.type}: ${r.type} | ${s.labels.name}: ${r.name} | ${s.labels.value}: ${r.value}${s.proxy && r.type === "CNAME" ? " | Proxy status: DNS only" : ""}`)
     });
   }
   const m = (await listMailDomains(ctx.db, ctx.companyId)).find((r) => zones.has(r.domain) || host.endsWith("." + r.domain));
@@ -243,9 +249,11 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     note:
       (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
       (addresses.some((a) => "dnsHere" in a) ? "An address with dnsHere: the domain's DNS is here, its steps say what is left; nobody goes to a provider. Others: " : "") +
-      "The founder (or whoever manages the domain) adds the records at the domain's provider; you can't. Changes usually show within minutes. " +
-      "Connect with Cloudflare adds them in one click: the founder opens the link in the browser where they are signed in to OpenPolsia. " +
-      (share ? "The share link shows only the steps (nothing about the company) to whoever manages the domain." : "share: true gives a link with only the steps, for whoever manages the domain.")
+      (addresses.length && addresses.every((a) => "dnsHere" in a || "boughtHere" in a)
+        ? "Changes usually show within minutes."
+        : "The founder (or whoever manages the domain) adds the records at the domain's provider; you can't. Changes usually show within minutes. " +
+          "Connect with Cloudflare adds them in one click: the founder opens the link in the browser where they are signed in to OpenPolsia. " +
+          (share ? "The share link shows only the steps (nothing about the company) to whoever manages the domain." : "share: true gives a link with only the steps, for whoever manages the domain."))
   };
 }
 
@@ -334,7 +342,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupDomain: tool({
       description:
-        "Connect the company's own domain to an app, as the founder's domain page does (Company plan, active company): www.example.com, the bare example.com, preview.example.com (the app's preview), \"*\" (assignDomain then puts apps on subdomains by itself) and email (website only: hello@example.com). Each part on its own; a subdomain typed (shop.example.com) is that address. env: \"preview\" puts the app's preview on exactly the subdomain typed (test.example.com) and sets up nothing else: no www, bare domain or email; whoever has that address sees the preview. An app can have several addresses, as a Cloudflare Worker has several custom domains: a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect: e.g. api.example.com for webhooks next to example.com); the first is its main address (links, emails; the others name it as canonical), primary: true makes this one main; removeDomain removes one. www.example.com and example.com on one app: a page load on the one that isn't main goes on to the main one (301), anything else is served there; never a separate www app. A domain that should only send visitors to another site: an app whose openpolsia.json is {\"redirect\": \"https://example.com\"}, with the domain connected to it. Answers with the steps (domainSteps): the founder adds the records at the provider. When the domain's DNS is here (bought here, or firmkitDns active) we make the records ourselves.",
+        "Connect the company's own domain to an app, as the founder's domain page does (Company plan, active company): www.example.com, the bare example.com, preview.example.com (the app's preview), \"*\" (assignDomain then puts apps on subdomains by itself) and email (website only: hello@example.com). Each part on its own; a subdomain typed (shop.example.com) is that address. env: \"preview\" puts the app's preview on exactly the subdomain typed (test.example.com) and sets up nothing else: no www, bare domain or email; whoever has that address sees the preview. An app can have several addresses, as a Cloudflare Worker has several custom domains: a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect: e.g. api.example.com for webhooks next to example.com); the first is its main address (links, emails; the others name it as canonical), primary: true makes this one main; removeDomain removes one. www.example.com and example.com on one app: a page load on the one that isn't main goes on to the main one (301), anything else is served there; never a separate www app. A domain that should only send visitors to another site: an app whose openpolsia.json is {\"redirect\": \"https://example.com\"}, with the domain connected to it. Answers with the steps (domainSteps): the founder adds the records at the provider. When the domain's DNS is here (bought here, or firmkitDns active) nobody goes to a provider: we make the record of a preview (env preview) ourselves, and for the others the steps name the domains tool's calls.",
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name ("site" is the website)'),
         domain: z.string().describe("e.g. example.com, or shop.example.com for an app"),
@@ -374,8 +382,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         if (r.limited) return { error: `Nothing was set up: ${r.limited}`, zone: r.zone, ...(r.errors.length > 1 ? { notSetUp: r.errors } : {}) };
         await ctx.apps?.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
-        const records = r.dns.map((d) => ownDnsText(d, version));
-        return { zone: r.zone, ...(r.notice ? { notice: r.notice } : {}), ...(records.length ? { records } : {}), ...(r.errors.length ? { notSetUp: r.errors } : {}), ...(await stepsOf(ctx, version === "preview" ? domain : r.zone, false)) };
+        return { zone: r.zone, ...(r.notice ? { notice: r.notice } : {}), ...(r.errors.length ? { notSetUp: r.errors } : {}), ...(await stepsOf(ctx, version === "preview" ? domain : r.zone, false)) };
       }
     }),
 
@@ -411,7 +418,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
           if (!r.ok) return { error: "Couldn't remove the domain: " + r.error };
           const app = row.app_name || MAIN_APP;
           const main = await getAppDomain(ctx.db, ctx.companyId, app, row.env === "preview" ? "preview" : "production");
-          const left = await ownDns(ctx.env, ctx.companyId, h, false);
+          const left = await ownDns(ctx.env, row);
           return done({
             removed: h,
             what: "address",

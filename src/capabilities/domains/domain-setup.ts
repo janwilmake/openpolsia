@@ -77,8 +77,8 @@ import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
 import { createMailDomain, getMailDomain } from "../email/mail-domain";
 import { alertIfMovedLapse } from "./domain-dns-move";
-import { ownDns, ownDnsStatus, ownDnsText, type OwnDns } from "./domain-own-dns";
-import { getCatchall } from "./domain-catchall";
+import { makeOwnRecord, ownDns, ownDnsStatus, ownDnsText, type OwnDns } from "./domain-own-dns";
+import { catchallTarget } from "./domain-catchall";
 
 export const MAIN_APP = "site";
 export type DomainEnv = "production" | "preview";
@@ -280,9 +280,8 @@ export interface Ticks {
  *  main address (the first one is main anyway). `env: "preview"`: the
  *  hostname typed is the address of the app's preview, exactly, and nothing
  *  else is set up (the ticks don't count); never the bare domain or www, and
- *  never an address that serves a live version. In a zone that is here
- *  (domain-own-dns.ts) the records are made at once: `dns` says so, for each
- *  address. */
+ *  never an address that serves a live version. In a zone that is here its
+ *  record is made too (domain-own-dns.ts). `notice`: what was at that name. */
 export async function setupDomain(
   env: Env,
   companyId: string,
@@ -290,7 +289,7 @@ export async function setupDomain(
   input: unknown,
   ticks: Ticks,
   opts: { primary?: boolean; env?: DomainEnv } = {}
-): Promise<{ ok: true; zone: string; errors: string[]; limited?: string; dns: OwnDns[]; notice?: string } | { ok: false; error: string; status: number }> {
+): Promise<{ ok: true; zone: string; errors: string[]; limited?: string; notice?: string } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
   const c = await canonicalHostname(n.hostname);
@@ -302,7 +301,6 @@ export async function setupDomain(
   let tried = 0;
   let failed = 0;
   let limit: string | null = null;
-  const dns: OwnDns[] = [];
   const note = (r: { ok: boolean; error?: string; status?: number }) => {
     tried++;
     if (r.ok) return;
@@ -310,26 +308,21 @@ export async function setupDomain(
     if (r.status === 429 && r.error && limit === null) limit = r.error;
     if (r.error && !errors.includes(r.error)) errors.push(r.error);
   };
-  // An address, with its record when its DNS is here
-  const address = async (r: Awaited<ReturnType<typeof connectAppDomain>>) => {
-    note(r);
-    if (r.ok && r.row) dns.push(...(await pointHere(env, companyId, r.row)));
-  };
   // A subdomain typed (shop.example.com): that name is the address, as
   // typed, without www or the bare domain; its preview is preview-shop.example.com
   const sub = n.hostname !== zone && n.hostname !== "www." + zone ? n.hostname : null;
   const primary = !!opts.primary;
   if (sub) {
-    if (ticks.bare || ticks.www) await address(await connectAppDomain(env, companyId, app, "production", sub, { primary }));
-  } else if (ticks.www) await address(await connectAppDomain(env, companyId, app, "production", "www." + zone, { bare: !!ticks.bare, primary }));
-  else if (ticks.bare) await address(await connectAppDomain(env, companyId, app, "production", zone, { exact: true, primary }));
-  if (ticks.preview) await address(await connectAppDomain(env, companyId, app, "preview", sub ? previewOf(sub, zone) : "preview." + zone));
+    if (ticks.bare || ticks.www) note(await connectAppDomain(env, companyId, app, "production", sub, { primary }));
+  } else if (ticks.www) note(await connectAppDomain(env, companyId, app, "production", "www." + zone, { bare: !!ticks.bare, primary }));
+  else if (ticks.bare) note(await connectAppDomain(env, companyId, app, "production", zone, { exact: true, primary }));
+  if (ticks.preview) note(await connectAppDomain(env, companyId, app, "preview", sub ? previewOf(sub, zone) : "preview." + zone));
   if (ticks.wildcard) note(await addWildcard(env, companyId, zone));
   if (ticks.email) {
     const mine = await getMailDomain(env.DB, companyId, zone);
     if (!mine || mine.status === "failed") note(await createMailDomain(env, companyId, { domain: zone }));
   }
-  return { ok: true, zone, errors, dns, ...(limit !== null && tried > 0 && failed === tried ? { limited: limit } : {}) };
+  return { ok: true, zone, errors, ...(limit !== null && tried > 0 && failed === tried ? { limited: limit } : {}) };
 }
 
 /** The app's preview on exactly the address typed (setupDomain env "preview"). */
@@ -345,49 +338,50 @@ async function setupPreview(env: Env, companyId: string, app: string, hostname: 
     return { ok: false, error: `${hostname} serves the live version of ${what}. To show a preview there, remove it first (removeDomain ${hostname}), on the founder's word: the live version stops there.`, status: 409 };
   }
   const r = await connectAppDomain(env, companyId, app, "preview", hostname, { primary });
-  if (!r.ok) return r.status === 429 ? { ok: true, zone, errors: [r.error], limited: r.error, dns: [] } : r;
-  const all = had ? null : await getCatchall(env.DB, zone).catch(() => null);
+  if (!r.ok) return r.status === 429 ? { ok: true, zone, errors: [r.error], limited: r.error } : r;
+  if (!r.row) return { ok: true, zone, errors: [] };
+  // "*" sent it to a site elsewhere (a move, domain-move.ts) or to an app here
+  const all = had ? null : await catchallTarget(env.DB, hostname).catch(() => null);
+  const elsewhere = !had && !all && r.row.move === MOVE_WAITING;
+  const d = await pointPreview(env, r.row);
+  const here = all && all.companyId === companyId;
   return {
     ok: true,
     zone,
     errors: [],
-    dns: r.row ? await pointHere(env, companyId, r.row) : [],
-    ...(all && all.company_id === companyId ? { notice: `Until now ${hostname} went to the live version of ${all.app_name} (the catch-all *.${zone}); from now on it shows the preview of ${app}.` } : {}),
+    ...(here
+      ? { notice: `Until now ${hostname} went to the live version of ${all.app} (the catch-all *.${zone}); from now on it shows the preview of ${app}.` }
+      : elsewhere && d?.state === "made"
+        ? { notice: `Until now ${hostname} showed another site, through a "*" record in ${zone}'s DNS; from now on it shows the preview of ${app}. removeDomain and then deleting its record undo it.` }
+        : {}),
   };
 }
 
-/** An address just connected, with its bare domain, in a zone that is the
- *  company's here: the zone proves the ownership (as Connect with Cloudflare
- *  does), the Cloudflare hostname is made, then the record. Nothing for a
- *  zone elsewhere. */
-async function pointHere(env: Env, companyId: string, row: DomainRow): Promise<OwnDns[]> {
-  const out: OwnDns[] = [];
-  const d = await ownDns(env, companyId, row.hostname, false);
-  if (!d) return out;
-  let now: DomainRow | null = row;
-  if (!row.verified_at) {
-    const at = new Date().toISOString();
-    await env.DB.prepare(`UPDATE custom_domain SET verified_at = COALESCE(verified_at, ?1), updated_at = ?1 WHERE hostname = ?2 AND company_id = ?3`).bind(at, row.hostname, companyId).run();
-    now = (await refreshDomain(env, (await getRow(env.DB, row.hostname)) || row, true)) as DomainRow | null;
-  }
-  if (!now) return out;
-  await env.DB.prepare(`UPDATE custom_domain SET setup_method = COALESCE(setup_method, 'cloudflare') WHERE hostname = ? AND company_id = ?`).bind(row.hostname, companyId).run();
-  // A live address that "*" still sends to a site elsewhere: moved without
-  // downtime (domain-move.ts), so the switch is the founder's
-  if (d.state === "missing" && now.move === MOVE_WAITING && envOf(now) === "production") out.push({ ...d, state: "moving" });
-  else out.push(d.state === "missing" ? (await ownDns(env, companyId, row.hostname, true)) || d : d);
+/** A preview's address just connected, in a zone that is the company's here
+ *  and in use: the zone proves the ownership (as Connect with Cloudflare
+ *  does), then the Cloudflare hostname, and only then the record. Nothing is
+ *  proven or made when the zone couldn't be read. null: its DNS is elsewhere. */
+async function pointPreview(env: Env, row: DomainRow): Promise<OwnDns | null> {
+  const d = await ownDns(env, row);
+  if (!d || d.state === "failed" || d.state === "taken") return d;
+  const at = new Date().toISOString();
+  await env.DB.prepare(`UPDATE custom_domain SET verified_at = COALESCE(verified_at, ?1), setup_method = COALESCE(setup_method, 'cloudflare') WHERE hostname = ?2 AND company_id = ?3`).bind(at, row.hostname, row.company_id).run();
+  let now = await getRow(env.DB, row.hostname);
+  if (now && !now.cf_id) now = (await refreshDomain(env, now, true)) as DomainRow | null;
+  if (!now?.cf_id || d.state !== "missing") return d;
+  return makeOwnRecord(env, now);
+}
+
+/** An address that isn't live, in a zone that is the company's here: what is
+ *  left to do, for the AI. null: its DNS is elsewhere. */
+export async function dnsHere(env: Env, row: DomainRow, s: DomainStatus): Promise<{ status: string; steps: string } | null> {
+  const d = await ownDns(env, row);
+  if (!d) return null;
   const alias = await getAlias(env.DB, row.hostname);
-  if (alias) {
-    const b = await ownDns(env, companyId, alias.hostname, false);
-    if (b) {
-      await markAliasVerified(env.DB, alias.hostname);
-      const made = b.state === "missing" ? (await ownDns(env, companyId, alias.hostname, true)) || b : b;
-      out.push(made);
-      const fresh = await getAlias(env.DB, row.hostname);
-      if (fresh && (made.state === "made" || made.state === "there")) await refreshAlias(env, fresh, now, true, { pointed: true });
-    }
-  }
-  return out;
+  const bare = alias && !isLive(alias) ? await ownDns(env, { hostname: alias.hostname, company_id: row.company_id }) : null;
+  const names = [row.hostname, ...(alias ? [alias.hostname] : [])].map(txtName);
+  const proof = s.guide.table.filter((r) => r.type === "TXT" && !!r.fqdn && names.includes(r.fqdn)).map((r) => ({ fqdn: r.fqdn!, value: r.value }));
+  return { status: ownDnsStatus(d), steps: ownDnsText(d, row, { bare, proof, move: s.move }) };
 }
 
 /** The preview address next to a subdomain address: shop.example.com gets
@@ -1038,8 +1032,8 @@ export function boughtSettling(hostname: string, connectedAt: string, wasLive = 
 /** The company's registration of the row's domain when we made its
  *  records: the domain and its www, bought and connected here
  *  (domain-sales.ts connectBought), with when it was connected; else null.
- *  Other addresses on a bought domain (preview., another app's): setupDomain
- *  makes their record (domain-own-dns.ts). */
+ *  Other addresses on a bought domain (preview., another app's): see
+ *  domain-own-dns.ts. */
 export async function boughtHere(db: D1Database, companyId: string, row: { hostname: string; zone?: string | null }): Promise<{ domain: string; at: string } | null> {
   const zone = (row.zone || "").toLowerCase();
   const h = row.hostname.toLowerCase();
@@ -1105,7 +1099,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     };
   }
   // Its DNS is here (bought or moved here): no step at a provider
-  const here = !s.live && platform ? await ownDns(platform, companyId, row.hostname, false) : null;
+  const here = !s.live && platform ? await dnsHere(platform, r, s) : null;
   if (here) {
     return {
       connected: true,
@@ -1114,8 +1108,8 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       hostname: s.hostname,
       dnsHere: true,
       stage: s.stage,
-      status: ownDnsStatus(here),
-      summary: ownDnsText(here, domainEnv),
+      status: here.status,
+      summary: here.steps,
       ...(otherAddresses ? { otherAddresses } : {}),
       subdomains,
       note: "The domain's DNS is here: never send the founder to a provider for it.",

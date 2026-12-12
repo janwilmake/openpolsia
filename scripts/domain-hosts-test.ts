@@ -418,7 +418,7 @@ await test("setupDomain env preview: exactly the subdomain typed shows the previ
   const defaults = { www: true, bare: true, preview: false, wildcard: false, email: false };
   const r: any = await setupDomain(env, "c1", "site", "https://Test.Alias-Co.com/", defaults, { env: "preview" });
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepEqual([r.zone, r.errors, r.dns], ["alias-co.com", [], []]);
+  assert.deepEqual([r.zone, r.errors, r.notice], ["alias-co.com", [], undefined]);
   assert.deepEqual(rows(), ["test.alias-co.com c1 site preview"], "only that address");
   // Everything ticked: still only the preview
   assert.equal((await setupDomain(env, "c1", "shop", "a.b.alias-co.com", { www: true, bare: true, preview: true, wildcard: true, email: true }, { env: "preview" })).ok, true);
