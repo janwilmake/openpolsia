@@ -5,7 +5,7 @@
 // a visit at the edge, testApp, a cron, a Durable Object, a class App, a
 // queue; and that an app stopped at a limit says so in its log.
 // Node enforces no CPU limit: these tests see what is asked for, and play
-// Cloudflare's error. Run: node scripts/check.mjs app-wrangler
+// Cloudflare's error. Run: node scripts/check.mjs app-cpu
 import assert from "node:assert/strict";
 import { fakeCompany, edgeControlOf } from "./app-fakes";
 import { AppEdge, appEdge, EDGE_LIMITS } from "../src/capabilities/hosting/app-edge";
