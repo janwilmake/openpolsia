@@ -8,6 +8,7 @@ export const ptBr: Strings = {
     h1: "IA que toca sua empresa *enquanto você dorme*",
     sub: "Site, e-mail, pagamentos e clientes, direto da IA que você já usa.",
     cta: "Começar",
+    story: "Como construímos",
     signIn: "Entrar",
     only: "A única ferramenta de que você precisa.",
     language: "Idioma",

@@ -174,6 +174,8 @@
       transition: transform 0.15s ease;
     }
     .cta:hover { transform: translateY(-1px); }
+    .story { display: inline-block; margin-left: 22px; padding: 10px 0; font-family: var(--sans); font-size: 15px; color: var(--muted); text-underline-offset: 4px; }
+    .story:hover { color: var(--ink); }
 
     footer {
       font-family: var(--sans);
@@ -218,7 +220,7 @@
     <h1>{{h1}}</h1>
     <p class="sub">{{sub}}</p>
 
-    <div class="act"><a class="cta" href="/start">{{cta}}</a></div>
+    <div class="act"><a class="cta" href="/start">{{cta}}</a><a class="story" href="/blog/we-built-cloudflare-on-top-of-cloudflare">{{story}}</a></div>
 
     <div class="stage" id="stage" aria-hidden="true">
       <svg class="bin" id="bin" viewBox="0 0 80 96" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="40" cy="93" rx="27" ry="2.6" fill="currentColor" stroke="none" opacity="0.16"/><path d="M14 28 H66 L61.6 85.2 A6 6 0 0 1 55.6 90.8 H24.4 A6 6 0 0 1 18.4 85.2 Z" fill="currentColor" fill-opacity="0.1" stroke-width="3"/><path d="M30 39 V80 M40 39 V80 M50 39 V80" stroke-width="3" opacity="0.55"/><g class="lid"><path d="M31 15 V10.5 A3.5 3.5 0 0 1 34.5 7 H45.5 A3.5 3.5 0 0 1 49 10.5 V15" stroke-width="3"/><rect x="8" y="15" width="64" height="8" rx="4" fill="currentColor" stroke="none"/></g></svg>

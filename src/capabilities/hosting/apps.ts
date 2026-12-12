@@ -117,7 +117,7 @@ import type { Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
-import { reserveDailyLimit } from "../../platform/caps";
+import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
@@ -133,6 +133,7 @@ import {
   budgetReachedPage,
   cleanAmounts,
   mirrorUsage,
+  sendReport,
   usageCost,
   companySink,
   CPU_CHARGE_MAX_MS,
@@ -266,8 +267,8 @@ import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from 
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
 import { MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
+import { hostFacts, trialHostState } from "./host-lookup";
 import {
-  COMPANY_SEO_COLUMNS,
   INDEXNOW,
   changedPaths,
   htmlPages,
@@ -391,9 +392,16 @@ const KEEP_PREVIEW_VERSIONS = 5;
 const KEEP_PRODUCTION_VERSIONS = 10;
 
 /** Outgoing fetches per company per day, all apps together (counted in D1:
- *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS. A
- *  guard against a runaway loop; the monthly budget governs the rest. */
-export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
+ *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS.
+ *  Free: exact, each one waits for its place. Paid: only a guard against a
+ *  runaway loop, for what it sends to others from our address. It costs
+ *  about $0.10 a day at 5 million (USAGE_PRICES.fetches), so the monthly
+ *  budget alone would stop it far too late. Counted in batches
+ *  (fetchCounter): passed by at most about 1,000 per isolate, plus what
+ *  leaves while D1 answers. */
+export const APP_DAILY_FETCHES = { free: 200, paid: 5_000_000 } as const;
+/** This isolate's count of paid companies' outgoing fetches. */
+export const fetchCounter = new DailyCounter();
 
 /** The company DO writes its usage to D1 (and reads D1's back) at most this
  *  often (usage.ts mirrorUsage). */
@@ -571,56 +579,21 @@ function newPreviewToken(): string {
   return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => alphabet[b % alphabet.length]).join("");
 }
 
-/** The company is an agent trial nobody claimed yet (agent_trial,
- *  migrations/0061; a D1 without the table: false). */
-async function unclaimedTrial(db: D1Database, companyId: string, now = Date.now()): Promise<"open" | "expired" | "none"> {
-  try {
-    const row = await db
-      .prepare(`SELECT expires_at FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`)
-      .bind(companyId)
-      .first<{ expires_at: string }>();
-    if (!row) return "none";
-    // Past its end but not deleted yet (the hourly expiry): nothing served
-    return Date.parse(row.expires_at) > now ? "open" : "expired";
-  } catch (e) {
-    // Not "none" when D1 fails: an unclaimed trial's website would go live
-    if (!/no such table/i.test(String(e))) throw e;
-    return "none";
-  }
-}
-
-/** How a host of this company may be served, as far as agent trials go
- *  (mcp-trial.ts):
- *  - an unclaimed trial: "guard" for a preview on the trials' firmkit.dev
- *    (AppTarget.trial), "no" for everything else (its live hosts, own
- *    domains, any host on openpolsia.app or firmkit.cloud): 404, as if
- *    there were no app;
- *  - an unclaimed trial past its end, not deleted yet: "no" everywhere;
- *  - any other company (claimed trials too): "no" on firmkit.dev (a claimed
- *    trial's old preview hosts are gone), "ok" everywhere else. */
-export async function trialHostState(env: Pick<Env, "DB">, companyId: string, appEnv: AppEnv, onTrialDomain = false): Promise<"ok" | "guard" | "no"> {
-  const trial = await unclaimedTrial(env.DB, companyId);
-  if (trial === "none") return onTrialDomain ? "no" : "ok";
-  return trial === "open" && onTrialDomain && appEnv === "preview" ? "guard" : "no";
-}
-
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
  *  app's production lives on the subdomain itself), or a 404 page. A host
  *  on firmkit.dev (parseTrialAppHost) serves only an unclaimed trial's
  *  preview. */
 export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
-  const company = await env.DB.prepare(`SELECT id, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
-    .bind(host.slug)
-    .first<{ id: string; brand?: string | null }>();
+  const { company, trial: unclaimed, own } = await hostFacts(env.DB, "slug", host.slug);
   if (!company) return page(404, "App not found", "There is no app at this address.");
   // An agent trial nobody claimed: previews on firmkit.dev only;
   // firmkit.dev: nothing else
-  const trialState = await trialHostState(env, company.id, host.env, !!host.trialDomain);
+  const trialState = trialHostState(unclaimed, host.env, !!host.trialDomain);
   if (trialState === "no") return page(404, "App not found", "There is no app at this address.");
   // An active own domain is the app's only address: the edge sends
   // visitors there (a preview only after its token was checked, see
   // AppEdge.serve); kept with the target like any host
-  const ownHost = (await activeOwnDomains(env.DB, company.id))[host.app]?.[host.env];
+  const ownHost = own[host.app]?.[host.env];
   if (host.app === MAIN_APP && host.env === "production" && !ownHost) {
     const u = new URL(request.url);
     // On the apps domain it was asked on (site--acme.firmkit.cloud: acme.firmkit.cloud)
@@ -698,17 +671,36 @@ export const WORKER_SUBREQUEST_IP = "2a06:98c0:3600::103";
  *  that is live here (Cloudflare for SaaS, status and certificate active),
  *  or the bare domain of one (domain_alias: redirects to www). A pending
  *  one (a domain still moving in) still reaches its old origin, so it goes
- *  out as usual. Plain SQL: domains.ts imports this file. */
+ *  out as usual. Plain SQL: domains.ts imports this file. Every outgoing
+ *  fetch asks, so an answer is kept a minute per isolate, and a slow or
+ *  failing D1 holds nothing up: after waitMs what was last known counts
+ *  (else not here), and D1 is asked again after retryMs. */
+export const SERVED_HERE = { keepMs: 60_000, waitMs: 1_000, retryMs: 5_000, hosts: 1_000 };
+const servedHosts = new Map<string, { live: boolean; until: number }>();
 export async function servedHere(db: D1Database, host: string): Promise<boolean> {
   const h = (host || "").toLowerCase().replace(/\.$/, "");
   if (!h || h === "?") return false;
+  const known = servedHosts.get(h);
+  if (known && Date.now() < known.until) return known.live;
+  const keep = (live: boolean, ms: number) => {
+    if (servedHosts.size >= SERVED_HERE.hosts) servedHosts.clear();
+    servedHosts.set(h, { live, until: Date.now() + ms });
+    return live;
+  };
+  // One request asks again; the others go on with what is known
+  if (known) known.until = Date.now() + SERVED_HERE.retryMs;
   const live = `hostname = ?1 AND status = 'active' AND ssl_status = 'active' AND verified_at IS NOT NULL`;
-  const row = await db
+  const asked = db
     .prepare(`SELECT 1 AS live FROM custom_domain WHERE ${live} UNION ALL SELECT 1 AS live FROM domain_alias WHERE ${live} LIMIT 1`)
     .bind(h)
     .first<{ live: number }>()
+    .then((row) => keep(!!row, SERVED_HERE.keepMs))
     .catch(() => null);
-  return !!row;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), SERVED_HERE.waitMs)));
+  const answer = await Promise.race([asked, late]);
+  clearTimeout(timer);
+  return answer ?? keep(known?.live ?? false, SERVED_HERE.retryMs);
 }
 
 /** Request headers Cloudflare's edge sets or overwrites on a request from
@@ -773,6 +765,35 @@ export function ownHostRequest(request: Request, hops: number, max: number): Req
  * subRequests limit.
  */
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
+  /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
+   *  null, or why not. Paid: nothing waits for D1, and the app's log says it
+   *  once at 80% and once at the limit. */
+  private async takeFetch(props: GatewayProps): Promise<string | null> {
+    const companyId = props.companyId;
+    if (!companyId) return "no company.";
+    const tier: Tier = props.tier === "paid" ? "paid" : "free";
+    const limit = APP_DAILY_FETCHES[tier];
+    const most = limit.toLocaleString("en-US");
+    const key = `app_fetch:${companyId}`;
+    const ok =
+      tier === "free"
+        ? await reserveDailyLimit(this.env.DB, key, limit)
+        : fetchCounter.take(this.env.DB, key, limit, (p) => this.ctx?.waitUntil?.(p), async (before, total) => {
+            const passed = (n: number) => before < n && total >= n;
+            const text = passed(limit)
+              ? `The company's apps sent ${most} requests out today, the daily limit: more get a 429 until midnight UTC. Is something looping?`
+              : passed(limit * 0.8)
+                ? `The company's apps sent 80% of today's ${most} outgoing requests: at the limit they get a 429 until midnight UTC. Is something looping?`
+                : null;
+            const sink = companySink(this.env);
+            if (!text || !props.app || !sink(companyId)) return;
+            const env: AppEnv = props.env === "production" ? "production" : "preview";
+            const lines: CapturedLog[] = [{ at: Date.now(), level: "warn", text, status: null }];
+            await sendReport(() => sink(companyId)!, { requests: 0, logs: [{ app: String(props.app), env, lines }], errors: [], hits: [], usage: [] });
+          });
+    return ok ? null : `the daily limit of ${most} outgoing requests is reached.`;
+  }
+
   async fetch(request: Request): Promise<Response> {
     const props = (this.ctx.props || {}) as GatewayProps;
     const host = (() => {
@@ -809,13 +830,8 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("email");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
       // Every call counts as one of the company's outgoing requests, refused or not
-      const mailTier: Tier = props.tier === "paid" ? "paid" : "free";
-      if (!(await reserveDailyLimit(this.env.DB, `app_fetch:${props.companyId}`, APP_DAILY_FETCHES[mailTier]))) {
-        return Response.json(
-          { statusCode: 429, name: "daily_quota_exceeded", message: `The daily limit of ${APP_DAILY_FETCHES[mailTier].toLocaleString("en-US")} outgoing requests is reached.` },
-          { status: 429 }
-        );
-      }
+      const full = await this.takeFetch(props);
+      if (full) return Response.json({ statusCode: 429, name: "daily_quota_exceeded", message: full[0].toUpperCase() + full.slice(1) }, { status: 429 });
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
     // AI through OpenAI's and Anthropic's own addresses with our placeholder
@@ -868,10 +884,10 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("blocked");
       return new Response(`Blocked by OpenPolsia: ${blocked}.`, { status: 403 });
     }
-    const tier: Tier = props.tier === "paid" ? "paid" : "free";
-    if (!props.companyId || !(await reserveDailyLimit(this.env.DB, `app_fetch:${props.companyId}`, APP_DAILY_FETCHES[tier]))) {
+    const full = await this.takeFetch(props);
+    if (full || !props.companyId) {
       log("daily_limit");
-      return new Response(`Blocked by OpenPolsia: the daily limit of ${APP_DAILY_FETCHES[tier].toLocaleString("en-US")} outgoing requests is reached.`, { status: 429 });
+      return new Response(`Blocked by OpenPolsia: ${full}`, { status: 429 });
     }
     // Metered for the company's monthly budget (usage.ts), in batches to D1
     usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));

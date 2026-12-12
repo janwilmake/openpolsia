@@ -8,6 +8,7 @@ export const de: Strings = {
     h1: "KI, die deine Firma führt, *während du schläfst*",
     sub: "Website, E-Mail, Zahlungen und Kunden, aus der KI, die du schon nutzt.",
     cta: "Loslegen",
+    story: "Wie wir es gebaut haben",
     signIn: "Anmelden",
     only: "Das einzige Tool, das du brauchst.",
     language: "Sprache",
