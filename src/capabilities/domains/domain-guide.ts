@@ -444,9 +444,10 @@ export interface Check {
   fix?: string;
 }
 
-/** A name that shows only Cloudflare's addresses: "us" (we looked, it
- *  reaches us) or "unknown" (we couldn't look); see domain-reach.ts */
-export type Proxied = "us" | "unknown" | null;
+/** A name that shows only Cloudflare's addresses: "us" (it reaches us),
+ *  "unknown" (its zone is ours and we couldn't read it), "unclear" (the
+ *  address gave no usable answer) or null (it doesn't); domain-reach.ts */
+export type Proxied = "us" | "unknown" | "unclear" | null;
 
 export interface Diagnosis {
   stage: Stage;
@@ -462,6 +463,8 @@ export interface Diagnosis {
   /** DNS shows only Cloudflare's proxy for the website address: what we
    *  found behind it */
   proxied?: Proxied;
+  /** It doesn't reach us but redirects to this live address of the same company */
+  redirectsTo?: string;
 }
 
 const CF_V4 = [
@@ -567,6 +570,16 @@ function checkName(
       if (proxied === "unknown") {
         return { ok: false, title, weSee: `We couldn't check the record for ${hostname} just now.`, fix: "Nothing to do: we check again within 15 minutes." };
       }
+      if (proxied === "unclear") {
+        return {
+          ok: false,
+          title,
+          line: `${hostname} goes through Cloudflare's proxy and didn't answer our check. DNS only (grey cloud) settles it.`,
+          weSee: `${hostname} goes through Cloudflare's proxy (orange cloud) and didn't answer our check, so we can't tell whether it reaches us.`,
+          weNeed: need,
+          fix: `If it doesn't work: in Cloudflare, set the record to ${CNAME_TARGET} and DNS only (grey cloud).`,
+        };
+      }
       return {
         ok: false,
         title,
@@ -635,6 +648,8 @@ export function diagnose(opts: {
   /** What is behind Cloudflare's proxy, for a name that is (behindProxy) */
   proxied?: Proxied;
   apexProxied?: Proxied;
+  /** The live address of the same company it redirects to, when it doesn't reach us */
+  redirectsTo?: string | null;
 }): Diagnosis {
   const { hostname, snap } = opts;
   const provider = PROVIDERS[opts.provider] || PROVIDERS.other;
@@ -651,7 +666,8 @@ export function diagnose(opts: {
       fix: "Check the spelling. If you bought the domain just now, wait an hour and we'll check again.",
     });
   }
-  const hostCheck = snap.zoneFound ? checkName(hostname, snap.host, snap, provider, hostname === snap.zone, snap.doubled, opts.proxied) : null;
+  const to = opts.redirectsTo;
+  const hostCheck: Check | null = to ? { ok: false, title: `${hostname} record`, weSee: `${hostname} sends visitors to ${to}: that works, nothing to do.` } : snap.zoneFound ? checkName(hostname, snap.host, snap, provider, hostname === snap.zone, snap.doubled, opts.proxied) : null;
   if (hostCheck) checks.push(hostCheck);
   if (snap.txtFound === false) {
     checks.push({
@@ -701,12 +717,12 @@ export function diagnose(opts: {
     ? `${hostname} is live.`
     : stage === "ssl"
       ? `The record for ${hostname} is right. Now the secure connection (the padlock) is being set up; this usually takes a few minutes.`
-      : opts.proxied === "unknown" && hostCheck
-        ? `${hostCheck.weSee} ${hostCheck.fix}`
+      : (to || opts.proxied === "unknown" || opts.proxied === "unclear") && hostCheck
+        ? `${hostCheck.weSee} ${hostCheck.fix || ""}`.trim()
         : checks.find((c) => !c.ok)?.weSee
-        ? `Not connected yet. We see: ${checks.find((c) => !c.ok)!.weSee} ${checks.find((c) => !c.ok)!.fix || ""}`.trim()
-        : `Looking for your record for ${hostname}.`;
-  return { stage, summary, recordOk, checks, apex, ...(opts.proxied ? { proxied: opts.proxied } : {}) };
+          ? `Not connected yet. We see: ${checks.find((c) => !c.ok)!.weSee} ${checks.find((c) => !c.ok)!.fix || ""}`.trim()
+          : `Looking for your record for ${hostname}.`;
+  return { stage, summary, recordOk, checks, apex, ...(opts.proxied ? { proxied: opts.proxied } : {}), ...(to ? { redirectsTo: to } : {}) };
 }
 
 /** The first thing that's wrong, in one line (the dashboard card and the

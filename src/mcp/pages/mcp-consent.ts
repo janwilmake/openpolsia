@@ -24,7 +24,7 @@ const STYLE = `
   body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
   main { max-width: 480px; margin: 0 auto; padding: 40px 16px; }
   h1 { font-family: Georgia, "Times New Roman", serif; font-size: 24px; margin: 0 0 4px; word-break: break-word; }
-  .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; word-break: break-all; }
+  .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; overflow-wrap: anywhere; }
   .can { font-size: 14px; margin: 0 0 20px; }
   .can ul { margin: 8px 0 10px; padding-left: 18px; }
   .can li { margin: 3px 0; }
@@ -352,7 +352,7 @@ const LOCK =
  *  or an emailed link. Two same-origin forms (worker.ts isCrossSiteWrite),
  *  each carrying where to go after (next, already checked). No script.
  *  brand: the host's (brand.ts), for the name at the top. */
-export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand }): string {
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; /** A link back, as a step of "Get started" (start-flow.ts) */ back?: { href: string; label: string }; /** A line of ours (HTML) under the buttons */ note?: string }): string {
   const brand = v.brand || DEFAULT_BRAND;
   const next = `<input type="hidden" name="next" value="${escapeHtml(v.next)}">`;
   const action = escapeHtml(v.action);
@@ -377,8 +377,8 @@ ${v.signedInAs ? `<p class="who">You're signed in as ${escapeHtml(v.signedInAs)}
   )}"><button type="submit" name="via" value="email">Email me a link</button></div></form>
 </details>
 </div>
-<p class="trust">${LOCK}<span>No password. We never see one.</span></p>
-<p class="foot"><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
+<p class="trust">${LOCK}<span>No password. We never see one.</span></p>${v.note ? `\n<p class="foot">${v.note}</p>` : ""}
+<p class="foot">${v.back ? `<a href="${escapeHtml(v.back.href)}">${escapeHtml(v.back.label)}</a> · ` : ""}<a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
 </main></body></html>`;
 }
 
