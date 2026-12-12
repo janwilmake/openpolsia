@@ -4609,7 +4609,7 @@ export class CompanyApps {
    *  gateway limits, and a replaced or deleted secret (their dates are
    *  hashed in) or a new payment key starts a new sandbox. Also what the
    *  platform builds into it (sandboxShape). Synchronous; call after
-   *  stripe.ensureApp. */
+   *  stripe.ensureApp. app-stores.ts reads the runtime from its place. */
   private sandboxId(companyId: string, name: string, env: AppEnv, v: VersionRow, tier: Tier, script?: SandboxScript): string {
     // Each listed name's level and date (resolveSecrets; the owner's
     // account secrets as last read: accountSecrets() runs before this)
