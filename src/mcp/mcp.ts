@@ -49,6 +49,7 @@ import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { textBooleans } from "./arg-help";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
@@ -597,7 +598,9 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // A tool gone from tools/list that a chat's cached list may still call
       // (stripeRequest: stripeRead or stripeWrite; testApp with a write method:
       // testAppWrite); the log keeps the name asked
-      const { name, args, removed } = toolAlias(asked, askedArgs);
+      const { name, args: sentArgs, removed } = toolAlias(asked, askedArgs);
+      const def = [...accountTools(chatgpt, payersOn(env)), ...appTools(), ...(await mcpToolListWithoutCompany())].find((t) => t.name === name);
+      const args = textBooleans(def?.inputSchema, sentArgs);
       const minute = new Date().toISOString().slice(11, 16);
       if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, burstLimit(MCP_CALLS_PER_MINUTE, paid)))) {
         return done({ content: [{ type: "text", text: `Limit: ${burstLimit(MCP_CALLS_PER_MINUTE, paid)} calls a minute. Wait a minute.` }], isError: true });

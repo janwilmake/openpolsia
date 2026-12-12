@@ -397,7 +397,7 @@ await test("allowed tools reach the DO; updateCompany without the slug; whoami a
   assert.equal(doCalls.at(-1)!.caller.trial, true, "the DO is told it is a trial (it checks again)");
   // goLive would put it live: refused here, never sent
   const before = doCalls.length;
-  for (const goLive of [true, "yes", 1]) {
+  for (const goLive of [true, "true", "yes", 1]) {
     const live = await toolCall(first.token, "deployApp", { app: "site", goLive });
     assert.equal(live.isError, true);
     assert.match(live.data.error, /goLive.*locked in an agent trial/);

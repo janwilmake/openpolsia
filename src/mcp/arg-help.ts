@@ -14,6 +14,20 @@ export interface ArgsSchema {
   required?: string[];
 }
 
+/** The arguments with "true" and "false" as booleans where the tool's schema
+ *  says boolean, and only there: an AI client with an old tool list sends a
+ *  boolean it doesn't know as text. Done once for every tool (mcp.ts
+ *  tools/call), before any check reads the arguments. */
+export function textBooleans<T>(schema: unknown, value: T): T {
+  const s = (schema && typeof schema === "object" ? schema : {}) as { type?: unknown; properties?: Record<string, unknown>; items?: unknown };
+  if (s.type === "boolean") return (value === "true" ? true : value === "false" ? false : value) as T;
+  if (Array.isArray(value)) return (s.items ? value.map((v) => textBooleans(s.items, v)) : value) as T;
+  if (!value || typeof value !== "object" || !s.properties) return value;
+  const out = { ...value } as Record<string, unknown>;
+  for (const [k, p] of Object.entries(s.properties)) if (Object.prototype.hasOwnProperty.call(out, k)) out[k] = textBooleans(p, out[k]);
+  return out as T;
+}
+
 const quote = (k: string) => JSON.stringify(k.length > 40 ? k.slice(0, 40) + "…" : k);
 
 /** One argument for the list: its name, required, its values or what it is. */
