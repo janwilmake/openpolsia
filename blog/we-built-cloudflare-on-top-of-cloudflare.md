@@ -72,7 +72,7 @@ One millisecond. It looked done.
 
 ## Then my game felt slow
 
-Then I used a game I run on Firmkit, and it just felt slow.
+I run a game on Firmkit, and opening it just felt slow.
 
 I feared the worst: that this was a limit of facets, of all this new technology, and that the whole thing would be a flop.
 
