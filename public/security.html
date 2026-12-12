@@ -126,13 +126,14 @@
       <tr><td>Files</td><td>Cloudflare R2, Western Europe</td></tr>
       <tr><td>Git repos</td><td>Cloudflare Artifacts</td></tr>
       <tr><td>Apps with code</td><td>Each in its own Cloudflare Workers sandbox</td></tr>
+      <tr><td>Copies of apps' files and code</td><td>Cloudflare Workers KV and Durable Objects near the apps' visitors, worldwide. The code is encrypted with our own key. Gone within 7 days after their last use. App databases, sign-ups, email and uploads are not copied</td></tr>
       <tr><td>EU-only storage</td><td>Not yet. On the roadmap</td></tr>
     </table>
 
     <h3 id="encryption">Encryption</h3>
     <table>
       <tr><td>In transit</td><td>HTTPS (TLS) to our sites, apps and MCP endpoint, and to every provider we call</td></tr>
-      <tr><td>At rest</td><td>Cloudflare encrypts D1, Durable Objects and R2</td></tr>
+      <tr><td>At rest</td><td>Cloudflare encrypts D1, Durable Objects, R2 and KV</td></tr>
       <tr><td>Secrets and tokens</td><td>Company secrets, social and Cloudflare tokens, apps' Stripe keys: also AES-256-GCM with our own key, bound to the company. Never shown back, not even to us</td></tr>
       <tr><td>Cards</td><td>Only at Stripe. We never see card numbers</td></tr>
     </table>

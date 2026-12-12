@@ -402,6 +402,8 @@ export interface HostSpec extends HostRef, SandboxCpu {
   name: string;
   versionId: string;
   loaderId: string;
+  /** RecordVersion.copy */
+  copy?: string;
   tier: Tier;
   /** The Durable Object classes the version exports (env.OBJECTS) */
   classes: string[];
@@ -534,6 +536,9 @@ export interface RecordVersion extends SandboxCpu {
    *  dates of its secrets and payment key. Anything that changes the
    *  sandbox's code or env changes it. */
   loaderId: string | null;
+  /** Its code may come from a copy near the visitor (APP_NEAR): what its env
+   *  depends on besides loaderId (app-copies.ts codeId) */
+  copy?: string;
 }
 
 export interface AppRecord {

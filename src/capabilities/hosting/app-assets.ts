@@ -23,6 +23,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
+import { nearFile, nearOn } from "./app-copies";
 
 export type NotFoundHandling = "none" | "404-page" | "single-page-application";
 
@@ -183,7 +184,9 @@ export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
     let content = cache.get(key) ?? null;
     if (content === null) {
       const control = this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(p.companyId)) as unknown as FileSource;
-      content = await control.appEdgeFile(p.filesId, file);
+      const path = file;
+      const far = () => control.appEdgeFile(p.filesId, path);
+      content = await (nearOn(this.env, p.companyId) ? nearFile(this.env, p.companyId, p.filesId, path, far, (q) => this.ctx.waitUntil(q)) : far());
       if (content === null) return new Response(null, { status: 404 });
       remember(key, content);
     }

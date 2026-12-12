@@ -261,6 +261,8 @@ import {
   validClassName
 } from "./app-serve";
 import { hostOp, hostStub } from "./app-host";
+import { codeId, copyTag, nearOn, type BuiltCode } from "./app-copies";
+import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from "./app-region";
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
 import { MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
@@ -277,7 +279,7 @@ import {
   seoWarnings
 } from "./app-seo";
 import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, TRIAL_SITES_DOMAIN, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf, trialSiteLabel } from "../../platform/hosts";
-import { DEFAULT_BRAND, appsBrandOf, companyBrand, type Brand } from "../../platform/brand";
+import { DEFAULT_BRAND, appsBrandOf, brandOf, companyBrand, type Brand } from "../../platform/brand";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "../../platform/slugs";
 import {
   KV_CLASS,
@@ -1059,6 +1061,7 @@ export function ensureAppTables(sql: any) {
   sql.exec(APP_OBJECT_SQL);
   sql.exec(APP_DO_IMPORT_SQL);
   sql.exec(APP_IMPORT_JOB_SQL);
+  sql.exec(APP_REGION_SQL);
   for (const [table, cols] of [["app_db_move", APP_DB_MOVE_COLUMNS], ["app_object", APP_OBJECT_COLUMNS]] as const) {
     for (const [col, def] of cols) {
       try {
@@ -1857,6 +1860,9 @@ export class CompanyApps {
   /** The look at the due crons in progress (one at a time) */
   private dueTick: Promise<{ tick: CronTick; done: Promise<unknown>; ended: Promise<unknown> }> | null = null;
 
+  /** Who has the records near the visitors (app-region.ts; APP_NEAR) */
+  readonly near: RegionPush;
+
   /** Payment keys of the apps and the AI (stripe-apps.ts) */
   readonly stripe: CompanyStripe;
 
@@ -1879,6 +1885,17 @@ export class CompanyApps {
   readonly newsletter: CompanyList;
 
   constructor(private o: AppsHostOptions) {
+    this.near = new RegionPush({
+      sql: o.sql,
+      env: o.env,
+      companyId: o.companyId,
+      record: (app, env) => this.record(app, env),
+      code: (app, env, versionId) => this.nearCode(app, env, versionId),
+      file: (filesId, path) => this.fileContent(filesId, path),
+      filesIds: (app) => ([...this.sql.exec("SELECT DISTINCT COALESCE(source_version, id) AS id FROM app_version WHERE app = ?", app)] as { id: string }[]).map((r) => r.id),
+      alarmWithin: (ms) => this.alarmWithin(ms),
+      waitUntil: (p) => this.o.state?.waitUntil?.(p)
+    });
     this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
     const port = this.movePort();
     this.moveOut = new MoveOut(port);
@@ -3171,6 +3188,7 @@ export class CompanyApps {
       // (app-crons.ts), and the DO schedules them again
       // (also on a new instance: a pause from before it ends here, once)
       if (value && was !== true && this.resumeCrons()) this.o.onCronsChanged?.();
+      if (was !== undefined && was !== value) this.near.changed();
     } catch (e) {
       console.error("apps: subscription check failed", String(e).slice(0, 200));
       const kept = this.paidCache && this.paidCache.known !== false ? (was ? "paid" : "free") : this.usage.knownValue("tier") || this.paidThisMonth();
@@ -3678,6 +3696,7 @@ export class CompanyApps {
     }
     this.prune(name);
     this.changed();
+    this.near.changed({ app: name, env: "preview" });
     // No longer asks for "stripe": its preview key stops working
     await this.syncStripeKeys(name);
     // Payments: the preview's test key (and account, webhook) now, so a
@@ -3766,6 +3785,7 @@ export class CompanyApps {
     this.syncCrons(name);
     this.syncStripeKeysLater(name);
     this.changed();
+    this.near.changed({ app: name, env: "production" });
     return now;
   }
 
@@ -3898,6 +3918,7 @@ export class CompanyApps {
     this.syncCrons(name);
     this.syncStripeKeysLater(name);
     this.changed();
+    this.near.changed({ app: name, env: "production" });
     return {
       name,
       liveUrl: this.address(name, slug, "production"),
@@ -4313,6 +4334,7 @@ export class CompanyApps {
   /** Company deleted: drop every app database and all app data. */
   destroyAll() {
     this.recordsChanged();
+    this.near.destroy();
     this.stopCronRuns("The company was deleted.");
     for (const a of [...this.sql.exec("SELECT * FROM app")] as AppRow[]) this.removeAppData(a);
     this.sql.exec("DELETE FROM app_file");
@@ -4777,6 +4799,7 @@ export class CompanyApps {
   recordsChanged() {
     this.recordGen++;
     this.recordCache.clear();
+    this.near.changed();
   }
 
   /** onChange for the dashboard, and the records are built again. */
@@ -4826,6 +4849,8 @@ export class CompanyApps {
     // Rebuilt at least every RECORD_REBUILD_MS anyway: a change that
     // forgot to call recordsChanged can't stay unseen for long
     if (hit && hit.key === key && Date.now() - hit.at < RECORD_REBUILD_MS) return hit.rec;
+    const near = nearOn(this.o.env, companyId);
+    const origins = near && asks ? await this.envOrigins(this.version(env === "preview" ? asks.preview_version : asks.production_version)) : null;
     const gen = this.recordGen;
     // Synchronous from here to the stamp: one consistent view of the app
     const a = validAppName(name) ? this.app(name) : undefined;
@@ -4862,14 +4887,28 @@ export class CompanyApps {
           ...(this.configOf(v)?.cache ? { cache: { gen: Number(env === "preview" ? a.cache_gen_preview : a.cache_gen_production) || 0, ...(this.configOf(v)!.cache!.crossVersion ? { crossVersion: true as const } : {}) } } : {}),
           ...(this.configOf(v)?.redirect ? { redirect: this.configOf(v)!.redirect } : {}),
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
+          ...(runs && origins !== null ? { copy: copyTag(origins) } : {}),
           ...(runs ? this.cpuOf(v) : {}),
           ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes } } : {})
         };
       }
       rec = { ...base, found: true, disabled: !!a.disabled_at, previewToken: a.preview_token, version };
     }
-    const out = { ...rec, stamp: await recordStamp(rec) };
-    if (this.recordGen === gen) this.recordCache.set(ck, { key, rec: out, at: Date.now() });
+    const build = ++this.builds;
+    const out: NearRecord = { ...rec, stamp: await recordStamp(rec) };
+    if (near) {
+      // A later look at the app has its number already: this one is older
+      if ((this.numbered.get(ck) || 0) > build) return this.record(name, env);
+      const n = this.near.number(out);
+      if (n !== undefined) {
+        out.n = n;
+        this.numbered.set(ck, build);
+      }
+    }
+    if (this.recordGen === gen) {
+      this.recordCache.set(ck, { key, rec: out, at: Date.now() });
+      if (near) this.near.built(out);
+    }
     return out;
   }
 
@@ -4892,7 +4931,62 @@ export class CompanyApps {
    *  has this stamp (app-edge.ts asks every few seconds). */
   async edgeRecord(name: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }> {
     const rec = await this.record(name, env);
-    return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp } : rec;
+    const { n } = rec as NearRecord;
+    return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp, ...(n === undefined ? {} : { n }) } : rec;
+  }
+
+  /** ... for the app's record in a region (app-region.ts), which is told of
+   *  its changes from now on. */
+  async nearRecord(name: string, env: AppEnv, known: string | undefined, region: string): Promise<NearRecord | NearUnchanged> {
+    const on = nearOn(this.o.env, await this.o.companyId());
+    const gen = this.recordGen;
+    const rec: NearRecord = await this.record(name, env);
+    // (changed while it was built: told after all)
+    if (on) this.near.has(region, rec, known, gen === this.recordGen);
+    return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp, n: rec.n } : rec;
+  }
+
+  /** edgeCode to be copied (app-copies.ts): with the id it was built as, or
+   *  null when something it is made of changed meanwhile or couldn't be read
+   *  (a copy stays, so it must be right). */
+  async nearCode(name: string, env: AppEnv, versionId: string): Promise<BuiltCode> {
+    const now = async () => {
+      const v = (await this.record(name, env).catch(() => null))?.version;
+      return v?.id === versionId ? v : null;
+    };
+    const was = await now();
+    const code = await this.edgeCode(name, env, versionId);
+    const v = was && (await now());
+    const id = v && codeId(v);
+    if (!v || !id || id !== codeId(was)) return { code, id: null };
+    // companyBrand answers the default brand when D1 fails: not in a copy
+    const brand = this.envBrand?.brand;
+    const { AUTH_URL, PHONE_URL } = code.env as Record<string, string | undefined>;
+    if (brand && brand.id !== DEFAULT_BRAND.id && [AUTH_URL, this.phoneKeyCache?.key ? "" : PHONE_URL].some((u) => u && !u.startsWith(`https://${brand.siteDomain}/`))) return { code, id: null };
+    this.near.codeGiven(name, env, id);
+    return { code, id };
+  }
+
+  /** Builds of records counted as they read the app, and the last of each
+   *  that got its number (RegionPush.number) */
+  private builds = 0;
+  private numbered = new Map<string, number>();
+
+  /** The platform's addresses in a version's env (AUTH_URL, PHONE_URL),
+   *  which its sandbox id doesn't have: by the company's brand, read every 5
+   *  minutes. null: not read, so no copy. */
+  private envBrand: { brand: Brand; at: number } | null = null;
+  private async envOrigins(v: VersionRow | undefined): Promise<string | null> {
+    if (!v || (!this.authOn(v) && !this.phoneOf(v))) return "";
+    if (!this.envBrand || Date.now() - this.envBrand.at > ACCOUNT_CHECK_MS) {
+      try {
+        const row = await (this.o.env.DB as D1Database).prepare(`SELECT brand FROM "company" WHERE id = ?`).bind(await this.o.companyId()).first<{ brand: string | null }>();
+        this.envBrand = { brand: brandOf(row?.brand), at: Date.now() };
+      } catch {
+        if (!this.envBrand) return null;
+      }
+    }
+    return `${this.envBrand.brand.id}|${this.o.env.BETTER_AUTH_URL || ""}`;
   }
 
   /** ctx.cache.purge() and invalidate() of an app with cache.enabled
@@ -5374,8 +5468,13 @@ export class CompanyApps {
       !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
     const st = await this.usageStatus(crosses ? true : metered.length > 0 || grew ? "report" : false);
     this.mirrorLater();
-    return { overLimit: n >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
+    const overLimit = n >= APP_DAILY_REQUESTS[tier];
+    if (overLimit !== this.wasOverLimit) this.near.changed();
+    this.wasOverLimit = overLimit;
+    return { overLimit, ...this.budgetAnswer(st) };
   }
+
+  private wasOverLimit = false;
 
   /** The budget part of a report's answer: reached (until when) and which
    *  stop it is (an AppHost closes its facet once per stop). */

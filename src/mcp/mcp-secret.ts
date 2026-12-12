@@ -218,7 +218,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
 
 // ---------- The link: the worker's side ----------
 
-export type SecretSaveAnswer = { ok: true; name: string; setAt: string } | { ok: false; error: string };
+export type SecretSaveAnswer = { ok: true; name: string; setAt: string; /** Not seen everywhere yet (app-region.ts told) */ visitors?: string } | { ok: false; error: string };
 /** The company DO's method (company-do.ts). */
 export interface SecretStub {
   mcpSecret(name: string, value: string, onlyNew?: boolean, level?: string, userId?: string): Promise<SecretSaveAnswer>;
@@ -475,7 +475,8 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
     const line = `The routine starts on ${routineEvents.join(", ")} events now. You can close this tab.`;
     return page ? html(secretStateHTML("Saved", line)) : json({ ok: true, routine: link.name, events: routineEvents });
   }
-  return page ? html(secretStateHTML("Saved", `${out.name} is saved. You can close this tab.`)) : json({ ok: true, name: out.name });
+  const late = out.visitors;
+  return page ? html(secretStateHTML("Saved", `${out.name} is saved.${late ? " " + late : ""} You can close this tab.`)) : json({ ok: true, name: out.name, ...(late ? { visitors: late } : {}) });
 }
 
 /** The daily cron: links a day after they expired. */

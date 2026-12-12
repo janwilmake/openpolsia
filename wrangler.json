@@ -8,7 +8,7 @@
     { "type": "Text", "globs": ["**/*.md"], "fallthrough": true },
     { "type": "Data", "globs": ["**/*.png"], "fallthrough": true }
   ],
-  "vars": { "LOCAL_DEV": "1" },
+  "vars": { "LOCAL_DEV": "1", "APP_NEAR": "" },
   "durable_objects": {
     "bindings": [
       {
@@ -81,6 +81,7 @@
     "prod": {
       "vars": {
         "ADMIN_EMAILS": "jan@wilmake.com",
+        "APP_NEAR": "",
         "CF_ZONE_ID": "74a9f4465b6280f9a43d14fff5e5f1a2",
         "CF_OAUTH_CLIENT_ID": "0d2e4c001f426931331326c40de5ee5c",
         "FEE_RETURNS_FROM": "",

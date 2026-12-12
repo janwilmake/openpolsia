@@ -57,6 +57,12 @@
 // outside the app's own code (a load that failed), the next request after
 // reloadAfterMs uses a fresh sandbox (the id with a suffix).
 //
+// With APP_NEAR on for the company, the record comes from a small object in
+// the visitor's region (app-region.ts), and code and files from copies in KV
+// (app-copies.ts); the company DO is asked when one of those fails. The region
+// is near and hears of changes at once, so a visit waits for it after freshMs
+// (at most rpcTimeoutMs until blockMs): no visit gets the state before.
+//
 // Off the hot path: what a request counts (toward APP_DAILY_REQUESTS), the
 // app's log lines and request line, its errors and the analytics hit
 // (visitor hash made here, so no IP or user agent leaves the edge) go into
@@ -128,6 +134,8 @@ import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
 import { onTrialSitesDomain } from "../../platform/hosts";
 import { forwardedCountry } from "../domains/edge-forward";
 import { hostStub, withSpec } from "./app-host";
+import { nearOn } from "./app-copies";
+import { NearControl, regionOf, type NearFar } from "./app-region";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
 import { imageBytes } from "../files/images";
@@ -301,7 +309,7 @@ interface Batch {
 /** How AppFront runs the app on a miss (FRONT_HEADER): from the record the
  *  cache key (AppFrontProps) was made from. */
 interface FrontSpec {
-  v: Pick<RecordVersion, "id" | "loaderId" | "database" | "host" | "cpuMs" | "cpuWaits">;
+  v: Pick<RecordVersion, "id" | "loaderId" | "copy" | "database" | "host" | "cpuMs" | "cpuWaits">;
   tier: AppRecord["tier"];
   full?: boolean;
 }
@@ -403,6 +411,14 @@ export class AppEdge {
     return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as EdgeControl;
   }
 
+  /** ... as this request uses it: from near the visitor when APP_NEAR is on
+   *  for the company. */
+  private door(env: Env, ctx: ExecutionContext, companyId: string, request: Request): EdgeControl {
+    const far = this.control(env, companyId);
+    if (!nearOn(env, companyId)) return far;
+    return new NearControl(env, companyId, far as NearFar, (p) => ctx.waitUntil(p), regionOf((request as any).cf));
+  }
+
   /** Host name → app target, kept hostMs: the worker's D1 lookups (company
    *  slug, custom domain) leave the hot path. A removed custom domain or a
    *  deleted company stops resolving within hostMs. Redirects and errors
@@ -482,10 +498,11 @@ export class AppEdge {
     // stops waiting for it
     const bg = check.catch((e) => console.error("app edge: record check failed", String(e).slice(0, 200)));
     waitUntil?.(bg);
-    if (hit && age < this.limits.blockMs) return hit.rec;
+    const near = control instanceof NearControl;
+    if (hit && age < this.limits.blockMs && !near) return hit.rec;
     // Too old to fall back on: as good as none, so it gets the long wait
     const usable = hit && age < this.limits.staleMs;
-    const careful = hit?.rec.version?.database || (method !== "GET" && method !== "HEAD");
+    const careful = age >= this.limits.blockMs && (hit?.rec.version?.database || (method !== "GET" && method !== "HEAD"));
     try {
       return await withTimeout(check, !usable ? this.limits.firstWaitMs : careful ? this.limits.carefulWaitMs : this.limits.rpcTimeoutMs, "record check");
     } catch (e) {
@@ -504,8 +521,11 @@ export class AppEdge {
     // answers stops blocking new checks after checkGiveUpMs
     return this.loading.get(key, async () => {
       const asked = ++this.checks;
-      const got = await control.appEdgeRecord(app, env, hit?.rec.stamp);
-      const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
+      const got = control instanceof NearControl ? await control.record(app, env, hit?.rec) : await control.appEdgeRecord(app, env, hit?.rec.stamp);
+      let rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
+      // (the same record, maybe with a later number: app-region.ts)
+      const { n } = got as { n?: number };
+      if (n !== undefined && rec === hit?.rec) rec = { ...rec, n } as AppRecord;
       // Asked before the one at hand, answered after it: that one is newer
       const now = this.records.get(key);
       if (now && now.asked > asked) return now.rec;
@@ -547,7 +567,7 @@ export class AppEdge {
     // A class App: its object "main" answers, on its AppHost (app-host.ts)
     if (v.database) {
       if (!host) throw new NotTheApp("This app's object isn't set up.");
-      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, mode: rec.full ? "full" : "", open: true };
+      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), tier: rec.tier, ...cpuPart(v), classes: host.classes, mode: rec.full ? "full" : "", open: true };
       try {
         return await hostStub(env, spec, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(request, spec));
       } catch (e) {
@@ -571,7 +591,7 @@ export class AppEdge {
       code = await this.codes.load(
         base,
         async () => {
-          const c = await control.appEdgeCode(app, appEnv, v.id);
+          const c = await (control instanceof NearControl ? control.code(app, appEnv, v) : control.appEdgeCode(app, appEnv, v.id));
           // A newer sandbox of this app environment: the older ones' code
           // (and secrets) go (sandbox ids start with company:app:env:)
           const prefix = `${companyId}:${app}:${appEnv}:`;
@@ -634,7 +654,7 @@ export class AppEdge {
 
   private async viaFront(front: Fetcher, rec: AppRecord, request: Request): Promise<Response> {
     const v = rec.version!;
-    const spec: FrontSpec = { v: { id: v.id, loaderId: v.loaderId, database: v.database, host: v.host, ...cpuPart(v) }, tier: rec.tier, ...(rec.full ? { full: true } : {}) };
+    const spec: FrontSpec = { v: { id: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), database: v.database, host: v.host, ...cpuPart(v) }, tier: rec.tier, ...(rec.full ? { full: true } : {}) };
     const headers = new Headers(request.headers);
     headers.set(FRONT_HEADER, JSON.stringify(spec));
     const res = await front.fetch(new Request(request.url, { method: request.method, headers, redirect: "manual" }));
@@ -657,7 +677,7 @@ export class AppEdge {
     let error: string | undefined;
     let res: Response;
     try {
-      const got = await runCaptured(() => this.run(env, ctx, this.control(env, p.companyId), target, rec, req), req, lines);
+      const got = await runCaptured(() => this.run(env, ctx, this.door(env, ctx, p.companyId, request), target, rec, req), req, lines);
       res = adjustHeaders(got);
       // One with a cookie isn't stored: adjustHeaders may have taken its
       // cookie off, so it is said here. A 304 is about the stored answer,
@@ -688,7 +708,7 @@ export class AppEdge {
     // An openpolsia.app address whose live app has an active own domain:
     // that domain is its only address (app-address.ts)
     if (target.ownHost && target.env === "production" && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, "production", target.twin);
-    const control = this.control(env, target.companyId);
+    const control = this.door(env, ctx, target.companyId, request);
     let rec: AppRecord;
     try {
       rec = await this.record(control, target.companyId, target.app, target.env, (p) => ctx.waitUntil(p), request.method);
