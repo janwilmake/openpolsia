@@ -136,7 +136,8 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
       }
     }
     if (recorded && !stuck) sql.exec("DELETE FROM trash WHERE id = ?", entry);
-    return stuck && recorded ? ` Part of it couldn't be taken back: restoreFromTrash {id: "${entry}"} does.` : "";
+    if (!stuck) return "";
+    return recorded ? ` Part of it couldn't be taken back: restoreFromTrash {id: "${entry}"} does.` : " Some of the files it wrote couldn't be taken back: listFiles shows them.";
   };
   if (files.remove.length + files.move.length + files.put.length) {
     const bucket = ctx.env?.FILES;

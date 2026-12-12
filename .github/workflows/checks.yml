@@ -67,7 +67,7 @@ jobs:
           - group: apps
             sets: app-build app-wrangler app-cpu do-import-workerd d1-workerd firmkit-move app-edge host-lookup app-near app-host app-part app-stores app-gateway app-runtimes app-platform app-ai-api app-cache app-crons app-logs app-rows app-scripts secret-levels app-auth app-mail files repos repo-public sites trash move-company
           - group: two-files
-            sets: two-files check-release
+            sets: two-files check-release bash
           - group: payments
             sets: stripe stripe-owner wallet payer ads usage reconcile funnel domain-sales domain-hosts domain-proxy catchall dns-move mail-domain plan-wake phone
           - group: recipes

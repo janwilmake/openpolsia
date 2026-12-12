@@ -141,6 +141,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import worker from "../src/worker";
 import { pruneSessions } from "../src/platform/auth";
+import { shellLoader } from "./bash-fakes";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, toolAlias, type McpCaller } from "../src/mcp/mcp-tools";
 import { PAYWALL_WHY, PLAN_PRICE } from "../src/platform/paywall";
@@ -633,7 +634,7 @@ const founder = await sessionCookie("u1");
 
 // ---------- The scope ----------
 
-await test("the company tools are exactly the one access level: the old Build tools, mail, secrets, domains, company and live Stripe; never cards decided, tasks, bash or web", () => {
+await test("the company tools are exactly the one access level: the old Build tools, mail, secrets, domains, company and live Stripe, bash over the files; never cards decided, tasks or web", () => {
   assert.deepEqual(
     MCP_TOOLS,
     [
@@ -646,7 +647,7 @@ await test("the company tools are exactly the one access level: the old Build to
       // How a page looks (app-browser.ts)
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
-      "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
+      "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile", "bash",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret", "moveSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
@@ -1997,6 +1998,28 @@ await test("documents an upload or writeFile changes keep their earlier version 
   assert.equal(([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents, 5, "given back");
   main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
   companies.c1.sql.exec("UPDATE delete_budget SET documents = 100 WHERE id = ?", budgetId);
+});
+
+await test("bash over MCP: it changes the files; the call log and the activity have what it changed, never the command or what it printed", async () => {
+  main.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
+  doEnvExtra.LOADER = shellLoader();
+  try {
+    assert.equal(toolJson(await callTool(build.access_token, "writeFile", { title: "people/list.md", content: "Jane Doe 06 1234\n" })).created, true);
+    const run = async (command: string) => toolJson(await callTool(build.access_token, "bash", { command }));
+    assert.match((await run("cat people/list.md")).stdout, /Jane Doe 06 1234/);
+    const a = await run("cat people/list.md; sed -i 's/Jane Doe/John Roe/' people/list.md");
+    assert.deepEqual(a.changed, ["people/list.md"], JSON.stringify(a));
+    assert.match((await run("JaneDoe() { JaneDoe; }; JaneDoe")).error, /Nothing was saved/);
+    assert.equal(toolJson(await callTool(build.access_token, "restoreFromTrash", { id: a.trashed[0].id })).error, undefined);
+    const logged = q(`SELECT args, error, ok FROM mcp_call WHERE tool = 'bash' ORDER BY rowid`);
+    assert.deepEqual(logged.map((r) => [r.args, r.ok]), [['{"files":0}', 1], ['{"files":1,"changed":["people/list.md"]}', 1], ['{"files":0}', 0]]);
+    assert.doesNotMatch(JSON.stringify(logged), /Jane|John|sed|cat/);
+    const audit = q(`SELECT detail, ok FROM company_audit WHERE action = 'bash' ORDER BY rowid`);
+    assert.deepEqual(audit, [{ detail: '{"files":1,"changed":["people/list.md"]}', ok: 1 }, { detail: '{"files":0}', ok: 0 }], "reading isn't in the activity");
+  } finally {
+    delete doEnvExtra.LOADER;
+    main.exec("DROP TABLE company_audit");
+  }
 });
 
 await test("writeFile: without an id it updates the document at that path (no second copy); older copies at a path go to the trash so the one written is the one deployed", async () => {

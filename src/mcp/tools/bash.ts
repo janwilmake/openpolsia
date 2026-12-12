@@ -17,7 +17,7 @@ import { planChanges, type Planned } from "../../capabilities/shell/plan";
 import { COMMAND_MS, ShellStopped, oneAtATime, runInShell } from "../../capabilities/shell/run-shell";
 import { agentMark, savePlan } from "../../capabilities/shell/save";
 import { ROOT, type ShellOutcome } from "../../capabilities/shell/shell-types";
-import { wrapStored } from "../../capabilities/shell/shown";
+import { wrapDocument } from "../../capabilities/shell/shown";
 import { MAX_TREE_FILES, companyTree, readLog, treeReader, usedSources } from "../../capabilities/shell/tree";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { MCP_DOC_SOURCE, MEET_DOC_SOURCE, type NotSaved } from "../../platform/doc-store";
@@ -40,11 +40,11 @@ function shortened(s: string, head: number, tail: number): string {
 }
 
 /** What a command printed; bytes that aren't text aren't shown */
-function printed(s: string, head: number, tail: number, from: string | null): string {
-  if (!s) return "";
-  if (s.includes("\0") || (s.match(/\ufffd/g)?.length ?? 0) > s.length / 20) return `[${s.length} characters of binary data, not shown]`;
+function printed(s: string, head: number, tail: number, from: string | null): { text: string; left?: string | null } {
+  if (!s) return { text: "" };
+  if (s.includes("\0") || (s.match(/\ufffd/g)?.length ?? 0) > s.length / 20) return { text: `[${s.length} characters of binary data, not shown]` };
   const text = shortened(s, head, tail);
-  return from ? wrapStored(`files with text from outside (${from})`, text) : text;
+  return from ? wrapDocument(`files with text from outside (${from})`, text) : { text };
 }
 
 const listed = <T>(all: T[]): (T | string)[] => (all.length > MAX_LISTED ? [...all.slice(0, MAX_LISTED), `and ${all.length - MAX_LISTED} more`] : all);
@@ -94,10 +94,12 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
     throw e;
   }
   const from = usedSources(ctx, tree, out.used, (s) => (s === MCP_DOC_SOURCE ? "written by an outside agent (MCP)" : s === MEET_DOC_SOURCE ? "written from a call's transcript" : `downloaded from ${s}`));
+  const stdout = printed(out.stdout, 22_000, 8_000, from);
   const answer: Record<string, unknown> = {
     exitCode: out.exitCode,
-    stdout: printed(out.stdout, 22_000, 8_000, from),
-    ...(out.stderr ? { stderr: printed(out.stderr, 3_000, 2_000, from) } : {}),
+    ...(stdout.left ? { leftOut: `Not shown here, but in the files: ${stdout.left}. Change such a file with sed -i: writing this text back would take them out.` } : {}),
+    stdout: stdout.text,
+    ...(out.stderr ? { stderr: printed(out.stderr, 3_000, 2_000, from).text } : {}),
     ...(out.notRead.length ? { notRead: listed(out.notRead) } : {}),
     ...(tree.cut ? { filesNote: `Only the first ${MAX_TREE_FILES} stored files are here: listFiles pages through all.` } : {})
   };
@@ -151,6 +153,8 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
   }
   if ("error" in saved) {
     await giveBack();
+    // (what couldn't be taken back is in the trash)
+    ctx.onDataChange?.("trash");
     return nothing(saved.error);
   }
   const p = plan.docs;

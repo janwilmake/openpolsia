@@ -69,6 +69,21 @@ function d1() {
 }
 
 const CHAT_MESSAGE = "CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL, source TEXT, created_at TEXT NOT NULL)";
+/** The Worker Loader, for the shell alone */
+export const shellLoader = (on: { before?: (name: string) => unknown; after?: () => unknown } = {}) => ({
+  get: (name: string, code: () => any) => ({
+    getEntrypoint: () => ({
+      run: async (input: unknown, reader: unknown) => {
+        const k = code();
+        if (k.globalOutbound !== null || Object.keys(k.env).length) throw new Error("the shell has a network or bindings");
+        on.before?.(name);
+        const out = await new shell.Shell().run(structuredClone(input), async (refs: number[]) => structuredClone(await (reader as any)(refs)));
+        await on.after?.();
+        return structuredClone(out);
+      }
+    })
+  })
+});
 let companies = 0;
 export function company(o: { apps?: string[]; paid?: boolean } = {}) {
   const id = "c" + ++companies;
@@ -93,21 +108,10 @@ export function company(o: { apps?: string[]; paid?: boolean } = {}) {
     runs: 0,
     loads: [] as string[]
   };
-  const loader = {
-    get: (name: string, code: () => any) => ({
-      getEntrypoint: () => ({
-        run: async (input: unknown, reader: unknown) => {
-          c.loads.push(name);
-          const k = code();
-          if (k.globalOutbound !== null || Object.keys(k.env).length) throw new Error("the shell has a network or bindings");
-          c.runs++;
-          const out = await new shell.Shell().run(structuredClone(input), async (refs: number[]) => structuredClone(await (reader as any)(refs)));
-          await c.after?.();
-          return structuredClone(out);
-        }
-      })
-    })
-  };
+  const loader = shellLoader({
+    before: (name) => (c.loads.push(name), c.runs++),
+    after: () => c.after?.()
+  });
   const env = { DB: db, FILES: r2, LOADER: loader } as any;
   const deps: McpDeps = {
     sql,

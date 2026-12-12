@@ -320,6 +320,8 @@ export function errorSummary(answer: McpCallAnswer, tool = "", thrown?: string):
       else if (e && typeof e === "object" && typeof e.message === "string") msg = e.message;
     } catch {}
   }
+  // A limit's message can quote the script
+  if (tool === "bash") msg = msg.replace(/(the command was stopped)[^]*/, "$1");
   if (thrown) msg += ` (thrown: ${thrown})`;
   return redactError(msg, Object.prototype.hasOwnProperty.call(MASKED_ARGS, tool));
 }
