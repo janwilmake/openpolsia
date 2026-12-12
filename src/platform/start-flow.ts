@@ -488,7 +488,7 @@ export async function startForMember(env: Env, request: Request, userId: string,
   return stepsFor(env.DB, userId);
 }
 
-const stepsFor = async (db: D1Database, userId: string) => ((await liveGrants(db, userId)).length ? "/start/done" : "/start/ai");
+const stepsFor = async (db: D1Database, userId: string) => ((await liveGrants(db, userId).catch(() => [])).length ? "/start/done" : "/start/ai");
 
 /** The same steps later, from the pay page of the company they were invited to */
 export async function memberSteps(db: D1Database, userId: string, companyId: string): Promise<string | null> {

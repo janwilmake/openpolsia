@@ -972,6 +972,13 @@ await test("someone new: invited to pay by the owner's AI, joins, adds a card, a
   assert.equal((await w.accept("nora", "15")).location, "/pay/c1?done=on");
   assert.equal((await w.payer()).userId, "nora");
   assert.match((await w.get("nora", "/pay/c1?done=on")).html, /<a href="\/start\/ai">/);
+  // A database hiccup while joining: the right and the way on stay
+  const h = await fresh();
+  const i = await h.tool("olive", "members", { action: "invite", email: "nora@new.example", billing: true, company: "acme", why: "" });
+  h.fail.when = /mcp_grant/;
+  const j2 = await h.post("nora", new URL(i.data.url).pathname, {}).finally(() => (h.fail.when = null));
+  assert.equal(j2.location, "/pay/c1?joined=1", j2.html.slice(0, 300));
+  assert.ok(h.rightOf("nora"));
   // An invite without it: in the team, no right
   const x = await fresh();
   assert.equal((await x.tool("olive", "members", { action: "invite", role: "owner", email: "nora@new.example", billing: true, company: "acme" })).isError, true);

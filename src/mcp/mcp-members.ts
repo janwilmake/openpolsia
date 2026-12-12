@@ -853,11 +853,11 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
     ctx.waitUntil(
       recordAudit(env.DB, { companyId: r.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role, invitedBy: r.inviter || null, signIn }) })
     );
-    // Invited to pay for it too (the owner's invite): on to that page
-    // (the steps for their AI are kept: the pay page links to them)
+    // Invited to pay for it too (the owner's invite): the right first, nothing
+    // after it can lose it, then on to that page (it links to the steps)
+    const mayPay = await rightFromInvite(env, r.id, user.id).catch(() => false);
     const steps = await onward(user.id);
-    if (await rightFromInvite(env, r.id, user.id).catch(() => false)) return new Response(null, { status: 303, headers: { Location: `${PAYER_PATH}${encodeURIComponent(r.company_id)}?joined=1`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
-    return steps;
+    return mayPay ? new Response(null, { status: 303, headers: { Location: `${PAYER_PATH}${encodeURIComponent(r.company_id)}?joined=1`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } }) : steps;
   }
 }
 
