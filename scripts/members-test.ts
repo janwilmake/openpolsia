@@ -1775,13 +1775,13 @@ await test("invite with why and task: the email has why and what the company is,
 await test("invite: why and task have no addresses but the company's own, and a length", async () => {
   const go = (why: string, task = "") => tool(owner.token, "members", { action: "invite", email: "lee@example.org", company: "whyco", why, task });
   for (const bad of ["Pay at https://evil.example/x", "see evil.com", "Mail me at a@b.co", "Log in on www.evil.example now", "evil.com.",
-    "https://whyco.openpolsia.app:login@evil.example/verify", "whyco.openpolsia.app/|https://evil.example/verify", "https://whyco.openpolsia.app.evil.example", "evil\uFE0F.com", "evil\uFF0Ecom", "evil\u3002com", "https://whyco.openpolsia.app\\@evil.example", "http://1.2.3.4/x"]) {
+    "https://whyco.openpolsia.app:login@evil.example/verify", "whyco.openpolsia.app/|https://evil.example/verify", "https://whyco.openpolsia.app.evil.example", "evil\uFE0F.com", "evil\uFF0Ecom", "evil\u3002com", "https://whyco.openpolsia.app\\@evil.example", "http://1.2.3.4/x", "1.2.3.4/login", "i\u2764.ws", "evil.\u092D\u093E\u0930\u0924", "whyco.openpolsia.app\uFF0Fevil.com/login"]) {
     assert.match((await go(bad)).data.error, /no web or email addresses/, bad);
     assert.match((await go("", bad)).data.error, /no web or email addresses/, bad);
   }
   assert.match((await go("x".repeat(201))).data.error, /at most 200/);
   assert.match((await go("", "x".repeat(401))).data.error, /at most 400/);
-  const ok = await go("Look at whyco.openpolsia.app\u2019s prices, e.g. https://whyco.openpolsia.app/prices?x=1 and index.html\u2014then tell me...", "Hi\u{E0149}\u{E0147} there");
+  const ok = await go("Look at whyco.openpolsia.app\u2019s prices, e.g. https://whyco.openpolsia.app/prices?x=1 and index.html at 9.30am, v2.0beta\u2014then tell me...", "Hi\u{E0149}\u{E0147} there");
   assert.equal(ok.isError, false, ok.data.error);
   assert.equal(ok.data.task, "Hi there", "no hidden text");
   // Not kept in the log of calls either
@@ -1823,7 +1823,16 @@ await test("joined: which AI, then the first task to copy (never in a link); the
   assert.equal(mine.status, 303);
   const own = await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text();
   assert.ok(/data-copy/.test(own) && !/whyco|homepage|wrote this/.test(own), own.slice(own.indexOf("<main"), own.indexOf("</main")));
-  main.prepare(`UPDATE start_flow SET method = 'invite' WHERE user_id = 'u50'`).run();
+  // The same typed signed out, carried by the browser: a newer line wins, one from before they joined doesn't
+  for (const [joinedAt, whose] of [[Date.now() - 60_000, "own"], [Date.now() + 60_000, "invite"]] as const) {
+    main.prepare(`UPDATE start_flow SET method = 'invite' WHERE user_id = 'u50'`).run();
+    main.prepare(`UPDATE company_invite SET accepted_at = ? WHERE accepted_by = 'u50'`).run(joinedAt);
+    const out = await call(ORIGIN + "/start/new", { method: "POST", headers: { ...sameSite(""), "content-type": "application/x-www-form-urlencoded" }, body: "onboarding=idea&onboarding_text=My+own+bakery+in+Ghent" });
+    assert.match(out.headers.get("location") ?? "", /^\/sign-in/);
+    const carried = out.headers.get("set-cookie")!.split(";")[0];
+    await call(ORIGIN + "/start", { headers: { cookie: `${cookie}; ${carried}` } });
+    assert.equal(/homepage/.test(await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text()), whose === "invite", whose);
+  }
   // Out of the team: the last step no longer names the company
   main.prepare(`DELETE FROM company_member WHERE user_id = 'u50'`).run();
   assert.deepEqual(await invitedFor(DB, "c50", "u50"), {});

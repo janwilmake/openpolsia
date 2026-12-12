@@ -301,8 +301,9 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (carried && noCompany) {
     if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
     await saveOnboarding(env.DB, user.id, carried);
-    // A line left in this browser doesn't undo an invite just accepted
-    await noteFlow(env.DB, user.id, { method: !given && flow?.method === INVITED ? undefined : carried.method, lang, brand });
+    // A line left in this browser from before they accepted an invite doesn't undo it
+    const joined = flow?.method === INVITED && flow.company_id ? ((await whyOfMember(env.DB, flow.company_id, user.id))?.joinedAt ?? 0) : 0;
+    await noteFlow(env.DB, user.id, { method: Date.parse(carried.at) < joined ? undefined : carried.method, lang, brand });
     const made = await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => void console.error("start draft failed", String(e).slice(0, 120)));
     // Theirs now: /start goes on with it
     if (made) await noteFlow(env.DB, user.id, { method: carried.method, companyId: made, lang, brand });

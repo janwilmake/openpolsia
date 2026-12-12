@@ -27,7 +27,10 @@ export const oneLine = (v: unknown): string | null =>
     .trim() || null;
 
 /** File names people write ("index.html", "Node.js"): none of these is a TLD */
-const FILE_NAME = /^[\p{L}\p{N}_-]+\.(?:js|ts|html|css|json|pdf|png|jpe?g|csv|txt|xlsx|docx|pptx)$/iu;
+const FILE_NAME = /^[\p{L}\p{N}_-]+\.(?:js|ts|html|css|json|pdf|png|svg|jpe?g|csv|txt|xlsx|docx|pptx)$/iu;
+
+/** Something a mail app could make a link of (not "9.30am" or "e.g.") */
+const ADDRESS = /:\/\/|@|[\p{L}\p{N}\p{M}\p{S}-]\.\p{L}[\p{L}\p{N}\p{M}-]+|(?:\d{1,3}\.){3}\d/u;
 
 /** A web or email address in the text that isn't on one of `hosts`, or null.
  *  Mail apps make a link of any "name.tld", so those count too. What passes
@@ -38,9 +41,10 @@ export function foreignAddress(text: string, hosts: string[]): string | null {
   const plain = text.normalize("NFKC").replace(/[。｡]/g, ".").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
   for (const part of plain.split(/[\s<>"'“”‘’«»()[\]{}*,;|—–]+/u)) {
     const word = part.replace(/[.!?:]+$/, "");
-    if (!/:\/\/|@|[\p{L}\p{N}-]\.[\p{L}\p{N}-]*\p{L}{2}/u.test(word) || FILE_NAME.test(word)) continue;
+    if (!ADDRESS.test(word) || FILE_NAME.test(word)) continue;
     const own = /^(?:https?:\/\/)?(?:www\.)?([\p{L}\p{N}.-]+)(?:\/[\w./#?=&%~+-]*)?$/iu.exec(word)?.[1].toLowerCase();
-    if (!own || !hosts.some((h) => own === h || `www.${own}` === h)) return word;
+    // Sent as typed: an own address only as it is, without look-alikes
+    if (!own || !text.includes(word) || !hosts.some((h) => own === h || `www.${own}` === h)) return word;
   }
   return null;
 }
