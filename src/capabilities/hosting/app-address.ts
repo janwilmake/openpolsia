@@ -91,8 +91,6 @@ export function ownDomainsOf(rows: DomainLike[], now = Date.now()): OwnDomains {
   return out;
 }
 
-/** A company's active own domains (empty when D1 can't be read: the
- *  openpolsia.app addresses are used then). */
 /** The own domain of each live app, live or not yet (app -> hostname):
  *  a live app whose domain isn't live yet isn't offered to search engines
  *  on its openpolsia.app address (apps.ts promote). */
@@ -109,13 +107,17 @@ export async function ownDomainHosts(db: D1Database | undefined, companyId: stri
   }
 }
 
+/** The rows ownDomainsOf needs; companyId: SQL, "?" or a subquery */
+export const ACTIVE_DOMAINS_SQL = (companyId: string) =>
+  `SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at, is_primary FROM custom_domain WHERE company_id = ${companyId} AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' ORDER BY ${MAIN_FIRST}`;
+
+/** A company's active own domains (empty when D1 can't be read: the
+ *  openpolsia.app addresses are used then). */
 export async function activeOwnDomains(db: D1Database | undefined, companyId: string): Promise<OwnDomains> {
   if (!db || !companyId) return {};
   try {
     const { results } = await db
-      .prepare(
-        `SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at, is_primary FROM custom_domain WHERE company_id = ? AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' ORDER BY ${MAIN_FIRST}`
-      )
+      .prepare(ACTIVE_DOMAINS_SQL("?"))
       .bind(companyId)
       .all<DomainLike>();
     return ownDomainsOf(results || []);
