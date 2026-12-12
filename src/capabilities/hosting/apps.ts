@@ -2020,9 +2020,7 @@ export class CompanyApps {
     this.usage.expireHolds(now);
     this.usage.markupFrom = usageMarkupStart(this.o.env);
     this.seedStorage(now);
-    await this.refreshReconciled(fresh === true);
-    await this.refreshPlanIncluded(tier);
-    await this.refreshAllowanceMode();
+    await Promise.all([this.refreshReconciled(fresh === true), this.refreshPlanIncluded(tier), this.refreshAllowanceMode()]);
     const raise = this.raiseAllowed(tier);
     const enforce = cloudEnforced(this.o.env);
     const month = monthOf(now);
@@ -4764,14 +4762,19 @@ export class CompanyApps {
    *  each request it serves itself. */
   async record(name: string, env: AppEnv): Promise<AppRecord> {
     // The phone key and the owner's account secrets the sandbox id names
-    // (read from D1 at most once a minute)
-    await this.phoneKey().catch(() => null);
-    await this.accountSecrets().catch(() => null);
-    if (!this.runtimesSettled) await this.settleRuntimes().catch((e) => console.error("apps: runtimes not settled", String(e).slice(0, 200)));
-    const tier = await this.tier();
-    const companyId = await this.o.companyId();
+    // (read from D1 at most once a minute), the plan and the budget: asked
+    // at once, not one after another. This object can be an ocean away from
+    // D1, and a visitor may be waiting
     const asks = validAppName(name) ? this.app(name) : undefined;
-    if (asks) await this.knowPays(this.version(env === "preview" ? asks.preview_version : asks.production_version));
+    const [tier] = await Promise.all([
+      this.tier(),
+      this.phoneKey().catch(() => null),
+      this.accountSecrets().catch(() => null),
+      asks && this.knowPays(this.version(env === "preview" ? asks.preview_version : asks.production_version)),
+      this.usageStatus().catch(() => null), // (kept: read again below)
+    ]);
+    if (!this.runtimesSettled) await this.settleRuntimes().catch((e) => console.error("apps: runtimes not settled", String(e).slice(0, 200)));
+    const companyId = await this.o.companyId();
     let used = 0;
     try {
       used = this.requestsToday();
