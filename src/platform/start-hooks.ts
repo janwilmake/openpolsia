@@ -32,13 +32,15 @@ export interface StartOffer {
 
 export interface StartDraftHooks {
   /** Once, after sign-in, when the visitor's answer is stored. Returns at
-   *  once: the draft is made in the background. */
-  start(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: StartUser, answer: Onboarding, o: { lang: Lang; brand: Brand; build?: boolean }): Promise<void>;
+   *  once: the draft is made in the background. The company's id, if it
+   *  made one. */
+  start(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: StartUser, answer: Onboarding, o: { lang: Lang; brand: Brand; build?: boolean }): Promise<string | undefined>;
   /** The two buttons on /start/new and /start/grow, or null: the page's own
    *  button. userId: signed in already */
   offer?(env: Env, o: { lang: Lang; brand: Brand; userId?: string }): Promise<StartOffer | null>;
-  /** What the page says when the offer went while they were choosing */
-  gone?(o: { lang: Lang; brand: Brand }): string;
+  /** Chosen, but not offered (any more): what the page says, or null when
+   *  this user's company is being made or built already (a second click) */
+  gone(env: Env, o: { lang: Lang; brand: Brand; userId?: string }): Promise<string | null>;
   /** The draft, or how far it is, on a step's page (on /start/ai above
    *  "Which AI do you use?"). Its scripts carry the nonce; its frames
    *  load from frameSrc only. */

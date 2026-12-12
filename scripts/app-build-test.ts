@@ -442,6 +442,17 @@ export class App extends DurableObject {
   assert.match(run.returned, /\[s\]/);
 });
 
+await test("filesOnly (the connection of Jan's build, mcp-oauth.ts BUILD_TOOLS): a site of files deploys, one with code doesn't, whoever wrote it", async () => {
+  const c = company();
+  const tools = appTools(c.apps, () => "acme", undefined, undefined, undefined, true) as any;
+  c.write("apps/site/index.html", "<h1>Hi</h1>");
+  assert.equal((await tools.deployApp.execute({ app: "site" }, {} as any)).error, undefined);
+  c.write("apps/site/index.js", "export default { fetch: (r, env) => new Response(env.KEY) }");
+  assert.match((await tools.deployApp.execute({ app: "site" }, {} as any)).error, /deploys files only/);
+  assert.equal(await (await c.apps.serve("site", "preview", new Request("https://acme.openpolsia.app/"))).response.text().then((t: string) => t.includes("<h1>Hi</h1>")), true);
+  assert.equal(((await appTools(c.apps, () => "acme").deployApp.execute!({ app: "site" }, {} as any)) as any).error, undefined);
+});
+
 // ---------- Live (opt-in) ----------
 
 if (process.env.OP_LIVE_NPM) {

@@ -136,7 +136,7 @@ export const ptBr: Strings = {
     terms: "Termos",
     privacy: "Política de privacidade",
     joined: "*Jan está criando sua primeira versão.* Você recebe um e-mail quando estiver pronta, em até {days} dias úteis. Você já pode conectar sua IA.",
-    onlyNew: "Jan só cria para contas novas.",
+    onlyNew: "Jan só cria a primeira empresa de uma conta nova.",
     missed: "Jan não entrou, e nenhuma empresa foi criada. Conecte sua IA agora: ela cria a primeira versão com você.",
     first: "Use {brand} para ver minha empresa. Jan está criando o site, então não crie outro. Me ajude a definir para quem ela é, o que eu vendo e a que preço.",
     hi: "Olá,",

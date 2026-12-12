@@ -3064,7 +3064,7 @@ export class CompanyApps {
     }
   }
 
-  async deploy(input: { name: string; folder?: string; goLive?: boolean }, slug: string): Promise<Record<string, unknown>> {
+  async deploy(input: { name: string; folder?: string; goLive?: boolean; /** No code (Jan's build, mcp-oauth.ts): it could read the company's secrets */ filesOnly?: boolean }, slug: string): Promise<Record<string, unknown>> {
     const name = String(input.name || "").trim();
     if (!validAppName(name)) {
       return { error: "Invalid name: use 2-30 lowercase letters, digits and single hyphens (no '--', not starting or ending with '-'), e.g. \"booking\"." };
@@ -3180,6 +3180,7 @@ export class CompanyApps {
     if ("error" in cfg) return { error: `${prefix}${cfg.error}` };
     const config = cfg.config;
     const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") || config.assets || config.redirect ? "static" : null;
+    if (kind === "worker" && input.filesOnly) return { error: `Not with this connection: ${prefix} has code (${entry}), and it deploys files only. Use index.html; a form that posts to /signup saves sign-ups.` };
     if (kind === "worker" && config.redirect) return { error: `${prefix}${settingsName} has "redirect", which sends every request elsewhere: an app with code never runs it. Remove "redirect", or the code (a redirect needs only ${settingsName}).` };
     if (!kind) {
       return {
@@ -8424,7 +8425,7 @@ class CallTimeout extends Error {}
 
 /** `who`: the run that uses the tools (the chat, or a task), recorded with
  *  app script runs. */
-export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined) {
+export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined, filesOnly?: boolean) {
   const changed = () => onDataChange?.("app");
   return {
     deployApp: tool({
@@ -8444,7 +8445,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         goLive: z.boolean().optional().describe("Also put this version live at once (default false)")
       }),
       execute: async ({ app: name, folder, goLive }) => {
-        const out = await apps.deploy({ name, folder, goLive }, slug());
+        const out = await apps.deploy({ name, folder, goLive, filesOnly }, slug());
         if (!out.error) changed();
         return out;
       }

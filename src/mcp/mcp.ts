@@ -47,16 +47,15 @@
 // error, and the instructions and plan answers point to the pricing page.
 import { reserveDailyLimit } from "../platform/caps";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
-import { EVAL_CLIENT_ID, grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
-  buildRefuses,
   SESSION_HEADER,
   actingAs,
   accountTools,
   companyUsedStatement,
-  findCompany,
+  namedCompany,
   findSession,
   noCompanyAnswer,
   notFound,
@@ -485,7 +484,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   // Which clients load the skills (mcp-skill-use.ts), off the request's path
   const skillUse = (kind: SkillUse, declared?: boolean) => ctx.waitUntil(noteSkillUse(env.DB, grant, kind, { declared }));
   const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
-  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, ...(trial ? { trial: true } : {}) });
+  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
   // A paid account (paid-limits.ts): no daily call limit, bursts ×10; never a trial
   const paid = !trial && (await isPaidAccount(env.DB, grant.user_id));
 
@@ -623,21 +622,18 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           const { [COMPANY_ARG]: ref, ...rest } = args as Record<string, unknown>;
           callArgs = rest;
           if (ref !== undefined && ref !== null) {
-            named = await findCompany(env.DB, grant.user_id, ref);
-            // A bound grant: only its own company (isBoundGrant)
-            if (named && isBoundGrant(grant) && named.id !== grant.company_id) named = null;
+            named = await namedCompany(env.DB, grant, ref);
             if (!named) (refused = notFound(ref)), (badRef = true);
           }
         }
         // members names its company itself (an account tool): the activity
         // goes to that one, and nowhere when it isn't one of the caller's
         if (name === "members" && args.company !== undefined && args.company !== null) {
-          named = await findCompany(env.DB, grant.user_id, args.company);
-          if (named && isBoundGrant(grant) && named.id !== grant.company_id) named = null;
+          named = await namedCompany(env.DB, grant, args.company);
           if (!named) badRef = true;
         }
         const target = companyTool ? (named ?? state.company) : state.company;
-        if (!refused && buildRefuses(grant, name)) refused = { content: [{ type: "text", text: JSON.stringify({ error: "Not with this connection: it only builds this one company." }) }], isError: true };
+        if (!refused && buildRefuses(grant, name, callArgs)) refused = { content: [{ type: "text", text: JSON.stringify({ error: "Not with this connection: it only builds this one company's website (the app site, files only, no code) and its preview. Going live is for its owner or Jan." }) }], isError: true };
         // The company this chat worked on is gone (deleted, handed over, or
         // the founder left it): a change without a company argument isn't
         // made on another company unasked, in any chat that meant it, until

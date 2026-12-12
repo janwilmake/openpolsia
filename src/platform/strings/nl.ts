@@ -136,7 +136,7 @@ export const nl: Strings = {
     terms: "Voorwaarden",
     privacy: "Privacybeleid",
     joined: "*Jan bouwt je eerste versie.* Je krijgt een e-mail als die klaar is, binnen {days} werkdagen. Je kunt je AI nu al verbinden.",
-    onlyNew: "Jan bouwt alleen voor nieuwe accounts.",
+    onlyNew: "Jan bouwt alleen het eerste bedrijf van een nieuw account.",
     missed: "Jan is er niet bij gekomen, en er is geen bedrijf gemaakt. Verbind nu je AI: die bouwt je eerste versie met je.",
     first: "Gebruik {brand} om naar mijn bedrijf te kijken. Jan bouwt de website, dus bouw er geen. Help me uitzoeken voor wie het is, wat ik verkoop en voor welke prijs.",
     hi: "Hoi,",

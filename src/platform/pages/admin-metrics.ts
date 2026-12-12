@@ -259,12 +259,13 @@ export function startBuildsSection(rows: StartBuild[]): string {
   const trs = rows
     .map(
       (r) =>
-        `<tr><td>${esc(r.since.slice(0, 16).replace("T", " "))}</td><td>${esc(r.line || r.name)}</td><td>${esc(r.founder)}</td><td>${esc(r.method)}</td><td>${esc(r.lang)}</td><td>${r.readyAt ? `ready ${esc(r.readyAt.slice(0, 10))}` : `due ${esc(r.due)} <button onclick="buildReady(this,'${esc(r.id)}')">Ready: email them</button>`}</td><td><button onclick="buildClaude(this,'${esc(r.id)}')">Copy for Terminal</button><details><summary>First message</summary><pre style="white-space:pre-wrap">${esc(r.message)}</pre></details></td></tr>`
+        `<tr><td>${esc(r.since.slice(0, 16).replace("T", " "))}</td><td>${esc(r.line || r.name)}</td><td>${esc(r.founder)}</td><td>${esc(r.method)}</td><td>${esc(r.lang)}</td><td>${r.readyAt ? `ready ${esc(r.readyAt.slice(0, 10))} <button onclick="buildLive(this,'${esc(r.id)}')">Put live: they asked</button>` : `due ${esc(r.due)} <button onclick="buildReady(this,'${esc(r.id)}')">Ready: email them</button>`}</td><td><button onclick="buildClaude(this,'${esc(r.id)}')">Copy for Terminal</button><details><summary>First message</summary><pre style="white-space:pre-wrap">${esc(r.message)}</pre></details></td></tr>`
     )
     .join("");
   return `<h2 id="builds">Jan builds their first version</h2>
 <div class="box"><table><thead><tr><th>Since (UTC)</th><th>Business</th><th>Founder</th><th>Method</th><th>Language</th><th>State</th><th>For Claude</th></tr></thead><tbody>${trs}</tbody></table></div>
-<script>async function buildReady(b,id){b.disabled=true;const r=await fetch('/admin/api/start-builds/'+id+'/ready',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const j=await r.json().catch(()=>({}));b.replaceWith(r.ok?'ready, emailed':(j.error||'Failed'))}
+<script>async function buildDo(b,id,what,done){b.disabled=true;const r=await fetch('/admin/api/start-builds/'+id+'/'+what,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const j=await r.json().catch(()=>({}));b.replaceWith(r.ok?done:(j.error||'Failed'))}
+const buildReady=(b,id)=>buildDo(b,id,'ready','ready, emailed'),buildLive=(b,id)=>buildDo(b,id,'live','live')
 async function buildClaude(b,id){const r=await fetch('/admin/api/start-builds/'+id+'/claude',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const j=await r.json().catch(()=>({}));try{if(!r.ok)throw 0;await navigator.clipboard.writeText(j.script);b.textContent='Copied. In Terminal: bash <(pbpaste)'}catch{b.textContent=j.error||'Not copied: click again'}}</script>`;
 }
 

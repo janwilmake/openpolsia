@@ -55,7 +55,7 @@ import { PLATFORM_DOMAIN } from "../platform/hosts";
 import { brandOfHost, brandSiteHost } from "../platform/brand";
 import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { ipLimitKey } from "../capabilities/git/repos-host";
-import { alertOwner } from "../platform/owner-alert";
+import { alertAdmins, alertOwner } from "../platform/owner-alert";
 import { escapeHtml } from "../platform/types";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
@@ -744,12 +744,32 @@ async function issueBoundToken(db: D1Database, o: { userId: string; companyId: s
 }
 
 /** The connection Jan's Claude builds one company with (start-build.ts):
- *  bound to it like an eval run's, and buildRefuses (mcp-account.ts) keeps
- *  it from what reaches further. It ends with Ready, Remove Jan, the
- *  company, or after this long */
+ *  bound to it like an eval run's, always as a member (grantCompany,
+ *  mcp-account.ts), with BUILD_TOOLS only. It ends with Ready, Remove Jan, a
+ *  handover, the company, or after this long */
 export const BUILD_CLIENT_ID = "jan-builds";
 export const BUILD_TOKEN_TTL_MS = 3 * 86400_000;
 export const isBuildGrant = (grant: { client_id: string }) => grant.client_id === BUILD_CLIENT_ID;
+/** What it may call: a website and its preview. An allowlist, as an agent
+ *  trial's (trial-rules.ts): anything else, also a tool added later, is
+ *  refused. The company DO takes no code from it either (McpCaller.build:
+ *  code could read the company's secrets). Arguments: buildRefuses */
+export const BUILD_TOOLS: readonly string[] = ["listCompanies", "whoami", "readSkill", "listFiles", "readFile", "writeFile", "listApps", "deployApp", "testApp", "testAppWrite", "screenshotPage"];
+/** The documents it works with, by path: the website's, the brand's and
+ *  research, and the ones in no folder ("Business Profile"); no call notes
+ *  (meetings/) or app files, and no ids */
+const BUILD_FOLDER = /^(apps\/site|brand|research)(\/(?!(production|preview)(\/|$))[^/]+)*\/?$/i;
+const isBuildDocument = (v: unknown) => typeof v === "string" && (BUILD_FOLDER.test(v) || /^(?![0-9a-f]{8}-[0-9a-f]{4}-)[^/]+$/i.test(v));
+export function buildRefuses(grant: { client_id: string }, name: string, args: Record<string, unknown> = {}): boolean {
+  if (!isBuildGrant(grant)) return false;
+  if (!BUILD_TOOLS.includes(name)) return true;
+  // (a missing argument: the tool's own error)
+  if (name === "deployApp" && (args.goLive || !["apps/site", "apps/site/"].includes(String(args.folder ?? "apps/site")))) return true;
+  if (name === "readFile") return args.id !== undefined && !isBuildDocument(args.id);
+  if (name === "writeFile") return args.id !== undefined || (args.title !== undefined && !isBuildDocument(args.title));
+  if (name === "listFiles") return !!args.folder && !BUILD_FOLDER.test(String(args.folder));
+  return args.app !== undefined && args.app !== "site";
+}
 /** Works only on grant.company_id, which never changes */
 export const isBoundGrant = (grant: { client_id: string }) => isEvalGrant(grant) || isBuildGrant(grant);
 
@@ -759,17 +779,22 @@ export async function issueBuildToken(db: D1Database, userId: string, companyId:
   return issueBoundToken(db, { userId, companyId, issuer, clientId: BUILD_CLIENT_ID, name: "Jan's Claude", prefix: "opjb_", ttlMs: BUILD_TOKEN_TTL_MS });
 }
 export async function revokeBuildGrants(db: D1Database, companyId: string): Promise<void> {
-  const { results } = await db.prepare(`SELECT id FROM mcp_grant WHERE client_id = ? AND company_id = ? AND revoked_at IS NULL`).bind(BUILD_CLIENT_ID, companyId).all<{ id: string }>();
+  // (after a handover forgetMcpCompany marked it lost)
+  const { results } = await db.prepare(`SELECT id FROM mcp_grant WHERE client_id = ? AND company_id IN (?, ?) AND revoked_at IS NULL`).bind(BUILD_CLIENT_ID, companyId, LOST_COMPANY + companyId).all<{ id: string }>();
   for (const g of results ?? []) await revokeGrant(db, g.id);
 }
 
-/** Jan was removed from a company ("Remove Jan", the members tool): the
- *  connection ends. The apps' previews have no sign-in, only an address Jan
- *  knows: they get new ones */
-export async function endBuilderAccess(env: Pick<Env, "DB" | "COMPANY_DO">, companyId: string): Promise<void> {
-  await revokeBuildGrants(env.DB, companyId).catch((e) => console.error("builder connection not revoked", companyId, String(e).slice(0, 120)));
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { renewPreviewAddresses(): Promise<number> };
-  await stub.renewPreviewAddresses().catch((e) => console.error("preview addresses not renewed", companyId, String(e).slice(0, 120)));
+/** Jan was removed from a company ("Remove Jan", the members tool, a
+ *  handover): the connection ends. The apps' previews have no sign-in, only
+ *  an address Jan knows: they get new ones. What fails is tried once more,
+ *  then an admin hears it */
+export async function endBuilderAccess(env: Pick<Env, "DB" | "COMPANY_DO" | "ADMIN_EMAILS" | "RESEND_API_KEY">, companyId: string): Promise<void> {
+  const stub = () => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { renewPreviewAddresses(): Promise<number> };
+  const twice = (p: () => Promise<unknown>) => p().catch(p).then(() => true, (e) => (console.error("builder access not ended", companyId, String(e).slice(0, 120)), false));
+  const failed = [];
+  if (!(await twice(() => revokeBuildGrants(env.DB, companyId)))) failed.push("ending the connection of Jan's Claude (it no longer reaches the company)");
+  if (!(await twice(() => stub().renewPreviewAddresses()))) failed.push("new preview addresses: Jan still knows the old ones (CompanyDO renewPreviewAddresses)");
+  if (failed.length) await alertAdmins(env, `Remove Jan: not finished for company ${companyId}`, `<p>Jan is out of company <code>${companyId}</code>, but this failed twice:</p><ul>${failed.map((f) => `<li>${f}</li>`).join("")}</ul>`);
 }
 
 /** The eval grants that work on this company, and with `userId` also that

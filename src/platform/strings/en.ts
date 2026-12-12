@@ -141,7 +141,7 @@ export const en = {
     terms: "Terms",
     privacy: "Privacy policy",
     joined: "*Jan is building your first version.* You get an email when it's ready, within {days} working days. You can connect your AI now.",
-    onlyNew: "Jan builds for new accounts only.",
+    onlyNew: "Jan builds only a new account's first company.",
     missed: "Jan didn't join, and no company was made. Connect your AI now: it builds your first version with you.",
     first: "Use {brand} to look at my company. Jan is building its website, so don't build one. Help me work out who it is for, what I sell and at what price.",
     hi: "Hi,",

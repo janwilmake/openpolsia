@@ -259,7 +259,12 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
 
   // Nobody chose (no button sent), or the offer went while they were choosing
   if (given && "answer" in given && ((build && !offer) || (offer && !form!.has("build") && !form!.has("onboarding")))) {
-    if (build) view.gone = START_DRAFT?.gone?.({ lang, brand });
+    if (build) {
+      const gone = await START_DRAFT!.gone(env, { lang, brand, userId: session?.user.id });
+      // A second click: Jan has it already
+      if (!gone) return see("/start/ai", [startCookie(url, null, 0)]);
+      view.gone = gone;
+    }
     return ask(given.answer);
   }
 
@@ -293,12 +298,21 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
     await saveOnboarding(env.DB, user.id, carried);
     await noteFlow(env.DB, user.id, { method: carried.method, lang, brand });
-    await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => console.error("start draft failed", String(e).slice(0, 120)));
+    const made = await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => void console.error("start draft failed", String(e).slice(0, 120)));
+    // Theirs now: /start goes on with it
+    if (made) await noteFlow(env.DB, user.id, { companyId: made, lang, brand });
     return see(step === "new" || step === "grow" ? START_PATH : p, drop);
   }
   // They have one already: this answer's is made now. A line left in this
   // browser a while ago isn't (they came to start again): it is asked, filled in
   if (carried && !noCompany && (given || (!step && Date.now() - Date.parse(carried.at) < CARRIED_MS))) {
+    // Never one that was meant for Jan (only a first company, start-build.ts)
+    if (given ? build : cookie?.build) {
+      const gone = await START_DRAFT?.gone(env, { lang, brand, userId: user.id });
+      if (!gone) return see("/start/ai", drop);
+      const own = { ...view, offer: null, agree: "", gone };
+      return page(carried.method === "existing" ? growPageHTML(own, carried.text ?? "") : newPageHTML(own, carried.text ?? ""), { nonce, cookie: drop[0] });
+    }
     const c = await startCompany(env, user, carried, brand);
     if (!c) return askAgain("many", carried.text ?? "", carried.method === "existing");
     if (given) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
@@ -352,7 +366,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const message = (await START_DRAFT?.firstMessage(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const plan = (await START_DRAFT?.plan?.(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const grow = (answer?.method ?? flow?.method) === "existing";
-  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html, company: noCompany ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
+  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html, company: noCompany || message ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
 }
 
 /** The answer in a form of /start/new or /start/grow. */

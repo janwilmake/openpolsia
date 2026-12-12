@@ -48,7 +48,7 @@ import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { RUNTIMES, runtimeOrder } from "../capabilities/hosting/runtimes/index";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
-import { builderScript, markReady, startBuilds } from "./start-build";
+import { builderScript, markReady, putLive, startBuilds } from "./start-build";
 import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
@@ -450,7 +450,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json(await startFunnel(env.DB, days));
   }
   // "Jan builds your first version": the companies Jan is in, each with its
-  // first message; POST <company id>/ready emails the founder, .../claude
+  // first message; POST <company id>/ready emails the founder, .../live puts it live, .../claude
   // answers with the script that starts Claude on it (start-build.ts). It
   // holds a token: shown once, not logged
   if (path === "/admin/api/start-builds" && method === "GET") {
@@ -461,6 +461,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (buildReady && method === "POST") {
     await audit(env, actor, request);
     const r = await markReady(env, buildReady[1]);
+    return "error" in r ? json({ error: r.error }, 409) : json(r);
+  }
+  const buildLive = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/live$/);
+  if (buildLive && method === "POST") {
+    await audit(env, actor, request);
+    const r = await putLive(env, buildLive[1]);
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
   const buildClaude = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/claude$/);

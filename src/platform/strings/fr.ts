@@ -136,7 +136,7 @@ export const fr: Strings = {
     terms: "Conditions",
     privacy: "Politique de confidentialité",
     joined: "*Jan crée votre première version.* Vous recevrez un e-mail quand elle sera prête, sous {days} jours ouvrés. Vous pouvez déjà connecter votre IA.",
-    onlyNew: "Jan crée seulement pour les nouveaux comptes.",
+    onlyNew: "Jan crée seulement la première entreprise d'un nouveau compte.",
     missed: "Jan n'a pas rejoint votre entreprise, et aucune entreprise n'a été créée. Connectez votre IA maintenant : elle crée votre première version avec vous.",
     first: "Utilise {brand} pour regarder mon entreprise. Jan crée le site, donc n'en crée pas. Aide-moi à définir à qui elle s'adresse, ce que je vends et à quel prix.",
     hi: "Bonjour,",

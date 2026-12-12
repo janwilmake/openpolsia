@@ -955,6 +955,14 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   // would come from the old owner's wallet at the default cap
   if (closed) await step("resetting the wallet cap", () => db.prepare(`DELETE FROM wallet_company WHERE company_id = ?`).bind(companyId).run());
   else failed.push("resetting the wallet cap (skipped: the month isn't closed)");
+  // Jan, who built the first version (start-build.ts), was there for the old owner
+  let jan: string | undefined;
+  await step("finding Jan in the team", async () => (jan = (await withMembers(() => db.prepare(`SELECT u.id FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ? AND u.email = ?`).bind(companyId, BUILDER_EMAIL).first<{ id: string }>(), () => null))?.id));
+  if (jan) {
+    await step("removing Jan", () => deleteMember(db, companyId, jan!));
+    await endBuilderAccess(env, companyId);
+    await step("disconnecting Jan's social accounts", () => disconnectTheirAccounts(env, companyId, jan!));
+  }
   const from = await userOf(db, fromUser).catch(() => null);
   await step("the log", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they are an admin now.`));
   // Domains in the new owner's name came along (completeTransfer): their

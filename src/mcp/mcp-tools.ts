@@ -44,6 +44,8 @@ export interface McpCaller {
   /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
    *  what trial-rules.ts allows, also when mcp.ts already checked */
   trial?: boolean;
+  /** Jan's build (mcp-oauth.ts BUILD_TOOLS): deployApp takes no code */
+  build?: boolean;
   /** The caller's role on this company (members.ts; mcp.ts checked the
    *  tool against it), the owner (the plan is theirs), and the caller's
    *  email when they aren't the owner (the company's log names them) */
@@ -139,6 +141,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       companyArg: caller.companyArg,
       chatgpt: caller.chatgpt,
       trial: caller.trial,
+      build: caller.build,
       role: caller.role,
       ownerId: caller.ownerId,
       actor: caller.actor
