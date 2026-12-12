@@ -193,7 +193,7 @@ import {
   IMPORT_LIMITS,
   type KvEntry
 } from "./app-import";
-import { DO_IMPORT_LIMITS, IMPORT_FTS_RUNTIME, checkNames, exportBaseError, exportRequest, idsOfNames, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, withNames, type DoImportPort, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
+import { DO_IMPORT_LIMITS, checkNames, exportBaseError, exportRequest, idsOfNames, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, withNames, type DoImportPort, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
 import {
   IMPORT_JOB_LIMITS,
   JobPause,
@@ -314,7 +314,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./app-runtime";
-import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
+import { RUNTIMES, runtimeFor, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
@@ -363,7 +363,7 @@ import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
+import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -454,11 +454,6 @@ const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
  *  open end of the budget's overshoot; this bounds it. */
 const BUSY_OBJECTS_MAX = 200;
 const BUSY_LEASE_MS = 5_000;
-/** The first runtime that knows a queue's shards ("jobs#1", ...): an older
- *  one delivers only the queue's first object, so a shard's messages would
- *  wait 4 days and go. Live doesn't go back to an older runtime while
- *  shards hold messages (CompanyApps.shardsRefusal). */
-const QUEUE_SHARDS_RUNTIME = "r20";
 /** Objects stopped at once when the budget is reached, and per invocation
  *  (the rest goes on from the alarm). */
 const STOP_BATCH = 50;
@@ -4023,74 +4018,6 @@ export class CompanyApps {
     return [...this.sql.exec("SELECT * FROM app_version WHERE app = ? AND env = 'production' AND created_at < ? ORDER BY created_at DESC LIMIT 1", name, cur.created_at)][0] as VersionRow | undefined;
   }
 
-  /** Before promote (the preview) or rollback (the previous live version)
-   *  puts a version on a runtime older than QUEUE_SHARDS_RUNTIME live: that
-   *  runtime never delivers a queue's shards past the first (jobs#1, ...),
-   *  so their messages would go after 4 days. Refused while any live queue
-   *  spreads over more than one object (its width, qmeta on its first
-   *  object, is above 1 or changed within the producers' widthCacheMs: a
-   *  send may still land on a shard checked as empty), or while any of its
-   *  shards holds messages (every one is checked). The refusal, or null.
-   *  promoteApp and rollbackApp ask it first; deploys always get the
-   *  current runtime. */
-  async shardsRefusal(name: string, action: "promote" | "rollback"): Promise<string | null> {
-    const a = this.app(name);
-    const live = a ? this.version(a.production_version) : null;
-    if (!a || !live) return null;
-    const target = action === "promote" ? this.version(a.preview_version) : this.previousLive(name, live);
-    if (!target) return null;
-    const rt = this.runtimeOf(target).id;
-    if (rt === QUEUE_SHARDS_RUNTIME || runtimeOrder([rt, QUEUE_SHARDS_RUNTIME])[0] !== rt) return null;
-    const objects = ([...this.sql.exec(
-      "SELECT name FROM app_object WHERE app = ? AND env = 'production' AND cls = ? AND incarnation = ? ORDER BY name",
-      a.name,
-      QUEUE_CLASS,
-      a.created_at
-    )] as { name: string }[]).map((r) => r.name);
-    if (!objects.length) return null;
-    const not = `${name} wasn't ${action === "promote" ? "put live" : "rolled back"}: that version runs on runtime ${rt}, which delivers only each queue's first object`;
-    // One read-only query on a queue object: its rows, or [] without the table
-    const ask = async (object: string, sql: string): Promise<Record<string, unknown>[]> => {
-      const req = new Request("https://openpolsia.internal/__openpolsia/query", {
-        method: "POST",
-        headers: { [OP_HEADER]: "query", "Content-Type": "application/json" },
-        body: JSON.stringify({ sql, maxRows: 1, maxBytes: 1000 })
-      });
-      const res = await this.runWorker(a, "production", live, req, undefined, undefined, undefined, { cls: QUEUE_CLASS, name: object });
-      const data = (await res.json().catch(() => null)) as { rows?: Record<string, unknown>[]; error?: string } | null;
-      if (data?.error && /no such table/i.test(data.error)) return [];
-      if (!data || data.error || !Array.isArray(data.rows)) throw new Error(data?.error || `answered ${res.status}`);
-      return data.rows;
-    };
-    const spread: string[] = [];
-    const held: string[] = [];
-    for (const object of objects) {
-      const shard = object.includes("#");
-      try {
-        if (!shard) {
-          const r = (await ask(object, "SELECT width, changed_at FROM qmeta WHERE id = 1"))[0];
-          const width = Number(r?.width) || 1;
-          if (width > 1) spread.push(`${object} (${width} objects)`);
-          else if (r && Date.now() - Number(r.changed_at) < QUEUE_LIMITS.widthCacheMs) spread.push(`${object} (back to 1 object seconds ago)`);
-        } else {
-          const n = Number((await ask(object, "SELECT COUNT(*) AS n FROM msg"))[0]?.n) || 0;
-          if (n > 0) held.push(`${object} (${n})`);
-        }
-      } catch (e) {
-        return `${not}, and the queue object ${object} couldn't be checked (${String((e as Error)?.message || e).slice(0, 150)}). Try again in a minute.`;
-      }
-    }
-    const list = (xs: string[]) => (xs.length > 20 ? `${xs.slice(0, 20).join(", ")} and ${xs.length - 20} more` : xs.join(", "));
-    const parts: string[] = [];
-    if (spread.length) parts.push(`these queues still spread over more objects: ${list(spread)} (a queue goes back to one 3 minutes after its backlog is gone, one halving at a time)`);
-    if (held.length) parts.push(`these extra objects still hold messages: ${list(held)}`);
-    if (!parts.length) return null;
-    return (
-      `${not}, and ${parts.join("; ")}. Their messages would wait and be deleted after 4 days. ` +
-      `Wait until they're delivered (queryAppDb className "${QUEUE_CLASS}": SELECT width FROM qmeta on the queue's object, SELECT COUNT(*) FROM msg on "<queue>#1", ...), or deploy the version again instead (deployApp gives it the current runtime), then promoteApp.`
-    );
-  }
-
   /** deleteApp: the app goes to the trash (trash.ts), no card. It stops
    *  serving at once (no row in app: visitors, crons and the edge find
    *  nothing; running code is stopped); everything it has stays until
@@ -4553,22 +4480,24 @@ export class CompanyApps {
   }
 
   /** The runtime a version runs on: the one it was deployed with, or the
-   *  current one when that is insecure or no longer kept. */
+   *  current one when that is insecure, retired or unknown. */
   private runtimeOf(v: Pick<VersionRow, "runtime">) {
     return runtimeFor(this.runtimes, v.runtime);
   }
 
   private runtimesSettled = false;
 
-  /** Versions on an insecure or no longer kept runtime are moved to the
+  /** Versions on an insecure, retired or unknown runtime are moved to the
    *  current one in the table (they run on it already: runtimeOf), with a
-   *  log line per runtime. Once per instance (record), and for the admin's
-   *  count. Returns the versions per runtime, and how many moved. */
+   *  log line: one for all retired runtimes (expected), one per insecure or
+   *  unknown one. Once per instance (record), and for the admin's count.
+   *  Returns the versions per runtime, and how many moved. */
   async settleRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> {
     const companyId = await this.o.companyId();
     const reg = this.runtimes;
     const runtimes: Record<string, number> = {};
     const moved: Record<string, number> = {};
+    const retired: string[] = [];
     for (const r of [...this.sql.exec("SELECT runtime, COUNT(*) AS n FROM app_version GROUP BY runtime")] as { runtime: string | null; n: number }[]) {
       const rt = runtimeFor(reg, r.runtime);
       const n = Number(r.n) || 0;
@@ -4578,8 +4507,10 @@ export class CompanyApps {
       else this.sql.exec("UPDATE app_version SET runtime = ? WHERE runtime = ?", rt.id, r.runtime);
       moved[rt.from!] = (moved[rt.from!] || 0) + n;
       if (rt.moved === "insecure") console.warn(`apps: runtime ${rt.from} is insecure (${reg.insecure[rt.from!]}): ${n} versions of company ${companyId} moved to ${rt.id}`);
-      else console.error(`apps: runtime ${rt.from} isn't kept any more: ${n} versions of company ${companyId} moved to ${rt.id}`);
+      else if (rt.moved === "retired") retired.push(`${n} on ${rt.from}`);
+      else console.error(`apps: runtime ${rt.from} isn't known here: ${n} versions of company ${companyId} moved to ${rt.id}`);
     }
+    if (retired.length) console.log(`apps: company ${companyId}: versions on retired runtimes moved to ${reg.current}: ${retired.join(", ")}`);
     this.runtimesSettled = true;
     return { runtimes, moved };
   }
@@ -4814,13 +4745,13 @@ export class CompanyApps {
     if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
       modules[RUNTIME_MODULE] = { js: runtime.runtimeModuleSource(servableFiles(files)) };
     }
-    // Cloudflare's Cache API (the runtime has it from r31)
-    if (runtime.cachesModuleSource) modules[CACHES_MODULE] = { js: runtime.cachesModuleSource() };
+    // Cloudflare's Cache API
+    modules[CACHES_MODULE] = { js: runtime.cachesModuleSource() };
     // Every worker app runs behind a wrapper (log capture for all; for its
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[tier];
-    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues, caches: !!runtime.cachesModuleSource, cache: !!config?.cache }) };
+    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues, caches: true, cache: !!config?.cache }) };
     if (script) modules[script.path] = { js: script.source };
     // The assets binding (env.ASSETS or its own name; app-assets.ts)
     const assets = config?.assets?.binding
@@ -7528,7 +7459,6 @@ export class CompanyApps {
         | undefined;
     return {
       objectMax: APP_OBJECT_LIMITS[tier].soft,
-      fullText: (Number(this.runtimeOf(v).id.replace(/^\D+/, "")) || 0) >= IMPORT_FTS_RUNTIME,
       remote: (body) => exportRequest(base, token, { binding, ...body }, path),
       local: async (target, body) => {
         if (!validObjectName(target)) return { error: `${JSON.stringify(target).slice(0, 80)} can't be an object's name here.` };
@@ -8140,28 +8070,23 @@ export class CompanyApps {
         let gapMs = 0;
         if (params.source === "move-kit") {
           const t = await kit();
-          // A large value (kit 1.5) a part at a time (the namespace's object
-          // takes parts from runtime IMPORT_FTS_RUNTIME on), else whole
-          const parts = (Number(this.runtimeOf(v).id.replace(/^\D+/, "")) || 0) >= IMPORT_FTS_RUNTIME;
+          // A large value (kit 1.5) a part at a time
           const stub = () => hostStub(this.o.env, spec, KV_CLASS, r.binding);
           const writeLarge = async (key: string, body: ReadableStream<Uint8Array>, expiration: number | null, metadata: string | null): Promise<number> => {
             const upload = crypto.randomUUID().replace(/-/g, "");
-            let whole: Uint8Array[] = [];
             let staged = false;
-            let size: number;
             try {
-              size = await stageKvValue({
+              return await stageKvValue({
                 body: guardedBody(body),
                 chunk: KV_LIMITS.chunk,
                 perCall: IMPORT_LIMITS.kitKvPartsPerCall,
                 max: KV_LIMITS.valueBytes,
                 stage: async (n, list) => {
-                  staged = parts;
-                  if (parts) await stub().call(spec, "stage", [upload, n, list]);
-                  else whole.push(...list);
+                  staged = true;
+                  await stub().call(spec, "stage", [upload, n, list]);
                 },
                 commit: async () => {
-                  if (parts) await stub().call(spec, "commit", [upload, key, expiration, metadata]);
+                  await stub().call(spec, "commit", [upload, key, expiration, metadata]);
                 }
               });
             } catch (e) {
@@ -8171,17 +8096,6 @@ export class CompanyApps {
               if (staged) await stub().call(spec, "stage", [upload, 0, []]).catch(() => {});
               throw e;
             }
-            if (!parts) {
-              const all = new Uint8Array(size);
-              let at = 0;
-              for (const p of whole) {
-                all.set(p, at);
-                at += p.byteLength;
-              }
-              whole = [];
-              await write([[key, all, expiration, metadata]]);
-            }
-            return size;
           };
           page = (cursor, after) => importKvFromKit({ base: t.base, token: t.token, binding: r.binding, cursor, after, write, writeLarge });
         } else {
@@ -8847,10 +8761,6 @@ export class CompanyApps {
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: env === "production" ? `${a.name} isn't live yet: callApp env "preview", or promoteApp first.` : `${a.name} has no preview: deployApp first.` };
     if (!this.authOn(v)) return { error: `${a.name} has no sign-in ("auth": true in its ${this.settingsName(v)}), so it can't know who calls. testApp and testAppWrite reach its preview; queryAppDb reads its data.` };
-    const runtime = this.runtimeOf(v).id;
-    if (runtime !== AGENT_RUNTIME && runtimeOrder([runtime, AGENT_RUNTIME])[0] === runtime) {
-      return { error: `This version of ${a.name} (${env}) runs on runtime ${runtime}, from before callApp: deployApp it again${env === "production" ? ", then promoteApp" : ""}, and call again.` };
-    }
     const path = String(input.path || "/");
     if (path.length > CALL_APP_LIMITS.pathChars) return { error: `The path is over ${CALL_APP_LIMITS.pathChars} characters: send the data in the body.` };
     if (!path.startsWith("/") || path.startsWith("//") || /[\s\\\u0000-\u001f\u007f]/.test(path)) return { error: 'path starts with "/", e.g. "/api/leads/7", without spaces.' };
@@ -8992,8 +8902,6 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
-        const shards = await apps.shardsRefusal(name, "promote");
-        if (shards) return { error: shards };
         // The owner's account secrets read now: promote checks the version's secrets
         await apps.accountSecrets();
         const out = apps.promote(name, slug(), seen);
@@ -9010,8 +8918,6 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
-        const shards = await apps.shardsRefusal(name, "rollback");
-        if (shards) return { error: shards };
         const out = apps.rollback(name, slug());
         if (!out.error) changed();
         return out;

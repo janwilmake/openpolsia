@@ -34,6 +34,7 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 }
 
 const DIR = join(process.cwd(), "src/capabilities/hosting/runtimes");
+const SANDBOXES = join(DIR, "sandboxes.json");
 
 // ---------- The registry ----------
 
@@ -46,7 +47,8 @@ await test("every frozen runtime is its file as frozen (SHA-256), names itself, 
     assert.equal(createHash("sha256").update(text).digest("hex"), FROZEN_SHA256[id], `runtimes/${id}.js was edited: a released runtime never changes (cut a new one: bump RUNTIME_VERSION, npm run runtime:freeze)`);
     assert.equal(FROZEN[id].RUNTIME_VERSION, id);
   }
-  assert.ok(RUNTIMES.builds[BASELINE_RUNTIME], "the baseline is kept");
+  assert.equal(BASELINE_RUNTIME, runtimeOrder(files)[0], "the baseline (versions without a runtime) is the oldest kept one");
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(SANDBOXES, "utf8"))).filter((id) => !files.includes(id)), [], "sandboxes.json has no retired runtime");
   assert.ok(!RUNTIMES.insecure[RUNTIMES.current], "the current runtime isn't insecure");
 });
 
@@ -81,16 +83,19 @@ await test("RUNTIME_VERSION is frozen, and app-runtime.ts builds exactly its fro
     );
   }
   for (const f of FILE_CASES) assert.equal(runtimeModuleSource(f), frozen.runtimeModuleSource(f), `app-runtime.ts changed the helper module (${RUNTIME_MODULE}) but RUNTIME_VERSION is still ${RUNTIME_VERSION}: bump it and run npm run runtime:freeze`);
-  assert.equal(cachesModuleSource(), frozen.cachesModuleSource?.(), `app-runtime.ts changed the app's caches (${CACHES_MODULE}) but RUNTIME_VERSION is still ${RUNTIME_VERSION}: bump it and run npm run runtime:freeze`);
+  assert.equal(cachesModuleSource(), frozen.cachesModuleSource(), `app-runtime.ts changed the app's caches (${CACHES_MODULE}) but RUNTIME_VERSION is still ${RUNTIME_VERSION}: bump it and run npm run runtime:freeze`);
 });
 
-await test("runtimeFor: its own runtime; NULL is the baseline; an insecure or retired one runs on the current, saying why", () => {
+await test("runtimeFor: its own runtime; NULL is the baseline; an insecure, retired or unknown one runs on the current, saying why", () => {
   const b = FROZEN[RUNTIME_VERSION];
   const reg: RuntimeRegistry = { current: "r3", baseline: "r1", builds: { r1: b, r2: b, r3: b }, insecure: { r2: "hole" } };
   assert.deepEqual(pick(runtimeFor(reg, "r1")), { id: "r1" });
   assert.deepEqual(pick(runtimeFor(reg, null)), { id: "r1" });
   assert.deepEqual(pick(runtimeFor(reg, "r2")), { id: "r3", moved: "insecure", from: "r2" });
-  assert.deepEqual(pick(runtimeFor(reg, "r0")), { id: "r3", moved: "unknown", from: "r0" });
+  assert.deepEqual(pick(runtimeFor(reg, "r0")), { id: "r3", moved: "retired", from: "r0" });
+  assert.deepEqual(pick(runtimeFor(reg, "r10")), { id: "r3", moved: "unknown", from: "r10" }, "newer than the current: a platform rollback");
+  assert.deepEqual(pick(runtimeFor(reg, "x")), { id: "r3", moved: "unknown", from: "x" });
+  assert.deepEqual(pick(runtimeFor(RUNTIMES, "r18")), { id: RUNTIMES.current, moved: "retired", from: "r18" });
   assert.deepEqual(runtimeOrder(["r18", "r9", "r100"]), ["r9", "r18", "r100"]);
 });
 function pick(r: { id: string; moved?: string; from?: string }) {
@@ -109,7 +114,8 @@ function marked(mark: string, broken = false): RuntimeBuild {
       broken
         ? `export default { async fetch() { return new Response("broken", { status: 500 }); } };\n// runtime ${mark}\n`
         : base.wrapperSource(o) + `\n// runtime ${mark}\n`,
-    runtimeModuleSource: (f) => base.runtimeModuleSource(f) + `\n// runtime ${mark}\n`
+    runtimeModuleSource: (f) => base.runtimeModuleSource(f) + `\n// runtime ${mark}\n`,
+    cachesModuleSource: base.cachesModuleSource
   };
 }
 
@@ -314,19 +320,85 @@ await test("an insecure runtime: its versions run on the current one at once, an
     assert.ok(warned.some((l) => /runtime rA is insecure \(the query rollback can be skipped\): 2 versions of company c1 moved to rB/.test(l)), warned.join("\n"));
     assert.equal((await t.get("production")).text, "v1 /");
     assert.deepEqual(await t.c.apps.settleRuntimes(), { runtimes: { rB: 2 }, moved: {} });
-    // A runtime no longer kept: the same, louder
-    t.c.sql.exec("UPDATE app_version SET runtime = 'r0' WHERE env = 'preview'");
+    // A runtime never released here (a platform rollback): the same, louder
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r99' WHERE env = 'preview'");
     const errors: string[] = [];
     const realError = console.error;
     console.error = (...a: unknown[]) => void errors.push(a.join(" "));
     try {
-      assert.deepEqual((await t.c.apps.settleRuntimes()).moved, { r0: 1 });
+      assert.deepEqual((await t.c.apps.settleRuntimes()).moved, { r99: 1 });
     } finally {
       console.error = realError;
     }
-    assert.ok(errors.some((l) => /runtime r0 isn't kept any more: 1 versions of company c1 moved to rB/.test(l)));
+    assert.ok(errors.some((l) => /runtime r99 isn't known here: 1 versions of company c1 moved to rB/.test(l)));
   } finally {
     console.warn = realWarn;
+    t.c.cleanup();
+  }
+});
+
+await test("retired runtimes: before a company's rows are moved every way in runs on the current one, in the same sandbox as after; moved once, with one quiet line for all of them", async () => {
+  const reg: RuntimeRegistry = { current: "r3", baseline: "r3", builds: { r3: marked("three") }, insecure: {} };
+  const t = await company(reg);
+  const logs: string[] = [];
+  const loud: string[] = [];
+  const real = { log: console.log, warn: console.warn, error: console.error };
+  try {
+    const app = `export default { async fetch(request) { return new Response("v1 " + new URL(request.url).pathname); }, async scheduled() {} };`;
+    t.c.write("apps/demo/openpolsia.json", JSON.stringify({ crons: [{ name: "tick", schedule: "0 9 * * 1" }] }));
+    for (const n of [1, 2, 3]) {
+      await t.deploy(app.replace("v1", `v${n}`), true);
+      // Seconds apart (rollback goes by created_at)
+      t.c.sql.exec("UPDATE app_version SET created_at = ? WHERE created_at > '2026-01-02'", `2026-01-01T00:00:0${n}.000Z`);
+    }
+    const fresh = await t.loaderId("production");
+    // As left by the platform before: live on r2, the preview on r1, older ones on r1 and r2, one from before runtimes
+    const ids = (env: string) => ([...t.c.sql.exec("SELECT id FROM app_version WHERE env = ? ORDER BY created_at", env)] as { id: string }[]).map((r) => r.id);
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r1' WHERE env = 'preview'");
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r2' WHERE env = 'production'");
+    t.c.sql.exec("UPDATE app_version SET runtime = NULL WHERE id = ?", ids("production")[0]);
+    const moves = `${ids("preview").length} on r1, 2 on r2`;
+    const redeploy = (settled: boolean) => {
+      t.apps.runtimesSettled = settled;
+      t.apps.shapes.clear();
+      t.c.apps.recordsChanged();
+    };
+    // (settled held back: nothing moves the rows yet)
+    redeploy(true);
+    console.log = (...a: unknown[]) => void logs.push(a.join(" "));
+    console.warn = console.error = (...a: unknown[]) => void loud.push(a.join(" "));
+    // The code, visits, a cron, a deploy of the same files, an upgrade
+    assert.match(await t.wrapper("production"), /\/\/ runtime three\n$/);
+    assert.equal(((await t.c.apps.runCronNow({ app: "demo", name: "tick", env: "production" })) as any).ok, true);
+    assert.equal((await t.deploy(app.replace("v1", "v3"))).unchanged, true, "no new preview");
+    assert.equal((await t.c.apps.upgradeRuntime("demo")).upToDate, true);
+    assert.equal(await t.loaderId("production"), fresh);
+    assert.equal((await t.get("production")).text, "v3 /");
+    assert.deepEqual([t.stored("preview"), t.stored("production")], ["r1", "r2"], "not moved yet");
+    assert.deepEqual(logs.filter((l) => /retired/.test(l)), []);
+    const rows = () => [...t.c.sql.exec("SELECT COALESCE(runtime, 'none') AS r, COUNT(*) AS n FROM app_version GROUP BY runtime ORDER BY r")].map((r: any) => `${r.n} ${r.r}`);
+    redeploy(false);
+    // The first record moves them; live and the preview answer, in the sandbox a new deploy has
+    assert.equal(await t.loaderId("production"), fresh);
+    assert.equal((await t.get("production")).text, "v3 /");
+    assert.equal((await t.get("preview")).text, "v3 /");
+    assert.ok(!rows().some((r) => / r[12]$/.test(r)), rows().join());
+    const lines = () => logs.filter((l) => /retired/.test(l));
+    assert.equal(lines().length, 1, lines().join("\n"));
+    assert.equal(lines()[0], `apps: company c1: versions on retired runtimes moved to r3: ${moves}`);
+    // The next instance: nothing left to move or say
+    redeploy(false);
+    assert.equal(await t.loaderId("production"), fresh);
+    assert.equal(lines().length, 1);
+    // Back to the live versions before, the one without a runtime too
+    t.c.apps.rollback("demo", "acme");
+    assert.equal((await t.get("production")).text, "v2 /");
+    t.c.apps.rollback("demo", "acme");
+    assert.equal(t.stored("production"), null);
+    assert.equal((await t.get("production")).text, "v1 /");
+    assert.deepEqual(loud, []);
+  } finally {
+    Object.assign(console, real);
     t.c.cleanup();
   }
 });
@@ -439,8 +511,6 @@ export default { async fetch(request, env) { return env.ASSETS.fetch(request); }
   }
 };
 
-const SANDBOXES = join(DIR, "sandboxes.json");
-
 /** What of a sandbox a frozen runtime's versions must keep: no version ids */
 function shapeOf(code: { compatibilityDate: string; mainModule: string; modules: Record<string, any>; assets?: Record<string, unknown> }) {
   const sha = (t: string) => createHash("sha256").update(t).digest("hex");
@@ -485,7 +555,7 @@ await test("every frozen runtime builds the sandbox it was recorded with (runtim
         assert.deepEqual(
           now[id][name],
           recorded[id][name],
-          `The platform changed what versions pinned to ${id} load (fixture "${name}"): exportedClasses, servableFiles, isServerModule, isPrivateFile, APP_COMPAT_DATE or sandboxModules in apps.ts. Keep it as it was for older runtimes (compare with runtimeOrder, as QUEUE_SHARDS_RUNTIME does). Only a deliberate change (a security fix, said in the PR) deletes ${id} from runtimes/sandboxes.json and records it again (OP_RECORD_SANDBOXES=1).`
+          `The platform changed what versions pinned to ${id} load (fixture "${name}"): exportedClasses, servableFiles, isServerModule, isPrivateFile, APP_COMPAT_DATE or sandboxModules in apps.ts. Keep it as it was for that runtime (compare with runtimeOrder). Only a deliberate change (a security fix, said in the PR) deletes ${id} from runtimes/sandboxes.json and records it again (OP_RECORD_SANDBOXES=1).`
         );
       }
     }

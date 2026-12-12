@@ -2,7 +2,7 @@
 // queues.md "Shards"), simulated in Node on a runtime's real queue code
 // (QUEUE_STORE_JS and QUEUE_CLIENT_JS, the fake Worker Loader and AppHosts
 // of scripts/app-fakes.ts), so two runtimes compare on the same load
-// without a deploy. Time is virtual (Date.now); each shard delivers one
+// (OP_RUNTIME: a kept one) without a deploy. Time is virtual (Date.now); each shard delivers one
 // batch at a time and is busy for a batch's cost (OVERHEAD_MS + PER_MSG_MS
 // a message + HANDLER_MS, calibrated on production: one object ~250/s at
 // batch 10, ~2,000/s at batch 100, ~110/s with a 50 ms handler), sends
@@ -11,7 +11,7 @@
 // start) and the drain. OP_EVERY: seconds between lines (10).
 //
 //   node scripts/check.mjs queue-sim                    (q10, 2,000/s, 60 s, current runtime)
-//   OP_RUNTIME=r27 OP_Q=q10s OP_RATE=500 OP_SECS=120 node scripts/check.mjs queue-sim
+//   OP_RUNTIME=r34 OP_Q=q10s OP_RATE=500 OP_SECS=120 node scripts/check.mjs queue-sim
 import { fakeCompany } from "./app-fakes";
 import { QUEUE_CLASS } from "../src/capabilities/hosting/app-runtime";
 import { RUNTIMES } from "../src/capabilities/hosting/runtimes/index";

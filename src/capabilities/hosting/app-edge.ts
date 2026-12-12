@@ -136,7 +136,7 @@ import { forwardedCountry } from "../domains/edge-forward";
 import { hostStub, withSpec } from "./app-host";
 import { nearOn } from "./app-copies";
 import { NearControl, regionOf, type NearFar } from "./app-region";
-import { Timing, tellsTime } from "./app-timing";
+import { Timing } from "./app-timing";
 import { noteVisit } from "./app-visits";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
@@ -610,7 +610,7 @@ export class AppEdge {
       timing.ran = true;
       // Only in preview: a wrapper that tells its times gives the app a new
       // env per visit, and live apps may keep things by env or env.DB
-      timing.asked = appEnv === "preview" && tellsTime(base);
+      timing.asked = appEnv === "preview";
       if (timing.asked) {
         const headers = new Headers(request.headers);
         headers.set(TIMING_HEADER, "1");

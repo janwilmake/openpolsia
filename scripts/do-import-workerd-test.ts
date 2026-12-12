@@ -240,7 +240,6 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
       let wrote = 0;
       const port: DoImportPort = {
         objectMax: 1e9,
-        fullText: true,
         remote: async (body) => (await old.dispatchFetch(`https://${host}/__firmkit/export`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ binding: "ROOMS", ...body }) })).json(),
         local: async (target, body) => {
           const answer = await op(target, body);
@@ -289,11 +288,6 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
       assert.ok(!("error" in checkSchema(first.schema)));
       assert.match((checkSchema({ ...first.schema, tables: [{ name: "rt", sql: "CREATE VIRTUAL TABLE rt USING rtree(id, a, b)", cols: ["id"], rowid: true }] }) as any).error, /isn't one CREATE TABLE/);
       assert.match((checkSchema({ ...first.schema, tables: [{ name: "f", sql: "CREATE VIRTUAL TABLE f USING fts5(a); DROP TABLE x", cols: ["a"], rowid: true }] }) as any).error, /isn't one CREATE TABLE/);
-      // An app on a runtime before IMPORT_FTS_RUNTIME: refused by name, nothing emptied
-      states.clear();
-      const older = await importObjects({ refs: [{ name: "search" }], onlyChanged: false, replace: true, port: { ...port, fullText: false }, newRun: () => "older12345" });
-      assert.match(older.failed[0]?.error || "", /full-text table \("docs"\).*deploy the app again/);
-      assert.equal((await match("run")).length, 171);
     } finally {
       await old.dispose();
     }

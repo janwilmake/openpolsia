@@ -843,13 +843,13 @@ await test("a preview's answer says where its time went, a live one never; the s
     assert.equal((await live.visit("api", "/", { headers: { "x-openpolsia-timing": "1" } })).headers.get("server-timing"), null);
     const liveNone = await live.visit("api", "/none");
     assert.deepEqual([liveNone.headers.get("server-timing"), liveNone.headers.has("x-openpolsia-timing")], ["mine;dur=1", false]);
-    // A version on a runtime from before: what the edge knows
+    // A version on a retired runtime runs on the current one: all of it
     t.c.sql.exec("UPDATE app_version SET runtime = 'r31'");
     t.c.apps.recordsChanged();
     await t.settle();
     const old = await t.isolate("NL").visit("api", "/", undefined, token);
     assert.equal(await old.text(), "v");
-    assert.match(parts(old), /^host, record;desc="region", code;desc="\w+", total$/);
+    assert.match(parts(old), /^host, record;desc="region", code;desc="\w+", load, app, /);
     // A wrong token: no app, no header
     const wrong = await nl.visit("api", "/", undefined, "wrongtoken12");
     assert.deepEqual([wrong.status, wrong.headers.get("server-timing")], [404, null]);
@@ -904,13 +904,13 @@ await test("each visit is one data point: numbers, fixed words, the company, the
     const site = await visit("web", "/");
     assert.deepEqual([site.blobs[0], site.blobs[2], site.blobs[3]], ["web", "page", ""]);
     assert.equal((await visit("web", "/nothing.png")).blobs[2], "missing");
-    // A runtime from before doesn't get the header
+    // A version on a retired runtime runs on the current one
     t.c.sql.exec("UPDATE app_version SET runtime = 'r31'");
     t.c.apps.recordsChanged();
     await t.settle();
     const old = await t.isolate("NL").visit("api", "/json");
     assert.ok(!(await old.text()).includes("openpolsia"));
-    assert.deepEqual([points[0].blobs[3], points[0].blobs[6]], ["cold", "r31"]);
+    assert.deepEqual([points[0].blobs[3], points[0].blobs[6]], ["cold", RUNTIME_VERSION]);
     // Analytics Engine failing is no visitor's problem
     const quiet = mock.method(console, "error", () => {});
     t.env.APP_VISITS = { writeDataPoint: () => { throw new Error("no"); } };
