@@ -35,9 +35,6 @@ import {
   GOOGLE_CALLBACK_PATH,
   MICROSOFT_CALLBACK_PATH,
   appSessionSecret,
-  handleAppAuthCallback,
-  handleAppAuthStart,
-  isAppAuthCallback,
   parseReturnAddress,
   isLocalPath,
   pseudonymousId,
@@ -47,6 +44,7 @@ import {
   verifyAppAuthToken,
   type AppAuthClaims,
   type ResolveAppHost, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
+import { handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "../src/capabilities/hosting/app-auth-broker";
 import type { AppTarget } from "../src/capabilities/hosting/app-serve";
 import { b64url, sha256 } from "../src/platform/encode";
 import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";

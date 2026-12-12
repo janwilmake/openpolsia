@@ -75,7 +75,7 @@ import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
 import { addressKey, singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
 import { companyBrand } from "../../platform/brand";
-import { FORWARD_KIND, forwardBounced } from "./mail-routes";
+import { FORWARD_KIND, forwardBounced } from "./mail-forward";
 import { COMPANY_MAIL_KIND, OUTREACH_KIND, outreachDoor, platformSuppress } from "./outreach";
 import { reserveDailyLimit } from "../../platform/caps";
 import { knownPaidCompany, payLifts } from "../../platform/paid-limits";
@@ -84,7 +84,7 @@ import { wrapUntrusted } from "../../platform/cards";
 import { MAIL_RECORD, recordDomain, recordEvent, recordRefused, recordSent } from "./mail-record";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { PLATFORM_DOMAIN } from "../../platform/hosts";
-import { noticeEvent, noticeTag } from "../../platform/notices";
+import { late } from "../../late";
 
 /** env.RESEND_KEY of an app with "email": true. Only AppGateway takes it. */
 export const APP_MAIL_KEY = "re_openpolsia";
@@ -923,6 +923,7 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
     }
   }
   // A notice to every account (notices.ts): its send log and its own stop
+  const { noticeEvent, noticeTag } = await late();
   const notice = noticeTag(d.tags);
   if (notice) {
     try {

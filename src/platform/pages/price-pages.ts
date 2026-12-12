@@ -23,7 +23,7 @@
 //   BV_FROM, <!--if:w-->...<!--/if:w--> before (terms, privacy, DPA,
 //   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days.
 import type { Env } from "../types";
-import { stripeTaxOn } from "../../capabilities/payments/stripe";
+import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
 import { usageMarkupOn } from "../usage";

@@ -38,13 +38,7 @@ import { transform } from "sucrase";
 import { parse as sucraseParse } from "sucrase/dist/esm/parser/index.js";
 import { TokenType as tt } from "sucrase/dist/esm/parser/tokenizer/types.js";
 import { init as lexerInit, parse as lexerParse } from "es-module-lexer/minimal/js";
-
-export const BUILD_DIR = "__openpolsia/";
-/** The built entry module (the wrapper imports it instead of index.js). */
-export const ENTRY_MODULE = "__openpolsia/entry.js";
-const SRC_DIR = "__openpolsia/build/";
-const NPM_DIR = "__openpolsia/npm/";
-const RUNTIME_MODULE = "__openpolsia.js";
+import { ENTRY_MODULE, NPM_DIR, RUNTIME_MODULE, SRC_DIR, isAppFileImport, isCodePath, parseJsonc } from "./app-entry";
 
 export const NPM_ORIGIN = "https://esm.sh";
 export const NPM_LIMITS = {
@@ -61,8 +55,6 @@ export const NPM_LIMITS = {
   concurrency: 8
 };
 
-/** A file that is JavaScript or TypeScript code. */
-export const isCodePath = (p: string) => /\.(m?js|m?ts|tsx|jsx)$/i.test(p);
 const isTsPath = (p: string) => /\.(m?ts|tsx|jsx)$/i.test(p);
 
 // ---------- Imports ----------
@@ -268,10 +260,6 @@ export function cjsNamedImports(src: string, names: (spec: string) => Set<string
   return at ? out + src.slice(at) : src;
 }
 
-/** A specifier that points at a file of the app itself: relative ("./x.js",
- *  "../x.js") or from the app folder's root ("/node/buffer.mjs"). */
-export const isAppFileImport = (spec: string) => /^\.\.?\//.test(spec) || /^\/[^/]/.test(spec);
-
 /** Where a specifier points from a module, as the Worker Loader resolves
  *  it (like a URL): an app path, or null. */
 export function resolvePath(from: string, spec: string): string | null {
@@ -303,91 +291,6 @@ export function npmSpec(spec: string): { name: string; sub: string } | null {
   const m = spec.match(/^((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(\/[^?#]*)?$/i);
   if (!m) return null;
   return { name: m[1], sub: m[2] || "" };
-}
-
-// ---------- The entry ----------
-
-/** JSON with comments and trailing commas (tsconfig.json, wrangler.jsonc). */
-export function parseJsonc(text: string): any {
-  let out = "";
-  let inStr = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (inStr) {
-      out += c;
-      if (c === "\\") out += text[++i] ?? "";
-      else if (c === '"') inStr = false;
-    } else if (c === '"') {
-      inStr = true;
-      out += c;
-    } else if (c === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++;
-      out += "\n";
-    } else if (c === "/" && text[i + 1] === "*") {
-      const end = text.indexOf("*/", i + 2);
-      i = end < 0 ? text.length : end + 1;
-    } else out += c;
-  }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
-}
-
-/** "main" of wrangler.toml: a top-level key (before the first [table]). */
-function tomlMain(text: string): string | null {
-  for (const line of text.split("\n")) {
-    if (/^\s*\[/.test(line)) break;
-    const m = line.match(/^\s*main\s*=\s*(?:"([^"]*)"|'([^']*)')/);
-    if (m) return m[1] ?? m[2] ?? null;
-  }
-  return null;
-}
-
-const normalizePath = (p: string) => p.trim().replace(/^\.?\/+/, "").replace(/^(\.\/)+/, "");
-
-/** A worker app's entry module: index.js, index.ts, wrangler's "main", or
- *  package.json's (only without index.html). null: no entry (a static app
- *  when there is index.html). Next to index.html, index.ts or wrangler's
- *  main counts only when it exports a handler (export default or class
- *  App), and a broken wrangler file is ignored: a static site with such
- *  files stays static. */
-export function findEntry(have: Map<string, string>): { entry: string } | { error: string } | null {
-  if (have.has("index.js")) return { entry: "index.js" };
-  const site = have.has("index.html");
-  const handler = (path: string) => !site || /\bexport\s+(default\b|class\s+App\b)|\bexport\s*\{[^}]*\b(default|App)\b[^}]*\}/.test(have.get(path) || "");
-  if (have.has("index.ts") && handler("index.ts")) return { entry: "index.ts" };
-  for (const file of ["wrangler.toml", "wrangler.json", "wrangler.jsonc"]) {
-    const text = have.get(file);
-    if (text === undefined) continue;
-    let main: string | null = null;
-    try {
-      main = file.endsWith(".toml") ? tomlMain(text) : (parseJsonc(text)?.main ?? null);
-    } catch {
-      if (site) continue;
-      return { error: `${file} isn't valid JSON (with comments).` };
-    }
-    if (!main) continue;
-    const path = normalizePath(String(main));
-    if (!have.has(path) || !isCodePath(path)) {
-      if (site) continue;
-      return { error: have.has(path) ? `${file} main "${main}" isn't a .js or .ts file.` : `${file} says main = "${main}", but the app folder has no ${path}.` };
-    }
-    if (!handler(path)) continue;
-    return { entry: path };
-  }
-  if (!site && have.has("package.json")) {
-    let pkg: any;
-    try {
-      pkg = JSON.parse(have.get("package.json")!);
-    } catch {
-      return null;
-    }
-    for (const key of ["module", "main"]) {
-      const v = pkg?.[key];
-      if (typeof v !== "string") continue;
-      const path = normalizePath(v);
-      if (have.has(path) && isCodePath(path)) return { entry: path };
-    }
-  }
-  return null;
 }
 
 /** The app's own code: the entry and every app file it imports, directly
@@ -1113,8 +1016,35 @@ export function scriptSource(scriptPath: string, src: string, paths: string[]): 
   });
 }
 
-/** A file of the version that a built copy replaces when the app runs. */
-export function supersededBy(path: string, have: Set<string>): boolean {
-  if (!have.has(ENTRY_MODULE)) return false;
-  return path === "index.js" || have.has(SRC_DIR + path) || have.has(SRC_DIR + path + ".js");
+// ---------- Imports of a plain index.js ----------
+
+/** Imports a worker app may use: files of its own folder and cloudflare:* modules. */
+export function badImports(src: string): string[] {
+  return importSpecifiers(src).filter((spec) => !isAppFileImport(spec) && !spec.startsWith("cloudflare:"));
+}
+
+/** Imports of app files that aren't in the app, resolved the way the Worker
+ *  Loader resolves module names: like URLs, from the importing file's path
+ *  in the app folder ("./sub/b.js" in lib/a.js is lib/sub/b.js, "../c.js"
+ *  is c.js, "/node/x.mjs" is node/x.mjs). The helper module is always there.
+ *  Static imports only: a missing one stops the app from loading at all,
+ *  while an import("...") may sit in code that never runs. */
+export function missingImports(files: { path: string; content: string }[]): { file: string; spec: string; path: string }[] {
+  const have = new Set(files.map((f) => f.path));
+  have.add(RUNTIME_MODULE);
+  const out: { file: string; spec: string; path: string }[] = [];
+  for (const f of files) {
+    if (!/\.m?js$/i.test(f.path)) continue;
+    for (const spec of importSpecifiers(f.content, false)) {
+      if (!isAppFileImport(spec)) continue;
+      let path: string;
+      try {
+        path = decodeURIComponent(new URL(spec, "file:///" + f.path).pathname.slice(1));
+      } catch {
+        path = spec;
+      }
+      if (!have.has(path)) out.push({ file: f.path, spec, path });
+    }
+  }
+  return out;
 }

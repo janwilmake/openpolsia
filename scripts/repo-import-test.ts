@@ -16,7 +16,8 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { TRASH_SQL, DOCUMENT_TRASH, trashRow, type DeleteBudget } from "../src/platform/trash";

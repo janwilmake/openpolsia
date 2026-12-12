@@ -28,7 +28,7 @@
 import { capDay, reserveDailyLimit } from "../../platform/caps";
 import type { Env } from "../../platform/types";
 import { platformCall, StripeApiError, type StripeMode } from "./stripe-connect";
-import { dueInWords } from "./stripe-onboarding-reminder";
+import { dueInWords } from "./stripe-due";
 
 export const LOCAL_METHODS = ["ideal_payments", "bancontact_payments", "eps_payments", "p24_payments", "blik_payments"];
 const EUROPE = new Set("AT BE BG CH CY CZ DE DK EE ES FI FR GB GI GR HR HU IE IT LI LT LU LV MT NL NO PL PT RO SE SI SK".split(" "));

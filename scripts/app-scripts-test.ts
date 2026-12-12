@@ -8,7 +8,8 @@
 // Run: npm run check:app-scripts (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import { splitSql, forbiddenStatement, scriptPath, isScriptContent, undoneText, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/capabilities/hosting/app-scripts";
-import { appTools, APP_RESTORE_DB_ACTION, scriptEnv } from "../src/capabilities/hosting/apps";
+import { APP_RESTORE_DB_ACTION, scriptEnv } from "../src/capabilities/hosting/apps";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { decideCard } from "../src/platform/cards";
 import { saveSecret } from "../src/platform/secrets";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";

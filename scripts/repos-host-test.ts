@@ -26,7 +26,8 @@ import {
   type GitProxyDeps,
   type RepoViewer
 } from "../src/capabilities/git/repos-host";
-import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, repoTools, repoPageUrl, type RepoCtx } from "../src/capabilities/git/repos";
+import { handleRepoHostRoute, repoTools, repoPageUrl, type RepoCtx } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, type ReposPageCtx } from "../src/capabilities/git/pages/repos-host";

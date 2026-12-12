@@ -12,14 +12,14 @@
 // request's body.
 import { asSchema } from "ai";
 import { companyTools, type ToolContext } from "./tools";
-import { chatNote } from "../platform/chat-note";
 import type { CompanyApps } from "../capabilities/hosting/apps";
 import { FilesError } from "../capabilities/files/files";
 import { DASHBOARD_NOTES } from "./mcp-dashboard";
 import { stripeRequestAlias } from "../capabilities/payments/stripe-tools";
 import type { Env } from "../platform/types";
 import { linkSite } from "../platform/brand";
-import { MCP_IMAGE } from "../capabilities/hosting/app-browser";
+import { mcpNote } from "./mcp-note";
+import { MCP_IMAGE } from "../capabilities/hosting/app-browser-tool";
 import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
@@ -262,17 +262,6 @@ export function mcpWriteNote(name: string, args: unknown, out: unknown, failed: 
   const o = out as { waitingForFounder?: unknown; wiped?: unknown } | null;
   if (failed && !o?.waitingForFounder && !(Array.isArray(o?.wiped) && o.wiped.length)) return null;
   return note(args ?? {}, out);
-}
-
-/** Who did it, as every note names it: never the client's own name (the
- *  app chose it). */
-export const MCP_NOTE_LABEL = "An outside agent (MCP)";
-
-/** A note in the company's internal log about what an outside agent did. */
-export function mcpNote(ctx: Pick<ToolContext, "sql" | "onDataChange"> & { mcp?: { actor?: string } }, what: string): void {
-  // Someone else than the owner: whose agent it was (members.ts)
-  const who = ctx.mcp?.actor ? `${MCP_NOTE_LABEL} of ${ctx.mcp.actor}` : MCP_NOTE_LABEL;
-  if (chatNote(ctx.sql, `${who} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
 /** Tools taken out of the MCP, with the answer a call from a cached tool

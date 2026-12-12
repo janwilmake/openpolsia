@@ -58,8 +58,6 @@ export const FORWARD_CONFIRM_TTL_MS = 7 * 86400_000;
 /** Forwarded emails per company and UTC day (the rest goes to the inbox) */
 export const FORWARDS_PER_DAY = 100;
 export const FORWARD_CONFIRM_PATH = "/mail-forward/confirm";
-/** The tag of a forwarded email at Resend (op_kind), for the webhook */
-export const FORWARD_KIND = "forward";
 
 export interface MailRouteRow {
   domain: string;
@@ -342,14 +340,6 @@ export async function handleForwardConfirm(request: Request, env: Pick<Env, "DB"
     "Confirm forwarding",
     `<p>Forward email sent to ${where} to ${escapeHtml(dest.address)}?</p><form method="post"><button type="submit">Confirm</button></form>`
   );
-}
-
-/** A forward bounced hard or was marked as spam: its destination has to
- *  confirm again (mail goes to the inbox meanwhile). */
-export async function forwardBounced(db: D1Database, companyId: string, address: string): Promise<void> {
-  const a = singleAddress(address);
-  if (!a || !/^[A-Za-z0-9-]{1,64}$/.test(companyId)) return;
-  await db.prepare(`UPDATE mail_forward_dest SET status = 'pending', token_hash = NULL, verified_at = NULL WHERE company_id = ? AND address = ?`).bind(companyId, a).run();
 }
 
 /** The routing of a row as the domain page and mailDomainStatus show it. */

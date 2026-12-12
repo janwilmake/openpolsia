@@ -431,8 +431,8 @@ function __userObjects(sql) {
 function __exists(sql, name) {
   return sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", name).toArray().length > 0;
 }
-/** Tables a virtual table keeps its data in (fts5's _data, _idx, ...):
- *  made and dropped with it, never written or dropped by themselves */
+${/** Tables a virtual table keeps its data in (fts5's _data, _idx, ...):
+ *  made and dropped with it, never written or dropped by themselves */ ""}
 function __shadows(sql) {
   const out = new Set();
   try { for (const r of sql.exec("PRAGMA table_list").toArray()) if (r.type === "shadow") out.add(String(r.name)); } catch (e) {}
@@ -449,8 +449,8 @@ function __dropBackup(sql, row) {
   for (const o of objs) if (o.copy) sql.exec("DROP TABLE IF EXISTS " + __q(o.copy));
   sql.exec("DELETE FROM ${BACKUP_LIST_TABLE} WHERE id = ?", row.id);
 }
-/** The stored columns of a table (generated columns left out: they can't
- *  be inserted and are computed again; a virtual table's hidden ones too). */
+${/** The stored columns of a table (generated columns left out: they can't
+ *  be inserted and are computed again; a virtual table's hidden ones too). */ ""}
 function __columns(sql, table) {
   try {
     return sql.exec("PRAGMA table_xinfo(" + __q(table) + ")").toArray().filter((c) => !(Number(c.hidden) >= 1)).map((c) => String(c.name));
@@ -458,11 +458,11 @@ function __columns(sql, table) {
     return sql.exec("SELECT * FROM " + __q(table) + " LIMIT 0").columnNames || [];
   }
 }
-/** \`from\`: a SELECT to measure instead of the table */
+${/** `from`: a SELECT to measure instead of the table */ ""}
 function __dataBytes(sql, table, cols, from) {
   if (!cols.length) return 0;
-  // A sum per 20 columns: SQLite refuses an expression nested over 100 deep
-  // here, and every + is a level
+  ${/* A sum per 20 columns: SQLite refuses an expression nested over 100 deep
+     here, and every + is a level */ ""}
   const sums = [];
   for (let i = 0; i < cols.length; i += 20) sums.push("COALESCE(SUM(" + cols.slice(i, i + 20).map((c) => "COALESCE(length(CAST(" + __q(c) + " AS BLOB)), 0)").join(" + ") + "), 0) AS b" + i);
   const r = sql.exec("SELECT COUNT(*) AS n, " + sums.join(", ") + " FROM " + (from ? "(" + from + ")" : __q(table))).toArray()[0];
@@ -473,8 +473,8 @@ function __dataBytes(sql, table, cols, from) {
 function __count(sql, table) {
   return Number(sql.exec("SELECT COUNT(*) AS n FROM " + __q(table)).toArray()[0].n);
 }
-/** Before a run: the list of restore points, without the ones that are too
- *  many or too old now, nor tables of points no longer listed */
+${/** Before a run: the list of restore points, without the ones that are too
+ *  many or too old now, nor tables of points no longer listed */ ""}
 function __pruneBackups(sql, b) {
   sql.exec("CREATE TABLE IF NOT EXISTS ${BACKUP_LIST_TABLE} (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, objects TEXT NOT NULL, seq TEXT NOT NULL)");
   const old = sql.exec("SELECT id, objects, created_at FROM ${BACKUP_LIST_TABLE} ORDER BY created_at DESC").toArray();
@@ -484,9 +484,9 @@ function __pruneBackups(sql, b) {
   const ids = sql.exec("SELECT id FROM ${BACKUP_LIST_TABLE}").toArray().map((r) => __KEPT + r.id + "_");
   for (const t of sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, " + __KEPT.length + ") = ?", __KEPT).toArray()) if (!ids.some((x) => t.name.startsWith(x))) sql.exec("DROP TRIGGER " + __q(t.name));
 }
-/** A full copy. objs, seq: the schema and counters before the script; from:
+${/** A full copy. objs, seq: the schema and counters before the script; from:
  *  a SELECT of a table's rows before it (null: as they are); why: the
- *  reason the rows aren't recorded one by one. */
+ *  reason the rows aren't recorded one by one. */ ""}
 function __backup(sql, b, { objs, seq, why, from }) {
   const no = (text) => new Error("NO_BACKUP: " + (why ? why + ", so its undo needs a full copy of the data: " : "") + text);
   if (objs.some((o) => /^\\s*CREATE\\s+VIRTUAL\\s+TABLE/i.test(o.sql))) throw no("this database has a virtual table (full-text search), which a restore point can't hold.");
@@ -499,8 +499,8 @@ function __backup(sql, b, { objs, seq, why, from }) {
       if (key && key.rid) o.rid = key.rid;
       o.marks = __marksOn(sql, o.name);
     }
-    // (A result has at most 100 columns, the rowid too; no mark then, as the
-    // rows get new ones)
+    ${/* (A result has at most 100 columns, the rowid too; no mark then, as the
+       rows get new ones) */ ""}
     if (!o.rid || o.cols.length > 99) { o.rid = null; o.marks = []; }
     bytes += __dataBytes(sql, o.name, o.cols, from && from(o));
   }
@@ -513,8 +513,8 @@ function __backup(sql, b, { objs, seq, why, from }) {
     if (o.type !== "table") continue;
     o.copy = "${BACKUP_TABLE_PREFIX}" + b.id + "_" + i++;
     const cols = o.cols.map(__q).join(", ");
-    // (With the rowids: the rows of an older run are found by them in a
-    // table without a key)
+    ${/* (With the rowids: the rows of an older run are found by them in a
+       table without a key) */ ""}
     if (o.rid) {
       sql.exec("CREATE TABLE " + __q(o.copy) + " (" + cols + ")");
       sql.exec("INSERT INTO " + __q(o.copy) + " (" + o.rid + ", " + cols + ") " + ((from && from(o)) || "SELECT " + o.rid + ", " + cols + " FROM " + __q(o.name)));
@@ -525,7 +525,7 @@ function __backup(sql, b, { objs, seq, why, from }) {
   return { id: b.id, tables: i, bytes };
 }
 const __TOUCHED = "The script changed or removed restore points (_openpolsia_* tables). Leave them alone; nothing was changed.";
-/** The restore points as they are now: each copy and its row count. */
+${/** The restore points as they are now: each copy and its row count. */ ""}
 function __backupState(sql) {
   if (!__exists(sql, "${BACKUP_LIST_TABLE}")) return [];
   const out = [];
@@ -536,8 +536,8 @@ function __backupState(sql) {
   }
   return out;
 }
-/** After a script, in its transaction: the restore points are unchanged
- *  (else it throws, and the whole run rolls back). */
+${/** After a script, in its transaction: the restore points are unchanged
+ *  (else it throws, and the whole run rolls back). */ ""}
 function __checkBackups(sql, before) {
   const now = __backupState(sql);
   if (now.length !== before.length || now.some((x, i) => x !== before[i])) {
@@ -591,16 +591,16 @@ function __markScriptWrite(sql) {
   try { if (__exists(sql, "${IMPORT_MARK_TABLE}")) sql.exec("UPDATE ${IMPORT_MARK_TABLE} SET dirty = 1 WHERE id = 1"); } catch (e) {}
 }
 ${rowUndoSource(BACKUP_LIST_TABLE, BACKUP_TABLE_PREFIX)}
-/** raw: the object's own ctx (ctx has only the unguarded storage) */
+${/** raw: the object's own ctx (ctx has only the unguarded storage) */ ""}
 async function __scriptOp(ctx, env, op, request, raw) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
   const sql = ctx.storage.sql;
   const out = { ok: false, rowsChanged: 0 };
-  // The run's undo (null: none, as on preview), and the script's db.exec
+  ${/* The run's undo (null: none, as on preview), and the script's db.exec */ ""}
   let undo = null;
   const exec = (q, ...b) => (undo ? __undoExec(sql, undo, q, b) : sql.exec(q, ...b));
-  // Rows changed by the script itself, not by its undo
+  ${/* Rows changed by the script itself, not by its undo */ ""}
   const changed = (before, after) => after - before - (undo ? __undoOwn(sql, undo) : 0);
   const start = () => { if (body.backup) undo = __undoStart(sql, body.backup); else undo = null; return undo ? undo.points : __backupState(sql); };
   const end = (points) => { if (undo) out.backup = __undoDone(sql, undo); else __checkBackups(sql, points); };
@@ -647,8 +647,8 @@ async function __scriptOp(ctx, env, op, request, raw) {
       });
       out.ok = true;
     } else throw new Error("Unknown script kind.");
-    // An imported object changed by a script or a restore: a new import
-    // asks for replace (do-import.ts)
+    ${/* An imported object changed by a script or a restore: a new import
+       asks for replace (do-import.ts) */ ""}
     if (op === "${RESTORE_OP}" || out.rowsChanged !== 0) __markScriptWrite(sql);
   } catch (e) {
     out.ok = false;

@@ -953,6 +953,40 @@ await test("the company DO: its alarm comes for the next scheduled post; at its 
   }
 });
 
+await test("the company DO: when the run itself fails (the Worker's second part doesn't load), the next try is 5 minutes later, not every second", async () => {
+  const st = doStorage();
+  const { d, waits } = makeDO(st);
+  await d.ensureInit();
+  await st.put({ companyId: "c1", companySlug: "acme", companyName: "Acme", userEmail: "founder@example.com" });
+  const payload = { text: "Later", channels: ["x"], scheduledAt: new Date(Date.now() - 1000).toISOString() };
+  st.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at, decided_at) VALUES ('w1', 'post', 'Waits', '', ?, 'scheduled', 'mcp', ?, ?)", JSON.stringify(payload), now, now);
+  const slug = d.storedSlug;
+  let tries = 0;
+  d.storedSlug = async () => { tries++; throw new Error("broken at its top"); };
+  const t0 = tweets.length;
+  st.clearAlarm();
+  await d.alarm();
+  await Promise.all(waits.splice(0));
+  const next = (await st.getAlarm()) as number;
+  assert.ok(tries > 0);
+  assert.ok(next >= Date.now() + 4.9 * 60_000 && next <= Date.now() + 5.1 * 60_000, `in ${Math.round((next - Date.now()) / 1000)} s`);
+  const row = () => ([...st.sql.exec("SELECT status FROM card WHERE id = 'w1'")][0] as any).status;
+  assert.equal(row(), "scheduled");
+  // Another alarm meanwhile (a cron's) doesn't try again either
+  d.storedSlug = slug;
+  st.clearAlarm();
+  await d.alarm();
+  await Promise.all(waits.splice(0));
+  assert.equal(tweets.length, t0);
+  assert.equal(row(), "scheduled");
+  // 5 minutes later it goes out
+  d.postsWaitUntil = Date.now() - 1;
+  st.clearAlarm();
+  await d.alarm();
+  await Promise.all(waits.splice(0));
+  assert.equal(tweets.length, t0 + 1);
+});
+
 // ---------- Threads and first comments ----------
 
 let threadId = "";

@@ -25,7 +25,7 @@ import {
   formatLogLines
 } from "../src/capabilities/hosting/app-logs";
 import { LOG_HEADER, EXC_HEADER } from "../src/capabilities/hosting/app-runtime";
-import { appTools } from "../src/capabilities/hosting/apps";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { saveSecret } from "../src/platform/secrets";
 import { sqlShim, fakeCompany, deleteForGood } from "./app-fakes";
 

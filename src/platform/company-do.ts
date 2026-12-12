@@ -7,7 +7,7 @@ import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
-import { companyTrash } from "../mcp/tools/context";
+import { late } from "../late";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 
 import {
@@ -44,44 +44,31 @@ import { submitIndexNow } from "../capabilities/hosting/app-seo";
 const SOCIAL_EMAILS_PER_DAY = 3;
 /** The alarm runs its upkeep at least this often while a company has apps. */
 const UPKEEP_MS = 24 * 3600_000;
+/** Scheduled posts are tried again this long after a run that failed as a whole. */
+const POSTS_RETRY_MS = 5 * 60_000;
 /** How often counted visits are copied to D1 for /dashboard (syncTraffic): fresh enough for a monthly number, two writes per company at most */
 const TRAFFIC_SYNC_MS = 5 * 60_000;
 import { WINDOW_MS, WritePace } from "./write-pace";
-import { removeAppDomain } from "../capabilities/domains/domains";
-import {
-  REPO_TABLE_SQL,
-  REPO_COLUMN_MIGRATIONS,
-  REPO_PROXY_TOKEN_TABLE_SQL,
-  repoCardActions,
-  deleteAllRepos,
-  handleRepoHostRoute,
-  listRepos,
-  type RepoCtx
-} from "../capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_COLUMN_MIGRATIONS, REPO_PROXY_TOKEN_TABLE_SQL } from "../capabilities/git/repo-tables";
+import type { RepoCtx } from "../capabilities/git/repos";
 import { indexedApps, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, moveSecret, parseLevel, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
-import { socialPublisher } from "../capabilities/social/social";
-import { colleagueCards, colleagueDecide, colleaguePost, type ColleaguePost } from "../capabilities/social/social-team";
-import { docImage } from "../capabilities/social/social-meta";
+import type { ColleaguePost } from "../capabilities/social/social-team";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
-import { runMoveStep } from "./move-steps";
-import { stripeCardActions, askApproval, appRuleCard } from "../capabilities/payments/stripe-tools";
-import { adsCardActions } from "../capabilities/ads/ads-tools";
-import { mcpFounderDeps, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
-import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "../mcp/mcp-tools";
+import type { McpCaller, McpCallAnswer, McpDeps, McpToolDef } from "../mcp/mcp-tools";
+import { mcpNote } from "../mcp/mcp-note";
 import { chatNote } from "./chat-note";
-import { beginDropZone, receiveUpload, type UploadAnswer, type UploadRequest } from "../mcp/mcp-upload";
-import { receiveSecret, type SecretSaveAnswer } from "../mcp/mcp-secret";
-import { founderCard, type FounderCardAnswer, type FounderCardDeps, type FounderCardInput } from "./founder-cards";
-import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps";
-import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
+import type { UploadAnswer, UploadRequest } from "../mcp/mcp-upload";
+import type { SecretSaveAnswer } from "../mcp/mcp-secret";
+import type { FounderCardAnswer, FounderCardDeps, FounderCardInput } from "./founder-cards";
+import type { McpAppCompany } from "../mcp/mcp-apps";
+import type { CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
-import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
+import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list-door";
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachSuppress, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertAdmins, alertOwner } from "./owner-alert";
-import { writeMeetNotes } from "../capabilities/meet/meet-notes";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
 
@@ -92,6 +79,13 @@ export class CompanyDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     firstHere();
+  }
+
+  /** Does this object run that release, and does the second part load in it
+   *  (release-check.ts)? */
+  async release(asked: string): Promise<"good" | "broken" | "another"> {
+    if (this.env.RELEASE?.id !== asked) return "another";
+    return late().then(() => "good" as const, () => "broken" as const);
   }
 
   private initialized = false;
@@ -264,6 +258,7 @@ export class CompanyDO extends DurableObject<Env> {
       (async () => {
         const companyId = (await this.ctx.storage.get("companyId")) as string;
         if (!companyId) return;
+        const { removeAppDomain } = await late();
         for (const env of ["production", "preview"] as const) {
           await removeAppDomain(this.env, companyId, { app: name, env }, true);
         }
@@ -858,11 +853,13 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** tools/list for an MCP grant (mcp-tools.ts). */
   async mcpTools(caller: McpCaller): Promise<McpToolDef[]> {
+    const { mcpContext, mcpToolList } = await late();
     return mcpToolList(mcpContext(await this.mcpDeps(), caller));
   }
 
   /** tools/call for an MCP grant: one of the scope's tools, or unknownTool. */
   async mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> {
+    const { mcpContext, mcpRunTool } = await late();
     const ctx = mcpContext(await this.mcpDeps(), caller);
     // The cards this call makes name the caller as their proposer (cards.ts):
     // someone in the team by their email, the owner by the one the DO keeps
@@ -881,6 +878,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  live Stripe request runs from it (only
    *  the founder's confirm link: stripe-approval-link.ts). */
   async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string): Promise<FounderCardAnswer> {
+    const { companyRequest, founderCard, mcpFounderDeps } = await late();
     await this.ensureInit();
     const deps = mcpFounderDeps(await this.founderCardDeps(companyRequest(company)));
     const out = await founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
@@ -898,6 +896,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  the signed link and found their accounts): the post card as it goes
    *  to those channels, or null. */
   async socialColleaguePost(company: McpAppCompany, id: string, channels: string[]): Promise<ColleaguePost | null> {
+    const { colleaguePost, companyRequest } = await late();
     await this.ensureInit();
     return colleaguePost(this.ctx.storage.sql, await this.site(companyRequest(company)), String(id), (channels || []).map(String));
   }
@@ -905,6 +904,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The pending post cards for a colleague's accounts (the invite email's
    *  link lists them: social-team.ts waitingForColleague). */
   async socialColleagueCards(_company: McpAppCompany, channels: string[]): Promise<{ id: string; title: string }[]> {
+    const { colleagueCards } = await late();
     await this.ensureInit();
     return colleagueCards(this.ctx.storage.sql, (channels || []).map(String));
   }
@@ -920,6 +920,7 @@ export class CompanyDO extends DurableObject<Env> {
     who: string,
     seen?: string
   ): Promise<{ status: string; result: string | null } | { error: string; changed?: true }> {
+    const { colleagueDecide, companyRequest } = await late();
     await this.ensureInit();
     const deps = await this.founderCardDeps(companyRequest(company));
     const out = await colleagueDecide(this.ctx.storage.sql, await deps.site(), String(id), (channels || []).map(String), action === "reject" ? "reject" : "approve", String(who).slice(0, 40), {
@@ -938,6 +939,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  owner: approving sends a live Stripe request once, or stores an app's
    *  rule (stripeCardActions). Only cards of the link-only actions. */
   async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string): Promise<FounderCardAnswer> {
+    const { LINK_ONLY_ACTIONS, companyRequest, founderCard } = await late();
     await this.ensureInit();
     const row = [...this.ctx.storage.sql.exec("SELECT payload FROM card WHERE id = ?", String(id))][0] as { payload?: string } | undefined;
     if (!LINK_ONLY_ACTIONS.includes(cardActionOf(row))) return { status: 400, body: { error: "This card isn't approved by a confirm link." } };
@@ -951,6 +953,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** stripeRule allow over MCP (mcp-apps.ts) for a kind the founder
    *  refused: a card asking them again, approved only by a confirm link. */
   async mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }, by?: string): Promise<{ cardId: string; existing: boolean } | { error: string }> {
+    const { appRuleCard, companyRequest } = await late();
     await this.ensureInit();
     const slug = await this.slug(companyRequest(company));
     return withProposer(typeof by === "string" ? by : null, () =>
@@ -962,6 +965,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  apps, cards, mail and usage of the overview. origin: the connection's
    *  host (mcp.ts issuer): addresses on its brand's apps domain. */
   async mcpAppData(company: McpAppCompany, what: "cards" | "overview", origin?: string) {
+    const { appDataInDo, companyRequest } = await late();
     await this.ensureInit();
     // Counted visits first, as before the dashboard reads numbers
     if (what === "overview") this.flushAnalytics();
@@ -975,6 +979,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  x-company-* headers (the worker's, after it checked the owner). Only
    *  the founder's decision passes the founder-only card actions. */
   private async founderCardDeps(request: Request): Promise<FounderCardDeps> {
+    const { adsCardActions, docImage, repoCardActions, socialPublisher, stripeCardActions } = await late();
     const sql = this.ctx.storage.sql;
     const companyId = async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null;
     return {
@@ -1008,6 +1013,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  (never used, or wiped) isn't set up for this. */
   async funnelFacts(): Promise<CompanyFacts> {
     if (!this.hasApps()) return { live: false, signup: false };
+    const { companyFunnelFacts } = await late();
     if (this.analyticsBuffer.size) this.flushAnalytics();
     return companyFunnelFacts(this.ctx.storage.sql);
   }
@@ -1036,6 +1042,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  who). Reads only; a wiped DO (no app table) answers nothing. */
   async accountExport(docBudget: number): Promise<Record<string, unknown>> {
     if (!this.hasApps()) return { empty: true };
+    const { listRepos } = await late();
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const all = (q: string, ...args: unknown[]): Record<string, unknown>[] => {
@@ -1083,6 +1090,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  checked the signed media link: social-meta.ts handleMetaMedia). */
   async socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> {
     await this.ensureInit();
+    const { docImage } = await late();
     const d = docImage(this.ctx.storage.sql, String(path));
     return d ? { contentType: d.contentType, base64: d.base64 } : null;
   }
@@ -1096,6 +1104,7 @@ export class CompanyDO extends DurableObject<Env> {
     const own = (await this.ctx.storage.get("companyId")) as string | undefined;
     if (!own || own !== companyId) return { error: "This step is for another company." };
     const apps = this.apps;
+    const { runMoveStep } = await late();
     const { out, changed } = await runMoveStep(
       {
         apps,
@@ -1143,6 +1152,7 @@ export class CompanyDO extends DurableObject<Env> {
     const slug = await this.storedSlug();
     const companyName = ((await this.ctx.storage.get("companyName")) as string) || slug;
     const site: SiteRef = { slug, domain: (await this.apps.ownDomains())[MAIN_APP]?.production || null, sitesDomain: this.apps.sitesDomain() };
+    const { writeMeetNotes } = await late();
     const out = writeMeetNotes({ sql: this.ctx.storage.sql, site, companyName }, input);
     return out;
   }
@@ -1186,6 +1196,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** An upload over MCP (mcp-upload.ts), after the worker checked its link
    *  and grant: unpacked into the folder's documents and files. */
   async mcpUpload(caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
+    const { receiveUpload } = await late();
     return receiveUpload(await this.mcpDeps(), caller, u, body);
   }
 
@@ -1193,15 +1204,17 @@ export class CompanyDO extends DurableObject<Env> {
    *  worker checked its token and grant: the folder's documents to the
    *  trash, once, before its first file. */
   async mcpUploadBegin(caller: McpCaller, folder: string): Promise<UploadAnswer> {
+    const { beginDropZone } = await late();
     return beginDropZone(await this.mcpDeps(), caller, String(folder));
   }
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker
    *  checked the link and its grant: stored as the dashboard stores it. */
   async mcpSecret(name: string, value: string, onlyNew?: boolean, level?: string, userId?: string): Promise<SecretSaveAnswer> {
+    const { receiveSecret } = await late();
     const out = await receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true, level ? String(level) : undefined, userId ? String(userId) : undefined);
-    const late = out.ok ? await this.apps.near.told() : null;
-    return late && out.ok ? { ...out, visitors: late } : out;
+    const visitors = out.ok ? await this.apps.near.told() : null;
+    return visitors && out.ok ? { ...out, visitors } : out;
   }
 
   private analyticsReady = false;
@@ -1460,9 +1473,14 @@ export class CompanyDO extends DurableObject<Env> {
     if (jobAlarm !== null) await this.ctx.storage.setAlarm(jobAlarm);
   }
 
+  /** After a run that failed as a whole, the next one waits until here:
+   *  the posts are still due, and the alarm would come back every second */
+  private postsWaitUntil = 0;
+
   /** When the next scheduled post is due (ms), or null. */
   private nextPostAt(): number | null {
-    return nextScheduledPostAt(this.ctx.storage.sql);
+    const at = nextScheduledPostAt(this.ctx.storage.sql);
+    return at === null ? null : Math.max(at, this.postsWaitUntil);
   }
 
   /** Scheduled posts whose time has come go out (cards.ts postDueScheduled:
@@ -1475,6 +1493,7 @@ export class CompanyDO extends DurableObject<Env> {
     const request = new Request("https://do/scheduled-posts");
     const companyId = async () => ((await this.ctx.storage.get("companyId")) as string) || null;
     const slug = await this.storedSlug();
+    const { docImage, socialPublisher } = await late();
     const failures = await postDueScheduled(sql, slug || "unknown", {
       publisher: socialPublisher(this.env, companyId, (path) => docImage(sql, path)),
       site: () => this.site(request)
@@ -1583,7 +1602,7 @@ export class CompanyDO extends DurableObject<Env> {
       clearAnalytics(sql);
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
-      await deleteAllRepos(sql, this.env.ARTIFACTS);
+      await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS);
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
       // Its apps' objects are wiped on their own: with more than one
@@ -1624,7 +1643,7 @@ export class CompanyDO extends DurableObject<Env> {
       }
       const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
       if (!companyId) return Response.json({ error: { type: "api_error", message: "Unknown company." } }, { status: 500 });
-      return askApproval(
+      return (await late()).askApproval(
         { sql, env: this.env, companyId, slug: await this.slug(request) },
         { method: h.method, path: h.path, query: h.query, body: h.body },
         holder,
@@ -1668,8 +1687,8 @@ export class CompanyDO extends DurableObject<Env> {
     if (appToggle && request.method === "POST" && validAppName(appToggle[1])) {
       const b = await request.json<{ reason?: string }>().catch(() => ({}) as { reason?: string });
       const out = this.apps.setDisabled(appToggle[1], appToggle[2] === "disable", b.reason);
-      const late = out.error ? null : await this.apps.near.told();
-      if (late) out.visitors = late;
+      const visitors = out.error ? null : await this.apps.near.told();
+      if (visitors) out.visitors = visitors;
       return Response.json(out, { status: out.error ? 404 : 200 });
     }
 
@@ -1777,7 +1796,7 @@ export class CompanyDO extends DurableObject<Env> {
     // --- The repo pages, the raw host and the clone proxy (repos-host.ts).
     // Internal: only the worker calls these, after it checked who asks ---
     if (url.pathname.startsWith("/repos-host/")) {
-      return handleRepoHostRoute(await this.repoCtx(request), request, url);
+      return (await late()).handleRepoHostRoute(await this.repoCtx(request), request, url);
     }
 
     // GET /admin-data — the company's data for the admin API, bounded so
@@ -1887,6 +1906,7 @@ export class CompanyDO extends DurableObject<Env> {
       paidSubscriber: (await this.apps.tier()) === "paid",
       authSecret: this.env.BETTER_AUTH_SECRET
     };
+    const { companyTrash } = await late();
     return companyTrash({ sql: this.ctx.storage.sql, env: this.env, companyId, apps: this.apps, repo, slug: () => slug });
   }
 
@@ -2271,6 +2291,7 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       await this.postScheduled();
     } catch (e) {
+      this.postsWaitUntil = Date.now() + POSTS_RETRY_MS;
       console.error("scheduled posts failed", String(e).slice(0, 200));
     }
     const nextPost = this.nextPostAt();

@@ -22,7 +22,7 @@
 // Run: npm run check:app-queues (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { fakeCompany, deleteForGood } from "./app-fakes";
-import { appTools } from "../src/capabilities/hosting/apps";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { appConfigOf, hasQueueHandler, parseQueues } from "../src/capabilities/hosting/app-config";
 import { QUEUE_CLASS, QUEUE_LIMITS } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";

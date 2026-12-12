@@ -78,7 +78,8 @@ import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wild
 import { createMailDomain, getMailDomain } from "../email/mail-domain";
 import { alertIfMovedLapse } from "./domain-dns-move";
 import { liveHereText, makeOwnRecord, ownDns, ownDnsStatus, ownDnsText, type OwnDns } from "./domain-own-dns";
-import { catchallTarget, zoneOwner } from "./domain-catchall";
+import { zoneOwner } from "./domain-catchall";
+import { catchallTarget, getAliasByHostname, getRow } from "./host-routes";
 
 export const MAIN_APP = "site";
 export type DomainEnv = "production" | "preview";
@@ -165,16 +166,8 @@ export async function getAppDomain(db: D1Database, companyId: string, app: strin
     .first<DomainRow>();
 }
 
-async function getRow(db: D1Database, hostname: string): Promise<DomainRow | null> {
-  return db.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(hostname).first<DomainRow>();
-}
-
 export async function getAlias(db: D1Database, primaryHostname: string): Promise<AliasRow | null> {
   return db.prepare(`SELECT * FROM domain_alias WHERE primary_hostname = ?`).bind(primaryHostname).first<AliasRow>();
-}
-
-export async function getAliasByHostname(db: D1Database, hostname: string): Promise<AliasRow | null> {
-  return db.prepare(`SELECT * FROM domain_alias WHERE hostname = ?`).bind(hostname.toLowerCase()).first<AliasRow>();
 }
 
 // --- The website address: www by default ---
@@ -410,22 +403,6 @@ export function bareOf(row: { hostname: string; zone?: string | null; env?: stri
 }
 
 // --- The bare domain (domain_alias) ---
-
-const SERVE_STATUSES = new Set(["active", "pending", "active_redeploying", "provisioned", "pending_provisioned"]);
-
-/** Visitors of a connected bare domain go to its www address (302, not cached: it can change), keeping
- *  path and query. null when the hostname is not a bare domain we serve.
- *  For the custom hostname routing in worker.ts. */
-export async function aliasRedirect(env: Env, hostname: string, url: URL): Promise<Response | null> {
-  const alias = await getAliasByHostname(env.DB, hostname);
-  if (!alias || !alias.verified_at || !alias.cf_id || !alias.status || !SERVE_STATUSES.has(alias.status)) return null;
-  const primary = await getRow(env.DB, alias.primary_hostname);
-  if (!primary) return null;
-  return new Response(null, {
-    status: 302,
-    headers: { Location: `https://${primary.hostname}${url.pathname}${url.search}`, "Cache-Control": "no-store" },
-  });
-}
 
 /** Add the bare domain of a www address (with www, "Use it too", or by
  *  Connect with Cloudflare). `verified`: ownership is already proven (the
