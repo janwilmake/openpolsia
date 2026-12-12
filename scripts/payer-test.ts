@@ -377,7 +377,9 @@ await test("the right: only the owner gives it, on the page or by their AI; an e
   const list = await w.tool("olive", "members", { company: "acme" });
   assert.equal(list.data.paidBy, "olive@owner.example");
   assert.deepEqual([...list.data.billing].sort(), ["mia@member.example", "pete@payer.example"]);
-  assert.equal((await w.tool("olive", "members", { action: "role", email: "mia@member.example", billing: false, company: "acme" })).isError, false);
+  // (As text: an AI client with a tool list from before billing)
+  assert.match((await w.tool("olive", "members", { action: "role", email: "mia@member.example", billing: "no", company: "acme" })).data.error, /billing: true or false/);
+  assert.equal((await w.tool("olive", "members", { action: "role", email: "mia@member.example", billing: "false", company: "acme" })).isError, false);
   assert.equal(w.rightOf("mia"), null);
   assert.equal(w.q(`SELECT role FROM company_member WHERE user_id = 'mia'`)[0].role, "admin", "the role as it was");
   assert.match((await w.tool("olive", "members", { action: "role", email: "olive@owner.example", billing: true, company: "acme" })).data.error, /owner/);
