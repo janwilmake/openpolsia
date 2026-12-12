@@ -8,6 +8,7 @@ export const fr: Strings = {
     h1: "L'IA qui gère votre entreprise *pendant que vous dormez*",
     sub: "Site web, e-mail, paiements et clients, depuis l'IA que vous utilisez déjà.",
     cta: "Commencer",
+    story: "Comment nous l'avons construit",
     signIn: "Se connecter",
     only: "Le seul outil qu'il vous faut.",
     language: "Langue",

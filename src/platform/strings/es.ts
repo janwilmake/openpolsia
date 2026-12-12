@@ -8,6 +8,7 @@ export const es: Strings = {
     h1: "IA que lleva tu empresa *mientras duermes*",
     sub: "Web, correo, pagos y clientes, desde la IA que ya usas.",
     cta: "Empezar",
+    story: "Cómo lo construimos",
     signIn: "Iniciar sesión",
     only: "La única herramienta que necesitas.",
     language: "Idioma",
