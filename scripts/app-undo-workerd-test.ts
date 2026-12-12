@@ -81,7 +81,9 @@ export class App extends DurableObject {
           if (quick) { const s = key + "|" + r.join("|"); for (let j = 0; j < s.length; j++) h = ((h * 33) ^ s.charCodeAt(j)) >>> 0; }
           else rows[key] = r;
         });
-        out.tables[t.name] = quick ? { cols, n, h } : { cols, implicit: !!rid && !info.some((c) => c.pk === 1 && /^integer$/i.test(c.type)), rows };
+        const nn = (i) => info.some((c) => c.cid === i.cid && c.notnull);
+        const keyed = !!rid && (info.some((c) => c.pk) || sql.exec("PRAGMA index_list(" + q(t.name) + ")").toArray().some((i) => i.unique && !i.partial && sql.exec("PRAGMA index_xinfo(" + q(i.name) + ")").toArray().filter((c) => c.key).every(nn)));
+        out.tables[t.name] = quick ? { cols, n, h } : { cols, keyed, implicit: !!rid && !(pk.length === 1 && /^integer$/i.test(info[pk[0]].type)), rows };
       }
     }
     return Response.json(out);
@@ -184,9 +186,11 @@ async function db(...setup: unknown[]): Promise<Db> {
   await d.app(setup);
   return d;
 }
+/** Its rows; by their rowid only when they have no key of their own */
+const content = (x: Read) => Object.fromEntries(Object.entries(x.tables).map(([name, t]) => [name, { cols: t.cols, rows: t.keyed && t.implicit ? Object.values(t.rows).map(String).sort() : t.rows }]));
 const same = (a: Read, b: Read, why = "") => {
   assert.deepEqual(b.schema, a.schema, why + " schema");
-  assert.deepEqual(b.tables, a.tables, why + " rows");
+  assert.deepEqual(content(b), content(a), why + " rows");
   assert.deepEqual(b.seq, a.seq, why + " sqlite_sequence");
   assert.deepEqual(b.settings, [1, 0], why + " foreign keys on, recursive triggers off");
   // (Some may be broken before: INSERT OR FAIL doesn't check the rows it keeps)
@@ -227,8 +231,8 @@ await test("UPDATE, INSERT and DELETE by a SQL script: undone by row; the rows c
   await roundTrip(d, "DELETE FROM people; DELETE FROM sqlite_sequence WHERE name = 'people'");
 });
 
-await test("the kinds of values and tables: big integers, reals, blobs, NUL in text, generated and odd column names, no primary key, WITHOUT ROWID, 96 columns", async () => {
-  const wide = Array.from({ length: 96 }, (_, i) => "col_" + i);
+await test("the kinds of values and tables: big integers, reals, blobs, NUL in text, generated and odd column names, no primary key, WITHOUT ROWID, 94 columns", async () => {
+  const wide = Array.from({ length: 94 }, (_, i) => "col_" + i);
   const d = await db(
     'CREATE TABLE "odd ""t" ("a b" TEXT, "select" ANY, [c]]x] BLOB)'.replace("[c]]x]", '"c]x"'),
     ['INSERT INTO "odd ""t" VALUES (?, 9007199254740993, ?), (?, 1.0, NULL), (?, 1, x\'00ff\')', "a\u0000b", { $b: [0, 255, 1] }, "same", "same"],
@@ -249,7 +253,7 @@ await test("the kinds of values and tables: big integers, reals, blobs, NUL in t
   await roundTrip(d, "UPDATE kv SET ns = 'a' WHERE ns = 'b' AND typeof(k) = 'real'; UPDATE kv SET ns = lower(ns), v = v || '1'; DELETE FROM kv WHERE typeof(k) = 'blob'; INSERT INTO kv VALUES ('b', x'01', 'again')");
   await roundTrip(d, "UPDATE d SET id = id + 1; DELETE FROM d WHERE v = 'three'");
   await roundTrip(d, "DELETE FROM rowids WHERE rowid = 'r1'; UPDATE rowids SET oid = 'x'");
-  await roundTrip(d, "UPDATE wide SET col_0 = 'x', col_95 = 'y'; INSERT INTO wide (col_95) VALUES (1)");
+  await roundTrip(d, "UPDATE wide SET col_0 = 'x', col_93 = 'y'; INSERT INTO wide (col_93) VALUES (1)");
 });
 
 await test("keys: changed, swapped, shifted, with REPLACE, upserts, OR IGNORE, and a row that refers to itself", async () => {
@@ -391,7 +395,7 @@ await test("limits: too many rows or bytes take a full copy of a small database,
   assert.equal((await d.run("UPDATE n SET v = 'x' WHERE i = 5")).backup.kind, "rows", "a small one still runs");
 });
 
-await test("a table over 96 columns and full-text search: undone by row while the script leaves them alone", async () => {
+await test("a table over 94 columns and full-text search: undone by row while the script leaves them alone", async () => {
   const cols = Array.from({ length: 99 }, (_, i) => "c" + i);
   const d = await db(...PEOPLE, `CREATE TABLE wide (${cols.join(", ")})`, "INSERT INTO wide (c98) VALUES (1)");
   await roundTrip(d, "UPDATE people SET name = 'x'");
@@ -401,6 +405,26 @@ await test("a table over 96 columns and full-text search: undone by row while th
   assert.match((await d.run("UPDATE people SET name = 'x'; INSERT INTO docs_fts VALUES ('more')")).error, /NO_BACKUP: it writes to a virtual table/);
   await d.app(["CREATE TRIGGER idx AFTER INSERT ON people BEGIN INSERT INTO docs_fts VALUES (new.name); END"]);
   assert.match((await d.run("UPDATE people SET name = 'x'")).error, /NO_BACKUP: its triggers write to a virtual table/);
+});
+
+await test("a script that adds a column past 94 takes a full copy", async () => {
+  const d = await db(`CREATE TABLE wide (${Array.from({ length: 94 }, (_, i) => "c" + i).join(", ")})`, "INSERT INTO wide (c0) VALUES (1), (2)");
+  await roundTrip(d, "UPDATE wide SET c1 = 'x'");
+  const { run } = await roundTrip(d, "UPDATE wide SET c1 = 'x' WHERE c0 = 1; ALTER TABLE wide ADD COLUMN late", "full");
+  assert.equal(run.backup.tables, 1);
+});
+
+await test("a key whose index has another collation than its column: the undo uses that index", async () => {
+  const d = await db("CREATE TABLE u (email TEXT COLLATE NOCASE NOT NULL, plan)", "CREATE UNIQUE INDEX u_email ON u (email COLLATE BINARY)", "WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 8000) INSERT INTO u SELECT 'user' || i || '@x.io', 'free' FROM c");
+  const { undo } = await roundTrip(d, "UPDATE u SET plan = 'pro'");
+  assert.equal(undo.back, 8000);
+  console.log(`     8,000 rows undone in ${d.last.ms} ms with the read`);
+  d.counting = true;
+  const run = await d.run("UPDATE u SET plan = 'pro'");
+  await d.call({}, { count: true });
+  await d.restore(run);
+  const cost = await d.call({}, { count: true });
+  assert.ok(cost.read < 60 * 8000, JSON.stringify(cost));
 });
 
 // ---------- Changes after the script ----------
@@ -733,7 +757,7 @@ interface Table {
   defs: string
 }
 /** A random schema: every kind of table, indexes, foreign keys, maybe triggers */
-function schema(r: Rnd, o: { plain?: boolean } = {}): { sql: string[]; tables: Table[] } {
+function schema(r: Rnd, o: { plain?: boolean; tag?: boolean } = {}): { sql: string[]; tables: Table[] } {
   const sql: string[] = [];
   const tables: Table[] = [];
   const n = 2 + r.int(4);
@@ -754,6 +778,8 @@ function schema(r: Rnd, o: { plain?: boolean } = {}): { sql: string[]; tables: T
     if (!o.plain && r.chance(0.25)) defs.push(`g GENERATED ALWAYS AS (coalesce(c0, '') || 'g') ${r.pick(["STORED", "VIRTUAL"])}`);
     if (kind < 2) defs.unshift("id INTEGER PRIMARY KEY AUTOINCREMENT");
     else if (kind === 2) defs.unshift("id INTEGER PRIMARY KEY");
+    // (A row's own for life, as no statement names it)
+    if (o.tag) defs.push("tag DEFAULT (lower(hex(randomblob(6))))");
     const without = kind === 4;
     if (kind === 6 && !/NOT NULL/.test(defs[0])) defs[0] += " NOT NULL";
     const whole = `(${defs.join(", ")}${["", "", "", "", ", PRIMARY KEY (c0, c1)", ", PRIMARY KEY (c0)", ", UNIQUE (c0)", ", PRIMARY KEY (c0, c1)"][kind]})${without ? " WITHOUT ROWID" : ""}`;
@@ -852,27 +878,40 @@ function ruled(t: Table, cols: string[], rebuilt: boolean, B: Rows, A: Rows, N: 
   const now = Object.entries(N).map(([id, row]) => ({ id, row: row as string[] | null }));
   const added: string[][] = [];
   const find = (id: string, a: string[]) => (key(a) !== null ? now.find((n) => key(N[n.id]) === key(a)) : rebuilt ? undefined : now.find((n) => n.id === id && eq(N[n.id], a)));
-  for (const id of new Set([...Object.keys(B), ...Object.keys(A)])) {
-    const b = B[id], a = A[id];
-    if (b && a && eq(a, b)) continue;
-    if (!a) { added.push(b); continue; }
-    const n = find(id, a);
-    if (!n) continue;
-    const v = N[n.id];
-    if (!b) n.row = eq(v, a) ? null : v;
-    else if ((!t.again && !(rebuilt && t.auto)) || eq(v, a)) n.row = v.map((x, i) => (x === a[i] ? b[i] : x));
+  // Which row of B is which one of A: by its tag, then by its key
+  const tag = cols.indexOf("tag");
+  const lost = Object.entries(B).map(([id, row]) => ({ id, row }));
+  const pairs = Object.entries(A).map(([id, a]) => ({ id, a, b: lost.findIndex((b) => b.row[tag] === a[tag]), same: true }));
+  const taken = new Set(pairs.map((p) => p.b));
+  for (const p of pairs) {
+    if (p.b >= 0) continue;
+    p.same = false;
+    p.b = key(p.a) === null ? -1 : lost.findIndex((b, i) => !taken.has(i) && key(b.row) === key(p.a));
+    if (p.b >= 0) taken.add(p.b);
   }
+  let stuck = false;
+  for (const p of pairs.sort((x, y) => Number(y.b >= 0) - Number(x.b >= 0))) {
+    const b = lost[p.b]?.row, a = p.a;
+    if (b && eq(a, b) && (key(a) !== null || lost[p.b].id === p.id)) continue;
+    const n = find(p.id, a), v = n && N[n.id];
+    if (!n || !v) stuck ||= !!b && !p.same;
+    else if (!b) n.row = eq(v, a) && !stuck ? null : v;
+    else if ((p.same && key(a) === key(b) && !t.again && !(rebuilt && t.auto)) || eq(v, a)) n.row = v.map((x, i) => (x === a[i] ? b[i] : x));
+    else stuck ||= !p.same;
+  }
+  lost.forEach((b, i) => taken.has(i) || added.push(b.row));
   const out = [...now.flatMap((n) => (n.row ? [n.row] : [])), ...added];
   // (1 and 1.0 are one key to SQLite)
   const keys = out.map(key).filter((k) => k !== null).map((k) => k.replace(/\b(?:integer|real)([^|]+)/g, (_, n) => `n${Number(n)}`));
-  return { rows: out.map((x) => x.join("|")).sort(), clash: new Set(keys).size < keys.length };
+  // (stuck: rows that were only replaced in place go back all the same)
+  return { rows: out.map((x) => x.join("|")).sort(), clash: stuck || new Set(keys).size < keys.length };
 }
 await test(`random scripts, then random changes by visitors and deploys that make a table again: each row as the rule says, or as it is now when it can't go back (${RUNS})`, async () => {
   let rows = 0, kept = 0, refused = 0, again = 0;
   for (const seed of seeds(RUNS)) {
     const r = random(seed + 100_000);
     const plain = seed % 2 === 0;
-    const s = schema(r, { plain });
+    const s = schema(r, { plain, tag: true });
     const d = new Db();
     await d.app(s.sql, true);
     // (In small requests: a foreign key left broken undoes the whole one)
@@ -886,7 +925,7 @@ await test(`random scripts, then random changes by visitors and deploys that mak
     // (Without foreign keys: a DROP TABLE would run their actions)
     const rebuilt = plain && r.chance(0.6) ? r.pick(s.tables) : null;
     if (rebuilt) {
-      const cols = [...(rebuilt.auto ? ["id"] : []), ...rebuilt.cols].join(", ");
+      const cols = [...(rebuilt.auto ? ["id"] : []), ...rebuilt.cols, "tag"].join(", ");
       const more = r.chance(0.5) ? rebuilt.defs.replace(/(, (?:PRIMARY KEY|UNIQUE) \(c0[^)]*\))?\)( WITHOUT ROWID)?$/, ", seen DEFAULT 5$1)$2") : rebuilt.defs;
       later.splice(r.int(later.length + 1), 0, `CREATE TABLE fresh ${more}; INSERT INTO fresh (${cols}) SELECT ${cols} FROM "${rebuilt.name}" ORDER BY ${r.pick(["c1", "c0 DESC", "random()"])}; DROP TABLE "${rebuilt.name}"; ALTER TABLE fresh RENAME TO "${rebuilt.name}"`);
       again++;
@@ -923,6 +962,174 @@ await test(`random scripts, then random changes by visitors and deploys that mak
   }
   console.log(`     ${rows} rows compared; ${again} tables made again, ${refused} undos refused for it; in ${kept} tables rows stayed as they were`);
   if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(again > RUNS / 10 && refused > 0);
+});
+
+// ---------- Whose values ----------
+
+await test("rows deleted and added again: a value never lands in another row, and a row whose key changed is never lost", async () => {
+  const rows = async (d: Db, q: string) => (await d.app([q]))[0].map((r: any) => Object.values(r).join(" "));
+  // SQLite gives bob's rowid to cas
+  for (const key of ["TEXT PRIMARY KEY", "TEXT NOT NULL UNIQUE"]) {
+    let d = await db(`CREATE TABLE s (email ${key}, phone, plan)`, "INSERT INTO s VALUES ('ann', '111', 'free'), ('bob', '222', 'pro')");
+    let run = await d.run("DELETE FROM s WHERE email = 'bob'; INSERT INTO s VALUES ('cas', '333', 'free')");
+    await d.app(["UPDATE s SET phone = '999' WHERE email = 'cas'"]);
+    let undo = (await d.restore(run)).restored;
+    assert.deepEqual(await rows(d, "SELECT * FROM s ORDER BY email"), ["ann 111 free", "bob 222 pro", "cas 999 free"]);
+    assert.deepEqual([undo.back, undo.left, undo.tables[0].ids], [1, 1, ["cas"]]);
+    // The whole table loaded again in another order: only what differs counts
+    d = await db(`CREATE TABLE products (id ${key}, name, stock)`, "INSERT INTO products VALUES ('a', 'Apple', 10), ('b', 'Bread', 20), ('c', 'Cheese', 30)");
+    run = await d.run("DELETE FROM products; INSERT INTO products VALUES ('c', 'Cheese', 30), ('b', 'Bread', 25), ('a', 'Apple', 10)");
+    await d.app(["UPDATE products SET stock = stock - 1 WHERE id = 'c'"]);
+    undo = (await d.restore(run)).restored;
+    assert.deepEqual(await rows(d, "SELECT * FROM products ORDER BY id"), ["a Apple 10", "b Bread 20", "c Cheese 29"]);
+    assert.deepEqual([undo.back, undo.left], [1, 0]);
+  }
+  for (const [key, end] of [["INTEGER PRIMARY KEY", ""], ["INTEGER PRIMARY KEY AUTOINCREMENT", ""], ["INTEGER PRIMARY KEY", " WITHOUT ROWID"], ["INTEGER NOT NULL UNIQUE", ""]]) {
+    const start = () => db(`CREATE TABLE c (code ${key}, name, amount)${end}`, "INSERT INTO c VALUES (7, 'Ann', 500), (8, 'Eve', 1)");
+    const all = (d: Db) => rows(d, "SELECT * FROM c ORDER BY code");
+    for (const script of ["UPDATE c SET code = 107 WHERE code = 7", "INSERT INTO c SELECT 107, name, amount FROM c WHERE code = 7; DELETE FROM c WHERE code = 7"]) {
+      // The old key is in use: the row stays under its new one
+      let d = await start();
+      let run = await d.run(script);
+      await d.app(["INSERT INTO c VALUES (7, 'Bob', 3)"]);
+      let undo = (await d.restore(run)).restored;
+      assert.deepEqual(await all(d), ["7 Bob 3", "8 Eve 1", "107 Ann 500"], key + end + script);
+      assert.ok(undo.left > 0);
+      d = await start();
+      run = await d.run(script);
+      undo = (await d.restore(run)).restored;
+      assert.deepEqual([await all(d), undo.left], [["7 Ann 500", "8 Eve 1"], 0]);
+    }
+    // Its key changed by the script and again since: once, as it is
+    let d = await start();
+    let run = await d.run("UPDATE c SET code = 107 WHERE code = 7");
+    await d.app(["UPDATE c SET code = 207 WHERE code = 107"]);
+    assert.equal((await d.restore(run)).restored.left, 1);
+    assert.deepEqual(await all(d), ["8 Eve 1", "207 Ann 500"]);
+    // Another value of it changed since: it may be another row by now
+    d = await start();
+    run = await d.run("UPDATE c SET code = 107 WHERE code = 7; INSERT INTO c VALUES (7, 'Carl', 2)");
+    await d.app(["UPDATE c SET amount = 600 WHERE code = 107"]);
+    await d.restore(run);
+    assert.deepEqual(await all(d), ["8 Eve 1", "107 Ann 600"]);
+    // Under the same key, but another row
+    d = await start();
+    run = await d.run("DELETE FROM c WHERE code = 7; INSERT INTO c VALUES (7, 'Carl', 2)");
+    await d.app(["UPDATE c SET amount = 3 WHERE code = 7"]);
+    assert.equal((await d.restore(run)).restored.left, 1);
+    assert.deepEqual(await all(d), ["7 Carl 3", "8 Eve 1"]);
+  }
+});
+
+await test("6,000 rows deleted and loaded again in another order, or given new keys: quick, and undone", async () => {
+  const fill = "WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 6000) INSERT INTO p SELECT ";
+  const lines: string[] = [];
+  for (const [key, end, id, shift] of [["INTEGER PRIMARY KEY", "", "i", "id + 10000"], ["TEXT PRIMARY KEY", "", "'p' || i", "'x' || id"], ["TEXT PRIMARY KEY", " WITHOUT ROWID", "'p' || i", "'x' || id"], ["TEXT", "", "'p' || i", "'x' || id"]]) {
+    const d = await db(`CREATE TABLE p (id ${key}, name, price)${end}`, "CREATE TABLE hold (id, name, price)", `${fill}${id}, 'name ' || i, i FROM c`, `INSERT INTO hold SELECT id, name, price + (id LIKE '%7') FROM p`);
+    const all = async () => (await d.app(["SELECT group_concat(id || name || price) AS s FROM (SELECT * FROM p ORDER BY id)"]))[0][0].s;
+    const before = await all();
+    for (const script of ["DELETE FROM p; INSERT INTO p SELECT * FROM hold ORDER BY name DESC", `UPDATE p SET id = ${shift}`]) {
+      const run = await d.run(script);
+      const ms = d.last.ms;
+      assert.deepEqual([run.ok, run.backup.kind], [true, "rows"], JSON.stringify(run));
+      const undo = await d.restore(run);
+      lines.push(`${key}${end}, ${script.slice(0, 6)}: ${run.backup.rows} rows, ${ms} ms, undone in ${d.last.ms} ms`);
+      assert.deepEqual([undo.restored?.left, (await all()) === before], [0, true], JSON.stringify(undo));
+    }
+  }
+  console.log("     " + lines.join("\n     "));
+});
+
+await test("replaced in place: each goes back on its own; loaded again under other keys: all or none", async () => {
+  for (const key of ["INTEGER PRIMARY KEY", "TEXT PRIMARY KEY", "TEXT NOT NULL UNIQUE"]) {
+    const start = () => db(`CREATE TABLE p (id ${key}, name, stock)`, "INSERT INTO p VALUES (1, 'Apple', 10), (2, 'Bread', 20), (3, 'Cheese', 30)");
+    const all = async (d: Db) => (await d.app(["SELECT id || ' ' || name || ' ' || stock AS p FROM p ORDER BY id"]))[0].map((r: any) => r.p);
+    let d = await start();
+    let run = await d.run("INSERT OR REPLACE INTO p VALUES (3, 'Cheese!', 30), (1, 'Apple!', 10), (2, 'Bread!', 20)");
+    await d.app(["UPDATE p SET stock = 29 WHERE id = 3"]);
+    let undo = (await d.restore(run)).restored;
+    assert.deepEqual([await all(d), undo.back, undo.left], [["1 Apple 10", "2 Bread 20", "3 Cheese! 29"], 2, 1], key);
+    d = await start();
+    run = await d.run("DELETE FROM p; INSERT INTO p VALUES (1, 'Cheese', 30), (2, 'Apple', 10), (3, 'Bread', 20)");
+    await d.app(["UPDATE p SET stock = 29 WHERE id = 1"]);
+    undo = (await d.restore(run)).restored;
+    assert.deepEqual([await all(d), undo.back, undo.left], [["1 Cheese 29", "2 Apple 10", "3 Bread 20"], 0, 3], key);
+  }
+});
+
+/** Each row has a tag for life, and each value names the tag of the row it
+ *  was written for. Keys are few, so they are freed and used again. */
+const KINDS = [
+  { def: "k INTEGER PRIMARY KEY", num: true }, { def: "k INTEGER PRIMARY KEY AUTOINCREMENT", num: true }, { def: "k TEXT PRIMARY KEY" }, { def: "k TEXT NOT NULL UNIQUE" }, { def: "k TEXT" },
+  { def: "k TEXT PRIMARY KEY", end: " WITHOUT ROWID" }, { def: "k INTEGER PRIMARY KEY", end: " WITHOUT ROWID" }, { def: "k TEXT COLLATE NOCASE NOT NULL UNIQUE" }, { def: "k INTEGER NOT NULL UNIQUE" },
+  { def: "k TEXT, j DEFAULT 1", end2: ", PRIMARY KEY (k, j)", end: " WITHOUT ROWID" }, { def: "k TEXT NOT NULL", end2: "", index: true }, { def: "k INTEGER PRIMARY KEY, u UNIQUE", num: true, second: true }
+] as { def: string; num?: boolean; end?: string; end2?: string; index?: boolean; second?: boolean }[];
+await test(`random deletes, inserts, reloads, new keys and REPLACE, by the script and by visitors: no value in another row, no row lost (${RUNS * 2})`, async () => {
+  let left = 0, full = 0, untouched = 0;
+  for (const seed of seeds(RUNS * 2)) {
+    const r = random(seed + 500_000);
+    const kind = KINDS[seed % KINDS.length];
+    const number = /INTEGER/.test(kind.def);
+    const key = () => (number ? String(1 + r.int(9)) : `'${r.pick(["a", "b", "c", "d", "e", "A", "B"])}'`);
+    let tags = 0, values = 0;
+    const tag = (who: string) => who + ++tags;
+    const insert = (who: string) => {
+      const t = tag(who), free = kind.num && r.chance(0.4);
+      return `INSERT${r.pick(["", "", " OR REPLACE", " OR IGNORE"])} INTO t (${free ? "" : "k, "}${kind.second ? "u, " : ""}tag, v, w) VALUES (${free ? "" : (/TEXT PRIMARY KEY$/.test(kind.def) && !kind.end && r.chance(0.2) ? "NULL" : key()) + ", "}${kind.second ? 1 + r.int(9) + ", " : ""}'${t}', '${t}:${++values}', '${t}:${++values}')`;
+    };
+    const some = () => r.pick([`k = ${key()}`, `k = ${key()}`, `k > ${key()}`, `k IN (${key()}, ${key()})`, "1"]);
+    const reload = (cols: string, by: string) => [`INSERT INTO hold SELECT k, ${kind.second ? "u" : "NULL"}, tag, v, w FROM t`, "DELETE FROM t", `INSERT OR IGNORE INTO t (${cols}) SELECT ${cols} FROM hold ORDER BY ${by}`, "DELETE FROM hold"];
+    const cols = `k, ${kind.second ? "u, " : ""}tag, v, w`;
+    const step = (who: string): string[] => {
+      switch (r.int(12)) {
+        case 0: case 1: case 2: return [insert(who)];
+        case 3: return [`DELETE FROM t WHERE ${some()}`, insert(who)];
+        case 4: return [`DELETE FROM t WHERE ${some()}`];
+        case 5: case 6: case 7: return [`UPDATE t SET ${r.pick(["v", "w"])} = tag || ':${++values}' WHERE ${some()}`];
+        case 8: return [`UPDATE${r.pick(["", " OR REPLACE", " OR IGNORE"])} t SET k = ${number ? r.pick(["k + 100", "k + 1", "k - 1", key()]) : r.pick(["k || 'x'", key()])} WHERE ${some()}`];
+        case 9: return number ? ["UPDATE t SET k = -k WHERE k IN (1, 2)", "UPDATE t SET k = 3 + k WHERE k < 0"] : ["UPDATE t SET k = 't' WHERE k = 'a'", "UPDATE t SET k = 'a' WHERE k = 'b'", "UPDATE t SET k = 'b' WHERE k = 't'"];
+        case 10: return reload(kind.num && r.chance(0.3) ? cols.slice(3) : cols, r.pick(["k DESC", "v", "tag DESC"]));
+        default: return kind.second ? [`UPDATE OR IGNORE t SET u = ${1 + r.int(9)} WHERE ${some()}`] : [`INSERT OR IGNORE INTO t (${cols}) SELECT ${number ? "k + 10" : "k || 'y'"}, tag, v, w FROM t WHERE ${some()}`, `DELETE FROM t WHERE k ${number ? "< 10" : "NOT LIKE '%y'"}`];
+      }
+    };
+    const setup = [`CREATE TABLE t (${kind.def}, tag, v, w${kind.end2 || ""})${kind.end || ""}`, ...(kind.index ? ["CREATE UNIQUE INDEX t_k ON t (k)"] : []), "CREATE TABLE hold (k, u, tag, v, w)", ...Array.from({ length: 2 + r.int(6) }, () => insert("b")), ...(r.chance(0.3) ? step("b") : [])];
+    const d = new Db();
+    for (const s of setup) await d.app([s], true);
+    type Row = { tag: string; v: string; w: string; key: string; all: string };
+    const read = async (): Promise<Row[]> => (await d.app([`SELECT tag, v, w, coalesce(k, 'null')${kind.second ? " || ' ' || coalesce(u, 'null')" : ""} AS key FROM t ORDER BY tag, v, w, key`]))[0].map((x: any) => ({ ...x, all: Object.values(x).join("|") }));
+    const B = await read();
+    const script = Array.from({ length: 1 + r.int(4) }, () => step("s")).flat();
+    const run = await runEach(d, script);
+    const A = await read();
+    const later = r.chance(0.2) ? [] : Array.from({ length: 1 + r.int(4) }, () => step("n")).flat();
+    for (const s of later) await d.app([s], true);
+    const N = await read();
+    const undo = run.ok ? await d.restore(run) : run;
+    const R = await read();
+    const tell = (why: string) => `${why}\nOP_UNDO_SEED=${seed}\n${setup.join(";\n")};\n-- script\n${script.join(";\n")};\n-- later\n${later.join(";\n")}\n${JSON.stringify({ B: B.map((x) => x.all), A: A.map((x) => x.all), N: N.map((x) => x.all), R: R.map((x) => x.all), undo }, null, 1)}`;
+    assert.equal(run.ok, true, tell("the script"));
+    if (run.backup.kind !== "rows") { full++; continue; }
+    if (undo.error) {
+      assert.ok(/made again/.test(undo.error) && JSON.stringify(R) === JSON.stringify(N), tell("refused"));
+      continue;
+    }
+    if (!later.length) {
+      untouched++;
+      assert.deepEqual([R, undo.restored.left], [B, 0], tell("nothing since: all as before"));
+    }
+    const has = (l: Row[], f: (x: Row) => boolean) => l.some(f);
+    for (const x of R) for (const v of [x.v, x.w]) assert.ok(v.startsWith(x.tag + ":"), tell(`${x.all}: ${v} is another row's`));
+    for (const x of N) {
+      const was = A.filter((a) => a.tag === x.tag);
+      if (x.tag[0] === "n") assert.ok(has(R, (y) => y.all === x.all), tell(`${x.all}: a visitor's own row changed`));
+      else if (has(B, (b) => b.tag === x.tag)) assert.ok(has(R, (y) => y.tag === x.tag), tell(`${x.all}: lost`));
+      for (const c of ["v", "w"] as const) if (was.length && !has(was, (a) => a[c] === x[c])) assert.ok(has(R, (y) => y.tag === x.tag && y[c] === x[c]), tell(`${x.all}: what a visitor saved is gone`));
+    }
+    for (const b of B) if (!has(R, (y) => y.tag === b.tag)) assert.ok(undo.restored.left > 0 || has(A, (a) => a.tag === b.tag), tell(`${b.all}: not back, and not told`));
+    left += undo.restored.left;
+  }
+  console.log(`     ${untouched} with nothing since, ${full} full copies, ${left} rows left as they were`);
+  if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(left > RUNS / 4 && full < RUNS / 4);
 });
 
 // ---------- Generated databases: what it costs ----------
@@ -971,7 +1178,7 @@ for (const [many, total, extra] of [[120, 70_000, 300], [500, 100_000, 250]]) aw
   if (many > 120) {
     await fill(total, extra);
     const big = await measure(`${await size()}, one row`, oneRow);
-    assert.ok(one.cost.written < 4 * many && big.cost.written < 4 * many, "three triggers a table and the rows changed, not the database");
+    assert.ok(one.cost.written < 5 * many && big.cost.written < 5 * many, "four triggers a table and the rows changed, not the database");
     return console.log("     " + lines.join("\n     "));
   }
   await measure(`${await size()}, 2,000 rows`, (v) => [1, 2, 3, 4].map((t) => `UPDATE app_${t} SET status = 's${v}' WHERE id <= 500`).join("; "));
@@ -992,7 +1199,7 @@ for (const [many, total, extra] of [[120, 70_000, 300], [500, 100_000, 250]]) aw
   assert.match(all.error, /NO_BACKUP: it changes more than 20000 rows/);
   await fill(total, extra);
   const big = await measure(`${await size()}, one row`, oneRow);
-  assert.ok(one.cost.written < 4 * many && big.cost.written < 4 * many, "three triggers a table and the rows changed, not the database");
+  assert.ok(one.cost.written < 5 * many && big.cost.written < 5 * many, "four triggers a table and the rows changed, not the database");
   assert.equal((await d.run("ALTER TABLE app_9 ADD COLUMN extra TEXT; UPDATE app_9 SET extra = 'e' WHERE id < 9")).backup.kind, "rows");
   console.log("     " + lines.join("\n     "));
 });
