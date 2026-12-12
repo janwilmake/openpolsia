@@ -27,6 +27,8 @@ export interface StartView {
   offer?: StartOffer | null;
   /** The offer went while they were choosing */
   gone?: string;
+  /** The company they just joined by an invite */
+  joined?: string | null;
 }
 
 /** The company of an answer given by someone who already had one. made: new
@@ -36,7 +38,10 @@ export interface StartCompany {
   name: string;
   slug: string;
   made: boolean;
-  how: "idea" | "surprise" | "grow";
+  /** join: someone else's, by an invite */
+  how: "idea" | "surprise" | "grow" | "join";
+  /** join: the first message the inviter left */
+  task?: string | null;
 }
 
 /** The big ones, in this order; the rest is under Other */
@@ -96,6 +101,8 @@ label{display:block;color:var(--muted);font-size:15px;margin-bottom:8px}
 .idp .microsoft{border:1px solid #8c8c8c;color:#5e5e5e}
 .mail .line{margin-top:14px}
 .who{color:var(--muted);margin:-14px 0 20px;overflow-wrap:anywhere}
+.in{display:flex;align-items:center;gap:8px;color:var(--forest);font-weight:600;margin-bottom:10px;overflow-wrap:anywhere}
+.in .ico{width:20px;height:20px;flex:none}
 .agree{color:var(--muted);font-size:13px;margin-top:14px}
 p,ol{margin-bottom:16px}
 ol{padding-left:22px}
@@ -250,6 +257,9 @@ export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">,
   );
 }
 
+/** "You're in Acme", above the steps of someone who joined it */
+const joined = (v: StartView, s: Strings) => (v.joined ? `<p class="in">${icon("check")}<span>${esc(fill(s.done.joined, { company: v.joined }))}</span></p>` : "");
+
 /** /start/ai: which AI. more: the ones under Other */
 export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }): string {
   const s = stringsOf(v.lang);
@@ -263,7 +273,7 @@ export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }):
         // On a phone: which ones need a computer (ChatGPT's plan first)
         return opt(c, !v.phone || !COMPUTER.has(ref) ? hints[ref] : ref === "chatgpt" ? `${hints[ref]}. ${s.ai.computer}` : s.ai.computer);
       }).join("")}<li><a class="opt" href="/start/ai?more=1">${esc(s.ai.other)}${icon("arrow")}</a></li></ul>`;
-  return shell(v, s.ai.title, `${o.draft ?? ""}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
+  return shell(v, s.ai.title, `${o.draft ?? ""}${joined(v, s)}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
 }
 
 const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean } = {}) =>
@@ -303,7 +313,7 @@ export function connectPageHTML(v: StartView, o: { guide: ClientGuide; draft?: s
   return shell(
     v,
     title,
-    `${o.draft ?? ""}<h1>${esc(title)}</h1>
+    `${o.draft ?? ""}${joined(v, s)}<h1>${esc(title)}</h1>
 ${steps(v, s, o.guide)}
 <p class="wait" id="wait" role="status" data-ai="${o.guide.ref}" data-connected="${esc(s.connect.connected)}" data-stopped="${esc(s.connect.stopped)}"><i></i><span>${esc(s.connect.waiting)}</span><a href="/start/connect/${o.guide.ref}" id="check" hidden>${esc(s.connect.check)}</a><noscript><a href="/start/connect/${o.guide.ref}">${esc(s.connect.check)}</a></noscript></p>
 <p class="foot"><a href="/start/ai">${esc(s.connect.another)}</a></p>`,
@@ -323,6 +333,8 @@ export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name:
   const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
   const own = fill(o.grow ? s.done.firstGrow : s.done.firstNew, vars);
   const c = o.company ?? null;
+  // Theirs by an invite: the first message its inviter left, else a look around
+  if (c?.how === "join" && !o.message) o = { ...o, message: `${fill(s.done.joinUse, { ...vars, company: `"${c.name}" (${c.slug})` })} ${c.task || s.done.joinLook}` };
   // The company by name and slug: its name can be their own line, so this is
   // copied too, never in a link
   if (c && !o.message) o = { ...o, message: fill(c.how === "grow" ? s.done.growThis : c.how === "surprise" ? s.done.newSurprise : s.done.newIdea, { ...vars, company: c.how === "surprise" ? c.slug : `"${c.name}" (${c.slug})` }) };

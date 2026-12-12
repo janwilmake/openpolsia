@@ -98,7 +98,7 @@ for (const m of [
   "0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref",
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
-  "0067_founder_activity", "0072_members", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
+  "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
   "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));

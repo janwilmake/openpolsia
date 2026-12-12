@@ -82,6 +82,9 @@ export const es: Strings = {
     open: "Abrir {ai}",
     claudeNote: "¿No funciona? En el chat: *+*, *Connectors*, activa {brand}.",
     chatgptNote: "Primero escribe @ en el chat y elige {brand}.",
+    joined: "Ya estás en {company}",
+    joinUse: "Usa {brand} para la empresa {company}.",
+    joinLook: "Enséñame qué es, qué está publicado y por dónde puedo empezar.",
     dashboard: "Panel"
   },
   signIn: {

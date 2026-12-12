@@ -82,6 +82,9 @@ export const ptBr: Strings = {
     open: "Abrir {ai}",
     claudeNote: "Não funciona? No chat: *+*, *Connectors*, ative {brand}.",
     chatgptNote: "Primeiro digite @ no chat e escolha {brand}.",
+    joined: "Você entrou em {company}",
+    joinUse: "Use {brand} para a empresa {company}.",
+    joinLook: "Mostre o que ela é, o que está no ar e por onde posso começar.",
     dashboard: "Painel"
   },
   signIn: {
