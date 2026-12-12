@@ -1,0 +1,9 @@
+{
+  "name": "shell",
+  "private": true,
+  "description": "The bash tool's shell: just-bash over the company's files, bundled into src/capabilities/shell/shell-worker.txt by scripts/build-shell.mjs",
+  "type": "module",
+  "dependencies": {
+    "just-bash": "3.6.3"
+  }
+}

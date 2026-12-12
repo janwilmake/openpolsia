@@ -5,6 +5,7 @@ import type { Env } from "../../platform/types";
 import type { Role } from "../../platform/members";
 import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../../platform/trash";
 import { fileTrashHandler } from "../../capabilities/files/files";
+import { commandTrashHandler } from "../../capabilities/shell/save";
 import { repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
 import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";
 import type { SiteRef } from "../../platform/cards";
@@ -30,6 +31,8 @@ export interface ToolContext {
   onMetadataUpdate?: (updates: { slug?: string; name?: string }) => Promise<void>;
   /** Called when data changes so the DO can notify its listeners */
   onDataChange?: (type: string) => void;
+  /** Run in one transaction of the DO's SQLite: all of it, or nothing */
+  transact?: <T>(fn: () => T) => T;
   /** The company's apps (deployApp and friends, see apps.ts) */
   apps?: CompanyApps;
   /** The delete budget these calls share (trash.ts DELETE_LIMITS; MCP: one
@@ -76,13 +79,14 @@ export interface ToolContext {
 /** The company's trash with each kind's handler (trash.ts): documents here,
  *  apps (apps.ts), files (files.ts) and repos (repos.ts). Used by the AI's
  *  tools and the company DO (the founder's Undo, the purge). */
-export function companyTrash(o: { sql: any; env?: Env; companyId: string; apps?: CompanyApps; repo: RepoCtx; slug: () => string }): CompanyTrash {
+export function companyTrash(o: { sql: any; env?: Env; companyId: string; apps?: CompanyApps; repo: RepoCtx; slug: () => string; transact?: ToolContext["transact"] }): CompanyTrash {
   const sql = o.sql;
   return new CompanyTrash(sql, {
     document: DOCUMENT_TRASH(sql),
     ...(o.apps ? { app: o.apps.trashHandler(o.slug) } : {}),
     ...(o.env ? { file: fileTrashHandler(o.env, o.companyId, (name) => !!o.apps?.hasApp(name) || !!inTrash(sql, "app", name)) } : {}),
-    repo: repoTrashHandler(o.repo)
+    repo: repoTrashHandler(o.repo),
+    command: commandTrashHandler({ sql, db: (o.repo.db ?? o.env?.DB) as D1Database, env: o.env, companyId: o.companyId, apps: o.apps, paidSubscriber: o.repo.paidSubscriber, transact: o.transact })
   });
 }
 

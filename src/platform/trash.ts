@@ -16,6 +16,8 @@
 //   repo      the repo row; the Artifacts repo and its history stay
 //             (repos.ts: trashRepo).
 //   document  the documents, copied into trash_document (here).
+//   command   what one bash command moved, changed or deleted, documents and
+//             files together (capabilities/shell/save.ts: commandTrashHandler).
 //
 // A name in the trash stays taken (an app, a repo) until it is restored or
 // purged. Purging (the company DO's alarm, purgeDue) deletes for good what
@@ -33,7 +35,7 @@ const PURGE_RETRY_MS = 60 * 60_000;
 /** Documents one deleteDocuments call may take. */
 export const MAX_TRASH_DOCUMENTS = 500;
 
-export const TRASH_KINDS = ["app", "file", "repo", "document"] as const;
+export const TRASH_KINDS = ["app", "file", "repo", "document", "command"] as const;
 export type TrashKind = (typeof TRASH_KINDS)[number];
 
 export const TRASH_SQL = `
@@ -89,6 +91,7 @@ export const newTrashId = () => crypto.randomUUID();
 /** "Deleted app shop", "Deleted 3 documents in apps/old/", "Replaced 2
  *  documents by restoring shop to 1a2b3c4" (a Git restore, repos.ts). */
 export function trashLine(kind: TrashKind, name: string): string {
+  if (kind === "command") return name;
   if (kind === "document" && /^\d+ documents? replaced by /.test(name)) return `Replaced ${name.replace(" replaced by ", " by ")}`;
   return kind === "document" && /^\d+ documents\b/.test(name) ? `Deleted ${name}` : `Deleted ${kind} ${name}`;
 }

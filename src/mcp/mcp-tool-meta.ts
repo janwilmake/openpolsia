@@ -82,6 +82,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   readFile: read("Read Document"),
   // Overwrites a document (the earlier version goes to the trash)
   writeFile: destructive("Write Document", true),
+  bash: destructive("Run Bash on Files", false),
   listSecrets: read("List Secrets"),
   listTasks: read("List Tasks"),
 

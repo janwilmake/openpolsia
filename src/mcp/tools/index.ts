@@ -34,6 +34,7 @@ import { newsletterTools } from "../../capabilities/email/newsletter-tools";
 import { companyTrash, type ToolContext } from "./context";
 import { linkSite } from "../../platform/brand";
 import { documentTools } from "./documents";
+import { bashTool } from "./bash";
 import { mailTools } from "./mail";
 import { companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "./company";
 import { shareLinksTool } from "./share";
@@ -72,6 +73,7 @@ export const MCP_TOOL_NAMES = [
   "listTrash",
   "uploadLink",
   "writeFile",
+  "bash",
   "deployApp",
   "promoteApp",
   "rollbackApp",
@@ -148,6 +150,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen) : {}),
       readFile: docs.readFile,
       writeFile: docs.writeFile,
+      // One shell command over all files (capabilities/shell)
+      bash: bashTool(ctx),
       listSecrets: info.listSecrets,
       listTasks: info.listTasks,
       // sendMail, readMail, listMail, proposeCard, listCards, draftReply, markNoReply
@@ -161,7 +165,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       ...repoTools(repoCtx, ctx.onDataChange, deleteBudget),
       // The trash: deleteDocuments, listTrash, restoreFromTrash (trash.ts)
       ...trashTools(
-        () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: repoCtx, slug: () => ctx.companySlug }),
+        () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: repoCtx, slug: () => ctx.companySlug, transact: ctx.transact }),
         sql,
         ctx.onDataChange,
         () => {},

@@ -765,6 +765,7 @@ export class CompanyDO extends DurableObject<Env> {
       mailDryRun: evalCompany,
       paid,
       onDataChange: (type) => this.onTaskData(type),
+      transact: (fn) => storage.transactionSync(fn),
       onMetadataUpdate: async (updates) => {
         if (updates.slug) await storage.put("companySlug", updates.slug);
         if (updates.name) await storage.put("companyName", updates.name);
@@ -1898,7 +1899,7 @@ export class CompanyDO extends DurableObject<Env> {
       authSecret: this.env.BETTER_AUTH_SECRET
     };
     const { companyTrash } = await late();
-    return companyTrash({ sql: this.ctx.storage.sql, env: this.env, companyId, apps: this.apps, repo, slug: () => slug });
+    return companyTrash({ sql: this.ctx.storage.sql, env: this.env, companyId, apps: this.apps, repo, slug: () => slug, transact: (fn) => this.ctx.storage.transactionSync(fn) });
   }
 
   /** The company slug: from the request's header (mcp-apps.ts, the
