@@ -1538,8 +1538,9 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM email");
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
-      // How its email arrived stays in D1 for 90 days (mail-record.ts): the last counts first
-      await this.copyMailNow();
+      // How its email arrived stays in D1 for 90 days (mail-record.ts): the last counts
+      // first (D1 failing doesn't stop the delete)
+      await this.copyMailNow().catch((e) => console.error("mail record not copied before the delete", String(e).slice(0, 200)));
       clearMailRecord(sql);
       sql.exec("DELETE FROM company_secret");
       sql.exec("DELETE FROM company_secret_use");

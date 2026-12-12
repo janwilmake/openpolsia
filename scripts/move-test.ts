@@ -47,6 +47,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
+import { recordSent } from "../src/capabilities/email/mail-record";
 import { CompanyDO } from "../src/platform/company-do";
 import { ADD_TO_CLAUDE_URL, agentsPageHTML, dashboardHTML, movedNotice } from "../src/platform/pages/account-pages";
 import { domainSalesPageHTML } from "../src/capabilities/domains/pages/domain-sales-page";
@@ -970,6 +971,33 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
 const sqlRows = (st: ReturnType<typeof doStorage>, qs: string, ...a: any[]) => [...st.sql.exec(qs, ...a)] as any[];
 const doReq = (d: any, path: string, method = "POST", body: unknown = {}) =>
   d.fetch(new Request("https://do" + path, { method, headers: { "content-type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) }));
+
+await test("deleting a company: its last email counts go to D1 first; D1 failing doesn't stop the delete", async () => {
+  main.exec(readFileSync(join(ROOT, "migrations/0124_mail_record.sql"), "utf8"));
+  const error = console.error;
+  for (const down of [false, true]) {
+    const st = doStorage();
+    const { d } = makeDO(st);
+    await doReq(d, "/init", "POST", { method: "describe", companyId: "c1", companyName: "Acme", companySlug: "acme" });
+    recordSent(st.sql, { resendId: "re_1", kind: "app", domain: "", to: "a@x.example" });
+    st.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES ('2026-12-01', 'mail', 1)");
+    let destroyed = 0;
+    let asked = 0;
+    let wiped = 0;
+    d._apps.destroyAll = () => void destroyed++;
+    d.trash = async () => ({ purgeAll: async () => {} });
+    d.deleteEverything = async () => void wiped++;
+    d.evalKnown = null;
+    const fail = async () => Promise.reject(new Error("D1 down"));
+    d.env = { DB: { prepare: (q: string) => (asked++, down ? { bind: () => ({ first: fail, all: fail, run: fail }) } : DB.prepare(q)), batch: (l: any[]) => (down ? fail() : DB.batch(l)) } };
+    if (down) console.error = () => {};
+    const res = await doReq(d, "/destroy", "DELETE").finally(() => (console.error = error));
+    assert.equal(res.status, 200, `down: ${down}`);
+    assert.deepEqual([destroyed, wiped, asked > 0], [1, 1, true], `down: ${down}`);
+    for (const t of ["mail_sent", "mail_day", "mail_quota"]) assert.equal(sqlRows(st, `SELECT COUNT(*) AS n FROM ${t}`)[0].n, 0, t);
+    if (!down) assert.equal((main.prepare("SELECT SUM(sent) AS n FROM mail_record_day WHERE company_id = 'c1'").get() as any).n, 1);
+  }
+});
 
 await test("the company DO copies its production visitors and form posts per day to D1 for /dashboard (since last month's 1st the first time, then yesterday and today), at most every few minutes", async () => {
   const st = doStorage();
