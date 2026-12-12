@@ -9,6 +9,7 @@
 // Object facets have no tail: Cloudflare bills them by duration, not CPU,
 // and the AppHost measures that.
 
+import { firstHere } from "../../platform/fresh-server";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { APP_LIMITS, cpuPart, stoppedText, type AppEnv, type SandboxCpu } from "./app-serve";
@@ -54,6 +55,7 @@ export function cutOffs(events: unknown): { why: "cpu" | "memory"; cpuTime: numb
 
 export class AppTail extends WorkerEntrypoint<Env, AppTailProps> {
   async tail(events: unknown[]): Promise<void> {
+    firstHere();
     const p = (this.ctx.props || {}) as Partial<AppTailProps>;
     if (!p.companyId) return;
     const { cpuMs, invocations } = cpuOfTraces(events);

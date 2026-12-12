@@ -46,7 +46,7 @@ export function biggestStep(t: Timing): string {
 }
 
 /** One visit, after its answer is ready. Never throws. */
-export function noteVisit(env: Env, target: AppTarget, t: Timing, request: Request, res: Response): void {
+export function noteVisit(env: Env, target: AppTarget, t: Timing, request: Request, res: Response, fresh?: boolean): void {
   try {
     env.APP_VISITS?.writeDataPoint({
       indexes: [target.companyId],
@@ -61,7 +61,10 @@ export function noteVisit(env: Env, target: AppTarget, t: Timing, request: Reque
         String((request as { cf?: { colo?: string } }).cf?.colo || ""),
         runtimeOf(t.version?.loaderId),
         t.version?.id || "",
-        env.RELEASE?.id || ""
+        env.RELEASE?.id || "",
+        // This server's first event (fresh-server.ts). Its own start came
+        // before the clock: it isn't in the numbers. "": not known
+        fresh === undefined ? "" : fresh ? "fresh" : "running"
       ],
       doubles: VISIT_NUMBERS.map((name) => t.ms(name))
     });

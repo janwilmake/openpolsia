@@ -6,6 +6,7 @@ import { payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
+import { firstHere } from "./fresh-server";
 import { companyTrash } from "../mcp/tools/context";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 
@@ -87,6 +88,11 @@ import { escapeHtml } from "./types";
 const DESTROYED_KEY = "destroyed";
 
 export class CompanyDO extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    firstHere();
+  }
+
   private initialized = false;
   private alarmsChecked = false;
   /** ensureInit runs from the alarm handler (see alarm) */

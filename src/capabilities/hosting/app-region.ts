@@ -32,6 +32,7 @@
 // Turned off for a company, its regions are told to forget at its next
 // change, so nothing old is there when it is turned on again.
 
+import { firstHere } from "../../platform/fresh-server";
 import { DurableObject } from "cloudflare:workers";
 import { OneAtATime } from "../../platform/one-at-a-time";
 import type { Env } from "../../platform/types";
@@ -202,6 +203,11 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
   private recs = new Map<string, Held>();
   private checks = new OneAtATime<void>(30_000);
   private cleanup = false;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    firstHere();
+  }
 
   /** The record of an app environment; null: none it may serve, the isolate
    *  asks the company DO itself (and this region does for the next one). */
