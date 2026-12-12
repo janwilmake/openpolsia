@@ -208,12 +208,12 @@ function wholePicture(): string {
   b.push(txt(605, 291, "tests", "t-s"));
   // Background: the record check and the reports
   b.push(arrow(id, [[259, 118], [259, 34], [692, 34], [692, 62]], { dash: true }));
-  b.push(txt(470, 26, "“still this stamp?”  in the background, never in the visitor’s way", "t-s"));
+  b.push(txt(470, 26, "“still this stamp?”  in the background of a visit", "t-s"));
   b.push(arrow(id, [[259, 274], [259, 360], [692, 360], [692, 330]], { dash: true }));
   b.push(txt(470, 378, "usage, logs and CPU: in batches after the response", "t-s"));
   return figure(
     svg(id, W, H, "How a request is served", "A visitor's request reaches an edge Worker at the nearest Cloudflare location. Static and stateless apps run right there in their own sandbox, loaded with the Worker Loader. Apps with a database go to an AppHost Durable Object holding one facet: the app's class with its own SQLite. The company's Durable Object sits beside the hot path: the edge asks it in the background whether its cached record is still current, and sends usage and logs in batches after the response. The company object also runs crons and tests.", b.join("")),
-    "<b>The whole picture.</b> Solid arrows are a visitor's request. Dashed ones happen beside it: the company's object is never waited on for an ordinary visit.",
+    "<b>The whole picture.</b> Solid arrows are a visitor's request. Dashed ones happen beside it: on a server that already runs the app, an ordinary visit doesn't wait for the company's object.",
     ["fk", "app"]
   );
 }
@@ -700,6 +700,45 @@ function doTable(): string {
   );
 }
 
+/** One visit with everything asleep, part by part (Server-Timing of a test
+ *  app's preview on production, 12 December 2026: 3,069 ms in all) */
+function slowStart(): string {
+  const id = "dg-slow";
+  const W = 760;
+  const H = 300;
+  const b: string[] = [];
+  const rows: [string, string, number, Tone][] = [
+    ["Which version is live?", "asked far away", 900, "bad"],
+    ["Fetch the app's code", "1.2 MB", 365, "fk"],
+    ["Wake the database", "it was asleep", 617, "fk"],
+    ["Load the app's code again", "for the database", 927, "bad"],
+    ["Ask for a free place", "", 90, "fk"],
+    ["The rest", "the app itself included", 170, "app"]
+  ];
+  const x0 = 220;
+  const xOf = (ms: number) => x0 + (ms / 3200) * 500;
+  [0, 1000, 2000, 3000].forEach((v) => {
+    b.push(`<line class="grid" x1="${xOf(v)}" y1="12" x2="${xOf(v)}" y2="${H - 28}"/>`);
+    b.push(txt(xOf(v), H - 8, v ? `${v / 1000} s` : "0", "t-s"));
+  });
+  let at = 0;
+  rows.forEach(([h, s, ms, tone], k) => {
+    const y = 16 + k * 43;
+    b.push(txt(16, s ? y + 14 : y + 22, h, "t-b", "start"));
+    if (s) b.push(txt(16, y + 30, s, "t-s", "start"));
+    b.push(`<rect class="b b-${tone}" x="${xOf(at)}" y="${y + 4}" width="${xOf(at + ms) - xOf(at)}" height="26" rx="5"/>`);
+    const label = `${(ms / 1000).toFixed(2)} s`;
+    // The last bars end near the edge: their label goes before them
+    if (at + ms > 2700) b.push(txt(xOf(at) - 8, y + 22, label, "t-b", "end"));
+    else b.push(txt(xOf(at + ms) + 8, y + 22, label, "t-b", "start"));
+    at += ms;
+  });
+  return figure(
+    svg(id, W, H, "One slow visit, part by part", "A visit of 3.07 seconds to a test app with everything asleep. Asking far away which version is live: 0.90 seconds. Fetching the app's code: 0.37. Waking the database: 0.62. Loading the app's code again for the database: 0.93. Asking for a free place: 0.09. The rest, the app itself included: 0.17.", b.join("")),
+    "<b>3.07 seconds, the worst case.</b> One measured visit. With the app running, the same page took 0.04 to 0.17 seconds."
+  );
+}
+
 const DIAGRAMS: Record<string, () => string> = {
   "do-table": doTable,
   "domain-sequence": domainSequence,
@@ -713,7 +752,8 @@ const DIAGRAMS: Record<string, () => string> = {
   "move-kit": moveKit,
   "domain-switch": domainSwitch,
   "queue-shards": queueShards,
-  "perf": perfChart
+  "perf": perfChart,
+  "slow-start": slowStart
 };
 
 export const DIAGRAM_NAMES = Object.keys(DIAGRAMS);

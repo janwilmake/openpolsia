@@ -1,13 +1,13 @@
 ---
 title: We built Cloudflare on top of Cloudflare
-date: 2026-12-09
+date: 2026-12-12
 author: Jan Wilmake
-summary: Firmkit runs other people's Workers inside one Worker. Every app is a sandbox loaded at runtime, every database a Durable Object we own. How it works, what broke, the numbers, and 25 hostnames moved in one night.
+summary: Firmkit runs other people's Workers inside one Worker. Every app is a sandbox loaded at runtime, every database a Durable Object we own. How it works, what broke, why the first visit was slow, and 25 hostnames moved in one night.
 ---
 
 Firmkit runs other people's Cloudflare Workers inside one Cloudflare Worker. Each app is a sandbox loaded at runtime. Each database is a Durable Object we own.
 
-On 8 December we moved 25 of my own hostnames onto it, one at a time, with a request every few seconds. **23 didn't drop a single request.** A sandboxed app runs within about 1 ms of a plain Worker.
+On 8 December we moved 25 of my own hostnames onto it, one at a time, with a request every few seconds. **23 didn't drop a single request.** Once it's running, a sandboxed app is within about 1 ms of a plain Worker. [Starting it](#the-first-visit-was-slow) is the hard part.
 
 How it works, what broke, and the numbers. [All open source](https://github.com/janwilmake/openpolsia).
 
@@ -22,7 +22,7 @@ Our customer is a founder with no Cloudflare account, no keys and no wrangler, w
 The wrapper is where the product lives:
 
 - **The tenant is a company.** One MCP connector, zero accounts, zero API keys. A company can be handed over with its apps, data and domains.
-- **Everything is included.** Email, Stripe payments, domains, cookie-free analytics, crons and files come with every app.
+- **Everything is included.** Email, Stripe payments, domains, AI, cookie-free analytics, crons and files come with every app.
 - **Money and posts wait for a human.** The AI can build anything, but it can't spend or post on its own.
 - **A wallet per company.** Cloudflare's list prices, plus 10% above what's included, with a budget stop.
 - **Safety nets.** A preview, a rollback and a 7-day trash.
@@ -57,7 +57,8 @@ Version one sent every request through the company's one Durable Object. It was 
 |---|---|
 | under 2 s | used as is |
 | 2–10 s | used, while a background check asks "still this stamp?" |
-| over 10 s | waits up to 1.5 s for the check; a record up to 60 s old is still served |
+| 10–60 s | waits at most 0.25 s for the check (1.5 s for an app with a database), then used anyway |
+| older, or none | waits up to 10 s; only then a 503 |
 
 A deploy, rollback or new secret reaches every visitor in about 2 seconds. Usage, logs and CPU time go back in batches after the response ([app-edge.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-edge.ts)).
 
@@ -110,7 +111,7 @@ A Worker repo deploys as it is, with its crons, queues, KV and D1. Each of those
 
 {{diagram:do-table}}
 
-- **App database:** a facet in its own [AppHost](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-host.ts).
+- **App database:** one object per database, in its own [AppHost](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-host.ts).
 - **[KV](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-runtime.ts):** one object per namespace, a row per key, in under 300 lines.
 - **How KV works inside:** `list({prefix})` is a key-range scan, expiry is a column, and values over 1 MB span rows, since a row holds 2 MB. With one copy, reads see writes at once, but every read travels to that object.
 - **Queues:** one object per queue, about 600 lines with shards. The alarm writes a lease before it runs the app's `queue()`, so a restart counts as a failed attempt, not a lost message. Retries, delays, dead letters and 4 days of retention all work.
@@ -149,7 +150,9 @@ A Durable Object is a tiny single-threaded server with strongly consistent SQLit
 - **The Worker Loader**, to run code we didn't write.
 - **Tail Workers**, for real CPU time.
 
-Data that spans companies (accounts, wallets, Stripe, domains) lives in one D1 database.
+Data that spans companies (accounts, wallets, Stripe, domains) lives in one D1 database. It's the one thing every company shares, and [it showed](#reliability-what-we-claim-and-what-we-don-t).
+
+**Caches need help too.** A dynamically loaded Worker gets no Cache API, so we hand each sandbox its own `caches`, with the company and app in every key ([app-cache.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-cache.ts)).
 
 ## Frozen runtimes
 
@@ -157,7 +160,7 @@ Our wrapper runs inside every sandbox, where a change could break an app nobody 
 
 {{diagram:runtimes}}
 
-Runtimes `r18.js` through `r21.js` are frozen files, and a check enforces it. **A platform deploy changes nothing inside a running app** ([runtimes/](https://github.com/janwilmake/openpolsia/tree/main/src/capabilities/hosting/runtimes)).
+Each runtime since `r18.js` is a frozen file, and a check enforces it. Two weeks in, we're at `r33.js`. **A platform deploy changes nothing inside a running app** ([runtimes/](https://github.com/janwilmake/openpolsia/tree/main/src/capabilities/hosting/runtimes)).
 
 ## How fast it is
 
@@ -171,10 +174,49 @@ The baseline is a plain Worker returning 11 bytes, measured from a laptop about 
 {{diagram:perf}}
 
 - **About 1 ms** over a plain Worker at the median, across about 132,000 sandboxed requests with no errors.
-- **Cold start:** about 20 ms for new code, once per machine (7 ms of it fetching the code). About 270 ms for a new database, once ever.
 - **Warm database request:** about 20 ms on the server, the trip to where the object lives.
 
 The raw numbers are in [RESULTS.md](https://github.com/janwilmake/openpolsia/blob/main/prototypes/app-runtime/RESULTS.md).
+
+## The first visit was slow
+
+That table is true, and it misled us. It measures an app that's already running.
+
+A game I run on Firmkit still felt slow. Ten loads on one connection: **1.98 s for the first, 0.10–0.14 s for the rest.** In one morning of real use, 12 of 82 pages took over a second. Those 12 were 62% of all the waiting.
+
+Cloudflare answers from many servers, and each has to start the app once. So every preview now says where its time went, in a `Server-Timing` header. This is the worst case, with everything asleep:
+
+{{diagram:slow-start}}
+
+Almost none of it is the app. It's us. What we changed:
+
+| Before | Now |
+|---|---|
+| The record and the code came from one place in the world | Copies near the visitor, in KV, and one small object per region with the live version |
+| A far company object could hold a visit for 1.5 s | 0.25 s, then the version we know |
+| The record took several D1 reads, one after another | All at the same time |
+| A company's object started wherever it was first asked for, often the US, and stayed there | Near its founder, in Europe, the Middle East and Africa |
+| A database asked for a free place, then started | It starts, and asks meanwhile |
+| A database loaded the app's whole bundle | It loads only our own small part |
+
+The copies alone, on an app with a 1.2 MB file and a database, loaded from Amsterdam:
+
+| | Before | With copies |
+|---|--:|--:|
+| Average | 1.6 s | 0.7 s |
+| 2 s or more | 12 of 24 | 2 of 44 |
+
+They're on for my own companies first.
+
+**Next is our own size.** Every visit goes through our Worker, and that's 13.9 MB. We padded one small Worker to three sizes:
+
+| Bundle | First byte, new server | Running server |
+|---|--:|--:|
+| 5 KB | 45 ms | 40 ms |
+| 1.2 MB | 90 ms | 41 ms |
+| 13.9 MB | 680–940 ms | 39–43 ms |
+
+It's a small test, with nine starts at the largest size, but all nine were slow. Apps should get a small Worker of their own, without the dashboard, billing and ads. The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 
 ## Metering the app can't fake
 
@@ -193,16 +235,20 @@ Cloudflare's analytics had two gaps. An edge request counts as **two** invocatio
 
 Cloudflare provides the network and the storage. We try not to be the weak link.
 
-- **No object on the hot path.** A slow company object means visitors get the last known version for up to 60 s.
+- **No object on the hot path.** A slow company object means visitors get the last known version, up to 60 s old.
 - **Frozen runtimes.** A platform deploy can't break an app.
 - **Preview, promote, and a one-call rollback.**
 - **No surprise data loss.** A 7-day trash, imports that never overwrite unless asked, and a restore point before production scripts (up to a size limit).
 - **Clean limits.** A full database refuses writes. A spent budget stops growth and never deletes anything.
 - **Watched.** A public [status page](https://firmkit.ai/status) checks sites, apps, MCP, database and files at most once a minute.
 
+**What broke.** On 11 December one company's large file copy, plus sums over every file once a minute, overloaded the D1 database that all companies share. Visitors of unrelated sites got errors. Now totals are kept instead of summed, one company's writes are paced, and a short database error is survived.
+
+**The sneakiest bug.** We load an app's code once and share that load with everyone who asks meanwhile. When the visitor who started it leaves, Cloudflare ends their request, and the load never finishes: no error, no `finally`. Every later visitor on that server got a 503. A shared load now gets a `waitUntil`, and the next visitor can take it over ([one-at-a-time.ts](https://github.com/janwilmake/openpolsia/blob/main/src/platform/one-at-a-time.ts)).
+
 Not claimed yet:
 
-- a long-run uptime figure (no incidents so far);
+- a long-run uptime figure;
 - point-in-time recovery (Durable Objects keep 30 days of it; we don't expose it);
 - read replicas.
 
@@ -219,16 +265,13 @@ Hostnames live in D1, because we need them before we know the company. Each app 
 {{diagram:domain-sequence}}
 
 - **Nobody inherits a hostname:** one another company used before needs a fresh TXT token first.
-- **www by default:** the bare domain redirects there, through CNAME flattening, an ALIAS record or registrar forwarding ([domain-setup.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-setup.ts)).
+- **Several hostnames per app,** with or without `www`. One is the main address, and page visits end up there.
 - **Live DNS diagnosis:** we read DNS over HTTPS and give the steps in 12 providers' own field names, like GoDaddy's "Value (Points to)" ([domain-guide.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-guide.ts)). DNS answers are untrusted: we escape them and never follow them.
-- **Connect with Cloudflare:** one OAuth sign-in adds the records. The zone must be active *and* hold the domain's real nameservers, since anyone can add a pending zone. Nothing is replaced silently, and the token is revoked within 10 minutes ([domain-cloudflare.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-cloudflare.ts)).
-- **A 15-minute check:** it emails when a domain is live and when it's been stuck for 48 hours. A domain that never connects is released after 7 + 7 days.
-- **Zero-downtime moves:** the certificate comes first, through a delegated `_acme-challenge` CNAME, then one `PUT` changes the record ([domain-move.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-move.ts)). My [522s](#the-switch-and-the-522-gap) came from detaching old Workers.
+- **Connect with Cloudflare:** one OAuth sign-in adds the records. Nothing is replaced silently, and the token is revoked within 10 minutes ([domain-cloudflare.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-cloudflare.ts)).
+- **Zero-downtime moves:** the certificate comes first, through a delegated `_acme-challenge` CNAME, then one `PUT` changes the record ([domain-move.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-move.ts)).
 - **`*` for the AI:** point `*.example.com` at us, and the AI adds subdomains itself, each its own custom hostname, because wildcard hostnames are Enterprise-only ([domain-wildcard.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-wildcard.ts)).
-- **Catch-all:** on zones we host, every subdomain one level deep can serve one app ([domain-catchall.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-catchall.ts)).
-- **[Email](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/email/mail-domain.ts):** up to 3 domains per company, through Resend, never over existing records, with 72 hours to verify. Receiving turns on only if the domain has no MX, so Google Workspace keeps working.
 - **[Firmkit DNS](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-dns-move.ts):** we copy the public records into a new zone and hand back two nameservers. The zone turning active proves ownership.
-- **[Buying](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-sales.ts):** built, but behind a switch. Cloudflare Registrar registers it in the founder's name at Cloudflare's price plus 10%, after payment, with a refund if registration fails. Renewals are charged 35 days ahead.
+- **[Buying](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-sales.ts):** Cloudflare Registrar registers it in the founder's name, at Cloudflare's price plus 10%.
 
 ## Moving my own Workers: `firmkit-move`
 
@@ -272,6 +315,10 @@ All three 522s fell between two API calls: detaching the old Worker and creating
 <li><strong>Keep the hot path out of any one object.</strong> Objects are for data, not routing.</li>
 <li><strong>Try a Durable Object before another product.</strong> Our KV, queues and cron runners are each a table and an alarm.</li>
 <li><strong>Measure the limits you'll hit.</strong> The 10-sandbox and lifetime subrequest limits took one evening to find.</li>
+<li><strong>Test on a new connection.</strong> A reload shows you the server that's already warm. Count the slow visits, not the average.</li>
+<li><strong>Give every wait an end and a fallback.</strong> A slightly old answer now beats a fresh one in two seconds.</li>
+<li><strong>Never share a promise between requests without <code>waitUntil</code>.</strong> It dies with the request that started it.</li>
+<li><strong>Say where an object should live.</strong> The first <code>get()</code> decides, and it never moves.</li>
 <li><strong>Freeze what you inject into other people's code.</strong> Never edit a released version.</li>
 <li><strong>Meter outside the sandbox, and reconcile the rest.</strong> Tail Workers for CPU, Cloudflare's analytics daily.</li>
 <li><strong>Move data with a digest and a freeze.</strong> Let the objects export themselves.</li>
