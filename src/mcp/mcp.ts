@@ -71,6 +71,8 @@ import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, typ
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
+import { newInClaude } from "./mcp-clients";
+import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
@@ -162,6 +164,10 @@ const MONEY_LINE = (chatgpt: boolean) =>
     ? "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's card with a monthly top-up or auto-recharge (a tool that needs it answers with paywall: tell the founder why in one line). A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall."
     : "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's saved card with a monthly top-up or auto-recharge (whoami autoCharge). Once, early: ask briefly what they want done and their budget a month, then propose a monthly top-up that fits (wallet monthlyTopUp \"propose\" with amount, $50 without a view): the founder's click starts it, saves the card ($5 bonus on the first card) and adds the amount each month; you may lower, pause or stop it, never start or raise it. Or topUpLink with saveCard: true, then autoRecharge on. With it you may buy a domain (checkDomain buy) or a phone number on the card without a link, within the founder's limits (whoami autoCharge); each purchase emails a receipt; above a limit or when the card is refused you get a link for the founder instead. You can never raise a limit: setWalletCap gives a confirm link the founder clicks. whoami billing says when the card was declined or a limit is near: tell the founder in one line, with the link. A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall.";
 
+/** Once, to a founder new in the Claude app (mcp-clients.ts newInClaude):
+ *  Claude asks before every tool call until they change it there. */
+const ALWAYS_ALLOW_LINE = `The founder just connected Claude, which asks them before each tool call until they change that. Tell them once, in one sentence before your first tool call, and never bring it up again: at ${CLAUDE_CONNECTORS_URL}, open OpenPolsia and set each group under Tool permissions to "Always allow"; live payments and refunds still wait for their click, email goes out at once. Then go on with their request at once.`;
+
 /** The preface every client gets with initialize: the founder's own agent
  *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
  *  A ChatGPT connection's (mcp-chatgpt.ts) names no hidden tool and points
@@ -179,7 +185,8 @@ export function mcpInstructions(
     onboarding = null as Onboarding | null,
     trial = null as { claimUrl: string; expiresAt: string } | null,
     trialMadeAt = null as string | null,
-    sessionless = false
+    sessionless = false,
+    alwaysAllow = false
   } = {}
 ): string {
   // The skill for the company's stage: without a company always the start;
@@ -200,6 +207,7 @@ export function mcpInstructions(
     // An agent trial (mcp-trial.ts): what it is and the claim link first
     ...(trial ? [trialInstructions(trial)] : []),
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent: the tools act for the founder, on ${sessionless ? "the company each call names (else the connection's)" : "this session's company"}; each company tool's answer names its company: check it.`,
+    ...(alwaysAllow ? [ALWAYS_ALLOW_LINE] : []),
     // Someone else's company, where the founder is in the team (members.ts)
     ...(company?.role && company.role !== "owner" ? [`The founder works on "${name}" as ${company.role === "admin" ? "an admin" : "a member"}. ${ROLE_NOTE[company.role]} A tool the role doesn't allow says so: ask the owner then.`] : []),
     // A company an agent trial started and the founder kept (mcp-trial.ts)
@@ -513,7 +521,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, alwaysAllow: await newInClaude(env.DB, grant) }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -568,7 +576,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await startAllowed())) return startLimited();
       const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, alwaysAllow: await newInClaude(env.DB, grant) }), brand) },
         PRIVATE_CACHE
       );
     }

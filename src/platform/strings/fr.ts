@@ -73,6 +73,10 @@ export const fr: Strings = {
   },
   done: {
     title: "{ai} est connecté",
+    allow: "D'abord ceci, pour que Claude ne demande pas à chaque étape",
+    allowSteps: "Ouvrez-y {brand}. Sous *Tool permissions*, mettez chaque groupe sur *Always allow*.",
+    allowOpen: "Ouvrir les connecteurs de Claude",
+    allowSafe: "Les vrais paiements et remboursements attendent toujours votre clic. Les e-mails partent tout de suite. Avant de publier, Claude doit vous demander.",
     paste: "Envoyez maintenant ceci à {ai} :",
     firstNew: "Utilise {brand} pour créer mon entreprise.",
     firstGrow: "Utilise {brand} pour développer mon entreprise.",

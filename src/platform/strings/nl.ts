@@ -73,6 +73,10 @@ export const nl: Strings = {
   },
   done: {
     title: "{ai} is verbonden",
+    allow: "Eerst dit, dan vraagt Claude niet bij elke stap om toestemming",
+    allowSteps: "Open daar {brand}. Zet onder *Tool permissions* elke groep op *Always allow*.",
+    allowOpen: "Open de connectors van Claude",
+    allowSafe: "Echte betalingen en terugbetalingen wachten nog op jouw klik. E-mail gaat meteen de deur uit. Voor een post moet Claude het je eerst vragen.",
     paste: "Stuur dit nu naar {ai}:",
     firstNew: "Gebruik {brand} om mijn bedrijf te starten.",
     firstGrow: "Gebruik {brand} om mijn bedrijf te laten groeien.",

@@ -73,6 +73,10 @@ export const es: Strings = {
   },
   done: {
     title: "{ai}: conectado",
+    allow: "Primero esto, para que Claude no pregunte en cada paso",
+    allowSteps: "Abre {brand} ahí. En *Tool permissions*, pon cada grupo en *Always allow*.",
+    allowOpen: "Abrir los conectores de Claude",
+    allowSafe: "Los pagos y reembolsos reales siguen esperando tu clic. Los correos salen al momento. Antes de publicar, Claude tiene que preguntarte.",
     paste: "Ahora envía esto a {ai}:",
     firstNew: "Usa {brand} para crear mi empresa.",
     firstGrow: "Usa {brand} para hacer crecer mi empresa.",

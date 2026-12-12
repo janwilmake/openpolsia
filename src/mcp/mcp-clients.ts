@@ -115,6 +115,26 @@ export async function connectedClients(db: D1Database, userId: string): Promise<
   });
 }
 
+/** The tip about Always allow (mcp.ts) is for a connection this young */
+export const CLAUDE_TIP_DAYS = 7;
+
+/** This founder is new in the Claude app (web, desktop, phone, Cowork; not
+ *  Claude Code, which has its own permissions): connected it for the first
+ *  time in the last days, and it made no tool call yet. So the tip is in
+ *  the first chat, not in the ones after. */
+export async function newInClaude(db: D1Database, grant: { user_id: string; client_id: string; client_name: string }, now = Date.now()): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT (SELECT redirect_uris FROM mcp_client WHERE client_id = ?2) AS redirect_uris, MIN(g.created_at) AS since,
+              EXISTS (SELECT 1 FROM mcp_call m JOIN mcp_grant x ON x.id = m.grant_id WHERE x.user_id = ?1 AND x.client_id = ?2) AS used
+         FROM mcp_grant g WHERE g.user_id = ?1 AND g.client_id = ?2`
+    )
+    .bind(grant.user_id, grant.client_id)
+    .first<{ redirect_uris: string | null; since: string | null; used: number }>()
+    .catch(() => null);
+  return !!row?.since && !row.used && now - Date.parse(row.since) < CLAUDE_TIP_DAYS * 86400_000 && appOf({ ...grant, redirect_uris: row.redirect_uris })?.ref === "claude";
+}
+
 /** whoami's connection.app: the app's name, or "unknown" */
 export async function connectionApp(db: D1Database, grantId: string | undefined): Promise<string> {
   if (!grantId) return "unknown";
