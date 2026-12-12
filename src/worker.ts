@@ -74,7 +74,7 @@ import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload"
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
-import { pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
+import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
@@ -82,7 +82,7 @@ import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } f
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
-import { companyWithRole, roleOf } from "./platform/members";
+import { REMOVE_BUILDER_PATH, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleDeleteUnlockLink, pruneDeleteUnlocks, UNLOCK_LINK_PATH } from "./platform/delete-unlock";
@@ -121,6 +121,7 @@ import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
+import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
 /** The landing page with its shared parts, per language (pages/landing.ts) */
 const landingPage = landingServer(mcpPageHTML);
@@ -378,6 +379,8 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
+      // "Jan builds it for me": a reminder on the day one is due (start-build.ts)
+      ctx.waitUntil(remindJan(env).catch((e) => console.log("start build reminders failed", String(e).slice(0, 120))));
       // Old daily counters (caps.ts)
       ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
       // Account exports and deletion links past their time (account.ts)
@@ -885,6 +888,16 @@ const worker = {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const out = await acceptTerms(env.DB, session.user.id, await request.json().catch(() => null));
       return "error" in out ? Response.json({ error: out.error }, { status: out.status }) : Response.json(out);
+    }
+
+    // --- "Remove Jan" on the dashboard (start-build.ts): the owner, same-origin ---
+    if (url.pathname === REMOVE_BUILDER_PATH && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return signInRedirect(request, "/dashboard");
+      const company = String((await request.formData().catch(() => null))?.get("company") || "");
+      const jan = await removeBuilder(env, session.user, company);
+      if (jan) ctx.waitUntil(disconnectTheirAccounts(env, company, jan).catch(() => 0));
+      return new Response(null, { status: 303, headers: { Location: "/dashboard" } });
     }
 
     // --- Billing: Stripe's portal (the old dashboard's Billing link;

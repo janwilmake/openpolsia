@@ -128,10 +128,21 @@ export class CompanyDO extends DurableObject<Env> {
    *  worker checked the session is in the company (worker.ts). null: no
    *  such app, no preview, or turned off. */
   async appPreviewUrl(name: string): Promise<string | null> {
+    return (await this.appPreview(name))?.url ?? null;
+  }
+  /** ... and the version it shows now (start-build.ts putLive) */
+  async appPreview(name: string): Promise<{ url: string; version: string } | null> {
     await this.ensureInit();
     await this.apps.ownDomains().catch(() => null);
     const app = this.apps.list(await this.storedSlug()).find((a) => a.name === String(name));
-    return app && !app.disabled ? app.previewUrl : null;
+    return app && !app.disabled && app.previewUrl && app.preview ? { url: app.previewUrl, version: app.preview.id } : null;
+  }
+
+  /** New preview addresses for every app: someone who knew the old ones is
+   *  out (start-build.ts removeBuilder). How many changed. */
+  async renewPreviewAddresses(): Promise<number> {
+    await this.ensureInit();
+    return this.hasApps() ? this.apps.rotatePreviewTokens() : 0;
   }
 
   /** The company's apps (see apps.ts). */

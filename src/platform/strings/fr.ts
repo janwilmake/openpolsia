@@ -129,5 +129,40 @@ export const fr: Strings = {
     use: "{email} se connecte ici avec {provider}, pas avec un lien par e-mail. Choisissez {provider} sur la page de connexion :",
     works: "Le lien fonctionne {minutes} minutes, une seule fois.",
     ignore: "Vous n'avez rien demandé ? Ignorez cet e-mail."
+  },
+  build: {
+    yes: "Jan le crée pour moi",
+    note: "Prêt sous {days} jours ouvrés. Jan, qui développe {brand}, rejoint votre entreprise comme membre et peut voir et modifier ce qu'elle contient. Vous pouvez retirer Jan à tout moment.",
+    no: "Je le crée avec ma propre IA",
+    full: "Les places de Jan pour aujourd'hui sont prises.",
+    own: "Votre propre IA peut le créer maintenant.",
+    agree: "En continuant, vous acceptez les {terms} et la {privacy}.",
+    terms: "Conditions",
+    privacy: "Politique de confidentialité",
+    joined: "*Jan crée votre première version.* Vous recevrez un e-mail quand elle sera prête, sous {days} jours ouvrés. Vous pouvez déjà connecter votre IA.",
+    onlyNew: "Jan crée seulement la première entreprise d'un nouveau compte.",
+    missed: "Jan n'a pas rejoint votre entreprise, et aucune entreprise n'a été créée. Connectez votre IA maintenant : elle crée votre première version avec vous.",
+    first: "Utilise {brand} pour regarder mon entreprise. Jan crée le site, donc n'en crée pas. Aide-moi à définir à qui elle s'adresse, ce que je vends et à quel prix.",
+    hi: "Bonjour,",
+    hiName: "Bonjour {name},",
+    receivedSubject: "Jan crée votre première version",
+    received: `Vous nous avez demandé de créer la première version de "{company}". Voici la suite :
+
+- Jan, qui développe {brand}, est membre de votre entreprise et peut voir et modifier ce qu'elle contient.
+- Jan crée votre site avec Claude. Vous recevrez un e-mail quand il sera prêt, sous {days} jours ouvrés. Il n'est mis en ligne que quand vous le dites.
+- Vous pouvez déjà connecter votre propre IA : {site}/start
+
+Quelque chose d'indispensable ? Répondez à cet e-mail : Jan le lit.
+
+Vous avez changé d'avis ? Cliquez sur "Remove Jan" : {site}/dashboard`,
+    readySubject: "Votre première version est prête",
+    ready: `La première version de "{company}" est prête. La voici (connectez-vous d'abord) :
+{preview}
+
+Pour la modifier ou la mettre en ligne :
+- Connectez votre propre IA et demandez-lui : {site}/start
+- Ou répondez à cet e-mail avec ce que vous voulez, et Jan le fait.
+
+Jan est toujours membre de votre entreprise, pour vous aider. Pour y mettre fin, cliquez sur "Remove Jan" : {site}/dashboard`
   }
 };
