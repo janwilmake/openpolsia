@@ -769,7 +769,8 @@ function schema(r: Rnd, o: { plain?: boolean } = {}): { sql: string[]; tables: T
   if (!o.plain && r.chance(0.35)) {
     for (let i = 0; i < 1 + r.int(3); i++) {
       const a = r.pick(tables), b = r.pick(tables);
-      sql.push(`CREATE TRIGGER "tr${i}" ${r.pick(["BEFORE", "AFTER"])} ${r.pick(["INSERT", "UPDATE", "DELETE"])} ON "${a.name}" BEGIN ${r.pick([`UPDATE "${b.name}" SET c1 = 'trig' WHERE c0 = 2`, `INSERT OR IGNORE INTO "${b.name}" (c0, c1) VALUES ('tr', abs(random()) % 9)`, `DELETE FROM "${b.name}" WHERE c0 = 3`])}; END`);
+      // (Nothing random in SQL: the same script runs twice below)
+      sql.push(`CREATE TRIGGER "tr${i}" ${r.pick(["BEFORE", "AFTER"])} ${r.pick(["INSERT", "UPDATE", "DELETE"])} ON "${a.name}" BEGIN ${r.pick([`UPDATE "${b.name}" SET c1 = 'trig' WHERE c0 = 2`, `INSERT OR IGNORE INTO "${b.name}" (c0, c1) VALUES ('tr', (SELECT COUNT(*) FROM "${b.name}") % 9)`, `DELETE FROM "${b.name}" WHERE c0 = 3`])}; END`);
     }
   }
   return { sql, tables };
