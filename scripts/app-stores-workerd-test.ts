@@ -1,0 +1,203 @@
+// KV namespaces and D1 databases run without the app's code (app-stores.ts),
+// in workerd itself: AppHost and AppObjects as they are, the Worker Loader,
+// facets and their SQLite. An object with data from the app's own sandbox
+// opens unchanged, a deploy doesn't restart it, the data is there on another
+// runtime and back in the app's sandbox, and a queue still runs the app's code.
+//
+// Run: npm run check:app-stores (scripts/check.mjs bundles this).
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { Miniflare } from "miniflare";
+import { RUNTIME_VERSION, D1_CLASS, KV_CLASS, QUEUE_CLASS } from "../src/capabilities/hosting/app-runtime";
+import { RUNTIMES, runtimeOrder } from "../src/capabilities/hosting/runtimes/index";
+
+/** The app, as version VERSION */
+const APP = `import { DurableObject } from "cloudflare:workers";
+export class Room extends DurableObject {
+  which() { this.n = (this.n || 0) + 1; return "VERSION " + this.n; }
+}
+export default {
+  async fetch(request, env) {
+    const u = new URL(request.url);
+    const say = u.searchParams.get("say");
+    if (say) {
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, pic BLOB)").run();
+      await env.DB.prepare("INSERT INTO notes (body, pic) VALUES (?, ?)").bind(say, new Uint8Array([1, 2, 255])).run();
+      await env.STORE.put(say, "value of " + say, { metadata: { by: "VERSION" } });
+      await env.STORE.put("big " + say, "x".repeat(3000000));
+    }
+    if (u.searchParams.get("send")) await env.JOBS.send(u.searchParams.get("send"));
+    const db = env.DB;
+    return Response.json({
+      version: "VERSION",
+      notes: (await db.prepare("SELECT id, body, hex(pic) AS pic FROM notes ORDER BY id").raw()).map((r) => r.join(" ")),
+      // Counts since the database's object started
+      changes: await db.prepare("SELECT total_changes() AS n").first("n"),
+      keys: await Promise.all((await env.STORE.list()).keys.map(async (k) => k.name + (k.metadata ? "=" + (await env.STORE.get(k.name)) + " by " + k.metadata.by : ":" + (await env.STORE.get(k.name)).length))),
+      handled: await env.STORE.get("handled"),
+      room: await env.OBJECTS.Room.get("r1").which()
+    });
+  },
+  async queue(batch, env) {
+    for (const m of batch.messages) await env.STORE.put("handled", m.body + " by VERSION");
+  }
+};`;
+
+const SOURCE = `
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { AppHost, AppObjects } from "./src/capabilities/hosting/app-host";
+import { sandboxBindings, withBindings } from "./src/capabilities/hosting/app-serve";
+import { D1_CLASS, KV_CLASS, QUEUE_CLASS, WRAPPER_MODULE, TIMING_HEADER } from "./src/capabilities/hosting/app-runtime";
+import { RUNTIMES } from "./src/capabilities/hosting/runtimes/index";
+export { AppHost, AppObjects };
+export class AppGateway extends WorkerEntrypoint { fetch() { return new Response("no", { status: 403 }); } }
+
+const classes = [D1_CLASS, KV_CLASS, QUEUE_CLASS, "Room"];
+/** runtime "app": one the platform doesn't know, so every object runs in the
+ *  app's own sandbox, as before app-stores.ts */
+const buildOf = (runtime) => RUNTIMES.builds[runtime] || RUNTIMES.builds[RUNTIMES.current];
+function codeOf(version) {
+  const [v, runtime] = version.split("@");
+  const wrapper = buildOf(runtime).wrapperSource({ soft: 9e9, hard: 1e10, classes, appClass: false, entry: "index.js", kv: ["STORE"], d1: ["DB"], queues: { producers: { JOBS: { queue: "jobs" } }, consumers: { jobs: { batchSize: 1, timeout: 0, retries: 2 } } } });
+  return { compatibilityDate: "2026-11-01", mainModule: WRAPPER_MODULE, modules: { [WRAPPER_MODULE]: { js: wrapper }, "index.js": { js: APP_SOURCE.replaceAll("VERSION", v) } }, env: { SECRET: "s" } };
+}
+function specOf(version) {
+  const [v, runtime] = version.split("@");
+  return { companyId: "c1", app: "shop", key: "shop", env: "production", incarnation: "2026-01-01T00:00:00.000Z", versionId: version, loaderId: ["c1", "shop", "production", v, "paid", runtime, "k1"].join(":"), tier: "paid", classes, mode: "" };
+}
+export class CompanyDO extends DurableObject {
+  asked = [];
+  live(version) { this.version = version; const a = this.asked; this.asked = []; return a; }
+  appHostCode(app, env, version) { this.asked.push("code " + version); return codeOf(version); }
+  appHostSpec(app, env, cls, name) { return { spec: { ...specOf(this.version), cls, name } }; }
+  appObjectRegister(app, env, cls, name) { this.asked.push("new " + cls + " " + name); return { ok: true }; }
+  appObjectSize() {}
+  appObjectLease() { return { ok: true, ms: 5000, free: 100 }; }
+  appEdgeReport() { return { overLimit: false }; }
+}
+export default {
+  async fetch(request, env, ctx) {
+    const u = new URL(request.url);
+    const version = u.searchParams.get("version");
+    const company = env.COMPANY_DO.get(env.COMPANY_DO.idFromName("c1"));
+    await company.live(version);
+    const spec = specOf(version);
+    const worker = env.LOADER.get(spec.loaderId, () => withBindings(codeOf(version), sandboxBindings(ctx.exports, false, { companyId: "c1", app: "shop", env: "production", tier: "paid" }, spec)));
+    const res = await worker.getEntrypoint().fetch(new Request(u, { headers: { [TIMING_HEADER]: "1" } }));
+    const text = await res.text();
+    let out;
+    try { out = JSON.parse(text); } catch { out = { error: text + " " + decodeURIComponent(res.headers.get("x-openpolsia-exception") || "") }; }
+    // The first call is to the database
+    return Response.json({ ...out, started: (res.headers.get(TIMING_HEADER) || "").split(",")[10] === "1", asked: await company.live(version) });
+  }
+};`;
+
+const worker = (await build({ stdin: { contents: SOURCE, resolveDir: process.cwd(), loader: "js" }, define: { APP_SOURCE: JSON.stringify(APP) }, bundle: true, format: "esm", write: false, external: ["cloudflare:workers", "node:*"], loader: { ".md": "text", ".html": "text", ".png": "binary" }, logLevel: "error" })).outputFiles[0].text;
+const ns = (exportName: string) => ({ type: "durable-object", worker: "w", exportName });
+const mf = new Miniflare({
+  workers: [
+    {
+      config: {
+        name: "w",
+        compatibilityDate: "2026-11-01",
+        compatibilityFlags: ["nodejs_compat"],
+        manifest: { mainModule: "w.js", modules: { "w.js": { type: "esm", contents: worker } } },
+        env: { COMPANY_DO: ns("CompanyDO"), APP_HOST: ns("AppHost"), LOADER: { type: "worker-loader" } },
+        exports: { CompanyDO: { type: "durable-object", storage: "sqlite" }, AppHost: { type: "durable-object", storage: "sqlite" } }
+      }
+    }
+  ]
+} as any);
+/** A visit on a version ("v1@r33": its content and runtime), maybe writing */
+const visit = async (version: string, o: { say?: string; send?: string } = {}) => {
+  const out = (await (await mf.dispatchFetch("http://x/?" + new URLSearchParams({ version, ...o }))).json()) as any;
+  if (out.error) throw new Error(out.error);
+  return out;
+};
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 14).join("\n  "));
+  }
+}
+
+const NOW = "@" + RUNTIME_VERSION;
+const note = (id: number, say: string) => `${id} ${say} 0102FF`;
+const kv = (say: string, by: string) => [`big ${say}:3000000`, `${say}=value of ${say} by ${by}`];
+const codes = (out: any) => out.asked.filter((a: string) => a.startsWith("code"));
+
+try {
+  let before: any;
+  await test("before: in the app's own sandbox each object fetches the app's code, and a deploy restarts the database", async () => {
+    const one = await visit("v1@app", { say: "one" });
+    assert.deepEqual([one.notes, one.keys, one.room], [[note(1, "one")], kv("one", "v1"), "v1 1"]);
+    assert.deepEqual(one.asked, ["new __D1 DB", "code v1@app", "new __KV STORE", "code v1@app", "new Room r1", "code v1@app"]);
+    assert.ok(one.started && one.changes > 0);
+    before = await visit("v2@app");
+    assert.deepEqual([before.started, before.changes, before.room], [true, 0, "v2 1"]);
+  });
+
+  await test("an object with data from the app's sandbox opens unchanged in its own: the same object, no code asked, writes go on", async () => {
+    const same = await visit("v2" + NOW);
+    assert.deepEqual([same.notes, same.keys], [before.notes, before.keys]);
+    assert.deepEqual(same.asked, ["code v2" + NOW], "only for Room; no object is new");
+    assert.equal(same.started, true, "once, to change over");
+    const more = await visit("v2" + NOW, { say: "two" });
+    assert.deepEqual([more.started, more.notes], [false, [note(1, "one"), note(2, "two")]], "ids go on");
+    assert.deepEqual(more.keys, [...kv("one", "v1"), ...kv("two", "v2")].sort());
+  });
+
+  await test("a deploy doesn't restart the database and asks no code for it; the app's own class runs the new code", async () => {
+    const { changes } = await visit("v2" + NOW);
+    assert.ok(changes > 0);
+    const next = await visit("v3" + NOW);
+    assert.deepEqual([next.version, next.started, next.changes], ["v3", false, changes]);
+    assert.equal(next.room, "v3 1");
+    assert.deepEqual(next.asked, ["code v3" + NOW]);
+    const back = await visit("v2" + NOW);
+    assert.deepEqual([back.version, back.started, back.changes, back.room], ["v2", false, changes, "v2 1"], "nor does a rollback");
+  });
+
+  await test("a queue runs the app's code: the handler of the version that is live", async () => {
+    const handled = async (version: string, want: string) => {
+      for (let i = 0; i < 100; i++) {
+        if ((await visit(version)).handled === want) return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.equal((await visit(version)).handled, want);
+    };
+    const sent = await visit("v3" + NOW, { send: "m1" });
+    assert.ok(sent.asked.includes("new __Queue jobs"));
+    await handled("v3" + NOW, "m1 by v3");
+    await visit("v4" + NOW, { send: "m2" });
+    await handled("v4" + NOW, "m2 by v4");
+  });
+
+  await test("on every older runtime with these classes, on the current again and back in the app's own sandbox: the data is there and can be written", async () => {
+    const older = runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => r !== RUNTIME_VERSION && /class __D1Store/.test(RUNTIMES.builds[r].wrapperSource({ soft: 1, hard: 2, classes: [D1_CLASS, KV_CLASS, QUEUE_CLASS], appClass: true })));
+    assert.ok(older.length > 2, older.join());
+    const said = ["one", "two"];
+    for (const at of [...older.map((r) => "@" + r), NOW, "@app", NOW]) {
+      const say = "on" + said.length;
+      said.push(say);
+      const r = await visit("v5" + at, { say });
+      // (older runtimes don't say it)
+      if (!older.includes(at.slice(1))) assert.equal(r.started, true, at);
+      assert.deepEqual(r.notes, said.map((x, i) => note(i + 1, x)), at);
+      assert.equal(r.keys.filter((k: string) => k.startsWith("big ")).length, said.length, at);
+      assert.equal(r.handled, "m2 by v4");
+      assert.ok(codes(r).length === 3 ? at === "@app" : at !== "@app" && codes(r).length <= 1, at + " " + r.asked);
+    }
+  });
+} finally {
+  await mf.dispose();
+}
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

@@ -33,8 +33,12 @@ async function api(u) {
         const r = await c.match(new Request(key, { headers: h, method }), u.searchParams.get("ignore") ? { ignoreMethod: true } : undefined);
         return Response.json(r ? { status: r.status, text: await r.text(), type: r.headers.get("content-type") } : { none: r === undefined });
       }
+      case "/raw": {
+        const r = await c.match(new Request(key, { headers: h }));
+        return Response.json({ status: r.status, noBody: r.body === null, text: await r.text(), headers: Object.fromEntries(r.headers) });
+      }
       case "/put": {
-        const res = new Response(u.searchParams.get("v"), { status: Number(u.searchParams.get("s") || 200), headers: { "cache-control": "public, max-age=300", etag: '"e1"', "content-type": "text/x-test", ...h } });
+        const res = new Response(u.searchParams.has("v") ? u.searchParams.get("v") : null, { status: Number(u.searchParams.get("s") || 200), headers: { "cache-control": "public, max-age=300", etag: '"e1"', "content-type": "text/x-test", ...h } });
         if (u.searchParams.get("used")) await res.text();
         const out = u.searchParams.get("clone") ? res.clone() : res;
         await c.put(new Request(key, { method }), out);
@@ -151,6 +155,27 @@ try {
     }
     assert.deepEqual(await call("c1", "/match", { m: "POST" }), { none: true });
     assert.equal((await call("c1", "/match", { m: "POST", ignore: "1" })).status, 200);
+  });
+  await test("an answer without a body comes back without one, its status and headers kept; the mark for it is neither the app's to see nor to set; one with a body is as it was", async () => {
+    const mark = "x-openpolsia-empty";
+    const raw = async (key: string, o: Record<string, string> = {}) => {
+      const r = await call("c1", "/raw", { key, ...o });
+      assert.ok(!(mark in r.headers), key);
+      return r;
+    };
+    for (const [key, s, h] of [["https://site.example/gone", "404", { "x-why": "gone" }], ["https://site.example/moved", "301", { location: "/new" }], ["https://site.example/marked", "404", { [mark]: "0" }]] as const) {
+      await call("c1", "/put", { key, s, h: JSON.stringify(h) });
+      const r = await raw(key);
+      assert.deepEqual([r.status, r.noBody, r.text, r.headers.etag, r.headers["cache-control"]], [Number(s), true, "", '"e1"', "public, max-age=300"], key);
+      for (const [k, v] of Object.entries(h)) if (k !== mark) assert.equal(r.headers[k], v);
+    }
+    assert.equal((await raw("https://site.example/gone", { h: '{"if-none-match":"\\"e1\\""}' })).status, 304);
+    // With a body, also when the app sets the mark itself, and an empty text
+    for (const [key, v, h] of [["https://site.example/a", "hello", {}], ["https://site.example/b", "hello", { [mark]: "1" }], ["https://site.example/c", "", { [mark]: "1" }]] as const) {
+      await call("c1", "/put", { key, v, h: JSON.stringify({ "x-own": "1", ...h }) });
+      const r = await raw(key);
+      assert.deepEqual([r.status, r.noBody, r.text, r.headers["x-own"], r.headers["content-type"]], [200, false, v, "1", "text/x-test"], key);
+    }
   });
 } finally {
   await mf.dispose();
