@@ -3,7 +3,7 @@ title: We built Cloudflare on top of Cloudflare
 date: 2026-12-12
 author: Jan Wilmake
 author_url: https://x.com/janwilmake
-summary: A ten-minute idea shouldn't need an hour of setup. So we run other people's Workers inside one Worker. It was as fast as the real thing, until my own game felt slow.
+summary: A ten-minute idea shouldn't need an hour of setup. So we run other people's Workers inside one Worker. It was as fast as the real thing, until I moved my busiest ones in.
 ---
 
 A friend of mine has noisy neighbours. It got so bad that they're thinking about moving. The hard part is proving it.
@@ -27,7 +27,7 @@ This one didn't. I made [Thin Walls Club](https://thinwallsclub.com) on my walk 
 
 It did that through Firmkit, the thing I'm building: one connector, no Cloudflare account, no keys. My part was talking, and paying for the domain.
 
-Under the hood, it means running other people's Cloudflare Workers inside one Cloudflare Worker. It looked as fast as the real thing. Then my own game felt slow.
+Under the hood, it means running other people's Cloudflare Workers inside one Cloudflare Worker. It looked as fast as the real thing. Then I moved in my own busy Workers, with millions of page views a month, mostly from bots. And all the others got slow too.
 
 ## Isn't this just a wrapper?
 
@@ -70,15 +70,19 @@ So most existing Worker repos deploy as they are.
 
 One millisecond. It looked done.
 
-## Then my game felt slow
+## Then I moved my busiest Workers in
 
-I was testing MasterCrimeZ, my browser game, and opening it just felt slow.
+Some of my own Workers get millions of page views a month, mostly from bots. When I moved them to Firmkit, the other apps got slow too, also the ones that had nothing to do with them.
 
 I feared the worst: that this was a limit of facets, of all this new technology, and that the whole thing would be a flop.
 
-So we measured like a visitor, not like a benchmark. Ten loads on one connection: **1.98 seconds for the first, 0.10 to 0.14 for the rest.**
+It turned out to be two things.
 
-Our table had only measured the rest.
+**One database that everyone shared.** Almost everything is separate per company, except one database for accounts, domains and the list of files. Moving one busy site in meant copying about 110 files a second, and we kept adding up every file a company has. The database gave up, and visitors of other companies' sites got errors. Now those totals are kept, not counted, and each company's copying is paced.
+
+Bots cost us too. Every visit wrote about 13 rows in its company's own database. For a busy company it's now less than one.
+
+**Slow starts.** These had been there all along. We just never looked, so we started measuring like a visitor, not like a benchmark. Ten loads of one app on one connection: **1.98 seconds for the first, 0.10 to 0.14 for the rest.** Our table had only measured the rest.
 
 In one morning of testing, 12 of 82 pages took over a second. Those 12 were **62% of all the waiting**.
 
@@ -124,11 +128,9 @@ Then we tried it with our real code. Starting an app without loading our dashboa
 
 The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 
-## Two bugs that taught me the most
+## The bug that taught me the most
 
 **One visitor leaving broke the app for the next.** We load an app's code once and share that load with everyone who asks meanwhile. If the visitor who started it closes the tab, Cloudflare stops their request. The load never finishes, with no error at all, and everyone after them on that server waits for something that never comes. Now the next visitor takes it over.
-
-**One company slowed down everyone.** Almost everything is separate per company, except one shared database for accounts and domains. On 11 December a large file copy at one company overloaded it, and visitors of other companies' sites got errors. Now each company's writes are paced, and a short database error is survived.
 
 ## If you build on this too
 
@@ -138,6 +140,7 @@ The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 <li><strong>Give every wait an end and a fallback.</strong> A slightly old answer now beats a fresh one in two seconds.</li>
 <li><strong>Never share a promise between requests without <code>waitUntil</code>.</strong> It dies with the request that started it.</li>
 <li><strong>Say where an object should live.</strong> The first call decides, and it never moves.</li>
+<li><strong>Find the one thing everyone shares.</strong> That's where one busy app hurts all the others.</li>
 </ol>
 
 ## Good ideas should thrive
