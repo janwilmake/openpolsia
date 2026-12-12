@@ -123,6 +123,43 @@ export const en = {
     use: "{email} signs in with {provider} here, not with an emailed link. Choose {provider} on the sign-in page:",
     works: "The link works {minutes} minutes, once.",
     ignore: "Didn't ask for it? Ignore this email."
+  },
+  // "Jan builds it for me" (start-build.ts); "Remove Jan" is a button on the
+  // dashboard, which is in English
+  build: {
+    yes: "Jan builds it for me",
+    note: "Ready within {days} working days. Jan, who makes {brand}, joins your company as a member and can see and change what is in it. Remove Jan any time.",
+    no: "I'll build it with my own AI",
+    full: "Jan's places for today are taken.",
+    own: "Your own AI can build it now.",
+    agree: "By continuing you agree to the {terms} and the {privacy}.",
+    terms: "Terms",
+    privacy: "Privacy policy",
+    joined: "*Jan is building your first version.* You get an email when it's ready, within {days} working days. You can connect your AI now.",
+    onlyNew: "Jan builds for new accounts only.",
+    missed: "Jan didn't join, and no company was made. Connect your AI now: it builds your first version with you.",
+    first: "Use {brand} to look at my company. Jan is building its website, so don't build one. Help me work out who it is for, what I sell and at what price.",
+    hi: "Hi,",
+    hiName: "Hi {name},",
+    receivedSubject: "Jan is building your first version",
+    received: `You asked us to build the first version of "{company}". What happens now:
+
+- Jan, who makes {brand}, is in your company as a member and can see and change what is in it.
+- Jan builds your website with Claude. You get an email when it's ready, within {days} working days. It only goes live when you say so.
+- You can connect your own AI already: {site}/start
+
+Something it must have? Reply to this email: Jan reads it.
+
+Changed your mind? Click "Remove Jan": {site}/dashboard`,
+    readySubject: "Your first version is ready",
+    ready: `The first version of "{company}" is ready. See it here (sign in first):
+{preview}
+
+To change it or put it live:
+- Connect your own AI and ask it: {site}/start
+- Or reply to this email with what you want, and Jan does it.
+
+Jan is still a member of your company, to help. To end that, click "Remove Jan": {site}/dashboard`
   }
 };
 

@@ -12,7 +12,9 @@ import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { startBuildsSection } from "../src/platform/pages/admin-metrics";
 import { BUILDER_EMAIL } from "../src/platform/members";
-import { buildMessage, builderScript, dueDay, markReady, remindJan, startBuilds } from "../src/platform/start-build";
+import { START_BUILD, buildMessage, builderScript, dueDay, markReady, offerText, readyEmail, receivedEmail, remindJan, startBuilds } from "../src/platform/start-build";
+import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
+import { brandOfHost } from "../src/platform/brand";
 import { startSharing } from "../src/capabilities/payments/stripe-owner";
 import { accountSecretsFor } from "../src/platform/secrets";
 import { sendWeeklyNudges } from "../src/platform/weekly-review";
@@ -405,6 +407,38 @@ await test("Jan hears at once, with the line quoted, and once more on the day it
   main.prepare(`DELETE FROM alert_log`).run();
   assert.deepEqual([await remindJan(env, Date.now() + 9 * 86400_000), mails.at(-1)!.html!.includes(companyOf("two@example.com").source_input.slice(0, 8))], [1, true], "only what still waits");
   delete env.ADMIN_EMAILS;
+});
+
+await test("in every language: the buttons, the terms' links, the pages and both emails complete; in Dutch from the button to Ready", async () => {
+  const brand = brandOfHost("firmkit.ai");
+  for (const lang of LANG_CODES) {
+    const s = LANGS[lang].build;
+    const o = offerText(brand, lang);
+    const mailed = [receivedEmail(brand, lang, { name: "Sam de Wit", company: "{site} Tea" }), readyEmail(brand, lang, { name: null, company: "Tea", id: "c9" })];
+    const agree = START_BUILD.agree({ lang, brand });
+    assert.ok(agree.includes('<a href="/terms">') && agree.includes('<a href="/privacy">'), lang);
+    assert.doesNotMatch([o.yes, o.note, o.no, agree, START_BUILD.gone!({ lang, brand }), mailed[1].subject, mailed[1].text].join(" "), /\{\w+\}/, lang);
+    assert.ok(mailed[0].text.includes("{site} Tea") && mailed[0].text.includes("Sam") && !mailed[0].text.includes("de Wit"), lang);
+    for (const m of mailed) for (const w of ["https://firmkit.ai/start", '"Remove Jan"', "https://firmkit.ai/dashboard"]) assert.ok(m.text.includes(w), `${lang} ${w}`);
+    assert.ok(mailed[1].text.includes("https://firmkit.ai/dashboard/app/c9/site/preview"), lang);
+    for (const t of [s.note, s.joined, s.received]) assert.ok(t.includes("{days}"), lang);
+  }
+  const b = new Browser();
+  b.jar.set("op_lang", "nl");
+  const nl = LANGS.nl.build;
+  const { html } = await b.go("/start/new");
+  assert.ok(html.includes(`value="1">${nl.yes}`) && html.includes("binnen 2 werkdagen") && html.includes('<a href="/terms">Voorwaarden</a>'));
+  mails.length = 0;
+  await b.post("/start/new", { onboarding_text: "Hondenuitlaat in Utrecht", build: "1" });
+  assert.ok((await b.signIn("nl@example.com")).html.includes("Jan bouwt je eerste versie."));
+  const c = companyOf("nl@example.com");
+  const row = (await startBuilds(DB)).find((r) => r.id === c.id)!;
+  assert.ok(row.lang === "nl" && row.message.includes("a complete website in Dutch"));
+  preview = "https://p.example";
+  assert.deepEqual(await markReady(env, c.id), { ok: true });
+  assert.deepEqual(mails.map((m) => m.subject), [nl.receivedSubject, nl.readySubject]);
+  assert.equal(await START_BUILD.firstMessage(env, idOf("two@example.com"), { lang: "nl", brand }), fill(nl.first, { brand: "Firmkit" }));
+  main.prepare(`DELETE FROM company WHERE id = ?`).run(c.id);
 });
 
 /** The script the admin list copies: what Claude would be started with */

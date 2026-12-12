@@ -38,7 +38,7 @@ export interface StartDraftHooks {
    *  button. userId: signed in already */
   offer?(env: Env, o: { lang: Lang; brand: Brand; userId?: string }): Promise<StartOffer | null>;
   /** What the page says when the offer went while they were choosing */
-  gone?: string;
+  gone?(o: { lang: Lang; brand: Brand }): string;
   /** The draft, or how far it is, on a step's page (on /start/ai above
    *  "Which AI do you use?"). Its scripts carry the nonce; its frames
    *  load from frameSrc only. */

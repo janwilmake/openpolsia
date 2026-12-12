@@ -120,5 +120,40 @@ export const es: Strings = {
     use: "{email} inicia sesión aquí con {provider}, no con un enlace por correo. Elige {provider} en la página de inicio de sesión:",
     works: "El enlace sirve {minutes} minutos, una vez.",
     ignore: "¿No lo has pedido tú? Ignora este correo."
+  },
+  build: {
+    yes: "Jan lo crea por mí",
+    note: "Listo en un máximo de {days} días laborables. Jan, que hace {brand}, entra en tu empresa como miembro y puede ver y cambiar lo que hay en ella. Puedes quitar a Jan cuando quieras.",
+    no: "Lo creo con mi propia IA",
+    full: "Las plazas de Jan para hoy están ocupadas.",
+    own: "Tu propia IA puede crearlo ahora.",
+    agree: "Al continuar aceptas las {terms} y la {privacy}.",
+    terms: "Condiciones",
+    privacy: "Política de privacidad",
+    joined: "*Jan está creando tu primera versión.* Recibirás un correo cuando esté lista, en un máximo de {days} días laborables. Ya puedes conectar tu IA.",
+    onlyNew: "Jan solo crea para cuentas nuevas.",
+    missed: "Jan no ha entrado y no se ha creado ninguna empresa. Conecta tu IA ahora: crea tu primera versión contigo.",
+    first: "Usa {brand} para ver mi empresa. Jan está creando la web, así que no crees otra. Ayúdame a definir para quién es, qué vendo y a qué precio.",
+    hi: "Hola:",
+    hiName: "Hola, {name}:",
+    receivedSubject: "Jan está creando tu primera versión",
+    received: `Nos pediste crear la primera versión de "{company}". Qué pasa ahora:
+
+- Jan, que hace {brand}, está en tu empresa como miembro y puede ver y cambiar lo que hay en ella.
+- Jan crea tu web con Claude. Recibirás un correo cuando esté lista, en un máximo de {days} días laborables. Solo se publica cuando tú lo digas.
+- Ya puedes conectar tu propia IA: {site}/start
+
+¿Hay algo que no puede faltar? Responde a este correo: Jan lo lee.
+
+¿Has cambiado de idea? Haz clic en "Remove Jan": {site}/dashboard`,
+    readySubject: "Tu primera versión está lista",
+    ready: `La primera versión de "{company}" está lista. Mírala aquí (inicia sesión primero):
+{preview}
+
+Para cambiarla o publicarla:
+- Conecta tu propia IA y pídeselo: {site}/start
+- O responde a este correo con lo que quieres, y Jan lo hace.
+
+Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz clic en "Remove Jan": {site}/dashboard`
   }
 };

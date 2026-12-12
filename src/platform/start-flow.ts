@@ -250,7 +250,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
 
   // Nobody chose (no button sent), or the offer went while they were choosing
   if (given && "answer" in given && ((build && !offer) || (offer && !form!.has("build") && !form!.has("onboarding")))) {
-    if (build) view.gone = START_DRAFT?.gone;
+    if (build) view.gone = START_DRAFT?.gone?.({ lang, brand });
     return ask(given.answer);
   }
 

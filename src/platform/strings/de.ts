@@ -120,5 +120,40 @@ export const de: Strings = {
     use: "{email} meldet sich hier mit {provider} an, nicht mit einem Link per E-Mail. Wähl {provider} auf der Anmeldeseite:",
     works: "Der Link gilt {minutes} Minuten, einmal.",
     ignore: "Nicht von dir? Ignorier diese E-Mail."
+  },
+  build: {
+    yes: "Jan baut es für mich",
+    note: "Fertig in höchstens {days} Werktagen. Jan macht {brand}, kommt als Mitglied in deine Firma und kann sehen und ändern, was darin ist. Du kannst Jan jederzeit entfernen.",
+    no: "Ich baue es mit meiner eigenen KI",
+    full: "Jans Plätze für heute sind vergeben.",
+    own: "Deine eigene KI kann es jetzt bauen.",
+    agree: "Wenn du weitermachst, stimmst du den {terms} und der {privacy} zu.",
+    terms: "AGB",
+    privacy: "Datenschutzerklärung",
+    joined: "*Jan baut deine erste Version.* Du bekommst eine E-Mail, wenn sie fertig ist, in höchstens {days} Werktagen. Du kannst deine KI jetzt schon verbinden.",
+    onlyNew: "Jan baut nur für neue Konten.",
+    missed: "Jan ist nicht dabei, und es wurde keine Firma angelegt. Verbinde jetzt deine KI: Sie baut deine erste Version mit dir.",
+    first: "Nutze {brand}, um dir meine Firma anzusehen. Jan baut die Website, also bau keine. Hilf mir herauszufinden, für wen sie ist, was ich verkaufe und zu welchem Preis.",
+    hi: "Hallo,",
+    hiName: "Hallo {name},",
+    receivedSubject: "Jan baut deine erste Version",
+    received: `Du hast uns gebeten, die erste Version von "{company}" zu bauen. So geht es weiter:
+
+- Jan macht {brand}, ist als Mitglied in deiner Firma und kann sehen und ändern, was darin ist.
+- Jan baut deine Website mit Claude. Du bekommst eine E-Mail, wenn sie fertig ist, in höchstens {days} Werktagen. Sie geht erst live, wenn du es sagst.
+- Du kannst deine eigene KI jetzt schon verbinden: {site}/start
+
+Darf etwas nicht fehlen? Antworte auf diese E-Mail: Jan liest sie.
+
+Anders überlegt? Klick auf "Remove Jan": {site}/dashboard`,
+    readySubject: "Deine erste Version ist fertig",
+    ready: `Die erste Version von "{company}" ist fertig. Sieh sie dir hier an (melde dich zuerst an):
+{preview}
+
+Ändern oder live schalten:
+- Verbinde deine eigene KI und bitte sie darum: {site}/start
+- Oder antworte auf diese E-Mail mit dem, was du möchtest, und Jan macht es.
+
+Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchtest, klick auf "Remove Jan": {site}/dashboard`
   }
 };

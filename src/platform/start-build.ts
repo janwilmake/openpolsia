@@ -25,6 +25,7 @@ import { clearOnboarding } from "./onboarding";
 import { appPreviewPath } from "./overview";
 import { alertOwner, sendOwnerEmail } from "./owner-alert";
 import type { StartDraftHooks, StartOffer } from "./start-hooks";
+import { DEFAULT_LANG, fill, isLang, rich, stringsOf, type Lang, type Strings } from "./strings";
 import { recordAccepted } from "./terms-versions";
 import { escapeHtml, type Env } from "./types";
 
@@ -33,7 +34,6 @@ const START = "start.build";
 const READY = "start.ready";
 /** What every text promises */
 const WORKING_DAYS = 2;
-const WHEN = `within ${WORKING_DAYS} working days`;
 
 /** A day (YYYY-MM-DD) where Jan is */
 const dayOf = (t: number) => new Date(t).toLocaleDateString("sv-SE", { timeZone: "Europe/Amsterdam" });
@@ -67,52 +67,25 @@ const isNew = async (db: D1Database, userId: string) => !!(await db.prepare(`SEL
 
 // ---------- Texts ----------
 
-export const offerText = (brand: Brand): StartOffer => ({
-  yes: "Jan builds it for me",
-  note: `Ready ${WHEN}. Jan, who makes ${brand.name}, joins your company as a member and can see and change what is in it. Remove Jan any time.`,
-  no: "I'll build it with my own AI"
-});
-const FULL = "Jan's places for today are taken.";
+const text = (lang: Lang, brand: Brand, key: keyof Strings["build"], vars: Record<string, string> = {}) =>
+  fill(stringsOf(lang).build[key], { brand: brand.name, days: String(WORKING_DAYS), site: `https://${brand.siteDomain}`, ...vars });
 
-const hi = (name: string | null) => {
+export const offerText = (brand: Brand, lang: Lang): StartOffer => ({ yes: text(lang, brand, "yes"), note: text(lang, brand, "note"), no: text(lang, brand, "no") });
+
+const hi = (lang: Lang, brand: Brand, name: string | null) => {
   const first = String(name || "").trim().split(/\s+/)[0].slice(0, 40);
-  return first ? `Hi ${first},` : "Hi,";
+  return first ? text(lang, brand, "hiName", { name: first }) : text(lang, brand, "hi");
 };
 
-export function receivedEmail(brand: Brand, o: { name: string | null; company: string }) {
-  return {
-    subject: "Jan is building your first version",
-    text: `${hi(o.name)}
+export const receivedEmail = (brand: Brand, lang: Lang, o: { name: string | null; company: string }) => ({
+  subject: text(lang, brand, "receivedSubject"),
+  text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "received", { company: o.company })}\n`
+});
 
-You asked us to build the first version of "${o.company}". What happens now:
-
-- Jan, who makes ${brand.name}, is in your company as a member and can see and change what is in it.
-- Jan builds your website with Claude. You get an email when it's ready, ${WHEN}. It only goes live when you say so.
-- You can connect your own AI already: https://${brand.siteDomain}/start
-
-Something it must have? Reply to this email: Jan reads it.
-
-Changed your mind? Click "Remove Jan": https://${brand.siteDomain}/dashboard
-`
-  };
-}
-
-export function readyEmail(brand: Brand, o: { name: string | null; company: string; id: string }) {
-  return {
-    subject: "Your first version is ready",
-    text: `${hi(o.name)}
-
-The first version of "${o.company}" is ready. See it here (sign in first):
-https://${brand.siteDomain}${appPreviewPath(o.id, "site")}
-
-To change it or put it live:
-- Connect your own AI and ask it: https://${brand.siteDomain}/start
-- Or reply to this email with what you want, and Jan does it.
-
-Jan is still a member of your company, to help. To end that, click "Remove Jan": https://${brand.siteDomain}/dashboard
-`
-  };
-}
+export const readyEmail = (brand: Brand, lang: Lang, o: { name: string | null; company: string; id: string }) => ({
+  subject: text(lang, brand, "readySubject"),
+  text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "ready", { company: o.company, preview: `https://${brand.siteDomain}${appPreviewPath(o.id, "site")}` })}\n`
+});
 
 /** What the visitor typed, without characters Jan can't see (they can spell
  *  a hidden message) */
@@ -138,20 +111,21 @@ ${r.readyAt ? "It has a website in " + language + ". Look at it, then ask me wha
 const building = async (db: D1Database, userId: string) => !!(await db.prepare(`SELECT 1 AS x FROM ${WAITING} AND c.user_id = ?2 LIMIT 1`).bind(BUILDER_EMAIL, userId).first());
 
 export const START_BUILD: StartDraftHooks = {
-  // English only until the texts are approved and translated: nobody agrees
-  // to this in a language they didn't choose
   async offer(env, { lang, brand, userId }) {
     const max = perDay(env);
-    if (!max || lang !== "en" || !(await builderId(env.DB)) || (userId && !(await isNew(env.DB, userId)))) return null;
+    if (!max || !(await builderId(env.DB)) || (userId && !(await isNew(env.DB, userId)))) return null;
     const taken = await env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(new Date().toISOString().slice(0, 10), PLACES).first<{ n: number }>();
-    return Number(taken?.n ?? 0) < max && (await waiting(env.DB)) < maxWaiting(env) ? offerText(brand) : null;
+    return Number(taken?.n ?? 0) < max && (await waiting(env.DB)) < maxWaiting(env) ? offerText(brand, lang) : null;
   },
 
-  gone: `${FULL} Your own AI can build it now.`,
+  gone: ({ lang, brand }) => `${text(lang, brand, "full")} ${text(lang, brand, "own")}`,
 
-  agree: () => `By continuing you agree to the <a href="/terms">Terms</a> and the <a href="/privacy">Privacy policy</a>.`,
+  agree({ lang }) {
+    const { agree, terms, privacy } = stringsOf(lang).build;
+    return rich(agree).replace("{terms}", `<a href="/terms">${rich(terms)}</a>`).replace("{privacy}", `<a href="/privacy">${rich(privacy)}</a>`);
+  },
 
-  async start(env, ctx, user, answer, { brand, build }) {
+  async start(env, ctx, user, answer, { brand, build, lang }) {
     // Once per person (two tabs); it also remembers the choice for panel()
     if (!build || !(await reserveDailyLimit(env.DB, `${PLACES}:${user.id}`, 1))) return;
     // Checked again: the choice can be days old. Then one of today's places
@@ -186,25 +160,23 @@ export const START_BUILD: StartDraftHooks = {
     }
     await recordAccepted(env.DB, user.id, "start").catch((e) => console.error("terms not recorded", String(e).slice(0, 120)));
     await clearOnboarding(env.DB, user.id);
-    ctx.waitUntil(sendPlatformEmail(env.RESEND_API_KEY || "", { to: user.email, ...receivedEmail(brand, { name: user.name, company: made.name }), brand, replyTo: WELCOME_REPLY_TO, textIsData: true }, `start-build:${made.id}`));
+    ctx.waitUntil(sendPlatformEmail(env.RESEND_API_KEY || "", { to: user.email, ...receivedEmail(brand, lang, { name: user.name, company: made.name }), brand, replyTo: WELCOME_REPLY_TO, textIsData: true }, `start-build:${made.id}`));
     ctx.waitUntil(tellJan(env, { id, name: made.name, line: answer.text || null, founder: user.email, due: dueDay(at) }).catch((e) => console.error("start build: Jan not emailed", id, String(e).slice(0, 120))));
   },
 
-  async panel(env, userId, { step }) {
+  async panel(env, userId, { step, lang, brand }) {
     if (step !== "ai") return null;
     if (!(await building(env.DB, userId))) {
       // Chosen, and not possible any more
       const missed = await env.DB.prepare(`SELECT 1 AS x FROM daily_cap WHERE kind = ?1 AND NOT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?2)`).bind(`${PLACES}:${userId}`, userId).first();
       if (!missed) return null;
-      return { html: `<p class="note"><strong>${(await isNew(env.DB, userId)) ? FULL : "Jan builds for new accounts only."}</strong> Jan didn't join, and no company was made. Connect your AI now: it builds your first version with you.</p>` };
+      return { html: `<p class="note"><strong>${escapeHtml(text(lang, brand, (await isNew(env.DB, userId)) ? "full" : "onlyNew"))}</strong> ${escapeHtml(text(lang, brand, "missed"))}</p>` };
     }
-    return { html: `<p class="note"><strong>Jan is building your first version.</strong> You get an email when it's ready, ${WHEN}. You can connect your AI now.</p>` };
+    return { html: `<p class="note">${rich(stringsOf(lang).build.joined, { days: String(WORKING_DAYS) })}</p>` };
   },
 
-  async firstMessage(env, userId, { brand }) {
-    return (await building(env.DB, userId))
-      ? `Use ${brand.name} to look at my company. Jan is building its website, so don't build one. Help me work out who it is for, what I sell and at what price.`
-      : null;
+  async firstMessage(env, userId, { brand, lang }) {
+    return (await building(env.DB, userId)) ? text(lang, brand, "first") : null;
   }
 };
 
@@ -313,7 +285,7 @@ export async function markReady(env: Env, companyId: string): Promise<{ ok: true
   if (!(await stub.appPreviewUrl("site").catch(() => null))) return { error: "No website yet." };
   const to = await env.DB.prepare(`SELECT u.email, u.name, c.brand FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string; name: string | null; brand: string | null }>();
   const brand = brandOf(to?.brand);
-  if (!to || !(await sendPlatformEmail(env.RESEND_API_KEY || "", { to: to.email, ...readyEmail(brand, { name: to.name, company: row.name, id: companyId }), brand, replyTo: WELCOME_REPLY_TO, textIsData: true }, `start-ready:${companyId}`))) return { error: "The email didn't go out. Try again." };
+  if (!to || !(await sendPlatformEmail(env.RESEND_API_KEY || "", { to: to.email, ...readyEmail(brand, isLang(row.lang) ? row.lang : DEFAULT_LANG, { name: to.name, company: row.name, id: companyId }), brand, replyTo: WELCOME_REPLY_TO, textIsData: true }, `start-ready:${companyId}`))) return { error: "The email didn't go out. Try again." };
   await recordAudit(env.DB, { companyId, kind: "user", label: BUILDER_EMAIL, via: "page", action: READY });
   await revokeBuildGrants(env.DB, companyId);
   return { ok: true };

@@ -120,5 +120,40 @@ export const ptBr: Strings = {
     use: "{email} entra aqui com {provider}, não com um link por e-mail. Escolha {provider} na página de login:",
     works: "O link vale {minutes} minutos, uma vez.",
     ignore: "Não foi você que pediu? Ignore este e-mail."
+  },
+  build: {
+    yes: "Jan cria para mim",
+    note: "Pronto em até {days} dias úteis. Jan, que faz o {brand}, entra na sua empresa como membro e pode ver e alterar o que há nela. Você pode remover Jan quando quiser.",
+    no: "Vou criar com a minha própria IA",
+    full: "As vagas de Jan para hoje acabaram.",
+    own: "Sua própria IA pode criar agora.",
+    agree: "Ao continuar, você concorda com os {terms} e a {privacy}.",
+    terms: "Termos",
+    privacy: "Política de privacidade",
+    joined: "*Jan está criando sua primeira versão.* Você recebe um e-mail quando estiver pronta, em até {days} dias úteis. Você já pode conectar sua IA.",
+    onlyNew: "Jan só cria para contas novas.",
+    missed: "Jan não entrou, e nenhuma empresa foi criada. Conecte sua IA agora: ela cria a primeira versão com você.",
+    first: "Use {brand} para ver minha empresa. Jan está criando o site, então não crie outro. Me ajude a definir para quem ela é, o que eu vendo e a que preço.",
+    hi: "Olá,",
+    hiName: "Olá, {name},",
+    receivedSubject: "Jan está criando sua primeira versão",
+    received: `Você pediu que criássemos a primeira versão de "{company}". O que acontece agora:
+
+- Jan, que faz o {brand}, está na sua empresa como membro e pode ver e alterar o que há nela.
+- Jan cria seu site com o Claude. Você recebe um e-mail quando estiver pronto, em até {days} dias úteis. Ele só vai ao ar quando você disser.
+- Você já pode conectar sua própria IA: {site}/start
+
+Algo não pode faltar? Responda a este e-mail: Jan lê.
+
+Mudou de ideia? Clique em "Remove Jan": {site}/dashboard`,
+    readySubject: "Sua primeira versão está pronta",
+    ready: `A primeira versão de "{company}" está pronta. Veja aqui (entre na sua conta primeiro):
+{preview}
+
+Para alterar ou colocar no ar:
+- Conecte sua própria IA e peça a ela: {site}/start
+- Ou responda a este e-mail com o que você quer, e Jan faz.
+
+Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique em "Remove Jan": {site}/dashboard`
   }
 };
