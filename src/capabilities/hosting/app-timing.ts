@@ -27,7 +27,8 @@
 /** The wrapper's numbers (TIMING_HEADER), in this order. */
 const PARTS = 11;
 
-/** The runtime in a sandbox's id (apps.ts sandboxId). */
+/** The runtime in a sandbox's id (apps.ts sandboxId: company, app,
+ *  environment, content, plan, runtime, ...). */
 export const runtimeOf = (loaderId: string | null | undefined): string => loaderId?.split(":")[5] || "";
 /** Its wrapper knows TIMING_HEADER (r33 on); one before would hand it to the app. */
 export const tellsTime = (loaderId: string): boolean => Number(runtimeOf(loaderId).slice(1)) >= 33;
