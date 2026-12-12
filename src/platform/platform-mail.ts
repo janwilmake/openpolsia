@@ -8,6 +8,8 @@
 // First each sender's domain is onboarded: Cloudflare dashboard, Compute >
 // Email Service > Email Sending. It adds cf-bounce.<domain> (MX and SPF) and
 // cf-bounce._domainkey.<domain> (DKIM), and leaves what is there alone.
+// "Drop suppressed recipients" stays off there: on, Cloudflare says yes to a
+// mail it doesn't send, and Resend is never asked.
 //
 // Not through here: mail of companies and their apps (Cloudflare's Email
 // Sending is for transactional mail, and their bounces are theirs), notices
@@ -24,6 +26,10 @@ export interface PlatformMail {
   html?: string;
   replyTo?: string;
 }
+
+/** Cloudflare has this long to answer, then Resend sends it (twice, when
+ *  Cloudflare did take it: better than never) */
+export const CLOUDFLARE_MAIL = { timeoutMs: 10_000 };
 
 interface Bindings {
   PLATFORM_MAIL?: { send(mail: PlatformMail): Promise<{ messageId: string }> };
@@ -53,11 +59,15 @@ export async function sendPlatformMail(mail: PlatformMail, key: string | undefin
     return resend();
   }
   let sent = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await cloudflare.send(mail);
+    const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("no answer in time")), CLOUDFLARE_MAIL.timeoutMs)));
+    await Promise.race([cloudflare.send(mail), late]);
     sent = true;
   } catch (e) {
     console.log("platform email: Cloudflare refused, sent with Resend", String((e as { code?: string })?.code || e).slice(0, 120));
+  } finally {
+    clearTimeout(timer);
   }
   sent ||= await resend();
   if (sent && key) {

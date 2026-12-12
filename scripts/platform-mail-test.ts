@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { sendPlatformEmail } from "../src/capabilities/email/mail";
 import { sendOwnerEmail } from "../src/platform/owner-alert";
+import { CLOUDFLARE_MAIL } from "../src/platform/platform-mail";
 import { BRANDS } from "../src/platform/brand";
 
 let passed = 0;
@@ -85,6 +86,33 @@ await test("Cloudflare refuses (its daily limit, a suspended account, a domain n
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM daily_cap").get()!.n, 0, "free to try again");
   cloudflare.error = "";
   assert.equal(await sendPlatformEmail("re", mail, "k1"), true);
+});
+
+await test("Cloudflare never answers, or only after the time is up: Resend sends, once; the late answer changes nothing", async () => {
+  const ms = CLOUDFLARE_MAIL.timeoutMs;
+  assert.equal(ms, 10_000);
+  CLOUDFLARE_MAIL.timeoutMs = 30;
+  const late: ((e?: Error) => void)[] = [];
+  const unhandled: unknown[] = [];
+  const note = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", note);
+  try {
+    setup();
+    env.PLATFORM_MAIL = { send: (m: any) => (cloudflare.calls.push(m), new Promise((ok, no) => late.push((e) => (e ? no(e) : ok({ messageId: "cf" }))))) };
+    assert.equal(await sendPlatformEmail("re", mail, "k1"), true);
+    assert.deepEqual(counts(), [1, 1]);
+    assert.equal(await sendPlatformEmail("re", mail, "k1"), true);
+    assert.deepEqual(counts(), [1, 1], "the key went out");
+    await sendOwnerEmail({ ADMIN_EMAILS: "owner@x.example", RESEND_API_KEY: "re" }, "Alert", "<p>x</p>");
+    assert.deepEqual(counts(), [2, 2]);
+    late[0](new Error("too late"));
+    late[1]();
+    await new Promise((ok) => setTimeout(ok, 20));
+    assert.deepEqual([counts(), unhandled], [[2, 2], []]);
+  } finally {
+    CLOUDFLARE_MAIL.timeoutMs = ms;
+    process.off("unhandledRejection", note);
+  }
 });
 
 await test("the same key goes out once, whoever sent it, also past midnight; without a key each call sends; the key itself isn't stored", async () => {
