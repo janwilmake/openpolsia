@@ -95,7 +95,8 @@ export interface Env {
    *  the flat fee applies (fee.ts: feeFlatFrom); unset: when migration 0069 ran */
   FEE_FLAT_FROM?: string;
   /** "on": companies only their owner is in take payments through the
-   *  owner's own Stripe account (stripe-owner.ts); else off */
+   *  owner's own Stripe account (stripe-owner.ts); a list of company ids:
+   *  only those (sharedOn); else off */
   SHARED_STRIPE?: string;
   /** From when (ISO time, UTC) apps' usage above the included amount is
    *  billed at cost + 10% (usage.ts usageMarkupStart: from the first month

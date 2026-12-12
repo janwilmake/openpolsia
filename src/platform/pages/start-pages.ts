@@ -6,7 +6,8 @@
 // (no brandText here: a page can show the visitor's own line).
 import { brandText, type Brand } from "../brand";
 import { ONBOARDING_TEXT_MAX } from "../onboarding";
-import { fill, rich, stringsOf, type Lang, type Strings } from "../strings";
+import { GOOGLE_G, MICROSOFT_LOGO } from "../../mcp/pages/mcp-consent";
+import { DEFAULT_LANG, LANG_MENU_CSS, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import { ADD_TO_CLAUDE_URL } from "./account-pages";
 import { PLAN_STEPS, type StartBox, type StartPlan } from "../start-hooks";
 import { CLIENTS, type ClientGuide } from "./clients";
@@ -18,10 +19,22 @@ export interface StartView {
   /** The page's inline script runs with it (CSP) */
   nonce: string;
   phone: boolean;
+  /** This page's address: the language menu's links */
+  path: string;
   /** HTML under the button that gives the answer ("" without a draft site) */
   agree: string;
   /** The box under the line, or none */
   box?: StartBox | null;
+}
+
+/** The company of an answer given by someone who already had one. made: new
+ *  for it; else the one of theirs they named under "Grow my company" */
+export interface StartCompany {
+  id: string;
+  name: string;
+  slug: string;
+  made: boolean;
+  how: "idea" | "surprise" | "grow";
 }
 
 /** The big ones, in this order; the rest is under Other */
@@ -42,7 +55,7 @@ const STYLE = `
 html,body{background:var(--paper);color:var(--ink)}
 body{font:16px/1.5 var(--sans);-webkit-font-smoothing:antialiased;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 a{color:inherit;text-underline-offset:3px}
-header{padding:24px 28px 0}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:24px 28px 0}
 .brand{display:inline-flex;align-items:center;gap:10px;font:700 21px var(--serif);letter-spacing:-.3px;text-decoration:none}
 .brand .mark{width:26px;height:26px;flex:none}
 main{flex:1;width:100%;max-width:560px;margin:0 auto;padding:clamp(32px,9vh,96px) 20px 40px;position:relative;z-index:1}
@@ -71,6 +84,14 @@ label{display:block;color:var(--muted);font-size:15px;margin-bottom:8px}
 .or::before,.or::after{content:"";flex:1;height:1px;background:var(--rule)}
 .err{color:#a3261c;font-size:15px;margin-top:8px}
 @media (prefers-color-scheme:dark){.err{color:#ff9d92}}
+.idp{display:grid;gap:12px}
+.idp button{position:relative;display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;padding:0 52px;border-radius:999px;background:#fff;font:600 17px var(--sans);cursor:pointer}
+.idp button:hover{background:#f6f7f8}
+.idp button svg{position:absolute;left:20px;top:50%;width:22px;height:22px;transform:translateY(-50%)}
+.idp .google{border:1px solid #747775;color:#1f1f1f}
+.idp .microsoft{border:1px solid #8c8c8c;color:#5e5e5e}
+.mail .line{margin-top:14px}
+.who{color:var(--muted);margin:-14px 0 20px;overflow-wrap:anywhere}
 .tick{display:flex;gap:12px;align-items:flex-start;margin:16px 0 2px;padding:14px 16px;border:1px solid var(--rule);border-radius:14px;background:var(--card);color:inherit;cursor:pointer}
 .tick input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:var(--forest)}
 .tick strong{display:block}
@@ -123,13 +144,13 @@ const TREES = (() => {
   return `<svg class="trees" viewBox="0 0 1600 110" preserveAspectRatio="xMidYMax slice" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
 })();
 
-function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean; both?: boolean } = {}): string {
+function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean; both?: boolean; /** No language menu: the page isn't at an address of its own */ still?: boolean } = {}): string {
   return `<!doctype html>
-<html lang="${v.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light dark"><title>${esc(title)} · ${esc(v.brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${LOGOS_CSS}${STYLE}</style></head><body>
-<header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a></header>
+<style>${LOGOS_CSS}${STYLE}${LANG_MENU_CSS}</style></head><body>
+<header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a>${o.still ? "" : langMenu(v.lang, (l) => langHref(v.path, l))}</header>
 <main${o.wide ? ` class="wide${o.both ? " both" : ""}"` : ""}>
 ${body}
 </main>
@@ -147,7 +168,7 @@ export function choosePageHTML(v: StartView): string {
   return shell(v, s.start.choose, `<h1>${esc(s.start.choose)}</h1><ul class="opts">${opt("/start/new", s.start.chooseNew)}${opt("/start/grow", s.start.chooseGrow)}</ul>`);
 }
 
-type AnswerError = "empty" | "long";
+export type AnswerError = "empty" | "long" | "many";
 const line = (hint: string, text: string, error: string) =>
   `<label for="line">${esc(hint)}</label><input class="line" id="line" name="onboarding_text" maxlength="${ONBOARDING_TEXT_MAX}" autocomplete="off" autofocus value="${esc(text)}"${error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
     error ? `<p class="err" id="err" role="alert">${esc(error)}</p>` : ""
@@ -182,6 +203,45 @@ export function growPageHTML(v: StartView, text: string, error?: AnswerError): s
 <form method="post" action="/start/grow">${line(s.start.growHint, text, errorText(s, error))}${boxHTML(v.box)}
 <button class="btn full" name="onboarding" value="existing">${esc(s.start.next)}</button>${v.agree ? `<p class="agree">${v.agree}</p>` : ""}</form>
 ${back(s, "/start")}`
+  );
+}
+
+/** The sign-in page as a step (sign-in.ts): the same texts and fields as the
+ *  one for everyone (signInPageHTML), in this flow's look. No script: it has
+ *  the sign-in pages' headers. */
+export function signInStepHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { next: string; action: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; back?: string; note?: string }): string {
+  const s = stringsOf(v.lang).signIn;
+  const next = `<input type="hidden" name="next" value="${esc(o.next)}">`;
+  return shell(
+    { nonce: "", phone: false, agree: "", ...v },
+    s.title,
+    `<h1>${esc(s.title)}</h1>${o.signedInAs ? `<p class="who">${esc(fill(s.signedInAs, { email: o.signedInAs }))}</p>` : ""}
+<form method="post" action="${esc(o.action)}">${next}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${esc(s.google)}</span></button>${
+      o.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>${esc(s.microsoft)}</span></button>` : ""
+    }</div></form>
+<div class="or">${esc(s.or)}</div>
+<form method="post" action="${esc(o.action)}" class="mail">${next}<input class="line" type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${esc(s.emailLabel)}" value="${esc(o.email ?? "")}"${o.error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
+      o.error ? `<p class="err" id="err" role="alert">${esc(o.error)}</p>` : ""
+    }
+<button class="btn plain full" type="submit" name="via" value="email">${esc(s.send)}</button></form>${o.note ? `<p class="agree">${o.note}</p>` : ""}
+<p class="foot">${o.back ? `<a href="${esc(o.back)}">${esc(s.back)}</a>` : ""}<a href="/terms">${esc(s.terms)}</a><a href="/privacy">${esc(s.privacy)}</a></p>`
+  );
+}
+
+/** ... and its messages: check your email, sign in as, expired */
+export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { title: string; line: string; button?: { label: string; action: string; fields?: Record<string, string> } }): string {
+  const b = o.button;
+  return shell(
+    { nonce: "", phone: false, agree: "", ...v },
+    o.title,
+    `<h1>${esc(o.title)}</h1><p>${esc(o.line)}</p>${
+      b
+        ? `<form method="post" action="${esc(b.action)}">${Object.entries(b.fields ?? {})
+            .map(([k, x]) => `<input type="hidden" name="${esc(k)}" value="${esc(x)}">`)
+            .join("")}<button class="btn full" type="submit">${esc(b.label)}</button></form>`
+        : ""
+    }`,
+    { still: true }
   );
 }
 
@@ -227,7 +287,8 @@ ${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptS
   // The rest: what its guide copies (clients.ts, our own fixed text), with this flow's ref
   const ours = (t: string) => brandText(t, v.brand).replace(/(\/mcp\?ref=|%2Fmcp%3Fref%3D)[a-z0-9-]+/g, "$1start").replace("id=openpolsia", `id=${v.brand.id}`);
   const add = guide.add ? `<p><a class="btn" href="${ours(guide.add.href)}" target="_blank" rel="noopener" data-install>${esc(guide.add.label)}</a></p>` : "";
-  return `${add}<p>${ours(guide.connect.text)}</p>${guide.connect.box ? copyBox(s, ours(guide.connect.box), { install: !add }) : address}<p class="note"><a href="${guide.path}" target="_blank" rel="noopener">${esc(c.allSteps)}</a></p>`;
+  const english = v.lang === DEFAULT_LANG ? "" : p(c.english, "note");
+  return `${add}${english}<p lang="en">${ours(guide.connect.text)}</p>${guide.connect.box ? copyBox(s, ours(guide.connect.box), { install: !add }) : address}<p class="note"><a href="${guide.path}" target="_blank" rel="noopener">${esc(c.allSteps)}</a></p>`;
 }
 
 /** /start/connect/<ai>: its steps, then "Connected" by itself */
@@ -252,22 +313,26 @@ const planHTML = (s: Strings, plan: StartPlan | null) =>
 /** /start/done: connected; the first message, in the AI where a link can
  *  carry it. message: the draft's own (it can hold the company's name, so
  *  it is only copied, never put in a link). */
-export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; plan?: StartPlan | null; draft?: string }): string {
+export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; plan?: StartPlan | null; draft?: string; /** Their new company, or the one of theirs they named */ company?: StartCompany | null }): string {
   const s = stringsOf(v.lang);
   const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
   const own = fill(o.grow ? s.done.firstGrow : s.done.firstNew, vars);
-  const title = fill(s.done.title, vars);
+  const c = o.company ?? null;
+  // The company by name and slug: its name can be their own line, so this is
+  // copied too, never in a link
+  if (c && !o.message) o = { ...o, message: fill(c.how === "grow" ? s.done.growThis : c.how === "surprise" ? s.done.newSurprise : s.done.newIdea, { ...vars, company: c.how === "surprise" ? c.slug : `"${c.name}" (${c.slug})` }) };
+  const title = c?.made ? s.done.ready : fill(s.done.title, vars);
   const open = o.guide?.ref === "claude" ? `https://claude.ai/new${o.message ? "" : `?q=${encodeURIComponent(own)}`}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
   const note = o.guide?.ref === "claude" ? s.done.claudeNote : o.guide?.ref === "chatgpt" ? s.done.chatgptNote : "";
   const plan = planHTML(s, o.plan ?? null);
   return shell(
     v,
     title,
-    `<span class="ok">${icon("check")}</span><h1>${esc(title)}</h1>
-<p>${esc(s.done.paste)}</p>${copyBox(s, o.message ?? own, { say: true })}
+    `<span class="ok">${icon("check")}</span><h1>${esc(title)}</h1>${c ? `<p class="who">${esc(c.name)}</p>` : ""}
+<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
 ${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
-<p class="foot"><a href="/dashboard">${esc(s.done.dashboard)}</a></p>`,
+<p class="foot"><a href="/dashboard${c ? `/${esc(c.id)}` : ""}">${esc(s.done.dashboard)}</a>${c ? `<a href="/start/ai">${esc(s.connect.another)}</a>` : ""}</p>`,
     { script: copyScript(s), wide: !!o.draft, both: !!plan }
   );
 }

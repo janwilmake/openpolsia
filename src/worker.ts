@@ -116,11 +116,12 @@ import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
-import { landingHTML } from "./platform/pages/landing";
-import { START_PATH, countLanding, dropStartAnswer, handleStart } from "./platform/start-flow";
+import { landingServer } from "./platform/pages/landing";
+import { landingLangOf, langSwitch } from "./platform/strings";
+import { START_PATH, countLanding, dropStartAnswer, handleStart, landingLang } from "./platform/start-flow";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
-/** The landing page with its shared parts (pages/landing.ts), once */
-const LANDING_HTML = landingHTML(mcpPageHTML);
+/** The landing page with its shared parts, per language (pages/landing.ts) */
+const landingPage = landingServer(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
@@ -1026,8 +1027,16 @@ const worker = {
 
     // --- Static pages ("/" is the landing page, also at /mcp for browsers:
     // mcp.ts) ---
+    // The landing page: English at /, each language at its own address
+    // (strings/index.ts). A first visit remembers where it came from.
+    if (landingLangOf(url.pathname)) {
+      const lang = landingLang(request, url);
+      const switched = langSwitch(request, url);
+      if (switched) return switched;
+      countLanding(request, env, ctx, url, lang);
+      return withFirstTouch(request, url, landingPage(request, url, lang));
+    }
     const staticPages: Record<string, string> = {
-      "/": LANDING_HTML,
       // From a scheduled version's date, its text (terms-versions.ts)
       "/terms": legalPageAt("terms"),
       "/privacy": legalPageAt("privacy"),
@@ -1046,7 +1055,6 @@ const worker = {
     };
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
-      if (url.pathname === "/") countLanding(request, env, ctx, url);
       // A first visit remembers where it came from (signup-source.ts)
       // In the host's brand (brand.ts: Firmkit on firmkit.ai); static
       // pages, nothing from the request in them

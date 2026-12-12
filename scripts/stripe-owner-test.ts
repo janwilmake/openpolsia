@@ -250,6 +250,40 @@ await test("off: nothing of it shows or works; a company without an account is t
   assert.match((await w.write("c1", "/v1/payment_links", link(1000))).error, /aren't set up/, 'only "on" is on');
 });
 
+await test("on for a list of companies: only those; another company of the same founder, and one whose id is only part of a listed one, are as with the switch off", async () => {
+  const w = await world();
+  w.env.SHARED_STRIPE = " c1, c0,";
+  await w.owner();
+  const shape = (id: string) => Object.keys((stripeTools({ sql: w.doOf(id).sql, env: w.env, companyId: id, slug: () => id }) as any).setupPayments.inputSchema.shape);
+  const l = await made(w, "c1");
+  assert.ok(shape("c1").includes("seller"));
+  // c2: the same founder, only them in it, and the founder's account exists
+  const before = w.calls.length;
+  assert.deepEqual(shape("c2"), ["country", "for"]);
+  assert.match((await w.write("c2", "/v1/payment_links", link(1000))).error, /Live payments aren't set up/);
+  assert.equal((await w.status("c2")).paymentLinksOnFoundersAccount, undefined);
+  assert.ok((await w.setup("c2", {})).cardId, "its own verification, as before");
+  // Sharing put in by hand still makes no link there
+  w.main.exec(`INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at) VALUES ('c2', 'acct_owner', 'u1', 'x')`);
+  assert.ok("error" in (await createSharedLink(w.env, { companyId: "c2", ref: "r2", form: new URLSearchParams({ "line_items[0][price_data][currency]": "eur", "line_items[0][price_data][unit_amount]": "1000", "line_items[0][price_data][product_data][name]": "X" }).toString() })));
+  assert.equal(w.calls.slice(before).filter((c: any) => c.method === "POST").length, 0, "nothing made at Stripe");
+  for (const v of ["c11", "xc1", "c", "true", ",", " "]) {
+    w.env.SHARED_STRIPE = v;
+    assert.match((await w.write("c1", "/v1/payment_links", link(1000))).error, /aren't set up/, JSON.stringify(v));
+  }
+  // Off the list: its link still counts and can be switched off
+  assert.equal(await w.event("charge.succeeded", charge(l, "ch_1")), 200);
+  assert.equal(w.q("SELECT company_id FROM stripe_charge")[0].company_id, "c1");
+});
+
+await test("the founder's account can't be made from a company that isn't on the list", async () => {
+  const w = await world();
+  w.env.SHARED_STRIPE = "c1";
+  assert.deepEqual(await makeOwnerAccount(w.env, { companyId: "c0", userId: "u1", seller: "Ada Holding B.V.", supportEmail: "ada@owner.example" }), { error: "This isn't available yet." });
+  assert.equal(w.calls.length, 0);
+  assert.equal(w.q("SELECT * FROM stripe_owner_account").length, 0);
+});
+
 await test("switched off again: what runs goes on (events counted, links read and switched off), nothing new", async () => {
   const w = await world();
   await w.owner();
