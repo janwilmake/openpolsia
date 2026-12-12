@@ -62,7 +62,23 @@ export const DIAGRAM_CSS = `
 .legend .cf{background:var(--d-cf);border-color:var(--d-cf-s)}
 .legend .fk{background:var(--d-fk);border-color:var(--d-fk-s)}
 .legend .app{background:var(--d-app);border-color:var(--d-app-s)}
-@media (max-width:680px){.fig-scroll{padding:12px 10px;border-radius:14px}.fig{margin:26px -6px 24px}}
+.car{margin:30px 0}
+.car-nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.car-nav[hidden]{display:none}
+.car-nav button{font:600 13.5px var(--sans);color:var(--muted);background:none;border:1px solid var(--rule);border-radius:99px;padding:7px 14px;cursor:pointer}
+.car-nav button:hover{color:var(--ink)}
+.car-nav button[aria-current=true]{background:var(--d-fk);border-color:var(--d-fk-s);color:var(--ink)}
+.car-track{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none;border-radius:18px}
+.car-track::-webkit-scrollbar{display:none}
+.car-track:focus-visible{outline:2px solid var(--d-fk-s);outline-offset:3px}
+.slide{flex:0 0 100%;box-sizing:border-box;scroll-snap-align:start;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;align-items:center;border:1px solid var(--rule);border-radius:18px;background:var(--card);padding:22px}
+.slide .dg{min-width:0}
+.slide .dg text{font-size:14px}
+.slide .dg .t-s{font-size:13px}
+.slide .dg .t-m{font-size:12.5px}
+.slide b{display:block;font:700 22px/1.2 var(--serif);letter-spacing:-.01em}
+.post .slide p{margin-top:10px;font-size:15.5px;line-height:1.55}
+@media (max-width:680px){.fig-scroll{padding:12px 10px;border-radius:14px}.fig{margin:26px -6px 24px}.car{margin:24px -6px}.slide{flex-basis:94%;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start;padding:14px}}
 `;
 
 // ---------- The kit ----------
@@ -739,8 +755,151 @@ function slowStart(): string {
   );
 }
 
+// ---------- The carousel: what is built from a Durable Object ----------
+
+/** A small table drawn in an object: a header and rows of text at the
+ *  columns' x; the rows in `on` are marked */
+function rows(x: number, y: number, w: number, cols: number[], head: string[], list: string[][], on: number[] = []): string {
+  const h = 26;
+  const out = [`<rect class="b b-n" x="${x}" y="${y}" width="${w}" height="${h * (list.length + 1)}" rx="8"/>`];
+  list.forEach((_, k) => {
+    const ry = y + h * (k + 1);
+    if (on.includes(k)) out.push(`<rect class="b-app" style="stroke:none" x="${x + 1}" y="${ry + 1}" width="${w - 2}" height="${h - 2}"/>`);
+    out.push(`<line class="grid" x1="${x}" y1="${ry}" x2="${x + w}" y2="${ry}"/>`);
+  });
+  [head, ...list].forEach((r, k) => r.forEach((c, n) => out.push(txt(x + cols[n], y + h * k + 18, c, k ? "t-m" : "t-k", "start"))));
+  return out.join("");
+}
+
+/** The primitives on Durable Objects, one slide each: name, title, text
+ *  (HTML of ours) and drawing. Sources: app-host.ts; app-runtime.ts (KV,
+ *  D1, queues); app-crons.ts and app-cron-runner.ts; research/queues.md for
+ *  the queue's rate. */
+function objectSlides(): { name: string; title: string; text: string[]; svg: string }[] {
+  const W = 400;
+  const H = 286;
+  const draw = (key: string, title: string, desc: string, f: (id: string) => string[]) => svg(`dg-obj-${key}`, W, H, title, desc, f(`dg-obj-${key}`).join(""));
+  return [
+    {
+      name: "App",
+      title: "An object in an object",
+      text: ["The app thinks it’s an ordinary Durable Object. Ours sits around it, counts what it uses and swaps the code on a deploy.", "A facet can’t set an alarm, so ours sets it and passes it on."],
+      svg: draw("app", "An app's database", "A visitor reaches our Durable Object, the AppHost. Inside it is one facet: the app's own class with its own SQLite, memory and WebSockets. The AppHost has the alarm and the meter. The facet asks it to set an alarm, and it calls the facet when the alarm fires.", (id) => [
+        box(2, 92, 82, 46, "n", ["Visitor"]),
+        box(112, 6, 284, 274, "fk", [], { rx: 14 }),
+        txt(130, 32, "AppHost", "t-h", "start"),
+        txt(130, 50, "our Durable Object", "t-s", "start"),
+        box(130, 66, 248, 98, "app", ["Facet: the app’s own class", "its own SQLite", "memory and WebSockets"]),
+        arrow(id, [[84, 115], [128, 115]]),
+        box(130, 212, 116, 52, "n", ["Alarm"]),
+        box(262, 212, 116, 52, "n", ["Meter"]),
+        arrow(id, [[172, 164], [172, 210]]),
+        arrow(id, [[204, 212], [204, 166]], { dash: true }),
+        txt(164, 192, "set", "t-s", "end"),
+        txt(212, 192, "ring", "t-s", "start"),
+        arrow(id, [[320, 164], [320, 210]])
+      ])
+    },
+    {
+      name: "KV",
+      title: "KV is a table",
+      text: ["One object per namespace, one row per key. Listing a prefix reads one range of rows, and expiry is a column.", "You always read your own last write. The price: every read goes to that one place."],
+      svg: draw("kv", "KV is a table", "The app calls env.KV.list with the prefix user:. One Durable Object per namespace has a table with the columns key, value and expires. The three rows whose key starts with user: lie next to each other and are the answer.", (id) => [
+        box(60, 4, 280, 40, "app", ["env.KV.list({ prefix: \"user:\" })"], { first: "t-m" }),
+        arrow(id, [[200, 44], [200, 72]]),
+        box(4, 74, 392, 206, "fk", [], { rx: 14 }),
+        txt(22, 100, "One object per namespace", "t-b", "start"),
+        rows(22, 114, 356, [14, 130, 258], ["key", "value", "expires"], [["session:9f", "{…}", "in 1 hour"], ["user:1", "{…}", ""], ["user:2", "{…}", ""], ["user:3", "{…}", ""], ["zip:1017", "{…}", "tomorrow"]], [1, 2, 3])
+      ])
+    },
+    {
+      name: "D1",
+      title: "D1 is SQLite with manners",
+      text: ["An object already has SQLite. We put D1’s own API in front, so your code doesn’t notice.", "A test runs the same statements on ours and on Cloudflare’s local D1, and wants the same answers, errors included."],
+      svg: draw("d1", "D1 on one object's SQLite", "The app calls env.DB.prepare and batch as it would with D1. One Durable Object per database takes the call through D1's API, rebuilt by us, and runs it on the object's own SQLite. One test compares it with Cloudflare's local D1.", (id) => [
+        box(60, 4, 280, 40, "app", ["env.DB.prepare(sql).bind(…).all()"], { first: "t-m" }),
+        arrow(id, [[200, 44], [200, 72]]),
+        box(4, 74, 392, 144, "fk", [], { rx: 14 }),
+        txt(22, 100, "One object per database", "t-b", "start"),
+        box(22, 118, 160, 78, "n", ["D1’s API", "prepare, batch,", "the same errors"]),
+        arrow(id, [[182, 157], [216, 157]]),
+        box(218, 118, 160, 78, "n", ["SQLite", "the object’s own"]),
+        txt(200, 256, "same test, same answers: ours and Cloudflare’s", "t-s")
+      ])
+    },
+    {
+      name: "Queue",
+      title: "A queue is a table and an alarm",
+      text: ["The alarm notes what it’s about to deliver, then delivers. If it crashes halfway, that counts as a failed try, not a lost message.", "One object delivered about 2,000 messages a second in our test, 100 at a time. A busy queue spreads over up to 32."],
+      svg: draw("queue", "A queue is a table and an alarm", "The app sends messages to a Durable Object, which stores each as a row with the time it may go out and its tries. The object's alarm goes off, writes down the batch it is about to deliver, and calls the app's queue handler. A message that fails goes back into the table with one more try.", (id) => [
+        box(4, 4, 150, 40, "app", ["env.JOBS.send()"], { first: "t-m" }),
+        arrow(id, [[79, 44], [79, 72]]),
+        box(4, 74, 392, 138, "fk", [], { rx: 14 }),
+        rows(18, 90, 214, [12, 92, 158], ["job", "when", "tries"], [["resize 41", "now", "0"], ["resize 42", "now", "0"], ["mail 7", "in 30 s", "1"]], [0, 1]),
+        box(276, 90, 106, 104, "n", ["Alarm", "1. note it", "2. deliver"]),
+        arrow(id, [[232, 142], [274, 142]]),
+        arrow(id, [[329, 212], [329, 238]]),
+        box(258, 240, 138, 40, "app", ["queue(batch)"], { first: "t-m" }),
+        arrow(id, [[258, 260], [125, 260], [125, 214]], { dash: true }),
+        txt(190, 252, "failed: try again", "t-s")
+      ])
+    },
+    {
+      name: "Cron",
+      title: "A cron is an alarm clock",
+      text: ["The company’s alarm only hands out work. Each run gets an object of its own.", "So a job can take 15 minutes while the others start on time."],
+      svg: draw("cron", "A cron is an alarm and a runner", "The company's Durable Object has one alarm, set for the earliest job. When it goes off it hands each due job to a runner, a Durable Object of its own, which calls the app's scheduled handler for at most 15 minutes and reports back.", (id) => [
+        box(4, 66, 120, 150, "fk", ["The company", "its one alarm is", "set for the", "next job"], { rx: 14 }),
+        ...["newsletter", "backup", "cleanup"].flatMap((n, k) => {
+          const y = 10 + k * 94;
+          return [arrow(id, [[124, 141], [146, 141], [146, y + 37], [166, y + 37]]), box(168, y, 100, 74, "fk", ["Runner", n]), arrow(id, [[268, y + 37], [292, y + 37]]), box(294, y + 16, 104, 42, "app", ["scheduled()"], { first: "t-m" })];
+        })
+      ])
+    },
+    {
+      name: "Company",
+      title: "Even the company is one",
+      text: ["Its apps, documents, email and tasks live together in one object.", "The mail limit is one line of SQL. Nothing else runs in between, so two emails can’t both take the last place."],
+      svg: draw("company", "A company is one Durable Object", "One Durable Object per company holds its apps and versions, documents, email, tasks, usage and trash. It makes a small record of each live app. Copies of that record are kept on the servers near visitors, so a visit doesn't go through the company's object.", (id) => [
+        box(4, 4, 392, 138, "fk", [], { rx: 14 }),
+        txt(22, 32, "One object per company", "t-b", "start"),
+        ...["apps", "documents", "email", "tasks", "usage", "trash"].map((n, k) => box(22 + (k % 3) * 122, 46 + Math.floor(k / 3) * 44, 112, 36, "n", [n], { first: "" })),
+        arrow(id, [[200, 142], [200, 178]]),
+        txt(210, 166, "what’s live now", "t-s", "start"),
+        box(60, 180, 280, 40, "fk", ["Copies on servers near visitors"]),
+        ...[110, 200, 290].map((x) => arrow(id, [[x, 250], [x, 222]])),
+        txt(200, 272, "visitors", "t-s")
+      ])
+    }
+  ];
+}
+
+function objects(): string {
+  const list = objectSlides();
+  const nav = list.map((s, k) => `<button type="button"${k ? "" : ' aria-current="true"'}>${s.name}</button>`).join("");
+  const slides = list.map((s) => `<div class="slide" role="group" aria-label="${s.name}">${s.svg}<div><b>${s.title}</b>${s.text.map((t) => `<p>${t}</p>`).join("")}</div></div>`).join("");
+  return `<div class="car" role="region" aria-label="What we built from Durable Objects"><div class="car-nav" hidden>${nav}</div><div class="car-track" tabindex="0">${slides}</div></div>`;
+}
+
+/** The carousel's buttons, for a page that has one. Without it the slides
+ *  still swipe and scroll. */
+export const CAROUSEL_JS = `document.querySelectorAll(".car").forEach(function (c) {
+  var nav = c.querySelector(".car-nav"), track = c.querySelector(".car-track"), slides = track.children, buttons = nav.children;
+  var calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  nav.hidden = false;
+  for (var i = 0; i < buttons.length; i++) (function (k) {
+    buttons[k].addEventListener("click", function () { track.scrollTo({ left: slides[k].offsetLeft - slides[0].offsetLeft, behavior: calm ? "auto" : "smooth" }); });
+  })(i);
+  track.addEventListener("scroll", function () {
+    var at = Math.round(track.scrollLeft / (slides[1].offsetLeft - slides[0].offsetLeft));
+    if (track.scrollLeft + track.clientWidth >= track.scrollWidth - 4) at = slides.length - 1;
+    for (var k = 0; k < buttons.length; k++) buttons[k].setAttribute("aria-current", String(k === at));
+  }, { passive: true });
+});`;
+
 const DIAGRAMS: Record<string, () => string> = {
   "do-table": doTable,
+  "objects": objects,
   "domain-sequence": domainSequence,
   "domain-routing": domainRouting,
   "same-engine": sameEngine,

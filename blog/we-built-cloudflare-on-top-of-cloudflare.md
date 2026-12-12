@@ -55,15 +55,31 @@ Worse, an object can run only ten of these sandboxes at a time. The eleventh bus
 
 So now the server that gets your visit runs the app right there. Objects are only for data.
 
-## A table and an alarm
+## Everything is a Durable Object
 
-Apps expect more than a database. They want KV, queues and scheduled jobs. We kept building those from the same piece, a Durable Object:
+This is the part I love. A Durable Object is a tiny server with a name, its own SQLite database and one alarm. Only one copy of it runs, so there's nothing to lock. Asleep, it costs almost nothing.
 
-- **KV** is a table with a row per key.
-- **A queue** is a table and an alarm that delivers.
-- **A cron** is an alarm that starts a runner.
+I've been making [little tools for them](https://itscooldo.com) since last year. The great revelation: so much of a cloud is one of these in disguise. A queue is a table and an alarm. KV is just the table.
+
+**Facets are the real game changer.** A facet is an object inside your object, running somebody else's code, with a database of its own:
+
+```ts
+// The object around an app, trimmed
+const worker = LOADER.get(version, () => appCode);
+if (running !== version) facets.abort("obj", new Error("New version"));
+// New code, same database
+return facets.get("obj", () => ({ class: worker.getDurableObjectClass("App") }));
+```
+
+So I'm the landlord and the app is the tenant. I can meter it, stop it or give it new code, and its data stays. It can only reach what I hand it.
+
+Here's what we built that way:
+
+{{diagram:objects}}
 
 So most existing Worker repos deploy as they are.
+
+Not everything fits in an object. Files are in R2, and the network and the sandboxes are Cloudflare's. And a few things need one list of everybody, like accounts and domains. Remember that list. It comes back.
 
 ## As fast as the real thing
 

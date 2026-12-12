@@ -12,7 +12,7 @@
 import { page, esc } from "./site-kit";
 import { FOOTER } from "./guides";
 import { renderMarkdown, type Rendered } from "./blog-md";
-import { diagram, DIAGRAM_CSS } from "./blog-diagrams";
+import { CAROUSEL_JS, diagram, DIAGRAM_CSS } from "./blog-diagrams";
 import { POSTS, type Post } from "./blog-posts";
 
 /** Where the posts' canonical addresses are */
@@ -211,7 +211,7 @@ export function blogPostHtml(slug: string): string | null {
 ${r.html}
   <div class="post-end"><a href="/blog">← All posts</a><a href="/blog/feed.xml">Atom feed</a></div>
   </article></div>
-</div>`;
+</div>${r.html.includes('class="car"') ? `\n<script>${CAROUSEL_JS}</script>` : ""}`;
   const ld = {
     "@type": "BlogPosting",
     headline: p.meta.title,
