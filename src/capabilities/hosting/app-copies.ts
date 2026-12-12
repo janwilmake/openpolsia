@@ -21,6 +21,7 @@
 // centre, under the same key, for live apps only. The visit's record is
 // checked first as always (which version, disabled, gone), so nothing asks
 // for a file that is no longer to be seen; what is left goes after cacheS.
+// There too: which company an address was last (hintOf, host-near.ts).
 // Whatever goes wrong here, the caller asks the company's object, as without
 // copies.
 
@@ -134,22 +135,40 @@ async function read<T extends string | ArrayBuffer>(kv: KVNamespace, key: string
 
 const FILE_CACHE = "app-files-v1";
 const cacheUrl = (key: string) => `https://app-files.openpolsia.com/${key}`;
+const cacheHere = () => typeof caches !== "undefined";
+/** (async: also what it throws at once is only a miss) */
+const here = async () => caches.open(FILE_CACHE);
+const fromCache = (key: string): Promise<string | undefined> => within(here().then(async (c) => (await c.match(cacheUrl(key)))?.text()), COPY_LIMITS.cacheMs).catch(() => undefined);
+const toCache = (key: string, content: string) =>
+  quietly("not cached", here().then((c) => c.put(cacheUrl(key), new Response(content, { headers: { "Cache-Control": `public, max-age=${COPY_LIMITS.cacheS}` } }))));
 
 /** One file of a version: from this data centre's cache (live apps), its
  *  copy, or from the company's object (far), and then kept nearer. */
 export async function nearFile(env: Env, appEnv: AppEnv | undefined, companyId: string, filesId: string, path: string, far: () => Promise<string | null>, hold?: Hold): Promise<string | null> {
   const key = await fileKey(companyId, filesId, path);
-  const here = appEnv === "production" && typeof caches !== "undefined" ? () => caches.open(FILE_CACHE) : null;
-  if (here) {
-    const hit = await within(here().then(async (c) => (await c.match(cacheUrl(key)))?.text()), COPY_LIMITS.cacheMs).catch(() => undefined);
-    if (hit !== undefined) return hit;
-  }
+  const live = appEnv === "production" && cacheHere();
+  const hit = live ? await fromCache(key) : undefined;
+  if (hit !== undefined) return hit;
   const content = await copiedFile(env, key, far, hold);
-  if (here && content !== null) {
-    const keep = new Response(content, { headers: { "Cache-Control": `public, max-age=${COPY_LIMITS.cacheS}` } });
-    hold?.(quietly("file not cached", here().then((c) => c.put(cacheUrl(key), keep))));
-  }
+  if (live && content !== null) hold?.(toCache(key, content));
   return content;
+}
+
+/** The company an address (a slug or an own domain) was last: only whom to
+ *  ask first, never an answer. From this data centre's cache, else KV (not
+ *  renewed there: D1's next answer writes it again). */
+export async function hintOf(env: Env, address: string, hold: Hold): Promise<string | null> {
+  const key = `h/${address}`;
+  const hit = cacheHere() ? await fromCache(key) : undefined;
+  if (hit !== undefined) return hit;
+  const copy = env.APP_COPIES ? await read<string>(env.APP_COPIES, key, "text") : null;
+  if (copy !== null && cacheHere()) hold(toCache(key, copy));
+  return copy;
+}
+
+export async function keepHint(env: Env, address: string, companyId: string): Promise<void> {
+  const key = `h/${address}`;
+  await Promise.all([cacheHere() ? toCache(key, companyId) : null, env.APP_COPIES ? quietly("hint not kept", put(env.APP_COPIES, key, companyId)) : null]);
 }
 
 async function copiedFile(env: Env, key: string, far: () => Promise<string | null>, hold?: Hold): Promise<string | null> {

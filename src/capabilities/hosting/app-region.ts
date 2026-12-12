@@ -29,6 +29,11 @@
 // long after the push; the tools wait for the push (told) and say so when a
 // region didn't confirm it.
 //
+// It also has the company's addresses (host-near.ts): read from D1 itself in
+// the background as visits come by, in memory only, and used for hostsMs
+// after that read, as long as an isolate keeps an address. So nobody has to
+// tell it of a change, and none can get lost.
+//
 // Turned off for a company, its regions are told to forget at its next
 // change, so nothing old is there when it is turned on again.
 
@@ -39,6 +44,7 @@ import type { Env } from "../../platform/types";
 import { codeId, dropCode, dropCopies, nearCode, nearFile, nearOn, within, writeCode, writeFiles, type BuiltCode } from "./app-copies";
 import type { EdgeControl } from "./app-edge";
 import type { AppEnv, AppRecord, EdgeReport, RecordVersion, SandboxCode } from "./app-serve";
+import { companyHosts, listedFacts, type AskHost, type CompanyHosts, type HostFacts } from "./host-lookup";
 import type { StaticSignup } from "./static-signups";
 
 declare module "../../platform/types" {
@@ -68,7 +74,11 @@ export const REGION_LIMITS = {
    *  isolate that still had the old record could write it back */
   codeLateMs: 600_000,
   /** The code's new copy comes before the push, if it takes no longer */
-  copyMs: 800
+  copyMs: 800,
+  /** The company's addresses are used this long after they were read (not
+   *  longer than EDGE_LIMITS.hostMs), and read again after hostsReadMs */
+  hostsMs: 10_000,
+  hostsReadMs: 5_000
 };
 
 /** n: for companies with APP_NEAR; not in the stamp. */
@@ -90,6 +100,7 @@ export interface RegionDoor {
   ask(companyId: string, region: string, app: string, env: AppEnv, known?: string): Promise<RegionAnswer | null>;
   push(rec: NearRecord): Promise<void>;
   forget(): Promise<void>;
+  host(companyId: string, ...of: Parameters<AskHost>): Promise<HostFacts | null>;
 }
 
 /** Says no to visitors, and can end without a push (a new day or month). */
@@ -122,7 +133,7 @@ export function regionOf(cf: unknown): DurableObjectLocationHint {
   return c.country && EASTERN_EUROPE.has(c.country) ? "eeur" : "weur";
 }
 
-function regionStub(env: Env, companyId: string, region: string): RegionDoor {
+export function regionStub(env: Env, companyId: string, region: string): RegionDoor {
   const ns = env.APP_REGION!;
   // The hint counts for the first get only: that is when it is made
   return ns.get(ns.idFromName(`${companyId}:${region}`), { locationHint: region as DurableObjectLocationHint }) as unknown as RegionDoor;
@@ -204,6 +215,8 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
   private recs = new Map<string, Held>();
   private checks = new OneAtATime<void>(30_000);
   private cleanup = false;
+  private hosts: { got: CompanyHosts; at: number } | null = null;
+  private hostsAsked = -Infinity;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -213,6 +226,7 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
   /** The record of an app environment; null: none it may serve, the isolate
    *  asks the company DO itself (and this region does for the next one). */
   async ask(companyId: string, region: string, app: string, env: AppEnv, known?: string): Promise<RegionAnswer | null> {
+    this.readHosts(companyId);
     const key = recKey(app, env);
     const held = await this.held(key);
     const age = held ? Date.now() - held.at : Infinity;
@@ -225,6 +239,26 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
     return { rec: rec.stamp === known ? null : rec, stamp: rec.stamp, n: rec.n };
   }
 
+  /** What D1 said in the last hostsMs about an address of this company;
+   *  null: ask D1. */
+  async host(companyId: string, ...[by, value]: Parameters<AskHost>): Promise<HostFacts | null> {
+    this.readHosts(companyId);
+    return this.hosts && Date.now() - this.hosts.at < REGION_LIMITS.hostsMs ? listedFacts(this.hosts.got, by, value) : null;
+  }
+
+  /** In the background, one read per hostsReadMs, also when it fails. Its
+   *  age counts from before the read. */
+  private readHosts(companyId: string) {
+    const at = Date.now();
+    if (at - this.hostsAsked < REGION_LIMITS.hostsReadMs) return;
+    this.hostsAsked = at;
+    const read = async () => {
+      const got = await companyHosts(this.env.DB, companyId);
+      if (!this.hosts || this.hosts.at < at) this.hosts = { got, at };
+    };
+    this.ctx.waitUntil(read().catch((e) => console.error("app region: addresses not read", String(e).slice(0, 200))));
+  }
+
   /** The company DO: this record changed. Stored before it is confirmed. */
   async push(rec: NearRecord): Promise<void> {
     await this.take(recKey(rec.app, rec.env), rec);
@@ -233,6 +267,7 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
   /** The company is gone, or APP_NEAR is off for it. */
   async forget(): Promise<void> {
     this.recs.clear();
+    this.hosts = null;
     this.cleanup = false;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
