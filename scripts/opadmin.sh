@@ -138,7 +138,7 @@ case "${1:-}" in
     done
     echo "$companies companies, $failed not reached"
     # A company not reached may still use a runtime: nothing is retirable then
-    echo "$kept" | jq -r --argjson t "$total" --argjson f "$failed" '.kept[] as $k | "  \($k)  \($t[$k] // 0) versions" + (if $f == 0 and ($t[$k] // 0) == 0 and $k != .current and $k != .baseline then "  (can be retired)" else "" end)'
+    echo "$kept" | jq -r --argjson t "$total" --argjson f "$failed" '.kept[] as $k | "  \($k)  \($t[$k] // 0) versions" + (if $f == 0 and ($t[$k] // 0) == 0 and $k != .current then "  (can be retired)" else "" end)'
     [ "$failed" = 0 ] || echo "Not every company was reached: run it again before retiring a runtime."
     [ "$moved" = '{}' ] || echo "moved to the current runtime: $moved" ;;
   runtime-upgrade)

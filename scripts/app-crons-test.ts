@@ -199,13 +199,27 @@ export class App extends DurableObject {
 `;
 const settings = (crons: { name: string; schedule: string }[], secrets: string[] = []) => JSON.stringify({ secrets, crons });
 
-/** The time limits hold on every runtime an app may be on: r18 ignores
- *  the deadline the runner sends (the runner stops the run itself), r19 on
- *  stop it inside the wrapper too. */
-const CRON_TEST_RUNTIMES = ["r18", RUNTIMES.current];
+/** The time limits hold whatever the wrapper does: the current runtime
+ *  stops a run at the deadline the runner sends; DEAF ignores it, so the
+ *  runner stops the run itself. */
+const DEAF = "rDeaf";
+const DEADLINE = "const limit = Number(body.timeoutMs) > 0 ? Number(body.timeoutMs) : 0;";
+const kept = RUNTIMES.builds[RUNTIMES.current];
+const CRON_BUILDS = {
+  ...RUNTIMES.builds,
+  [DEAF]: {
+    ...kept,
+    wrapperSource: (o: Parameters<typeof kept.wrapperSource>[0]) => {
+      const js = kept.wrapperSource(o);
+      assert.ok(js.includes(DEADLINE), "the wrapper reads the deadline as DEAF expects");
+      return js.replace(DEADLINE, "const limit = 0;");
+    }
+  }
+};
+const CRON_TEST_RUNTIMES = [DEAF, RUNTIMES.current];
 
 async function setup(opts: { index?: string; crons?: { name: string; schedule: string }[]; live?: boolean; secrets?: string[]; runtime?: string; file?: string; extra?: Record<string, unknown> } = {}) {
-  const c = fakeCompany(opts.runtime ? { runtimes: { ...RUNTIMES, current: opts.runtime } } : {});
+  const c = fakeCompany(opts.runtime ? { runtimes: { ...RUNTIMES, builds: CRON_BUILDS, current: opts.runtime } } : {});
   let cronChanges = 0;
   (c.apps as any).o.onCronsChanged = () => cronChanges++;
   if (opts.secrets) for (const n of opts.secrets) await saveSecret(c.sql, "test-auth-secret", "c1", { name: n, value: "secret-value-" + n.toLowerCase() + "-123456" });
@@ -751,8 +765,8 @@ for (const rt of CRON_TEST_RUNTIMES)
     assert.equal(out.ok, false);
     assert.match(String(out.error), /Stopped after 0\.05 seconds \(the limit of one cron run\)/);
     assert.equal(c.facets.aborted.length, abortedBefore, "no facet to abort");
-    // On r18 the wrapper ignores the deadline: the runner aborted the call
-    if (rt === "r18") assert.ok(c.loaderAborted.length >= 1, "the sandbox call was aborted");
+    // This wrapper ignores the deadline: the runner aborted the call
+    if (rt === DEAF) assert.ok(c.loaderAborted.length >= 1, "the sandbox call was aborted");
     assert.equal(c.runs()[0].ok, 0);
     assert.match(c.lastError().last_error, /cron slow: Stopped after 0\.05 seconds/);
     // Nothing holds the cron: three more start (and are stopped) at once
@@ -879,7 +893,7 @@ for (const rt of CRON_TEST_RUNTIMES)
     assert.equal(c.runs().length, 1);
     assert.match(c.runs()[0].error, /runner restarted/);
     // The slot is free: the next run goes (stopped by the wrapper at its
-    // deadline, or by the runner a grace later on a runtime that ignores it)
+    // deadline, or by the runner a grace later when that ignores it)
     c.apps.cronAnswerMs = 5000;
     const next = await c.apps.runCronNow({ app: "news", name: "hang", env: "production" });
     assert.equal(next.ok, false);

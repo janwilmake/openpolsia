@@ -61,13 +61,14 @@
 // index.ts) next to the new runtime with the fix; its versions run on the
 // current runtime from that deploy on (a log line per company as they move).
 //
-// Retire a runtime when no version uses it any more (`scripts/opadmin.sh
-// runtimes` counts versions in every company; old versions are pruned, so
-// upgrade the stragglers with opadmin.sh runtime-upgrade), then `npm run
-// runtime:freeze -- --retire rNN`. A version whose runtime is gone runs on
-// the current one (an error line), so a too-early retirement is loud, not
-// broken. Never retire the baseline (BASELINE_RUNTIME, versions from before
-// runtimes were recorded).
+// Retire a runtime when no app's live or preview version runs on it any
+// more (opadmin.sh runtime-upgrade moves an app after a check), then `npm
+// run runtime:freeze -- --retire rNN`, and remove the platform code only it
+// needed. The older versions kept for a rollback then run on the current
+// runtime, unchecked (`scripts/opadmin.sh runtimes` counts them): moved in
+// the table with one log line per company (settleRuntimes). Versions from
+// before runtimes were recorded (NULL) run on the oldest kept one
+// (BASELINE_RUNTIME). r18 to r33 were retired in December 2026.
 
 import type { AppConfig } from "./app-config";
 import { isBase64Path } from "../files/image-types";

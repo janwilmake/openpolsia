@@ -143,7 +143,7 @@ Data that spans companies (accounts, wallets, Stripe, domains) lives in one D1 d
 
 Our wrapper runs inside every sandbox, where a change could break an app nobody watches. So, like `compatibility_date`, each app version runs on the **runtime it was deployed with**.
 
-Each runtime since `r18.js` is a frozen file, and a check enforces it. Two weeks in, we're at `r33.js`. **A platform deploy changes nothing inside a running app** ([runtimes/](https://github.com/janwilmake/openpolsia/tree/main/src/capabilities/hosting/runtimes)).
+Each runtime is a frozen file, and a check enforces it. Two weeks in, we're at `r34.js`. Once every app had moved to it, checked one by one, we dropped the older ones. **A platform deploy changes nothing inside a running app** ([runtimes/](https://github.com/janwilmake/openpolsia/tree/main/src/capabilities/hosting/runtimes)).
 
 ## How fast it is
 

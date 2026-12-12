@@ -20,9 +20,9 @@
 //   first-run      the object itself ("started": its sandbox loaded first)
 //   total          until the answer's headers
 //
-// load and what follows come from the sandbox's wrapper (TIMING_JS, runtime
-// r33 on). On Cloudflare the clock stands still while code computes, so the
-// time of opening the code's copy shows in load.
+// load and what follows come from the sandbox's wrapper (TIMING_JS). On
+// Cloudflare the clock stands still while code computes, so the time of
+// opening the code's copy shows in load.
 
 /** The wrapper's numbers (TIMING_HEADER), in this order. */
 const PARTS = 11;
@@ -30,15 +30,13 @@ const PARTS = 11;
 /** The runtime in a sandbox's id (apps.ts sandboxId: company, app,
  *  environment, content, plan, runtime, ...). */
 export const runtimeOf = (loaderId: string | null | undefined): string => loaderId?.split(":")[5] || "";
-/** Its wrapper knows TIMING_HEADER (r33 on); one before would hand it to the app. */
-export const tellsTime = (loaderId: string): boolean => Number(runtimeOf(loaderId).slice(1)) >= 33;
 
 export class Timing {
   private parts: { name: string; ms: number; desc?: string }[] = [];
   private last: number;
   /** The app's sandbox was asked, ... */
   ran = false;
-  /** ... it was told to add its numbers (tellsTime) ... */
+  /** ... it was told to add its numbers (TIMING_HEADER, a preview) ... */
   asked = false;
   /** ... and the loader wanted its code: none was running here */
   loaded = false;

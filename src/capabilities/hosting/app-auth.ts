@@ -180,8 +180,6 @@ export async function appSessionSecret(secret: string, companyId: string, app: s
 
 export const AGENT_HEADER = "x-openpolsia-agent";
 export const AGENT_PROOF_MS = 60_000;
-/** The first runtime whose helper takes the proof (app-runtime.ts) */
-export const AGENT_RUNTIME = "r23";
 
 /** callApp's caps: what it sends (the path too) and reads back, and its calls per company
  *  (a minute: burstLimit; a day: dailyLimit, lifted when paid) */
