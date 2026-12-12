@@ -29,8 +29,8 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { sha256Hex } from "../../platform/encode";
 import { isSignupRequest, type AppEnv, type Tier } from "./app-serve";
-import { listDoor, NEWSLETTER_LIMITS, turnstileRequired, verifyTurnstile } from "../email/newsletter";
-import { singleAddress } from "../email/mail";
+import { CONSENT_CHARS, listDoor, turnstileRequired, verifyTurnstile } from "../email/list-door";
+import { singleAddress } from "../email/address";
 
 export { isSignupRequest };
 
@@ -253,7 +253,7 @@ export async function handleStaticSignup(request: Request, d: StaticSignupDeps):
   let listed: string | null = null;
   const listEmail = singleAddress(email);
   if (YES.includes(String(fields.newsletter || "").trim().toLowerCase()) && listEmail) {
-    const body = { email: listEmail, form: clean(fields.form, 60) || null, page, ref, consent: clean(fields.consent, NEWSLETTER_LIMITS.consentChars) || null };
+    const body = { email: listEmail, form: clean(fields.form, 60) || null, page, ref, consent: clean(fields.consent, CONSENT_CHARS) || null };
     try {
       if (d.list) listed = await d.list(body);
       else {

@@ -78,7 +78,7 @@ import { founderCard, type FounderCardAnswer, type FounderCardDeps, type Founder
 import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps";
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
-import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
+import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list-door";
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachSuppress, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertAdmins, alertOwner } from "./owner-alert";
 import { writeMeetNotes } from "../capabilities/meet/meet-notes";

@@ -26,7 +26,7 @@
 // a.b.example.com (tested on a real zone); the platform serves deeper
 // names nothing (domain-catchall.ts catchallTarget).
 
-import { normalizeHostname, isPlatformHost } from "./domains";
+import { normalizeHostname, isPlatformHost } from "./hostname";
 import type { Env } from "../../platform/types";
 
 /** The edge worker's name in each account */

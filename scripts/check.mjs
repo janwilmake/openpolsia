@@ -32,6 +32,7 @@ const TESTS = {
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
+  "app-part": ["app-part-test"], // what serving an app loads: apart from the dashboard, billing, ads and npm packages, under a size
   "app-near": ["app-near-test", "app-near-workerd-test", "app-timing-workerd-test"], // apps from near the visitor (APP_NEAR): copies of code and files in KV (app-copies.ts) and the record per region (app-region.ts): deploys, turned off, a region or KV that is down, encryption, secrets, the switch; app-near-workerd: the region's object and the copies in workerd itself
   "app-stores": ["app-stores-workerd-test"], // KV namespaces and D1 databases without the app's code (app-stores.ts), in workerd itself: data from before, deploys, other runtimes, queues
   "app-cache": ["app-front-test", "app-cache-workerd-test"], // the cache in front of an app (cache.enabled) and the Cache API (caches): whose an entry is, what is never stored, purge, deploys, turned off, logs and metering; app-cache-workerd: the app's caches in workerd itself
