@@ -89,10 +89,10 @@ export const v3Blocks = (html: string, v3: boolean): string => pickBlocks(html, 
 export const entityBlocks = (html: string, bv: boolean): string => pickBlocks(html, bv, "bv", "w");
 
 /** The page with its markers filled in and the blocks chosen. now: for who
- *  an account is with (a version published ahead of its date). */
+ *  an account is with and the fee on sales (a version published ahead of its date). */
 export async function renderPricePage(path: string, html: string, env: Env, now = Date.now()): Promise<string> {
   if (!html.includes("{{") && !html.includes("<!--if:")) return html;
-  const flat = flatFeeOn(env);
+  const flat = flatFeeOn(env, now);
   // The terms change on the notice's date (v3's billing part)
   const picked = entityBlocks(v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env)), bvSignsUp(env, now));
   const out = fillMarkers(picked, { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env) });

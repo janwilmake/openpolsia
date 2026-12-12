@@ -4,7 +4,7 @@
 
 **[Add to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp)**, or add `https://openpolsia.com/mcp` as a custom connector. Free to start. Then ask Claude in a chat or in the Code tab. On the Firmkit brand: `https://firmkit.ai/mcp`.
 
-[Pricing](https://openpolsia.com/pricing): free, or US$50 per company per month. A fee on sales by monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000 and 5% above.
+[Pricing](https://openpolsia.com/pricing): companies are free; usage at cost + 10% from a wallet. The fee on sales is 10% of each payment, at least €0.30, Stripe's fees included.
 
 ## Guiding principles
 
