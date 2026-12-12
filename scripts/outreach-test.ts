@@ -338,6 +338,30 @@ await test("B3 known: only a live buyer who paid (not a Customer, a setup checko
   assert.equal(places(t), 0);
 });
 
+await test("an invoice marked as paid (maybe outside Stripe, for free) proves nobody: 20 a day like a refund; the charge of a real payment does", async () => {
+  const t = setup();
+  const of = (type: string, object: Record<string, unknown>) => stripeCustomer({ type, data: { object } })!;
+  // Stripe's version since 2025-03-31: no payment_intent and no paid_out_of_band on the invoice
+  const marked = (i: number) => of("invoice.paid", { id: `in_${i}`, object: "invoice", status: "paid", amount_paid: 100, customer_email: `s${i}@prospect.example` });
+  assert.deepEqual(marked(0), { email: "s0@prospect.example", ref: "in_0", source: "invoice" });
+  for (let i = 0; i <= UNPROVEN_LIMITS.daily; i++) recordContact(t.c.sql, marked(i).email, "invoice");
+  for (let i = 0; i < UNPROVEN_LIMITS.daily; i++) assert.equal(r(await t.send(`s${i}@prospect.example`)).sent, true, `s${i}`);
+  assert.equal(places(t), UNPROVEN_LIMITS.daily);
+  const over = r(await t.send(`s${UNPROVEN_LIMITS.daily}@prospect.example`));
+  assert.ok(!over.sent && over.error, "the 21st");
+  assert.equal(t.c.co.prepare(`SELECT COUNT(*) AS n FROM mail_contact WHERE source = 'stripe'`).get()!.n, 0);
+  // The same person's charge: known, whatever the order
+  const paid = of("charge.succeeded", { id: "ch_1", paid: true, status: "succeeded", amount: 100, payment_intent: "pi_1", billing_details: { email: `s${UNPROVEN_LIMITS.daily}@prospect.example` } });
+  assert.equal(paid.source, "stripe");
+  recordStripeContact(t.c.sql, paid.email, paid.ref);
+  t.quota();
+  assert.equal(r(await t.send(paid.email)).sent, true);
+  assert.equal(places(t), 0);
+  t.c.co.prepare(`UPDATE mail_contact SET at = ? WHERE source = 'invoice'`).run(new Date(Date.now() - (UNPROVEN_LIMITS.wroteDays + 1) * 86400_000).toISOString());
+  t.quota();
+  cold(await t.send("s1@prospect.example"), "91 days later");
+});
+
 await test("the company's own people always get mail: its DNS-verified domains, the founder, its members, confirmed colleagues; not the shared apps domain or what the agent alone made", async () => {
   const t = setup();
   const refused = async (to: string) => {
@@ -699,7 +723,7 @@ await test("Stripe-known buyers (after a refund or dispute not proven, the platf
   const t = setup();
   const paid = (email: string, pi: string) => stripeCustomer({ type: "checkout.session.completed", data: { object: { payment_status: "paid", amount_total: 1000, payment_intent: pi, customer_details: { email } } } })!;
   const a = paid("buyer@shop.example", "pi_1");
-  assert.deepEqual(a, { email: "buyer@shop.example", ref: "pi_1" });
+  assert.deepEqual(a, { email: "buyer@shop.example", ref: "pi_1", source: "stripe" });
   assert.equal(recordStripeContact(t.c.sql, a.email, a.ref), true);
   assert.equal(r(await t.send("buyer@shop.example")).sent, true);
   // A partial refund changes nothing; a full one takes the contact back

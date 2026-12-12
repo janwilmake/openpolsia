@@ -665,10 +665,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Someone the company knows now: an authenticated forwarded mail, a live
    *  Stripe buyer who paid (inbound-mail.ts, stripe-connect.ts). */
-  async outreachContact(address: string, source: "forward" | "stripe", ref?: string): Promise<{ ok: true }> {
+  async outreachContact(address: string, source: "forward" | "stripe" | "invoice", ref?: string): Promise<{ ok: true }> {
     await this.ensureInit();
     if (source === "stripe") recordStripeContact(this.ctx.storage.sql, String(address), String(ref || ""));
-    else recordContact(this.ctx.storage.sql, String(address), "forward");
+    else recordContact(this.ctx.storage.sql, String(address), source === "invoice" ? "invoice" : "forward");
     return { ok: true };
   }
 
@@ -1486,10 +1486,11 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The alarm's upkeep (usage to D1, retired app databases, logs) once
-   *  a day while the company has apps. Null without apps. */
+   *  a day while the company has apps, or keeps addresses it mailed
+   *  (app-mail.ts prune). Null without. */
   private upkeepAt(): number | null {
     try {
-      return this.apps.hasApps() ? Date.now() + UPKEEP_MS : null;
+      return this.apps.hasApps() || this.apps.mail.keepsAddresses() ? Date.now() + UPKEEP_MS : null;
     } catch {
       return null;
     }
@@ -2174,6 +2175,12 @@ export class CompanyDO extends DurableObject<Env> {
     // are app log lines, and the usage that waits
     this.flushAnalytics();
     this.apps.writeHeld();
+    // Addresses mailed more than a week ago (app-mail.ts)
+    try {
+      this.apps.mail.prune();
+    } catch (e) {
+      console.error("app mail prune failed", String(e).slice(0, 200));
+    }
     // Old app database copies past their days after the move (apps.ts)
     try {
       this.apps.sweepRetiredFacets();

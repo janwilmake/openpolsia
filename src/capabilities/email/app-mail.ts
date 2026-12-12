@@ -618,36 +618,48 @@ interface CompanyRates {
   complained: number;
 }
 
-/** Each company's own numbers over the window (those with a bounce or complaint). */
-async function companyRates(db: D1Database, now: number): Promise<CompanyRates[]> {
+interface Week {
+  apps: Pick<MailRates, "appsSent" | "appsBounced" | "appsComplained">;
+  /** Those with a bounce or complaint */
+  companies: CompanyRates[];
+}
+
+/** All companies together and each one's own numbers over the window, in one
+ *  query: read apart, a company taken out in between would count in one only. */
+async function weekOf(db: D1Database, now: number): Promise<Week> {
   const { results } = await db
     .prepare(
-      `SELECT s.id, c.slug, s.sent, s.bounced, s.complained FROM
-         (SELECT substr(scope, 3) AS id, SUM(sent) AS sent, SUM(bounced) AS bounced, SUM(complained) AS complained FROM app_mail_stat WHERE day >= ? AND substr(scope, 1, 2) = 'c:' GROUP BY scope) s
-       LEFT JOIN "company" c ON c.id = s.id WHERE s.bounced > 0 OR s.complained > 0`
+      `SELECT s.scope, c.slug, s.sent, s.bounced, s.complained FROM
+         (SELECT scope, SUM(sent) AS sent, SUM(bounced) AS bounced, SUM(complained) AS complained FROM app_mail_stat WHERE day >= ? AND (scope = 'apps' OR substr(scope, 1, 2) = 'c:') GROUP BY scope) s
+       LEFT JOIN "company" c ON c.id = substr(s.scope, 3) WHERE s.scope = 'apps' OR s.bounced > 0 OR s.complained > 0`
     )
     .bind(dayOf(now - (APP_MAIL_BREAKER.windowDays - 1) * DAY_MS))
-    .all<CompanyRates>();
-  return (results || []).map((r) => ({ id: String(r.id), slug: String(r.slug || r.id), sent: Number(r.sent) || 0, bounced: Number(r.bounced) || 0, complained: Number(r.complained) || 0 }));
+    .all<{ scope: string; slug: string | null; sent: number; bounced: number; complained: number }>();
+  const rows = (results || []).map((r) => ({ scope: r.scope, id: r.scope.slice(2), slug: String(r.slug || r.scope.slice(2)), sent: Number(r.sent) || 0, bounced: Number(r.bounced) || 0, complained: Number(r.complained) || 0 }));
+  const all = rows.find((r) => r.scope === "apps");
+  return {
+    apps: { appsSent: all?.sent || 0, appsBounced: all?.bounced || 0, appsComplained: all?.complained || 0 },
+    companies: rows.filter((r) => r.scope !== "apps").map(({ scope: _, ...c }) => c)
+  };
 }
 
 /** A paused company's numbers no longer count for the others (they stay
  *  under "out:<id>"). What it still gets back counts again, and takes it
- *  out again. Two checks at once: only one gets the rows. */
+ *  out again. One transaction: nobody reads the total without the company
+ *  still in it, or the other way round, and a second one finds no rows. */
 async function takeOut(db: D1Database, companyId: string): Promise<void> {
-  const { results } = await db.prepare(`DELETE FROM app_mail_stat WHERE scope = ? RETURNING day, sent, bounced, complained`).bind(`c:${companyId}`).all<{ day: string; sent: number; bounced: number; complained: number }>();
-  if (!results?.length) return;
-  await db.batch(
-    results.flatMap((r) => [
-      db.prepare(`UPDATE app_mail_stat SET sent = MAX(0, sent - ?), bounced = MAX(0, bounced - ?), complained = MAX(0, complained - ?) WHERE day = ? AND scope = 'apps'`).bind(r.sent, r.bounced, r.complained, r.day),
-      db
-        .prepare(
-          `INSERT INTO app_mail_stat (day, scope, sent, bounced, complained) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(day, scope) DO UPDATE SET sent = sent + excluded.sent, bounced = bounced + excluded.bounced, complained = complained + excluded.complained`
-        )
-        .bind(r.day, `out:${companyId}`, r.sent, r.bounced, r.complained)
-    ])
-  );
+  const own = `c:${companyId}`;
+  const minus = (col: string) => `${col} = MAX(0, ${col} - (SELECT o.${col} FROM app_mail_stat o WHERE o.day = app_mail_stat.day AND o.scope = ?1))`;
+  await db.batch([
+    db.prepare(`UPDATE app_mail_stat SET ${["sent", "bounced", "complained"].map(minus).join(", ")} WHERE scope = 'apps' AND day IN (SELECT day FROM app_mail_stat WHERE scope = ?1)`).bind(own),
+    db
+      .prepare(
+        `INSERT INTO app_mail_stat (day, scope, sent, bounced, complained) SELECT day, ?2, sent, bounced, complained FROM app_mail_stat WHERE scope = ?1
+         ON CONFLICT(day, scope) DO UPDATE SET sent = sent + excluded.sent, bounced = bounced + excluded.bounced, complained = complained + excluded.complained`
+      )
+      .bind(own, `out:${companyId}`),
+    db.prepare(`DELETE FROM app_mail_stat WHERE scope = ?1`).bind(own)
+  ]);
 }
 
 /** "8 of 120 emails bounced", "2 of 120 emails were marked as spam" */
@@ -662,21 +674,22 @@ const ratesText = (c: CompanyRates, spam: boolean) => {
  *  Returns the reason when it tripped now. */
 export async function checkBreaker(env: Pick<Env, "DB" | "COMPANY_DO" | "ADMIN_EMAILS" | "RESEND_API_KEY">, now = Date.now()): Promise<string | null> {
   const B = APP_MAIL_BREAKER;
-  let reason = breakerReason(await accountRates(env.DB, now));
+  let week = await weekOf(env.DB, now);
+  let reason = breakerReason(week.apps);
   if (!reason) {
-    await warnOwner(env, now);
+    await warnOwner(env, week);
     return null;
   }
   const first = reason;
   const paused: string[] = [];
-  const left = await companyRates(env.DB, now);
+  const seen = new Set<string>();
   while (reason) {
     const spam: boolean = reason.includes("complaints");
     const [n, min, rate] = spam ? (["complained", B.causeComplaints, B.complaintRate] as const) : (["bounced", B.causeBounces, B.bounceRate] as const);
     const above = (c: CompanyRates) => c[n] - rate * c.sent;
-    const worst = left.filter((c) => c[n] >= min && above(c) > 0).sort((a, b) => above(b) - above(a))[0];
+    const worst = week.companies.filter((c) => !seen.has(c.id) && c[n] >= min && above(c) > 0).sort((a, b) => above(b) - above(a))[0];
     if (!worst) break;
-    left.splice(left.indexOf(worst), 1);
+    seen.add(worst.id);
     const text = ratesText(worst, spam);
     try {
       const r = await appMailDoor(env, worst.id).appMailStop(`${text} in the last ${B.windowDays} days.`);
@@ -687,7 +700,8 @@ export async function checkBreaker(env: Pick<Env, "DB" | "COMPANY_DO" | "ADMIN_E
       console.error("app mail: company not paused", worst.id, String(e).slice(0, 200));
       continue;
     }
-    reason = breakerReason(await accountRates(env.DB, now));
+    week = await weekOf(env.DB, now);
+    reason = breakerReason(week.apps);
   }
   const list = paused.length ? `<p>Paused:</p><ul>${paused.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>` : "";
   if (!reason) {
@@ -711,14 +725,13 @@ export async function checkBreaker(env: Pick<Env, "DB" | "COMPANY_DO" | "ADMIN_E
 }
 
 /** The owner hears of a bad rate at low volume too (at most once a day). */
-async function warnOwner(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY">, now: number): Promise<void> {
+async function warnOwner(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY">, { apps: r, companies }: Week): Promise<void> {
   const W = APP_MAIL_WARN;
-  const r = await accountRates(env.DB, now);
   const over = (n: number, min: number, rate: number) => n >= min && n / Math.max(r.appsSent, n) >= rate;
   const spam = over(r.appsComplained, W.complaints, W.complaintRate);
   if (!spam && !over(r.appsBounced, W.bounces, W.bounceRate)) return;
   const n = (c: CompanyRates) => (spam ? c.complained : c.bounced);
-  const worst = (await companyRates(env.DB, now)).filter((c) => n(c) > 0).sort((a, b) => n(b) - n(a)).slice(0, 5);
+  const worst = companies.filter((c) => n(c) > 0).sort((a, b) => n(b) - n(a)).slice(0, 5);
   const all = ratesText({ id: "", slug: "", sent: r.appsSent, bounced: r.appsBounced, complained: r.appsComplained }, spam);
   await alertOwner(
     env,
@@ -745,7 +758,7 @@ export async function resetBreaker(db: D1Database): Promise<void> {
 /** For the admin API: the breaker and the account's last 7 days. */
 export async function appMailOverview(env: Pick<Env, "DB" | "APP_MAIL_OFF">): Promise<Record<string, unknown>> {
   const now = Date.now();
-  const [g, r, companies] = await Promise.all([globalMail(env.DB, now), accountRates(env.DB, now), companyRates(env.DB, now)]);
+  const [g, r, { companies }] = await Promise.all([globalMail(env.DB, now), accountRates(env.DB, now), weekOf(env.DB, now)]);
   return {
     off: appMailOff(env),
     breaker: g.breaker,
@@ -1152,10 +1165,10 @@ export class CompanyAppMail {
   }
 
   /** Today's live limit for this company. paid: money was received (or D1
-   *  couldn't say: then the limit doesn't drop). */
-  dailyLimit(tier: Tier, createdAt: string | null, now = Date.now(), paid = true): { limit: number; young: boolean; unpaid?: true } {
+   *  couldn't say: then the limit doesn't drop); oncePaid: the limit after it. */
+  dailyLimit(tier: Tier, createdAt: string | null, now = Date.now(), paid = true): { limit: number; young: boolean; oncePaid?: number } {
     const L = this.planLimit(tier, createdAt, now);
-    return paid || L.limit <= APP_MAIL_LIMITS.unpaidDaily ? L : { limit: APP_MAIL_LIMITS.unpaidDaily, young: L.young, unpaid: true };
+    return paid || L.limit <= APP_MAIL_LIMITS.unpaidDaily ? L : { limit: APP_MAIL_LIMITS.unpaidDaily, young: L.young, oncePaid: L.limit };
   }
 
   private planLimit(tier: Tier, createdAt: string | null, now: number): { limit: number; young: boolean } {
@@ -1165,7 +1178,14 @@ export class CompanyAppMail {
     return { limit: young ? Math.floor(base * APP_MAIL_LIMITS.newCompanyShare) : base, young };
   }
 
-  private prune(now: number) {
+  /** Addresses are kept for the counts of the last days: the company's daily
+   *  alarm comes back until prune removed them, also when nothing is sent
+   *  any more. */
+  keepsAddresses(): boolean {
+    return [...this.sql.exec("SELECT 1 FROM app_mail_person UNION ALL SELECT 1 FROM mail_quota WHERE substr(kind, 1, 3) = 'to:' LIMIT 1")].length > 0;
+  }
+
+  prune(now = Date.now()) {
     if (now - this.prunedAt < 3600_000) return;
     this.prunedAt = now;
     this.sql.exec("DELETE FROM app_mail_rcpt WHERE at < ?", now - DAY_MS);
@@ -1358,14 +1378,14 @@ export class CompanyAppMail {
       }
       undo.push(() => releaseDailyCount(this.sql, "app_mail_preview"));
     } else {
-      const { limit, young, unpaid } = this.dailyLimit(tier, facts.createdAt, now, tier !== "paid" || (await knownPaidCompany(this.h.env.DB, await this.h.companyId())) !== false);
+      const { limit, young, oncePaid } = this.dailyLimit(tier, facts.createdAt, now, tier !== "paid" || (await knownPaidCompany(this.h.env.DB, await this.h.companyId())) !== false);
       if (!this.peopleFrom()) this.sql.exec("INSERT INTO app_mail_state (key, value) VALUES ('people_from', ?)", JSON.stringify({ day: dayOf(now), before: dailyCount(this.sql, "app_mail") }));
       const share = shareCap(g);
       if (share < limit && dailyCount(this.sql, "app_mail") >= share) {
         return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${share} emails today: one company's share of OpenPolsia's shared sending (${APP_MAIL_LIMITS.share * 100}% of its daily volume). Try again tomorrow.`));
       }
       if (!reserveDailyCount(this.sql, "app_mail", limit)) {
-        return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${limit} emails today, the daily limit${unpaid ? " until the first payment" : young ? ` for a company's first ${APP_MAIL_LIMITS.newCompanyDays} days` : ""}. Try again tomorrow.${unpaid ? payLifts(null, false, APP_MAIL_LIMITS.daily.paid / limit) : ""}`));
+        return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${limit} emails today, the daily limit${oncePaid ? " until the first payment" : young ? ` for a company's first ${APP_MAIL_LIMITS.newCompanyDays} days` : ""}. Try again tomorrow.${oncePaid ? payLifts(null, false, oncePaid / limit) : ""}`));
       }
       undo.push(() => releaseDailyCount(this.sql, "app_mail"));
       // One company's live email per minute (every live send has a row here)

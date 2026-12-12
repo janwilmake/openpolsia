@@ -26,6 +26,7 @@ import {
   parseAppEmail,
   displayName,
   shareCap,
+  checkBreaker,
   breakerReason,
   unsubscribeUrl,
   handleUnsubscribe,
@@ -593,6 +594,17 @@ await test("per company and day: 500 paid, half in the first 7 days, 50 free; on
     assert.deepEqual(withoutPayLines({ m: "x. Paying (a wallet top-up or the plan) raises this limit 5×." }), { m: "x." }, "not shown in ChatGPT");
     t.db.prepare(`INSERT INTO wallet_ledger VALUES (1, 'u1', 'topup', 10000000, 'pi_w1', 'topup:1', '2026-12-01')`).run();
     forgetPaidAccounts();
+    // ... and in its first 7 days: the 250 it gets then, not 500
+    t.db.exec("DELETE FROM wallet_ledger");
+    forgetPaidAccounts();
+    t.db.prepare(`UPDATE company SET created_at = ? WHERE id = 'c1'`).run(new Date(Date.now() - 86400_000).toISOString());
+    (mail as any).factsCache = null;
+    setToday(100);
+    const { message } = await json(await t.send(gw, email({ to: "n3@example.com" })));
+    assert.match(message, /sent 100 emails .* raises this limit 2\.5×\.$/);
+    assert.ok(!withoutPayLines({ message }).message.includes("Paying"), "not shown in ChatGPT");
+    t.db.prepare(`INSERT INTO wallet_ledger VALUES (1, 'u1', 'topup', 10000000, 'pi_w1', 'topup:1', '2026-12-01')`).run();
+    forgetPaidAccounts();
     // A young company
     t.db.prepare(`UPDATE company SET created_at = ? WHERE id = 'c1'`).run(new Date().toISOString());
     (mail as any).factsCache = null;
@@ -1057,6 +1069,52 @@ await test("all companies' rates over: the companies that cause it are paused fi
     assert.equal(m.breaker(), null);
   } finally {
     m.t.c.cleanup();
+  }
+});
+
+await test("several bounces at once, each query a trip to D1: the company that causes it is paused, never another one, and not everyone", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const trip = () => new Promise((ok) => setTimeout(ok, 5 + Math.random() * 20));
+  const slow = (d1: any) => {
+    const wrap = (s: any): any => ({ raw: s, bind: (...a: any[]) => wrap(s.bind(...a)), first: () => trip().then(() => s.first()), all: () => trip().then(() => s.all()), run: () => trip().then(() => s.run()) });
+    return { prepare: (q: string) => wrap(d1.prepare(q)), batch: (l: any[]) => trip().then(() => d1.batch(l.map((x) => x.raw))) };
+  };
+  for (const n of [2, 5, 5, 5]) {
+    await Promise.all(
+      Array.from({ length: 15 }, async () => {
+        reset();
+        const t = setup();
+        try {
+          const stat = t.db.prepare(`INSERT INTO app_mail_stat (day, scope, sent, bounced) VALUES (?, ?, ?, ?)`);
+          for (const [scope, sent, b] of [["apps", 1300, 35], ["c:bad", 300, 25], ["c:good", 390, 9], ["c:fine", 610, 1]] as const) stat.run(today, scope, sent, b);
+          const stopped = new Set<string>();
+          const env: any = { ...t.c.workerEnv, DB: slow(t.d1), COMPANY_DO: { idFromName: (x: string) => x, get: (id: string) => ({ appMailStop: () => trip().then(() => ({ paused: !stopped.has(id) && !!stopped.add(id) })) }) } };
+          await Promise.all(Array.from({ length: n }, () => new Promise((ok) => setTimeout(ok, Math.random() * 60)).then(() => checkBreaker(env))));
+          assert.deepEqual([...stopped], ["bad"]);
+          assert.equal(t.db.prepare("SELECT 1 FROM app_mail_breaker").get(), undefined);
+          assert.deepEqual(t.db.prepare("SELECT scope, sent, bounced FROM app_mail_stat WHERE scope IN ('apps', 'out:bad', 'c:bad') ORDER BY scope").all().map((r) => Object.values(r as any)), [["apps", 1000, 10], ["out:bad", 300, 25]]);
+        } finally {
+          t.c.cleanup();
+        }
+      })
+    );
+  }
+});
+
+await test("addresses mailed over 7 days ago go with the company's daily alarm, also when it stopped sending", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    const mail = t.c.apps.mail;
+    assert.equal((await t.send(t.gateway("site", "production"), email({ to: "a@example.com" }))).status, 200);
+    t.c.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, 'to:b@example.com', 1)", new Date().toISOString().slice(0, 10));
+    mail.prune(Date.now() + 6 * 86400_000);
+    assert.equal(mail.keepsAddresses(), true);
+    mail.prune(Date.now() + 9 * 86400_000);
+    assert.equal(mail.keepsAddresses(), false);
+    assert.equal(t.c.sql.exec("SELECT * FROM app_mail_person").toArray().length, 0);
+  } finally {
+    t.c.cleanup();
   }
 });
 
