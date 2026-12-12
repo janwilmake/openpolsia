@@ -7,11 +7,12 @@
 // Loader, facets and SQLite are fakes (scripts/app-fakes.ts), not workerd.
 // Run: npm run check:app-scripts (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
-import { splitSql, forbiddenStatement, scriptPath, isScriptContent, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/capabilities/hosting/app-scripts";
+import { splitSql, forbiddenStatement, scriptPath, isScriptContent, undoneText, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/capabilities/hosting/app-scripts";
 import { appTools, APP_RESTORE_DB_ACTION, scriptEnv } from "../src/capabilities/hosting/apps";
 import { decideCard } from "../src/platform/cards";
 import { saveSecret } from "../src/platform/secrets";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { RUNTIMES } from "../src/capabilities/hosting/runtimes/index";
 import { fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;
@@ -41,8 +42,8 @@ export class App extends DurableObject {
 
 /** A paid company with the app "booking" (class App) live and a preview,
  *  each database with two sign-ups. */
-async function setup(files: Record<string, string> = {}) {
-  const c = fakeCompany();
+async function setup(files: Record<string, string> = {}, opts: Parameters<typeof fakeCompany>[0] = {}) {
+  const c = fakeCompany(opts);
   c.write("apps/booking/index.js", APP);
   for (const [p, content] of Object.entries(files)) c.write(`apps/booking/${p}`, content);
   const out = await c.apps.deploy({ name: "booking", goLive: true }, "acme");
@@ -61,7 +62,19 @@ async function setup(files: Record<string, string> = {}) {
     assert.ok(Array.isArray(out.rows), JSON.stringify(out));
     return out.rows as any[];
   };
-  return { ...c, tools, run, rows };
+  /** Preview, then production */
+  const both = async (name: string, content: string) => {
+    c.write(`apps/booking/scripts/${name}`, content);
+    assert.equal((await run(`scripts/${name}`, "preview")).ok, true);
+    const out = await run(`scripts/${name}`, "production");
+    assert.equal(out.ok, true, JSON.stringify(out).slice(0, 500));
+    return out;
+  };
+  const card = (id: string) => c.sql.exec("SELECT * FROM card WHERE id = ?", id).toArray()[0] as any;
+  const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
+  const approve = (id: string) => decideCard(sender, id, "approve", undefined, undefined, c.apps.cardActions()) as Promise<any>;
+  const visit = (email: string) => c.apps.serve("booking", "production", new Request(`https://booking--acme.openpolsia.app/?email=${email}`, { method: "POST" }));
+  return { ...c, tools, run, rows, both, card, approve, visit };
 }
 
 // ---------- Pure parts ----------
@@ -289,7 +302,7 @@ await test("limits: size, statements, transactions, one run at a time", async ()
 
 // ---------- Undo ----------
 
-await test("restore: a founder card puts the live database back, schema and data, visitors' later rows included", async () => {
+await test("undo: a founder card puts back what the script changed, schema and data; a visitor's later row stays", async () => {
   const c = await setup();
   try {
     c.write("apps/booking/scripts/migrate.sql", "ALTER TABLE signups ADD COLUMN plan TEXT;\nUPDATE signups SET plan = 'pro';\nDELETE FROM signups WHERE email = 'b@x.com';\nCREATE INDEX signups_plan ON signups (plan)");
@@ -305,27 +318,94 @@ await test("restore: a founder card puts the live database back, schema and data
     assert.ok(ask.cardId, JSON.stringify(ask));
     const card = c.sql.exec("SELECT * FROM card WHERE id = ?", ask.cardId).toArray()[0] as any;
     assert.equal(JSON.parse(card.payload)._action, APP_RESTORE_DB_ACTION);
-    assert.match(card.body, /Everything saved after that is lost/);
+    assert.match(prod.restorePoint, /undo what this script changed; what others save meanwhile stays/);
+    assert.match(card.body, /^This undoes what scripts\/migrate\.sql changed in the live database of booking \(.* UTC\): 1 row\. What was saved since stays, and a value changed again since keeps its newer value\. What the script added is removed, with everything saved in it: signups\.plan\. This can't be undone\.$/);
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any)).error, /already waiting/);
     const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
     const byAi = await decideCard(sender, ask.cardId, "approve");
     assert.match(String((byAi as any).error), /Only the founder/);
     const done = await decideCard(sender, ask.cardId, "approve", undefined, undefined, c.apps.cardActions());
     assert.ok(!("error" in done), JSON.stringify(done));
-    assert.match(String((done as any).card.result), /Put back to before scripts\/migrate\.sql ran/);
+    assert.match(String((done as any).card.result), /^Undid scripts\/migrate\.sql \(.* UTC\): 1 row put back\. Removed, as the script had added it: signups\.plan\.$/);
     const after = await c.rows("production", "SELECT * FROM signups ORDER BY id");
-    assert.deepEqual(after.map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "production"]]);
+    assert.deepEqual(after.map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "production"], ["late@x.com", null]]);
     assert.ok(!("plan" in after[0]), "the added column is gone");
     const idx = await c.rows("production", "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'signups_plan'");
     assert.equal(idx.length, 0);
-    // The autoincrement counter is back too: the next id is 3 again
-    await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.app/?email=new@x.com", { method: "POST" }));
-    assert.equal((await c.rows("production", "SELECT id FROM signups WHERE email = 'new@x.com'"))[0].id, 3);
+    // The autoincrement counter goes on after the visitor's row
+    await c.visit("new@x.com");
+    assert.equal((await c.rows("production", "SELECT id FROM signups WHERE email = 'new@x.com'"))[0].id, 4);
     // Recorded, and not twice
     const runs = (c.apps.scriptRuns("booking") as any).runs;
+    assert.equal(runs.find((r: any) => r.id === prod.run).undo, "rows");
     assert.ok(runs.find((r: any) => r.id === prod.run).restoredAt);
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any)).error, /already put back/);
     assert.equal((await c.rows("preview")).length, 1, "the preview database is untouched by the restore");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("undo: rows changed again since keep the newer value, and the answer says which", async () => {
+  const c = await setup();
+  try {
+    const run = await c.both("rename.sql", "UPDATE signups SET name = 'x', email = upper(email)");
+    await c.both("later.sql", "UPDATE signups SET name = 'newer' WHERE id = 2");
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any);
+    const done = await c.approve(ask.cardId);
+    assert.match(String(done.card?.result), /: 1 row put back\. 1 row not put back, or only partly, because of what was saved after the script \(signups: 1 \(row 2\)\): newer values stay\.$/, JSON.stringify(done));
+    assert.deepEqual((await c.rows("production")).map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "newer"]]);
+    assert.match(undoneText("s", "2026-12-12T10:00:00Z", { kind: "rows", back: 0, left: 0, tables: [], removed: [{ name: "a'b\n", rows: 1 }], columns: [], stayed: ["t"] }), /^Undid s \(2026-12-12 10:00 UTC\): 0 rows put back\. Removed, as the script had added it: a\?b\? \(1 row\)\. Still there, because something newer uses it: t\.$/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("undo of a script that changes the schema: the whole database goes back, and every text says so", async () => {
+  const c = await setup();
+  try {
+    const run = await c.both("drop.sql", "ALTER TABLE signups DROP COLUMN name");
+    assert.match(run.restorePoint, /a copy of the whole database.*what is saved after the run is then lost/);
+    await c.visit("late@x.com").catch(() => {});
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any);
+    assert.match(c.card(ask.cardId).body, /Everything saved after that is lost/);
+    const done = await c.approve(ask.cardId);
+    assert.match(String(done.card?.result), /Put back to before scripts\/drop\.sql ran \(.* UTC\): 1 tables, 2 rows/, JSON.stringify(done));
+    assert.deepEqual((await c.rows("production")).map((r: any) => r.name), ["production", "production"]);
+    // The autoincrement counter is back too
+    await c.visit("new@x.com");
+    assert.equal((await c.rows("production", "SELECT id FROM signups WHERE email = 'new@x.com'"))[0].id, 3);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("an app on the runtime before this: full copies, undone as before, also after a new deploy; a run recorded by row isn't undone on it", async () => {
+  const c = await setup({}, { runtimes: { ...RUNTIMES, current: "r34" } });
+  try {
+    const old = await c.both("old.sql", "UPDATE signups SET name = 'old'");
+    assert.match(old.restorePoint, /a copy of the whole database/);
+    // Its runs have no undo over 8 MB: deploy again first
+    await c.both("grow.sql", "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 45) INSERT INTO signups (email, name) SELECT 'g' || i || '@x.com', replace(hex(zeroblob(100000)), '00', 'xx') FROM n");
+    c.write("apps/booking/scripts/one.sql", "UPDATE signups SET name = 'one' WHERE id = 1");
+    assert.equal((await c.run("scripts/one.sql", "preview")).ok, true);
+    const no = await c.run("scripts/one.sql", "production");
+    assert.match(no.next, /older runtime.*deploy and promote it again.*Only if that can't work/);
+    (c.apps as any).o.runtimes = RUNTIMES;
+    c.write("apps/booking/note.txt", "a new version");
+    assert.ok(!(await c.apps.deploy({ name: "booking", goLive: true }, "acme")).error);
+    const one = await c.both("one.sql", "UPDATE signups SET name = 'one' WHERE id = 1");
+    assert.match(one.restorePoint, /what others save meanwhile stays/);
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: one.run }, {} as any);
+    // Rolled back since: refused, and the card stays for later
+    assert.ok(!(await c.apps.rollback("booking", "acme")).error);
+    const refused = await c.approve(ask.cardId);
+    assert.match(String(refused.error), /older runtime that can't undo this run\. Deploy and promote/, JSON.stringify(refused));
+    assert.equal(c.card(ask.cardId).status, "pending");
+    assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: one.run }, {} as any)).error, /older runtime/);
+    await c.apps.promote("booking", "acme");
+    assert.match(String((await c.approve(ask.cardId)).card?.result), /: 1 row put back\.$/);
+    assert.equal((await c.rows("production", "SELECT name FROM signups WHERE id = 1"))[0].name, "old");
   } finally {
     c.cleanup();
   }
@@ -353,13 +433,13 @@ await test("restore points: the newest two are kept; preview runs, failed runs a
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: preview.id }, {} as any)).error, /Only production runs/);
     // Restore points don't hold the restore points themselves
     const copies = await c.rows("production", "SELECT name FROM sqlite_master WHERE substr(name, 1, 19) = '_openpolsia_backup_'");
-    assert.equal(copies.length, BACKUP_LIMITS.keep, "one copy of signups per point: " + JSON.stringify(copies));
+    assert.equal(copies.length, 2 * BACKUP_LIMITS.keep, "the rows before and after, per point: " + JSON.stringify(copies));
   } finally {
     c.cleanup();
   }
 });
 
-await test("too much data for a restore point: nothing runs unless withoutUndo", async () => {
+await test("a script that changes too much for a restore point: nothing runs unless withoutUndo; a small one on the same data has its undo", async () => {
   const c = await setup();
   try {
     // 45 rows of 200 KB each: about 9 MB
@@ -376,8 +456,9 @@ await test("too much data for a restore point: nothing runs unless withoutUndo",
     const refused = await c.run("scripts/trim.sql", "production");
     assert.equal(refused.ok, false);
     assert.match(refused.error, /restore points are made up to 8 MB/);
-    assert.match(refused.next, /withoutUndo: true.*founder/);
+    assert.match(refused.next, /Split the script first.*withoutUndo: true.*founder/);
     assert.equal((await c.rows("production", "SELECT COUNT(*) AS n FROM signups"))[0].n, 47, "nothing ran");
+    assert.match((await c.both("small.sql", "UPDATE signups SET name = 'small' WHERE id = 1")).restorePoint, /^Made/);
     // withoutUndo alone isn't enough: it asks the founder with a card
     const ask = await c.run("scripts/trim.sql", "production", { withoutUndo: true });
     assert.equal(ask.waitingForFounder, true, JSON.stringify(ask));

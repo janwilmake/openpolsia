@@ -26,19 +26,24 @@
 // Preview first: a production run needs a successful preview run, within
 // PROOF_DAYS, of the same proof (proofHash: kind, path and content, and for
 // JS also the app version it imports from). Every run is recorded
-// (app_script_run). Undo: a production run first makes a restore point
-// inside the app's database (copies of its tables, up to
-// BACKUP_LIMITS.maxBytes of data, the newest BACKUP_LIMITS.keep kept for
-// BACKUP_LIMITS.maxAgeDays); the script may not touch restore points (they
-// are checked after it, in the same transaction); restoreAppDb asks the
-// founder (a card) to put it back. Without a restore point (too much data)
-// a production run needs a founder card (APP_SCRIPT_NO_UNDO_ACTION) for
-// that exact proof. Not in a restore point: the runtime's own _cf_* tables
-// (e.g. _cf_KV, the KV API) and the implicit rowid of tables without an
-// INTEGER PRIMARY KEY (rows come back with new rowids). Durable Object
-// point-in-time recovery isn't used: it is documented for a whole Durable
-// Object, not for one facet's database, and the company DO's own data must
-// never be rolled back with an app's.
+// (app_script_run). Undo: a production run leaves a restore point inside the
+// app's database, the newest BACKUP_LIMITS.keep kept for
+// BACKUP_LIMITS.maxAgeDays. Nearly always that is the rows the script
+// changed (app-undo.ts): its cost follows the change, not the database, and
+// the undo leaves alone what others saved since. A script that changes more
+// than BACKUP_LIMITS.rows, or the schema other than by adding to it, gets a
+// copy of every table instead (up to BACKUP_LIMITS.maxBytes of data), and
+// its undo puts the whole database back. The script may not touch restore
+// points (they are checked after it, in the same transaction); restoreAppDb
+// asks the founder (a card) to undo the run. When neither can be made, a
+// production run needs a founder card (APP_SCRIPT_NO_UNDO_ACTION) for that
+// exact proof. An app on a runtime before ROW_UNDO_RUNTIME has only the
+// full copy until it is deployed again. Not undone: the runtime's own _cf_*
+// tables (e.g. _cf_KV, the KV API) and, by a full copy, the implicit rowid
+// of tables without an INTEGER PRIMARY KEY (rows come back with new
+// rowids). Durable Object point-in-time recovery isn't used: it is
+// documented for a whole Durable Object, not for one facet's database, and
+// the company DO's own data must never be rolled back with an app's.
 //
 // Its imports (encode.ts, app-runtime.ts) import nothing but types, so the
 // tests can run it in Node.
@@ -64,8 +69,11 @@ export const SCRIPT_LIMITS = {
 export const PROOF_DAYS = 7;
 
 export const BACKUP_LIMITS = {
-  /** Data (sum of column sizes in bytes) a restore point may hold */
+  /** Data (sum of column sizes in bytes) a full copy may hold */
   maxBytes: 8 * 1024 * 1024,
+  /** What a run recorded by row may change (app-undo.ts): rows, counted
+   *  each time one is changed, and their bytes as they were */
+  rows: { maxRows: 20_000, maxBytes: 8 * 1024 * 1024 },
   /** Restore points kept per database (the newest) */
   keep: 2,
   maxAgeDays: 7
@@ -237,6 +245,65 @@ export interface ScriptRunRow {
   restored_at: string | null;
   proof: string | null;
   approval_card: string | null;
+  /** ScriptUndo as JSON; NULL: a full copy, from before there was another */
+  undo?: string | null;
+}
+
+/** What undoing a run does: only its own rows go back ("rows"), or the whole
+ *  database ("full"). */
+export interface ScriptUndo {
+  kind: "rows" | "full";
+  /** Rows the script added, changed or deleted */
+  rows?: number;
+  /** Tables and columns ("table.column") it added: the undo removes them */
+  added?: string[];
+}
+
+/** Names from an app's database, safe to put in a sentence */
+export function dbNames(list: unknown, max = 10): string[] {
+  if (!Array.isArray(list)) return [];
+  const names = list.slice(0, max).map((n) => String(n).replace(/[^\w .$-]/g, "?").slice(0, 80));
+  return list.length > max ? [...names, `${list.length - max} more`] : names;
+}
+
+/** The undo a run reported (app-runtime.ts __scriptOp), to store */
+export function undoOf(backup: any): ScriptUndo {
+  if (backup?.kind !== "rows") return { kind: "full" };
+  const added = [...dbNames(backup.made), ...dbNames(backup.columns)];
+  return { kind: "rows", rows: Math.max(0, Number(backup.rows) || 0), ...(added.length ? { added } : {}) };
+}
+
+export function storedUndo(r: Pick<ScriptRunRow, "undo">): ScriptUndo {
+  try {
+    const u = JSON.parse(r.undo || "null");
+    if (u?.kind === "rows") return u;
+  } catch {}
+  return { kind: "full" };
+}
+
+const countRows = (n: number) => `${n} row${n === 1 ? "" : "s"}`;
+
+/** What the undo did, for the founder and the AI. `r`: __undoRows's report,
+ *  or __restore's of a full copy. */
+export function undoneText(path: string, startedAt: string, r: any): string {
+  const at = `${startedAt.slice(0, 16).replace("T", " ")} UTC`;
+  if (r?.kind !== "rows") return `Put back to before ${path} ran (${at}): ${Number(r?.tables) || 0} tables, ${Number(r?.rows) || 0} rows.`;
+  const out = [`Undid ${path} (${at}): ${countRows(Number(r.back) || 0)} put back.`];
+  const left = Number(r.left) || 0;
+  if (left) {
+    const where = (Array.isArray(r.tables) ? r.tables : []).filter((t: any) => Number(t.left) > 0);
+    const list = where.slice(0, 5).map((t: any) => {
+      const ids = dbNames(t.ids, 5);
+      return `${dbNames([t.name])[0]}: ${Number(t.left)}${ids.length ? ` (row ${ids.join(", ")}${Number(t.left) > ids.length ? ", ..." : ""})` : ""}`;
+    });
+    if (where.length > 5) list.push(`${where.length - 5} more tables`);
+    out.push(`${countRows(left)} not put back, or only partly, because of what was saved after the script (${list.join("; ")}): newer values stay.`);
+  }
+  const removed = [...(Array.isArray(r.removed) ? r.removed : []).slice(0, 10).map((t: any) => `${dbNames([t.name])[0]} (${countRows(Number(t.rows) || 0)})`), ...dbNames(r.columns)];
+  if (removed.length) out.push(`Removed, as the script had added it: ${removed.join(", ")}.`);
+  const stayed = dbNames(r.stayed);
+  if (stayed.length) out.push(`Still there, because something newer uses it: ${stayed.join(", ")}.`);
+  return out.join(" ");
 }
 
 /** A run as the AI and the dashboard see it (no output: that is untrusted
@@ -257,6 +324,7 @@ export function runView(r: ScriptRunRow, now = Date.now()) {
     error: r.error,
     by: r.who,
     restorePoint: !!r.backup_id,
+    ...(r.backup_id ? { undo: storedUndo(r).kind } : {}),
     restoredAt: r.restored_at
   };
 }

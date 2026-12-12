@@ -99,7 +99,7 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
   copyFile: (a, out) => (out?.copied && !out.unchanged ? `copied the ${out.copied.kind === "document" ? "document" : "file"} ${noteValue(a.from)} to ${noteValue(a.to)}` : null),
   deleteFile: (a, out) => `deleted the ${out?.kind === "document" ? "document" : "file"} ${noteValue(a.path)} (in the trash)`,
   // The tools the company AI had, now over MCP too
-  restoreAppDb: (a) => `asked you to put the live database of ${noteValue(a.app)} back to before run ${noteValue(a.run, 12)} (a card)`,
+  restoreAppDb: (a) => `asked you to undo the script run ${noteValue(a.run, 12)} on the live database of ${noteValue(a.app)} (a card)`,
   deleteRepo: (a) => `deleted the repo ${noteValue(a.repo)} (in the trash)`
 };
 

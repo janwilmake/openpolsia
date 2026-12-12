@@ -1,0 +1,759 @@
+// The undo of app scripts by row (src/capabilities/hosting/app-undo.ts) in
+// workerd itself: the wrapper as deployed in a Worker Loader sandbox, started
+// as a facet with its own SQLite, as AppHost does. Each case compares every
+// table (values with their types, rowids, the schema, sqlite_sequence) before
+// the script and after its undo: by kind of table and statement, on random
+// schemas and scripts, with changes by visitors in between (against the rule
+// of app-undo.ts worked out apart, below), with a run that fails or is
+// stopped, with the runtime before this one (r34), and on generated
+// databases of 120 and 500 tables, with the time and rows written.
+// OP_UNDO_RUNS=500: more random runs. OP_UNDO_SEED=7: one of them.
+// Run: npm run check:app-undo (scripts/check.mjs bundles this).
+import assert from "node:assert/strict";
+import { Miniflare } from "miniflare";
+import { OP_HEADER, RESTORE_OP, SCRIPT_OP, WRAPPER_MODULE, wrapperSource } from "../src/capabilities/hosting/app-runtime";
+import { FROZEN } from "../src/capabilities/hosting/runtimes/index";
+import { BACKUP_LIMITS, splitSql } from "../src/capabilities/hosting/app-scripts";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return;
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 40).join("\n  "));
+  }
+}
+
+// The app: runs steps on its database (as its requests would, through the
+// guarded exec), and reads all of it
+const APP = `import { DurableObject } from "cloudflare:workers";
+const q = (n) => '"' + n.replace(/"/g, '""') + '"';
+const arg = (v) => (v && v.$b ? new Uint8Array(v.$b).buffer : v);
+export class App extends DurableObject {
+  async fetch(request) {
+    const sql = this.ctx.storage.sql;
+    const { steps, read, quick, count, next } = await request.json();
+    const out = { results: [] };
+    if (next) globalThis.__next = next; // for STEPS, in the same sandbox
+    // Rows as Cloudflare bills them, of every statement since the last count
+    if (count) {
+      const all = globalThis.__cursors || [];
+      globalThis.__cursors = [];
+      return Response.json({ read: all.reduce((n, c) => n + c.rowsRead, 0), written: all.reduce((n, c) => n + c.rowsWritten, 0) });
+    }
+    for (const s of steps || []) {
+      const [text, ...b] = Array.isArray(s) ? s : [s];
+      try { out.results.push({ rows: sql.exec(text, ...b.map(arg)).toArray().map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v instanceof ArrayBuffer ? "blob" : v]))) }); }
+      catch (e) { out.results.push({ error: e.message }); }
+    }
+    out.size = sql.databaseSize;
+    if (read) {
+      const own = "name NOT LIKE '\\\\_openpolsia\\\\_%' ESCAPE '\\\\' AND tbl_name NOT LIKE '\\\\_openpolsia\\\\_%' ESCAPE '\\\\' AND name NOT LIKE '\\\\_cf\\\\_%' ESCAPE '\\\\' AND name NOT LIKE 'sqlite\\\\_%' ESCAPE '\\\\'";
+      out.schema = sql.exec("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND " + own + " ORDER BY type, name").toArray().map((o) => o.type + " " + o.name + ": " + o.sql);
+      out.own = sql.exec("SELECT name, type FROM sqlite_master WHERE name LIKE '\\\\_openpolsia\\\\_%' ESCAPE '\\\\' AND name != '_openpolsia_served' ORDER BY name").toArray().map((o) => o.type + " " + o.name);
+      const hasSeq = sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").toArray().length;
+      out.seq = hasSeq ? sql.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name").toArray().map((s) => s.name + "=" + s.seq) : [];
+      out.settings = [sql.exec("PRAGMA foreign_keys").one().foreign_keys, sql.exec("PRAGMA recursive_triggers").one().recursive_triggers];
+      out.broken = sql.exec("PRAGMA foreign_key_check").toArray().length;
+      out.tables = {};
+      for (const t of sql.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND " + own + " ORDER BY name").toArray()) {
+        if (/^CREATE VIRTUAL/i.test(t.sql)) continue;
+        const info = sql.exec("PRAGMA table_xinfo(" + q(t.name) + ")").toArray();
+        const wr = sql.exec("SELECT wr FROM pragma_table_list(?)", t.name).one().wr;
+        const cols = info.map((c) => c.name);
+        const rid = wr ? null : ["rowid", "_rowid_", "oid"].find((r) => !cols.some((c) => c.toLowerCase() === r));
+        const pk = info.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => cols.indexOf(c.name));
+        const enc = (c) => "CASE typeof(" + c + ") WHEN 'text' THEN 't' || hex(" + c + ") WHEN 'blob' THEN 'b' || hex(" + c + ") WHEN 'null' THEN 'null' ELSE typeof(" + c + ") || quote(" + c + ") END";
+        const rows = {};
+        let n = 0, h = 5381;
+        const cells = new Map(cols.map((c) => [c, []]));
+        // (100 columns are the most a SELECT may have)
+        const keys = rid ? sql.exec("SELECT CAST(" + rid + " AS TEXT) AS k FROM " + q(t.name) + " ORDER BY " + rid).toArray().map((r) => r.k) : null;
+        const all = [...sql.exec("SELECT " + cols.map((c, i) => enc(q(c)) + " AS c" + i).join(", ") + " FROM " + q(t.name) + (rid ? " ORDER BY " + rid : " ORDER BY " + pk.map((i) => q(cols[i]) + " COLLATE BINARY").join(", "))).raw()];
+        all.forEach((r, i) => {
+          const key = keys ? keys[i] : pk.map((p) => r[p]).join(",");
+          n++;
+          if (quick) { const s = key + "|" + r.join("|"); for (let j = 0; j < s.length; j++) h = ((h * 33) ^ s.charCodeAt(j)) >>> 0; }
+          else rows[key] = r;
+        });
+        out.tables[t.name] = quick ? { cols, n, h } : { cols, implicit: !!rid && !info.some((c) => c.pk === 1 && /^integer$/i.test(c.type)), rows };
+      }
+    }
+    return Response.json(out);
+  }
+}
+export default { fetch() { return new Response("app"); } };`;
+
+// The platform's side: one facet per database, restarted from another
+// sandbox for a JS script or another runtime (as AppHost does)
+const HOST = `import { DurableObject } from "cloudflare:workers";
+export class Host extends DurableObject {
+  async fetch(request) {
+    const { id, code, headers, body, abortAfter } = await request.json();
+    if (this.id !== id) { if (this.id) this.ctx.facets.abort("obj", new Error("another sandbox")); this.id = id; }
+    const facet = this.ctx.facets.get("obj", () => ({ class: this.env.LOADER.get(id, () => code).getDurableObjectClass("App") }));
+    const t0 = Date.now();
+    const call = facet.fetch(new Request("https://app/", { method: "POST", headers, body }));
+    if (abortAfter) {
+      await Promise.race([call.catch(() => {}), new Promise((r) => setTimeout(r, abortAfter))]);
+      this.ctx.facets.abort("obj", new Error("stopped"));
+      this.id = null;
+      call.catch(() => {});
+      return Response.json({ stopped: true });
+    }
+    // (A deferred foreign key broken at the commit resets the object)
+    let res;
+    try { res = await call; } catch (e) { this.ctx.facets.abort("obj", e); this.id = null; return Response.json({ ok: false, error: e.message, results: [] }); }
+    const usage = res.headers.get("x-openpolsia-usage");
+    return new Response(await res.text(), { headers: { ms: String(Date.now() - t0), usage: usage || "" } });
+  }
+}
+export default { fetch(request, env) { return env.HOST.get(env.HOST.idFromName(new URL(request.url).pathname)).fetch(request); } };`;
+const mf = new Miniflare({
+  workers: [
+    {
+      config: {
+        name: "w",
+        compatibilityDate: "2026-11-01",
+        manifest: { mainModule: "host.js", modules: { "host.js": { type: "esm", contents: HOST } } },
+        env: { HOST: { type: "durable-object", worker: "w", exportName: "Host" }, LOADER: { type: "worker-loader" } },
+        exports: { Host: { type: "durable-object", storage: "sqlite" } }
+      }
+    }
+  ]
+} as any);
+
+let nth = 0;
+const MAXED = { rows: { maxRows: BACKUP_LIMITS.rows.maxRows, maxBytes: BACKUP_LIMITS.rows.maxBytes }, maxBytes: BACKUP_LIMITS.maxBytes };
+type Read = { results: any[]; schema: string[]; own: string[]; seq: string[]; settings: number[]; broken: number; tables: Record<string, any> };
+/** An app's database */
+class Db {
+  name = "db" + ++nth;
+  runtime = "now";
+  clock = Date.now();
+  limits: any = MAXED;
+  last = { ms: 0 };
+  counting = false;
+  async call(headers: Record<string, string>, body: unknown, js?: string, abortAfter?: number): Promise<any> {
+    const options = { soft: 9e9, hard: 1e10, classes: ["App"], appClass: true, entry: "index.js", ...(js ? { scriptPath: "scripts/s.js" } : {}) };
+    let wrapper = this.runtime === "now" ? wrapperSource(options) : FROZEN[this.runtime].wrapperSource(options);
+    if (this.counting) {
+      const exec = "return ((own && own.exec) || __orig.exec || sql.exec).call(sql, q, ...b);";
+      assert.ok(wrapper.includes(exec));
+      wrapper = wrapper.replace(exec, exec.replace("return ", "const cur = ").concat(" (globalThis.__cursors ||= []).push(cur); return cur;"));
+    }
+    const modules: Record<string, unknown> = { [WRAPPER_MODULE]: { js: wrapper }, "index.js": { js: APP }, ...(js ? { "scripts/s.js": { js } } : {}) };
+    // (Databases share sandboxes, as objects of one app do)
+    const id = `${this.runtime}:${this.counting}:${js || ""}`;
+    const code = { compatibilityDate: "2026-11-01", mainModule: WRAPPER_MODULE, modules, env: {} };
+    const res = await mf.dispatchFetch("http://w/" + this.name, { method: "POST", body: JSON.stringify({ id, code, headers, body: JSON.stringify(body), abortAfter }) });
+    const text = await res.text();
+    this.last = { ms: Number(res.headers.get("ms")) };
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`not JSON (${res.status}): ${text.slice(0, 600)}`);
+    }
+  }
+  /** As visitors do it; throws on an error unless `soft` */
+  async app(steps: unknown[], soft = false) {
+    const out = await this.call({}, { steps });
+    if (!soft) for (const [i, r] of out.results.entries()) if (r.error) throw new Error(`${JSON.stringify(steps[i]).slice(0, 300)}: ${r.error}`);
+    return out.results.map((r: any) => r.rows ?? r);
+  }
+  read(quick = false): Promise<Read> {
+    return this.call({}, { read: true, quick });
+  }
+  /** A production run: the statements of a SQL script, or a JS script */
+  async run(script: string | { js: string }, o: { backup?: boolean; abortAfter?: number } = {}): Promise<any> {
+    const backup = o.backup === false ? null : { id: "p" + ++nth, ...this.limits, dbLimit: 9e9, keep: BACKUP_LIMITS.keep, maxAgeMs: 7 * 86400_000, now: (this.clock += 1000) };
+    const js = typeof script === "string" ? undefined : script.js;
+    return this.call({ [OP_HEADER]: SCRIPT_OP }, { kind: js ? "js" : "sql", statements: js ? [] : splitSql(script as string), backup }, js, o.abortAfter);
+  }
+  restore(run: { backup: { id: string } }): Promise<any> {
+    return this.call({ [OP_HEADER]: RESTORE_OP }, { backup: run.backup.id });
+  }
+}
+async function db(...setup: unknown[]): Promise<Db> {
+  const d = new Db();
+  await d.app(setup);
+  return d;
+}
+const same = (a: Read, b: Read, why = "") => {
+  assert.deepEqual(b.schema, a.schema, why + " schema");
+  assert.deepEqual(b.tables, a.tables, why + " rows");
+  assert.deepEqual(b.seq, a.seq, why + " sqlite_sequence");
+  assert.deepEqual(b.settings, [1, 0], why + " foreign keys on, recursive triggers off");
+  // (Some may be broken before: INSERT OR FAIL doesn't check the rows it keeps)
+  assert.equal(b.broken, a.broken, why + " foreign keys hold");
+};
+/** Run, see that it did something and was recorded as `kind`, undo: all as before */
+async function roundTrip(d: Db, script: string | { js: string }, kind: "rows" | "full" = "rows") {
+  const before = await d.read();
+  const run = await d.run(script);
+  assert.equal(run.ok, true, JSON.stringify(run));
+  assert.equal(run.backup.kind, kind, JSON.stringify(run.backup));
+  const after = await d.read();
+  assert.ok(!after.own.some((o) => o.startsWith("trigger")), "no triggers left: " + after.own);
+  assert.notDeepEqual([after.tables, after.schema], [before.tables, before.schema], "the script did something");
+  const undo = await d.restore(run);
+  assert.equal(undo.ok, true, JSON.stringify(undo));
+  const now = await d.read();
+  same(before, now, JSON.stringify(script).slice(0, 200));
+  if (kind === "rows") assert.equal(undo.restored.left, 0, JSON.stringify(undo.restored));
+  return { before, run, after, undo: undo.restored };
+}
+
+const PEOPLE = [
+  "CREATE TABLE people (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT, plan TEXT DEFAULT 'free')",
+  "INSERT INTO people (email, name) VALUES ('a@x.io', 'Ann'), ('b@x.io', 'Bob'), ('c@x.io', 'Cas')"
+];
+
+await test("UPDATE, INSERT and DELETE by a SQL script: undone by row; the rows changed are the script's own", async () => {
+  const d = await db(...PEOPLE);
+  const { run, undo } = await roundTrip(d, "UPDATE people SET plan = 'pro' WHERE id < 3; DELETE FROM people WHERE id = 3; INSERT INTO people (email) VALUES ('d@x.io'); UPDATE people SET name = name; SELECT COUNT(*) AS n FROM people");
+  assert.equal(run.rowsChanged, 7);
+  assert.deepEqual(run.rows, [{ n: 3 }]);
+  assert.equal(run.backup.rows, 4, "rows that ended as they were aren't kept");
+  assert.equal(undo.back, 4);
+  // A table emptied, and its counter with it (which was past its last row)
+  await d.app(["DELETE FROM people WHERE id = 3"]);
+  await roundTrip(d, "DELETE FROM people; DELETE FROM sqlite_sequence WHERE name = 'people'; INSERT INTO people (email) VALUES ('new@x.io')");
+  await roundTrip(d, "DELETE FROM people; DELETE FROM sqlite_sequence WHERE name = 'people'");
+});
+
+await test("the kinds of values and tables: big integers, reals, blobs, NUL in text, generated and odd column names, no primary key, WITHOUT ROWID, 96 columns", async () => {
+  const wide = Array.from({ length: 96 }, (_, i) => "col_" + i);
+  const d = await db(
+    'CREATE TABLE "odd ""t" ("a b" TEXT, "select" ANY, [c]]x] BLOB)'.replace("[c]]x]", '"c]x"'),
+    ['INSERT INTO "odd ""t" VALUES (?, 9007199254740993, ?), (?, 1.0, NULL), (?, 1, x\'00ff\')', "a\u0000b", { $b: [0, 255, 1] }, "same", "same"],
+    'INSERT INTO "odd ""t" VALUES (\'same\', 1, x\'00ff\')',
+    "CREATE TABLE gen (id INTEGER PRIMARY KEY, net REAL, gross GENERATED ALWAYS AS (net * 2) STORED, label TEXT AS ('p' || id) VIRTUAL, UNIQUE (gross))",
+    "INSERT INTO gen (id, net) VALUES (1, 1.1), (2, 3), (-9223372036854775808, 0.7)",
+    "CREATE TABLE kv (ns TEXT COLLATE NOCASE, k, v, PRIMARY KEY (ns, k)) WITHOUT ROWID",
+    "INSERT INTO kv VALUES ('A', 1, 'x'), ('a', '1', 'y'), ('b', 1.5, 'z'), ('b', x'01', 'w')",
+    "CREATE TABLE d (id INTEGER PRIMARY KEY DESC, v)",
+    "INSERT INTO d VALUES (5, 'five'), (3, 'three')",
+    "CREATE TABLE rowids (rowid TEXT, oid TEXT)",
+    "INSERT INTO rowids VALUES ('r1', 'o1'), ('r2', 'o2')",
+    `CREATE TABLE wide (${wide.join(", ")})`,
+    `INSERT INTO wide VALUES (${wide.map((_, i) => i).join(", ")})`
+  );
+  await roundTrip(d, `UPDATE "odd ""t" SET "a b" = "a b" || '!', "c]x" = NULL; DELETE FROM "odd ""t" WHERE _rowid_ = 2; UPDATE "odd ""t" SET "select" = 9007199254740992 WHERE _rowid_ = 1`);
+  await roundTrip(d, "UPDATE gen SET net = net + 1; DELETE FROM gen WHERE id < 0; INSERT INTO gen (id, net) VALUES (9223372036854775807, 50)");
+  await roundTrip(d, "UPDATE kv SET ns = 'a' WHERE ns = 'b' AND typeof(k) = 'real'; UPDATE kv SET ns = lower(ns), v = v || '1'; DELETE FROM kv WHERE typeof(k) = 'blob'; INSERT INTO kv VALUES ('b', x'01', 'again')");
+  await roundTrip(d, "UPDATE d SET id = id + 1; DELETE FROM d WHERE v = 'three'");
+  await roundTrip(d, "DELETE FROM rowids WHERE rowid = 'r1'; UPDATE rowids SET oid = 'x'");
+  await roundTrip(d, "UPDATE wide SET col_0 = 'x', col_95 = 'y'; INSERT INTO wide (col_95) VALUES (1)");
+});
+
+await test("keys: changed, swapped, shifted, with REPLACE, upserts, OR IGNORE, and a row that refers to itself", async () => {
+  const d = await db(
+    ...PEOPLE,
+    "CREATE TABLE tree (id INTEGER PRIMARY KEY, up REFERENCES tree (id) ON UPDATE CASCADE ON DELETE CASCADE, name TEXT UNIQUE ON CONFLICT REPLACE)",
+    "INSERT INTO tree VALUES (1, 1, 'root'), (2, 1, 'a'), (3, 2, 'b'), (4, 3, 'c')"
+  );
+  await roundTrip(d, "UPDATE people SET id = id + 10");
+  await roundTrip(d, "UPDATE people SET email = 't' WHERE id = 1; UPDATE people SET email = 'a@x.io' WHERE id = 2; UPDATE people SET email = 'b@x.io' WHERE id = 1");
+  await roundTrip(d, "INSERT OR REPLACE INTO people (email, name) VALUES ('a@x.io', 'New'); REPLACE INTO people (id, email) VALUES (2, 'c@x.io')");
+  await roundTrip(d, "UPDATE OR REPLACE people SET email = 'a@x.io' WHERE id = 3; UPDATE OR IGNORE people SET email = 'a@x.io', name = 'no'");
+  await roundTrip(d, "INSERT INTO people (email, name) VALUES ('a@x.io', 'Up'), ('z@x.io', 'In') ON CONFLICT (email) DO UPDATE SET name = excluded.name; INSERT OR IGNORE INTO people (email) VALUES ('b@x.io')");
+  await roundTrip(d, "UPDATE tree SET id = 50 WHERE id = 1");
+  await roundTrip(d, "DELETE FROM tree WHERE id = 2");
+  await roundTrip(d, "INSERT INTO tree VALUES (9, NULL, 'b')");
+});
+
+await test("foreign keys with cascades and SET NULL; the app's own triggers, also one that changes the row again", async () => {
+  const d = await db(
+    "CREATE TABLE org (id INTEGER PRIMARY KEY, name TEXT, n INTEGER DEFAULT 0)",
+    "CREATE TABLE member (id INTEGER PRIMARY KEY, org REFERENCES org (id) ON DELETE CASCADE, boss REFERENCES member (id) ON DELETE SET NULL, name TEXT, at TEXT)",
+    "CREATE TABLE log (what TEXT)",
+    "INSERT INTO org (id, name) VALUES (1, 'x'), (2, 'y')",
+    "INSERT INTO member VALUES (1, 1, NULL, 'a', ''), (2, 1, 1, 'b', ''), (3, 2, 1, 'c', '')"
+  );
+  await roundTrip(d, "DELETE FROM org WHERE id = 1");
+  await d.app([
+    "CREATE TRIGGER added AFTER INSERT ON member BEGIN UPDATE member SET at = 'now' WHERE id = new.id; UPDATE org SET n = n + 1 WHERE id = new.org; INSERT INTO log VALUES ('in ' || new.id); END",
+    "CREATE TRIGGER changed AFTER UPDATE ON member WHEN new.at = old.at BEGIN UPDATE member SET at = 'changed' WHERE id = new.id; END",
+    "CREATE TRIGGER gone BEFORE DELETE ON member BEGIN INSERT INTO log VALUES ('out ' || old.id); END",
+    "CREATE VIEW staff AS SELECT id, name FROM member",
+    "CREATE TRIGGER staff_in INSTEAD OF INSERT ON staff BEGIN INSERT INTO member (id, name) VALUES (new.id, new.name); END"
+  ]);
+  const r = await roundTrip(d, "INSERT INTO member (id, org, name) VALUES (10, 2, 'new'); UPDATE member SET name = 'z' WHERE id = 2; DELETE FROM org WHERE id = 1; INSERT INTO staff VALUES (11, 'by view')");
+  assert.ok(r.after.tables.log.rows["2"], "the app's triggers ran");
+  // REPLACE deletes rows without its triggers: a full copy instead
+  const before = await d.read();
+  const run = await d.run("INSERT OR REPLACE INTO member (id, name) VALUES (1, 'r')");
+  assert.equal(run.backup.kind, "full");
+  assert.equal((await d.restore(run)).ok, true);
+  same(before, await d.read());
+});
+
+await test("the schema: a table, index, view or column added is undone by row; another change takes a full copy, also halfway, of the tables before the script", async () => {
+  const d = await db(...PEOPLE, "CREATE TABLE notes (body TEXT)", "INSERT INTO notes VALUES ('one'), ('two'), ('three')");
+  const r = await roundTrip(
+    d,
+    "ALTER TABLE people ADD COLUMN score INTEGER DEFAULT 5; UPDATE people SET score = id; CREATE INDEX by_score ON people (score); CREATE TABLE extra (id INTEGER PRIMARY KEY, p REFERENCES people (id)); INSERT INTO extra SELECT id, id FROM people; CREATE VIEW v AS SELECT * FROM extra; DELETE FROM people WHERE id = 9; CREATE TABLE IF NOT EXISTS notes (x)"
+  );
+  assert.deepEqual([r.run.backup.made, r.run.backup.columns], [["extra"], ["people.score"]]);
+  assert.deepEqual([r.undo.removed, r.undo.columns], [[{ name: "extra", rows: 3 }], ["people.score"]]);
+  for (const ddl of ["ALTER TABLE people DROP COLUMN plan", "ALTER TABLE people RENAME TO folk", "ALTER TABLE people RENAME COLUMN name TO n", "DROP TABLE people", "CREATE TRIGGER t AFTER INSERT ON notes BEGIN SELECT 1; END", "/* x */ DROP TABLE notes; CREATE TABLE notes (other)"]) {
+    const x = await roundTrip(d, `UPDATE people SET id = id + 5, name = 'changed'; DELETE FROM people WHERE id = 6; INSERT INTO people (email) VALUES ('n@x.io'); CREATE TABLE more (a); ${ddl}; INSERT INTO more VALUES (1)`, "full");
+    assert.equal(x.run.rowsChanged, 6, ddl);
+    assert.deepEqual(x.after.own.filter((o) => o.includes(x.run.backup.id)).length, 2, "two copies, no log: " + x.after.own);
+  }
+});
+
+await test("a JS script: awaits, errors it catches, a cursor left open, several statements in one exec, a schema change after them", async () => {
+  const d = await db(...PEOPLE);
+  const r = await roundTrip(d, {
+    js: `export default async function (db) {
+      const open = db.exec("SELECT * FROM people"); open.next();
+      db.exec("UPDATE people SET plan = ? WHERE id = ?", "pro", 1);
+      await new Promise((r) => setTimeout(r, 20));
+      try { db.exec("INSERT INTO people (email) VALUES ('a@x.io')"); } catch (e) {}
+      db.exec("INSERT INTO people (email) VALUES ('m@x.io'); UPDATE people SET name = 'several' WHERE id = 2");
+      await null;
+      globalThis.keep = open;
+      return db.exec("DELETE FROM people WHERE id = 3 RETURNING email").one().email;
+    }`
+  });
+  assert.equal(r.run.value, "c@x.io");
+  assert.equal(r.run.rowsChanged, 4);
+  await roundTrip(d, { js: `export default async (db) => { const open = db.exec("SELECT * FROM people"); open.next(); db.exec("UPDATE people SET plan = 'x'"); await null; db.exec("ALTER TABLE people DROP COLUMN plan"); globalThis.keep = open; }` }, "full");
+  // What such a run could only empty is dropped before the next
+  await d.run("UPDATE people SET name = 'q'");
+  const own = (await d.read()).own;
+  assert.equal(own.filter((o) => /_(0|log|after)$/.test(o)).length, 3, "a full copy and a log with its after: " + own);
+});
+
+await test("a run that fails or is stopped leaves nothing: no triggers, no log, the settings as they were", async () => {
+  const d = await db(...PEOPLE);
+  const before = await d.read();
+  const bad = await d.run("UPDATE people SET name = 'x'; ALTER TABLE people ADD COLUMN z; INSERT INTO people (email) VALUES ('a@x.io')");
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /UNIQUE/);
+  let now = await d.read();
+  same(before, now);
+  assert.deepEqual(now.own, []);
+  const threw = await d.run({ js: `export default async (db) => { db.exec("DELETE FROM people"); await null; throw new Error("stop"); }` });
+  assert.match(threw.error, /stop/);
+  same(before, (now = await d.read()));
+  assert.deepEqual(now.own, []);
+  await d.run({ js: `export default async (db) => { db.exec("DELETE FROM people"); await new Promise((r) => setTimeout(r, 5000)); }` }, { abortAfter: 300 });
+  same(before, (now = await d.read()));
+  assert.deepEqual(now.own, []);
+  // On preview (no restore point) nothing is recorded
+  assert.equal((await d.run("UPDATE people SET name = 'x'", { backup: false })).backup, undefined);
+  assert.deepEqual((await d.read()).own, []);
+});
+
+await test("a script can't touch the log or a restore point, also when it catches the error", async () => {
+  const d = await db(...PEOPLE);
+  const before = await d.read();
+  for (const s of [
+    { js: `export default async (db) => { db.exec("UPDATE people SET name = 'x'"); for (const t of db.exec("SELECT name FROM sqlite_master WHERE name LIKE '_openpolsia_backup_%' AND type = 'table'").toArray()) try { db.exec('DELETE FROM "' + t.name + '"'); } catch (e) {} }` },
+    { js: `export default async (db) => { for (const t of db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger'").toArray()) try { db.exec('DROP TRIGGER "' + t.name + '"'); } catch (e) {} db.exec("UPDATE people SET name = 'x'"); }` }
+  ]) {
+    const out = await d.run(s);
+    assert.match(String(out.error), /changed or removed restore points/);
+    same(before, await d.read());
+  }
+});
+
+await test("limits: too many rows or bytes take a full copy of a small database, and NO_BACKUP on a big one, with nothing run", async () => {
+  const d = await db(...PEOPLE, "CREATE TABLE n (i INTEGER PRIMARY KEY, v TEXT)", "WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 500) INSERT INTO n SELECT i, 'v' || i FROM c");
+  d.limits = { rows: { maxRows: 100, maxBytes: 5000 }, maxBytes: 1e6 };
+  const r = await roundTrip(d, "UPDATE people SET name = 'first'; UPDATE n SET v = 'x'; DELETE FROM n WHERE i > 400", "full");
+  assert.equal(r.run.rowsChanged, 603);
+  await roundTrip(d, "UPDATE people SET name = printf('%.*c', 9000, 'x')", "full");
+  await roundTrip(d, { js: `export default async (db) => { for (let i = 1; i <= 150; i++) db.exec("UPDATE n SET v = 'y' WHERE i = ?", i); }` }, "full");
+  d.limits = { ...d.limits, maxBytes: 1000 };
+  const before = await d.read();
+  const many = await d.run("UPDATE n SET v = 'x'");
+  assert.match(many.error, /NO_BACKUP: it changes more than 100 rows, so its undo needs a full copy of the data: the data is about/);
+  assert.match((await d.run({ js: `export default async (db) => { try { db.exec("UPDATE n SET v = 'x'"); } catch (e) {} db.exec("SELECT 1"); }` })).error, /NO_BACKUP/, "caught by the script, not forgotten");
+  assert.match((await d.run({ js: `export default async (db) => { db.exec("SELECT 1; UPDATE n SET v = 'x'"); }` })).error, /NO_BACKUP: it changes more than 100 rows. Give each statement/);
+  assert.match((await d.run("ALTER TABLE n DROP COLUMN v")).error, /NO_BACKUP: it changes the schema \(ALTER TABLE\)/);
+  same(before, await d.read());
+  assert.equal((await d.run("UPDATE n SET v = 'x' WHERE i = 5")).backup.kind, "rows", "a small one still runs");
+});
+
+await test("a table over 96 columns and full-text search: undone by row while the script leaves them alone", async () => {
+  const cols = Array.from({ length: 99 }, (_, i) => "c" + i);
+  const d = await db(...PEOPLE, `CREATE TABLE wide (${cols.join(", ")})`, "INSERT INTO wide (c98) VALUES (1)");
+  await roundTrip(d, "UPDATE people SET name = 'x'");
+  await roundTrip(d, "UPDATE people SET name = 'x'; UPDATE wide SET c98 = 2", "full");
+  await d.app(["CREATE VIRTUAL TABLE docs_fts USING fts5 (body)", "INSERT INTO docs_fts VALUES ('hello')"]);
+  await roundTrip(d, "UPDATE people SET name = 'x'");
+  assert.match((await d.run("UPDATE people SET name = 'x'; INSERT INTO docs_fts VALUES ('more')")).error, /NO_BACKUP: it writes to a virtual table/);
+  await d.app(["CREATE TRIGGER idx AFTER INSERT ON people BEGIN INSERT INTO docs_fts VALUES (new.name); END"]);
+  assert.match((await d.run("UPDATE people SET name = 'x'")).error, /NO_BACKUP: its triggers write to a virtual table/);
+});
+
+// ---------- Changes after the script ----------
+
+await test("after the script: what visitors saved stays; a column changed again keeps the newer value, the row's others go back", async () => {
+  const d = await db(...PEOPLE, "INSERT INTO people (email) VALUES ('d@x.io'), ('e@x.io')");
+  const run = await d.run("UPDATE people SET plan = 'pro', name = 'X'; DELETE FROM people WHERE id = 4; INSERT INTO people (email) VALUES ('bot1'), ('bot2')");
+  await d.app([
+    "INSERT INTO people (email, name) VALUES ('late@x.io', 'Late')",
+    "UPDATE people SET email = 'ann@new.io' WHERE id = 1", // a column the script left alone
+    "UPDATE people SET name = 'Bobby' WHERE id = 2", // one it changed
+    "DELETE FROM people WHERE id = 3",
+    "UPDATE people SET name = 'A real person' WHERE email = 'bot2'"
+  ]);
+  const undo = (await d.restore(run)).restored;
+  const rows = await d.app(["SELECT id, email, name, plan FROM people ORDER BY id"]);
+  assert.deepEqual(rows[0].map((r: any) => Object.values(r).join(" ")), [
+    "1 ann@new.io Ann free",
+    "2 b@x.io Bobby free",
+    "4 d@x.io  free",
+    "5 e@x.io  free",
+    "7 bot2 A real person free",
+    "8 late@x.io Late free"
+  ].map((s) => s));
+  assert.deepEqual([undo.back, undo.left], [4, 3], JSON.stringify(undo));
+  assert.deepEqual(undo.tables[0].ids, ["2", "3", "7"]);
+  // Again (the platform lost the answer): nothing more changes
+  const once = await d.read();
+  assert.equal((await d.restore(run)).ok, true);
+  same(once, await d.read());
+});
+
+await test("after the script: a UNIQUE value taken, a parent gone, newer rows that refer to a row or table of the script: those stay", async () => {
+  const d = await db(
+    ...PEOPLE,
+    "CREATE TABLE product (id INTEGER PRIMARY KEY, name TEXT)",
+    "CREATE TABLE orders (id INTEGER PRIMARY KEY, product REFERENCES product (id) ON DELETE CASCADE, n INTEGER)",
+    "INSERT INTO product VALUES (1, 'cup'), (2, 'hat')",
+    "INSERT INTO orders VALUES (1, 1, 1), (2, 2, 1)"
+  );
+  const run = await d.run(
+    "DELETE FROM people WHERE id = 1; UPDATE people SET email = 'bob@moved.io' WHERE id = 2; UPDATE people SET name = 'C' WHERE id = 3; INSERT INTO product VALUES (3, 'bot'), (4, 'bot'); UPDATE orders SET product = 3 WHERE id = 2; DELETE FROM orders WHERE id = 1; CREATE TABLE tag (id INTEGER PRIMARY KEY); INSERT INTO tag VALUES (1); CREATE TABLE unused (a)"
+  );
+  await d.app([
+    "INSERT INTO people (email) VALUES ('a@x.io'), ('b@x.io')",
+    "INSERT INTO orders VALUES (3, 4, 1)", // refers to a product the script made
+    "DELETE FROM product WHERE id IN (1, 2)", // the parents of the orders the script changed
+    "CREATE TABLE tagged (tag REFERENCES tag (id))",
+    "INSERT INTO tagged VALUES (1)"
+  ]);
+  const undo = (await d.restore(run)).restored;
+  const now = await d.read();
+  assert.equal(now.broken, 0);
+  assert.deepEqual(now.settings, [1, 0]);
+  const rows = await d.app(["SELECT email FROM people ORDER BY id", "SELECT id FROM product ORDER BY id", "SELECT id, product FROM orders ORDER BY id", "SELECT name FROM people WHERE id = 3"]);
+  assert.deepEqual(rows[0].map((r: any) => r.email), ["bob@moved.io", "c@x.io", "a@x.io", "b@x.io"]);
+  assert.deepEqual(rows[1].map((r: any) => r.id), [3, 4], "3 is what order 2 refers to still");
+  assert.deepEqual(rows[2].map((r: any) => r.id + ">" + r.product), ["2>3", "3>4"]);
+  assert.equal(rows[3][0].name, "Cas", "the rest went back");
+  assert.deepEqual([undo.back, undo.left, undo.stayed, undo.removed.map((r: any) => r.name)], [1, 6, ["tag"], ["unused"]], JSON.stringify(undo));
+});
+
+await test("after the script: a deploy that adds or drops a column, or the table itself", async () => {
+  const d = await db(...PEOPLE);
+  let run = await d.run("UPDATE people SET name = 'X', plan = 'pro'; DELETE FROM people WHERE id = 3; INSERT INTO people (email) VALUES ('bot')");
+  await d.app(["ALTER TABLE people ADD COLUMN seen INTEGER NOT NULL DEFAULT 7", "UPDATE people SET seen = 8 WHERE id = 1", "ALTER TABLE people DROP COLUMN plan"]);
+  assert.deepEqual((({ back, left }) => [back, left])((await d.restore(run)).restored), [4, 0]);
+  const rows = await d.app(["SELECT id, name, seen FROM people ORDER BY id"]);
+  assert.deepEqual(rows[0].map((r: any) => Object.values(r).join(" ")), ["1 Ann 8", "2 Bob 7", "3 Cas 7"]);
+  run = await d.run("UPDATE people SET name = 'X'");
+  await d.app(["DROP TABLE people"]);
+  const gone = (await d.restore(run)).restored;
+  assert.deepEqual([gone.back, gone.left, gone.tables[0].gone], [0, 3, true]);
+});
+
+await test("two runs: each undone on its own, in either order, also one recorded by row and one a full copy; the newest two are kept", async () => {
+  const d = await db(...PEOPLE);
+  const zero = await d.read();
+  const one = await d.run("UPDATE people SET plan = 'one'");
+  const mid = await d.read();
+  const two = await d.run("UPDATE people SET name = 'two'");
+  assert.equal((await d.restore(one)).restored.back, 3);
+  assert.equal((await d.restore(two)).restored.back, 3);
+  same(zero, await d.read());
+  const a = await d.run("UPDATE people SET plan = 'one'");
+  const b = await d.run("UPDATE people SET name = 'two'; ALTER TABLE people DROP COLUMN plan");
+  assert.equal(b.backup.kind, "full");
+  await d.restore(b);
+  same(mid, await d.read());
+  await d.restore(a);
+  same(zero, await d.read());
+  assert.match((await d.restore(one)).error, /NO_RESTORE_POINT/);
+  assert.equal((await d.app(["SELECT COUNT(*) AS n FROM _openpolsia_backups"]))[0][0].n, BACKUP_LIMITS.keep);
+});
+
+// ---------- The runtime before ----------
+
+await test("r34: its full copies are restored by this runtime; it runs and cleans up next to a log, and refuses to restore one", async () => {
+  const d = await db(...PEOPLE);
+  const zero = await d.read();
+  d.runtime = "r34";
+  const old = await d.run("UPDATE people SET name = 'old'; ALTER TABLE people DROP COLUMN plan");
+  assert.equal(old.ok, true, JSON.stringify(old));
+  assert.equal(old.backup.kind, undefined);
+  d.runtime = "now";
+  const undone = await d.restore(old);
+  assert.equal(undone.restored.rows, 3);
+  same(zero, await d.read());
+  const run = await d.run("UPDATE people SET name = 'new'");
+  const after = await d.read();
+  d.runtime = "r34";
+  assert.match((await d.restore(run)).error, /NO_RESTORE_POINT/);
+  same(after, await d.read(), "r34 changed nothing");
+  // Back on this runtime it still works, after a run of r34 in between
+  const again = await d.run("UPDATE people SET plan = 'r34'");
+  assert.equal(again.ok, true, JSON.stringify(again));
+  d.runtime = "now";
+  assert.equal((await d.restore(run)).restored.back, 3);
+  d.runtime = "r34";
+  for (let i = 0; i < 2; i++) assert.equal((await d.run("UPDATE people SET plan = 'more'")).ok, true);
+  assert.ok(!(await d.read()).own.some((o) => o.includes(run.backup.id)), "r34 dropped the log with its point");
+});
+
+// ---------- Random ----------
+
+/** A small seeded generator (mulberry32) */
+function random(seed: number) {
+  let a = seed * 2654435761;
+  const next = () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (n: number) => Math.floor(next() * n);
+  return { int, pick: <T>(l: readonly T[]): T => l[int(l.length)], chance: (p: number) => next() < p };
+}
+type Rnd = ReturnType<typeof random>;
+interface Table { name: string; cols: string[]; key: string[]; auto: boolean }
+/** A random schema: every kind of table, indexes, foreign keys, maybe triggers */
+function schema(r: Rnd, o: { plain?: boolean } = {}): { sql: string[]; tables: Table[] } {
+  const sql: string[] = [];
+  const tables: Table[] = [];
+  const n = 2 + r.int(4);
+  for (let i = 0; i < n; i++) {
+    const name = r.chance(0.2) ? `t ${i}` : `t${i}`;
+    const kind = r.int(5);
+    const cols = Array.from({ length: 2 + r.int(4) }, (_, j) => "c" + j);
+    const types = cols.map(() => r.pick(["TEXT", "INTEGER", "REAL", "BLOB", "", "NUMERIC", "TEXT COLLATE NOCASE"]));
+    const defs = cols.map((c, j) => {
+      let d = `${c} ${types[j]}`;
+      if (!o.plain && r.chance(0.2)) d += " UNIQUE" + (r.chance(0.3) ? " ON CONFLICT " + r.pick(["REPLACE", "IGNORE"]) : "");
+      else if (!o.plain && tables.length && r.chance(0.35)) {
+        const p = r.chance(0.2) ? { name, auto: kind < 3 } : r.pick(tables);
+        if (p.auto) d = `${c} INTEGER REFERENCES "${p.name}" (id) ON DELETE ${r.pick(["CASCADE", "SET NULL", "NO ACTION", "SET DEFAULT"])} ON UPDATE ${r.pick(["CASCADE", "SET NULL", "NO ACTION"])}${r.chance(0.3) ? " DEFERRABLE INITIALLY DEFERRED" : ""}`;
+      } else if (!o.plain && r.chance(0.1)) d += " NOT NULL DEFAULT 1";
+      return d;
+    });
+    if (!o.plain && r.chance(0.25)) defs.push(`g GENERATED ALWAYS AS (coalesce(c0, '') || 'g') ${r.pick(["STORED", "VIRTUAL"])}`);
+    if (kind < 2) defs.unshift("id INTEGER PRIMARY KEY AUTOINCREMENT");
+    else if (kind === 2) defs.unshift("id INTEGER PRIMARY KEY");
+    const without = kind === 4;
+    sql.push(`CREATE TABLE "${name}" (${defs.join(", ")}${without ? ", PRIMARY KEY (c0, c1)" : ""})${without ? " WITHOUT ROWID" : ""}`);
+    if (!o.plain && r.chance(0.3)) sql.push(`CREATE ${r.chance(0.5) ? "UNIQUE " : ""}INDEX "ix${i}" ON "${name}" (${r.pick(["c1", "lower(c0)", "c0, c1"])})${r.chance(0.3) ? " WHERE c1 IS NOT NULL" : ""}`);
+    tables.push({ name, cols, key: kind < 3 ? ["id"] : without ? ["c0", "c1"] : ["rowid"], auto: kind < 3 });
+  }
+  if (!o.plain && r.chance(0.35)) {
+    for (let i = 0; i < 1 + r.int(3); i++) {
+      const a = r.pick(tables), b = r.pick(tables);
+      sql.push(`CREATE TRIGGER "tr${i}" ${r.pick(["BEFORE", "AFTER"])} ${r.pick(["INSERT", "UPDATE", "DELETE"])} ON "${a.name}" BEGIN ${r.pick([`UPDATE "${b.name}" SET c1 = 'trig' WHERE c0 = 2`, `INSERT OR IGNORE INTO "${b.name}" (c0, c1) VALUES ('tr', abs(random()) % 9)`, `DELETE FROM "${b.name}" WHERE c0 = 3`])}; END`);
+    }
+  }
+  return { sql, tables };
+}
+const value = (r: Rnd) => r.pick(["NULL", "1", "2", "3", "1.0", "2.5", "'a'", "'A'", "'b'", "'1'", "x'00'", "x'61'", "9007199254740993", "'x' || char(0) || 'y'", "-1", String(r.int(20)), `'v${r.int(9)}'`]);
+const where = (r: Rnd, t: Table) => r.pick([`${t.key[0]} = ${1 + r.int(8)}`, `${t.key[0]} > ${r.int(9)}`, `c0 = ${value(r)}`, `c1 IS NOT ${value(r)}`, "1", `c0 IS NULL`]);
+function change(r: Rnd, t: Table): string {
+  const T = `"${t.name}"`, or = r.pick(["", "", "", " OR REPLACE", " OR IGNORE", " OR FAIL"]);
+  const cols = t.auto && r.chance(0.4) ? ["id", ...t.cols] : t.cols;
+  const row = () => `(${cols.map((c) => (c === "id" ? String(1 + r.int(12)) : value(r))).join(", ")})`;
+  switch (r.int(8)) {
+    case 0: case 1: return `INSERT${or} INTO ${T} (${cols.join(", ")}) VALUES ${Array.from({ length: 1 + r.int(3) }, row).join(", ")}${!or && r.chance(0.3) ? ` ON CONFLICT DO ${r.pick(["NOTHING", `UPDATE SET c1 = ${value(r)}`])}` : ""}`;
+    case 2: case 3: case 4: return `UPDATE${or} ${T} SET ${r.pick(t.cols)} = ${value(r)}${r.chance(0.3) ? `, c1 = ${r.pick(["c0", value(r)])}` : ""} WHERE ${where(r, t)}`;
+    case 5: return `UPDATE${or} ${T} SET ${t.key[0]} = ${t.key[0]} + ${1 + r.int(5)} WHERE ${where(r, t)}`;
+    default: return `DELETE FROM ${T} WHERE ${where(r, t)}`;
+  }
+}
+/** A JS script that runs the statements given before it: an error is the
+ *  statement's, not the script's */
+const STEPS = `export default async (db) => { let bad = 0; for (const s of globalThis.__next) { try { db.exec(s); } catch (e) { if (String(e.message).includes("NO_BACKUP")) throw e; bad++; } if (s.length % 7 === 0) await null; } return bad; }`;
+async function runEach(d: Db, statements: string[], o: { backup?: boolean } = {}) {
+  await d.call({}, { next: statements }, STEPS);
+  return d.run({ js: STEPS }, o);
+}
+const RUNS = Number(process.env.OP_UNDO_RUNS) || 120;
+const seeds = (n: number) => (process.env.OP_UNDO_SEED ? [Number(process.env.OP_UNDO_SEED)] : Array.from({ length: n }, (_, i) => i + 1));
+
+await test(`random scripts on random schemas: every table as before after the undo (${RUNS})`, async () => {
+  const kinds: Record<string, number> = {};
+  for (const seed of seeds(RUNS)) {
+    const r = random(seed);
+    const s = schema(r);
+    const d = new Db();
+    await d.app([...s.sql, ...Array.from({ length: 30 }, () => change(r, r.pick(s.tables)))], true);
+    const before = await d.read();
+    const statements = Array.from({ length: 1 + r.int(12) }, () => change(r, r.pick(s.tables)));
+    const t = r.pick(s.tables);
+    if (r.chance(0.2)) statements.splice(r.int(statements.length), 0, r.pick([`CREATE TABLE made (id INTEGER PRIMARY KEY AUTOINCREMENT, t REFERENCES "${t.name}")`, `ALTER TABLE "${t.name}" ADD COLUMN late TEXT DEFAULT 'd'`, `CREATE INDEX made_ix ON "${t.name}" (c0)`, `CREATE VIEW made_v AS SELECT * FROM "${t.name}"`]));
+    if (r.chance(0.15)) statements.splice(r.int(statements.length), 0, r.pick([`DROP TABLE "${t.name}"`, `ALTER TABLE "${t.name}" RENAME TO renamed`, `ALTER TABLE "${t.name}" RENAME COLUMN c0 TO cc`, `ALTER TABLE "${t.name}" DROP COLUMN c1`]));
+    const tell = () => `OP_UNDO_SEED=${seed}\n${s.sql.join(";\n")};\n-- script\n${statements.join(";\n")}\n`;
+    const run = await runEach(d, statements);
+    // (A foreign key left broken at the end fails the commit: the script's own error)
+    if (!run.ok) {
+      same(before, await d.read(), tell() + run.error);
+      // Stopped by the script's own fault, also without its undo: a deferred
+      // foreign key it broke (SQLite misses some of those at the commit)
+      const bare = await runEach(d, statements, { backup: false });
+      assert.ok(!bare.ok || (await d.read()).broken > before.broken, tell() + run.error);
+      kinds.failed = (kinds.failed || 0) + 1;
+      continue;
+    }
+    kinds[run.backup.kind] = (kinds[run.backup.kind] || 0) + 1;
+    const undo = await d.restore(run);
+    assert.equal(undo.ok, true, tell() + JSON.stringify(undo));
+    const now = await d.read();
+    if (run.backup.kind === "full") {
+      // A full copy gives rows without an INTEGER PRIMARY KEY new rowids
+      for (const x of [before, now]) for (const t of Object.values(x.tables) as any[]) if (t.implicit) t.rows = Object.values(t.rows).map((v: any) => v.join("|")).sort();
+    } else if (undo.restored.left) {
+      // Only a row that pointed to no parent before: it isn't put back
+      assert.ok(before.broken > 0, tell() + JSON.stringify(undo));
+      continue;
+    }
+    same(before, now, tell());
+  }
+  console.log("     " + JSON.stringify(kinds));
+  if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(kinds.rows > RUNS / 2 && kinds.full > 5, JSON.stringify(kinds));
+});
+
+/** What the rule at the top of app-undo.ts gives for one row (undefined: no row) */
+function ruled(b: string[] | undefined, a: string[] | undefined, n: string[] | undefined): string[] | undefined {
+  const eq = (x?: string[], y?: string[]) => JSON.stringify(x) === JSON.stringify(y);
+  if (eq(b, a)) return n;
+  if (!b) return eq(n, a) ? undefined : n;
+  if (!a) return n ?? b;
+  if (!n) return undefined;
+  return n.map((v, i) => (v === a[i] ? b[i] : v));
+}
+await test(`random scripts, then random changes by visitors: each row as the rule says, or as it is now when it can't go back (${RUNS})`, async () => {
+  let rows = 0, kept = 0;
+  for (const seed of seeds(RUNS)) {
+    const r = random(seed + 100_000);
+    const plain = seed % 2 === 0;
+    const s = schema(r, { plain });
+    const d = new Db();
+    await d.app([...s.sql, ...Array.from({ length: 30 }, () => change(r, r.pick(s.tables)))], true);
+    const B = await d.read();
+    const statements = Array.from({ length: 1 + r.int(8) }, () => change(r, r.pick(s.tables)));
+    const run = await runEach(d, statements);
+    if (!run.ok || run.backup.kind !== "rows") continue;
+    const A = await d.read();
+    const later = Array.from({ length: 1 + r.int(8) }, () => change(r, r.pick(s.tables)));
+    await d.app(later, true);
+    const N = await d.read();
+    const tell = () => `OP_UNDO_SEED=${seed}\n${s.sql.join(";\n")};\n-- script\n${statements.join(";\n")};\n-- later\n${later.join(";\n")}\n`;
+    const undo = await d.restore(run);
+    assert.equal(undo.ok, true, tell() + JSON.stringify(undo));
+    const R = await d.read();
+    if (!B.broken && !A.broken && !N.broken) assert.equal(R.broken, 0, tell() + JSON.stringify([undo, N.tables, R.tables]));
+    assert.deepEqual([R.settings, R.schema], [[1, 0], B.schema], tell() + JSON.stringify([R.settings, R.schema, undo.restored]));
+    for (const [name, t] of Object.entries(R.tables)) {
+      const gen = t.cols.indexOf("g");
+      const cut = (x: string[] | undefined) => (x && gen >= 0 ? x.filter((_, i) => i !== gen) : x);
+      for (const key of new Set([B, A, N, R].flatMap((x) => Object.keys(x.tables[name].rows)))) {
+        const [b, a, n, got] = [B, A, N, R].map((x) => cut(x.tables[name].rows[key]));
+        const want = ruled(b, a, n);
+        rows++;
+        if (JSON.stringify(got) === JSON.stringify(want)) continue;
+        assert.ok(!plain, `${tell()}${name} ${key}: ${got} instead of ${want}`);
+        assert.deepEqual(got, n, `${tell()}${name} ${key}: neither the rule's nor the row as it was`);
+        assert.ok(undo.restored.left > 0, tell() + JSON.stringify({ name, key, b, a, n, got, want, undo: undo.restored }));
+        kept++;
+      }
+    }
+  }
+  console.log(`     ${rows} rows compared, ${kept} stayed as they were`);
+});
+
+// ---------- Generated databases: what it costs ----------
+
+for (const [many, total, extra] of [[120, 70_000, 300], [500, 100_000, 250]]) await test(`${many} tables, ${total} rows and then twice as many, over 50 MB: a one-row script has its undo, at the cost of the change`, async () => {
+  const d = new Db();
+  const tables = Array.from({ length: many }, (_, i) => "app_" + i);
+  await d.app(tables.flatMap((t, i) => [
+    `CREATE TABLE ${t} (id INTEGER PRIMARY KEY AUTOINCREMENT, ref INTEGER${i ? ` REFERENCES app_${i - 1} (id) ON DELETE SET NULL` : ""}, email TEXT, status TEXT, amount REAL, body TEXT, at TEXT)`,
+    `CREATE INDEX ${t}_ref ON ${t} (ref)`,
+    `CREATE INDEX ${t}_email ON ${t} (email)`
+  ]));
+  // (As a script on preview: the app's own writes have a limit a second)
+  const fill = async (rows: number, bytes: number) => {
+    const out = await d.run(tables.map((t, i) => `WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < ${Math.floor(rows / many) + (i < rows % many ? 1 : 0)}) INSERT INTO ${t} (ref, email, status, amount, body, at) SELECT NULL, 'user' || i || '@example.com', 'open', i * 1.5, printf('%.*c', ${bytes}, 'x'), '2026-12-12T00:00:00Z' FROM c`).join("; "), { backup: false });
+    assert.equal(out.ok, true, JSON.stringify(out));
+  };
+  await fill(total, 85);
+  d.counting = true;
+  const count = () => d.call({}, { count: true });
+  const lines: string[] = [];
+  const measure = async (label: string, script: (v: number) => string | { js: string }) => {
+    const plain = await d.run(script(++nth), { backup: false });
+    assert.equal(plain.ok, true, JSON.stringify(plain));
+    const without = d.last.ms;
+    const base = await d.read(true);
+    await count();
+    const run = await d.run(script(++nth));
+    const ms = d.last.ms;
+    assert.equal(run.ok, true, JSON.stringify(run));
+    const cost = run.backup.kind === "rows" && typeof script(0) === "string" ? await count() : null;
+    assert.notDeepEqual((await d.read(true)).tables, base.tables);
+    await count();
+    const undo = await d.restore(run);
+    const undoMs = d.last.ms;
+    assert.deepEqual([undo.ok, undo.restored.back, undo.restored.left], [true, run.backup.rows, 0], JSON.stringify(undo));
+    const undoCost = await count();
+    const now = await d.read(true);
+    assert.deepEqual([now.tables, now.seq, now.schema], [base.tables, base.seq, base.schema], label);
+    lines.push(`${label}: ${without} ms without its undo, ${ms} ms with; undone in ${undoMs} ms${cost ? `. Rows written ${cost.written} (read ${cost.read}), by the undo ${undoCost.written} (read ${undoCost.read})` : ""}`);
+    return { run, ms, undoMs, cost };
+  };
+  const size = async () => Math.round((await d.call({}, {})).size / 1048576) + " MB";
+  const oneRow = (v: number) => `UPDATE app_50 SET status = 's${v}' WHERE id = 7`;
+  const one = await measure(`${await size()}, one row`, oneRow);
+  if (many > 120) {
+    await fill(total, extra);
+    const big = await measure(`${await size()}, one row`, oneRow);
+    assert.ok(one.cost.written < 4 * many && big.cost.written < 4 * many, "three triggers a table and the rows changed, not the database");
+    return console.log("     " + lines.join("\n     "));
+  }
+  await measure(`${await size()}, 2,000 rows`, (v) => [1, 2, 3, 4].map((t) => `UPDATE app_${t} SET status = 's${v}' WHERE id <= 500`).join("; "));
+  await measure(`${await size()}, 2,000 updates of one row each, in JS`, (v) => ({ js: `export default async (db) => { for (let i = 0; i < 2000; i++) db.exec("UPDATE app_" + (i % 100) + " SET status = ? WHERE id = ?", "s${v}", 1 + (i % 500)); }` }));
+  await measure(`${await size()}, 19,000 rows`, (v) => Array.from({ length: 38 }, (_, t) => `UPDATE app_${t} SET status = 's${v}' WHERE id <= 500`).join("; "));
+  // A full copy of it, as it would be with a higher limit
+  const before = await d.read(true);
+  d.limits = { ...MAXED, rows: undefined, maxBytes: 1e9 };
+  await count();
+  const copy = await d.run(oneRow(0));
+  assert.equal(copy.backup.kind, "full");
+  const copyMs = d.last.ms;
+  lines.push(`${await size()}, one row with a full copy: ${copyMs} ms, rows written ${(await count()).written}`);
+  await d.restore(copy);
+  assert.deepEqual((await d.read(true)).tables, before.tables);
+  d.limits = MAXED;
+  const all = await d.run("UPDATE app_1 SET status = 'y'; " + tables.map((t) => `UPDATE ${t} SET status = 'z'`).join("; "));
+  assert.match(all.error, /NO_BACKUP: it changes more than 20000 rows/);
+  await fill(total, extra);
+  const big = await measure(`${await size()}, one row`, oneRow);
+  assert.ok(one.cost.written < 4 * many && big.cost.written < 4 * many, "three triggers a table and the rows changed, not the database");
+  assert.equal((await d.run("ALTER TABLE app_9 ADD COLUMN extra TEXT; UPDATE app_9 SET extra = 'e' WHERE id < 9")).backup.kind, "rows");
+  console.log("     " + lines.join("\n     "));
+});
+
+await mf.dispose();
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

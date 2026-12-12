@@ -26,6 +26,7 @@
     "check:app-runtimes": "node scripts/check.mjs app-runtimes",
     "runtime:freeze": "node scripts/runtime-freeze.mjs",
     "check:app-scripts": "node scripts/check.mjs app-scripts",
+    "check:app-undo": "node scripts/check.mjs app-undo",
     "check:app-build": "node scripts/check.mjs app-build",
     "check:app-wrangler": "node scripts/check.mjs app-wrangler",
     "check:do-import": "node scripts/check.mjs do-import",
