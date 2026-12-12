@@ -42,7 +42,7 @@ import { clientOf } from "./trial-funnel";
 import { notEvalUser } from "./evals";
 import { CLIENTS, type ClientGuide } from "./pages/clients";
 import { START_DRAFT, type StartStep, type StartUser } from "./start-hooks";
-import { DEFAULT_LANG, isLang, type Lang } from "./strings";
+import { DEFAULT_LANG, browserLang, chosenLang, isLang, landingLangOf, langOf, langSwitch, type Lang } from "./strings";
 import { aiPageHTML, choosePageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, type StartView } from "./pages/start-pages";
 
 export const START_PATH = "/start";
@@ -169,12 +169,20 @@ export async function countStart(db: D1Database, step: "seen" | "start" | "choic
     .catch((e) => console.error("start step not counted", String(e).slice(0, 120)));
 }
 
+/** The landing page's language: its address says it, except at the root
+ *  (and /mcp), which follows the visitor. Crawlers get English there. */
+export function landingLang(request: Request, url: URL): Lang {
+  const own = landingLangOf(url.pathname);
+  if (own && own !== DEFAULT_LANG) return own;
+  return humanAgent(request) ? langOf(request) : DEFAULT_LANG;
+}
+
 /** The landing page was opened (not from one of our own pages). */
-export function countLanding(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): void {
+export function countLanding(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, lang: Lang): void {
   if (!humanPage(request)) return;
   const from = request.headers.get("referer");
   if (from && URL.canParse(from) && new URL(from).host === url.host) return;
-  ctx.waitUntil(countStart(env.DB, "seen", { brand: brandOfHost(url.hostname) }));
+  ctx.waitUntil(countStart(env.DB, "seen", { brand: brandOfHost(url.hostname), lang }));
 }
 
 // ---------- The routes ----------
@@ -213,16 +221,21 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (!m && !api) return null;
   const method = request.method;
   if (method !== "GET" && method !== "HEAD" && method !== "POST") return new Response("Method not allowed", { status: 405 });
+  const switched = api ? null : langSwitch(request, url);
+  if (switched) return switched;
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   if (api) return startApi(request, env, ctx, url, session?.user.id ?? null);
   const step = m![1] || (m![2] ? "connect" : "");
   const brand = brandOfHost(url.hostname);
-  const lang = DEFAULT_LANG;
+  // The visitor's choice, else the language they had here before (another
+  // device), else their browser's
+  let flow = session ? await startFlowOf(env.DB, session.user.id) : null;
+  const lang = chosenLang(request) ?? flow?.lang ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
   const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
   const cookie = readStartCookie(request, url);
   // Who builds it (start-hooks.ts): on the two pages with a line
   const offer = step === "new" || step === "grow" ? ((await START_DRAFT?.offer?.(env, { lang, brand, userId: session?.user.id }).catch(() => null)) ?? null) : null;
-  const view: StartView = { brand, lang, nonce, phone: isPhone(request), agree: (offer && START_DRAFT?.agree({ lang, brand })) || "", offer };
+  const view: StartView = { brand, lang, nonce, phone: isPhone(request), path: p + (url.searchParams.has("more") ? "?more=1" : ""), agree: (offer && START_DRAFT?.agree({ lang, brand })) || "", offer };
   const form = method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 8000)) : null;
 
   // The answer, from either of the two pages with a line
@@ -265,7 +278,6 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const user: StartUser = { id: session.user.id, email: String(session.user.email || ""), name: String(session.user.name || "") };
   const drop = cookie ? [startCookie(url, null, 0)] : [];
   const noCompany = await hasNoCompany(env.DB, user.id);
-  let flow = await startFlowOf(env.DB, user.id);
   const carried = given && "answer" in given ? given.answer : (cookie?.answer ?? null);
   if (!flow && (!noCompany || (!carried && !form && (await inATeam(env.DB, user.id))))) return see("/dashboard", drop);
 
@@ -278,7 +290,8 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => console.error("start draft failed", String(e).slice(0, 120)));
     return see(step === "new" || step === "grow" ? START_PATH : p, drop);
   }
-  if (!flow) {
+  // New here, or another language from the menu (the reminders use it)
+  if (!flow || flow.lang !== lang) {
     await noteFlow(env.DB, user.id, { lang, brand });
     flow = await startFlowOf(env.DB, user.id);
   }
@@ -371,6 +384,8 @@ export interface StartFunnelReport {
   perDay: ({ day: string } & Counts)[];
   /** From the choice of the AI on, per AI */
   byAi: { ai: string; chosen: number; install: number; connected: number; firstCall: number; built: number }[];
+  /** Landing page seen, and new accounts, per language */
+  langs: { lang: string; seen: number; signedUp: number }[];
   /** What was chosen, and how people signed in */
   details: { step: string; detail: string; n: number }[];
 }
@@ -396,13 +411,18 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     add(c.day, c.step, Number(c.n));
     if (c.detail) details.set(`${c.step}\n${c.detail}`, (details.get(`${c.step}\n${c.detail}`) ?? 0) + Number(c.n));
   }
+  const langs = new Map<string, { seen: number; signedUp: number }>();
+  const langRow = (l: string) => langs.get(l) ?? langs.set(l, { seen: 0, signedUp: 0 }).get(l)!;
+  for (const r of await all<{ lang: string; n: number }>(`SELECT lang, SUM(n) AS n FROM start_count WHERE day >= ? AND step = 'seen' GROUP BY lang`, since.slice(0, 10))) langRow(r.lang).seen = Number(r.n);
   // New accounts: made within the hour before they reached /start
-  for (const r of await all<{ day: string }>(
-    `SELECT substr(f.started_at, 1, 10) AS day FROM start_flow f JOIN "user" u ON u.id = f.user_id
+  for (const r of await all<{ day: string; lang: string }>(
+    `SELECT substr(f.started_at, 1, 10) AS day, f.lang FROM start_flow f JOIN "user" u ON u.id = f.user_id
       WHERE f.started_at >= ?1 AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
     since
-  ))
+  )) {
     add(r.day, "signedUp");
+    langRow(r.lang).signedUp++;
+  }
   const byAi = new Map<string, Record<"chosen" | "install" | "connected" | "firstCall" | "built", Set<string>>>();
   const aiRow = (ai: string) => byAi.get(ai) ?? byAi.set(ai, { chosen: new Set(), install: new Set(), connected: new Set(), firstCall: new Set(), built: new Set() }).get(ai)!;
   const once = new Set<string>();
@@ -442,6 +462,7 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     total,
     perDay: [...perDay].map(([day, c]) => ({ day, ...c })).sort((a, b) => b.day.localeCompare(a.day)),
     byAi: [...byAi].map(([ai, s]) => ({ ai, chosen: s.chosen.size, install: s.install.size, connected: s.connected.size, firstCall: s.firstCall.size, built: s.built.size })).sort((a, b) => b.chosen - a.chosen || b.connected - a.connected || a.ai.localeCompare(b.ai)),
+    langs: [...langs].map(([lang, c]) => ({ lang, ...c })).sort((a, b) => b.seen - a.seen || a.lang.localeCompare(b.lang)),
     details: [...details].map(([k, n]) => ({ step: k.split("\n")[0], detail: k.split("\n")[1], n })).sort((a, b) => a.step.localeCompare(b.step) || b.n - a.n)
   };
 }
