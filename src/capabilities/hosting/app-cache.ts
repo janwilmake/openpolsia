@@ -27,6 +27,12 @@ export interface AppCacheProps {
 }
 
 const STORE = "app-cache-v1";
+/** On a stored answer that has no body. The cache gives it back with an empty
+ *  stream; an app that looks at the status only never reads that, and
+ *  Cloudflare ends the call with "code had hung" (an exception per match, the
+ *  app has its answer). So it is given back without one. Not the app's to
+ *  set or see. */
+const EMPTY = "x-openpolsia-empty";
 
 /** The key of one entry (see the top). `name`: caches.open's, null for
  *  caches.default. */
@@ -45,10 +51,21 @@ export class AppCache extends WorkerEntrypoint<Env, AppCacheProps> {
   }
   async match(name: string | null, url: string, headers: [string, string][]): Promise<Response | null> {
     const req = await this.request(name, url, headers);
-    return (await (await caches.open(STORE)).match(req)) ?? null;
+    const res = await (await caches.open(STORE)).match(req);
+    if (!res?.headers.has(EMPTY)) return res ?? null;
+    const out = new Response(null, res);
+    out.headers.delete(EMPTY);
+    return out;
   }
   async put(name: string | null, url: string, headers: [string, string][], response: Response): Promise<void> {
-    await (await caches.open(STORE)).put(await this.request(name, url, headers), response);
+    let keep = response;
+    const empty = response.body === null;
+    if (empty || response.headers.has(EMPTY)) {
+      keep = new Response(response.body, response);
+      if (empty) keep.headers.set(EMPTY, "1");
+      else keep.headers.delete(EMPTY);
+    }
+    await (await caches.open(STORE)).put(await this.request(name, url, headers), keep);
   }
   async delete(name: string | null, url: string): Promise<boolean> {
     return (await caches.open(STORE)).delete(await this.request(name, url));
