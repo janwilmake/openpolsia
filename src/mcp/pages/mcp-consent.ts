@@ -16,6 +16,7 @@ import { escapeHtml } from "../../platform/types";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 import { ONBOARDING_TEXT_MAX, type OnboardingInput } from "../../platform/onboarding";
 import { MARK } from "../../platform/pages/site-kit";
+import { LANG_MENU_CSS, fill, langHref, langMenu, langTag, stringsOf, type Lang } from "../../platform/strings";
 
 const STYLE = `
   :root { --bg: #fff; --fg: #111; --muted: #666; --line: #ddd; --warn: #fff6e0; --warn-line: #f0c36d; }
@@ -59,9 +60,9 @@ const STYLE = `
   .stack button { width: 100%; padding: 10px 16px; }
   .stack input { font: inherit; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }`;
 
-function page(title: string, body: string): string {
+function page(title: string, body: string, lang = "en"): string {
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
@@ -263,6 +264,8 @@ export function claimPageHTML(v: { companyName: string; email: string; action: s
  *  points, a warning, and a button that posts to the same address (with
  *  hidden fields; also: a second button in the same form). */
 export function teamPageHTML(v: {
+  /** The html lang of its texts; none: English */
+  lang?: string;
   title: string;
   line: string;
   points?: string[];
@@ -286,7 +289,8 @@ ${
         .map((a) => `<button type="submit"${intent(a.intent)}>${escapeHtml(a.label)}</button>`)
         .join("")}</div></form>`
     : ""
-}`
+}`,
+    v.lang
   );
 }
 
@@ -352,33 +356,35 @@ const LOCK =
  *  or an emailed link. Two same-origin forms (worker.ts isCrossSiteWrite),
  *  each carrying where to go after (next, already checked). No script.
  *  brand: the host's (brand.ts), for the name at the top. */
-export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; /** A link back, as a step of "Get started" (start-flow.ts) */ back?: { href: string; label: string }; /** A line of ours (HTML) under the buttons */ note?: string }): string {
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; lang: Lang; /** A link back, as a step of "Get started" (start-flow.ts) */ back?: string; /** A line of ours (HTML) under the buttons */ note?: string }): string {
   const brand = v.brand || DEFAULT_BRAND;
+  const s = stringsOf(v.lang).signIn;
+  const t = (k: keyof typeof s) => escapeHtml(s[k]);
   const next = `<input type="hidden" name="next" value="${escapeHtml(v.next)}">`;
   const action = escapeHtml(v.action);
   // The email form open when it has something to say (a typed address back)
   const open = v.email !== undefined ? " open" : "";
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><title>Sign in · ${escapeHtml(brand.name)}</title>
+<html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><title>${t("title")} · ${escapeHtml(brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${SIGN_IN_STYLE}</style></head><body><main>
+<style>${SIGN_IN_STYLE}${LANG_MENU_CSS}.lang{position:absolute;top:18px;right:22px}</style></head><body>${langMenu(v.lang, (l) => langHref(`${v.action}?next=${encodeURIComponent(v.next)}${v.signedInAs ? "&switch=1" : ""}`, l))}<main>
 <a class="brand" href="/">${MARK}<span>${escapeHtml(brand.name)}</span></a>
 <div class="card">
-<h1>Sign in</h1>
-${v.signedInAs ? `<p class="who">You're signed in as ${escapeHtml(v.signedInAs)}.</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
-<form method="post" action="${action}">${next}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>Sign in with Google</span></button>${
-    v.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>Sign in with Microsoft</span></button>` : ""
+<h1>${t("title")}</h1>
+${v.signedInAs ? `<p class="who">${escapeHtml(fill(s.signedInAs, { email: v.signedInAs }))}</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
+<form method="post" action="${action}">${next}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${t("google")}</span></button>${
+    v.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>${t("microsoft")}</span></button>` : ""
   }</div></form>
-<div class="or">or</div>
-<details${open}><summary>Sign in with email instead</summary>
-<form method="post" action="${action}">${next}<div class="mail"><input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="Email" value="${escapeHtml(
+<div class="or">${t("or")}</div>
+<details${open}><summary>${t("email")}</summary>
+<form method="post" action="${action}">${next}<div class="mail"><input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${t("emailLabel")}" value="${escapeHtml(
     v.email ?? ""
-  )}"><button type="submit" name="via" value="email">Email me a link</button></div></form>
+  )}"><button type="submit" name="via" value="email">${t("send")}</button></div></form>
 </details>
 </div>
-<p class="trust">${LOCK}<span>No password. We never see one.</span></p>${v.note ? `\n<p class="foot">${v.note}</p>` : ""}
-<p class="foot">${v.back ? `<a href="${escapeHtml(v.back.href)}">${escapeHtml(v.back.label)}</a> · ` : ""}<a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
+<p class="trust">${LOCK}<span>${t("trust")}</span></p>${v.note ? `\n<p class="foot">${v.note}</p>` : ""}
+<p class="foot">${v.back ? `<a href="${escapeHtml(v.back)}">${t("back")}</a> · ` : ""}<a href="/terms">${t("terms")}</a> · <a href="/privacy">${t("privacy")}</a></p>
 </main></body></html>`;
 }
 
