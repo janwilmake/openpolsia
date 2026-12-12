@@ -13,6 +13,8 @@ import { appConfigOf, parseLimits } from "../src/capabilities/hosting/app-config
 import { CompanyApps } from "../src/capabilities/hosting/apps";
 import { APP_CPU_MAX_MS, APP_LIMITS, appLimits, plainStop, runCpu } from "../src/capabilities/hosting/app-serve";
 import { AppTail, cutOffs } from "../src/capabilities/hosting/app-tail";
+import { OP_HEADER } from "../src/capabilities/hosting/app-runtime";
+import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 
 let passed = 0;
@@ -373,6 +375,16 @@ await test("a visit, testApp and a cron stopped at the CPU limit: the app's log 
     await t.deploy("demo", { "index.js": WORKER, "wrangler.json": wrangler(undefined) });
     assert.equal((await t.visit("demo")).status, 500);
     await t.settle();
+    // The trace of that run tells it too (app-tail.ts): still one line,
+    // whichever comes first; another 10 seconds later is told again
+    const told = () => (t.c.apps.flushLogs(), readAppLogs(t.c.sql as any, { app: "demo", env: "production" }).filter((l) => /^Stopped by/.test(l.text)).length);
+    const report = (at: number, env = "production") => t.c.apps.edgeReport({ requests: 0, logs: [{ app: "demo", env, lines: [{ at, level: "exception", text: String((plainStop(new Error(STOPPED)) as Error).message), status: null }] }], errors: [], hits: [] } as any);
+    assert.equal(told(), 1);
+    await report(Date.now() + 500);
+    await report(Date.now() - 500);
+    assert.equal(told(), 1, "once");
+    await report(Date.now() + 11_000);
+    assert.equal(told(), 2);
     const text = t.logs("demo");
     assert.match(text, /Stopped by the CPU limit: this run used more than 1,000 ms of CPU time\. \\\\?"limits\\\\?": \{\\\\?"cpu_ms\\\\?": 5000\} in wrangler\.json raises it \(that is the most\) with the next deploy\./);
     assert.match(text, /Worker exceeded CPU time limit/);
@@ -421,9 +433,9 @@ await test("an object's alarm (a queue's too) stopped at the limit: its log says
   }
 });
 
-await test("an answer cut off halfway: the visitor's request looked fine here, so the trace's outcome writes the line; a run stopped before its answer isn't said twice; its CPU is charged in full", async () => {
-  const cut = { outcome: "exceededCpu", cpuTime: 3100, event: { request: {}, response: { status: 200 } } };
-  assert.deepEqual(cutOffs([cut, { ...cut, event: { request: {} } }, { ...cut, outcome: "ok" }, { ...cut, outcome: "exceededMemory" }, { ...cut, durableObjectId: "x" }, null]), [{ why: "cpu", cpuTime: 3100 }, { why: "memory", cpuTime: 3100 }]);
+await test("an answer cut off halfway: the visitor's request looked fine here, so the trace's outcome writes the line (the trace has no response: it wasn't whole; app-tail-workerd-test); not for objects, nor for a cron's run; its CPU is charged in full", async () => {
+  const cut = { outcome: "exceededCpu", cpuTime: 3100, event: { request: {}, response: null } };
+  assert.deepEqual(cutOffs([cut, { ...cut, event: { request: { headers: { [OP_HEADER]: "scheduled" } } } }, { ...cut, event: {} }, { ...cut, outcome: "ok" }, { ...cut, outcome: "exceededMemory" }, { ...cut, durableObjectId: "x" }, null]), [{ why: "cpu", cpuTime: 3100 }, { why: "memory", cpuTime: 3100 }]);
   const reports: any[] = [];
   const tail = new (AppTail as any)();
   const pending: Promise<unknown>[] = [];

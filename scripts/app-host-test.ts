@@ -1192,5 +1192,56 @@ export { Room };`;
   );
 });
 
+await test("busy time counts what the object computes: Cloudflare's clock stands still meanwhile, until scheduler.wait; calls at once count once", async () => {
+  const t = await setup();
+  const real = { now: Date.now, wait: (globalThis as any).scheduler.wait };
+  // The clock as measured on Cloudflare: computing shows after a wait only
+  let clock = Date.now(), computed = 0;
+  Date.now = () => clock;
+  (globalThis as any).scheduler.wait = async (ms: number) => {
+    await real.wait(ms);
+    clock += computed;
+    computed = 0;
+  };
+  try {
+    await t.text("/room/r1?who=ann", "preview", { method: "POST" });
+    await t.settle();
+    for (const id of ["c1:objs:preview:App:main", "c1:objs:preview:Room:r1"]) {
+      const host = t.c.hosts.hosts.get(id);
+      const start = host.start.bind(host);
+      const compute = <T>(x: T) => ((computed += 600), x);
+      host.start = async (...a: unknown[]) => {
+        const f = await start(...a);
+        return {
+          fetch: async (r: Request) => compute(await f.fetch(r)),
+          __openpolsiaCall: async (...x: unknown[]) => compute(await f.__openpolsiaCall(...x)),
+          __openpolsiaAlarm: async (...x: unknown[]) => compute(await f.__openpolsiaAlarm(...x))
+        };
+      };
+    }
+    const took = async (run: () => Promise<unknown>) => {
+      const before = usageOf(t.c, "objs").do_ms || 0;
+      await run();
+      await t.settle();
+      return (usageOf(t.c, "objs").do_ms || 0) - before;
+    };
+    assert.equal(await took(() => t.text("/a")), 600, "a visit");
+    const main = t.c.hosts.hosts.get("c1:objs:preview:App:main");
+    assert.equal(await took(() => main.alarm({ retryCount: 0 })), 600, "an alarm");
+    const room = t.c.hosts.hosts.get("c1:objs:preview:Room:r1");
+    const spec = { ...(await t.visitorSpec()), cls: "Room", name: "r1" };
+    assert.equal(await took(() => room.call(spec, "join", ["bob"])), 600, "a call");
+    assert.equal(await took(() => Promise.all([room.call(spec, "join", ["cy"]), room.call(spec, "join", ["dee"])])), 1200, "two at once: their computing, once");
+    assert.equal(await took(() => assert.rejects(room.call(spec, "nope", []))), 600, "one that failed");
+    await took(() => t.text("/room/r1"));
+    const lines = readAppLogs(t.c.sql as any, { app: "objs", env: "preview" }).map((r) => r.text);
+    assert.ok(lines.some((l) => /^Room r1: GET .* 200 600ms/.test(l)), lines.join("\n"));
+  } finally {
+    Date.now = real.now;
+    (globalThis as any).scheduler.wait = real.wait;
+    t.c.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
