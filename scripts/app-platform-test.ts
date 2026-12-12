@@ -494,6 +494,22 @@ await test("AI speech to text (Nova-3): { body, contentType } or bytes (type fro
   near(metered[0], 472.73, "one minute");
 });
 
+await test("AI speech to text: a call that never ends (its visitor left and it was stopped) gives its place back after 3 minutes", async () => {
+  const { d1 } = fakeD1();
+  const who = { companyId: "left", tier: "paid" as const };
+  const gone = { ai: { run: () => new Promise<unknown>(() => {}) }, db: d1, meter: () => {} };
+  const fine = { ai: { run: async () => ({ text: "ok", transcription_info: { duration: 1 } }) }, db: d1, meter: () => {} };
+  const realNow = Date.now;
+  for (let i = 0; i < 2; i++) runAppAi(gone, who, WHISPER, { audio: mp3(100) }).catch(() => {});
+  await assert.rejects(runAppAi(fine, who, WHISPER, { audio: mp3(100) }), /At most 2 recordings/);
+  try {
+    Date.now = () => realNow() + 3 * 60_000 + 1000;
+    for (let i = 0; i < 3; i++) await runAppAi(fine, who, WHISPER, { audio: mp3(100) });
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 await test("AI speech to text: at most 2 recordings at once per company (memory); the slot comes back after each call, failed ones too", async () => {
   const { d1 } = fakeD1();
   const gates: (() => void)[] = [];

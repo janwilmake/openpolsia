@@ -859,8 +859,11 @@ async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: stri
   };
 }
 
-/** Audio calls running now, per company (this isolate). */
-const audioInFlight = new Map<string, number>();
+/** Audio calls running now, per company (this isolate): until when each
+ *  counts at most. A call whose visitor left is stopped after a while and
+ *  never says so (no finally either): it may not take a place for good */
+const audioInFlight = new Map<string, { until: number }[]>();
+const AI_AUDIO_HELD_MS = 3 * 60_000;
 
 /** What the app is told when the model or the gateway fails: the status or
  *  error code only (the details go to our logs). */
@@ -880,17 +883,18 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   // At most AI_AUDIO_CONCURRENCY audio calls at once per company, taken
   // before the audio is read into memory
   const audio = AI_MODELS[model]?.kind === "stt" && Object.prototype.hasOwnProperty.call(AI_MODELS, model);
+  const place = { until: Date.now() + AI_AUDIO_HELD_MS };
   if (audio) {
-    const n = audioInFlight.get(caller.companyId) || 0;
-    if (n >= AI_AUDIO_CONCURRENCY) throw new AiError(`At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`);
-    audioInFlight.set(caller.companyId, n + 1);
+    const now = (audioInFlight.get(caller.companyId) || []).filter((x) => Date.now() < x.until);
+    if (now.length >= AI_AUDIO_CONCURRENCY) throw new AiError(`At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`);
+    audioInFlight.set(caller.companyId, [...now, place]);
   }
   try {
     return await runChecked(deps, caller, model, inputs);
   } finally {
     if (audio) {
-      const n = (audioInFlight.get(caller.companyId) || 1) - 1;
-      if (n > 0) audioInFlight.set(caller.companyId, n);
+      const left = (audioInFlight.get(caller.companyId) || []).filter((x) => x !== place);
+      if (left.length) audioInFlight.set(caller.companyId, left);
       else audioInFlight.delete(caller.companyId);
     }
   }

@@ -205,10 +205,10 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 }
 
 /** Least recently used values up to a number of bytes; loads are shared
- *  (one per key at a time). */
+ *  (one per key at a time, also when the visitor it loads for leaves). */
 class ByteCache<V> {
   private items = new Map<string, { value: V; bytes: number; at: number }>();
-  private loading = new Map<string, Promise<V>>();
+  private loading = new OneAtATime<V>();
   private total = 0;
   /** ttl: an item is dropped this long after it was loaded */
   constructor(
@@ -247,25 +247,20 @@ class ByteCache<V> {
   async load(key: string, load: () => Promise<V>, keep: (v: V) => boolean = () => true): Promise<V> {
     const hit = this.get(key);
     if (hit !== undefined) return hit;
-    let p = this.loading.get(key);
-    if (!p) {
-      p = (async () => {
-        const value = await load();
-        const bytes = keep(value) ? this.size(value) : Infinity;
-        if (bytes <= this.maxItemBytes && !this.items.has(key)) {
-          this.items.set(key, { value, bytes, at: this.now() });
-          this.total += bytes;
-          while (this.total > this.maxBytes && this.items.size) {
-            const [k, old] = this.items.entries().next().value!;
-            this.items.delete(k);
-            this.total -= old.bytes;
-          }
+    return this.loading.get(key, async () => {
+      const value = await load();
+      const bytes = keep(value) ? this.size(value) : Infinity;
+      if (bytes <= this.maxItemBytes && !this.items.has(key)) {
+        this.items.set(key, { value, bytes, at: this.now() });
+        this.total += bytes;
+        while (this.total > this.maxBytes && this.items.size) {
+          const [k, old] = this.items.entries().next().value!;
+          this.items.delete(k);
+          this.total -= old.bytes;
         }
-        return value;
-      })().finally(() => this.loading.delete(key));
-      this.loading.set(key, p);
-    }
-    return p;
+      }
+      return value;
+    });
   }
   get bytes(): number {
     return this.total;
@@ -354,7 +349,7 @@ export async function forwardToApp(request: Request, env: Env, target: AppTarget
 export class AppEdge {
   readonly limits: EdgeLimits;
   private records = new Map<string, { rec: AppRecord; at: number }>();
-  private loading = new Map<string, Promise<AppRecord>>();
+  private loading: OneAtATime<AppRecord>;
   /** Static files: text content, images decoded ("img" keys) */
   private files: ByteCache<string | Uint8Array<ArrayBuffer> | null>;
   /** Sandbox code and env strings per sandbox id */
@@ -369,6 +364,7 @@ export class AppEdge {
   constructor(private o: { now?: () => number; control?: (env: Env, companyId: string) => EdgeControl; limits?: Partial<EdgeLimits> } = {}) {
     this.limits = { ...EDGE_LIMITS, ...o.limits };
     const L = this.limits;
+    this.loading = new OneAtATime(L.checkGiveUpMs);
     this.files = new ByteCache(L.fileCacheBytes, L.fileMaxBytes, (v) => (v === null ? 0 : typeof v === "string" ? stringBytes(v) : v.byteLength));
     this.codes = new ByteCache(L.codeCacheBytes, L.codeCacheBytes / 4, (c) => stringBytes(JSON.stringify(c)), { ttlMs: L.codeTtlMs, now: () => this.now() });
   }
@@ -475,30 +471,16 @@ export class AppEdge {
 
   /** Ask the DO about one record (one question per key at a time). */
   private check(control: EdgeControl, key: string, app: string, env: AppEnv, hit: { rec: AppRecord } | undefined): Promise<AppRecord> {
-    let p = this.loading.get(key);
-    if (!p) {
-      // The answer is stored when it comes, however late; a check that
-      // never answers stops blocking new checks after checkGiveUpMs
-      const mine: Promise<AppRecord> = control
-        .appEdgeRecord(app, env, hit?.rec.stamp)
-        .then((got) => {
-          const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
-          this.records.delete(key);
-          this.records.set(key, { rec, at: this.now() });
-          while (this.records.size > this.limits.records) this.records.delete(this.records.keys().next().value!);
-          return rec;
-        })
-        .finally(() => {
-          clearTimeout(giveUp);
-          if (this.loading.get(key) === mine) this.loading.delete(key);
-        });
-      const giveUp = setTimeout(() => {
-        if (this.loading.get(key) === mine) this.loading.delete(key);
-      }, this.limits.checkGiveUpMs);
-      p = mine;
-      this.loading.set(key, p);
-    }
-    return p;
+    // The answer is stored when it comes, however late; a check that never
+    // answers stops blocking new checks after checkGiveUpMs
+    return this.loading.get(key, async () => {
+      const got = await control.appEdgeRecord(app, env, hit?.rec.stamp);
+      const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
+      this.records.delete(key);
+      this.records.set(key, { rec, at: this.now() });
+      while (this.records.size > this.limits.records) this.records.delete(this.records.keys().next().value!);
+      return rec;
+    });
   }
 
   /** One file of a version (immutable per filesId), from memory or the DO. */

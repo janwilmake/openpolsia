@@ -5,7 +5,11 @@
 // ends without waiting, and the next request must not pay for it: bytes
 // that wait for file pacing (app-files.ts), a read that is being retried
 // (db-retry.ts), a company's count (file-total.ts), a host lookup
-// (app-edge.ts). Takes about 25 seconds: the end times are the real ones.
+// (app-edge.ts). And a visitor who leaves while an app's file or code loads
+// (app-edge.ts): a call through a service binding that is cancelled, which
+// ends the request as a closed connection does on Cloudflare (Miniflare's
+// own front door doesn't pass one on).
+// Takes about 25 seconds: the end times are the real ones.
 // Run: node scripts/check.mjs app-gateway
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -41,7 +45,27 @@ let reads = 0;
 const db = (first) => ({ prepare: () => ({ bind: () => ({ first: () => (reads++, first()) }) }) });
 const overloaded = () => Promise.reject(new Error("D1_ERROR: D1 DB is overloaded."));
 
+// An app's visits, as worker.ts hands them over: its company DO takes 800 ms
+// for a file or the code, and counts how often it is asked
+const asked = {};
+const slow = async (what, value) => {
+  asked[what] = (asked[what] || 0) + 1;
+  await sleep(800);
+  return value;
+};
+const version = (app) => ({ id: app, filesId: "f-" + app, hash: "h", kind: app.startsWith("code") ? "worker" : "static", database: false, files: ["index.html", "big.html"], serverModules: [], loaderId: app.startsWith("code") ? "c1:" + app + ":production:h" : null });
+const visits = new AppEdge({
+  control: () => ({
+    appEdgeRecord: async (app) => ({ app, env: "production", found: true, main: false, disabled: false, previewToken: null, tier: "paid", overLimit: false, version: version(app), stamp: "s" }),
+    appEdgeFile: (filesId, path) => slow(filesId, "<h1>" + path + "</h1>" + "x".repeat(MB)),
+    appEdgeCode: (app) => slow(app, { modules: {} }),
+    appEdgeReport: async () => ({})
+  })
+});
+const LOADER = { get: () => ({ getEntrypoint: () => ({ fetch: async () => new Response("the app ran") }) }) };
+
 const steps = {
+  asked: () => asked,
   // Started, not waited for: the request ends, its context goes
   drop() {
     for (let i = 0; i < 3; i++) paceFiles(full, "c1", new Uint8Array(10 * MB)).catch(() => {});
@@ -74,7 +98,15 @@ const steps = {
   }
 };
 export default {
-  async fetch(request) {
+  async fetch(request, env, ctx) {
+    const app = new URL(request.url).searchParams.get("app");
+    const leave = Number(request.headers.get("leave-after"));
+    if (leave) {
+      const c = new AbortController();
+      setTimeout(() => c.abort(), leave);
+      return env.SELF.fetch(request.url, { signal: c.signal }).catch(() => new Response("left"));
+    }
+    if (app) return visits.serve(request, { LOADER }, ctx, { ...target, app });
     const [step, key] = new URL(request.url).pathname.slice(1).split("/");
     const at = Date.now();
     let got;
@@ -106,14 +138,49 @@ const mf = new Miniflare({
         // As the platform's worker (wrangler.json)
         compatibilityDate: "2024-12-01",
         compatibilityFlags: ["nodejs_compat"],
-        manifest: { mainModule: "w.js", modules: { "w.js": { type: "esm", contents: bundle.outputFiles[0].text } } }
+        manifest: { mainModule: "w.js", modules: { "w.js": { type: "esm", contents: bundle.outputFiles[0].text } } },
+        env: { SELF: { type: "worker", worker: "platform" } }
       }
     }
   ]
 } as any);
 const go = async (step: string) => (await (await mf.dispatchFetch("http://platform/" + step)).json()) as { got: any; ms: number };
 
+const visit = async (path: string, leaveAfter = 0) => {
+  const res = await mf.dispatchFetch("http://platform" + path, leaveAfter ? { headers: { "leave-after": String(leaveAfter) } } : {});
+  return res.status + " " + (await res.text()).slice(0, 19);
+};
+const twenty = (path: string) => Promise.all(Array.from({ length: 20 }, () => visit(path)));
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 try {
+  for (const [what, path, name, right] of [
+    ["a big file", "/big.html", "site", "200 <h1>big.html</h1>xx"],
+    ["the app's code", "/", "code", "200 the app ran"]
+  ] as const) {
+    await test(`${what}: a visitor leaves while it loads; the next 20 get it, with one read`, async () => {
+      const path1 = `${path}?app=${name}1`;
+      assert.equal(await visit(path1, 300), "200 left");
+      await pause(100);
+      const at = Date.now();
+      assert.deepEqual([...new Set(await twenty(path1))], [right]);
+      assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
+      const n = (await go("asked")).got;
+      assert.equal(n[name + "1"] ?? n[`f-${name}1`], 2, "the first visitor's read and one more");
+    });
+    await test(`${what}: the same when the 20 already wait for it`, async () => {
+      const path2 = `${path}?app=${name}2`;
+      const first = visit(path2, 400);
+      await pause(150);
+      const at = Date.now();
+      assert.deepEqual([...new Set(await twenty(path2))], [right]);
+      assert.equal(await first, "200 left");
+      assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
+      const n = (await go("asked")).got;
+      assert.equal(n[name + "2"] ?? n[`f-${name}2`], 2, "the first visitor's read and one more");
+    });
+  }
+
   const dropped = Date.now();
   await go("drop");
   // At once: whoever waits for the read of a request that is gone takes it over, one of them
