@@ -46,6 +46,7 @@ import {
 } from "../src/capabilities/email/outreach";
 import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
 import { CARD_TABLE_SQL, decideCard, editCard, tellOutreachCards } from "../src/platform/cards";
+import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { companyAddress } from "../src/platform/hosts";
 import { fromAuthenticated, handleInboundMail, htmlToText, type InboundMail } from "../src/capabilities/email/inbound-mail";
 
@@ -117,6 +118,7 @@ function setup(env: Record<string, string> = {}) {
   resend.calls = [];
   resend.idem = [];
   resend.status = 200;
+  forgetPaidAccounts();
   const main = new DatabaseSync(":memory:");
   main.exec(`
     CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
@@ -455,7 +457,15 @@ await test("mail to a customer: the mail tags, the breaker's count, the daily em
   assert.equal((await tools.sendMail.execute({ to: "customer@shop.example", subject: "Re", body: "Same, and one more thing" }, {} as any)).sent, true);
   // The daily limit
   for (let i = resend.calls.length; i < DAILY_EMAIL_LIMIT; i++) assert.equal(r(await t.send("customer@shop.example", { body: `n ${i}` })).sent, true);
-  assert.match(r(await t.send("customer@shop.example")).error, /already sent 20 emails today/);
+  assert.match(r(await t.send("customer@shop.example")).error, /already sent 20 emails today \(the daily limit\)\. Try again tomorrow\. Paying .* raises this limit 10×/);
+  // 200 once the founder paid (a saved card alone isn't enough), replies on cards too
+  t.main.exec(`CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY, user_id TEXT, kind TEXT, amount_micros INTEGER, stripe_id TEXT, ref TEXT, created_at TEXT)`);
+  t.main.prepare(`INSERT INTO wallet_ledger VALUES (1, 'u1', 'topup', 10000000, 'pi_w1', 'topup:1', '2026-12-01')`).run();
+  forgetPaidAccounts();
+  assert.equal(r(await t.send("customer@shop.example")).sent, true);
+  t.c.co.exec(`UPDATE mail_quota SET n = 199 WHERE kind = 'mail'`);
+  assert.equal(r(await t.send("customer@shop.example")).sent, true, "the 200th");
+  assert.match(r(await t.send("customer@shop.example")).error, /already sent 200 emails today \(the daily limit\)\. Try again tomorrow\.$/);
 });
 
 await test("the small limit: 20 a day per company, 30 per founder over all their companies, 20 also for a paying one; the platform's list is checked (hashed, a generic refusal that still uses a place); a failed send gives every place back", async () => {

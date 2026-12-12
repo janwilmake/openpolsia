@@ -413,7 +413,7 @@ const vsDiy = comparePage({
     <h2 style="margin-top:48px">Do it yourself when</h2>
     <ul>
       <li>you need a stack or provider of your own choosing;</li>
-      <li>you outgrow the limits: 10 apps, 20 emails a day per company;</li>
+      <li>you outgrow the limits: 10 apps, 20 emails a day per company (200 once you have paid);</li>
       <li>you want no fee on your sales.</li>
     </ul>
     <p>Otherwise: <a href="/agents">add OpenPolsia to your AI</a>.</p>`

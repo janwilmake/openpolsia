@@ -37,7 +37,7 @@
 //   company's first 7 days), per recipient (3 an hour, 10 a day: sign-up
 //   bombing; addresses compared by addressKey: no +tag, Gmail without
 //   dots), per company per minute, one company's share of the account's
-//   daily volume, and one app email a second for all companies (Resend's
+//   daily volume, and 6 app emails a second for all companies (Resend's
 //   rate limit is the account's).
 //   Places are taken before the send and given back when it fails.
 // - The request itself (parseAppEmail): one recipient, no cc/bcc or
@@ -97,9 +97,9 @@ export const APP_MAIL_LIMITS = {
   perRecipientDay: 10,
   /** All companies' app email together, per second (a slot in D1; a send
    *  waits up to slotWaitMs for one). Resend's rate limit is per account
-   *  (2 requests a second by default): the rest stays for sign-in and
-   *  other platform mail. */
-  perSecond: 1,
+   *  (10 requests a second): the rest stays for sign-in and other platform
+   *  mail. */
+  perSecond: 6,
   slotWaitMs: 5000,
   /** Live app email of one company per minute (in its first 7 days: the
    *  young value), so one company can't take the account's budget or send
@@ -109,7 +109,7 @@ export const APP_MAIL_LIMITS = {
   /** One company's live app email a day: at most this share of the
    *  account's average daily volume over 7 days, but always shareFloor */
   share: 0.25,
-  shareFloor: 100,
+  shareFloor: 500,
   /** html and text together (UTF-8) */
   bodyBytes: 256 * 1024,
   /** The request body as sent (JSON escaping) */
@@ -131,23 +131,18 @@ export const APP_MAIL_LIMITS = {
 };
 
 /** When a company's live app email pauses (production only; last
- *  windowDays). Resend's limits are 4% bounces and 0.08% complaints for the
- *  whole account; these are well below, per company. */
+ *  windowDays): a number and a rate together, so a small company's few
+ *  typos don't stop it and a bad list does within its first emails. Rates
+ *  are of the different people mailed each day: mailing the same good
+ *  addresses again hides nothing. */
 export const APP_MAIL_PAUSE = {
   windowDays: 7,
-  /** Spam complaints */
+  /** People who marked an email as spam: this many, and this share */
   complaints: 2,
-  /** Hard bounces as a share of the sends, once there are this many sends */
-  bounceRate: 0.03,
-  bounceRateMinSends: 50,
-  /** With fewer sends than that: this many hard bounces */
-  bouncesLowVolume: 5,
-  /** A spike: this many hard bounces within spikeMs */
-  spikeBounces: 5,
-  spikeMs: 3600_000,
-  /** A burst, to pause early: this many hard bounces within burstMs */
-  burstBounces: 4,
-  burstMs: 600_000
+  complaintRate: 0.001,
+  /** People whose address bounced hard: this many, and this share */
+  bounces: 8,
+  bounceRate: 0.05
 };
 
 /** When all app email stops (the circuit breaker): all companies' live app
@@ -156,9 +151,9 @@ export const APP_MAIL_PAUSE = {
  *  don't count: they never pass through the breaker either. */
 export const APP_MAIL_BREAKER = {
   windowDays: 7,
-  /** Hard bounces / live app sends, once at least bounceMinSends */
+  /** Hard bounces / live app sends, once at least bounceMin bounces */
   bounceRate: 0.02,
-  bounceMinSends: 200,
+  bounceMin: 25,
   /** Complaints / live app sends: at least complaintMin complaints and
    *  complaintRate, once at least complaintMinSends */
   complaintRate: 0.0008,
@@ -578,8 +573,8 @@ export function breakerReason(r: { appsSent: number; appsBounced: number; appsCo
   const B = APP_MAIL_BREAKER;
   const sent = r.appsSent;
   const pct = (n: number, d: number) => `${((100 * n) / Math.max(d, 1)).toFixed(2)}%`;
-  if (sent >= B.bounceMinSends && r.appsBounced / sent >= B.bounceRate) {
-    return `app email's hard bounces over ${B.windowDays} days are ${pct(r.appsBounced, sent)} (${r.appsBounced} of ${sent}; the breaker trips at ${B.bounceRate * 100}%, Resend's limit is 4%)`;
+  if (r.appsBounced >= B.bounceMin && r.appsBounced / Math.max(sent, 1) >= B.bounceRate) {
+    return `app email's hard bounces over ${B.windowDays} days are ${pct(r.appsBounced, sent)} (${r.appsBounced} of ${sent}; the breaker trips at ${B.bounceRate * 100}% with at least ${B.bounceMin}, Resend's limit is 4%)`;
   }
   if (sent >= B.complaintMinSends && r.appsComplained >= B.complaintMin && r.appsComplained / sent >= B.complaintRate) {
     return `app email's spam complaints over ${B.windowDays} days are ${pct(r.appsComplained, sent)} (${r.appsComplained} of ${sent}; the breaker trips at ${B.complaintRate * 100}% with at least ${B.complaintMin}, Resend's limit is 0.08%)`;
@@ -1087,8 +1082,23 @@ export class CompanyAppMail {
     return Number(row?.n) || 0;
   }
 
+  /** Different people mailed in the last 7 days, counted per day (mail_quota
+   *  "app_mail_people"; a day from before it was counted: its emails). */
+  private peopleInWindow(now: number): number {
+    const since = dayOf(now - (APP_MAIL_PAUSE.windowDays - 1) * DAY_MS);
+    const row = [
+      ...this.sql.exec(
+        `SELECT COALESCE(SUM(COALESCE((SELECT p.n FROM mail_quota p WHERE p.day = m.day AND p.kind = 'app_mail_people'), m.n)), 0) AS n
+         FROM mail_quota m WHERE m.kind = 'app_mail' AND m.day >= ?`,
+        since
+      )
+    ][0] as { n: number } | undefined;
+    return Number(row?.n) || 0;
+  }
+
+  /** Different addresses that bounced hard or complained since then. */
   private countEvents(kind: "bounce" | "complaint", since: number): number {
-    const row = [...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_event WHERE kind = ? AND at >= ?", kind, since)][0] as { n: number } | undefined;
+    const row = [...this.sql.exec("SELECT COUNT(DISTINCT address) AS n FROM app_mail_event WHERE kind = ? AND at >= ?", kind, since)][0] as { n: number } | undefined;
     return Number(row?.n) || 0;
   }
 
@@ -1098,18 +1108,11 @@ export class CompanyAppMail {
     const since = now - P.windowDays * DAY_MS;
     const complaints = this.countEvents("complaint", since);
     const bounces = this.countEvents("bounce", since);
-    const spike = this.countEvents("bounce", now - P.spikeMs);
-    const burst = this.countEvents("bounce", now - P.burstMs);
-    const sent = this.sentInWindow(now);
-    if (complaints >= P.complaints) return `${complaints} recipients marked your apps' email as spam in the last ${P.windowDays} days (the limit is ${P.complaints}).`;
-    if (burst >= P.burstBounces) return `${burst} of your apps' emails bounced within ${P.burstMs / 60_000} minutes (the limit is ${P.burstBounces}).`;
-    if (spike >= P.spikeBounces) return `${spike} of your apps' emails bounced within an hour (the limit is ${P.spikeBounces}).`;
-    if (sent >= P.bounceRateMinSends && bounces / sent >= P.bounceRate) {
-      return `${((100 * bounces) / sent).toFixed(1)}% of your apps' email bounced in the last ${P.windowDays} days (${bounces} of ${sent}; the limit is ${P.bounceRate * 100}%).`;
-    }
-    if (sent < P.bounceRateMinSends && bounces >= P.bouncesLowVolume) {
-      return `${bounces} of your apps' emails bounced in the last ${P.windowDays} days, out of ${sent} sent (the limit is ${P.bouncesLowVolume} while fewer than ${P.bounceRateMinSends} were sent).`;
-    }
+    const people = this.peopleInWindow(now);
+    // (A bounce can come in after its email left the window)
+    const of = (n: number) => `${n} of the ${Math.max(people, n)} people your apps emailed in the last ${P.windowDays} days`;
+    if (complaints >= P.complaints && complaints >= P.complaintRate * people) return `${of(complaints)} marked it as spam.`;
+    if (bounces >= P.bounces && bounces >= P.bounceRate * people) return `${of(bounces)} bounced.`;
     return null;
   }
 
@@ -1225,6 +1228,18 @@ export class CompanyAppMail {
         return refuse(
           fail(429, "rate_limit_exceeded", `${email.to} already got ${hour >= APP_MAIL_LIMITS.perRecipientHour ? `${hour} emails in the last hour` : `${day} emails in the last day`} from this company's apps: at most ${APP_MAIL_LIMITS.perRecipientHour} an hour and ${APP_MAIL_LIMITS.perRecipientDay} a day per recipient.`)
         );
+      }
+      // A person not mailed before today, for the bounce and complaint rates.
+      // (The day's first count starts from the emails already counted, so
+      // the day this was deployed doesn't look emptier than it was)
+      const today = Date.parse(`${dayOf(now)}T00:00:00Z`);
+      if (!count(today - 1)) {
+        this.sql.exec(
+          "INSERT INTO mail_quota (day, kind, n) VALUES (?, 'app_mail_people', ?) ON CONFLICT(day, kind) DO UPDATE SET n = n + 1",
+          dayOf(now),
+          dailyCount(this.sql, "app_mail")
+        );
+        undo.push(() => releaseDailyCount(this.sql, "app_mail_people"));
       }
       const rid = ([...this.sql.exec("INSERT INTO app_mail_rcpt (address, at) VALUES (?, ?) RETURNING rowid AS r", key, now)][0] as { r: number }).r;
       undo.push(() => this.sql.exec("DELETE FROM app_mail_rcpt WHERE rowid = ?", rid));
@@ -1343,10 +1358,10 @@ export class CompanyAppMail {
     const at = Number.isFinite(ev.at) && ev.at <= now ? ev.at : now;
     let counted = false;
     if (hard && ev.bounceSubType !== "Suppressed") {
-      this.sql.exec("INSERT INTO app_mail_event (at, kind, address) VALUES (?, 'bounce', ?)", at, to);
+      this.sql.exec("INSERT INTO app_mail_event (at, kind, address) VALUES (?, 'bounce', ?)", at, addressKey(to));
       counted = true;
     } else if (ev.type === "complained") {
-      this.sql.exec("INSERT INTO app_mail_event (at, kind, address) VALUES (?, 'complaint', ?)", at, to);
+      this.sql.exec("INSERT INTO app_mail_event (at, kind, address) VALUES (?, 'complaint', ?)", at, addressKey(to));
       counted = true;
     }
     if (counted && !this.paused()) {
@@ -1368,7 +1383,7 @@ export class CompanyAppMail {
     return {
       paused: this.paused(),
       today: { sent: dailyCount(this.sql, "app_mail"), limit, previewCopies: dailyCount(this.sql, "app_mail_preview"), previewLimit: APP_MAIL_LIMITS.previewDaily },
-      last7Days: { sent: this.sentInWindow(now), hardBounces: this.countEvents("bounce", since), complaints: this.countEvents("complaint", since) },
+      last7Days: { sent: this.sentInWindow(now), people: this.peopleInWindow(now), hardBounces: this.countEvents("bounce", since), complaints: this.countEvents("complaint", since) },
       suppressed: Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_suppression")][0] as any)?.n) || 0
     };
   }

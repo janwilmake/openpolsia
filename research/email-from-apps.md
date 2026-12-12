@@ -91,15 +91,15 @@ As designed above, with Jan's decisions. Code: src/app-mail.ts (all of it, with 
 | Control | Threshold | Effect |
 |---|---|---|
 | Per company, live, per UTC day | 500 paid, 50 free; half in the company's first 7 days | 429 `daily_quota_exceeded` |
-| One company's share | at most 25% of the account's average daily volume over 7 days, but always 100 a day | 429 `daily_quota_exceeded` |
+| One company's share | at most 25% of the account's average daily volume over 7 days, but always 500 a day | 429 `daily_quota_exceeded` |
 | Per recipient (per company) | 3 an hour, 10 a day; addresses compared lowercase, without `+tag`, Gmail without dots (googlemail.com = gmail.com) | 429 `rate_limit_exceeded` |
 | Per company per minute | 6 (3 in the company's first 7 days) | 429 `rate_limit_exceeded` |
-| All companies' app email | one a second (a D1 slot; a send waits up to 5 s for one), so platform mail keeps the rest of Resend's ~2/s | 429, Retry-After 60; a 429 from Resend is tried once more after 1 s (platform mail too) |
+| All companies' app email | 6 a second (D1 slots; a send waits up to 5 s for one), so platform mail keeps the rest of Resend's 10/s | 429, Retry-After 60; a 429 from Resend is tried once more after 1 s (platform mail too) |
 | Outgoing requests | every app-mail call counts toward the app's daily fetch cap | 429 |
 | Preview copies | 20 a day per company | 429 |
 | Suppression (per company, by the same address key) | hard bounces, complaints, Resend's own suppressions, unsubscribes | 422 `suppressed`, nothing reaches Resend |
-| Company auto-pause (live, last 7 days) | 2 complaints; or 4 hard bounces within 10 minutes; or 5 within an hour; or hard bounces ≥ 3% once there are ≥ 50 sends; or 5 hard bounces with fewer than 50 sends | live app email paused (403); founder card and email, owner alert; preview copies keep going. Only the owner unpauses (admin API), which forgives the counted events |
-| Circuit breaker (live app email of all companies, last 7 days) | hard bounces ≥ 2% with ≥ 200 sent; or ≥ 5 complaints and ≥ 0.08% with ≥ 1,000 sent. Preview copies, platform and AI mail don't count | all app email stops (503), owner alert; platform and AI mail never pass through it. Only the owner resets it |
+| Company auto-pause (live, last 7 days) | ≥ 8 people whose address bounced hard, and ≥ 5% of the people mailed; or ≥ 2 complaints and ≥ 0.1%. People are counted once a day each, so many emails to one person are one | live app email paused (403); founder card and email, owner alert; preview copies keep going. Only the owner unpauses (admin API), which forgives the counted events |
+| Circuit breaker (live app email of all companies, last 7 days) | ≥ 25 hard bounces and ≥ 2% of the sends; or ≥ 5 complaints and ≥ 0.08% with ≥ 1,000 sent. Preview copies, platform and AI mail don't count | all app email stops (503), owner alert; platform and AI mail never pass through it. Only the owner resets it |
 | Kill switch | `APP_MAIL_OFF` var | all app email off |
 
 Resend's own limits for comparison: bounces under 4%, complaints under 0.08%. Bounces with Resend's subType `Suppressed` (an address already on its list, nothing was sent) aren't counted. Bounces and complaints come from the webhook; live app sends are counted when they go out (app_mail_stat in D1). The account's own numbers (every email, from `email.sent` etc.) are kept for the share cap and the admin overview.

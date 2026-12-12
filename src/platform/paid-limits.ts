@@ -5,7 +5,8 @@
 // (an app's limits.cpu_ms, app-serve.ts APP_CPU_MAX_MS). Limits on something shared
 // are ten times higher instead (paidCeiling): repo commits and clone links
 // (the platform-wide DAILY_CAPS), domain connects, subdomain assigns and
-// DNS changes (Cloudflare's API, custom hostnames). MCP's per-minute burst
+// DNS changes (Cloudflare's API, custom hostnames), the company's own email
+// (sendMail and replies: 200 a day, mail.ts). MCP's per-minute burst
 // limits are ten times higher too. Free accounts keep the limits as they
 // are; their refusals say that paying lifts or raises them (payLifts; never
 // to ChatGPT).

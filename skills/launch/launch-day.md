@@ -29,7 +29,7 @@ Pick 3 to 5 that fit; more is noise. Save the list with dates in the "Growth log
 - Legal pages live and linked in the footer (legal.md).
 - Title, description and a share image (og:title, og:description, og:image) on the home page, so links show a card.
 - A thank-you page after sign-up or payment, with one next step (share it, reply to the email).
-- The posts: one per network, written for it (no copy-paste between networks), each from `shareLinks`. A launch email to the sign-ups: a newsletter to those who confirmed (grow skill, "Launch to your list"). `sendMail` takes at most 20 a day, so for a short list, the warmest first, starting a few days before.
+- The posts: one per network, written for it (no copy-paste between networks), each from `shareLinks`. A launch email to the sign-ups: a newsletter to those who confirmed (grow skill, "Launch to your list"). `sendMail` reaches at most 20 sign-ups a day, so for a short list, the warmest first, starting a few days before.
 - The day: a weekday the founder has free to answer comments all day.
 
 **The day**

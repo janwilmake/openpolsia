@@ -59,7 +59,7 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 **Safety:**
 - One `notice_send` row per notice and user, claimed before the send: a retry or a second call never sends twice. Resend's `Idempotency-Key: notice:<id>:<user>` covers a crash between the send and the row's update (24 hours; an older unanswered claim is left for a person to check).
 - A failed send is tried again on the next call, at most 3 times (a 5xx or network error only within the idempotency window; Resend's rate limit isn't a try). What is left after that comes back as `needsCheck` and the notice isn't `done`: check Resend's log, then send with `"retryUsers":["<user id>", …]` for the ones that didn't go out.
-- One email a second, in the same slot as app email, so sign-in and alert mail keep the rest of Resend's rate; 50 per call; 3,000 a day (`caps.ts notice_email`).
+- One after the other, each in one of the 6 slots a second that app email uses, so sign-in and alert mail keep the rest of Resend's rate; 50 per call; 3,000 a day (`caps.ts notice_email`).
 - Nothing goes out while the shared circuit breaker is tripped.
 - **The stop:** Resend's webhook marks each row delivered, bounced, complained, suppressed or dropped. At 5 hard bounces (and 2% of the sends) or 2 complaints (and 0.1%) since the last resume, the notice pauses and the owner gets an alert. `post /admin/api/notices/<id>/resume '{}'` starts the count again; `/pause` stops it by hand.
 - The send log keeps the address, brand, variant, Resend id and outcome: the proof that the notice went out. It and `user_terms` stay with the account and go when the account is deleted (account deletion: TODO.md). The privacy page should say so: proposed line in [promises-check.md](promises-check.md).
