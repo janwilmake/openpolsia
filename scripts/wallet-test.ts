@@ -14,6 +14,8 @@
 // made with the real stripe package); Node's SQLite stands in for D1 (with
 // transactional batches, as D1's) and the company DO.
 // Run: npm run check:wallet (scripts/check.mjs bundles it).
+// The second part first: its modules load in the order the worker needs
+import "../src/late-part";
 import { isDbTrouble } from "../src/platform/db-retry";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -897,7 +899,7 @@ await test("auto-recharge: below the threshold one recharge (two checks at once 
 // ---------- VAT on our own sales (STRIPE_TAX, Stripe mocked) ----------
 
 await test("STRIPE_TAX off: checkouts and recharges as before (no tax parameters, no calculation)", async () => {
-  const { checkoutTaxParams } = await import("../src/capabilities/payments/stripe");
+  const { checkoutTaxParams } = await import("../src/capabilities/payments/stripe-tax");
   const { topUpSessionParams, rechargeParams } = await import("../src/capabilities/payments/wallet-stripe");
   const brand = { name: "Firmkit" } as any;
   assert.deepEqual(checkoutTaxParams({ STRIPE_TAX: undefined }), {});
@@ -922,7 +924,7 @@ await test("STRIPE_TAX off: checkouts and recharges as before (no tax parameters
 });
 
 await test("STRIPE_TAX on: top-ups' Checkout adds VAT (billing address, tax ids, reverse charge), exclusive prices with the SaaS tax code; a recharge links a calculation and is charged credit + VAT; the credit and refunds never count the VAT", async () => {
-  const { checkoutTaxParams, SAAS_TAX_CODE } = await import("../src/capabilities/payments/stripe");
+  const { checkoutTaxParams, SAAS_TAX_CODE } = await import("../src/capabilities/payments/stripe-tax");
   const { topUpSessionParams, rechargeParams } = await import("../src/capabilities/payments/wallet-stripe");
   const { debitRefund } = await import("../src/capabilities/payments/wallet");
   const brand = { name: "Firmkit" } as any;

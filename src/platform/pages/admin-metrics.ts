@@ -1,7 +1,8 @@
 import { walletOverview } from "../../capabilities/payments/wallet";
 import { escapeHtml as esc, type Env } from "../types";
 import { usd } from "../monitor";
-import { PLAN_UNIT_CENTS, planPriceCheck, stripeTaxOn, subscriptionStats, type PlanPriceCheck } from "../../capabilities/payments/stripe";
+import { PLAN_UNIT_CENTS, planPriceCheck, subscriptionStats, type PlanPriceCheck } from "../../capabilities/payments/stripe";
+import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
 import { notEvalCompany, notEvalUser } from "../evals";
 import { mailDomainCount } from "../../capabilities/email/mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";

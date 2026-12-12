@@ -46,6 +46,7 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { ELIGIBLE_SQL, normalizeHostname, wildcardOwner } from "./domains";
 import { CNAME_TARGET } from "./domain-guide";
+import { OWNED_SQL, beforeMigration } from "./host-routes";
 import { EDGE_SCRIPT, EDGE_WORKER_SOURCE } from "./edge-forward";
 
 export type EdgeAccount = "registrar" | "platform";
@@ -201,20 +202,6 @@ export async function zoneOwner(db: D1Database, zone: string): Promise<ZoneOwner
   return null;
 }
 
-/** SQL: the catch-all row `c` still belongs to its company (the same
- *  proof as zoneOwner, read on every request). */
-const OWNED_SQL = `(EXISTS (SELECT 1 FROM domain_registration r WHERE r.domain = c.zone AND r.company_id = c.company_id AND r.state = 'registered' AND r.sandbox = 0)
-  OR EXISTS (SELECT 1 FROM owned_zone o WHERE o.zone = c.zone AND o.company_id = c.company_id))`;
-
-/** Reads before migration 0103 is applied: as if there were no catch-all
- *  (the routing, the domain page and connectDomain keep working) */
-function beforeMigration<T>(fallback: T) {
-  return (e: unknown): T => {
-    if (/no such table/i.test(String(e))) return fallback;
-    throw e;
-  };
-}
-
 /** The zones of a company that may have a catch-all (the domain page). */
 export async function companyCatchallZones(db: D1Database, companyId: string): Promise<string[]> {
   const { results } = await db
@@ -264,26 +251,7 @@ export async function catchallBlocks(db: D1Database, hostname: string, companyId
   return !!row;
 }
 
-// ---------- Routing ----------
-
-/** The app a hostname goes to by its zone's catch-all: one level below a
- *  zone with a catch-all that still belongs to its company (never www, the
- *  zone itself or deeper names). worker.ts asks only after no address was
- *  assigned explicitly. */
-export async function catchallTarget(db: D1Database, hostname: string): Promise<{ companyId: string; app: string; env: "production" } | null> {
-  const h = hostname.toLowerCase();
-  const dot = h.indexOf(".");
-  if (dot <= 0) return null;
-  const label = h.slice(0, dot);
-  const zone = h.slice(dot + 1);
-  if (label === "www" || !zone.includes(".")) return null;
-  const row = await db
-    .prepare(`SELECT c.company_id, c.app_name FROM domain_catchall c JOIN "company" k ON k.id = c.company_id WHERE c.zone = ? AND c.state != 'removing' AND ${OWNED_SQL}`)
-    .bind(zone)
-    .first<{ company_id: string; app_name: string }>()
-    .catch(beforeMigration(null));
-  return row ? { companyId: row.company_id, app: row.app_name, env: "production" } : null;
-}
+// (Routing: catchallTarget, host-routes.ts)
 
 // ---------- Set up, sync and remove ----------
 

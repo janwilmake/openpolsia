@@ -96,11 +96,6 @@ export async function createOrGetCustomer(
 // Founders' own sales (Connect accounts) are not touched: their tax is
 // their own setup.
 
-/** Stripe Tax on our own checkouts is on (Jan turns it on once the Dashboard is set up). */
-export const stripeTaxOn = (env: Pick<Env, "STRIPE_TAX">) => env.STRIPE_TAX === "1";
-/** Stripe's tax code for what we sell: Software as a service (SaaS) - business use */
-export const SAAS_TAX_CODE = "txcd_10103001";
-
 /** The Company plan's price as Stripe has it (STRIPE_PRICE_COMPANY): the
  *  pages show its amount, and /admin/metrics warns when it isn't the $20
  *  price (exclusive of tax). Unknown (no key, Stripe down): null. */
@@ -158,22 +153,6 @@ export async function planPriceText(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE
   const c = await planPriceCheck(env).catch(() => null);
   const cents = c?.monthlyUsdCents;
   return typeof cents === "number" && cents > 0 ? `${usdText(cents)} a month per company` : PLAN_PRICE;
-}
-
-/** The Checkout Session parameters for VAT (none while STRIPE_TAX is off). */
-export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
-  automatic_tax?: { enabled: true };
-  billing_address_collection?: "required";
-  tax_id_collection?: { enabled: true };
-  customer_update?: { address: "auto"; name: "auto" };
-} {
-  if (!stripeTaxOn(env)) return {};
-  return {
-    automatic_tax: { enabled: true },
-    billing_address_collection: "required",
-    tax_id_collection: { enabled: true },
-    customer_update: { address: "auto", name: "auto" }
-  };
 }
 
 /** Subscription states that still hold the founder's plan (or will). */

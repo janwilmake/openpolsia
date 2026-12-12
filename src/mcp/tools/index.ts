@@ -14,17 +14,18 @@
 // callApp as the founder on an app (live by default; app-call.ts). Each tool's own plan checks apply (a free company
 // deploys static apps only). Never here: deciding a card (the MCP has its
 // own, mcp-apps.ts), and setting a secret's value in a call.
-import { appTools } from "../../capabilities/hosting/apps";
+import { appTools } from "../../capabilities/hosting/apps-tools";
 import { repoTools } from "../../capabilities/git/repos";
-import { trashTools, newDeleteBudget, spendDeletes, DELETE_LIMITS, type DeleteBudget } from "../../platform/trash";
+import { newDeleteBudget, spendDeletes, DELETE_LIMITS, type DeleteBudget } from "../../platform/trash";
 import { stripeTools, stripeReadTool, stripeWriteTool, type StripeToolsContext } from "../../capabilities/payments/stripe-tools";
 import { makeApprovalLink } from "../../capabilities/payments/stripe-approval-link";
 import { uploadLinkTool } from "../mcp-upload";
 import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "../mcp-dashboard";
 import { uploadSecretLinkTool } from "../mcp-secret";
-import { routineTriggerTools } from "../routine-triggers";
+import { routineTriggerTools } from "../routine-trigger-tools";
 import { weeklyUpdateTool } from "../../platform/weekly-review";
-import { screenshotPageTool } from "../../capabilities/hosting/app-browser";
+import { screenshotPageTool } from "../../capabilities/hosting/app-browser-tool";
+import { trashTools } from "../../platform/trash-tools";
 import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";

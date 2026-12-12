@@ -34,11 +34,11 @@ import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import type { Env } from "../../platform/types";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
-import { normalizeHostname } from "./hostname";
+import { normalizeHostname, targetOf } from "./hostname";
 import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
 
-export { MAX_HOSTNAME_LENGTH, isPlatformHost, normalizeHostname } from "./hostname";
+export { MAX_HOSTNAME_LENGTH, isPlatformHost, isServable, normalizeHostname, targetOf } from "./hostname";
 
 /** Which app and environment a domain serves. */
 export interface DomainTarget {
@@ -119,17 +119,6 @@ interface CfCustomHostname {
 export function heldStatus(status: string | null | undefined, move: string | null | undefined): string | null {
   if (move === MOVE_WAITING && (status === "active" || status === "active_redeploying")) return "pending";
   return status || null;
-}
-
-/** Cloudflare hostname statuses where the website is served. Cloudflare
- *  serves the HTTP certificate token from its edge itself, so pending
- *  hostnames don't need the worker for validation; serving them anyway
- *  means the site works as soon as Cloudflare routes the traffic. */
-const SERVE_STATUSES = new Set(["active", "pending", "active_redeploying", "provisioned", "pending_provisioned"]);
-
-/** Serve only proven, created hostnames in a live (or about to be live) state. */
-export function isServable(row: Pick<CustomDomainRow, "verified_at" | "cf_id" | "status">): boolean {
-  return !!row.verified_at && !!row.cf_id && !!row.status && SERVE_STATUSES.has(row.status);
 }
 
 export function isLive(row: Pick<CustomDomainRow, "status" | "ssl_status">): boolean {
@@ -261,11 +250,6 @@ export function verificationOf(h: CfCustomHostname) {
 }
 
 // --- D1 ---
-
-/** The app and environment a domain row serves. */
-export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): DomainTarget {
-  return { app: row.app_name, env: row.env === "preview" ? "preview" : "production" };
-}
 
 /** The main address of one app environment of a company. */
 export async function getTargetDomain(env: Env, companyId: string, target: DomainTarget): Promise<CustomDomainRow | null> {

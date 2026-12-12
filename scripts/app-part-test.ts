@@ -1,18 +1,23 @@
-// What serving an app loads: node scripts/check.mjs app-part. Every server
-// starts our whole Worker before it answers a visitor, and the part that
-// serves apps must stay apart from the rest (dashboard, billing, ads, MCP),
-// so that the rest can load later. This bundles that part alone: no npm
-// package, none of the big files, under MAX_KB. The frozen runtimes are
-// counted apart.
+// What every server starts: node scripts/check.mjs app-part. The Worker is
+// deployed in two parts (build-two-files.mjs): the first, src/entry.ts with
+// all it needs, answers apps' and websites' visitors and is a company's
+// object; the rest (dashboard, billing, ads, MCP) loads behind late()
+// (src/late.ts). Here: no page of ours and no npm package (but smol-toml, an
+// app's wrangler.toml) in the first part, under its size; nothing in both
+// parts, or its caches and counters would exist twice; and an app's own door
+// with what its sandbox calls, smaller still, without the company's object.
+// The frozen runtimes are counted apart.
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { build, type Metafile } from "esbuild";
 
-/** The app's own door and everything its sandbox calls (worker.ts exports) */
-const PART = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
-const MAX_KB = 650;
+/** Minified, as deployed. Over it? See who imports the new file (the test
+ *  says it) and load that behind late() */
+const MAX_FIRST_KB = 1500;
+/** The app's own door and everything its sandbox calls (entry.ts exports) */
+const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
+const MAX_DOOR_KB = 650;
 
-const r = await build({
-  stdin: { contents: PART.map((f, i) => `export * as m${i} from "./src/capabilities/hosting/${f}";`).join("\n"), resolveDir: process.cwd(), sourcefile: "app-part" },
+const options = {
   bundle: true,
   write: false,
   metafile: true,
@@ -22,25 +27,55 @@ const r = await build({
   external: ["cloudflare:*"],
   loader: { ".md": "text", ".html": "text", ".png": "binary" },
   logLevel: "error"
-});
-const used = Object.entries(Object.values(r.metafile.outputs)[0].inputs).map(([path, v]) => ({ path, kb: v.bytesInOutput / 1000 }));
+} as const;
 const frozen = (path: string) => /\/runtimes\/r\d+\.js$/.test(path);
+interface Used { path: string; kb: number }
 
-/** Who imports it, up to the part itself */
-function chain(path: string): string {
-  const from = new Map<string, string>(), queue = ["app-part"];
-  for (const at of queue) for (const i of r.metafile.inputs[at].imports) if (r.metafile.inputs[i.path] && !from.has(i.path)) from.set(i.path, at), queue.push(i.path);
+/** Who imports it, up to where it starts */
+function chain(meta: Metafile, root: string, path: string): string {
+  const from = new Map<string, string>(), queue = [root];
+  for (const at of queue) for (const i of meta.inputs[at].imports) if (i.kind !== "dynamic-import" && meta.inputs[i.path] && !from.has(i.path)) from.set(i.path, at), queue.push(i.path);
   const out = [path];
-  while (from.has(out.at(-1)!) && from.get(out.at(-1)!) !== "app-part") out.push(from.get(out.at(-1)!)!);
+  while (from.has(out.at(-1)!) && from.get(out.at(-1)!) !== root) out.push(from.get(out.at(-1)!)!);
   return out.join(" <- ");
 }
+function check(what: string, meta: Metafile, root: string, used: Used[], stranger: (path: string) => boolean, max: number) {
+  const strangers = used.filter((u) => stranger(u.path)).sort((a, b) => b.kb - a.kb);
+  assert.equal(strangers.length, 0, `${what} loads more than it needs:\n` + strangers.slice(0, 3).map((u) => chain(meta, root, u.path)).join("\n"));
+  const own = used.filter((u) => !frozen(u.path));
+  const kb = Math.round(own.reduce((n, u) => n + u.kb, 0));
+  assert.ok(kb <= max, `${what} is ${kb} KB, over ${max}: ${own.sort((a, b) => b.kb - a.kb).slice(0, 8).map((u) => `${u.path} ${Math.round(u.kb)}`).join(", ")}`);
+  console.log(`ok   ${what}: ${kb} KB (at most ${max}), and ${Math.round(used.filter((u) => frozen(u.path)).reduce((n, u) => n + u.kb, 0))} KB of frozen runtimes; nothing it doesn't need`);
+}
 
-const strangers = used.filter((u) => u.path.includes("node_modules/") || /\/(apps|domains|mail|newsletter|cards)\.ts$|\/pages\//.test(u.path)).sort((a, b) => b.kb - a.kb);
-assert.equal(strangers.length, 0, "serving an app loads more than it needs:\n" + strangers.slice(0, 3).map((u) => chain(u.path)).join("\n"));
-console.log("ok   no npm package and none of the dashboard's files in the part that serves apps");
+// ---------- The first part ----------
 
-const own = used.filter((u) => !frozen(u.path));
-const kb = Math.round(own.reduce((n, u) => n + u.kb, 0));
-assert.ok(kb <= MAX_KB, `the part that serves apps is ${kb} KB, over ${MAX_KB}: ${own.sort((a, b) => b.kb - a.kb).slice(0, 8).map((u) => `${u.path} ${Math.round(u.kb)}`).join(", ")}`);
-console.log(`ok   ${kb} KB (at most ${MAX_KB}), and ${Math.round(used.filter((u) => frozen(u.path)).reduce((n, u) => n + u.kb, 0))} KB of frozen runtimes`);
-console.log("\n2 passed, 0 failed");
+const two = await build({ ...options, entryPoints: ["src/entry.ts"], splitting: true, outdir: "out", minify: true, keepNames: true });
+const { inputs, outputs } = two.metafile;
+const late = Object.entries(inputs).flatMap(([path, f]) => (path.startsWith("src/") ? f.imports.filter((i) => i.kind === "dynamic-import" && !i.external).map((i) => `${path} -> ${i.path}`) : []));
+assert.deepEqual(late, ["src/late.ts -> src/late-part.ts"], "our own code has one import(), in src/late.ts: ask late() for what is in the second part");
+const first = new Set([Object.keys(outputs).find((f) => outputs[f].entryPoint === "src/entry.ts")!]);
+for (const f of first) for (const i of outputs[f].imports) if (!i.external && i.kind !== "dynamic-import") first.add(i.path);
+const places = new Map<string, string[]>();
+for (const [f, o] of Object.entries(outputs)) for (const [path, v] of Object.entries(o.inputs)) if (v.bytesInOutput) places.set(path, [...(places.get(path) || []), f]);
+assert.deepEqual([...places].filter(([, f]) => f.length > 1), [], "a module is in two files");
+console.log(`ok   one import() of ours, and each of ${places.size} modules in one file only`);
+const used = [...first].flatMap((f) => Object.entries(outputs[f].inputs).map(([path, v]) => ({ path, kb: v.bytesInOutput / 1000 })));
+// Reached by static imports: also a file of which nothing is left
+const reached = ["src/entry.ts"];
+for (const at of reached) for (const i of inputs[at].imports) if (i.kind !== "dynamic-import" && inputs[i.path] && !reached.includes(i.path)) reached.push(i.path);
+const notFirst = (p: string) => (/node_modules\//.test(p) && !/node_modules\/smol-toml\//.test(p)) || /\/pages\/|src\/worker\.ts$|\/late-part\.ts$|\/(mcp|mcp-tools|admin|sign-in|companies)\.ts$|\.(md|html|png)$/.test(p);
+check("what every server starts", two.metafile, "src/entry.ts", [...used, ...reached.filter((p) => !used.some((u) => u.path === p)).map((path) => ({ path, kb: 0 }))], notFirst, MAX_FIRST_KB);
+
+// ---------- An app's own door ----------
+
+const door = await build({ ...options, stdin: { contents: DOOR.map((f, i) => `export * as m${i} from "./src/capabilities/hosting/${f}";`).join("\n"), resolveDir: process.cwd(), sourcefile: "door" } });
+check(
+  "an app's door",
+  door.metafile,
+  "door",
+  Object.entries(Object.values(door.metafile.outputs)[0].inputs).map(([path, v]) => ({ path, kb: v.bytesInOutput / 1000 })),
+  (p) => p.includes("node_modules/") || /\/(apps|domains|mail|newsletter|cards|late)\.ts$|\/pages\//.test(p),
+  MAX_DOOR_KB
+);
+console.log("\n3 passed, 0 failed");

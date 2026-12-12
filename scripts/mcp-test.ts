@@ -170,7 +170,7 @@ import { registerKey } from "../src/capabilities/payments/stripe-connect";
 import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
 import { makeFileLink } from "../src/mcp/mcp-files";
 import { ScopedFiles } from "../src/capabilities/files/files";
-import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
 import { open as openSealed } from "../src/platform/secrets";
 import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/mcp/routine-triggers";

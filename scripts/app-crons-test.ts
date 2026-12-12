@@ -24,7 +24,8 @@ import {
   alarmWithCrons,
   CRON_LIMITS
 } from "../src/capabilities/hosting/app-crons";
-import { appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
+import { parseAppSettings } from "../src/capabilities/hosting/apps";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { saveSecret, appSecretLevels } from "../src/platform/secrets";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { CRON_RUNNER } from "../src/capabilities/hosting/app-cron-runner";

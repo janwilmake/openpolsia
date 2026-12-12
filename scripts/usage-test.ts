@@ -36,7 +36,8 @@ import {
 } from "../src/platform/usage";
 import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/capabilities/hosting/app-serve";
 import { cpuOfTraces } from "../src/capabilities/hosting/app-tail";
-import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/capabilities/hosting/apps";
+import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID } from "../src/capabilities/hosting/apps";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { FILE_DAILY_OPS } from "../src/capabilities/files/files";
 import { FILE_OPS_PER_REQUEST } from "../src/capabilities/hosting/app-runtime";
 import { REPORTS, WINDOW_MS, WritePace } from "../src/platform/write-pace";

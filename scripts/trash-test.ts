@@ -23,11 +23,13 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, inTrash, newDeleteBudget, spendDeletes, addTrash, type Trashed } from "../src/platform/trash";
+import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashRow, listTrash, inTrash, newDeleteBudget, spendDeletes, addTrash, type Trashed } from "../src/platform/trash";
+import { trashTools } from "../src/platform/trash-tools";
 import { companyTools } from "../src/mcp/tools";
 import { fileTrashHandler, trashFileKey, handleFilesApi, trashedFileName, FILES_API_PATH } from "../src/capabilities/files/files";
-import { repoTools, repoTrashHandler, trashRepo, createRepo, reserveToday, LINKS_PER_DAY, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, type RepoCtx } from "../src/capabilities/git/repos";
-import { appTools } from "../src/capabilities/hosting/apps";
+import { repoTools, repoTrashHandler, trashRepo, createRepo, reserveToday, LINKS_PER_DAY, type RepoCtx } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/platform/doc-store";
 import { CARD_TABLE_SQL, createCard } from "../src/platform/cards";
 import { SECRET_TABLE_SQL } from "../src/platform/secrets";

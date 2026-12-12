@@ -24,7 +24,7 @@ import { backfillTrialFunnel, median, trialFunnel } from "../src/platform/trial-
 import { trialFunnelSection } from "../src/platform/pages/admin-metrics";
 import { STATIC_SIGNUP_LIMITS, handleStaticSignup, readStaticSignups, storeStaticSignup, visitorNet, type StaticSignup } from "../src/capabilities/hosting/static-signups";
 import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
-import { REPO_TABLE_SQL } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { EVAL_USER_IDS } from "../src/platform/evals";
 import { fakeCompany, sqlShim } from "./app-fakes";
 

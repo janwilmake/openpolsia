@@ -10,9 +10,10 @@
 // Run: npm run check:app-build (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
-import { appTools } from "../src/capabilities/hosting/apps";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
-import { findEntry, relativeSpec, npmSpec, stripTypes, lowerClassDecorators, cjsNamedImports, pruneTypeReExports, ENTRY_MODULE, NPM_LIMITS } from "../src/capabilities/hosting/app-build";
+import { ENTRY_MODULE, findEntry } from "../src/capabilities/hosting/app-entry";
+import { relativeSpec, npmSpec, stripTypes, lowerClassDecorators, cjsNamedImports, pruneTypeReExports, NPM_LIMITS } from "../src/capabilities/hosting/app-build";
 
 let passed = 0;
 let failed = 0;

@@ -55,14 +55,13 @@ import {
   BROWSER_DAILY,
   BROWSER_MAX_OUTPUT,
   DEVICES,
-  MCP_IMAGE,
   REJECT_REQUESTS,
   renderBody,
   renderPage,
   renderUrlBlockReason,
-  restRenderer,
-  screenshotPageTool
+  restRenderer
 } from "../src/capabilities/hosting/app-browser";
+import { MCP_IMAGE, screenshotPageTool } from "../src/capabilities/hosting/app-browser-tool";
 import { USAGE_PRICES, usageCost } from "../src/platform/usage";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
