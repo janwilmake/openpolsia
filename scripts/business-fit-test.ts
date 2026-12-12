@@ -8,7 +8,7 @@
 //   nothing recorded (no guessing from words); with a type what is covered,
 //   the gaps with their companions' links and how to add one in the
 //   calling client, recorded per company (the latest call wins); "other";
-//   hit with a gap id or free text (one line, capped), at most 50 a company
+//   hit with a gap id (other words: the list, nothing stored), at most 50 a company
 //   a day; the brand's name in the text; a missing table never fails it.
 // - Over MCP: in the tool list read-only, in an agent trial, the server
 //   instructions and the start-my-business skill name it, the skill eval.
@@ -180,7 +180,7 @@ await test('"other": the base covered, no gaps, recorded as other', async () => 
   assert.deepEqual(q("SELECT type_id, gaps FROM business_fit WHERE company_id = 'c3'"), [{ type_id: "other", gaps: "" }]);
 });
 
-await test("hit: a gap id gives its companions and is recorded; free text is noted on one line, capped, with the gap list", async () => {
+await test("hit: a gap id gives its companions and is counted; other words give the gap list and are not stored", async () => {
   const out = await run(ctxOf(), { hit: "SMS" });
   assert.equal(out.recorded, true);
   assert.equal(out.gap.id, "sms");
@@ -193,9 +193,8 @@ await test("hit: a gap id gives its companions and is recorded; free text is not
   assert.ok(free.gaps.includes("sms: SMS and WhatsApp messages and reminders (platform) → Infobip, Bird"));
   const rows = q("SELECT gap_id, note FROM business_gap_hit WHERE company_id = 'c1' ORDER BY id");
   assert.deepEqual(rows.slice(0, 2), [{ gap_id: "sms", note: null }, { gap_id: "time-tracking", note: null }]);
-  assert.equal(rows[2].gap_id, "other");
-  assert.ok(rows[2].note.startsWith("Peppol e-invoices for the Belgian government") && rows[2].note.length <= 120 && !rows[2].note.includes("\n"));
-  assert.match((await run(ctxOf(), { hit: "  " })).error, /needs a gap id/);
+  assert.equal(rows.length, 2, "what the founder asked for is never stored");
+  assert.equal((await run(ctxOf(), { hit: "  " })).gap, null);
 });
 
 await test(`hit: at most ${HITS_PER_DAY} a company a day; the tool still answers`, async () => {
@@ -225,7 +224,7 @@ await test("over MCP: a company tool, read-only, in agent trials; the instructio
   for (const chatgpt of [false, true]) {
     const text = mcpInstructions({ id: "c1", name: "Canal Cuts" }, null, { chatgpt });
     assert.match(text, /At the start of a business, businessFit/);
-    assert.match(text, /call businessFit with hit and offer the companion/);
+    assert.match(text, /businessFit with hit \(the gap's id\) names the companion to offer/);
     assert.match(text, /Never say OpenPolsia covers a gap/);
   }
   const skill = readFileSync(join(ROOT, "skills/start-my-business/SKILL.md"), "utf8");

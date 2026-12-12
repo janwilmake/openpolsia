@@ -367,7 +367,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Is Grok Bot the same as Grok?", 'No. Grok is the chat on grok.com (<a href="/grok">its guide</a>). Grok Bot is an agent with its own computer that keeps working when you\'re away.'],
       ["Which plan has Grok Bot?", "Premium, Super or Ultra of The X Subscription. OpenPolsia itself is free to start."],
-      ["Can my Bot spend money or post without me?", "No. Live payments and posts wait for your own click in OpenPolsia."]
+      ["Can my Bot spend money or post without me?", "A live payment waits for your own click in OpenPolsia. With a saved card and auto-recharge or a monthly top-up, your Bot can buy a domain or a phone number within your limits. A post waits as a card, and your Bot is told to approve it only when you say so."]
     ]
   },
   // ------------------------------------------------------- Dots (in ChatGPT)

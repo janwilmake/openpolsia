@@ -92,7 +92,6 @@ export const MCP_TOOL_NAMES = [
   "sendMail",
   "draftReply",
   "markNoReply",
-  "sendMessage",
   "uploadSecretLink",
   "deleteSecret",
   "moveSecret",
@@ -151,7 +150,6 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       listTasks: info.listTasks,
       // sendMail, readMail, listMail, proposeCard, listCards, draftReply, markNoReply
       ...mailTools(ctx),
-      sendMessage: info.sendMessage,
       checkDomain: info.checkDomain,
       assignDomain: info.assignDomain,
       getAnalytics: info.getAnalytics,
