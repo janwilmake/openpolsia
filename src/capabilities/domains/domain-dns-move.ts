@@ -34,6 +34,7 @@ import { alertAdmins } from "../../platform/owner-alert";
 import { brandOf } from "../../platform/brand";
 import { sendPlatformEmail } from "../email/mail";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
+import { LISTED_AFTER_MS } from "../hosting/host-lookup";
 import { ELIGIBLE_SQL } from "./domains";
 import { cleanZone } from "./domain-catchall";
 import { CNAME_TARGET, isCloudflareIp } from "./domain-guide";
@@ -550,10 +551,13 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
       // (recheckLiveDomains, recheckLiveAliases): one the move broke is
       // seen (and alertIfMovedLapse tells the admins) within minutes, not an
       // hour. An hour back keeps them trusted as active (ACTIVE_TRUSTED_MS).
+      // Not a domain that changed in the last minute: it may be new at its
+      // company (LISTED_AFTER_MS); it is read again after its hour.
       const due = new Date(now - MOVE_RECHECK_BACK_MS).toISOString();
+      const settled = new Date(now - LISTED_AFTER_MS).toISOString();
       for (const table of ["custom_domain", "domain_alias"] as const)
-        await env.DB.prepare(`UPDATE ${table} SET updated_at = ?1 WHERE (hostname = ?2 OR hostname LIKE '%.' || ?2) AND active_at IS NOT NULL AND COALESCE(updated_at, '') > ?1`)
-          .bind(due, row.zone)
+        await env.DB.prepare(`UPDATE ${table} SET updated_at = ?1 WHERE (hostname = ?2 OR hostname LIKE '%.' || ?2) AND active_at IS NOT NULL AND updated_at > ?1 AND updated_at <= ?3`)
+          .bind(due, row.zone, table === "custom_domain" ? settled : iso)
           .run();
       console.log("dns move active");
       continue;

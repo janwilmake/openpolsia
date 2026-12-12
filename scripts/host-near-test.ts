@@ -316,6 +316,42 @@ await test("D1 down: a known address is served as before, an unknown one is a 50
   assert.equal((await t.visit("api.example", edge)).companyId, "c1");
 });
 
+await test("D1 down, a new server: each visit is answered from its region, not only the first; and nobody waits for a region that doesn't answer", async () => {
+  const t = setup();
+  await t.warm("api.example");
+  t.far.mode = t.byRegion.mode = "down";
+  const edge = new AppEdge();
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await t.visit("api.example", edge)).companyId, "c1", `visit ${i + 1}`);
+    // (its lookup has failed by then)
+    await new Promise((r) => setTimeout(r, i ? 0 : 900));
+  }
+  assert.equal((await t.visit("nothing.example", edge)).status, 503);
+  t.tick(REGION_LIMITS.hostsMs);
+  assert.equal((await t.visit("api.example", edge)).status, 503, "not longer than its region may");
+
+  const of = { companyId: "c1", slug: "acme", app: "api", env: "production", via: "custom-domain" } as const;
+  const down = () => Promise.reject(new Error("D1_ERROR: D1 DB is overloaded."));
+  const took = async (e: AppEdge) => {
+    const from = performance.now();
+    const got = await e.target("api.example", down, { near: () => NEVER });
+    return { got: got instanceof Response ? got.status : got, ms: performance.now() - from };
+  };
+  const fresh = new AppEdge();
+  const first = await took(fresh);
+  assert.ok(first.got === 503 && first.ms < 1_500, "after D1's retries, as without a region: " + first.ms);
+  const next = await took(fresh);
+  assert.ok(next.got === 503 && next.ms < EDGE_LIMITS.rpcTimeoutMs + 200, "shortly: " + next.ms);
+  const known = new AppEdge();
+  await known.target("api.example", async () => of);
+  t.tick(EDGE_LIMITS.hostMs + 1);
+  for (let i = 0; i < 2; i++) {
+    const { got, ms } = await took(known);
+    assert.deepEqual(got, of);
+    assert.ok(ms < 100, "the last one at once: " + ms);
+  }
+});
+
 await test("KV, the cache or the region's object down or slow: D1's answer, without waiting for them", async () => {
   for (const mode of ["down", "hang"] as const)
     for (const what of ["kv", "region", "caches"] as const) {
@@ -372,22 +408,81 @@ await test("a region reads D1 once per hostsReadMs, however many visits, also wh
 });
 
 // The rule the lists rest on (host-lookup.ts LISTED_AFTER_MS)
-await test("in the code: each write that gives a domain to a company also sets its updated_at", () => {
-  const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f));
-  const wrong: string[] = [];
-  let given = 0;
-  for (const f of files) {
-    const text = readFileSync("src/" + f, "utf8");
-    for (const m of text.matchAll(/\b(?:(?:INSERT|REPLACE)(?: OR \w+)? INTO|UPDATE(?: OR \w+)?)\s+(?:"?custom_domain"?|\$\{[^}]*\})(?=[\s(])[^`]*/g)) {
-      const sql = m[0];
-      const gives = /^(INSERT|REPLACE)/.test(sql) ? /custom_domain/.test(sql.slice(0, 60)) : /\bcompany_id\s*=/.test(sql.split(/\bWHERE\b(?![^()]*\))/)[0]);
-      if (!gives) continue;
-      given++;
-      if (!(/^UPDATE/.test(sql) ? /\bupdated_at\s*=/ : /\bupdated_at\b/).test(sql)) wrong.push(`${f}: ${sql.slice(0, 120)}`);
-    }
+/** The writes in a source text that (may) give a domain to a company: to
+ *  custom_domain or a table named by a variable, with company_id or columns
+ *  named by a variable. ok: it sets updated_at too. */
+function givers(text: string): { sql: string; ok: boolean }[] {
+  const out: { sql: string; ok: boolean }[] = [];
+  const table = String.raw`(?:["'\[]?custom_domain\b["'\]]?|"?\$\{[^}]*\}"?)`;
+  // The rest of a statement in "..." ends there
+  const until = (m: RegExpMatchArray, part: string) => (/["']\s*$/.test(text.slice(0, m.index)) ? part.split(text.slice(0, m.index).trimEnd().slice(-1))[0] : part);
+  // (a variable as a value, "= ${x}", names no column)
+  const unknown = (part: string) => /(?<!=\s*)\$\{/.test(part);
+  const sets = (part: string) => {
+    const set = part.split(/\bwhere\b(?![^()]*\))/i)[0];
+    return { gives: /\bcompany_id\b["\]]?\s*=/i.test(set) || /\([^()=]*\bcompany_id\b[^()=]*\)\s*=/i.test(set) || unknown(set), ok: /\bupdated_at\b["\]]?\s*=/i.test(set) || /\([^()=]*\bupdated_at\b[^()=]*\)\s*=/i.test(set) };
+  };
+  for (const m of text.matchAll(new RegExp(String.raw`\bupdate(?:\s+or\s+\w+)?\s+${table}(?:\s+as\s+\w+)?\s+set\b([^\x60]*)`, "gi"))) {
+    const { gives, ok } = sets(until(m, m[1]));
+    if (gives) out.push({ sql: m[0], ok });
   }
+  for (const m of text.matchAll(new RegExp(String.raw`\b(?:insert|replace)(?:\s+or\s+\w+|\s*\$\{[^}]*\})?\s*\binto\s+(${table})\s*(?:\(((?:\$\{[^}]*\}|[^)])*)\))?([^\x60]*)`, "gi"))) {
+    const columns = m[2] ?? "";
+    const upsert = until(m, m[3]).split(/\bdo\s+update\s+set\b/i)[1];
+    const change = upsert ? sets(upsert) : { gives: false, ok: true };
+    if (/custom_domain/i.test(m[1]) || /\bcompany_id\b/i.test(columns) || unknown(columns) || !columns || change.gives) out.push({ sql: m[0], ok: /\bupdated_at\b/i.test(columns) && (!change.gives || change.ok) });
+  }
+  return out;
+}
+
+await test("the check of the code sees each way to write it", () => {
+  for (const [sql, want] of [
+    ["UPDATE custom_domain SET company_id = ? WHERE hostname = ?", [false]],
+    ["UPDATE custom_domain SET company_id = ?, updated_at = ? WHERE hostname = ?", [true]],
+    ["UPDATE custom_domain SET company_id = ? WHERE hostname = ? AND updated_at = ?", [false]],
+    ["update custom_domain\n  set company_id = ? where hostname = ?", [false]],
+    ['UPDATE "custom_domain" SET "company_id" = ?', [false]],
+    ["UPDATE custom_domain SET (company_id, app_name) = (?, ?)", [false]],
+    ["UPDATE custom_domain SET (app_name, company_id, updated_at) = (?, ?, ?)", [true]],
+    ["UPDATE custom_domain SET ${list} WHERE hostname = ?", [false]],
+    ["UPDATE custom_domain SET env = ?, ${list}", [false]],
+    ["UPDATE custom_domain SET ${list}, updated_at = ?", [true]],
+    ["UPDATE ${table} SET company_id = ?", [false]],
+    ["INSERT INTO custom_domain (hostname, company_id) VALUES (?, ?)", [false]],
+    ["INSERT INTO custom_domain SELECT * FROM other", [false]],
+    ["insert or replace into custom_domain (hostname, company_id, updated_at) values (?, ?, ?)", [true]],
+    ["INSERT INTO ${table} (hostname, company_id) VALUES (?, ?)", [false]],
+    ['INSERT INTO ${table} (${cols.join(", ")}) VALUES (?)', [false]],
+    ['INSERT ${x ? "OR IGNORE " : ""}INTO custom_domain (hostname, company_id) VALUES (?, ?)', [false]],
+    ["INSERT INTO custom_domain (hostname, company_id, updated_at) VALUES (?, ?, ?) ON CONFLICT(hostname) DO UPDATE SET company_id = excluded.company_id", [false]],
+    ["INSERT INTO custom_domain (hostname, company_id, updated_at) VALUES (?, ?, ?) ON CONFLICT(hostname) DO UPDATE SET company_id = excluded.company_id, updated_at = excluded.updated_at", [true]],
+    // These give nothing to anyone
+    ["UPDATE custom_domain SET is_primary = ${main} WHERE company_id = ?", []],
+    ["UPDATE ${table} SET move = ? WHERE hostname = ?", []],
+    ["INSERT INTO ${LIST} (id, at) VALUES (?, ?)", []],
+    ["UPDATE domain_alias SET company_id = ?", []]
+  ] as [string, boolean[]][]) assert.deepEqual(givers("`" + sql + "`, updated_at = now").map((g) => g.ok), want, sql);
+  assert.deepEqual(givers(`run("UPDATE custom_domain SET company_id = ?"); const updated_at = 1;`).map((g) => g.ok), [false]);
+});
+
+await test("in the code: each write that gives a domain to a company also sets its updated_at", () => {
+  const found: string[] = [];
+  const wrong: string[] = [];
+  // Columns or tables named by a variable, looked at: they give no domain
+  const OTHER: Record<string, number> = {
+    "capabilities/domains/domain-setup.ts": 2, // claimEmail: the times of an email
+    "capabilities/hosting/app-move.ts": 1 // an app's own tables, in its company's object
+  };
+  const other: Record<string, number> = {};
+  for (const f of readdirSync("src", { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f)))
+    for (const { sql, ok } of givers(readFileSync("src/" + f, "utf8"))) {
+      if (ok) found.push(f);
+      else if (f in OTHER) other[f] = (other[f] || 0) + 1;
+      else wrong.push(`${f}: ${sql.slice(0, 120)}`);
+    }
   assert.deepEqual(wrong, [], "without updated_at two companies' servers can both list the domain for a few seconds");
-  assert.equal(given, 2, "connectDomain and applyDomainMove: look at a new one's updated_at (and its time: now)");
+  assert.deepEqual(other, OTHER, "look at the new one: does it give a domain to a company?");
+  assert.deepEqual(found.sort(), ["capabilities/domains/domain-manage.ts", "capabilities/domains/domains.ts"], "applyDomainMove and connectDomain: look at a new one's updated_at (and its time: now)");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

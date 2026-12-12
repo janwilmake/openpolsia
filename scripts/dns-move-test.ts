@@ -390,14 +390,17 @@ await test("the cron: active at Cloudflare -> the company's zone, and the catch-
   zone("example.com")!.status = "active";
   // Live addresses on the domain (and one elsewhere): read again at the next cron run
   const fresh = new Date().toISOString();
+  const settled = new Date(Date.now() - 2 * 60_000).toISOString();
   db.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, created_at, updated_at, active_at) VALUES
-    ('www.example.com', 'c1', 'site', 'production', 't', '${fresh}', 'cf1', 'active', '${fresh}', '${fresh}', '${fresh}'),
+    ('www.example.com', 'c1', 'site', 'production', 't', '${fresh}', 'cf1', 'active', '${fresh}', '${settled}', '${fresh}'),
+    ('new.example.com', 'c1', 'shop', 'production', 't', '${fresh}', 'cf3', 'active', '${fresh}', '${fresh}', '${fresh}'),
     ('www.other.org', 'c1', 'site', 'production', 't', '${fresh}', 'cf2', 'active', '${fresh}', '${fresh}', '${fresh}')`);
   db.exec(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, created_at, updated_at, active_at) VALUES ('example.com', 'www.example.com', 'c1', '${fresh}', '${fresh}', '${fresh}')`);
   await dnsMoveTick(env);
   assert.equal(q(db, `SELECT state FROM dns_move`)[0].state, "active");
   const age = (t: string, h: string) => Date.now() - Date.parse(q(db, `SELECT updated_at FROM ${t} WHERE hostname = '${h}'`)[0].updated_at);
   assert.ok(age("custom_domain", "www.example.com") > 60 * 60_000 && age("custom_domain", "www.example.com") < 6 * 60 * 60_000, "due for the hourly recheck, still trusted");
+  assert.ok(age("custom_domain", "new.example.com") < 60_000, "one that changed in the last minute (it may be new at its company) keeps its time");
   assert.ok(age("domain_alias", "example.com") > 60 * 60_000, "the bare domain too");
   assert.ok(age("custom_domain", "www.other.org") < 60_000, "another domain's address is left alone");
   db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias`);

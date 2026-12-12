@@ -155,16 +155,8 @@ export interface EdgeControl {
   appStaticSignup(app: string, env: AppEnv, signup: StaticSignup, visitor: string): Promise<StaticSignupAnswer>;
 }
 
-/** The answer, or near's when that comes first and isn't null; near's too
- *  when the answer is an error. */
-function sooner<T>(answer: Promise<T>, near: Promise<T | null>): Promise<T> {
-  const last = answer.catch(async (e) => {
-    const t = await near;
-    if (t === null) throw e;
-    return t;
-  });
-  return Promise.race([last, near.then((t) => t ?? last)]);
-}
+/** The answer (or its error), or near's when that comes first and isn't null. */
+const sooner = <T>(answer: Promise<T>, near: Promise<T | null>): Promise<T> => Promise.race([answer, near.then((t) => t ?? answer)]);
 
 export const EDGE_LIMITS = {
   /** A report that failed is sent again after these waits */
@@ -450,7 +442,8 @@ export class AppEdge {
     // Asked a moment ago, in vain: not again for every request
     const failed = this.hostFailed.get(hostname);
     if (failed !== undefined) {
-      if (this.now() < failed) return stale ?? unavailable(o.request);
+      // (what is known near the visitor doesn't need D1)
+      if (this.now() < failed) return stale ?? (o.near && (await withTimeout(o.near(), this.limits.rpcTimeoutMs, "near").catch(() => null))) ?? unavailable(o.request);
       this.hostFailed.delete(hostname);
     }
     let mine = false;
