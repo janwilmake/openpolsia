@@ -14,7 +14,7 @@ With AI, I can build that in minutes. But to get it into my friend's hands I als
 
 That's just dumb. It's usually where a quick idea ends.
 
-This one didn't. [Thin Walls Club](https://thinwallsclub.com), on the morning of 11 December:
+This one didn't. I made [Thin Walls Club](https://thinwallsclub.com) on my walk to work, on a voice call with Claude on my phone. It took about 15 minutes of brainstorming and prompting. Claude did the rest, on the morning of 11 December:
 
 | Time | What happened |
 |---|---|
@@ -25,7 +25,7 @@ This one didn't. [Thin Walls Club](https://thinwallsclub.com), on the morning of
 | 9:37 | It can take payments, through a Stripe account I already had |
 | 9:45 | There's a Dutch page too |
 
-My AI did that through Firmkit, the thing I'm building: one connector, no Cloudflare account, no keys. I paid for the domain. That was my part.
+It did that through Firmkit, the thing I'm building: one connector, no Cloudflare account, no keys. My part was talking, and paying for the domain.
 
 Under the hood, it means running other people's Cloudflare Workers inside one Cloudflare Worker. It looked as fast as the real thing. Then my own game felt slow.
 
@@ -72,7 +72,7 @@ One millisecond. It looked done.
 
 ## Then my game felt slow
 
-I run a game on Firmkit, and opening it just felt slow.
+I was testing MasterCrimeZ, my browser game, and opening it just felt slow.
 
 I feared the worst: that this was a limit of facets, of all this new technology, and that the whole thing would be a flop.
 
@@ -80,7 +80,7 @@ So we measured like a visitor, not like a benchmark. Ten loads on one connection
 
 Our table had only measured the rest.
 
-In one morning of real use, 12 of 82 pages took over a second. Those 12 were **62% of all the waiting**.
+In one morning of testing, 12 of 82 pages took over a second. Those 12 were **62% of all the waiting**.
 
 ## It wasn't Cloudflare. It was us.
 
@@ -140,4 +140,4 @@ The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 
 I had 622 Workers on my own Cloudflare account. I'm moving the ones worth keeping to Firmkit, so every slow page annoys me first.
 
-It's all [open source](https://github.com/janwilmake/openpolsia), and the [long version](https://github.com/janwilmake/openpolsia/blob/main/research/platform-on-cloudflare.md) has queues, domains, billing and every number. Or give [Firmkit](https://firmkit.ai) to your AI and tell it your idea. Mine took 35 minutes, domain included.
+It's all [open source](https://github.com/janwilmake/openpolsia), and the [long version](https://github.com/janwilmake/openpolsia/blob/main/research/platform-on-cloudflare.md) has queues, domains, billing and every number. Or give [Firmkit](https://firmkit.ai) to your AI and tell it your idea. Mine took a walk to work.
