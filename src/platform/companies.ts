@@ -18,6 +18,7 @@ import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
 import { removeCompanyStripe } from "../capabilities/payments/stripe-connect";
 import { clearIdentity } from "./company-identity";
+import { newCompanyObject, placeForFounder } from "./company-place";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import type { Company, Env } from "./types";
 import type { BrandId } from "./brand";
@@ -79,6 +80,10 @@ export async function createCompanyRecord(
   // see slugs.ts)
   const slug = opts.plainSlug ? plainCompanySlug(id) : newCompanySlug(name, id);
 
+  // Near the founder (company-place.ts). Read before the row is there: after
+  // it, nothing waits between the row and the object's first get()
+  const place = await placeForFounder(env.DB, user.id);
+
   // Active (pricing v3: no slots, plan.ts). Its brand is the founder's
   // (the host they signed up on, brand.ts), or the one asked (createCompany
   // over firmkit.ai): a Firmkit company gets its addresses on firmkit.cloud.
@@ -91,7 +96,7 @@ export async function createCompanyRecord(
 
   // Initialize the Durable Object. Without it the company has no name, slug
   // or owner's address inside: tried twice, else the row goes again
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id));
+  const stub = newCompanyObject(env, id, place);
   const init = () =>
     stub
       .fetch(

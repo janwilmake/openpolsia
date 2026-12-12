@@ -101,7 +101,7 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
     subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT);
 `);
-for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0061_agent_trial"]) {
+for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0061_agent_trial", "0068_user_country"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -128,9 +128,10 @@ async function sessionCookie(userId: string): Promise<string> {
 
 const doCalls: { company: string; name: string; args: any; caller: any }[] = [];
 const doFetches: { company: string; path: string; body: any }[] = [];
+const hints: unknown[] = [];
 const COMPANY_DO = {
   idFromName: (n: string) => n,
-  get: (id: string) => ({
+  get: (id: string, opts?: unknown) => (opts && hints.push(opts), {
     mcpTools: async () => mcpToolListWithoutCompany(),
     mcpCall: async (caller: any, name: string, args: any) => {
       // As the DO: a name that isn't a company tool is unknown
@@ -837,6 +838,8 @@ await test("metrics: started, claimed and expired; by ref and client", async () 
   assert.equal(cc.started, 1);
   assert.equal(cc.claimed, 1);
 });
+
+await test("a trial's company has no place hint: its placeholder user has no country", () => assert.deepEqual(hints, []));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

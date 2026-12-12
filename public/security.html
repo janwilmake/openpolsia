@@ -117,12 +117,12 @@
     </div>
 
     <h2>Security</h2>
-    <p class="updated">Last updated: <!--if:w-->9 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
+    <p class="updated">Last updated: <!--if:w-->12 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3 id="data">Where data lives</h3>
     <table>
       <tr><td>Accounts, companies, billing</td><td>Cloudflare D1, Western Europe</td></tr>
-      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. Placed by Cloudflare where it was first used; no region pin</td></tr>
+      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. Placed by Cloudflare where it was first used; for new companies of founders in Europe, the Middle East and Africa we ask for a place near the founder; no region pin</td></tr>
       <tr><td>Files</td><td>Cloudflare R2, Western Europe</td></tr>
       <tr><td>Git repos</td><td>Cloudflare Artifacts</td></tr>
       <tr><td>Apps with code</td><td>Each in its own Cloudflare Workers sandbox</td></tr>
