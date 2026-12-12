@@ -131,6 +131,7 @@ const landingPage = landingServer(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
+import { pruneMailRecord } from "./capabilities/email/mail-record";
 import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 
@@ -395,6 +396,8 @@ const worker = {
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
       // Expired bounces off the platform's suppression list (outreach.ts)
       ctx.waitUntil(pruneOutreach(env.DB).catch((e) => console.log("outreach prune failed", String(e).slice(0, 120))));
+      // How companies' email arrived, after 90 days (mail-record.ts)
+      ctx.waitUntil(pruneMailRecord(env.DB).catch((e) => console.log("mail record prune failed", String(e).slice(0, 120))));
       // Old Stripe events, deliveries and API log lines (stripe-connect.ts)
       ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
       // Apps' cost checked against Cloudflare's own numbers (usage-reconcile.ts)

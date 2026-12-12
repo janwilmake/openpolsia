@@ -39,7 +39,7 @@ const TESTS = {
   "app-runtimes": ["app-runtimes-test"], // app runtimes (runtimes/index.ts): the frozen files, each one's sandbox as recorded (runtimes/sandboxes.json), a version pinned to its runtime, deploys, upgradeRuntime, insecure runtimes, the basic app suite on every kept runtime
   "app-rows": ["app-rows-test", "held-writes-test"], // rows a visit writes in the company's object, counted by workerd
   "app-logs": ["app-logs-test"],
-  "app-mail": ["app-mail-test", "outreach-test"], // outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
+  "app-mail": ["app-mail-test", "outreach-test", "mail-record-test"], // mail-record-test: how well each company's email arrives, its copy in D1, the steps; outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
   outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
   "app-ai-api": ["app-ai-api-test"], // streaming, tools and the openai, @anthropic-ai/sdk and ai-sdk libraries on apps' AI (app-ai-api.ts): the libraries unchanged, the providers' streams played; metering when a visitor leaves or a stream breaks; the budget's holds

@@ -54,6 +54,7 @@ import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrant
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
+import { mailRecordOverview } from "../capabilities/email/mail-record";
 import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/email/app-mail";
 import { platformListAdmin } from "../capabilities/email/outreach";
 import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "../capabilities/payments/wallet";
@@ -689,7 +690,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // circuit breaker, the account's last 7 days, the thresholds (app-mail.ts)
   if (path === "/admin/api/app-mail" && method === "GET") {
     await audit(env, actor, request);
-    return json(await appMailOverview(env));
+    // record: every company's week and the step it would have (mail-record.ts)
+    return json({ ...(await appMailOverview(env)), record: await mailRecordOverview(env.DB) });
   }
   // POST /admin/api/app-mail/breaker {on: false} resets the circuit breaker
   // (all app email goes again); {on: true, reason} stops all app email
