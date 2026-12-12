@@ -567,11 +567,12 @@ await test("changed arguments, another tool's state, a changed letter: -32602 an
     { ...args, folder: "other" },
     { ...args, path: "x.txt" },
     { ...args, company: "beta" },
-    { folder: "bound", files: [f] },
     { ...args, files: [{ ...f, name: "2.txt" }] },
     { ...args, files: [{ ...f, size: 4 }] },
     { ...args, files: [f, { ...f, id: "2" }] }
   ]) refusedState(await save(ada.token, changed, state));
+  // Without company: refused before the state is looked at (ada has two companies)
+  assert.match(data(await save(ada.token, { folder: "bound", files: [f] }, state)).error, /names no company/);
   for (const i of [10, 25, state.length - 10]) refusedState(await save(ada.token, args, state.slice(0, i) + (state[i] === "A" ? "B" : "A") + state.slice(i + 1)));
   for (const s of ["", "x", 5, null, {}, state + "A"]) refusedState(await save(ada.token, args, s as any));
   assert.equal(saves, before);
@@ -597,7 +598,7 @@ await test("another user of the same company, another connection of the same use
   const noCompany = { folder: "users", files: args.files };
   const mine = await begin(carol.token, noCompany);
   assert.equal((await put(mine.uploads[0], b)).status, 204);
-  refusedState(await save(ada.token, noCompany, mine.state));
+  refusedState(await save(ada.token, args, mine.state));
   assert.ok(!(await save(ada.token, args, state)).result.isError);
 });
 

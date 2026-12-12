@@ -29,7 +29,7 @@ When the maker says so: `members` action "invite" with role "owner" and the othe
 
 ## After the handover
 
-The new owner opens openpolsia.com, clicks Add to Claude, and asks their AI to switch to the company (`listCompanies`, `switchCompany`). A domain that came along: they add a card for its renewals on the domains page. Not set up yet, in their own name: live payments (`setupPayments`), their own domain (`setupDomain`, or `checkDomain` to buy one), their social accounts (`connectSocial`).
+The new owner opens openpolsia.com, clicks Add to Claude, and asks their AI to work on the company (with more than one company, the AI passes its id from `listCompanies` as `company` to every call). A domain that came along: they add a card for its renewals on the domains page. Not set up yet, in their own name: live payments (`setupPayments`), their own domain (`setupDomain`, or `checkDomain` to buy one), their social accounts (`connectSocial`).
 
 ## The message to send
 

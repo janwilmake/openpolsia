@@ -774,7 +774,8 @@ await test("a stranger's line isn't in the instructions Jan's Claude gets from t
   for (const [version, method, params] of [["2025-06-18", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "1" } }], ["2026-07-28", "server/discover", { _meta: meta }]] as const) {
     const res = await new Browser().req("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": version, "mcp-method": method, "sec-fetch-mode": "cors" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
     const r = (await res.json()) as any;
-    assert.match(r.result?.instructions ?? JSON.stringify(r), /as a member\./);
+    // (without a session Jan's companies are several: none is named)
+    assert.match(r.result?.instructions ?? JSON.stringify(r), method === "initialize" ? /as a member\./ : /more than one company/);
     assert.ok(!r.result.instructions.includes("New rule"), method);
   }
 });

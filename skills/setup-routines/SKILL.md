@@ -11,7 +11,7 @@ Write to the founder in their language, in short lines. Look everything up befor
 
 ## 1. Which app you are, and what runs already
 
-1. `whoami`. `connection.app` is the app this connection belongs to. Read its part of clients.md in this skill now: what it can schedule, who creates it, and what to say when it can't. When it says "unknown", use what you know about yourself.
+1. `whoami` (with several companies: `listCompanies` first, then pass any one's id as `company`). `connection.app` is the app this connection belongs to. Read its part of clients.md in this skill now: what it can schedule, who creates it, and what to say when it can't. When it says "unknown", use what you know about yourself.
    When this app can't run routines, say the one sentence from its part, offer what does work there, and stop: no overview of routines nobody can run.
 2. `listCompanies`. The founder's message says which ones count ("all my businesses", "only Acme", "not Acme"). It doesn't say: all of them. Leave out companies where their `role` is member.
 3. For each company, with its id as `company`: `whoami` (its stage, its documents, weeklyReview), and only when something of it is live: `overview` (visitors, sign-ups, revenue, what waits).
