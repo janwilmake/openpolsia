@@ -249,11 +249,12 @@ class ByteCache<V> {
   has(key: string): boolean {
     return this.items.has(key);
   }
-  /** hold: ctx.waitUntil, for a load that comes after its caller gave up. */
-  async load(key: string, load: () => Promise<V>, hold?: (p: Promise<unknown>) => void): Promise<V> {
+  /** hold: ctx.waitUntil, for a load that comes after its caller gave up.
+   *  store: whether what came is still worth keeping. */
+  async load(key: string, load: () => Promise<V>, o: { hold?: (p: Promise<unknown>) => void; store?: () => boolean } = {}): Promise<V> {
     const hit = this.get(key);
     if (hit !== undefined) return hit;
-    const got = this.loading.get(key, () => load().then((value) => (this.set(key, value), value)), { keep: hold });
+    const got = this.loading.get(key, () => load().then((value) => ((o.store?.() ?? true) && this.set(key, value), value)), { keep: o.hold });
     return this.o.timeoutMs ? withTimeout(got, this.o.timeoutMs, "load") : got;
   }
   private set(key: string, value: V) {
@@ -539,19 +540,25 @@ export class AppEdge {
     const base = v.loaderId;
     let code: SandboxCode;
     try {
+      // Another version since this load began, or seen just now: this one's
+      // code (and secrets) isn't kept. An older record says nothing: a miss
+      // of the cache in front (front) runs without asking for one
+      const began = this.now();
+      const current = () => {
+        const r = this.records.get(companyId + SEP + app + SEP + appEnv);
+        return !r || r.rec.version?.loaderId === base || (r.at < began && this.now() - r.at >= this.limits.blockMs);
+      };
       code = await this.codes.load(
         base,
         async () => {
           const c = await control.appEdgeCode(app, appEnv, v.id);
           // A newer sandbox of this app environment: the older ones' code
-          // (and secrets) go (sandbox ids start with company:app:env:). Not
-          // when this one is the older by now (a slow load)
-          const now = this.records.get(companyId + SEP + app + SEP + appEnv)?.rec.version?.loaderId;
+          // (and secrets) go (sandbox ids start with company:app:env:)
           const prefix = `${companyId}:${app}:${appEnv}:`;
-          if (!now || now === base) this.codes.deleteWhere((k) => k !== base && k.startsWith(prefix));
+          if (current()) this.codes.deleteWhere((k) => k !== base && k.startsWith(prefix));
           return c;
         },
-        (p) => ctx.waitUntil(p)
+        { hold: (p) => ctx.waitUntil(p), store: current }
       );
     } catch (e) {
       throw new NotTheApp(`The app's code couldn't be fetched: ${String((e as Error)?.message || e).slice(0, 200)}`);

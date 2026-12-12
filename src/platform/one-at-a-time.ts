@@ -73,7 +73,7 @@ export class OneAtATime<T> {
   private async wait(r: Running<T>): Promise<void> {
     const left = r.until - Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, left > 0 ? left : this.aloneMs)));
+    const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, left > 0 ? left : Math.min(this.aloneMs, READ_ALONE_MS))));
     const answer = async (x: Read<T>) => {
       try {
         await x.p;
@@ -92,8 +92,12 @@ export class OneAtATime<T> {
     const over = (a: Answer<T>) => {
       r.reads = r.reads.filter((x) => x !== mine);
       if (r.answer) return a;
-      // Someone else may still get it
-      if ("error" in a && r.reads.some((x) => Date.now() < x.at + GIVEN_UP_AFTER * this.aloneMs)) return a;
+      // Someone else may still get it. Or that read hangs: the next one
+      // tries soon, not only when this turn would have ended
+      if ("error" in a && r.reads.some((x) => Date.now() < x.at + GIVEN_UP_AFTER * this.aloneMs)) {
+        r.until = Math.min(r.until, Date.now() + READ_ALONE_MS);
+        return a;
+      }
       r.answer = a;
       if (this.running.get(key) === r) this.running.delete(key);
       o.settled?.(a);

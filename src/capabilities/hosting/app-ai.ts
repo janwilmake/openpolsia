@@ -865,34 +865,53 @@ async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: stri
   };
 }
 
-/** The model gets this long for a recording, and its upload too: then it is
- *  stopped. */
+/** The model gets this long for a recording, and a slow upload this long:
+ *  then it is stopped. */
 const AI_AUDIO_MS = 3 * 60_000;
+const AI_AUDIO_UPLOAD_MS = 15 * 60_000;
+/** Recordings a company uploads at once (each in memory, up to 5 MB) */
+const AI_AUDIO_UPLOADS = 8;
 interface AudioPlace {
   until: number;
 }
-/** Audio calls running now, per company (this isolate). A place ends with
- *  its call, and by itself just after the call would have been stopped: one
- *  whose visitor left may never say it ended (no finally either). */
-const audioInFlight = new Map<string, AudioPlace[]>();
+/** Audio at work now in this isolate, per company: model calls (its id) and
+ *  uploads (its id and ":up"). A place ends with its work, and by itself
+ *  just after that would have been stopped: one whose visitor left may never
+ *  say it ended (no finally either). */
+const audioPlaces = new Map<string, AudioPlace[]>();
+const audioNow = (key: string) => (audioPlaces.get(key) || []).filter((x) => Date.now() < x.until);
 
-/** One step of an audio call, stopped after AI_AUDIO_MS; its place lasts as
- *  long, from now. */
-async function audioStep<T>(place: AudioPlace, what: string, step: (stop: AbortSignal) => Promise<T>): Promise<T> {
-  place.until = Date.now() + AI_AUDIO_MS + 1_000;
+/** `work` in one of `most` places of `key`, or an error when they are taken. */
+async function inAudioPlace<T>(key: string, most: number, full: string, work: (place: AudioPlace) => Promise<T>): Promise<T> {
+  const now = audioNow(key);
+  if (now.length >= most) throw new AiError(full);
+  // (audioStep sets its end; what comes before and after the step is short)
+  const place: AudioPlace = { until: Date.now() + AI_AUDIO_MS };
+  audioPlaces.set(key, [...now, place]);
+  try {
+    return await work(place);
+  } finally {
+    const left = (audioPlaces.get(key) || []).filter((x) => x !== place);
+    if (left.length) audioPlaces.set(key, left);
+    else audioPlaces.delete(key);
+  }
+}
+
+/** The long part of it, stopped after `ms`; the place lasts as long, from now. */
+async function audioStep<T>(place: AudioPlace, ms: number, what: string, step: (stop: AbortSignal) => Promise<T>): Promise<T> {
+  place.until = Date.now() + ms + 1_000;
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new AiError(`${what} took over ${AI_AUDIO_MS / 60_000} minutes and was stopped: send a shorter recording, or send it in parts.`, 504, "timeout"));
+      reject(new AiError(`${what} took over ${ms / 60_000} minutes and was stopped: send a shorter recording, or send it in parts.`, 504, "timeout"));
       stop.abort();
-    }, AI_AUDIO_MS);
+    }, ms);
   });
   try {
     return await Promise.race([step(stop.signal), late]);
   } finally {
     clearTimeout(timer);
-    // What comes between and after the steps (the limits, the settling) is short
     place.until = Date.now() + AI_AUDIO_MS;
   }
 }
@@ -912,32 +931,23 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   if (!deps.ai && !(deps.frontier?.accountId && frontierModel(model))) throw new AiError("AI isn't available right now.", 503, "unavailable");
   // Streams, and a frontier model's tools and images (app-ai-api.ts)
   if (isWireCall(deps, model, inputs)) return runWireInputs(deps, caller, model, inputs as Record<string, unknown>);
-  // At most AI_AUDIO_CONCURRENCY audio calls at once per company, taken
-  // before the audio is read into memory
   const audio = AI_MODELS[model]?.kind === "stt" && Object.prototype.hasOwnProperty.call(AI_MODELS, model);
-  const place: AudioPlace | undefined = audio ? { until: Date.now() + AI_AUDIO_MS } : undefined;
-  if (place) {
-    const now = (audioInFlight.get(caller.companyId) || []).filter((x) => Date.now() < x.until);
-    if (now.length >= AI_AUDIO_CONCURRENCY) throw new AiError(`At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`);
-    audioInFlight.set(caller.companyId, [...now, place]);
-  }
-  try {
-    return await runChecked(deps, caller, model, inputs, place);
-  } finally {
-    if (place) {
-      const left = (audioInFlight.get(caller.companyId) || []).filter((x) => x !== place);
-      if (left.length) audioInFlight.set(caller.companyId, left);
-      else audioInFlight.delete(caller.companyId);
-    }
-  }
+  if (!audio) return runChecked(deps, caller, await prepareCall(deps, caller, model, inputs), model);
+  // At most AI_AUDIO_CONCURRENCY model calls at once per company. A slow
+  // upload takes none of them, but isn't begun while they are all taken
+  const full = `At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`;
+  if (audioNow(caller.companyId).length >= AI_AUDIO_CONCURRENCY) throw new AiError(full);
+  const call = await inAudioPlace(caller.companyId + ":up", AI_AUDIO_UPLOADS, `At most ${AI_AUDIO_UPLOADS} recordings are uploaded at once per company: wait for one to finish.`, (place) =>
+    audioStep(place, AI_AUDIO_UPLOAD_MS, "Uploading the audio", (stop) => prepareCall(deps, caller, model, inputs, stop))
+  );
+  return inAudioPlace(caller.companyId, AI_AUDIO_CONCURRENCY, full, (place) => runChecked(deps, caller, call, model, place));
 }
 
-async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown, place?: AudioPlace): Promise<unknown> {
-  const call = await (place ? audioStep(place, "Reading the audio", (stop) => prepareCall(deps, caller, model, inputs, stop)) : prepareCall(deps, caller, model, inputs));
+async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, call: AiCall, model: string, place?: AudioPlace): Promise<unknown> {
   const held = await reserveAi(deps, caller, call.most, isTextModel(model));
   let raw: unknown;
   try {
-    raw = await (place ? audioStep(place, "The transcription", (stop) => call.run(stop)) : call.run());
+    raw = await (place ? audioStep(place, AI_AUDIO_MS, "The transcription", (stop) => call.run(stop)) : call.run());
   } catch (e) {
     await held.release();
     if (e instanceof AiError && e.code === "timeout") throw e;

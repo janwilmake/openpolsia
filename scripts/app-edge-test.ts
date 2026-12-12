@@ -1162,6 +1162,8 @@ await test("a record check that answers late doesn't bring back the version befo
     await Promise.all([third, also, t.settle()]);
     assert.equal(await see(), "v4");
     assert.equal(t.rpc.code, loads, "v4's code is still there");
+    const kept = JSON.stringify([...(t.edge as any).codes.items.values()].map((x: any) => x.value));
+    assert.ok(kept.includes("v4") && !kept.includes("v3"), "v3's code, and its secrets, aren't kept");
     // Slower than the timeout: that visitor gets a 503, the next one the app, with one load
     await t.deploy("slow", app("slow"));
     const tooSlow = open();
