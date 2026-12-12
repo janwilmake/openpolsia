@@ -155,6 +155,17 @@ export interface EdgeControl {
   appStaticSignup(app: string, env: AppEnv, signup: StaticSignup, visitor: string): Promise<StaticSignupAnswer>;
 }
 
+/** The answer, or near's when that comes first and isn't null; near's too
+ *  when the answer is an error. */
+function sooner<T>(answer: Promise<T>, near: Promise<T | null>): Promise<T> {
+  const last = answer.catch(async (e) => {
+    const t = await near;
+    if (t === null) throw e;
+    return t;
+  });
+  return Promise.race([last, near.then((t) => t ?? last)]);
+}
+
 export const EDGE_LIMITS = {
   /** A report that failed is sent again after these waits */
   retryMs: RETRY_MS as readonly number[],
@@ -429,8 +440,9 @@ export class AppEdge {
    *  host without one is asked again shortly, then a 503: never a 404 or
    *  another company's app. Requests at once share one lookup, and a
    *  failed one is remembered freshMs: an overloaded D1 isn't asked once
-   *  per visitor. */
-  async target(hostname: string, resolve: () => Promise<AppTarget | Response | null>, o: { request?: Request; waitUntil?: (p: Promise<unknown>) => void } = {}): Promise<AppTarget | Response | null> {
+   *  per visitor. near (host-near.ts): a target known near this visitor,
+   *  for this visit only, when it is there before the lookup's answer. */
+  async target(hostname: string, resolve: () => Promise<AppTarget | Response | null>, o: { request?: Request; waitUntil?: (p: Promise<unknown>) => void; near?: () => Promise<AppTarget | null> } = {}): Promise<AppTarget | Response | null> {
     const hit = this.hosts.get(hostname);
     const age = hit ? this.now() - hit.at : Infinity;
     if (hit && age < this.limits.hostMs) return hit.target;
@@ -447,7 +459,7 @@ export class AppEdge {
     const lookup = this.hostLookups.get(hostname, ask, { keep: o.waitUntil, settled: (r) => this.hostAnswered(hostname, r, !stale) });
     let t: AppTarget | Response | null;
     try {
-      t = await withTimeout(lookup, stale ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "host lookup");
+      t = await withTimeout(o.near ? sooner(lookup, o.near()) : lookup, stale ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "host lookup");
     } catch (e) {
       const late = e instanceof NoAnswer;
       if (!stale && !late && !isDbTrouble(e)) throw e;

@@ -2,7 +2,8 @@
 // real AppRegion, NearControl and RegionPush (app-region.ts) with real
 // Durable Objects, storage, alarms and RPC, and the copies (app-copies.ts) in
 // real KV with workerd's AES-GCM. The company's object is a small one around
-// RegionPush. The rules themselves: app-near-test.
+// RegionPush. And which app an address is (host-near.ts) with real D1. The
+// rules themselves: app-near-test, host-near-test.
 // Run: node scripts/check.mjs app-near
 import assert from "node:assert/strict";
 import { build } from "esbuild";
@@ -12,6 +13,8 @@ const SOURCE = `
 import { DurableObject } from "cloudflare:workers";
 import { APP_REGION_SQL, NearControl, RegionPush } from "./src/capabilities/hosting/app-region";
 export { AppRegion } from "./src/capabilities/hosting/app-region";
+import { AppEdge } from "./src/capabilities/hosting/app-edge";
+import { hostLookup } from "./src/capabilities/hosting/host-near";
 const code = (id) => ({ compatibilityDate: "x", mainModule: "m.js", modules: { "m.js": { js: "/*" + "é".repeat(300000) + "*/" } }, env: { KEY: "secret of " + id } });
 export class CompanyDO extends DurableObject {
   asked = { record: 0, near: 0, code: 0, file: 0 };
@@ -71,6 +74,14 @@ export default {
     if (u.pathname === "/seen") return Response.json(await company.seen());
     if (u.pathname === "/keys") return Response.json((await env.APP_COPIES.list()).keys);
     if (u.pathname === "/forget") return Response.json(await env.APP_REGION.get(env.APP_REGION.idFromName("c1:" + u.searchParams.get("region"))).forget().then(() => ({})));
+    if (u.pathname === "/sql") return Response.json(await env.DB.batch((await request.json()).map((q) => env.DB.prepare(q))).then(() => ({})));
+    if (u.pathname === "/host") {
+      // A new isolate, with D1 far away
+      const began = Date.now(), host = u.searchParams.get("name"), waitUntil = (p) => ctx.waitUntil(p);
+      const { resolve, near } = hostLookup(new Request("https://" + host), env, host, waitUntil);
+      const t = await new AppEdge().target(host, async () => (await scheduler.wait(400), resolve()), { waitUntil, near });
+      return Response.json({ ms: Date.now() - began, ...(t instanceof Response ? { status: t.status } : t) });
+    }
     const near = new NearControl(env, "c1", company, (p) => ctx.waitUntil(p), u.searchParams.get("region") || "weur", u.searchParams.get("env") || "production");
     if (u.pathname === "/file") return Response.json(await near.appEdgeFile(u.searchParams.get("of"), u.searchParams.get("path")));
     if (u.pathname === "/dropfiles") return Response.json(await Promise.all((await env.APP_COPIES.list({ prefix: "f/" })).keys.map((k) => env.APP_COPIES.delete(k.name))));
@@ -90,7 +101,7 @@ const mf = new Miniflare({
         compatibilityDate: "2024-12-01",
         compatibilityFlags: ["nodejs_compat"],
         manifest: { mainModule: "w.js", modules: { "w.js": { type: "esm", contents: worker } } },
-        env: { COMPANY_DO: ns("CompanyDO"), APP_REGION: ns("AppRegion"), APP_COPIES: { type: "kv", id: "copies" }, APP_NEAR: { type: "text", value: "c1" }, BETTER_AUTH_SECRET: { type: "text", value: "test-secret" } },
+        env: { COMPANY_DO: ns("CompanyDO"), APP_REGION: ns("AppRegion"), APP_COPIES: { type: "kv", id: "copies" }, DB: { type: "d1", id: "db" }, APP_NEAR: { type: "text", value: "c1" }, BETTER_AUTH_SECRET: { type: "text", value: "test-secret" } },
         exports: { CompanyDO: { type: "durable-object", storage: "sqlite" }, AppRegion: { type: "durable-object", storage: "sqlite" } }
       }
     }
@@ -158,6 +169,28 @@ try {
   assert.deepEqual([await file("f2", "a.css"), await file("f1", "b.css")], ["f2a.css", "f1b.css"]);
   assert.equal(await objectAsked(), 2, "another version or path is another file");
   console.log("ok   a live app's file comes from the data centre's cache, a preview's never");
+
+  const sql = async (...q: string[]) => (await mf.dispatchFetch("http://x/sql", { method: "POST", body: JSON.stringify(q) })).json();
+  await sql(
+    "CREATE TABLE company (id TEXT, slug TEXT, brand TEXT)",
+    "CREATE TABLE agent_trial (company_id TEXT, expires_at TEXT, claimed_at TEXT, ended_at TEXT)",
+    "CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, created_at TEXT, updated_at TEXT, is_primary INTEGER)",
+    "CREATE TABLE domain_alias (hostname TEXT, primary_hostname TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, company_id TEXT)",
+    "CREATE TABLE domain_catchall (zone TEXT, company_id TEXT, app_name TEXT, env TEXT, state TEXT)",
+    "INSERT INTO company VALUES ('c1', 'acme', NULL)",
+    `INSERT INTO custom_domain VALUES ('api.example', 'c1', 'api', 'production', 'x', 'cf', 'active', 'active', 'x', '${new Date(Date.now() - 3_600_000).toISOString()}', 1)`
+  );
+  const host = (name: string) => call("/host?name=" + name);
+  for (const name of ["shop--acme.openpolsia.app", "api.example"]) {
+    const far = await host(name);
+    assert.ok(far.ms >= 400 && far.companyId === "c1", JSON.stringify(far));
+    let near: any;
+    await until("known near the visitor", async () => (near = await host(name)).ms < 300);
+    assert.deepEqual({ ...near, ms: 0 }, { ...far, ms: 0 });
+  }
+  await sql("DELETE FROM custom_domain");
+  await until("gone", async () => (await host("api.example")).status === 404);
+  console.log("ok   an address is known near the visitor before D1 answers, and gone once it is removed");
 } catch (e) {
   failed = true;
   console.log("FAIL " + String((e as Error)?.stack || e).split("\n").slice(0, 12).join("\n  "));
