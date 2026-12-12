@@ -42,7 +42,7 @@ export interface StartCompany {
 /** The big ones, in this order; the rest is under Other */
 const BIG = ["claude", "chatgpt", "claude-code", "cursor"] as const;
 /** Set up on a computer: an editor, a terminal, a desktop app, or a website that doesn't offer it on phones */
-const COMPUTER = new Set(["chatgpt", "claude-code", "cursor", "codex", "gemini", "vscode", "claude-cowork", "copilot", "windsurf", "cline", "zed", "goose", "lm-studio", "raycast", "kimi"]);
+const COMPUTER = new Set(["chatgpt", "claude-code", "cursor", "codex", "gemini", "vscode", "claude-cowork", "copilot", "windsurf", "cline", "zed", "goose", "lm-studio", "raycast", "kimi", "dots"]);
 
 /** The connector's address; ref=start: this flow (mcp_grant.ref) */
 export const startMcpUrl = (brand: Brand) => `https://${brand.siteDomain}/mcp?ref=start`;

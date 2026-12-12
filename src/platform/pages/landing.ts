@@ -10,7 +10,7 @@ import { CLIENTS } from "./clients";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
 /** The clients in the "Also works in" row, in this order; the rest are "+N" */
-const ALSO = ["/chatgpt", "/cursor", "/claude-code", "/codex", "/gemini", "/copilot", "/perplexity"];
+const ALSO = ["/chatgpt", "/gemini", "/grok", "/cursor", "/claude-code", "/codex", "/copilot", "/perplexity"];
 
 /** The "Also works in" row's look, with the logos' (needs the page's
  *  --sans, --muted, --rule and --ink) */
