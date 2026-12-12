@@ -170,6 +170,7 @@ const q = noteValue;
  *  only asked the founder with a card. */
 const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
+  editFile: (a, out) => `changed the document ${q(out?.title ?? a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
   deployApp: (a) => `deployed ${q(a.app ?? a.name)} to preview${a.goLive ? " and put it live" : ""}`,
   promoteApp: (a) => `put the preview of ${q(a.app ?? a.name)} live`,
   rollbackApp: (a) => `rolled ${q(a.app ?? a.name)} back to its previous live version`,
@@ -291,6 +292,7 @@ export const ARG_ALIASES: Record<string, Record<string, string>> = {
   // A document's path, a repo's name: what agents guessed
   readFile: { path: "id" },
   writeFile: { path: "title" },
+  editFile: { path: "title" },
   repoHistory: { name: "repo" },
   ...Object.fromEntries(
     [
