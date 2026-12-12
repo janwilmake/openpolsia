@@ -37,7 +37,8 @@ import {
 import { DAILY_CAPS } from "../src/platform/caps";
 import { notEvalUser } from "../src/platform/evals";
 import { sendPlatformEmail, undeliverable } from "../src/capabilities/email/mail";
-import { outboundBlockReason, parseAppHost, parseTrialAppHost, resolveAppHost, trialHostState } from "../src/capabilities/hosting/apps";
+import { outboundBlockReason, parseAppHost, parseTrialAppHost, resolveAppHost } from "../src/capabilities/hosting/apps";
+import { hostFacts, trialHostState } from "../src/capabilities/hosting/host-lookup";
 import { TRIAL_CONTINUE_PATH, trialBackTo, trialInterstitial, trialNonce } from "../src/capabilities/hosting/app-serve";
 import { isOpenPolsiaHost } from "../src/platform/hosts";
 import { BRANDS } from "../src/platform/brand";
@@ -629,6 +630,8 @@ await test("no email to a trial's placeholder address (.invalid)", async () => {
   assert.equal(fetched.length, before, "nothing sent");
 });
 
+const hostState = async (companyId: string, ...a: ["preview" | "production", boolean?]) => trialHostState((await hostFacts(env.DB, "id", companyId)).trial, ...a);
+
 await test("hosts: an unclaimed trial's previews only on firmkit.dev (guarded), nothing of it on openpolsia.app or firmkit.cloud; claimed, the reverse", async () => {
   await startTrial();
   const open = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NULL AND t.ended_at IS NULL AND t.expires_at > ? ORDER BY t.created_at DESC LIMIT 1`, new Date().toISOString())[0];
@@ -649,9 +652,9 @@ await test("hosts: an unclaimed trial's previews only on firmkit.dev (guarded), 
     is404(await target(`shop--${open.slug}.${d}`), `${d} live`);
     assert.equal((await call(`https://${open.slug}.${d}/`)).status, 404, `${d} website`);
   }
-  assert.equal(await trialHostState(env, open.company_id, "production"), "no");
-  assert.equal(await trialHostState(env, open.company_id, "preview"), "no", "a preview off firmkit.dev");
-  assert.equal(await trialHostState(env, open.company_id, "preview", true), "guard");
+  assert.equal(await hostState(open.company_id, "production"), "no");
+  assert.equal(await hostState(open.company_id, "preview"), "no", "a preview off firmkit.dev");
+  assert.equal(await hostState(open.company_id, "preview", true), "guard");
   // firmkit.dev has previews only: no live app, no website, no apex, no deeper names
   assert.equal(parseTrialAppHost(`shop--${open.slug}.firmkit.dev`), null);
   assert.equal(parseTrialAppHost(`a.shop--preview-tok12345--${open.slug}.firmkit.dev`), null);
@@ -684,8 +687,8 @@ await test("expired but not deleted yet: an unclaimed trial past its end serves 
     const r = await resolveAppHost(new Request(`https://${h}/`), env, parseAppHost(h)!);
     assert.ok(r instanceof Response && r.status === 404, `${d}: still 404 (not served as a normal company)`);
   }
-  assert.equal(await trialHostState(env, row.company_id, "preview", true), "no");
-  assert.equal(await trialHostState(env, row.company_id, "production"), "no");
+  assert.equal(await hostState(row.company_id, "preview", true), "no");
+  assert.equal(await hostState(row.company_id, "production"), "no");
 });
 
 await test("the interstitial (agent-trial side): Continue only by the page's own POST with this host's nonce; the way back is checked after normalizing", async () => {

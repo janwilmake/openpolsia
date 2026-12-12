@@ -24,15 +24,14 @@ import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes"
 import {
   isPlatformHost,
   isServable,
-  getDomainByHostname,
   sweepDomains,
   targetOf,
 } from "./capabilities/domains/domains";
-import { parseAppHost, parseTrialAppHost, resolveAppHost, trialHostState, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
+import { parseAppHost, parseTrialAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback, type ResolveAppHost } from "./capabilities/hosting/app-auth";
-import { activeOwnDomains } from "./capabilities/hosting/app-address";
-import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
+import { hostFacts, trialHostState } from "./capabilities/hosting/host-lookup";
+import { seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
@@ -234,14 +233,12 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
 
   const label = siteLabel(hostname);
   if (label && label !== "www") {
-    const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
-      .bind(label)
-      .first<{ id: string; slug: string; brand?: string | null }>();
+    const { company, trial, own } = await hostFacts(env.DB, "slug", label);
     if (!company) return new Response("Company not found", { status: 404 });
     // An agent trial nobody claimed has no live website (mcp-trial.ts)
-    if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Company not found", { status: 404 });
+    if (trialHostState(trial, "production") !== "ok") return new Response("Company not found", { status: 404 });
     // The website on an active own domain: its only address (AppEdge.serve redirects)
-    const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
+    const ownHost = own[MAIN_APP]?.production;
     return {
       companyId: company.id,
       slug: company.slug,
@@ -257,7 +254,7 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
   // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname
   // is a company's own domain, or unknown
   if (!isPlatformHost(hostname, env)) {
-    const domain = await getDomainByHostname(env, hostname);
+    const { domain, company, trial, own } = await hostFacts(env.DB, "hostname", hostname.toLowerCase());
     // A bare domain (example.com) of a www address: visitors go on to www
     // (domain_alias, see domain-setup.ts)
     if (!domain || !isServable(domain)) {
@@ -269,26 +266,21 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
     if (!domain) {
       const c = await catchallTarget(env.DB, hostname);
       if (c) {
-        const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
-          .bind(c.companyId)
-          .first<{ id: string; slug: string; brand?: string | null }>();
-        if (!company || (await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
+        const { company, trial } = await hostFacts(env.DB, "id", c.companyId);
+        if (!company || trialHostState(trial, "production") !== "ok") return new Response("Not found", { status: 404 });
         return { companyId: company.id, slug: company.slug, app: c.app, env: c.env, via: "custom-domain", ...seoTarget(company, hostname, "", c.env, hostname) };
       }
     }
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
-    const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
-      .bind(domain.company_id)
-      .first<{ id: string; slug: string; brand?: string | null }>();
     if (!company) return new Response("Not found", { status: 404 });
     const t = targetOf(domain);
     // An agent trial nobody claimed has no own domain to serve (mcp-trial.ts)
-    if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
+    if (trialHostState(trial, "production") !== "ok") return new Response("Not found", { status: 404 });
     // The own domain is the app's canonical address itself; another address
     // of the same app (it serves it too, no redirect: a POST to an API host
     // keeps working) names the app's main address as canonical, once that
     // one is active; a preview domain: noindex
-    const main = domain.is_primary ? null : (await activeOwnDomains(env.DB, company.id))[t.app]?.[t.env];
+    const main = domain.is_primary ? null : own[t.app]?.[t.env];
     // x and www.x: a page load on the one that isn't main goes on to the
     // main one (AppEdge.serve, as from an openpolsia.app address: GET and
     // HEAD navigations, 301, never cached: the main one can flip); every

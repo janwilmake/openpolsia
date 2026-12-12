@@ -266,8 +266,8 @@ import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from 
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
 import { MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
+import { hostFacts, trialHostState } from "./host-lookup";
 import {
-  COMPANY_SEO_COLUMNS,
   INDEXNOW,
   changedPaths,
   htmlPages,
@@ -571,56 +571,21 @@ function newPreviewToken(): string {
   return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => alphabet[b % alphabet.length]).join("");
 }
 
-/** The company is an agent trial nobody claimed yet (agent_trial,
- *  migrations/0061; a D1 without the table: false). */
-async function unclaimedTrial(db: D1Database, companyId: string, now = Date.now()): Promise<"open" | "expired" | "none"> {
-  try {
-    const row = await db
-      .prepare(`SELECT expires_at FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`)
-      .bind(companyId)
-      .first<{ expires_at: string }>();
-    if (!row) return "none";
-    // Past its end but not deleted yet (the hourly expiry): nothing served
-    return Date.parse(row.expires_at) > now ? "open" : "expired";
-  } catch (e) {
-    // Not "none" when D1 fails: an unclaimed trial's website would go live
-    if (!/no such table/i.test(String(e))) throw e;
-    return "none";
-  }
-}
-
-/** How a host of this company may be served, as far as agent trials go
- *  (mcp-trial.ts):
- *  - an unclaimed trial: "guard" for a preview on the trials' firmkit.dev
- *    (AppTarget.trial), "no" for everything else (its live hosts, own
- *    domains, any host on openpolsia.app or firmkit.cloud): 404, as if
- *    there were no app;
- *  - an unclaimed trial past its end, not deleted yet: "no" everywhere;
- *  - any other company (claimed trials too): "no" on firmkit.dev (a claimed
- *    trial's old preview hosts are gone), "ok" everywhere else. */
-export async function trialHostState(env: Pick<Env, "DB">, companyId: string, appEnv: AppEnv, onTrialDomain = false): Promise<"ok" | "guard" | "no"> {
-  const trial = await unclaimedTrial(env.DB, companyId);
-  if (trial === "none") return onTrialDomain ? "no" : "ok";
-  return trial === "open" && onTrialDomain && appEnv === "preview" ? "guard" : "no";
-}
-
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
  *  app's production lives on the subdomain itself), or a 404 page. A host
  *  on firmkit.dev (parseTrialAppHost) serves only an unclaimed trial's
  *  preview. */
 export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
-  const company = await env.DB.prepare(`SELECT id, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
-    .bind(host.slug)
-    .first<{ id: string; brand?: string | null }>();
+  const { company, trial: unclaimed, own } = await hostFacts(env.DB, "slug", host.slug);
   if (!company) return page(404, "App not found", "There is no app at this address.");
   // An agent trial nobody claimed: previews on firmkit.dev only;
   // firmkit.dev: nothing else
-  const trialState = await trialHostState(env, company.id, host.env, !!host.trialDomain);
+  const trialState = trialHostState(unclaimed, host.env, !!host.trialDomain);
   if (trialState === "no") return page(404, "App not found", "There is no app at this address.");
   // An active own domain is the app's only address: the edge sends
   // visitors there (a preview only after its token was checked, see
   // AppEdge.serve); kept with the target like any host
-  const ownHost = (await activeOwnDomains(env.DB, company.id))[host.app]?.[host.env];
+  const ownHost = own[host.app]?.[host.env];
   if (host.app === MAIN_APP && host.env === "production" && !ownHost) {
     const u = new URL(request.url);
     // On the apps domain it was asked on (site--acme.firmkit.cloud: acme.firmkit.cloud)
