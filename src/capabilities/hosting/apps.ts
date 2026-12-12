@@ -119,6 +119,7 @@ import { createCard, wrapUntrusted, type CardActions } from "../../platform/card
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { reserveDailyLimit } from "../../platform/caps";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
+import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
 import {
   CompanyUsage,
@@ -220,6 +221,11 @@ import {
   MAIN_APP,
   APP_COMPAT_DATE,
   APP_LIMITS,
+  appLimits,
+  cpuPart,
+  plainStop,
+  runCpu,
+  type SandboxCpu,
   APP_DAILY_REQUESTS,
   page,
   notFound,
@@ -1338,9 +1344,9 @@ export function parseAppSettings(
     return { error: `${file} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
-  // "assets", "objects", "vars", "kv", "d1", "cache" and "redirect" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "redirect"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1", "cache" and "redirect" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv", "d1", "cache", "limits" and "redirect" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits" and "redirect" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -1526,7 +1532,7 @@ function importAnswer(app: string, env: AppEnv, binding: string, r: { imported: 
 }
 
 /** deployApp's note on what a config (app-config.ts) set up. */
-function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
+function configNote(c: AppConfig, notes: string[], cpuWaits: boolean): Record<string, unknown> {
   const a = c.assets;
   const env = [
     ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
@@ -1545,8 +1551,9 @@ function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
     ? `${a.dir ? a.dir + "/" : "The app folder's files"}${a.dir ? " is served" : " are served"} before the code${a.first === true ? " (run_worker_first: the code goes first)" : Array.isArray(a.first) ? ` (the code first for ${a.first.join(", ")})` : ""}${a.notFound === "single-page-application" ? "; page loads of other paths get index.html" : a.notFound === "404-page" ? "; missing pages get the nearest 404.html" : ""}`
     : null;
   const redirect = c.redirect ? `Every request goes on to ${c.redirect} (301, path and query kept). Put the old domain on this app: setupDomain.` : null;
-  if (!assets && !env.length && !consumers.length && !notes.length && !redirect) return {};
-  return { config: { ...(redirect ? { redirect } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
+  const cpu = c.cpuMs ? `Up to ${c.cpuMs.toLocaleString("en-US")} ms of CPU time per request (limits.cpu_ms)${cpuWaits ? `, but ${APP_LIMITS.cpuMs.toLocaleString("en-US")} for now: more isn't on for this company yet.${payLifts()}` : "."}` : null;
+  if (!assets && !env.length && !consumers.length && !notes.length && !redirect && !cpu) return {};
+  return { config: { ...(redirect ? { redirect } : {}), ...(cpu ? { cpu } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
 }
 
 /** deployApp's note on a built app (app-build.ts): the entry, TypeScript,
@@ -3372,6 +3379,7 @@ export class CompanyApps {
       delete config.d1;
       delete config.r2;
       delete config.crons;
+      delete config.cpuMs;
       if (config.assets) {
         delete config.assets.binding;
         delete config.assets.first;
@@ -3652,12 +3660,14 @@ export class CompanyApps {
             }
           };
     }
+    const deployedVersion = this.version(id);
+    await this.knowPays(deployedVersion);
     const out: Record<string, unknown> = {
       name,
       kind,
       database: hasAppClass,
       ...(built ? { build: buildNote(entry!, built) } : {}),
-      ...configNote(config, configNotes),
+      ...configNote(config, configNotes, !!deployedVersion && !!this.cpuOf(deployedVersion).cpuWaits),
       ...scriptsNote(scripts),
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
@@ -4554,8 +4564,51 @@ export class CompanyApps {
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
+    // Its CPU limit, when it isn't the default (cpuOf)
+    const cpuMs = this.cpuOf(v).cpuMs;
+    const cpuTag = cpuMs ? `:cpu${cpuMs}` : "";
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${cpuTag}${script ? `:script:${script.hash}` : ""}`;
+  }
+
+  /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
+   *  (before a restart too: usage.ts known values), and when it asks again */
+  private paysFact: { pays: boolean; until: number } | null = null;
+  private paysRead: Promise<void> | null = null;
+  private pays(): boolean {
+    return this.paysFact ? this.paysFact.pays : this.usage.knownValue("pays") === "1";
+  }
+  /** Before anything that names a sandbox or its limits (cpuOf): read only
+   *  for a version that asks for more CPU than the default, at most once a
+   *  minute. A read that failed or is slow isn't a no: the last answer stays
+   *  (another limit is another sandbox, and a running class App would lose
+   *  its WebSockets), asked again after ACCOUNT_RETRY_MS. Never read yet:
+   *  not paid. */
+  private async knowPays(v: VersionRow | undefined): Promise<void> {
+    if (!v || !((this.configOf(v)?.cpuMs || 0) > APP_LIMITS.cpuMs)) return;
+    if (this.paysFact && Date.now() < this.paysFact.until) return;
+    await (this.paysRead ??= this.readPays().finally(() => (this.paysRead = null)));
+  }
+  private async readPays(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ACCOUNT_SECRETS_READ_MS)));
+    const read = this.o.companyId().then((id) => knownPaidCompany(this.o.env.DB, id));
+    const now = await Promise.race([read, late]).catch(() => null);
+    clearTimeout(timer);
+    const was = this.pays();
+    this.paysFact = { pays: now ?? was, until: Date.now() + (now === null ? ACCOUNT_RETRY_MS : PAID_TTL_MS) };
+    if (now === null) return;
+    this.usage.noteKnown("pays", now ? "1" : "0");
+    if (now !== was) this.recordsChanged();
+  }
+
+  /** The CPU limit a version runs with (limits.cpu_ms of its wrangler
+   *  config): more than the default only for a company that has paid, like
+   *  other limits paying lifts. */
+  private cpuOf(v: VersionRow): SandboxCpu {
+    const asked = this.configOf(v)?.cpuMs;
+    if (!asked || asked <= APP_LIMITS.cpuMs) return {};
+    return this.pays() ? { cpuMs: asked } : { cpuWaits: true };
   }
 
   private shapes = new Map<string, string>();
@@ -4707,6 +4760,8 @@ export class CompanyApps {
     if (!this.runtimesSettled) await this.settleRuntimes().catch((e) => console.error("apps: runtimes not settled", String(e).slice(0, 200)));
     const tier = await this.tier();
     const companyId = await this.o.companyId();
+    const asks = validAppName(name) ? this.app(name) : undefined;
+    if (asks) await this.knowPays(this.version(env === "preview" ? asks.preview_version : asks.production_version));
     let used = 0;
     try {
       used = this.requestsToday();
@@ -4763,6 +4818,7 @@ export class CompanyApps {
           ...(this.configOf(v)?.cache ? { cache: { gen: Number(env === "preview" ? a.cache_gen_preview : a.cache_gen_production) || 0, ...(this.configOf(v)!.cache!.crossVersion ? { crossVersion: true as const } : {}) } } : {}),
           ...(this.configOf(v)?.redirect ? { redirect: this.configOf(v)!.redirect } : {}),
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
+          ...(runs ? this.cpuOf(v) : {}),
           ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes } } : {})
         };
       }
@@ -4937,6 +4993,7 @@ export class CompanyApps {
     const companyId = await this.o.companyId();
     const tier = await this.tier();
     await this.accountSecrets().catch(() => null);
+    await this.knowPays(v);
     return {
       ...this.hostRef(a, env, companyId),
       cls,
@@ -4944,6 +5001,7 @@ export class CompanyApps {
       versionId: v.id,
       loaderId: this.sandboxId(companyId, a.name, env, v, tier, script),
       tier,
+      ...this.cpuOf(v),
       classes: this.metaOf(v).classes,
       mode: this.objectsFull(tier) ? "full" : ""
     };
@@ -5720,6 +5778,7 @@ export class CompanyApps {
     const companyId = await this.o.companyId();
     const tier = await this.tier();
     await this.accountSecrets().catch(() => null);
+    await this.knowPays(v);
     // Payments: its key is made on first use (stripe-apps.ts; a failure
     // leaves the key out and is tried again a minute later)
     const payments = this.stripeOf(v);
@@ -5729,18 +5788,25 @@ export class CompanyApps {
     if (target) res = await this.runOnHost(a, env, v, request, target, script);
     else {
       const id = this.sandboxId(companyId, name, env, v, tier, script);
+      const cpu = this.cpuOf(v);
       const worker = loader.get(id, async () => {
         const code = await this.sandboxCode(name, env, v, companyId, script);
         const classes = this.metaOf(v).classes;
-        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, classes } : undefined;
-        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script });
+        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, ...cpu, classes } : undefined;
+        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script, cpu });
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
         // of the script's transaction and couldn't be undone. (A secret
         // named FILES isn't passed either, as for apps.)
-        return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings);
+        return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }, cpu), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings, cpu);
       });
-      res = await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
+      const run = await runCpu(this.o.env, companyId, cpu);
+      res = await worker
+        .getEntrypoint(null, { limits: appLimits(run) })
+        .fetch(request)
+        .catch((e) => {
+          throw plainStop(e, run);
+        });
     }
     if (res.headers.get(SIGNUP_HEADER)) {
       this.invalidateSignups(name);
@@ -6841,6 +6907,7 @@ export class CompanyApps {
     await this.accountSecrets().catch(() => null);
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(a.name, env, payments);
+    await this.knowPays(v);
     if (v.has_app_class) return { host: await this.specFor(a, env, v, MAIN_CLASS, MAIN_OBJECT) };
     const loaderId = this.sandboxId(companyId, a.name, env, v, tier);
     const classes = this.metaOf(v).classes;
@@ -6849,7 +6916,8 @@ export class CompanyApps {
         versionId: v.id,
         loaderId,
         tier,
-        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, classes } } : {})
+        ...this.cpuOf(v),
+        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, ...this.cpuOf(v), classes } } : {})
       }
     };
   }
@@ -8625,7 +8693,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<app>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (needs the founder's saved card with a monthly top-up or auto-recharge: without one, whoami autoCharge says how; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: always, its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
-        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) and limits.cpu_ms (CPU time per request: 1,000 ms by default, up to 5,000 for paying companies; memory stays 128 MB) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key of the founder's) and the openai, @anthropic-ai/sdk and ai-sdk libraries with streaming and tools (env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +

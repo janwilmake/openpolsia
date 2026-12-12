@@ -601,6 +601,9 @@ export function fakeCronRunners(o: { loader: any; hostsNs: any; exports: any; ap
       get FILES() {
         return o.workerEnv.FILES;
       },
+      get APP_CPU_RATE() {
+        return o.workerEnv.APP_CPU_RATE;
+      },
       APP_HOST: o.hostsNs,
       COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
     };

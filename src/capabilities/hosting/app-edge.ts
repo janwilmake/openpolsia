@@ -85,7 +85,10 @@ import { dbTroubleResponse, isDbTrouble, retryRead } from "../../platform/db-ret
 import { OneAtATime } from "../../platform/one-at-a-time";
 import type { Env } from "../../platform/types";
 import {
-  APP_LIMITS,
+  appLimits,
+  cpuPart,
+  plainStop,
+  runCpu,
   adjustHeaders,
   visitorRequest,
   visitGate,
@@ -289,7 +292,7 @@ interface Batch {
 /** How AppFront runs the app on a miss (FRONT_HEADER): from the record the
  *  cache key (AppFrontProps) was made from. */
 interface FrontSpec {
-  v: Pick<RecordVersion, "id" | "loaderId" | "database" | "host">;
+  v: Pick<RecordVersion, "id" | "loaderId" | "database" | "host" | "cpuMs" | "cpuWaits">;
   tier: AppRecord["tier"];
   full?: boolean;
 }
@@ -530,7 +533,7 @@ export class AppEdge {
     // A class App: its object "main" answers, on its AppHost (app-host.ts)
     if (v.database) {
       if (!host) throw new NotTheApp("This app's object isn't set up.");
-      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? "full" : "", open: true };
+      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, mode: rec.full ? "full" : "", open: true };
       try {
         return await hostStub(env, spec, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(request, spec));
       } catch (e) {
@@ -569,11 +572,15 @@ export class AppEdge {
     const reload = this.reloads.get(base);
     const id = reload ? `${base}:reload${reload.n}` : base;
     // Durable Object classes it exports: env.OBJECTS (their AppHosts)
-    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
-    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true })));
+    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
+    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true, cpu: v }), v));
+    const cpu = await runCpu(env, companyId, cpuPart(v));
     try {
-      return await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
+      return await worker.getEntrypoint(null, { limits: appLimits(cpu) }).fetch(request);
     } catch (e) {
+      // Stopped at a limit: it loaded and ran
+      const stop = plainStop(e, cpu);
+      if (stop !== e) throw stop;
       // Thrown outside the app's own code (the wrapper reports the app's
       // exceptions as a response): maybe a load that failed, which the
       // loader would keep for this id. Next time a fresh sandbox, at most
@@ -613,7 +620,7 @@ export class AppEdge {
 
   private async viaFront(front: Fetcher, rec: AppRecord, request: Request): Promise<Response> {
     const v = rec.version!;
-    const spec: FrontSpec = { v: { id: v.id, loaderId: v.loaderId, database: v.database, host: v.host }, tier: rec.tier, ...(rec.full ? { full: true } : {}) };
+    const spec: FrontSpec = { v: { id: v.id, loaderId: v.loaderId, database: v.database, host: v.host, ...cpuPart(v) }, tier: rec.tier, ...(rec.full ? { full: true } : {}) };
     const headers = new Headers(request.headers);
     headers.set(FRONT_HEADER, JSON.stringify(spec));
     const res = await front.fetch(new Request(request.url, { method: request.method, headers, redirect: "manual" }));
@@ -826,6 +833,15 @@ export class AppEdge {
       b.errors.push({ app, env: appEnv, message: String(error).slice(0, 4000) });
       if (b.errors.length > this.limits.maxErrors) b.errors.shift();
     }
+  }
+
+  /** A run Cloudflare stopped after its answer had begun (app-tail.ts): the
+   *  visitor's page was cut off and nobody here saw an error, so its line
+   *  comes from the trace. */
+  cutOff(env: Env, p: { companyId: string; app: string; env: AppEnv }, text: string): Promise<void> | undefined {
+    const b = this.batch(p.companyId);
+    this.keepLines(b, p.app, p.env, [{ at: this.now(), level: "exception", text }], text);
+    return this.due(env, p.companyId, b, true);
   }
 
   /** More usage for an app environment's batch (the rest of a response
