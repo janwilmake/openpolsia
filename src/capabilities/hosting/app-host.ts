@@ -1092,7 +1092,7 @@ export class AppObjects extends WorkerEntrypoint<Env, ObjectsProps> {
     const spec = this.target(cls, name);
     return hostStub(this.env, spec, cls, name).call(spec, String(method), Array.isArray(args) ? args : []);
   }
-  /** ... for a preview's request that says where its time went (runtime r32
+  /** ... for a preview's request that says where its time went (runtime r33
    *  on, app-timing.ts): the same call, and the parts of its wait. */
   async callTimed(cls: string, name: string, method: string, args: unknown[]): Promise<{ value: unknown; parts: number[] }> {
     const spec = this.target(cls, name);
