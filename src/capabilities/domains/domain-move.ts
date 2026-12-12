@@ -246,7 +246,7 @@ export async function advanceMove(env: Env, row: CustomDomainRow & { provider?: 
     return save(await patchCustomHostname(env, row.cf_id, row.ssl_status === "active" ? "txt" : "http"), row);
   }
   if (row.move !== MOVE_WAITING) return row;
-  const reaches = opts.reaches ?? (await reachesUsNow(env, row));
+  const reaches = opts.reaches ?? (await reachesUsNow(env, row)) === true;
   if (reaches) {
     const done = await env.DB.prepare(`UPDATE custom_domain SET move = ? WHERE hostname = ? AND move = ?`).bind(MOVE_DONE, row.hostname, MOVE_WAITING).run();
     const switched = { ...row, move: MOVE_DONE };

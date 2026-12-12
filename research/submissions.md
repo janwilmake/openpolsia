@@ -171,7 +171,7 @@ Synced from the server. 77 tools since #141, each with a `title` and all four hi
 
 ### 5. Company
 
-- Company name: W (sole proprietorship, Groningen, the Netherlands; KvK 64843769), trading as Firmkit
+- Company name: W (sole proprietorship, Groningen, the Netherlands; KvK 64843769), trading as Firmkit. From 15 January 2027: Wilmake B.V. (Herengracht 161, 1015 BJ Amsterdam, the Netherlands; KvK 42216559), trading as Firmkit
 - Website: https://firmkit.cc
 - Primary contact: Jan Wilmake, jan@wilmake.com
 
@@ -239,7 +239,7 @@ Which connection is ChatGPT's (`isChatGptClient`, `src/mcp-chatgpt.ts`): the gra
 
 | Requirement | Firmkit today | Smallest fix | Who |
 |---|---|---|---|
-| Publisher verified (individual, or business for "W") | Not done | Organization settings, General | **Jan** |
+| Publisher verified (as the business Wilmake B.V., once it runs Firmkit: 15 Jan 2027) | Not done | Organization settings, General | **Jan** |
 | Org owner or Apps Management Write; a project **without EU data residency** | Unknown | Check the project's residency | **Jan** |
 | Public HTTPS MCP endpoint | Met: `https://firmkit.cc/mcp` answers 401 with `WWW-Authenticate` | | |
 | OAuth discovery, PKCE, RFC 9207 `iss` (gives the stable redirect `https://chatgpt.com/connector_platform_oauth_redirect`) | Met | | |

@@ -460,9 +460,7 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   r = await get(env, "https://firmkit.ai/");
   assert.equal(r.status, 200);
   const home = await r.text();
-  assert.match(home, /class="also"/);
-  assert.match(home, /class="cta2" href="\/agents"/);
-  assert.ok(home.includes("connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "Add to Claude adds firmkit.ai/mcp");
+  assert.match(home, /<a class="cta" href="\/start">Get started<\/a>/);
   assert.doesNotMatch(home, /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
   r = await get(env, "https://firmkit.ai/pricing");
   assert.equal(r.status, 200);

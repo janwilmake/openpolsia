@@ -117,7 +117,7 @@
     </div>
 
     <h2>Security</h2>
-    <p class="updated">Last updated: 9 December 2026</p>
+    <p class="updated">Last updated: <!--if:w-->9 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3 id="data">Where data lives</h3>
     <table>
@@ -196,7 +196,9 @@
     <h3 id="subprocessors">Sub-processors</h3>
     <table class="subs">
       <tr><th>Provider</th><th>What for, and what it receives</th><th>Where</th></tr>
-      <tr><td>Cloudflare</td><td>Hosting, databases, files, Git repos, email to <em>name</em>@openpolsia.app, own domains, calls in apps, AI models in apps (Workers AI, AI Gateway), browser rendering, bot checks. Everything stored on the service</td><td>Global network; D1 and R2 in Western Europe</td></tr>
+      <!--if:bv--><tr><td>W (KvK 64843769)</td><td>Only for accounts made on or after {{BV_FROM}}, up to and including {{W_UNTIL}}: runs the systems for Wilmake B.V. (<a href="/dpa">DPA</a>). Everything stored on the service</td><td>Netherlands</td></tr>
+      <tr><td>Wilmake B.V. (KvK 42216559)</td><td>Only for accounts made before {{BV_FROM}}, up to and including {{W_UNTIL}}: holds our accounts at Stripe, Twilio and the ad networks for W. What those three rows say</td><td>Netherlands</td></tr>
+      <!--/if:bv--><tr><td>Cloudflare</td><td>Hosting, databases, files, Git repos, email to <em>name</em>@openpolsia.app, own domains, calls in apps, AI models in apps (Workers AI, AI Gateway), browser rendering, bot checks. Everything stored on the service</td><td>Global network; D1 and R2 in Western Europe</td></tr>
       <tr><td>Cloudflare Registrar and the registry</td><td>Domains bought here: the registrant's contact details</td><td>US; the registry's country</td></tr>
       <tr><td>Stripe</td><td>The plan, wallet and domain payments; companies' payments (Stripe Connect); the ID check before a first ad (Stripe Identity)</td><td>US, Ireland</td></tr>
       <tr><td>Resend</td><td>Sending email; email to your own domain</td><td>US</td></tr>
@@ -208,7 +210,8 @@
     <p style="margin-top:16px">
       Sent only at your request, under the other side's own terms (not our sub-processors): posts you approve to the
       accounts you connected (LinkedIn, X, Bluesky, Mastodon, Facebook, Instagram, Threads, TikTok, YouTube, Reddit,
-      Pinterest, Telegram, Discord), and what our tools return to your own AI app. Transfers outside the EU: EU Standard
+      Pinterest, Telegram, Discord), and what our tools return to your own AI app. <!--if:bv-->If you ask Jan to build in your company, Jan does it
+      with Claude, made by Anthropic, which gets what it reads there (<a href="/privacy">privacy policy</a>). <!--/if:bv-->Transfers outside the EU: EU Standard
       Contractual Clauses or the EU-US Data Privacy Framework. Changes: by email 30 days ahead
       (<a href="/dpa">DPA</a>).
     </p>

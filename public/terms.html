@@ -102,14 +102,30 @@
     </div>
 
     <h2>Terms of Service</h2>
-    <p class="updated">Last updated: 9 December 2026</p>
+    <p class="updated">Last updated: <!--if:w-->9 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3>1. Who we are</h3>
-    <p>
+    <!--if:w--><p>
       &#79;penPolsia and Firmkit are made and run by W, a sole proprietorship in Groningen, the Netherlands
       (KvK 64843769, VAT NL002291615B66). They are one service under two names. "We" means W; "you" means
       the person who signs in, and the business they act for.
+    </p><!--/if:w--><!--if:bv--><p>
+      &#79;penPolsia and Firmkit are made and run by Wilmake B.V., a private limited company in the Netherlands
+      (Herengracht 161, 1015 BJ Amsterdam; KvK 42216559, VAT NL870221140B01). They are one service under two names.
+      Your contract is with:
     </p>
+    <ul>
+      <li>Account made on or after {{BV_FROM}}: Wilmake B.V.</li>
+      <li>Account made before {{BV_FROM}}: W, a sole proprietorship in Groningen, the Netherlands (KvK 64843769, VAT
+        NL002291615B66), up to and including {{W_UNTIL}}; Wilmake B.V. from {{BV_ALL_FROM}}. Your account, companies,
+        wallet credit and ad balance carry over as they are. We email you at least 30 days before; if you don't agree,
+        you can cancel before {{BV_ALL_FROM}} and we refund your unused credit.</li>
+    </ul>
+    <p>
+      What you buy from us from {{BV_FROM}} (wallet credit, domains, ads) is sold by Wilmake B.V. in both cases. "We"
+      means the one your contract is with; "you" means the person who signs in, and the business they act for. Dates
+      are in UTC.
+    </p><!--/if:bv-->
     <p>By signing in or using the service you agree to these terms. If you don't agree, don't use it. You must be 18 or older.</p>
 
     <h3>2. The service</h3>
@@ -119,7 +135,9 @@
       address like <em>name</em>.openpolsia.app, or your own domain), its email address
       (<em>name</em>@openpolsia.app), documents, files, Git repos, visitor statistics and payments through Stripe.
     </p>
-    <p>We provide no AI of our own. Nobody at W runs your company for you.</p>
+    <p>We provide no AI of our own. <!--if:w-->Nobody at W runs your company for you.<!--/if:w--><!--if:bv-->You run your company yourself.
+      If you ask for it, Jan, who makes the service, joins your company as a member and builds a first version with AI.
+      Jan can see and change what is in the company. You can remove Jan any time, and what was built stays yours.<!--/if:bv--></p>
 
     <h3>3. Your account</h3>
     <p>
@@ -370,6 +388,16 @@
       auto-recharge turns off and we email you. You can turn it off, or change the threshold, amount or maximum, at
       any time; a higher maximum takes your confirmation by a link.
     </p><!--/if:plan-->
+    <!--if:bv--><p>
+      <strong>Your right of withdrawal (consumers).</strong> If you are a consumer (you act outside any business, also
+      a future one), you may withdraw from adding credit within 14 days of paying it, without giving a reason. Credit
+      works at once: by using it in those days you ask us to start, and we refund the part you haven't used. Email
+      <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>, in your own words or with this form: "To Wilmake
+      B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands, support@firmkit.cc. I hereby give notice that I
+      withdraw from my contract for the following service: credit of (amount). Ordered on: (date). Name: (name). Account
+      email: (email). Date: (date). (Signature, if on paper.)" We confirm receipt by email and refund within 14 days, to
+      the payment method you used.
+    </p><!--/if:bv-->
 
     <h3>11. Deleting your data</h3>
     <p>
@@ -413,7 +441,11 @@
     <p>
       We may change these terms. We email you at least 30 days before a change that matters to you takes effect.
       If you keep using the service after that, you accept the new terms.
-    </p>
+    </p><!--if:bv-->
+    <p>
+      On 1 February 2027 our prices and terms change to <a href="/terms/2027-02-01">version 2027-02-01</a>. If your
+      account was made on or after {{BV_FROM}}, you agree to that version now, from that date.
+    </p><!--/if:bv-->
 
     <h3>17. Law</h3>
     <p>
@@ -425,7 +457,8 @@
     <p>
       Support: <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>. Anything else:
       <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.<br />
-      W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
+      <!--if:bv-->Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands. KvK 42216559, VAT NL870221140B01.<br />
+      <!--/if:bv-->W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
     </p>
 
     <hr class="divider" />

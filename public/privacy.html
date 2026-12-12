@@ -102,14 +102,30 @@
     </div>
 
     <h2>Privacy Policy</h2>
-    <p class="updated">Last updated: 11 December 2026</p>
+    <p class="updated">Last updated: <!--if:w-->11 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3>1. Who we are</h3>
-    <p>
+    <!--if:w--><p>
       &#79;penPolsia and Firmkit are made and run by W, a sole proprietorship in Groningen, the Netherlands
       (KvK 64843769, VAT NL002291615B66). W is the controller of the personal data on this page. Questions:
       <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.
+    </p><!--/if:w--><!--if:bv--><p>
+      &#79;penPolsia and Firmkit are made and run by Wilmake B.V., a private limited company in the Netherlands
+      (Herengracht 161, 1015 BJ Amsterdam; KvK 42216559, VAT NL870221140B01). The controller of the personal data on
+      this page is:
     </p>
+    <ul>
+      <li>Account made on or after {{BV_FROM}}: Wilmake B.V.</li>
+      <li>Account made before {{BV_FROM}}: W, a sole proprietorship in Groningen, the Netherlands (KvK 64843769, VAT
+        NL002291615B66), up to and including {{W_UNTIL}}. On {{BV_ALL_FROM}} your data moves with the service to
+        Wilmake B.V.: to keep running the service for you (our contract with you) and because we transfer the business
+        (our legitimate interest).</li>
+      <li>Your payments to us from {{BV_FROM}}, and our ads service: Wilmake B.V.</li>
+    </ul>
+    <p>
+      Until {{BV_ALL_FROM}} W keeps the accounts at our providers, except Stripe, Twilio and the ad networks, which are
+      already Wilmake B.V.'s, and runs the systems, for Wilmake B.V. as its processor. Questions, for both: <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.
+    </p><!--/if:bv-->
 
     <h3>2. What we store</h3>
     <ul>
@@ -181,7 +197,14 @@
       policy. If you ask us to start one of your Claude routines on events, we send Anthropic a short notice of
       the event for you.
     </p>
-    <p>
+    <!--if:bv--><p>
+      <strong>Jan builds your first version.</strong> Only if you ask for it. Jan joins your company as a member, can
+      see and change what is in it, and does the work with Claude, made by Anthropic. What Claude reads in your
+      company for this goes to Anthropic, under its terms and privacy policy for Jan's account. We do this to deliver
+      what you asked for (our contract with you). Jan's access ends when you remove Jan. What Claude read stays in
+      Jan's chats with Claude until they are deleted; ask us, and Jan deletes them.
+    </p>
+    <!--/if:bv--><p>
       <strong>Your own accounts.</strong> When you connect a social account (such as LinkedIn or X) and approve a
       post, we send that post to the network you chose, under its own terms.
     </p>
@@ -189,7 +212,8 @@
     <h3>6. What we don't do</h3>
     <p>
       We don't sell your data, show ads or use third-party tracking. We don't train AI models on your data.
-      W looks at a company's data only to run the service, answer your support request, fix a fault or stop
+      We look at a company's data only to run the service, <!--if:bv-->build in your company when you ask for it,
+      <!--/if:bv-->answer your support request, fix a fault or stop
       abuse, and that access is logged.
     </p>
 
@@ -207,7 +231,8 @@
 
     <h3>8. Cookies</h3>
     <p>
-      We use a session cookie to keep you signed in, and the op_src cookie described above. No third-party or
+      We use a session cookie to keep you signed in, and the op_src cookie described above. If you click Get started,
+      one cookie (op_start, at most 7 days) keeps your answer until you sign in. If you choose a language, op_lang remembers it for a year. No third-party or
       advertising cookies. A customer signing in to an app with Google gets a cookie on our site for that sign-in
       only (at most 10 minutes). Apps you host may set their own cookies; that is up to the company that runs them.
     </p>
@@ -232,7 +257,8 @@
     <p>
       Privacy: <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>. Support:
       <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.<br />
-      W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
+      <!--if:bv-->Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands. KvK 42216559, VAT NL870221140B01.<br />
+      <!--/if:bv-->W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
     </p>
 
     <hr class="divider" />

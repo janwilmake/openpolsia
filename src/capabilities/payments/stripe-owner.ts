@@ -1,6 +1,6 @@
 // The founder's own Stripe account, for all companies only they are in
 // (research/stripe-once-per-founder.md; Jan, 11 Dec 2026). A new idea takes
-// real money with no Stripe form. Behind the SHARED_STRIPE var ("on").
+// real money with no Stripe form. Behind the SHARED_STRIPE var (sharedOn).
 //
 // The account belongs to the founder, to no company (stripe_owner_account):
 // a company's own key is open (it lists everything on its account), so a
@@ -43,8 +43,13 @@ export const SHARED_LIMIT_CENTS = 1_000_00;
 /** Stripe's least card payment in euros */
 const MIN_CENTS = 50;
 
-/** New links and new sharing. Off: what runs already goes on. */
-export const sharedOn = (env: Pick<Env, "SHARED_STRIPE"> | undefined): boolean => env?.SHARED_STRIPE === "on";
+/** New links and new sharing, for this company: SHARED_STRIPE is "on" (every
+ *  company) or a list of company ids (only those: a test). Off: what runs
+ *  already goes on. */
+export function sharedOn(env: Pick<Env, "SHARED_STRIPE"> | undefined, companyId: string): boolean {
+  const v = String(env?.SHARED_STRIPE || "").trim();
+  return v === "on" || (!!companyId && v.split(",").some((id) => id.trim() === companyId));
+}
 
 export interface OwnerAccountRow {
   account_id: string;
@@ -226,7 +231,7 @@ export async function ownerAccountCandidate(env: Env, companyId: string, opts: {
  *  another is given: Stripe asks for one), then our rows, in one
  *  transaction. The company itself has no account of its own afterwards. */
 export async function makeOwnerAccount(env: Env, o: { companyId: string; userId: string; seller: string; supportEmail: string; supportPhone?: string | null }, now = Date.now()): Promise<{ ok: true; phone: string | null } | { error: string }> {
-  if (!sharedOn(env)) return { error: "This isn't available yet." };
+  if (!sharedOn(env, o.companyId)) return { error: "This isn't available yet." };
   const bad = sellerError(o.seller);
   if (bad) return { error: bad };
   const seller = o.seller.trim();
@@ -371,7 +376,7 @@ const formOf = (s: string): Record<string, string> => Object.fromEntries(new URL
 export async function createSharedLink(env: Env, o: { companyId: string; ref: string; form: string }, now = Date.now()): Promise<{ id: string; url: string } | { error: string }> {
   const db = env.DB;
   const acct = await ownerAccountFor(db, o.companyId);
-  if (!sharedOn(env) || !acct?.charges_enabled || !(await isSharing(db, o.companyId))) return { error: "This company can't sell through the founder's Stripe account now (stripeStatus says why)." };
+  if (!sharedOn(env, o.companyId) || !acct?.charges_enabled || !(await isSharing(db, o.companyId))) return { error: "This company can't sell through the founder's Stripe account now (stripeStatus says why)." };
   const co = await db.prepare(`SELECT name, slug FROM "company" WHERE id = ?`).bind(o.companyId).first<{ name: string | null; slug: string }>();
   const asked = checkLink(new URLSearchParams(o.form), SHARED_LIMIT_CENTS - (await usedCents(db, o.companyId)));
   if ("error" in asked) return asked;
@@ -594,7 +599,7 @@ export async function sharedRequest(env: Env, sql: any, companyId: string, r: { 
   }
   const own = await getAccount(db, companyId, "live");
   // Its own account, or one for a client (theirs, done or not)
-  if (!sharedOn(env) || ownWay(own, await isSharing(db, companyId))) return null;
+  if (!sharedOn(env, companyId) || ownWay(own, await isSharing(db, companyId))) return null;
   const acct = await ownerAccountFor(db, companyId);
   if (!acct || !(await onlyItsOwner(db, sql, companyId))) return null;
   if (id) return { error: "No such payment link." };
@@ -664,7 +669,7 @@ export async function sharedView(env: Env, sql: any, companyId: string): Promise
   const sharing = await isSharing(env.DB, companyId);
   const acct = await ownerAccountFor(env.DB, companyId);
   if (!acct) return null;
-  if (!sharing && (!sharedOn(env) || ownWay(await getAccount(env.DB, companyId, "live"), false) || !(await onlyItsOwner(env.DB, sql, companyId)))) return links.length ? { sharing, text: "", links: links.map(linkView) } : null;
+  if (!sharing && (!sharedOn(env, companyId) || ownWay(await getAccount(env.DB, companyId, "live"), false) || !(await onlyItsOwner(env.DB, sql, companyId)))) return links.length ? { sharing, text: "", links: links.map(linkView) } : null;
   const left = Math.max(0, SHARED_LIMIT_CENTS - (await usedCents(env.DB, companyId)));
   const text = !acct.charges_enabled
     ? "paused by Stripe on the founder's own account: it may need details (connect.stripe.com/express_login)"

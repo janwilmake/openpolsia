@@ -1,5 +1,7 @@
-// Ads' names and numbers, without imports (the confirm link, the approvals
-// view and the members' checks read them without pulling in the networks).
+// Ads' names and numbers, with no import but the BV's details (the confirm
+// link, the approvals view and the members' checks read them without pulling
+// in the networks).
+import { BV } from "../../platform/entity";
 
 /** The card of a campaign the founder approves: only their click on a
  *  confirm link runs it (stripe-approval-link.ts LINK_ONLY_ACTIONS). */
@@ -14,14 +16,14 @@ export const ADS_FEE_BPS = 1000;
 /** Who pays for the ads (DSA Art. 26 "payor"; research/ads.md: we buy the
  *  media in our own name, ask a lawyer). The advertiser ("on whose
  *  behalf") is the founder's business, from the company's identity. */
-export const ADS_PAYOR = "Wilmake B.V.";
+export const ADS_PAYOR = BV.name;
 
 /** The seller of the ads (research/ads-legal.md): the BV, as on its
- *  business register. vat: the btw-identificatienummer (VIES-checked 8 Dec 2026). */
+ *  business register (platform/entity.ts). */
 export const ADS_SELLER = {
   name: ADS_PAYOR,
-  kvk: "42216559",
-  vat: "NL870221140B01",
+  kvk: BV.kvk,
+  vat: BV.vat,
   address: "Herengracht 161, 1015 BJ Amsterdam, Netherlands",
   support: "support@firmkit.cc"
 } as const;
