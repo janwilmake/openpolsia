@@ -63,7 +63,7 @@ export function feeReturnWarningsHTML(rows: FeeReturnProblem[]): string {
     .map(
       (r) =>
         `<li>${esc(r.mode)} · company ${esc(r.company_id)} · refund ${esc(r.refund_id)} (charge ${esc(r.charge_id)}) ${esc(r.status)} · ${
-          r.by_stripe ? "fee returned by Stripe (refund made through the API)" : `${esc(moneyText(Number(r.returned) || 0, r.currency || ""))} returned by OpenPolsia`
+          r.by_stripe ? "fee returned by Stripe (refund made through the API)" : r.returned === null ? "maybe returned by the monthly check (a month that is over)" : `${esc(moneyText(Number(r.returned) || 0, r.currency || ""))} returned by OpenPolsia`
         } · ${esc(String(r.at).slice(0, 16).replace("T", " "))} UTC</li>`
     )
     .join("");
