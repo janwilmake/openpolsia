@@ -42,6 +42,7 @@
 // inReplyToEmailId is a copy.
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
+import { sendPlatformMail } from "../../platform/platform-mail";
 import { GATE_GRACE_DAYS } from "../../platform/pricing";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { recordDomain, recordRefused, recordSent } from "./mail-record";
@@ -633,8 +634,9 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
 /** An email from OpenPolsia itself (noreply@openpolsia.com) to a founder,
  *  e.g. "your domain is live". Not a company email: it isn't stored in the
  *  company's inbox and doesn't use the company's daily budget; the caller
- *  takes a place of a platform-wide daily cap first (caps.ts). Resend sends
- *  the same idempotency key only once within 24 hours.
+ *  takes a place of a platform-wide daily cap first (caps.ts). Through
+ *  Cloudflare when that is on (platform-mail.ts), else Resend. The same
+ *  idempotency key is sent only once within 24 hours.
  *  brand: the company's or the user's (brand.ts companyBrand): the sender
  *  (Firmkit <noreply@firmkit.cc>, brandMail), the text and its links in
  *  that brand (a Firmkit founder reads Firmkit and firmkit.ai). Refused
@@ -682,13 +684,19 @@ export async function sendPlatformEmail(
     };
     const own = brandMail(brand).platformFrom;
     const fallback = brandMail(DEFAULT_BRAND).platformFrom;
-    let res = await postRetried(own, idempotencyKey);
-    if (!res.ok && own !== fallback && isUnverifiedDomainRefusal(res.status, await res.text().catch(() => ""))) {
-      console.log(`platform email: ${brand.mailDomain} not verified at Resend, sent from ${fallback}`);
-      res = await postRetried(fallback, fallbackKey(idempotencyKey));
-    }
-    if (!res.ok) console.log("platform email failed", res.status);
-    return res.ok;
+    const resend = async () => {
+      let res = await postRetried(own, idempotencyKey);
+      if (!res.ok && own !== fallback && isUnverifiedDomainRefusal(res.status, await res.text().catch(() => ""))) {
+        console.log(`platform email: ${brand.mailDomain} not verified at Resend, sent from ${fallback}`);
+        res = await postRetried(fallback, fallbackKey(idempotencyKey));
+      }
+      if (!res.ok) console.log("platform email failed", res.status);
+      return res.ok;
+    };
+    // Mail one can unsubscribe from (headers) stays with Resend: Cloudflare takes transactional mail only
+    if (mail.headers) return await resend();
+    const content = { subject: b(mail.subject), text: b(mail.text), ...(mail.html ? { html: b(mail.html) } : {}), ...(mail.replyTo ? { replyTo: mail.replyTo } : {}) };
+    return await sendPlatformMail({ from: { email: own, name: brand.name }, to, ...content }, idempotencyKey, resend);
   } catch (e) {
     console.log("platform email failed", String(e).slice(0, 120));
     return false;

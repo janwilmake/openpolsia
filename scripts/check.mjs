@@ -57,7 +57,7 @@ const TESTS = {
   "dns-move": ["dns-move-test"], // Use Firmkit DNS: the zone made, the public records copied, the nameservers, activation by the cron, takeover only with the TXT proof (Cloudflare and DNS-over-HTTPS mocked)
   files: ["files-test"],
   funnel: ["paywall-test"], // free -> trial -> paid: the paywall helper and each tool's marker, the funnel queries and backfill, sign-ups on static sites
-  "mail-domain": ["mail-domain-test"],
+  "mail-domain": ["mail-domain-test", "platform-mail-test"], // platform-mail-test: our own mail through Cloudflare, Resend as the fallback
   meetings: ["meetings-test"], // the add-meetings skill's app template, deployed and run
   meet: ["meet-test"], // calls in apps: env.MEET (a proxy to RealtimeKit, faked), its webhooks, metering, files, notes, delivery to apps
   mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
@@ -148,7 +148,7 @@ try {
           setup(b) {
             b.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "cloudflare:workers", namespace: "stub" }));
             b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-              contents: "export class WorkerEntrypoint {}\nexport class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\n",
+              contents: "export class WorkerEntrypoint {}\nexport class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\nexport const env = (globalThis.__workersEnv ??= {});\n",
               loader: "js"
             }));
           }
