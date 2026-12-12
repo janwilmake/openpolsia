@@ -27,7 +27,8 @@
 //   background (stale-while-revalidate; one check per key at a time; the
 //   answer is "unchanged" or the new record);
 // - waits for the check only when its record is older than blockMs (10 s):
-//   at most rpcTimeoutMs (1.5 s), then a record up to staleMs (60 s) old is
+//   at most rpcTimeoutMs (250 ms; carefulWaitMs, 1.5 s, for an app with a
+//   database and for requests that change something), then a record up to staleMs (60 s) old is
 //   still used; without a record, or with an older one, it waits up to
 //   firstWaitMs (10 s), and only then the visitor gets a 503. A check's answer is kept whenever it
 //   arrives, also after a waiting request gave up (a slow or waking DO), so
@@ -151,8 +152,14 @@ export const EDGE_LIMITS = {
   freshMs: 2_000,
   /** ... then while the DO is asked in the background, up to this age ... */
   blockMs: 10_000,
-  /** ... then requests wait for the DO's answer, at most this long ... */
-  rpcTimeoutMs: 1_500,
+  /** ... then requests wait for the DO's answer, at most this long: enough
+   *  for one that is near, while visitors don't wait for one far away or busy
+   *  (the last record serves, the answer is for the next visit) ... */
+  rpcTimeoutMs: 250,
+  /** ... or this long for an app with a database (a visit with the version
+   *  before would restart its object on the old code) and for requests that
+   *  change something ... */
+  carefulWaitMs: 1_500,
   /** ... or this long when there is none to fall back on: no record at all,
    *  or one older than staleMs (a waking DO, one on another continent) */
   firstWaitMs: 10_000,
@@ -399,7 +406,7 @@ export class AppEdge {
   /** Host name → app target, kept hostMs: the worker's D1 lookups (company
    *  slug, custom domain) leave the hot path. A removed custom domain or a
    *  deleted company stops resolving within hostMs. Redirects and errors
-   *  aren't kept. While D1 has trouble (or takes longer than rpcTimeoutMs)
+   *  aren't kept. While D1 has trouble (or takes longer than rpcTimeoutMs: it goes on)
    *  the last target serves until it is staleMs old, as a record does; a
    *  host without one is asked again shortly, then a 503: never a 404 or
    *  another company's app. Requests at once share one lookup, and a
@@ -426,9 +433,10 @@ export class AppEdge {
     } catch (e) {
       const late = e instanceof NoAnswer;
       if (!stale && !late && !isDbTrouble(e)) throw e;
-      // (a lookup that hangs is as good as a failed one)
-      if (late) this.noteHostFailed(hostname);
-      if (mine) console.error("app edge: host not looked up", hostname, stale ? "(the last target serves)" : "", String(e).slice(0, 200));
+      // (a lookup that hangs is as good as a failed one; one that is only
+      // slower than a visitor waits with a target at hand goes on)
+      if (late && !stale) this.noteHostFailed(hostname);
+      if (mine && !(late && stale)) console.error("app edge: host not looked up", hostname, stale ? "(the last target serves)" : "", String(e).slice(0, 200));
       return stale ?? unavailable(o.request);
     }
     // A redirect keeps the path of the request it was made for
@@ -462,9 +470,9 @@ export class AppEdge {
 
   /** The record of one app environment (see the top of this file): fresh
    *  from memory, then stale while the DO is asked in the background, and
-   *  only when it is older than blockMs (or missing) waited for, with a
-   *  timeout and the stale record as fallback. */
-  async record(control: EdgeControl, companyId: string, app: string, env: AppEnv, waitUntil?: (p: Promise<unknown>) => void): Promise<AppRecord> {
+   *  only when it is older than blockMs waited for, shortly; the last record
+   *  serves until staleMs, after that (or without one) the wait is long. */
+  async record(control: EdgeControl, companyId: string, app: string, env: AppEnv, waitUntil?: (p: Promise<unknown>) => void, method = "GET"): Promise<AppRecord> {
     const key = companyId + SEP + app + SEP + env;
     const hit = this.records.get(key);
     const age = hit ? this.now() - hit.at : Infinity;
@@ -477,11 +485,13 @@ export class AppEdge {
     if (hit && age < this.limits.blockMs) return hit.rec;
     // Too old to fall back on: as good as none, so it gets the long wait
     const usable = hit && age < this.limits.staleMs;
+    const careful = hit?.rec.version?.database || (method !== "GET" && method !== "HEAD");
     try {
-      return await withTimeout(check, usable ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "record check");
+      return await withTimeout(check, !usable ? this.limits.firstWaitMs : careful ? this.limits.carefulWaitMs : this.limits.rpcTimeoutMs, "record check");
     } catch (e) {
       if (usable) {
-        console.error("app edge: record check failed, using the last one", String(e).slice(0, 200));
+        // (only slower than this visitor waits: it goes on, nothing failed)
+        if (!(e instanceof NoAnswer)) console.error("app edge: record check failed, using the last one", String(e).slice(0, 200));
         return hit.rec;
       }
       throw e;
@@ -681,7 +691,7 @@ export class AppEdge {
     const control = this.control(env, target.companyId);
     let rec: AppRecord;
     try {
-      rec = await this.record(control, target.companyId, target.app, target.env, (p) => ctx.waitUntil(p));
+      rec = await this.record(control, target.companyId, target.app, target.env, (p) => ctx.waitUntil(p), request.method);
     } catch (e) {
       console.error("app edge: no record", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable(request);

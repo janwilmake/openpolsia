@@ -841,6 +841,20 @@ await test("host names while the database has trouble: the last target until sta
   await assert.rejects(bug, /no such column/, "a bug isn't hidden as a 503");
 });
 
+await test("host names: a lookup slower than a visitor waits isn't a failure: the last target serves, and once that is too old the visit waits for the same lookup, no 503", async () => {
+  let now = 1_000_000;
+  const edge = new AppEdge({ now: () => now, limits: { rpcTimeoutMs: 20 } });
+  const target = { companyId: "c1", slug: "acme", app: "shop", env: "production", via: "subdomain" } as any;
+  let asked = 0;
+  const slow = async () => (asked++, await new Promise((r) => setTimeout(r, 150)), target);
+  assert.equal(await edge.target("a.example", async () => target), target);
+  now += 59_900;
+  assert.equal(await edge.target("a.example", slow), target, "the last target");
+  now += 200; // over staleMs
+  assert.equal(await edge.target("a.example", slow), target, "waited for");
+  assert.equal(asked, 1);
+});
+
 await test("host names: 100 visits at once are one lookup, also while the database fails; each redirect keeps its own path", async () => {
   let now = 1_000_000;
   const edge = new AppEdge({ now: () => now });
@@ -1092,6 +1106,43 @@ await test("a slow DO with no record yet (3 s): the request waits and is served;
     await t2.settle();
   } finally {
     t2.cleanup();
+  }
+});
+
+await test("a check slower than rpcTimeoutMs costs a visitor no more than that: the last version serves, the next visit has the new one", async () => {
+  let delay = 0;
+  const t = setup({
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        return inner.appEdgeRecord(...a);
+      }
+    })
+  });
+  try {
+    await t.deploy("shop", { "index.html": "v1" });
+    assert.equal(await (await t.visit("shop")).text(), "v1");
+    await t.settle();
+    await t.deploy("shop", { "index.html": "v2" });
+    delay = 1_200;
+    t.clock.advance(EDGE_LIMITS.blockMs + 1);
+    const started = Date.now();
+    assert.equal(await (await t.visit("shop")).text(), "v1");
+    assert.ok(Date.now() - started < 800, "not held by the slow check");
+    await t.settle();
+    assert.equal(await (await t.visit("shop")).text(), "v2");
+    // A request that may change something waits for it, so the new version gets it
+    delay = 0;
+    await t.deploy("shop", { "index.html": "v3" });
+    delay = 600;
+    t.clock.advance(EDGE_LIMITS.blockMs + 1);
+    const sent = Date.now();
+    await t.visit("shop", "/", { init: { method: "POST" } });
+    assert.ok(Date.now() - sent >= 500, "a POST waits for the check");
+    await t.settle();
+  } finally {
+    t.cleanup();
   }
 });
 
