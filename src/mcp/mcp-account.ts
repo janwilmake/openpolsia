@@ -53,6 +53,7 @@ import { payLifts } from "../platform/paid-limits";
 import { NEW_COMPANIES_PER_DAY, createCompanyRecord, deleteCompanyEverything, mayMakeCompany } from "../platform/companies";
 import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
+import { connectionApp } from "./mcp-clients";
 import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isBoundGrant, isBuildGrant, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
@@ -404,7 +405,7 @@ async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallA
   return answer({
     company: null,
     founder: { email: user?.email ?? null },
-    connection: { client: state.grant.client_name, access: "full" },
+    connection: { client: state.grant.client_name, app: await connectionApp(env.DB, state.grant.id), access: "full" },
     ...(chosen
       ? {
           onboarding: { ...createCompanyArgs(chosen), chosenAt: chosen.at },

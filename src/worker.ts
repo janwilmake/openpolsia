@@ -76,6 +76,7 @@ import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
+import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
@@ -117,8 +118,8 @@ import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/page
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
-import { landingLangOf, langSwitch } from "./platform/strings";
-import { START_PATH, countLanding, dropStartAnswer, handleStart, landingLang } from "./platform/start-flow";
+import { landingLangOf, langOf, langSwitch } from "./platform/strings";
+import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
 /** The landing page with its shared parts, per language (pages/landing.ts) */
@@ -976,7 +977,14 @@ const worker = {
             : null;
         return html(companyPageHTML({ ...page, company, secrets }));
       }
-      return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id, page.brand.siteDomain) }));
+      const [companies, clients] = await Promise.all([
+        accountOverview(env.DB, session.user.id, page.brand.siteDomain),
+        connectedClients(env.DB, session.user.id).catch((e) => {
+          console.error("connected clients not read", String(e).slice(0, 120));
+          return null;
+        })
+      ]);
+      return html(dashboardHTML({ ...page, companies, ...(clients ? { routines: { clients, lang: langOf(request), phone: isPhone(request) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same

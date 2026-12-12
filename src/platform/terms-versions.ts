@@ -41,6 +41,7 @@ import terms20270201HTML from "../../public/terms-2027-02-01.html";
 import privacy20270201HTML from "../../public/privacy-2027-02-01.html";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
+import { BV, partyOf } from "./entity";
 import type { Env } from "./types";
 
 export type LegalPage = "terms" | "privacy";
@@ -71,7 +72,7 @@ export function versionPage(path: string): { page: LegalPage; html: string } | n
 }
 
 /** A legal page with its markers filled (price-pages.ts), in OpenPolsia's text. */
-export const renderLegalPage = (page: LegalPage, html: string, env: Env): Promise<string> => renderPricePage(`/${page}`, html, env);
+export const renderLegalPage = (page: LegalPage, html: string, env: Env, now = Date.now()): Promise<string> => renderPricePage(`/${page}`, html, env, now);
 
 export interface TermsVersion {
   id: string;
@@ -91,7 +92,7 @@ export const VERSION_ID = /^\d{4}-\d{2}-\d{2}(?:-[a-z0-9]{1,20})?$/;
  *  now (price-pages.ts fills the plan's price and the fee's blocks; a
  *  scheduled version from its date). */
 export async function liveTermsHashes(env: Env, now = Date.now()): Promise<{ terms: string; privacy: string }> {
-  const [terms, privacy] = await Promise.all([renderLegalPage("terms", legalPageAt("terms", now), env), renderLegalPage("privacy", legalPageAt("privacy", now), env)]);
+  const [terms, privacy] = await Promise.all([renderLegalPage("terms", legalPageAt("terms", now), env, now), renderLegalPage("privacy", legalPageAt("privacy", now), env, now)]);
   return { terms: await sha256Hex(terms), privacy: await sha256Hex(privacy) };
 }
 
@@ -137,7 +138,8 @@ export async function publishVersion(
     if (!t || typeof t.terms !== "string" || typeof t.privacy !== "string" || !t.terms.trim() || !t.privacy.trim()) return { error: "texts: {terms, privacy}, both the full text", status: 400 };
     hashes = { terms: await sha256Hex(t.terms), privacy: await sha256Hex(t.privacy) };
   } else {
-    hashes = await liveTermsHashes(env);
+    // Published ahead of its date: the pages as they read from then on
+    hashes = await liveTermsHashes(env, Math.max(now, eff));
   }
   const row = await env.DB.prepare(
     `INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, note, url, published_at, published_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -228,8 +230,12 @@ export async function termsReport(env: Env, now = Date.now()): Promise<Record<st
   ).results ?? []) as { version_id: string; accepted: number; notified: number; used_after: number }[];
   const byId = new Map(counts.map((c) => [c.version_id, c]));
   const inForce = await versionInForce(env.DB, now);
+  // Who the accounts are with now (entity.ts)
+  const made = (await env.DB.prepare(`SELECT "createdAt" AS at FROM "user"`).all<{ at: string }>()).results ?? [];
+  const bv = made.filter((u) => partyOf(env, u.at, now) === BV).length;
   return {
     inForce: inForce?.id ?? null,
+    accounts: { w: made.length - bv, bv },
     versions: versions.map((v) => {
       const c = byId.get(v.id);
       return { ...v, accepted: Number(c?.accepted) || 0, notified: Number(c?.notified) || 0, usedAfter: v.effective_at <= new Date(now).toISOString() ? Number(c?.used_after) || 0 : null };

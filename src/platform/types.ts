@@ -112,6 +112,9 @@ export interface Env {
   STORAGE_BILLING_FROM?: string;
   /** Pricing v3's billing part (pricing.ts): the combined notice's date */
   PRICING_V3_BILLING_FROM?: string;
+  /** From when (ISO time, UTC) new accounts are Wilmake B.V.'s (entity.ts);
+   *  unset or empty: W runs everything */
+  BV_FROM?: string;
   /** Comma-separated emails allowed to open /admin/metrics */
   ADMIN_EMAILS?: string;
   /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */

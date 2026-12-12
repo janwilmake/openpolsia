@@ -443,7 +443,7 @@ export class App extends DurableObject {
 });
 
 await test("filesOnly (the connection of Jan's build, mcp-oauth.ts BUILD_TOOLS): a site of files deploys, one with code doesn't, whoever wrote it", async () => {
-  const c = company();
+  const c = fakeCompany();
   const tools = appTools(c.apps, () => "acme", undefined, undefined, undefined, true) as any;
   c.write("apps/site/index.html", "<h1>Hi</h1>");
   assert.equal((await tools.deployApp.execute({ app: "site" }, {} as any)).error, undefined);

@@ -219,7 +219,7 @@ function page(html: string, o: { nonce: string; frameSrc?: string[]; status?: nu
   return new Response(html, { status: o.status ?? 200, headers });
 }
 
-const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") === "?1" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(request.headers.get("user-agent") || "");
+export const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") === "?1" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(request.headers.get("user-agent") || "");
 
 /** /start and its steps, and the two calls its pages make; null for any
  *  other path. POSTs are same-origin only (worker.ts isCrossSiteWrite). */
@@ -334,7 +334,8 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (form) return see(START_PATH, drop);
 
   const answer = await pendingOnboarding(env.DB, user.id);
-  const answered = !noCompany || !!answer;
+  // Connecting an AI asks no question of someone who only works in others' companies
+  const answered = !noCompany || !!answer || ((step === "ai" || step === "connect" || step === "done") && (await inATeam(env.DB, user.id)));
   const grants = await liveGrants(env.DB, user.id);
   const ai = flow?.ai ?? null;
   if (!step) {
@@ -457,6 +458,11 @@ async function companyOf(db: D1Database, userId: string, flow: StartFlow | null)
   // Grow: one they had, unless it was made just now
   const grow = flow.method === "existing";
   return c && { id: c.id, name: c.name, slug: c.slug, made: !grow || Date.now() - Date.parse(c.created_at) < CARRIED_MS, how: grow ? "grow" : flow.method === "surprise" ? "surprise" : "idea" };
+}
+
+/** In someone else's company (members.ts) */
+async function inATeam(db: D1Database, userId: string): Promise<boolean> {
+  return !!(await db.prepare(`SELECT 1 AS x FROM company_member WHERE user_id = ? LIMIT 1`).bind(userId).first().catch(() => null));
 }
 
 /** What the install page asks and says, for the signed-in user only. */
