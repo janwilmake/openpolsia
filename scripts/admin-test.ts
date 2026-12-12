@@ -201,6 +201,17 @@ async function main() {
     ok((await page("https://firmkit.ai/admin/api/eval/companies")).status === 401, "the admin API isn't redirected");
     ok((await page("https://firmkit.ai/admin/passkey/auth/options", "POST")).status === 403, "a write on firmkit.ai stays refused");
   }
+  // The access page as a signed-in admin: the address to go on to can't end its script
+  {
+    const db2 = new DatabaseSync(":memory:");
+    db2.exec(`CREATE TABLE "session" (id TEXT PRIMARY KEY, sign_in TEXT); INSERT INTO "session" VALUES ('s1', 'google');`);
+    db2.exec(readFileSync(join(ROOT, "migrations/0011_admin_access.sql"), "utf8"));
+    const signedIn: any = { api: { getSession: async () => ({ user: { id: "admin1", email: "admin@example.com" }, session: { id: "s1" } }) } };
+    const u = new URL("https://openpolsia.com/admin/access?next=" + encodeURIComponent("/admin</script><script>alert(1)</script>"));
+    const res = (await handleAdmin(new Request(u), { ...env, DB: d1(db2) }, signedIn, u))!;
+    const html = await res.text();
+    ok(res.status === 200 && html.split("</script>").length === 2 && !html.includes("<script>alert"), "the access page: next can't end the page's script");
+  }
   // A 30-day token: it ends when its user leaves ADMIN_EMAILS, and logout revokes it
   {
     const T2 = "opa_secondtoken_456";

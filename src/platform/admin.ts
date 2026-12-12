@@ -1101,7 +1101,7 @@ const c=await navigator.credentials.create({publicKey:pk});await post('/admin/pa
 async function unlock(code){try{const {options,challengeId}=await post('/admin/passkey/auth/options');
 const pk=PublicKeyCredential.parseRequestOptionsFromJSON?PublicKeyCredential.parseRequestOptionsFromJSON(options):{...options,challenge:u2b(options.challenge),allowCredentials:(options.allowCredentials||[]).map(c=>({...c,id:u2b(c.id)}))};
 const c=await navigator.credentials.get({publicKey:pk});const r=await post('/admin/passkey/auth/verify',{challengeId,response:credJSON(c),userCode:code||undefined});
-if(code){msg(r.approved?'Approved. The client now has access for 30 days.':'Code expired; start the login again.',r.approved);document.querySelector('button').remove()}else{msg('Unlocked.',true);setTimeout(()=>location.href=${JSON.stringify(p.next || "/admin/access")},600)}}catch(e){msg('Failed: '+e.message)}}
+if(code){msg(r.approved?'Approved. The client now has access for 30 days.':'Code expired; start the login again.',r.approved);document.querySelector('button').remove()}else{msg('Unlocked.',true);setTimeout(()=>location.href=${JSON.stringify(p.next || "/admin/access").replace(/</g, "\\u003c")},600)}}catch(e){msg('Failed: '+e.message)}}
 </script></body></html>`;
   return new Response(html, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" } });
 }
