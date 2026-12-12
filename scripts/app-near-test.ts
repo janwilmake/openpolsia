@@ -862,6 +862,11 @@ await test("each visit is one data point: numbers, fixed words, the company, the
       if (pathname === "/json") return Response.json([...r.headers.keys()]);
       if (pathname === "/crash") throw new Error("secret words");
       if (pathname === "/env") return new Response(Object.keys(env).join());
+      if (pathname === "/same") {
+        const same = globalThis.lastStore === env.STORE;
+        globalThis.lastStore = env.STORE;
+        return new Response(String(same));
+      }
       await env.STORE.put("k", "v");
       return new Response("<p>hi", { headers: { "content-type": "text/html" } });
     } };`;
@@ -893,6 +898,9 @@ await test("each visit is one data point: numbers, fixed words, the company, the
     assert.ok(!JSON.stringify(crash.blobs).includes("secret"));
     // An app can't reach the dataset
     assert.ok(!/VISITS|RELEASE/.test((await visit("api", "/env")).text));
+    // A live app may keep things by its bindings: they're the same next visit
+    await visit("api", "/same");
+    assert.equal((await visit("api", "/same")).text, "true");
     const site = await visit("web", "/");
     assert.deepEqual([site.blobs[0], site.blobs[2], site.blobs[3]], ["web", "page", ""]);
     assert.equal((await visit("web", "/nothing.png")).blobs[2], "missing");

@@ -608,7 +608,9 @@ export class AppEdge {
     if (timing) {
       timing.step("code", control instanceof NearControl ? control.from.code : undefined);
       timing.ran = true;
-      timing.asked = tellsTime(base);
+      // Only in preview: a wrapper that tells its times gives the app a new
+      // env per visit, and live apps may keep things by env or env.DB
+      timing.asked = appEnv === "preview" && tellsTime(base);
       if (timing.asked) {
         const headers = new Headers(request.headers);
         headers.set(TIMING_HEADER, "1");
