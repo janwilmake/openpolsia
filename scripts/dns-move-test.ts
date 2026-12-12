@@ -17,6 +17,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+// The second part first: its modules load in the order the worker needs
+import "../src/late-part";
 import { DNS_MOVES_PER_DAY, alertIfMovedLapse, dnsMoveTick, scanPublicDns, startDnsMove } from "../src/capabilities/domains/domain-dns-move";
 import { grantZone, handleCatchallAdmin, setCatchall } from "../src/capabilities/domains/domain-catchall";
 import { catchallTarget } from "../src/capabilities/domains/host-routes";
