@@ -45,6 +45,7 @@
 // A ChatGPT connection (mcp-chatgpt.ts, isChatGptClient) doesn't get
 // stripeRead, stripeWrite, billing and the wallet's tools: not in tools/list, a call gets a short
 // error, and the instructions and plan answers point to the pricing page.
+import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
@@ -155,7 +156,7 @@ const CORS = {
 
 /** The account and the money (pricing v3, pricing.ts). */
 const ACCOUNT_LINE = (chatgpt: boolean) =>
-  `The founder's account: companies are free and unlimited (no plan, no slots). ${chatgpt ? "" : "The usage wallet (wallet: credit that pays usage above the free allowance, at cost + 10%; monthlyTopUp, topUpLink, autoRecharge, setWalletCap) and the founder's billing page (/billing: card, monthly top-up, auto-recharge, limits). "}listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks); exportAccount and deleteAccount (the founder's data, their whole account: links emailed to the founder only). members: the company's team (invite people by email as member or admin, remove them; invite with role owner hands the company over in one step; seats are free); the owner pays for what a company uses. move: one domain, app or repo to another company the founder owns, with its data (dryRun first). Building it for a client: createCompany with parent (the founder's agency company) so it shows under that one in their list of companies (each person's own list; a handover doesn't pass it on; updateCompany parent moves one later), and put live payments (setupPayments for) and bought domains (the page's registrant choice) in the client's name from day 1, so they move with the handover.`;
+  `The founder's account: companies are free and unlimited (no plan, no slots). ${chatgpt ? "" : "The usage wallet (wallet: credit that pays usage above the free allowance, at cost + 10%; monthlyTopUp, topUpLink, autoRecharge, setWalletCap) and the founder's billing page (/billing: card, monthly top-up, auto-recharge, limits). "}listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks); exportAccount and deleteAccount (the founder's data, their whole account: links emailed to the founder only). members: the company's team (invite people by email as member or admin, remove them; invite with role owner hands the company over in one step; seats are free); the owner pays for what a company uses, unless someone in the team agreed to (members list). move: one domain, app or repo to another company the founder owns, with its data (dryRun first). Building it for a client: createCompany with parent (the founder's agency company) so it shows under that one in their list of companies (each person's own list; a handover doesn't pass it on; updateCompany parent moves one later), and put live payments (setupPayments for) and bought domains (the page's registrant choice) in the client's name from day 1, so they move with the handover.`;
 const MONEY_LINE = (chatgpt: boolean) =>
   chatgpt
     ? "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's card with a monthly top-up or auto-recharge (a tool that needs it answers with paywall: tell the founder why in one line). A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall."
@@ -573,7 +574,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones
-      const all = [...accountTools(chatgpt), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      const all = [...accountTools(chatgpt, payersOn(env)), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all.filter((t) => !buildRefuses(grant, t.name));
       return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);

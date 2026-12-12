@@ -1,0 +1,961 @@
+// Checks for a person in the team who pays for a company (TEAM_PAYER;
+// src/capabilities/payments/payer.ts, payer-of.ts, payer-routes.ts,
+// wallet.ts settle): node scripts/check.mjs payer. The real worker and the
+// real CompanyDO with its apps on Node's SQLite, every migration applied;
+// Stripe and Resend faked (no network).
+// Covered: off and before migration 0122 nothing differs; who may give and
+// take the right, and that it charges nobody; accepting only by the person
+// themselves (session, CSRF, no tool); the right taken back while the page
+// is open; two at once; the switch in the middle of a month, at a booking
+// and at a month's end, cut off halfway and tried again: no usage twice, to
+// nobody or backwards; their limit and the owner's apart; the owner's 7
+// days, the pause after, a payer who comes back; a declined card, an empty
+// wallet, an owner without a card; a payer with companies of their own;
+// removed and invited again; handover, a company's and either account's
+// deletion; nothing of the one's money in what the other sees (pages, tool
+// answers, export, emails).
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fakeStorage } from "./app-fakes";
+import worker from "../src/worker";
+import { CompanyDO } from "../src/platform/company-do";
+import { accountStripe, buildExport, deleteAccount } from "../src/platform/account";
+import { deleteCompanyEverything } from "../src/platform/companies";
+import { accountTools } from "../src/mcp/mcp-account";
+import { afterTransfer } from "../src/mcp/mcp-members";
+import { forgetPaidAccounts, isPaidCompany } from "../src/platform/paid-limits";
+import { monthOf } from "../src/platform/usage";
+import { creditPayment, walletNumbers } from "../src/capabilities/payments/wallet";
+import { rechargeFailed, walletStripe } from "../src/capabilities/payments/wallet-stripe";
+import { forgetPayerTables, payerOf } from "../src/capabilities/payments/payer-of";
+import { acceptPayer, payerSweep } from "../src/capabilities/payments/payer";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+const ORIGIN = "https://openpolsia.com";
+const SECRET = "test-better-auth-secret-0123456789abcdef";
+const DAY = 86_400_000;
+const M = 1_000_000;
+let passed = 0;
+let failed = 0;
+const realNow = Date.now;
+let shift = 0;
+Date.now = () => realNow() + shift;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 9).join("\n  "));
+  } finally {
+    shift = 0;
+  }
+}
+
+// ---------- D1 on Node's SQLite ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+function d1(db: DatabaseSync, fail: { when: RegExp | null }): D1Database {
+  const stmt = (q: string, args: any[] = []): any => {
+    const run = () => {
+      if (fail.when?.test(q)) throw new Error("D1_ERROR: D1 DB is overloaded.");
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(q) && !/\bRETURNING\b/i.test(q)) {
+        const r = db.prepare(q).run(...args);
+        return { results: [] as any[], success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+      }
+      const results = (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r }));
+      return { results, success: true, meta: { changes: results.length, last_row_id: 0 } };
+    };
+    return {
+      bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+      first: async (col?: string) => {
+        const r = run().results[0];
+        return !r ? null : col ? r[col] : r;
+      },
+      all: async () => run(),
+      run: async () => run(),
+      _run: run
+    };
+  };
+  return {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._run());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (q: string) => db.exec(q)
+  } as unknown as D1Database;
+}
+
+// ---------- The outside, faked ----------
+
+const mails: { to: string; subject: string; text: string }[] = [];
+let mailDown = false;
+globalThis.fetch = (async (input: any, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url === "https://api.resend.com/emails") {
+    if (mailDown) return Response.json({ message: "down" }, { status: 500 });
+    const b = JSON.parse(String(init?.body));
+    mails.push({ to: b.to[0] ?? b.to, subject: b.subject, text: b.text });
+    return Response.json({ id: "em_" + mails.length });
+  }
+  throw new Error("no network in checks: " + url);
+}) as typeof fetch;
+accountStripe.endPlan = async () => "none";
+/** The emails about who pays (not the budget's own: usage, the wallet) */
+const about = () => mails.filter((m) => !/free usage is used up|apps are paused|[Aa]uto-recharge|card was declined|wallet is low/.test(m.subject));
+const topUps: any[] = [];
+walletStripe.customer = async (_e, userId) => "cus_" + userId;
+walletStripe.topUpSession = async (_e, o) => (topUps.push(o), "https://checkout.stripe.com/c/pay/test");
+let declined = new Set<string>();
+walletStripe.recharge = async (_e, o) => {
+  if (declined.has(o.userId)) throw Object.assign(new Error("Your card was declined."), { type: "StripeCardError", code: "card_declined" });
+  return { id: "pi_" + crypto.randomUUID(), status: "succeeded", amount_received: o.cents, currency: "usd", customer: o.customer, payment_method: o.paymentMethod, metadata: { op_kind: "wallet_recharge", user_id: o.userId, credit_cents: String(o.cents), claim: o.key } } as any;
+};
+
+// ---------- One world: people, companies, the real DOs ----------
+
+const USERS: [string, string, string][] = [
+  ["olive", "olive@owner.example", "Olive"],
+  ["pete", "pete@payer.example", "Pete"],
+  ["mia", "mia@member.example", "Mia"],
+  ["zed", "zed@else.example", "Zed"],
+  ["nora", "nora@new.example", "Nora"]
+];
+const OWNER_SECRETS = ["OWNERCARD", "Ownerside", "ownerside"];
+const PAYER_SECRETS = ["PAYERCARD", "Petes Own", "petes-own"];
+
+async function world(o: { on?: boolean; migrated?: boolean } = {}) {
+  const db = new DatabaseSync(":memory:");
+  const dir = join(ROOT, "migrations");
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) if (o.migrated !== false || f !== "0122_company_payer.sql") db.exec(readFileSync(join(dir, f), "utf8"));
+  const at = new Date(realNow() - 40 * DAY).toISOString();
+  for (const [id, email, name] of USERS) db.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, name, email, at, at);
+  const co = (id: string, user: string, name: string, slug: string) => db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, ?, ?, ?, 'manual', ?, 1)`).run(id, user, name, slug, at);
+  co("c1", "olive", "Acme", "acme");
+  co("c2", "olive", "Ownerside Co", "ownerside");
+  co("c3", "pete", "Petes Own", "petes-own");
+  for (const [u, r] of [["pete", "member"], ["mia", "admin"]]) db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', ?, ?, ?)`).run(u, r, at);
+  db.prepare(`INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('r1', 'cron', ?, ?, 1)`).run(new Date(realNow() + 400 * DAY).toISOString(), new Date(realNow() + 400 * DAY).toISOString());
+  const fail = { when: null as RegExp | null };
+  const DB = d1(db, fail);
+  const dos = new Map<string, any>();
+  const down = new Set<string>();
+  const waits: Promise<unknown>[] = [];
+  const env: any = {
+    DB,
+    COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : async (...a: any[]) => (down.has(id) ? Promise.reject(new Error("DO away")) : company(id)[k as string](...a))) }) },
+    BETTER_AUTH_URL: ORIGIN,
+    BETTER_AUTH_SECRET: SECRET,
+    GOOGLE_CLIENT_ID: "google-client",
+    GOOGLE_CLIENT_SECRET: "google-secret",
+    RESEND_API_KEY: "re_test",
+    STRIPE_SECRET_KEY: "sk_test_x",
+    RECONCILE_OK: "true",
+    TEAM_PAYER: o.on === false ? "" : "true"
+  };
+  const storages = new Map<string, any>();
+  /** The company's real DO (again after a restart: nothing in memory) */
+  const company = (id: string): any => {
+    if (dos.has(id)) return dos.get(id);
+    const d: any = new (class extends (CompanyDO as any) {} as any)();
+    let st = storages.get(id);
+    if (!st) {
+      storages.set(id, (st = fakeStorage()));
+      const row = db.prepare(`SELECT c.slug, u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).get(id) as any;
+      st.kv.set("companyId", id);
+      st.kv.set("slug", row?.slug);
+      st.kv.set("userEmail", row?.email);
+    }
+    d.ctx = { storage: st, waitUntil: (p: Promise<unknown>) => void waits.push(p), id: { toString: () => id }, facets: {} };
+    d.env = env;
+    d.hasApps = () => true;
+    d.stopObjects = () => {};
+    void d.apps;
+    d.apps.stopObjects = async () => {};
+    dos.set(id, d);
+    return d;
+  };
+  for (const id of ["c1", "c2", "c3"]) await company(id).ensureInit?.();
+  const settle = async () => {
+    for (let i = 0; i < 10 && waits.length; i++) await Promise.all(waits.splice(0).map((p) => p.catch(() => {})));
+  };
+  const card = (user: string, usd: number, label: string) => {
+    db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, created_at, updated_at) VALUES (?, 1, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET auto_on = 1, payment_method_id = excluded.payment_method_id, card_label = excluded.card_label, recharge_failed_at = NULL`).run(user, "pm_" + user, label, at, at);
+    db.prepare(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES (?, ?, 'none') ON CONFLICT(user_id) DO UPDATE SET stripe_customer_id = excluded.stripe_customer_id`).run(user, "cus_" + user);
+    return usd ? creditPayment(DB, { userId: user, kind: "topup", cents: usd * 100, paymentIntent: "pi_" + crypto.randomUUID() }) : null;
+  };
+  const q = (sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
+  /** The company's apps used this much more (rows written: $1 a million) and its budget was looked at */
+  const use = async (id: string, usd: number) => {
+    const apps = company(id).apps;
+    // (in steps, as requests come: each looks at the budget first)
+    for (let left = usd; left > 1e-9; left -= 0.25) {
+      apps.usage.add("shop", { rows_written: Math.round(Math.min(left, 0.25) * 1e6) }, Date.now());
+      await apps.usageStatus(true);
+      await settle();
+    }
+    return apps.usageStatus(true);
+  };
+  const book = async (id: string) => {
+    const apps = company(id).apps;
+    await apps.wallet.book(Date.now(), (m: string, inc: number) => apps.usage.costOf(m, false, Date.now(), inc), 0, false);
+  };
+  const spent = (user: string, id = "c1") => Number(q(`SELECT COALESCE(-SUM(amount_micros), 0) AS n FROM wallet_ledger WHERE user_id = ? AND company_id = ? AND kind = 'spend'`, user, id)[0].n) / M;
+  const free = (user: string) => Number(q(`SELECT COALESCE(SUM(used_micros), 0) AS n FROM allowance_month WHERE user_id = ?`, user)[0]?.n) / M;
+
+  // --- Signed-in pages and connections ---
+  const cookies = new Map<string, string>();
+  const cookie = async (userId: string) => {
+    if (cookies.has(userId)) return cookies.get(userId)!;
+    const token = "sess_" + userId + "_" + crypto.randomUUID().replace(/-/g, "");
+    db.prepare(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId) VALUES (?, ?, ?, ?, ?, ?)`).run(crypto.randomUUID(), new Date(realNow() + 60 * DAY).toISOString(), token, new Date().toISOString(), new Date().toISOString(), userId);
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)))));
+    const c = `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
+    cookies.set(userId, c);
+    return c;
+  };
+  const raw = async (path: string, init: RequestInit = {}) => {
+    const req = new Request(path.startsWith("http") ? path : ORIGIN + path, { redirect: "manual", ...init });
+    req.headers.set("cf-connecting-ip", "203.0.113.9");
+    const res = await worker.fetch(req, env, { waitUntil: (p: Promise<unknown>) => waits.push(p), passThroughOnException: () => {} } as any);
+    await settle();
+    return res;
+  };
+  const get = async (user: string, path: string) => {
+    const res = await raw(path, { headers: { cookie: await cookie(user) } });
+    return { status: res.status, location: res.headers.get("location") || "", html: await res.text() };
+  };
+  const post = async (user: string | null, path: string, form: Record<string, string>, site = "same-origin") => {
+    const res = await raw(path, { method: "POST", headers: { ...(user ? { cookie: await cookie(user) } : {}), "sec-fetch-site": site, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(form).toString() });
+    return { status: res.status, location: res.headers.get("location") || "", html: await res.text() };
+  };
+  const tokens = new Map<string, string>();
+  const tool = async (user: string, name: string, args: Record<string, unknown> = {}) => {
+    if (!tokens.has(user)) {
+      const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
+      db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', 'Claude', ?)`).run("g_" + user, user, at);
+      db.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, 'cl', ?, ?, ?)`).run(createHash("sha256").update("mcp:" + token).digest("hex"), "g_" + user, ORIGIN + "/mcp", realNow() + 400 * DAY, realNow());
+      tokens.set(user, token);
+    }
+    const res = await raw("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.get(user)}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
+    });
+    const r = (await res.json()) as any;
+    assert.ok(r.result, JSON.stringify(r));
+    const text = r.result.content[0].text;
+    let data: any;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { text };
+    }
+    return { isError: !!r.result.isError, data, text };
+  };
+  const rightOf = (user: string) => q(`SELECT billing_right AS r FROM company_member WHERE company_id = 'c1' AND user_id = ?`, user)[0]?.r as string;
+  const give = (user: string) => post("olive", "/pay/c1", { op: "give", user });
+  const accept = (user: string, limit = "20", right = rightOf(user)) => post(user, "/pay/c1", { op: "accept", right, limit });
+  const restart = (id: string) => dos.delete(id);
+  const payer = async () => (await payerOf(env, "c1"))!;
+  return { db, DB, env, fail, down, company, restart, settle, card, q, use, book, spent, free, raw, get, post, tool, rightOf, give, accept, payer, at };
+}
+type World = Awaited<ReturnType<typeof world>>;
+async function fresh(o: { on?: boolean; migrated?: boolean } = {}): Promise<World> {
+  forgetPayerTables();
+  forgetPaidAccounts();
+  mails.length = 0;
+  topUps.length = 0;
+  declined = new Set();
+  mailDown = false;
+  const w = await world(o);
+  w.env.x = 1;
+  return w;
+}
+/** Olive and Pete have cards; Pete pays for Acme ($20 a month) */
+async function paying(limit = "20") {
+  const w = await fresh();
+  await w.card("olive", 50, "visa OWNERCARD");
+  await w.card("pete", 50, "visa PAYERCARD");
+  await w.give("pete");
+  assert.equal((await w.accept("pete", limit)).location, "/pay/c1?done=on");
+  mails.length = 0;
+  return w;
+}
+const near = (a: number, b: number, what: string, by = 0.011) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} is not ${b}`);
+const none = (text: string, words: string[], what: string) => {
+  for (const w of words) assert.ok(!text.includes(w), `${what} shows ${w}`);
+};
+
+// ---------- Off, and before the migration ----------
+
+for (const [name, o] of [["off", { on: false }], ["on, before migration 0122", { migrated: false }], ["off, before migration 0122", { on: false, migrated: false }]] as const) {
+  await test(`${name}: the owner pays as now; no page, no Team card, no tool field; the sweep does nothing`, async () => {
+    const w = await fresh(o);
+    await w.card("olive", 50, "visa OWNERCARD");
+    const s = await w.use("c1", 5);
+    assert.deepEqual([s.reached, s.stop], [false, null]);
+    await w.book("c1");
+    near(w.spent("olive"), 3, "above the free $2");
+    near(w.free("olive"), 2, "the free $2");
+    assert.equal((await w.get("pete", "/pay/c1")).status, 404);
+    assert.equal((await w.get("olive", "/pay/c1")).status, 404);
+    assert.equal((await w.post("olive", "/pay/c1", { op: "give", user: "pete" })).status, 404);
+    const page = await w.get("olive", "/dashboard/c1");
+    assert.equal(page.status, 200);
+    assert.ok(!page.html.includes("Let them pay"));
+    assert.deepEqual(await payerSweep(w.env), { ended: 0, paused: 0 });
+    const r = await w.tool("olive", "members", { action: "role", email: "pete@payer.example", billing: true, company: "acme" });
+    assert.equal(r.isError, true, r.text);
+    assert.equal((await w.tool("olive", "members", { company: "acme" })).data.paidBy, undefined);
+    assert.equal(about().length, 0);
+  });
+}
+await test("the members tool: the same text while off; on: a billing field; never for ChatGPT", () => {
+  const of = (...a: [boolean?, boolean?]) => accountTools(...a).find((t) => t.name === "members")!;
+  assert.deepEqual(of(false), of(false, false));
+  assert.ok(!JSON.stringify(of(false, false)).includes("billing true"));
+  assert.match(of(false, true).description!, /Nobody can accept for them, you neither/);
+  assert.ok((of(false, true).inputSchema as any).properties.billing);
+  assert.ok(!JSON.stringify(of(true, true)).includes("billing true"));
+});
+
+// ---------- The right ----------
+
+await test("the right: only the owner gives it, on the page or by their AI; an email with the page; it charges nobody and changes nobody's bill", async () => {
+  const w = await fresh();
+  await w.card("olive", 50, "visa OWNERCARD");
+  await w.card("pete", 50, "visa PAYERCARD");
+  // An admin, a member, a stranger: no
+  assert.equal((await w.post("mia", "/pay/c1", { op: "give", user: "mia" })).status, 403);
+  assert.equal((await w.post("zed", "/pay/c1", { op: "give", user: "zed" })).status, 404);
+  assert.equal((await w.post(null, "/pay/c1", { op: "give", user: "pete" })).status, 401);
+  assert.equal((await w.post("olive", "/pay/c1", { op: "give", user: "pete" }, "cross-site")).status, 403, "another site's form");
+  const mia = await w.tool("mia", "members", { action: "role", email: "pete@payer.example", billing: true, company: "acme" });
+  assert.match(mia.data.error, /Only the owner/);
+  assert.match((await w.tool("mia", "members", { action: "invite", email: "x@new.example", billing: true, company: "acme" })).data.error, /Only the owner/);
+  assert.ok(!w.rightOf("pete") && !w.rightOf("mia"));
+  // Someone who isn't in the team
+  await w.post("olive", "/pay/c1", { op: "give", user: "zed" });
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_member WHERE billing_right IS NOT NULL`)[0].n, 0);
+  assert.equal(mails.length, 0);
+  const page = await w.get("olive", "/dashboard/c1");
+  assert.match(page.html, /id="team"/);
+  assert.equal(page.html.split("Let them pay").length - 1, 2, "one button per person");
+  const g = await w.give("pete");
+  assert.equal(g.location, "/dashboard/c1#team");
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, "pete@payer.example");
+  assert.match(mails[0].text, /https:\/\/openpolsia\.com\/pay\/c1\b/);
+  assert.match(mails[0].text, /Nothing is charged before you accept/);
+  assert.match((await w.get("olive", "/dashboard/c1")).html, /may pay<form[^>]*>.*?Take back/);
+  assert.match((await w.get("pete", "/dashboard/c1")).html, /href="\/pay\/c1">Pay for it</);
+  assert.ok(!(await w.get("mia", "/dashboard/c1")).html.includes("/pay/c1"));
+  await w.use("c1", 3);
+  await w.book("c1");
+  assert.equal((await w.payer()).userId, "olive");
+  assert.equal(w.spent("pete") + w.free("pete"), 0);
+  near(w.spent("olive") + w.free("olive"), 3, "the owner paid");
+  // By the AI: the same, and taken back
+  const r = await w.tool("olive", "members", { action: "role", email: "mia@member.example", billing: true, company: "acme" });
+  assert.equal(r.isError, false, r.text);
+  assert.match(r.data.note, /You pay until they accept there themselves/);
+  assert.equal(mails.at(-1)!.to, "mia@member.example");
+  const list = await w.tool("olive", "members", { company: "acme" });
+  assert.equal(list.data.paidBy, "olive@owner.example");
+  assert.deepEqual([...list.data.billing].sort(), ["mia@member.example", "pete@payer.example"]);
+  assert.equal((await w.tool("olive", "members", { action: "role", email: "mia@member.example", billing: false, company: "acme" })).isError, false);
+  assert.equal(w.rightOf("mia"), null);
+  assert.equal(w.q(`SELECT role FROM company_member WHERE user_id = 'mia'`)[0].role, "admin", "the role as it was");
+  assert.match((await w.tool("olive", "members", { action: "role", email: "olive@owner.example", billing: true, company: "acme" })).data.error, /owner/);
+});
+
+// ---------- Accepting ----------
+
+await test("accepting: only the person themselves, signed in, on this site, with the right and a card that charges by itself", async () => {
+  const w = await fresh();
+  await w.card("olive", 50, "visa OWNERCARD");
+  const out = await w.raw("/pay/c1");
+  assert.equal(out.status, 302);
+  assert.match(out.headers.get("location")!, /next=%2Fpay%2Fc1/);
+  assert.equal((await w.get("zed", "/pay/c1")).status, 404);
+  assert.equal((await w.get("zed", "/pay/nothing")).status, 404);
+  const no = await w.get("pete", "/pay/c1");
+  assert.equal(no.status, 403);
+  await w.give("pete");
+  // The card first: Stripe's page, the card saved, back here
+  const first = await w.get("pete", "/pay/c1");
+  assert.equal(first.status, 200);
+  assert.match(first.html, /1\. Your card/);
+  assert.ok(!first.html.includes('value="accept"'));
+  assert.equal((await w.accept("pete")).location, "/pay/c1?problem=card");
+  const pay = await w.post("pete", "/pay/c1", { op: "card", amount: "10" });
+  assert.match(pay.location, /^https:\/\/checkout\.stripe\.com\//);
+  assert.deepEqual([topUps[0].userId, topUps[0].saveCard, topUps[0].returnUrl, topUps[0].cents], ["pete", true, "https://openpolsia.com/pay/c1", 1000]);
+  const wait = await w.get("pete", "/pay/c1?wallet=topped-up");
+  assert.match(wait.html, /http-equiv="refresh"/);
+  await w.card("pete", 10, "visa PAYERCARD");
+  // A card without auto-recharge: one click
+  w.db.exec(`UPDATE wallet SET auto_on = 0 WHERE user_id = 'pete'`);
+  assert.match((await w.get("pete", "/pay/c1")).html, /value="auto"/);
+  assert.equal((await w.accept("pete")).location, "/pay/c1?problem=card");
+  await w.post("pete", "/pay/c1", { op: "auto" });
+  const ready = await w.get("pete", "/pay/c1");
+  assert.match(ready.html, /I'll pay for Acme/);
+  assert.match(ready.html, new RegExp(`name="right" value="${w.rightOf("pete")}"`));
+  // Not by another: the owner, an admin without the right, with Pete's right id, another site, nobody signed in
+  const right = w.rightOf("pete");
+  await w.post("olive", "/pay/c1", { op: "accept", right, limit: "20", user: "pete" });
+  await w.accept("mia", "20", right);
+  assert.equal((await w.post("pete", "/pay/c1", { op: "accept", right, limit: "20" }, "cross-site")).status, 403);
+  assert.equal((await w.post(null, "/pay/c1", { op: "accept", right, limit: "20" })).status, 401);
+  assert.equal((await w.get("pete", `/pay/c1?op=accept&right=${right}&limit=20`)).status, 200, "a link only shows the page");
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer`)[0].n, 0);
+  for (const bad of ["", "0", "0.5", "-5", "abc", "100000"]) assert.equal((await w.accept("pete", bad)).location, "/pay/c1?problem=limit", bad);
+  assert.equal((await w.accept("pete", "25", "made-up")).location, "/pay/c1?problem=right");
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer`)[0].n, 0);
+  mails.length = 0;
+  assert.equal((await w.accept("pete", "25")).location, "/pay/c1?done=on");
+  const row = w.q(`SELECT * FROM company_payer`)[0];
+  assert.deepEqual([row.user_id, row.owner_id, row.limit_cents, row.ended_at], ["pete", "olive", 2500, null]);
+  assert.ok(row.told_at, "the company knows");
+  assert.match(row.accepted_text, /Not domains, phone numbers, ads/);
+  assert.equal((await w.payer()).userId, "pete");
+  assert.deepEqual(mails.map((m) => m.to).sort(), ["olive@owner.example", "pete@payer.example"]);
+  await w.accept("pete", "900");
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer`)[0].n, 1, "clicked twice: once");
+  assert.equal((await w.payer()).limitCents, 2500);
+});
+
+await test("no other way in: acceptPayer is called by the page only, and no tool names it", () => {
+  const files = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
+  const calls = files.filter((f) => /\bacceptPayer\(/.test(readFileSync(join(ROOT, "src", f), "utf8")));
+  assert.deepEqual(calls.sort(), ["capabilities/payments/payer-routes.ts", "capabilities/payments/payer.ts"]);
+});
+
+await test("the right taken back (and given again) while the page is open: the old page's click charges nobody", async () => {
+  const w = await fresh();
+  await w.card("pete", 50, "visa PAYERCARD");
+  await w.give("pete");
+  const old = w.rightOf("pete");
+  await w.post("olive", "/pay/c1", { op: "take", user: "pete" });
+  assert.equal((await w.accept("pete", "20", old)).status, 403);
+  await w.give("pete");
+  assert.notEqual(w.rightOf("pete"), old);
+  assert.equal((await w.accept("pete", "20", old)).location, "/pay/c1?problem=right");
+  assert.equal((await w.payer()).userId, "olive");
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer`)[0].n, 0);
+});
+
+await test("two accept at once: one of them pays, the other is told; the team's list says who", async () => {
+  const w = await fresh();
+  await w.card("pete", 50, "visa PAYERCARD");
+  await w.card("mia", 50, "visa MIACARD");
+  await w.give("pete");
+  await w.give("mia");
+  const of = (id: string, email: string) => acceptPayer(w.env, { companyId: "c1", user: { id, email }, rightId: w.rightOf(id), limitCents: 2000 });
+  const r = await Promise.all([of("pete", "pete@payer.example"), of("mia", "mia@member.example")]);
+  assert.deepEqual([...r].sort(), ["ok", "taken"]);
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer WHERE ended_at IS NULL`)[0].n, 1);
+  const who = r[0] === "ok" ? "pete" : "mia";
+  const other = who === "pete" ? "mia" : "pete";
+  assert.equal((await w.payer()).userId, who);
+  assert.equal((await w.accept(other)).location, "/pay/c1?problem=taken");
+  const page = await w.get(other, "/pay/c1");
+  assert.match(page.html, /Someone else in the team pays/);
+  none(page.html, ["PAYERCARD", "MIACARD"], "the other's page");
+  assert.match((await w.tool("mia", "members", { company: "acme" })).data.paidBy, new RegExp("^" + who));
+});
+
+// ---------- The money ----------
+
+await test("the switch in the middle of a month: what was used before is the owner's, from then on the payer's; nothing twice, to nobody or backwards", async () => {
+  const w = await fresh();
+  await w.card("olive", 50, "visa OWNERCARD");
+  await w.card("pete", 50, "visa PAYERCARD");
+  await w.use("c1", 7); // $2 free, $5 of the wallet, not booked yet
+  await w.give("pete");
+  await w.accept("pete", "20");
+  near(w.spent("olive"), 5, "booked to the owner when Pete took over");
+  assert.equal(w.spent("pete"), 0, "nothing backwards");
+  assert.equal((await walletNumbers(w.DB, "olive")).reserved, 0, "the owner's hold is back");
+  const s = await w.use("c1", 6);
+  assert.equal(s.reached, false);
+  await w.book("c1");
+  near(w.free("pete"), 2, "Pete's own free $2 first");
+  near(w.spent("pete"), 4, "then his wallet");
+  near(w.spent("olive"), 5, "the owner no more");
+  near(w.spent("olive") + w.free("olive") + w.spent("pete") + w.free("pete"), 13, "all of it, once");
+  // A restart, the hourly mirror and more bookings change nothing
+  w.restart("c1");
+  for (let i = 0; i < 3; i++) {
+    await w.company("c1").appPayerChanged();
+    await w.book("c1");
+  }
+  near(w.spent("olive") + w.spent("pete"), 9, "still once");
+  assert.equal((await w.company("c1").apps.usageStatus(true)).reached, false);
+});
+
+await test("back and forth in one month: each pays their own part; what the payer spent before counts against their limit", async () => {
+  const w = await paying("5");
+  await w.use("c1", 6); // $2 free, $4
+  await w.post("pete", "/pay/c1", { op: "stop" });
+  near(w.spent("pete"), 4, "Pete's part");
+  await w.use("c1", 5); // Olive: $2 free, $3
+  await w.accept("pete", "5");
+  near(w.spent("olive"), 3, "Olive's part");
+  const s = await w.use("c1", 3); // Pete has $1 of his $5 left
+  assert.deepEqual([s.reached, s.stop], [true, "cap"]);
+  await w.book("c1");
+  near(w.spent("pete"), 5, "never above his limit");
+  near(w.spent("olive"), 3, "Olive as before");
+});
+
+await test("a reached limit is no failure: the apps wait, the payer stays; raising it goes on at once; the owner's own limit stays apart", async () => {
+  const w = await paying("3");
+  const s = await w.use("c1", 8);
+  assert.deepEqual([s.reached, s.stop], [true, "cap"]);
+  await payerSweep(w.env);
+  assert.equal((await w.payer()).userId, "pete");
+  const owner = mails.filter((m) => m.to === "olive@owner.example").at(-1)!;
+  const payer = mails.filter((m) => m.to === "pete@payer.example").at(-1)!;
+  assert.match(owner.subject, /paused/);
+  assert.match(owner.text, /pete@payer\.example pays for it and knows/);
+  none(owner.text, ["limit", "wallet", "credit"], "the owner's email");
+  assert.match(payer.text, /Your limit for it is reached \(\$3\.00 a month\)\. *\n\nRaise it: https:\/\/openpolsia\.com\/pay\/c1/);
+  assert.equal((await w.post("pete", "/pay/c1", { op: "limit", limit: "30" })).location, "/pay/c1?done=limit");
+  assert.equal((await w.company("c1").apps.usageStatus()).reached, false);
+  assert.equal((await w.post("mia", "/pay/c1", { op: "limit", limit: "900" })).status, 403);
+  assert.equal((await w.payer()).limitCents, 3000);
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM wallet_company WHERE company_id = 'c1'`)[0].n, 0, "the owner's limit untouched");
+});
+
+await test("the switch cut off halfway (D1 fails after the booking; the company unreachable): tried again, all of it once", async () => {
+  const w = await fresh();
+  await w.card("olive", 50, "visa OWNERCARD");
+  await w.card("pete", 50, "visa PAYERCARD");
+  await w.use("c1", 7);
+  await w.give("pete");
+  w.fail.when = /SET user_id = \?4, held_micros = booked_micros/;
+  await w.accept("pete", "20");
+  near(w.spent("olive"), 5, "booked before it failed");
+  assert.equal(w.q(`SELECT user_id FROM wallet_month WHERE company_id = 'c1'`)[0].user_id, "olive");
+  w.fail.when = null;
+  await w.use("c1", 4);
+  await w.book("c1");
+  near(w.spent("olive"), 5, "the owner once", 0.3);
+  near(w.spent("olive") + w.free("olive") + w.spent("pete") + w.free("pete"), 11, "all of it once");
+  // The company couldn't be told: the sweep does
+  const x = await fresh();
+  await x.card("olive", 50, "visa OWNERCARD");
+  await x.card("pete", 50, "visa PAYERCARD");
+  await x.use("c1", 4);
+  await x.give("pete");
+  x.down.add("c1");
+  assert.equal((await x.accept("pete", "20")).location, "/pay/c1?done=on");
+  assert.equal(x.q(`SELECT told_at FROM company_payer`)[0].told_at, null);
+  x.down.clear();
+  await payerSweep(x.env);
+  assert.ok(x.q(`SELECT told_at FROM company_payer`)[0].told_at);
+  near(x.spent("olive"), 2, "the owner's part");
+  await x.use("c1", 3);
+  await x.book("c1");
+  near(x.spent("pete") + x.free("pete"), 3, "Pete's part");
+});
+
+await test("a booking that fails halfway and runs again, and two at once: booked once", async () => {
+  const w = await paying();
+  await w.use("c1", 6);
+  w.fail.when = /SET booked_micros/;
+  await w.book("c1");
+  assert.equal(w.spent("pete"), 0, "the batch is all or nothing");
+  w.fail.when = null;
+  await Promise.all([w.book("c1"), w.book("c1")]);
+  await w.book("c1");
+  near(w.spent("pete"), 4, "once");
+});
+
+await test("at a month's end: last month is closed on whoever paid then, the new month on who pays now", async () => {
+  const w = await fresh();
+  await w.card("olive", 50, "visa OWNERCARD");
+  await w.card("pete", 50, "visa PAYERCARD");
+  const n = new Date(realNow());
+  const first = Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1);
+  shift = first - 6 * 3600_000 - realNow();
+  await w.use("c1", 7);
+  const month = monthOf(Date.now());
+  // Pete accepts in the first minutes of the next month, before last month was booked
+  shift = first + 10 * 60_000 - realNow();
+  await w.give("pete");
+  await w.accept("pete", "20");
+  await w.use("c1", 5);
+  await w.book("c1");
+  shift = first + 8 * DAY - realNow();
+  await w.use("c1", 1);
+  await w.book("c1");
+  const rows = w.q(`SELECT month, user_id, closed FROM wallet_month WHERE company_id = 'c1' ORDER BY month`);
+  assert.deepEqual(rows.map((r) => [r.month === month, r.user_id]), [[true, "olive"], [false, "pete"]]);
+  near(w.spent("olive"), 5, "last month the owner's");
+  near(w.spent("pete"), 4, "this month Pete's, above his free $2");
+});
+
+await test("a payer with companies of their own: one wallet and one free amount for all, each company its own limit", async () => {
+  const w = await paying("4");
+  await w.use("c3", 5); // Pete's own company: $2 free, $3
+  const s = await w.use("c1", 5); // nothing free left: $4 and then his limit
+  assert.deepEqual([s.reached, s.stop], [true, "cap"]);
+  await w.book("c1");
+  await w.book("c3");
+  near(w.free("pete"), 2, "the free $2 once");
+  near(w.spent("pete", "c3"), 3, "his own company");
+  near(w.spent("pete", "c1"), 4, "Acme up to his limit");
+  assert.equal((await w.company("c3").apps.usageStatus(true)).reached, false, "his own company goes on");
+  assert.equal(w.spent("olive") + w.free("olive"), 0);
+});
+
+// ---------- It ends ----------
+
+await test("the payer stops: 7 days on the owner's wallet up to the owner's limit, both emailed; then paused, one email; the owner pays: at once on", async () => {
+  const w = await paying();
+  w.db.exec(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c1', 'olive', 300, '${w.at}')`);
+  await w.use("c1", 4);
+  assert.equal((await w.post("pete", "/pay/c1", { op: "stop" })).status, 200);
+  assert.deepEqual(about().map((m) => m.to).sort(), ["olive@owner.example", "pete@payer.example"]);
+  const p = await w.payer();
+  assert.equal(p.userId, "olive");
+  assert.equal(p.grace!.paused, false);
+  assert.ok(Math.abs(Date.parse(p.grace!.endsAt) - Date.now() - 7 * DAY) < 60_000);
+  near(w.spent("pete"), 2, "Pete's part");
+  let s = await w.use("c1", 3);
+  assert.equal(s.reached, false, "it runs");
+  s = await w.use("c1", 4);
+  assert.deepEqual([s.reached, s.stop], [true, "cap"], "the owner's $3 limit");
+  await w.book("c1");
+  near(w.spent("olive"), 3, "up to it");
+  near(w.spent("pete"), 2, "Pete no more");
+  assert.match((await w.get("olive", "/dashboard/c1")).html, /On your wallet until/);
+  // The days are over
+  w.db.exec(`UPDATE wallet_company SET cap_cents = 5000 WHERE company_id = 'c1'`);
+  shift = 7 * DAY + 60_000;
+  mails.length = 0;
+  assert.deepEqual((await payerSweep(w.env)).paused, 1);
+  assert.deepEqual((await payerSweep(w.env)).paused, 0, "said once");
+  assert.equal(mails.filter((m) => /nobody pays/.test(m.subject)).length, 1);
+  assert.equal((await w.payer()).grace!.paused, true);
+  const before = w.spent("olive");
+  s = await w.use("c1", 4);
+  assert.equal(s.reached, true, "paused");
+  assert.match((await w.tool("olive", "members", { company: "acme" })).data.nobodyAccepted, /^Paused/);
+  assert.equal((await w.post("olive", "/pay/c1", { op: "own" })).location, "/dashboard/c1#team");
+  assert.equal((await w.payer()).grace, null);
+  s = await w.use("c1", 1);
+  assert.equal(s.reached, false, "on again");
+  assert.ok(w.spent("olive") >= before);
+  assert.equal(w.spent("pete"), 2 + 0, "Pete never again");
+});
+
+await test("the owner takes over at once: no days, no pause; the right stays until taken back", async () => {
+  const w = await paying();
+  await w.use("c1", 4);
+  await w.post("olive", "/pay/c1", { op: "own" });
+  assert.deepEqual([(await w.payer()).userId, (await w.payer()).grace], ["olive", null]);
+  assert.match(about().find((m) => m.to === "pete@payer.example")!.text, /you no longer do/);
+  assert.ok(w.rightOf("pete"));
+  shift = 30 * DAY;
+  assert.equal((await payerSweep(w.env)).paused, 0);
+  // Without a card: on to adding one
+  const x = await fresh();
+  await x.card("pete", 50, "visa PAYERCARD");
+  await x.give("pete");
+  await x.accept("pete");
+  assert.equal((await x.post("olive", "/pay/c1", { op: "own" })).location, "/billing");
+});
+
+await test("a payer who comes back in the days, or after the pause: accepts again, from then on", async () => {
+  const w = await paying();
+  await w.post("pete", "/pay/c1", { op: "stop" });
+  await w.use("c1", 4);
+  assert.equal((await w.accept("pete", "10")).location, "/pay/c1?done=on");
+  assert.equal((await w.payer()).grace, null);
+  near(w.spent("olive") + w.free("olive"), 4, "the days were the owner's");
+  await w.post("pete", "/pay/c1", { op: "stop" });
+  shift = 8 * DAY;
+  await payerSweep(w.env);
+  assert.equal((await w.payer()).grace!.paused, true);
+  assert.equal((await w.accept("pete", "10")).location, "/pay/c1?done=on");
+  assert.equal((await w.use("c1", 2)).reached, false);
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer`)[0].n, 3);
+});
+
+await test("the right taken back, leaving, being removed: it ends at once; invited again they pay nothing until they accept again", async () => {
+  for (const how of ["right", "remove", "leave"] as const) {
+    const w = await paying();
+    await w.use("c1", 4);
+    if (how === "right") await w.post("olive", "/pay/c1", { op: "take", user: "pete" });
+    else if (how === "remove") assert.equal((await w.tool("olive", "members", { action: "remove", email: "pete@payer.example", company: "acme" })).isError, false);
+    else assert.equal((await w.tool("pete", "members", { action: "remove", email: "pete@payer.example", company: "acme" })).isError, false);
+    assert.equal((await w.payer()).userId, "olive", how);
+    assert.ok((await w.payer()).grace, how);
+    assert.equal(w.q(`SELECT end_reason AS r FROM company_payer`)[0].r, how === "right" ? "right" : "left");
+    assert.ok(mails.some((m) => m.to === "olive@owner.example") && mails.some((m) => m.to === "pete@payer.example"), how);
+    near(w.spent("pete"), 2, how);
+    if (how === "right") continue;
+    assert.equal((await w.get("pete", "/pay/c1")).status, 404);
+    w.db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'pete', 'member', ?)`).run(w.at);
+    assert.equal((await w.payer()).userId, "olive", "back in the team: not the payer");
+    assert.equal((await w.get("pete", "/pay/c1")).status, 403, "nor may they");
+    await w.give("pete");
+    assert.equal((await w.payer()).userId, "olive");
+    await w.use("c1", 1);
+    await w.book("c1");
+    near(w.spent("pete"), 2, "nothing more");
+  }
+});
+
+await test("a declined card: ended, the owner's 7 days, both told what they need to know; nobody is asked twice", async () => {
+  const w = await paying("100");
+  w.db.exec(`UPDATE wallet_ledger SET amount_micros = 6000000 WHERE user_id = 'pete' AND kind = 'topup'`);
+  declined.add("pete");
+  await w.use("c1", 6);
+  const row = w.q(`SELECT end_reason AS r, ended_at FROM company_payer`)[0];
+  assert.equal(row.r, "failed");
+  assert.equal((await w.payer()).userId, "olive");
+  assert.ok((await w.payer()).grace);
+  assert.equal((await w.use("c1", 3)).reached, false, "it keeps running");
+  await w.book("c1");
+  near(w.spent("olive") + w.free("olive") + w.spent("pete") + w.free("pete"), 9, "all of it once");
+  assert.ok(w.spent("pete") <= 6, "never more than he had");
+  const owner = about().filter((m) => m.to === "olive@owner.example");
+  assert.equal(owner.length, 1, JSON.stringify(mails.map((m) => [m.to, m.subject])));
+  assert.match(owner[0].text, /a payment didn't go through/);
+  none(owner[0].text, [...PAYER_SECRETS, "declined"], "the owner's email");
+  assert.equal((await w.accept("pete")).location, "/pay/c1?problem=card", "not with that card");
+  await payerSweep(w.env);
+  assert.equal(about().filter((m) => m.to === "olive@owner.example").length, 1);
+  // The owner's card fails too in those days: the apps stop, nobody else is charged
+  w.db.exec(`UPDATE wallet_ledger SET amount_micros = 8000000 WHERE user_id = 'olive' AND kind = 'topup'`);
+  declined.add("olive");
+  const before = w.spent("pete");
+  const s = await w.use("c1", 10);
+  assert.equal(s.reached, true);
+  await w.book("c1");
+  assert.equal(w.spent("pete"), before);
+  assert.ok((await walletNumbers(w.DB, "olive")).balance >= 0);
+});
+
+await test("the wallet empty and auto-recharge turned off: ended by the sweep or the draw; with it on and at its own monthly most: a limit, not ended", async () => {
+  const w = await paying("100");
+  w.db.exec(`UPDATE wallet SET auto_on = 0 WHERE user_id = 'pete'`);
+  assert.equal((await payerSweep(w.env)).ended, 1);
+  assert.equal(w.q(`SELECT end_reason AS r FROM company_payer`)[0].r, "failed");
+  const x = await paying("100");
+  x.db.exec(`UPDATE wallet_ledger SET amount_micros = 3000000 WHERE user_id = 'pete' AND kind = 'topup'; UPDATE wallet SET auto_month_max_cents = 1000 WHERE user_id = 'pete'`);
+  const s = await x.use("c1", 8);
+  assert.deepEqual([s.reached, s.stop], [true, "empty"]);
+  await payerSweep(x.env);
+  assert.equal((await x.payer()).userId, "pete");
+});
+
+await test("an owner without a card: the company gets what a card opens while someone pays, and for the 7 days; then not", async () => {
+  const w = await fresh();
+  await w.card("pete", 50, "visa PAYERCARD");
+  await w.give("pete");
+  assert.equal(await w.company("c1").isTrialOrPaid(), false);
+  assert.equal(await isPaidCompany(w.DB, "c1"), false);
+  await w.accept("pete");
+  forgetPaidAccounts();
+  assert.equal(await w.company("c1").isTrialOrPaid(), true);
+  assert.equal(await isPaidCompany(w.DB, "c1"), true);
+  assert.equal((await w.use("c1", 5)).reached, false);
+  mails.length = 0;
+  await w.post("pete", "/pay/c1", { op: "stop" });
+  assert.match(mails.find((m) => m.to === "olive@owner.example")!.text, /You have no card with auto-recharge yet/);
+  assert.equal(await w.company("c1").isTrialOrPaid(), true);
+  const s = await w.use("c1", 4); // Olive's free $2, no wallet
+  assert.equal(s.reached, true);
+  await w.book("c1");
+  assert.equal(w.spent("olive"), 0);
+  near(w.spent("pete"), 3, "Pete's part");
+  w.db.exec(`UPDATE company_payer_grace SET ends_at = '2020-01-01T00:00:00.000Z'`);
+  assert.equal(await w.company("c1").isTrialOrPaid(), false);
+});
+
+await test("handed to a new owner: the payer and the right end; a payer who becomes the owner pays as one", async () => {
+  for (const to of ["mia", "pete"]) {
+    const w = await paying();
+    await w.card("mia", 50, "visa MIACARD");
+    await w.use("c1", 4);
+    w.db.prepare(`UPDATE "company" SET user_id = ? WHERE id = 'c1'`).run(to);
+    w.db.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = ?`).run(to);
+    w.db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'olive', 'member', ?)`).run(w.at);
+    assert.equal((await w.payer()).userId, to, "at once");
+    await afterTransfer(w.env, "c1", "olive", to).catch(() => {});
+    await payerSweep(w.env);
+    assert.equal(w.q(`SELECT end_reason AS r FROM company_payer`)[0].r, "handover");
+    assert.equal((await w.payer()).grace, null);
+    near(w.spent("pete"), 2, "Pete's part until then");
+    await w.use("c1", 2);
+    await w.book("c1");
+    assert.equal(w.spent("olive"), 0, "the old owner nothing");
+    if (to === "mia") near(w.spent("pete"), 2, "Pete nothing more");
+  }
+});
+
+await test("the company deleted: its use booked to the payer, who hears it; nothing open left", async () => {
+  const w = await paying();
+  await w.use("c1", 5);
+  await deleteCompanyEverything(w.env, () => {}, { id: "c1" } as any, "olive").catch((e) => console.log("  (deletion: " + String(e).slice(0, 100) + ")"));
+  near(w.spent("pete"), 3, "Pete's part");
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer WHERE ended_at IS NULL`)[0].n, 0);
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer_grace`)[0].n, 0);
+  assert.match(mails.filter((m) => m.to === "pete@payer.example").at(-1)!.text, /Acme was deleted/);
+  assert.equal((await walletNumbers(w.DB, "pete")).reserved, 0, "his hold is back");
+});
+
+await test("the payer deletes their account: booked, the owner's 7 days, their name gone", async () => {
+  const w = await paying();
+  await w.use("c1", 4);
+  const r: any = await deleteAccount(w.env, "pete", () => {});
+  assert.equal(r.ok, true, JSON.stringify(r));
+  near(w.spent("pete"), 2, "his part");
+  assert.equal((await w.payer()).userId, "olive");
+  assert.ok((await w.payer()).grace);
+  assert.match(about().find((m) => m.to === "olive@owner.example")!.text, /closed their account/);
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_payer WHERE user_id = 'pete'`)[0].n, 0);
+});
+
+await test("switched off while someone pays: the owner pays again at once; the sweep tells both and settles the month", async () => {
+  const w = await paying();
+  await w.use("c1", 4);
+  w.env.TEAM_PAYER = "";
+  assert.equal((await w.payer()).userId, "olive");
+  assert.equal((await payerSweep(w.env)).ended, 1);
+  near(w.spent("pete"), 2, "Pete's part");
+  await w.use("c1", 4);
+  await w.book("c1");
+  near(w.spent("pete"), 2, "no more");
+  near(w.spent("olive") + w.free("olive"), 4, "the owner's");
+  assert.equal(about().length, 2);
+});
+
+await test("emails that don't go out are sent later, once", async () => {
+  const w = await paying();
+  mailDown = true;
+  await w.post("pete", "/pay/c1", { op: "stop" });
+  assert.equal(mails.length, 0);
+  mailDown = false;
+  await payerSweep(w.env);
+  await payerSweep(w.env);
+  assert.equal(mails.length, 2);
+});
+
+// ---------- Invited, signs up, pays ----------
+
+await test("someone new: invited to pay by the owner's AI, joins, adds a card, accepts; without dead ends", async () => {
+  const w = await fresh();
+  await w.card("olive", 50, "visa OWNERCARD");
+  const r = await w.tool("olive", "members", { action: "invite", email: "nora@new.example", billing: true, company: "acme" });
+  assert.equal(r.isError, false, r.text);
+  const path = new URL(r.data.url).pathname;
+  assert.match((await w.get("nora", path)).html, /You may pay for it: you decide that on the next page/);
+  const join1 = await w.post("nora", path, {});
+  assert.equal(join1.status, 303, join1.html.slice(0, 300));
+  assert.equal(join1.location, "/pay/c1?joined=1");
+  const page = await w.get("nora", join1.location);
+  assert.match(page.html, /You're in Acme/);
+  assert.match(page.html, /1\. Your card/);
+  assert.match((await w.post("nora", "/pay/c1", { op: "card", amount: "10" })).location, /checkout\.stripe/);
+  await w.card("nora", 10, "visa NORACARD");
+  assert.equal((await w.accept("nora", "15")).location, "/pay/c1?done=on");
+  assert.equal((await w.payer()).userId, "nora");
+  // An invite without it: in the team, no right
+  const x = await fresh();
+  assert.equal((await x.tool("olive", "members", { action: "invite", role: "owner", email: "nora@new.example", billing: true, company: "acme" })).isError, true);
+  const y = await x.tool("olive", "members", { action: "invite", email: "nora@new.example", company: "acme" });
+  const j = await x.post("nora", new URL(y.data.url).pathname, {});
+  assert.ok(!j.location.startsWith("/pay/"));
+  assert.equal(x.rightOf("nora"), null);
+});
+
+// ---------- Who sees what ----------
+
+await test("nothing of the payer's money in what the owner sees, nothing of the owner's in what the payer sees", async () => {
+  const w = await paying();
+  await w.use("c3", 4);
+  await w.use("c2", 3);
+  await w.use("c1", 5);
+  for (const id of ["c1", "c2", "c3"]) {
+    await w.book(id);
+    await w.company(id).apps.mirrorUsageNow(true);
+  }
+  const balance = (await walletNumbers(w.DB, "pete")).balance / M;
+  const owner: Record<string, string> = {
+    company: (await w.get("olive", "/dashboard/c1")).html,
+    dashboard: (await w.get("olive", "/dashboard")).html,
+    billing: (await w.get("olive", "/billing")).html,
+    one: (await w.get("olive", "/billing?company=acme")).html,
+    csv: (await w.get("olive", "/billing?csv=1")).html,
+    members: (await w.tool("olive", "members", { company: "acme" })).text,
+    wallet: (await w.tool("olive", "wallet", {})).text,
+    whoami: (await w.tool("olive", "whoami", { company: "acme" })).text,
+    export: JSON.stringify(await buildExport(w.env, "olive"))
+  };
+  for (const [k, v] of Object.entries(owner)) none(v, [...PAYER_SECRETS, `$${balance.toFixed(2)}`, "pm_pete", "cus_pete"], `the owner's ${k}`);
+  assert.match(owner.company, /pete@payer\.example/);
+  assert.match(owner.billing, /pete@payer\.example pays/);
+  assert.deepEqual(JSON.parse(owner.wallet).companies.find((c: any) => c.company === "acme"), { company: "acme", paidBy: "pete@payer.example", usedUsd: 5 });
+  assert.equal(JSON.parse(owner.members).paidBy, "pete@payer.example");
+  const ex = JSON.parse(owner.export);
+  const acme = ex.companies.find((c: any) => c.company.id === "c1");
+  assert.equal(acme.payers.length, 1);
+  assert.ok(acme.walletMonths.every((m: any) => m.user_id === null));
+  assert.equal(ex.paidForOthers, undefined);
+
+  const payer: Record<string, string> = {
+    pay: (await w.get("pete", "/pay/c1")).html,
+    company: (await w.get("pete", "/dashboard/c1")).html,
+    billing: (await w.get("pete", "/billing")).html,
+    csv: (await w.get("pete", "/billing?csv=1")).html,
+    wallet: (await w.tool("pete", "wallet", {})).text,
+    members: (await w.tool("pete", "members", { company: "acme" })).text,
+    export: JSON.stringify(await buildExport(w.env, "pete"))
+  };
+  for (const [k, v] of Object.entries(payer)) none(v, [...OWNER_SECRETS, "pm_olive", "cus_olive"], `the payer's ${k}`);
+  assert.match(payer.pay, /You pay for Acme/);
+  assert.match(payer.pay, /\$3\.00|\$5\.00/);
+  assert.match(payer.billing, /href="\/pay\/c1">Acme<\/a> <small>you pay/);
+  assert.equal(JSON.parse(payer.wallet).paysFor[0].company, "acme");
+  assert.equal((await w.get("pete", "/billing?company=acme")).status, 404, "the owner's page of the company");
+  assert.equal(JSON.parse(payer.export).paidForOthers.length, 1);
+  // Another in the team, and someone outside
+  const mia = (await w.get("mia", "/pay/c1")).html + (await w.get("mia", "/dashboard/c1")).html + (await w.tool("mia", "members", { company: "acme" })).text;
+  none(mia, [...PAYER_SECRETS, ...OWNER_SECRETS], "a member's pages");
+  const zed = (await w.get("zed", "/pay/c1")).html;
+  none(zed, ["Acme", "olive@", "pete@"], "a stranger's page");
+  for (const m of mails) none(m.subject + m.text, m.to === "olive@owner.example" ? PAYER_SECRETS : m.to === "pete@payer.example" ? OWNER_SECRETS : [], `the email to ${m.to}`);
+});
+
+await test("what stays the owner's, and the recharge that fails for the owner, leave the payer alone", async () => {
+  const w = await paying();
+  await rechargeFailed(w.env, "olive", "rc_x", "card_declined");
+  assert.equal((await w.payer()).userId, "pete");
+  assert.equal((await w.use("c1", 4)).reached, false, "Pete pays: the owner's card doesn't matter");
+  await w.book("c1");
+  near(w.spent("pete"), 2, "Pete's");
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

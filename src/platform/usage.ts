@@ -566,6 +566,12 @@ export class CompanyUsage {
   noteAllowanceEmpty(month: string) {
     this.setSetting("allowance_empty", month);
   }
+  /** Someone else pays from here on (wallet.ts settle): their allowance is
+   *  asked, and the month's budget emails may go out again (to them). */
+  startedOver(month: string) {
+    this.setSetting("allowance_empty", "");
+    this.sql.exec("DELETE FROM usage_alert WHERE month = ? AND (kind = 'warn' OR kind LIKE 'reached%')", month);
+  }
   /** The plan's included amount for this company (USD) */
   defaultOf(tier: Tier): number {
     return tier === "paid" ? this.paidIncluded : USAGE_CAPS.free;

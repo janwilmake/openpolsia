@@ -804,9 +804,9 @@ await test(`seats: ${MEMBERS_MAX} people besides the owner on a free account, op
 await test(`seats: the tool says ${MEMBERS_MAX} free and ${MEMBERS_MAX_PAID} paid; to ChatGPT without paying`, () => {
   assert.equal(MEMBERS_MAX_PAID, MEMBERS_MAX * 10, "paidCeiling: ten times the free limit");
   assert.ok(MEMBERS_TOOL.description.includes(`up to ${MEMBERS_MAX} people besides the owner, ${MEMBERS_MAX_PAID} once the owner has paid`));
-  const forChatGpt = accountTools(true, true).find((t) => t.name === "members")!.description;
+  const forChatGpt = accountTools(true).find((t) => t.name === "members")!.description;
   assert.ok(!forChatGpt.includes(MEMBERS_SEATS_TEXT) && !/paid|paying|wallet top-up/i.test(forChatGpt.match(/Seats are free[^.]*\./)![0]), forChatGpt);
-  assert.equal(accountTools(false, true).find((t) => t.name === "members")!.description, MEMBERS_TOOL.description);
+  assert.equal(accountTools().find((t) => t.name === "members")!.description, MEMBERS_TOOL.description);
 });
 
 await test(`seats: a paid owner's company gets ${MEMBERS_MAX_PAID} (a ceiling); back on free nobody is removed, only new invites and joins wait`, async () => {

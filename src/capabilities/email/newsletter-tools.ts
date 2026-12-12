@@ -3,6 +3,7 @@
 // list by itself: it sends a test to the founder, makes a card that only an
 // approval sends (cards.ts founder-only actions), or stops a send.
 import { pausedRefusal } from "../payments/billing-cycle";
+import { payerOf } from "../payments/payer-of";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { createCard } from "../../platform/cards";
@@ -59,8 +60,10 @@ export function newsletterTools(ctx: ToolContext) {
         }
         if (test) return l.test(id);
         // Pricing v3 (billing-cycle.ts): bulk sending pauses after a declined card's grace or past the monthly limit
-        const owner = ctx.mcp?.ownerId || ctx.mcp?.userId;
-        const paused = ctx.env && owner ? await pausedRefusal(ctx.env, owner) : null;
+        // (whoever pays for the company's use: payer-of.ts)
+        const who = ctx.env ? await payerOf(ctx.env, ctx.companyId) : null;
+        if (who?.grace?.paused) return { error: "Paused: nobody pays for this company now. Its owner, or someone in the team they let pay, does so in the dashboard." };
+        const paused = ctx.env && who ? await pausedRefusal(ctx.env, who.userId) : null;
         if (paused) return { error: paused };
         const out = await l.requestCard(id, (c) => createCard(ctx.sql, siteOf(ctx), { kind: "newsletter", ...c }, ctx.mcp ? "mcp" : "operator", { allowAction: true }));
         if ("card" in out) ctx.onDataChange?.("card");

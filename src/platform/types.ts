@@ -117,6 +117,9 @@ export interface Env {
   STORAGE_BILLING_FROM?: string;
   /** Pricing v3's billing part (pricing.ts): the combined notice's date */
   PRICING_V3_BILLING_FROM?: string;
+  /** "true": a person in the team may pay for a company (payer-of.ts);
+   *  unset or empty: its owner always does */
+  TEAM_PAYER?: string;
   /** From when (ISO time, UTC) new accounts are Wilmake B.V.'s (entity.ts);
    *  unset or empty: W runs everything */
   BV_FROM?: string;
