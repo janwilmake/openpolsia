@@ -5,17 +5,19 @@
 //     Builds, uploads this code as a version with 0% of the traffic, and asks
 //     that version for our own page, the dashboard, /mcp, and the website and
 //     the app. Then the running version is the only one again, whatever came
-//     of it. Then: npm run deploy.
+//     of it, unless someone else deployed meanwhile: then it changes nothing.
+//     Then: npm run deploy.
 //   node scripts/check-release.mjs after --site ... --app ...
 //     The same of the release that is live now, and that the company's object
-//     runs it too: an object never runs a version with 0%, so only this can
-//     say it. Take a company that was asleep: no crons, no visitors, its
-//     dashboard closed for minutes. One that is awake keeps the old release
-//     for a while.
+//     runs it too and can load the second part: an object never runs a version
+//     with 0%, so only this can say it. Take a company that was asleep: no
+//     crons, no visitors, its dashboard closed for minutes. One that is awake
+//     keeps the old release for a while.
 //
-// An answer counts only when it says it came from the asked release
-// (x-release, src/platform/release-check.ts): Cloudflare sometimes answers
-// with the old one, which looks just as good.
+// An answer counts only when it says it came from the asked release: we send
+// that release's id, and only that release answers to it (x-release,
+// src/platform/release-check.ts). Cloudflare sometimes answers with the old
+// one, which looks just as good.
 // Exit 0: good. 1: the release is broken. 2: couldn't tell (why is said).
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -31,22 +33,24 @@ class Unclear extends Error {}
 /** What to ask, and what a right answer is */
 export function questions({ our, site, app }) {
   const page = (r) => r.status === 200;
+  // From a company, not a page of ours at its address: that has no object
+  const companys = (r) => r.status === 200 && !!r.object;
   return [
     { name: "our own page", url: our + "/", ok: page },
     { name: "the dashboard", url: our + "/dashboard", ok: (r) => [302, 303, 307].includes(r.status) && /sign-in/.test(r.location) },
     { name: "/mcp", url: our + "/mcp", post: "{}", ok: (r) => r.status === 401 },
-    { name: "a company's website", url: site, ok: page, object: true },
-    { name: "a company's app", url: app, ok: (r) => r.status < 400, object: true }
+    { name: "a company's website", url: site, ok: companys, object: true },
+    { name: "a company's app", url: app, ok: companys, object: true }
   ];
 }
 
-async function ask(q, headers) {
+async function ask(q, release, headers) {
   const url = new URL(q.url);
   url.searchParams.set("release-check", Math.random().toString(36).slice(2)); // past every cache
   try {
     const r = await fetch(url, {
       method: q.post ? "POST" : "GET",
-      headers: { "x-release-check": "1", connection: "close", ...(q.post ? { "content-type": "application/json" } : {}), ...headers },
+      headers: { "x-release-check": release, connection: "close", ...(q.post ? { "content-type": "application/json" } : {}), ...headers },
       body: q.post,
       redirect: "manual",
       signal: AbortSignal.timeout(20_000)
@@ -60,21 +64,23 @@ async function ask(q, headers) {
 
 /** Asks until each address gave NEED right answers from this release. A wrong
  *  one from it ends the check; so does a 5xx that doesn't say who answered
- *  (code that throws at its top can't say it). Objects: also the company's
- *  object must say it. */
+ *  (code that throws at its top can't say it). Objects: the company's object
+ *  must run it too, with its second part. */
 export async function checkRelease(release, qs, { headers = {}, objects = false, waitMs = 120_000, pauseMs = 1500, say = console.log } = {}) {
   for (const q of qs) {
     const until = Date.now() + waitMs;
     let good = 0, others = 0, last;
     while (good < NEED) {
-      last = await ask(q, headers);
+      last = await ask(q, release, headers);
       const what = `${q.name}: ${last.status || last.error}`;
-      if (last.release === release && !q.ok(last)) throw new Broken(`${what} from the new release`);
+      if (last.release === release && q.object && last.status >= 300 && last.status < 400) throw new Unclear(`${what}: it sends visitors on to ${last.location}; give an address that answers itself`);
+      if (last.release === release && !q.ok(last)) throw new Broken(`${what} from the new release${q.object && !last.object ? ", and not from a company" : ""}`);
+      if (objects && last.object === "broken") throw new Broken(`${q.name}: the company's object runs the new release, but its second part doesn't load`);
       if (!last.release && last.status >= 500) throw new Broken(`${what}, and the answer doesn't say from which release`);
-      if (last.release === release && (!objects || !q.object || last.object === release)) good++;
+      if (last.release === release && (!objects || !q.object || last.object === "good")) good++;
       else {
         others++;
-        if (Date.now() > until) throw new Unclear(last.release === release ? `${q.name}: the company's object still runs another release (${last.object}); was the company asleep?` : `${what}, still not from the new release but from ${last.release || "one that doesn't say"}`);
+        if (Date.now() > until) throw new Unclear(last.release === release ? `${q.name}: the company's object still runs another release; was the company asleep?` : `${what}, still not from the new release`);
         await new Promise((r) => setTimeout(r, pauseMs));
       }
     }
@@ -87,6 +93,12 @@ export function runningVersion(status) {
   const live = (status.versions || []).filter((v) => v.percentage > 0);
   if (live.length !== 1) throw new Unclear("the traffic is split between versions now: finish that first");
   return live[0].version_id;
+}
+
+/** Is the traffic divided exactly so: { version: percentage }? */
+export function dividedSo(status, want) {
+  const now = Object.fromEntries((status.versions || []).map((v) => [v.version_id, v.percentage]));
+  return Object.keys(now).length === Object.keys(want).length && Object.entries(want).every(([v, p]) => now[v] === p);
 }
 
 async function main() {
@@ -114,29 +126,39 @@ async function main() {
       throw new Unclear(`wrangler ${args.slice(0, 2).join(" ")} failed: ${String(e.stdout || "").slice(-600)}${String(e.stderr || "").slice(-1200)}`);
     }
   };
-  const running = () => runningVersion(JSON.parse(wrangler("deployments", "status", "--name", worker, "--json")));
+  const status = () => JSON.parse(wrangler("deployments", "status", "--name", worker, "--json"));
 
   if (when === "after") {
-    const now = running();
+    const now = runningVersion(status());
     console.log(`live now: ${now}`);
     return checkRelease(now, qs, { objects: true, ...(waitMs && { waitMs }) });
   }
-  const old = running();
+  const old = runningVersion(status());
   execFileSync(process.execPath, [join(root, "scripts/build-two-files.mjs")], { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
   const uploaded = wrangler("versions", "upload", "--config", "dist/wrangler.json", "--env", "prod", "--message", "check before a deploy");
   const id = /Version ID:\s*([0-9a-f-]{36})/.exec(uploaded)?.[1];
   if (!id) throw new Unclear("no version id in wrangler's answer:\n" + uploaded.slice(-800));
+  // The build took a minute: never put back what was replaced meanwhile
+  if (runningVersion(status()) !== old) throw new Unclear("another release went live during the build: nothing was changed, start again");
   console.log(`live now: ${old}\nnew:      ${id}, at 0%`);
+  wrangler("versions", "deploy", `${old}@100%`, `${id}@0%`, "--name", worker, "--yes", "--message", "check before a deploy");
+  let found;
   try {
-    wrangler("versions", "deploy", `${old}@100%`, `${id}@0%`, "--name", worker, "--yes", "--message", "check before a deploy");
     await checkRelease(id, qs, { headers: { "Cloudflare-Workers-Version-Overrides": `${worker}="${id}"` }, ...(waitMs && { waitMs }) });
-  } finally {
-    try {
-      wrangler("versions", "deploy", `${old}@100%`, "--name", worker, "--yes", "--message", "after the check: as it was");
-    } catch (e) {
-      console.error(`the new version is still there at 0% (no visitor gets it): ${e.message}`);
-    }
+  } catch (e) {
+    found = e;
   }
+  // As it was, but only what this check did: another release that went live
+  // meanwhile stays, and then these answers say nothing about what is live
+  let ours;
+  try {
+    ours = dividedSo(status(), { [old]: 100, [id]: 0 });
+    if (ours) wrangler("versions", "deploy", `${old}@100%`, "--name", worker, "--yes", "--message", "after the check: as it was");
+  } catch (e) {
+    throw new Unclear(`${found ? found.message + "\n" : ""}couldn't put it back; the new version may still be there at 0% (no visitor gets it): ${e.message}`);
+  }
+  if (!ours) throw new Unclear(`${found ? found.message + "\n" : ""}someone else deployed during the check: that was left as it is, check again`);
+  if (found) throw found;
 }
 
 // (Its questions are also imported by two-files-test.ts)

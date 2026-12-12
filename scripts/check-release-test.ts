@@ -10,28 +10,34 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = process.env.OP_ROOT!;
-const OLD = "00000000-0000-4000-8000-000000000001", NEW = "00000000-0000-4000-8000-000000000002";
+const OLD = "00000000-0000-4000-8000-000000000001", NEW = "00000000-0000-4000-8000-000000000002", OTHER = "00000000-0000-4000-8000-000000000003";
 const dir = mkdtempSync(join(tmpdir(), "op-check-release-"));
-const asked = join(dir, "asked.txt");
+const asked = join(dir, "asked.txt"), live = join(dir, "live.json");
 writeFileSync(
   join(dir, "wrangler.cjs"),
   `const fs = require("fs"), a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(asked)}, a.join(" ") + "\\n");
-// The build asks for nothing but files
-if (a[0] === "deployments") console.log(JSON.stringify({ versions: process.env.SPLIT ? [{ version_id: "${OLD}", percentage: 50 }, { version_id: "${NEW}", percentage: 50 }] : [{ version_id: process.env.LIVE || "${OLD}", percentage: 100 }] }));
+// The build asks for nothing but files. What is live is in a file, as the
+// last deploy left it
+const live = ${JSON.stringify(live)};
+if (a[0] === "deployments") console.log(fs.readFileSync(live, "utf8"));
+if (a[0] === "versions" && a[1] === "deploy") fs.writeFileSync(live, JSON.stringify({ versions: a.filter((x) => /@\\d+%$/.test(x)).map((x) => ({ version_id: x.split("@")[0], percentage: parseInt(x.split("@")[1]) })) }));
+if (a[0] === "versions" && a[1] === "upload" && process.env.OTHER_IN_BUILD) fs.writeFileSync(live, JSON.stringify({ versions: [{ version_id: "${OTHER}", percentage: 100 }] }));
 if (a[0] === "versions" && a[1] === "upload") { if (process.env.MIGRATION) { console.error("This Worker has a pending Durable Object migration"); process.exit(1); } console.log("Worker Version ID: ${NEW}"); }
 `
 );
 type Kind = "page" | "dashboard" | "mcp" | "site" | "app";
 /** What the pretended site does: who answers the nth request, and with what */
-let answers: (kind: Kind, n: number, override: boolean) => { release?: string; object?: string; status?: number };
+let answers: (kind: Kind, n: number, override: boolean) => { release?: string; object?: string | null; status?: number };
 let n = 0;
 const server = http.createServer((req, res) => {
   const url = new URL(req.url!, "http://x");
   const kind: Kind = url.pathname === "/dashboard" ? "dashboard" : url.pathname === "/mcp" ? "mcp" : url.pathname === "/site" ? "site" : url.pathname === "/app" ? "app" : "page";
   const a = answers(kind, ++n, req.headers["cloudflare-workers-version-overrides"] === `openpolsia-prod="${NEW}"`);
   const status = a.status ?? { page: 200, dashboard: 302, mcp: 401, site: 200, app: 200 }[kind];
-  res.writeHead(status, { ...(a.release && { "x-release": a.release }), ...(a.object && (kind === "site" || kind === "app") && { "x-release-object": a.object }), ...(status === 302 && { location: "/sign-in?next=/dashboard" }) });
+  // Only the release that is asked for says so (src/platform/release-check.ts)
+  const says = !!a.release && req.headers["x-release-check"] === a.release;
+  res.writeHead(status, { ...(says && { "x-release": a.release }), ...(says && a.object !== null && (kind === "site" || kind === "app") && { "x-release-object": a.object || "another" }), ...(status === 302 && { location: "/sign-in?next=/dashboard" }) });
   res.end("x");
 });
 await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
@@ -40,6 +46,8 @@ const our = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 async function run(when: string, env: Record<string, string> = {}) {
   n = 0;
   writeFileSync(asked, "");
+  const { LIVE = OLD, SPLIT } = env;
+  writeFileSync(live, JSON.stringify({ versions: SPLIT ? [{ version_id: OLD, percentage: 50 }, { version_id: NEW, percentage: 50 }] : [{ version_id: LIVE, percentage: 100 }] }));
   const p = spawn(process.execPath, [join(ROOT, "scripts/check-release.mjs"), when, "--our", our, "--site", our + "/site", "--app", our + "/app"], {
     env: { ...process.env, OP_WRANGLER: join(dir, "wrangler.cjs"), OP_RELEASE_WAIT_MS: "3000", CLOUDFLARE_API_TOKEN: "none", ...env },
     stdio: ["ignore", "pipe", "pipe"]
@@ -60,7 +68,7 @@ async function test(name: string, fn: () => Promise<void>) {
 }
 
 await test("a good release: 0% of the traffic, asked by name, and the old one alone again after", async () => {
-  answers = (_k, _n, override) => ({ release: override ? NEW : OLD, object: OLD });
+  answers = (_k, _n, override) => ({ release: override ? NEW : OLD });
   const r = await run("before");
   assert.equal(r.code, 0, r.out);
   assert.equal(r.asked.filter((a) => a.startsWith("versions deploy")).length, 2);
@@ -94,6 +102,40 @@ await test("a release whose second part is broken: the dashboard or /mcp fails i
     }
   }
 });
+await test("a website or an app must answer 200 itself: not a redirect, not a page of ours", async () => {
+  for (const kind of ["site", "app"] as Kind[]) {
+    answers = (k) => (k === kind ? { release: NEW, status: 302 } : { release: NEW });
+    const away = await run("before");
+    assert.equal(away.code, 2, away.out);
+    assert.match(away.out, /sends visitors on to/);
+    restored(away);
+    answers = (k) => (k === kind ? { release: NEW, object: null } : { release: NEW });
+    const ours = await run("before");
+    assert.equal(ours.code, 1, ours.out);
+    assert.match(ours.out, /not from a company/);
+  }
+});
+await test("another release that goes live meanwhile stays: during the build, and during the check", async () => {
+  const other = JSON.stringify({ versions: [{ version_id: OTHER, percentage: 100 }] });
+  answers = () => ({ release: NEW });
+  const b = await run("before", { OTHER_IN_BUILD: "1" });
+  assert.equal(b.code, 2, b.out);
+  assert.match(b.out, /during the build/);
+  assert.ok(!b.asked.some((a) => a.startsWith("versions deploy")), b.asked.join("\n"));
+  assert.equal(readFileSync(live, "utf8"), other);
+  // Good answers and bad ones: either way they say nothing about what is live
+  for (const status of [200, 404]) {
+    answers = (_k, i) => {
+      if (i === 2) writeFileSync(live, other);
+      return _k === "app" ? { release: NEW, status } : { release: NEW };
+    };
+    const c = await run("before");
+    assert.equal(c.code, 2, c.out);
+    assert.match(c.out, /someone else deployed during the check/);
+    assert.equal(c.asked.filter((a) => a.startsWith("versions deploy")).length, 1);
+    assert.equal(readFileSync(live, "utf8"), other);
+  }
+});
 await test("can't tell: a pending migration of objects, or traffic that is split already", async () => {
   answers = () => ({ release: NEW });
   const m = await run("before", { MIGRATION: "1" });
@@ -105,14 +147,19 @@ await test("can't tell: a pending migration of objects, or traffic that is split
   assert.equal(s.asked.length, 1);
 });
 await test("after the deploy: the company's object must run the new release too", async () => {
-  answers = (_k, i, override) => (assert.equal(override, false), { release: NEW, object: i < 14 ? OLD : NEW });
+  answers = (_k, i, override) => (assert.equal(override, false), { release: NEW, object: i < 14 ? "another" : "good" });
   const r = await run("after", { LIVE: NEW, OP_RELEASE_WAIT_MS: "30000" });
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(r.asked, ["deployments status --name openpolsia-prod --json"]);
-  answers = () => ({ release: NEW, object: OLD });
+  answers = () => ({ release: NEW, object: "another" });
   const awake = await run("after", { LIVE: NEW });
   assert.equal(awake.code, 2, awake.out);
   assert.match(awake.out, /was the company asleep/);
+  // It runs it, but the second part doesn't load in it
+  answers = () => ({ release: NEW, object: "broken" });
+  const broken = await run("after", { LIVE: NEW });
+  assert.equal(broken.code, 1, broken.out);
+  assert.match(broken.out, /second part doesn't load/);
 });
 server.close();
 rmSync(dir, { recursive: true, force: true });
