@@ -22,11 +22,13 @@
 //   (Resend: DMARC pass; Cloudflare: DMARC, or DKIM or SPF aligned with the
 //   From domain; not automated: inbound-mail.ts fromAuthenticated), directly
 //   or through a forward; a live Stripe buyer who paid (the Stripe webhook; a
-//   full refund or dispute takes it back; 20 new a day); a confirmed
-//   newsletter subscriber (double opt-in).
+//   full refund or dispute makes them not proven); a confirmed newsletter
+//   subscriber (double opt-in).
 // - Not proven (unprovenBecause): a person's mail of the last 90 days whose
 //   From wasn't authenticated, or its Reply-To (contact forms send that
-//   way); someone who signed up on the company's static site or ticked its
+//   way); any mail from before 7 December 2026 (who wrote wasn't kept yet);
+//   whoever a reply card answers; a buyer whose payment was refunded;
+//   someone who signed up on the company's static site or ticked its
 //   newsletter box (as OpenPolsia stored it: static_signup, list_subscriber);
 //   the guest of a call, for its follow-up card (meet-notes.ts). Each of
 //   these can be planted (a forged From, a Reply-To, a typed address), so
@@ -36,6 +38,8 @@
 //   bounces, Resend's suppressions and complaints of anything the shared
 //   account sent; bounces expire after a year). Mail to a sign-up carries a
 //   link to stop (optOutLine, List-Unsubscribe) and stops with the breaker.
+// - Someone who never wrote (a sign-up, a subscriber, a guest) gets at most
+//   perPerson emails in 7 days, and none once they unsubscribed.
 // - Anyone else: refused.
 //
 // What earlier outreach email (until December 2026) leaves: its answers are
@@ -55,7 +59,10 @@ import { breakerTripped, countMailStat } from "./app-mail";
 
 /** Why a first email or a follow-up to a stranger doesn't go out */
 export const COLD_MAIL_REFUSAL =
-  "Not sent: email to someone who never wrote to the company or signed up goes from your own mailbox, through your own Google or Microsoft connection in your AI.";
+  "Not sent: email to someone who never wrote to the company, signed up or bought goes from your own mailbox, through your own Google or Microsoft connection in your AI.";
+/** ... and what to do when they did, but only an app of the company knows */
+const coldRefusal = (address: string | undefined) =>
+  `${COLD_MAIL_REFUSAL} If they did (in an app, say), ask them for one email to ${address || "the company's address"}, or answer from the app.`;
 
 /** Mail to people who seem to have written or signed up, without proof */
 export const UNPROVEN_LIMITS = {
@@ -63,8 +70,10 @@ export const UNPROVEN_LIMITS = {
   daily: 20,
   /** Per founder (all their companies) and UTC day */
   userDaily: 30,
-  /** An unauthenticated mail of theirs counts this long */
-  wroteDays: 90
+  /** An unauthenticated mail of theirs, or a refunded payment, counts this long */
+  wroteDays: 90,
+  /** To one person who never wrote, in 7 days */
+  perPerson: 3
 } as const;
 
 export const OUTREACH_LIMITS = {
@@ -103,8 +112,8 @@ export const OUTREACH_SQL = [
   `CREATE TABLE IF NOT EXISTS outreach_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   // Who the company knows, by address key: source mail (an authenticated
   // person wrote), forward (the same, forwarded), stripe (a live buyer who
-  // paid; ref: the payment, so a refund or dispute takes it away), legacy
-  // (wrote before the deploy). ref is "" but for stripe
+  // paid; ref: the payment, so a refund or dispute takes it away), refunded
+  // (it did), legacy (wrote before the deploy). ref is "" but for stripe
   `CREATE TABLE IF NOT EXISTS mail_contact (
     address TEXT NOT NULL,
     source TEXT NOT NULL,
@@ -124,9 +133,6 @@ export const OUTREACH_SQL = [
   )`,
   `CREATE INDEX IF NOT EXISTS outreach_heard_by_address ON outreach_heard (address, at)`
 ];
-
-/** New Stripe-known contacts per company and UTC day (the rest are logged and ignored) */
-export const STRIPE_CONTACTS_PER_DAY = 20;
 
 /** Inbound mail before this counts for the one-time legacy backfill (the
  *  time #218 was opened: nothing written after it was public can be planted) */
@@ -186,7 +192,7 @@ function maybe(sql: any, query: string, ...args: unknown[]): any[] {
 
 /** Remember that the company knows this address (an authenticated person
  *  wrote, a live Stripe buyer who paid). */
-export function recordContact(sql: any, address: string, source: "mail" | "forward" | "stripe" | "legacy", at = new Date().toISOString(), ref = "") {
+export function recordContact(sql: any, address: string, source: "mail" | "forward" | "stripe" | "refunded" | "legacy", at = new Date().toISOString(), ref = "") {
   ensureOutreach(sql);
   const a = singleAddress(address);
   if (!a) return;
@@ -199,28 +205,26 @@ export function recordContact(sql: any, address: string, source: "mail" | "forwa
   );
 }
 
-/** A live payment from this buyer (stripe-connect.ts): known, at most
- *  STRIPE_CONTACTS_PER_DAY new addresses a company a day (the rest logged
- *  and ignored). True when it counts. */
+/** A live payment from this buyer (stripe-connect.ts): known, however many
+ *  buy on one day. True when it counts. */
 export function recordStripeContact(sql: any, address: string, ref: string): boolean {
-  ensureOutreach(sql);
   const a = singleAddress(address);
   if (!a || !ref) return false;
-  const key = addressKey(a);
-  const known = [...sql.exec("SELECT 1 AS ok FROM mail_contact WHERE address = ? AND source = 'stripe' LIMIT 1", key)].length > 0;
-  if (!known && !reserveDailyCount(sql, "stripe_contact", STRIPE_CONTACTS_PER_DAY)) {
-    console.log("stripe contact ignored: the day's limit of new buyers as contacts");
-    return false;
-  }
   recordContact(sql, a, "stripe", new Date().toISOString(), ref);
   return true;
 }
 
-/** A full refund or a dispute of a payment: the contacts it made go. */
+/** A full refund or a dispute of a payment: its buyer isn't known by it any
+ *  more, but can still be written to about it (not proven). */
 export function forgetStripeContacts(sql: any, refs: string[]): number {
   ensureOutreach(sql);
   let n = 0;
-  for (const r of refs.filter(Boolean)) n += [...sql.exec("DELETE FROM mail_contact WHERE source = 'stripe' AND ref = ? RETURNING address", r)].length;
+  for (const ref of refs.filter(Boolean)) {
+    for (const r of [...sql.exec("DELETE FROM mail_contact WHERE source = 'stripe' AND ref = ? RETURNING address", ref)] as { address: string }[]) {
+      recordContact(sql, r.address, "refunded");
+      n++;
+    }
+  }
   return n;
 }
 
@@ -231,16 +235,21 @@ function lastHuman(sql: any, key: string): string | null {
   return row?.at || null;
 }
 
+/** The domains an address key's mail can come from. (Looked up with instr:
+ *  a LIKE pattern of over 50 bytes is an error in a company's SQLite.) */
+function mailDomains(key: string): string[] {
+  const domain = key.slice(key.lastIndexOf("@") + 1);
+  return domain === "gmail.com" ? ["gmail.com", "googlemail.com"] : [domain];
+}
+
 /** Inbound mail a person wrote from this address key (authenticated or not;
  *  never automated mail such as auto-replies), newest first: its id and
  *  time. By key, so a dot or +tag variant counts. "A person wrote" is
  *  email.person, set when it arrived (needs_reply changes once answered). */
 function inboundFrom(sql: any, key: string): { id: string; at: string }[] {
-  const domain = key.slice(key.lastIndexOf("@") + 1);
-  const domains = domain === "gmail.com" ? ["gmail.com", "googlemail.com"] : [domain];
   const out: { id: string; at: string }[] = [];
-  for (const d of domains) {
-    for (const r of maybe(sql, "SELECT id, from_addr, created_at FROM email WHERE COALESCE(origin, '') != 'sent' AND person = 1 AND lower(from_addr) LIKE ? ORDER BY created_at DESC LIMIT 200", `%@${d}`)) {
+  for (const d of mailDomains(key)) {
+    for (const r of maybe(sql, "SELECT id, from_addr, created_at FROM email WHERE COALESCE(origin, '') != 'sent' AND person = 1 AND instr(lower(from_addr), ?) > 0 ORDER BY created_at DESC LIMIT 200", `@${d}`)) {
       if (addressKey(singleAddress(String(r.from_addr || "")) || "") === key) out.push({ id: String(r.id), at: String(r.created_at || "") });
     }
   }
@@ -327,18 +336,44 @@ function knownBecause(sql: any, key: string): "wrote" | "subscriber" | "stripe" 
 
 /** Why mail to this address isn't cold though nothing proves it, or null:
  *  a person wrote from it, or with it as Reply-To, in the last wroteDays
- *  (email.person: never automated mail); a sign-up OpenPolsia stored. */
-function unprovenBecause(sql: any, key: string): "wrote" | "signup" | null {
-  const domain = key.slice(key.lastIndexOf("@") + 1);
+ *  (email.person: never automated mail; before LEGACY_BEFORE that wasn't
+ *  kept, so all mail from outside counts); the stored email this answers
+ *  (replyTo, its id) came from it, also through a form tool's no-reply
+ *  address; a payment that was refunded; a sign-up OpenPolsia stored.
+ *  after: only what is newer (they unsubscribed then). */
+function unprovenBecause(sql: any, key: string, replyTo: string | undefined, after: string): "wrote" | "bought" | "signup" | null {
   const since = new Date(Date.now() - UNPROVEN_LIMITS.wroteDays * DAY_MS).toISOString();
   const is = (a: unknown) => addressKey(singleAddress(String(a || "")) || "") === key;
-  for (const d of domain === "gmail.com" ? ["gmail.com", "googlemail.com"] : [domain]) {
-    const at = `%@${d}`;
-    const mail = maybe(sql, "SELECT from_addr, reply_to FROM email WHERE origin = 'external' AND person = 1 AND created_at >= ? AND (lower(from_addr) LIKE ? OR lower(reply_to) LIKE ?)", since, at, at);
-    if (mail.some((r) => is(r.from_addr) || is(r.reply_to))) return "wrote";
-    if (maybe(sql, "SELECT email FROM static_signup WHERE env = 'production' AND lower(email) LIKE ?", at).some((r) => is(r.email))) return "signup";
+  const from = (rows: any[]) => rows.some((r) => String(r.created_at || "") > after && (is(r.from_addr) || is(r.reply_to)));
+  const cols = "SELECT from_addr, reply_to, created_at FROM email WHERE origin = 'external'";
+  if (replyTo && from(maybe(sql, `${cols} AND id = ?`, replyTo))) return "wrote";
+  for (const d of mailDomains(key)) {
+    const at = `@${d}`;
+    const who = "(instr(lower(from_addr), ?) > 0 OR instr(lower(reply_to), ?) > 0)";
+    if (from(maybe(sql, `${cols} AND ((person = 1 AND created_at >= ?) OR (person IS NULL AND created_at < ?)) AND ${who}`, since, LEGACY_BEFORE, at, at))) return "wrote";
+  }
+  if ([...sql.exec("SELECT 1 AS ok FROM mail_contact WHERE address = ? AND source = 'refunded' AND at >= ? LIMIT 1", key, since)].length) return "bought";
+  if (after) return null;
+  for (const d of mailDomains(key)) {
+    if (maybe(sql, "SELECT email FROM static_signup WHERE env = 'production' AND instr(lower(email), ?) > 0", `@${d}`).some((r) => is(r.email))) return "signup";
   }
   return maybe(sql, "SELECT 1 AS ok FROM list_subscriber WHERE env = 'production' AND address = ? AND status = 'pending' LIMIT 1", key).length ? "signup" : null;
+}
+
+/** When this person left the company's newsletter list, or "". */
+function unsubscribedAt(sql: any, key: string): string {
+  const row = maybe(sql, "SELECT * FROM list_subscriber WHERE env = 'production' AND address = ? AND status = 'unsubscribed' LIMIT 1", key)[0] as { unsubscribed_at?: number | null } | undefined;
+  return row ? new Date(Number(row.unsubscribed_at) || 1).toISOString() : "";
+}
+
+/** One of perPerson emails in 7 days to someone who never wrote: what
+ *  gives it back, or null when they had them. */
+function reservePerson(sql: any, key: string): (() => void) | null {
+  const kind = `to:${key}`;
+  const since = new Date(Date.now() - 6 * DAY_MS).toISOString().slice(0, 10);
+  const n = Number(([...sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM mail_quota WHERE kind = ? AND day >= ?", kind, since)][0] as { n: number }).n);
+  if (n >= UNPROVEN_LIMITS.perPerson || !reserveDailyCount(sql, kind, UNPROVEN_LIMITS.perPerson)) return null;
+  return () => releaseDailyCount(sql, kind);
 }
 
 // ---------- The platform's list ----------
@@ -409,17 +444,14 @@ export async function blockForFounder(env: { DB: D1Database; OUTREACH_HASH_KEY?:
 // ---------- The gate ----------
 
 /** The decision for one email (sendCompanyEmail, before it takes a place of
- *  the daily budget): why not, or ok. unproven: the places it took, given
- *  back by releaseUnproven when it isn't sent; optOut: it carries the link
- *  to stop (a sign-up). */
-export type RecipientGate = { ok: true; unproven?: UnprovenPlaces; optOut?: true } | { error: string };
-export interface UnprovenPlaces {
-  day: string;
-  userKey: string;
-}
+ *  the daily budget): why not, or ok. release: gives back the places it took
+ *  when it isn't sent; optOut: it carries the link to stop (a sign-up). */
+export type RecipientGate = { ok: true; release?: () => void; optOut?: true } | { error: string };
 
-/** callGuest: the follow-up card of a call (cards.ts, origin "meeting"). */
-export async function recipientGate(s: OutreachSender, to: string, how: { callGuest?: boolean } = {}): Promise<RecipientGate> {
+/** callGuest: the follow-up card of a call (cards.ts, origin "meeting");
+ *  replyTo: the stored email a reply card answers (its id); address: where
+ *  people write to the company. */
+export async function recipientGate(s: OutreachSender, to: string, how: { callGuest?: boolean; replyTo?: string; address?: string } = {}): Promise<RecipientGate> {
   const sql = s.sql;
   ensureOutreach(sql);
   const key = addressKey(to);
@@ -451,11 +483,24 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
   }
   if (await ownOrTeam(s, key, who?.email || "")) return { ok: true };
   const known = knownBecause(sql, key);
-  if (known === "wrote" || known === "subscriber") return { ok: true };
-  const unproven = known ? null : unprovenBecause(sql, key) || (how.callGuest ? "guest" : null);
-  if (!known && !unproven) return { error: COLD_MAIL_REFUSAL };
+  if (known === "wrote") return { ok: true };
+  const enough = { error: `Not sent: ${to} never wrote to the company and got ${UNPROVEN_LIMITS.perPerson} emails from it in 7 days, the limit. Once they answer, you can write again.` };
+  if (known === "subscriber") {
+    const release = reservePerson(sql, key);
+    return release ? { ok: true, release } : enough;
+  }
+  const left = known ? "" : unsubscribedAt(sql, key);
+  const unproven = known ? null : unprovenBecause(sql, key, how.replyTo, left) || (how.callGuest ? "guest" : null);
+  if (!known && !unproven) {
+    if (left) return { error: `Not sent: ${to} unsubscribed from this company's email. Once they write to the company, it can answer.` };
+    return { error: coldRefusal(how.address) };
+  }
 
   // Known only from a payment, or not proven: the platform's list counts
+  if (!s.env?.OUTREACH_HASH_KEY) {
+    console.error("outreach: OUTREACH_HASH_KEY isn't set");
+    return { error: "Not sent: OpenPolsia can't check this address (its OUTREACH_HASH_KEY isn't set). Trying again won't help: tell OpenPolsia." };
+  }
   if (!hash || !s.db || !who) return unread;
   const db = s.db;
   const platformListed = async (): Promise<boolean | null> => {
@@ -478,27 +523,33 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
     if (await breakerTripped(db)) return { error: "Not sent: email to sign-ups is paused on OpenPolsia for all companies for now (too much email bounced or was marked as spam). Mail to people who wrote to the company still goes." };
   }
   const U = UNPROVEN_LIMITS;
+  const person = unproven === "signup" || unproven === "guest" ? reservePerson(sql, key) : () => {};
+  if (!person) return enough;
   const what = "people who signed up, or whose own mail couldn't be verified";
-  if (!reserveDailyCount(sql, "unproven", U.daily)) return { error: `Not sent: this company already sent ${U.daily} emails today to ${what}, the daily limit for them. Try again tomorrow.` };
-  const places: UnprovenPlaces = { day: new Date().toISOString().slice(0, 10), userKey: `mail_unproven:${who.userId}` };
-  if (!(await reserveDailyLimit(db, places.userKey, U.userDaily))) {
+  if (!reserveDailyCount(sql, "unproven", U.daily)) {
+    person();
+    return { error: `Not sent: this company already sent ${U.daily} emails today to ${what}, the daily limit for them. Try again tomorrow.` };
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  const userKey = `mail_unproven:${who.userId}`;
+  const release = () => {
+    person();
+    releaseDailyCount(sql, "unproven");
+    releaseDailyAmount(db, userKey, 1, day).catch(() => null);
+  };
+  if (!(await reserveDailyLimit(db, userKey, U.userDaily))) {
+    person();
     releaseDailyCount(sql, "unproven");
     return { error: `Not sent: ${U.userDaily} emails went out today from all of this founder's companies to ${what}, the daily limit for them. Try again tomorrow.` };
   }
   const listed = await platformListed();
   if (listed === null) {
-    releaseUnproven(sql, db, places);
+    release();
     return unread;
   }
   // (The places stay used: the list can't be probed for free)
   if (listed) return refusal;
-  return { ok: true, unproven: places, ...(unproven === "signup" ? { optOut: true as const } : {}) };
-}
-
-/** An unproven email that wasn't sent after all: its places back. */
-export function releaseUnproven(sql: any, db: D1Database | undefined, p: UnprovenPlaces) {
-  releaseDailyCount(sql, "unproven");
-  if (db) releaseDailyAmount(db, p.userKey, 1, p.day).catch(() => null);
+  return { ok: true, release, ...(unproven === "signup" ? { optOut: true as const } : {}) };
 }
 
 /** The opt-out link's signature (HMAC, BETTER_AUTH_SECRET). */

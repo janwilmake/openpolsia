@@ -806,10 +806,11 @@ export function cardActionOf(row: { payload?: string } | undefined): string {
 
 /** First emails to prospects (payload.outreach, until December 2026) still
  *  waiting for the founder: they can't go out any more. The card keeps its
- *  text and says where to send it from. */
+ *  text and says where to send it from (one interrupted while it was sent
+ *  keeps saying that it may have gone: company-do.ts). */
 export function tellOutreachCards(sql: any) {
   sql.exec(
-    "UPDATE card SET result = ? WHERE status = 'pending' AND kind = 'email_reply' AND json_valid(payload) AND json_extract(payload, '$.outreach') = 1",
+    "UPDATE card SET result = ? WHERE status = 'pending' AND kind = 'email_reply' AND json_valid(payload) AND json_extract(payload, '$.outreach') = 1 AND COALESCE(result, '') NOT LIKE 'May already%'",
     COLD_MAIL_REFUSAL
   );
 }
