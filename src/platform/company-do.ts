@@ -610,10 +610,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Someone the company knows now: an authenticated forwarded mail, a live
    *  Stripe buyer who paid (inbound-mail.ts, stripe-connect.ts). */
-  async outreachContact(address: string, source: "forward" | "stripe", ref?: string): Promise<{ ok: true }> {
+  async outreachContact(address: string, source: "forward" | "stripe" | "invoice", ref?: string): Promise<{ ok: true }> {
     await this.ensureInit();
     if (source === "stripe") recordStripeContact(this.ctx.storage.sql, String(address), String(ref || ""));
-    else recordContact(this.ctx.storage.sql, String(address), "forward");
+    else recordContact(this.ctx.storage.sql, String(address), source === "invoice" ? "invoice" : "forward");
     return { ok: true };
   }
 

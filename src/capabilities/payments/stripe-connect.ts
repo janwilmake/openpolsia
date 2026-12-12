@@ -1102,7 +1102,7 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     // Live only, and only money really paid (stripeCustomer); a full refund
     // or a dispute of that payment takes it back (stripeLostRefs)
     const customer = mode === "live" ? stripeCustomer(event) : null;
-    if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, company.company_id).outreachContact(customer.email, "stripe", customer.ref)).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
+    if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, company.company_id).outreachContact(customer.email, customer.source, customer.ref)).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
     const lost = mode === "live" ? stripeLostRefs(event) : [];
     if (lost.length) waitUntil(Promise.resolve().then(() => outreachDoor(env, company.company_id).outreachForgetPayments(lost)).catch((e) => console.log("stripe contact not forgotten", String(e).slice(0, 120))));
     // ... and the founder's Claude routine for it, when one is set

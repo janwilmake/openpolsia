@@ -27,7 +27,8 @@
 // - Not proven (unprovenBecause): a person's mail of the last 90 days whose
 //   From wasn't authenticated, or its Reply-To (contact forms send that
 //   way); any mail from before 7 December 2026 (who wrote wasn't kept yet);
-//   whoever a reply card answers; a buyer whose payment was refunded;
+//   whoever a reply card answers; a buyer whose payment was refunded or
+//   whose invoice was marked as paid;
 //   someone who signed up on the company's static site or ticked its
 //   newsletter box (as OpenPolsia stored it: static_signup, list_subscriber);
 //   the guest of a call, for its follow-up card (meet-notes.ts). Each of
@@ -70,7 +71,7 @@ export const UNPROVEN_LIMITS = {
   daily: 20,
   /** Per founder (all their companies) and UTC day */
   userDaily: 30,
-  /** An unauthenticated mail of theirs, or a refunded payment, counts this long */
+  /** An unauthenticated mail of theirs, a refunded payment or a paid invoice, counts this long */
   wroteDays: 90,
   /** To one person who never wrote, in 7 days */
   perPerson: 3
@@ -113,7 +114,7 @@ export const OUTREACH_SQL = [
   // Who the company knows, by address key: source mail (an authenticated
   // person wrote), forward (the same, forwarded), stripe (a live buyer who
   // paid; ref: the payment, so a refund or dispute takes it away), refunded
-  // (it did), legacy (wrote before the deploy). ref is "" but for stripe
+  // (it did), invoice (marked as paid, maybe by hand), legacy (wrote before the deploy). ref is "" but for stripe
   `CREATE TABLE IF NOT EXISTS mail_contact (
     address TEXT NOT NULL,
     source TEXT NOT NULL,
@@ -192,7 +193,7 @@ function maybe(sql: any, query: string, ...args: unknown[]): any[] {
 
 /** Remember that the company knows this address (an authenticated person
  *  wrote, a live Stripe buyer who paid). */
-export function recordContact(sql: any, address: string, source: "mail" | "forward" | "stripe" | "refunded" | "legacy", at = new Date().toISOString(), ref = "") {
+export function recordContact(sql: any, address: string, source: "mail" | "forward" | "stripe" | "refunded" | "invoice" | "legacy", at = new Date().toISOString(), ref = "") {
   ensureOutreach(sql);
   const a = singleAddress(address);
   if (!a) return;
@@ -339,7 +340,8 @@ function knownBecause(sql: any, key: string): "wrote" | "subscriber" | "stripe" 
  *  (email.person: never automated mail; before LEGACY_BEFORE that wasn't
  *  kept, so all mail from outside counts); the stored email this answers
  *  (replyTo, its id) came from it, also through a form tool's no-reply
- *  address; a payment that was refunded; a sign-up OpenPolsia stored.
+ *  address; a payment that was refunded; an invoice marked as paid (maybe
+ *  by hand, stripeCustomer); a sign-up OpenPolsia stored.
  *  after: only what is newer (they unsubscribed then). */
 function unprovenBecause(sql: any, key: string, replyTo: string | undefined, after: string): "wrote" | "bought" | "signup" | null {
   const since = new Date(Date.now() - UNPROVEN_LIMITS.wroteDays * DAY_MS).toISOString();
@@ -352,7 +354,7 @@ function unprovenBecause(sql: any, key: string, replyTo: string | undefined, aft
     const who = "(instr(lower(from_addr), ?) > 0 OR instr(lower(reply_to), ?) > 0)";
     if (from(maybe(sql, `${cols} AND ((person = 1 AND created_at >= ?) OR (person IS NULL AND created_at < ?)) AND ${who}`, since, LEGACY_BEFORE, at, at))) return "wrote";
   }
-  if ([...sql.exec("SELECT 1 AS ok FROM mail_contact WHERE address = ? AND source = 'refunded' AND at >= ? LIMIT 1", key, since)].length) return "bought";
+  if ([...sql.exec("SELECT 1 AS ok FROM mail_contact WHERE address = ? AND source IN ('refunded', 'invoice') AND at >= ? LIMIT 1", key, since)].length) return "bought";
   if (after) return null;
   for (const d of mailDomains(key)) {
     if (maybe(sql, "SELECT email FROM static_signup WHERE env = 'production' AND instr(lower(email), ?) > 0", `@${d}`).some((r) => is(r.email))) return "signup";
@@ -718,8 +720,8 @@ export interface OutreachDoor {
   outreachEvent(ev: OutreachEvent): Promise<{ ok: true }>;
   outreachOptOut(address: string): Promise<{ ok: true }>;
   /** A person the company knows now: an authenticated forwarded mail, a
-   *  live Stripe buyer who paid */
-  outreachContact(address: string, source: "forward" | "stripe", ref?: string): Promise<{ ok: true }>;
+   *  live Stripe buyer who paid, or ("invoice", not proven) whose invoice is marked as paid */
+  outreachContact(address: string, source: "forward" | "stripe" | "invoice", ref?: string): Promise<{ ok: true }>;
   /** A full refund or a dispute: the Stripe contacts of those payments go */
   outreachForgetPayments(refs: string[]): Promise<{ ok: true }>;
   /** Mail a routing rule forwarded or dropped (outreachHeard) */
@@ -733,15 +735,18 @@ export function outreachDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): O
 /** The buyer's address in a live Stripe event where money was really paid
  *  to the company, or "". A Customer object, a setup-mode checkout or an
  *  unpaid invoice proves nothing (the founder's agent or an app makes those
- *  freely): only a paid checkout, a paid charge, a paid invoice or a
- *  received payment, each for more than 0. */
+ *  freely): only a paid checkout, a paid charge, a received payment or a
+ *  paid invoice, each for more than 0. */
 export function stripeCustomerEmail(event: { type?: string; data?: { object?: any } }): string {
   return stripeCustomer(event)?.email || "";
 }
 
 /** The same with the payment it came from (ref: the payment intent, else
- *  the invoice, charge or session), so a refund or dispute can take it away. */
-export function stripeCustomer(event: { type?: string; data?: { object?: any } }): { email: string; ref: string } | null {
+ *  the invoice, charge or session), so a refund or dispute can take it away.
+ *  source "invoice": not proven. Anyone can mark an invoice as paid outside
+ *  Stripe, and the event doesn't say so (amount_paid counts it); a real
+ *  payment of it has its own charge.succeeded. */
+export function stripeCustomer(event: { type?: string; data?: { object?: any } }): { email: string; ref: string; source: "stripe" | "invoice" } | null {
   const o = event?.data?.object || {};
   const pick = (...v: unknown[]) => singleAddress(String(v.find((x) => typeof x === "string" && x) || ""));
   const id = (...v: unknown[]) => String(v.find((x) => typeof x === "string" && x) || "");
@@ -762,7 +767,7 @@ export function stripeCustomer(event: { type?: string; data?: { object?: any } }
       if (positive(o.amount_paid)) [email, ref] = [pick(o.customer_email), id(o.payment_intent, o.id)];
       break;
   }
-  return email && ref ? { email, ref } : null;
+  return email && ref ? { email, ref, source: event.type === "invoice.paid" ? "invoice" : "stripe" } : null;
 }
 
 /** The payments a live event takes back: a fully refunded charge, or a
