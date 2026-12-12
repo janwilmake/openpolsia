@@ -1095,6 +1095,33 @@ await test("a slow DO with no record yet (3 s): the request waits and is served;
   }
 });
 
+await test("a record older than staleMs waits as long as no record: a DO slower than rpcTimeoutMs serves the visit, not a 503", async () => {
+  let delay = 0;
+  const t = setup({
+    limits: { rpcTimeoutMs: 50, firstWaitMs: 2_000 },
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        return inner.appEdgeRecord(...a);
+      }
+    })
+  });
+  try {
+    await t.deploy("shop", { "index.html": "v1" });
+    assert.equal((await t.visit("shop")).status, 200);
+    await t.settle();
+    delay = 200;
+    t.clock.advance(EDGE_LIMITS.staleMs + 1);
+    const res = await t.visit("shop");
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "v1");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
 await test("a record check that answers late doesn't bring back the version before; code that loads slowly is kept, also after its visitor gave up, and an older version's doesn't throw out the newer one's", async () => {
   let gate: Promise<void> | null = null;
   let codeGate: Promise<void> | null = null;
