@@ -19,7 +19,7 @@ import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
-import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
+import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, TIMING_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
 import { FAVICON_SVG } from "../../platform/brand";
@@ -652,6 +652,7 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}): 
   headers.delete(SIGNUP_HEADER);
   headers.delete(LOG_HEADER);
   headers.delete(EXC_HEADER);
+  headers.delete(TIMING_HEADER);
   headers.delete("x-openpolsia-busy");
   headers.delete(FRONT_CRASHED);
   headers.delete("set-cookie");

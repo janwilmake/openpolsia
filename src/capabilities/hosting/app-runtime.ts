@@ -74,7 +74,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r31";
+export const RUNTIME_VERSION = "r32";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -115,6 +115,9 @@ export const LOG_HEADER = "x-openpolsia-log";
 /** Response header of the wrapper's 500 when the app threw: the error with
  *  its stack (URI-encoded). The DO turns it back into the error. */
 export const EXC_HEADER = "x-openpolsia-exception";
+/** On a preview's request: say where the time goes; on the wrapper's answer:
+ *  the numbers (TIMING_JS, app-timing.ts). Never reaches a visitor. */
+export const TIMING_HEADER = "x-openpolsia-timing";
 /** Response header an app sets when it stored a new sign-up (see handleSignup). */
 export const SIGNUP_HEADER = "x-openpolsia-signup";
 
@@ -3491,12 +3494,47 @@ Object.defineProperty(globalThis, "caches", { value: caches, configurable: true,
 `;
 }
 
+/** A preview's request (TIMING_HEADER): when its handler began and how long
+ *  it took, its calls to objects (env.DB, KV, queues, env.OBJECTS) added up,
+ *  and the first one with AppObjects.callTimed's parts. The request gets
+ *  bindings of its own for that, so requests at the same time don't mix. A
+ *  request without the header: one look at it. */
+const TIMING_JS = `function __timed(request, env) {
+  if (!request.headers.has("${TIMING_HEADER}")) return null;
+  const h = new Headers(request.headers);
+  h.delete("${TIMING_HEADER}");
+  const t = { at: Date.now(), n: 0, ms: 0, first: [], request: new Request(request, { headers: h }), env };
+  const b = env && env.__OBJECTS;
+  if (b) t.env = Object.assign({}, env, { __OBJECTS: {
+    fetch: (r) => b.fetch(r),
+    call: async (cls, name, method, args) => {
+      const first = t.n++ === 0, at = Date.now();
+      let parts = [];
+      try {
+        const r = await b.callTimed(cls, name, method, args);
+        parts = r.parts;
+        return r.value;
+      } finally {
+        const ms = Date.now() - at;
+        t.ms += ms;
+        if (first) t.first = [ms].concat(parts);
+      }
+    }
+  } });
+  return t;
+}
+function __timedEnd(t, res) {
+  if (t) { try { res.headers.set("${TIMING_HEADER}", [t.at, Date.now() - t.at, t.n, t.ms].concat(t.first).join(",")); } catch (e) {} }
+  return res;
+}
+`;
+
 /** The default export of a worker without class App (export default {
  *  fetch }, or a WorkerEntrypoint class): the same fetch, with its console
  *  lines and exceptions captured, and env.OBJECTS. */
 const PLAIN_MAIN_JS = `const target = user.default;
 __CTX_CACHE__
-${BIND_CTX_JS}
+${TIMING_JS}${BIND_CTX_JS}
 let Main;
 if (typeof target === "function") {
   Main = class extends target {
@@ -3505,15 +3543,20 @@ if (typeof target === "function") {
     async fetch(request) {
       __bindCtx(request, this.ctx);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
+      // (its env was made before the request: no calls in the numbers)
+      const t = __timed(request, null);
+      if (t) request = t.request;
       let res;
       try { res = await super.fetch(request); } catch (e) { return __crash(e); }
-      return __withLogs(res);
+      return __timedEnd(t, __withLogs(res));
     }
   };
 } else {
   Main = {
     async fetch(request, env, ctx) {
-      const e = __envFor(env);
+      const t = __timed(request, env);
+      if (t) request = t.request;
+      const e = __envFor(t ? t.env : env);
       __ctxCache(ctx, env);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props, cache: ctx && ctx.cache }) : null);
       let res;
@@ -3522,7 +3565,7 @@ if (typeof target === "function") {
         __bindCtx(request, ctx);
         res = await target.fetch(request, e, ctx);
       } catch (err) { return __crash(err); }
-      return __withLogs(res);
+      return __timedEnd(t, __withLogs(res));
     }
   };
 }
