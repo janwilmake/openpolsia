@@ -3632,6 +3632,34 @@ await test("/billing: signed out to sign-in (a POST refused); signed in the card
   assert.equal((await call(BILLING, { method: "PUT", headers: sameSite(four) })).status, 405);
 });
 
+await test("Always allow: told in the instructions to a founder new in the Claude app, until its first tool call; never to another client, or after a week", async () => {
+  const TIP = /at https:\/\/claude\.ai\/customize\/connectors\/yours, open OpenPolsia and set each group under Tool permissions to "Always allow"; live payments and refunds still wait for their click, email goes out at once/;
+  const said = async (token: string) => String((await initSession(token)).body.result.instructions);
+  const CALLBACK = "https://claude.ai/api/mcp/auth_callback";
+  const app = (await register("Claude", [CALLBACK, REDIRECT])).client_id;
+  const other = await rawConnect(three, (await register("Claude", [REDIRECT])).client_id);
+  const g = await rawConnect(three, app);
+  let again: typeof g | undefined;
+  try {
+    freshMinute();
+    assert.doesNotMatch(await said(other.access_token), /Always allow/, "a client that only says it is Claude");
+    assert.match(await said(g.access_token), TIP);
+    const disc = (await (await rpc(g.access_token, { jsonrpc: "2.0", id: 3, method: "server/discover" })).json()) as any;
+    assert.match(disc.result.instructions, TIP, "server/discover too");
+    const at = q(`SELECT created_at FROM mcp_grant WHERE id = ?`, g.grant)[0].created_at;
+    main.prepare(`UPDATE mcp_grant SET created_at = ? WHERE id = ?`).run(new Date(Date.now() - 8 * 86400_000).toISOString(), g.grant);
+    assert.doesNotMatch(await said(g.access_token), /Always allow/, "connected over a week ago");
+    main.prepare(`UPDATE mcp_grant SET created_at = ? WHERE id = ?`).run(at, g.grant);
+    assert.match(await said(g.access_token), TIP);
+    await sessionTool(g.access_token, "", "whoami");
+    assert.doesNotMatch(await said(g.access_token), /Always allow/, "a tool call was made");
+    again = await rawConnect(three, app);
+    assert.doesNotMatch(await said(again.access_token), /Always allow/, "connected again: told before");
+  } finally {
+    for (const x of [other, g, again]) if (x) await revokeGrant(DB, x.grant);
+  }
+});
+
 await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or billing; a call gets a short error; instructions and plan answers point to the pricing page, never to billing or checkout; Claude unchanged", async () => {
   // The rule: the grant's client first, the request's clientInfo and User-Agent as fallbacks
   assert.ok(isChatGptClient({ client_id: CHATGPT_CLIENT_ID, client_name: "Anything" }), "ChatGPT's CIMD client");

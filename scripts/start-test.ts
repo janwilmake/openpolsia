@@ -21,6 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { BUILT_TOOLS, readStartCookie, startFunnel } from "../src/platform/start-flow";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { CLIENTS } from "../src/platform/pages/clients";
 import { donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
 import { startFunnelSection } from "../src/platform/pages/admin-metrics";
@@ -793,6 +794,23 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
 });
 
 // ---------- Pages, strings, numbers ----------
+
+await test("Always allow: on the success page for the Claude app and Cowork only, before the first message, in every language, with the browser line on a phone", () => {
+  const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, agree: "", path: "/start/done" };
+  const page = (ref: string, over = {}) => donePageHTML({ ...v, ...over }, { guide: CLIENTS.find((c) => c.ref === ref)!, name: "x", grow: false, message: null });
+  for (const ref of ["claude", "claude-cowork"]) {
+    const html = page(ref);
+    assert.ok(html.includes('href="https://claude.ai/customize/connectors/yours"') && html.includes("Open Firmkit there.") && html.includes("<strong>Always allow</strong>"), ref);
+    assert.ok(html.indexOf('class="allow"') < html.indexOf(en.done.paste.split("{")[0]), "first");
+  }
+  for (const ref of ["claude-code", "chatgpt", "cursor"]) assert.ok(!page(ref).includes("Always allow"), ref);
+  const line = en.connect.claudePhone.split("'").pop()!;
+  assert.ok(!page("claude").includes(line) && page("claude", { phone: true }).includes(line));
+  for (const lang of LANG_CODES) {
+    const html = page("claude", { lang });
+    assert.ok(html.includes("<strong>Tool permissions</strong>") && html.includes("<strong>Always allow</strong>") && !/\{brand\}/.test(html), lang);
+  }
+});
 
 await test("the first week's plan: next to the draft or alone, at most five steps, escaped, each with its message; the sign-in page's line", () => {
   const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, agree: "", path: "/start/done" };
