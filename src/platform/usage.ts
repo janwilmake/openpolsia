@@ -455,6 +455,9 @@ export interface UsageStatus {
    *  was before (or the ceiling on that, stop "unchecked"), no warning
    *  (apps.ts usageStatus) */
   unsure?: true;
+  /** Used this month and charged to nobody (USD): under a plan that ended
+   *  (wallet.ts skip). In the cap, next to the included amount */
+  free?: number;
   /** The included amount is this company's part of the account's free
    *  allowance (allowanceMode), not an amount of its own */
   allowance?: true;
@@ -549,6 +552,8 @@ export class CompanyUsage {
    *  the included amount is what this company drew of the account's free
    *  allowance this month (allowanceDrawn), not the plan's. Set by CompanyApps. */
   allowanceMode = false;
+  /** The owner has a running subscription, as last known. Set by CompanyApps. */
+  subscribed = false;
   /** atomic: its writes all or nothing (the DO's transactionSync) */
   constructor(private sql: any, private atomic: (write: () => void) => void = (write) => write()) {}
 
@@ -1115,8 +1120,9 @@ export class CompanyUsage {
    *  complete (cloudOf); without, ours (Cloudflare's is only reported).
    *  The limit is the included amount, plus for a paid company what the
    *  wallet granted this month (`wallet`, wallet.ts): the included amount
-   *  is spent first, then the wallet. */
-  status(tier: Tier, now = Date.now(), raise = false, enforce = false, wallet: WalletLimit | null = null): UsageStatus {
+   *  is spent first, then the wallet. `free` (USD): what was used that
+   *  nobody is charged for (wallet.ts skip), on top of both. */
+  status(tier: Tier, now = Date.now(), raise = false, enforce = false, wallet: WalletLimit | null = null, free = 0): UsageStatus {
     this.integrate(now);
     const month = monthOf(now);
     const total: UsageAmounts = {};
@@ -1139,20 +1145,27 @@ export class CompanyUsage {
     const included = this.allowanceMode ? this.allowanceDrawn(month) : this.capOf(tier, raise);
     // Above the included amount, from USAGE_MARKUP_FROM on: cost + 10%
     // (paid companies: a free one stops at its included amount, no wallet)
-    const markup = markupOf(cost, included, tier === "paid" && monthMarkedUp(month, this.markupFrom));
+    const marked = markupOf(cost, included, tier === "paid" && monthMarkedUp(month, this.markupFrom));
+    // ... but not on what nobody is charged for (`free` has its share in it)
+    const gross = cost.total + marked - included;
+    const off = free > 0 && gross > 0 ? (marked * Math.min(free, gross)) / gross : 0;
+    free -= off;
+    const markup = marked - off;
     const billed = cost.total + markup;
     // The wallet (paid companies): what it granted, never above the cap;
     // frozen (balance below zero), only what was used already
     const w = tier === "paid" && wallet ? wallet : null;
-    const over = Math.max(0, billed - included);
+    const over = Math.max(0, billed - included - free);
     const usable = w && w.allowed ? Math.max(0, Math.min(w.held, w.cap)) : 0;
     const limit = w && w.frozen ? Math.min(usable, over) : usable;
-    const cap = included + limit;
+    const cap = included + free + limit;
     const metrics = METRIC_NAMES.filter((k) => (amounts[k] || 0) > 0)
       .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
     // A limit of 0 (pricing v3: nothing drawn yet) stops only once something was used
-    const ratio = cap > 0 ? billed / cap : billed > 0 ? 1 : 0;
+    // (what nobody is charged for is in neither)
+    const charged = free > 0 ? (billed - free < 1e-6 ? 0 : billed - free) : billed;
+    const ratio = included + limit > 0 ? charged / (included + limit) : charged > 0 ? 1 : 0;
     const reached = ratio >= 1;
     const stop: BudgetStop | null = !reached
       ? null
@@ -1172,6 +1185,7 @@ export class CompanyUsage {
       cloudThrough: cloud ? cloud.through : null,
       cap,
       included,
+      ...(free > 0 ? { free } : {}),
       ...(this.allowanceMode ? { allowance: true as const } : {}),
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise, this.paidIncluded),
