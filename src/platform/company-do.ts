@@ -2014,10 +2014,11 @@ export class CompanyDO extends DurableObject<Env> {
    *  new way to run worker apps) or a grandfathered company whose
    *  subscription ended (never the plan's included amount for free): an
    *  account without a card keeps the free plan's included amount per
-   *  company until the notice's date. */
-  private async allowanceMode(): Promise<boolean> {
+   *  company until the notice's date. `subscribed`: one runs (only what is
+   *  used under it stays free when it ends, wallet.ts keepIncluded). */
+  private async allowanceMode(): Promise<{ allowance: boolean; subscribed: boolean }> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
-    if (!companyId) return false;
+    if (!companyId) return { allowance: false, subscribed: false };
     // Someone in the team pays, or did until days ago (payer-of.ts): from
     // the payer's free allowance too, never the plan's included amount
     const payers = await payersReady(this.env);
@@ -2026,7 +2027,8 @@ export class CompanyDO extends DurableObject<Env> {
     )
       .bind(companyId)
       .first<{ sub: number; ready: number }>();
-    return !!r && r.sub !== 1 && (r.ready === 1 || pricingV3BillingOn(this.env));
+    const subscribed = r?.sub === 1;
+    return { allowance: !!r && !subscribed && (r.ready === 1 || pricingV3BillingOn(this.env)), subscribed };
   }
 
   private async isTrialOrPaid(): Promise<boolean> {

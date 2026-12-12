@@ -60,7 +60,7 @@ async function company(o: { paid?: boolean } = {}) {
   d.env = f.workerEnv;
   d.isTrialOrPaid = async () => o.paid !== false;
   d.planIncluded = async () => 50;
-  d.allowanceMode = async () => false;
+  d.allowanceMode = async () => ({ allowance: false, subscribed: false });
   d.notifySSE = () => {};
   await st.put({ companyId: "c1", companySlug: "acme", companyName: "Acme" });
   await d.ensureInit();

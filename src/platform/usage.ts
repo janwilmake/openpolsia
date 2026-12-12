@@ -552,6 +552,8 @@ export class CompanyUsage {
    *  the included amount is what this company drew of the account's free
    *  allowance this month (allowanceDrawn), not the plan's. Set by CompanyApps. */
   allowanceMode = false;
+  /** The owner has a running subscription, as last known. Set by CompanyApps. */
+  subscribed = false;
   /** atomic: its writes all or nothing (the DO's transactionSync) */
   constructor(private sql: any, private atomic: (write: () => void) => void = (write) => write()) {}
 
@@ -1143,7 +1145,12 @@ export class CompanyUsage {
     const included = this.allowanceMode ? this.allowanceDrawn(month) : this.capOf(tier, raise);
     // Above the included amount, from USAGE_MARKUP_FROM on: cost + 10%
     // (paid companies: a free one stops at its included amount, no wallet)
-    const markup = markupOf(cost, included, tier === "paid" && monthMarkedUp(month, this.markupFrom));
+    const marked = markupOf(cost, included, tier === "paid" && monthMarkedUp(month, this.markupFrom));
+    // ... but not on what nobody is charged for (`free` has its share in it)
+    const gross = cost.total + marked - included;
+    const off = free > 0 && gross > 0 ? (marked * Math.min(free, gross)) / gross : 0;
+    free -= off;
+    const markup = marked - off;
     const billed = cost.total + markup;
     // The wallet (paid companies): what it granted, never above the cap;
     // frozen (balance below zero), only what was used already
@@ -1156,7 +1163,9 @@ export class CompanyUsage {
       .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
     // A limit of 0 (pricing v3: nothing drawn yet) stops only once something was used
-    const ratio = cap > 0 ? billed / cap : billed > 0 ? 1 : 0;
+    // (what nobody is charged for is in neither)
+    const charged = free > 0 ? (billed - free < 1e-6 ? 0 : billed - free) : billed;
+    const ratio = included + limit > 0 ? charged / (included + limit) : charged > 0 ? 1 : 0;
     const reached = ratio >= 1;
     const stop: BudgetStop | null = !reached
       ? null

@@ -1658,8 +1658,9 @@ export interface AppsHostOptions {
    *  includedForPrice); without it the current plan's */
   planIncluded?: () => Promise<number>;
   /** Pricing v3 (pricing.ts) and the owner has no running subscription:
-   *  the included amount is drawn from the account's free allowance */
-  allowanceMode?: () => Promise<boolean>;
+   *  the included amount is drawn from the account's free allowance.
+   *  subscribed: one runs */
+  allowanceMode?: () => Promise<{ allowance: boolean; subscribed: boolean }>;
   /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
    *  apps never go live (liveLocked) */
   agentTrial?: () => Promise<boolean>;
@@ -2077,7 +2078,7 @@ export class CompanyApps {
     // (not on a guess: only what D1 really said about the account; nor for a
     // budget an admin set: lowering that stops the apps)
     const adminSet = !this.usage.allowanceMode && this.usage.capSetting() !== null;
-    if (!adminSet && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), this.usage.allowanceMode, costOf);
+    if (!adminSet && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), costOf);
     const look = () => this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
     let status = look();
     // Pricing v3: the account's free allowance first, in small draws
@@ -3140,11 +3141,23 @@ export class CompanyApps {
   }
 
   private modeFact: AccountFact = { at: 0, known: false, busy: null };
-  /** Pricing v3 without a subscription (allowanceMode). */
+  /** Pricing v3 without a subscription (allowanceMode), and whether one runs:
+   *  one answer, kept as one ("plan": it runs). */
   private refreshAllowanceMode(): Promise<void> {
     const read = this.o.allowanceMode;
     if (!read) return Promise.resolve();
-    return this.refreshFact(this.modeFact, "allowance", async () => ((await read()) ? "1" : "0"), (v) => (this.usage.allowanceMode = v === "1"));
+    return this.refreshFact(
+      this.modeFact,
+      "allowance",
+      async () => {
+        const r = await read();
+        return r.subscribed ? "plan" : r.allowance ? "1" : "0";
+      },
+      (v) => {
+        this.usage.allowanceMode = v === "1";
+        this.usage.subscribed = v === "plan";
+      }
+    );
   }
 
   /** One fact about the owner's account, read from D1 at most every

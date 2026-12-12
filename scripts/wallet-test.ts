@@ -404,12 +404,10 @@ await test("CompanyApps: the same for the account's free allowance: a draw that 
   const { c, fail, told, admins, again } = await drawsFail(0.01);
   const realNow = Date.now;
   try {
-    (c.apps as any).o.allowanceMode = async () => true;
+    (c.apps as any).o.allowanceMode = async () => ({ allowance: true, subscribed: false });
     fail.when = /allowance_month/;
     fail.with = CONSTRAINT;
     const a = again();
-    // (the plan's end is seen first: what was used under it is free)
-    await a.usageStatus(true);
     a.usage.add("shop", { rows_written: 0.5e6 });
     let s = await a.usageStatus(true);
     assert.deepEqual([s.reached, s.stop, s.unsure], [true, "unchecked", undefined]);
