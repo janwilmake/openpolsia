@@ -10,6 +10,8 @@ const DOCS_ROOT = "/docs";
 /** Stored size of one document (the Durable Object's SQLite holds at most
  *  2 MB per value); an image counts as its base64 text. */
 export const MAX_SAVED_DOC_BYTES = 1_900_000;
+/** The largest image a document holds: base64 is 4/3 of the bytes */
+export const MAX_IMAGE_BYTES = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
 
 const MAX_TITLE = 300;
 const OTHER = "_other";
