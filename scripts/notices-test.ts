@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { dryRun, firstName, handleNoticesAdmin, markdownToMail, noticeHash, noticeRecipients, renderNotice, saveNotice, sendNotice, stopReason, type Recipient } from "../src/platform/notices";
+import { dryRun, firstName, handleNoticesAdmin, markdownToMail, noticeHash, moveProblem, noticeRecipients, renderNotice, saveNotice, sendNotice, stopReason, type Recipient } from "../src/platform/notices";
 import {
   acceptTerms,
   legalPageAt,
@@ -203,7 +203,7 @@ await test("the approved notice: Jan's text word for word per variant; the credi
 
 Your companies on Firmkit are now free, as many as you like.
 
-From 15 January 2027, Wilmake B.V. runs Firmkit, instead of W (the sole proprietorship). Your contract and data move with it. Nothing else changes for you.
+From 15 January 2027, Wilmake B.V. runs Firmkit, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
 
 From 1 February 2027:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
@@ -334,12 +334,14 @@ await test("Jan builds it for me (#486): the terms, privacy page and sub-process
   for (const bv of [false, true]) {
     const page = (f: string) => words(entityBlocks(raw(f), bv));
     assert.equal(page("terms").includes("Nobody at W runs your company for you."), !bv);
-    assert.equal(page("terms").includes("If you ask for it, Jan, who makes the service, joins your company as a member"), bv);
-    assert.equal(page("privacy").includes("Jan builds your first version. If you ask for it, Jan joins your company as a member, sees its data"), bv);
-    assert.equal(page("security").includes("when Jan builds in your company at your request"), bv);
+    assert.equal(page("terms").includes("If you ask for it, Jan, who makes the service, joins your company as a member and builds a first version with AI. Jan can see and change what is in the company."), bv);
+    assert.equal(page("privacy").includes("Jan builds your first version. Only if you ask for it. Jan joins your company as a member, can see and change what is in it, and does the work with Claude, made by Anthropic."), bv);
+    assert.equal(page("privacy").includes("only to run the service, build in your company when you ask for it, answer your support request"), bv);
+    assert.equal(page("security").includes("If you ask Jan to build in your company, Jan does it with Claude"), bv);
+    assert.ok(!/Anthropic also when Jan/.test(page("security")), "not a sub-processor: not in the table");
   }
   assert.ok(words(raw("terms-2027-02-01")).includes("If you ask for it, Jan, who makes the service, joins your company as a member"));
-  assert.ok(words(raw("privacy-2027-02-01")).includes("Jan builds your first version."));
+  assert.ok(words(raw("privacy-2027-02-01")).includes("Jan builds your first version. Only if you ask for it."));
 });
 
 const SIGNUPS = "2026-12-14T00:00:00Z";
@@ -470,13 +472,13 @@ await test("consent records the version in force as accepted; without any versio
 // The notice
 let hash = "";
 await test("a notice: saved as a draft (checked), the dry run counts per brand and variant with one sample each and writes nothing", async () => {
-  const bad = await saveNotice(DB, { id: "Terms!", subject: SUBJECT, body: BODY }, "test", NOW);
+  const bad = await saveNotice(env, { id: "Terms!", subject: SUBJECT, body: BODY }, "test", NOW);
   assert.ok("error" in bad);
-  const noVersion = await saveNotice(DB, { id: "terms-2027-02", subject: SUBJECT, body: BODY, termsVersion: "2027-03-01" }, "test", NOW);
+  const noVersion = await saveNotice(env, { id: "terms-2027-02", subject: SUBJECT, body: BODY, termsVersion: "2027-03-01" }, "test", NOW);
   assert.ok("error" in noVersion && /isn't published/.test(noVersion.error));
-  const twoLines = await saveNotice(DB, { id: "terms-2027-02", subject: "a\nb", body: BODY }, "test", NOW);
+  const twoLines = await saveNotice(env, { id: "terms-2027-02", subject: "a\nb", body: BODY }, "test", NOW);
   assert.ok("error" in twoLines);
-  const s = await saveNotice(DB, { id: "terms-2027-02", subject: SUBJECT, body: BODY, termsVersion: "2027-02-01" }, "test", NOW);
+  const s = await saveNotice(env, { id: "terms-2027-02", subject: SUBJECT, body: BODY, termsVersion: "2027-02-01" }, "test", NOW);
   assert.ok(!("error" in s));
   if ("error" in s) return;
   hash = s.hash;
@@ -529,8 +531,8 @@ await test("send: refused without the dry run's hash, after its terms version wa
   assert.match(String(noKey.body.error), /suppression list/);
   const dNoKey: any = await dryRun({ ...env, OUTREACH_HASH_KEY: undefined }, { subject: "x", body: "y", reply_to: null, terms_version: null });
   assert.match(dNoKey.warning, /couldn't be checked/);
-  await saveNotice(DB, { id: "brackets", subject: "x", body: "On [move date]." }, "test", NOW);
-  const bh = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'brackets'`).first<any>())!);
+  await saveNotice(env, { id: "brackets", subject: "x", body: "On [move date]." }, "test", NOW);
+  const bh = await noticeHash(env, (await DB.prepare(`SELECT * FROM notice WHERE id = 'brackets'`).first<any>())!);
   const r3 = await sendNotice(env, "brackets", { confirm: bh });
   assert.equal(r3.status, 400);
   assert.match(String(r3.body.error), /Unfilled: \[move date\]/);
@@ -565,7 +567,7 @@ await test("send in batches: from the user's brand, reply to a person, tags, one
   assert.equal(c.body.sent, 0);
   assert.equal(resend.length, 6, "never twice");
   // Its text is fixed now
-  const change = await saveNotice(DB, { id: "terms-2027-02", subject: "other", body: BODY }, "test", NOW);
+  const change = await saveNotice(env, { id: "terms-2027-02", subject: "other", body: BODY }, "test", NOW);
   assert.ok("error" in change && change.status === 409);
 });
 
@@ -577,8 +579,8 @@ await test("a new account later: the next run sends to it only", async () => {
 });
 
 await test("failures: a 5xx is tried again within a day with the same key, a 4xx always, at most 3 tries; a claim older than 23 hours never by itself", async () => {
-  await saveNotice(DB, { id: "retry-test", subject: "x {{brand}}", body: "Hi {{first_name}}" }, "test", NOW);
-  const h = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'retry-test'`).first<any>())!);
+  await saveNotice(env, { id: "retry-test", subject: "x {{brand}}", body: "Hi {{first_name}}" }, "test", NOW);
+  const h = await noticeHash(env, (await DB.prepare(`SELECT * FROM notice WHERE id = 'retry-test'`).first<any>())!);
   resend = [];
   answer = (b) => (b.to[0] === "bob@example.com" ? new Response(JSON.stringify({ message: "down" }), { status: 500 }) : b.to[0] === "cy@example.com" ? new Response(JSON.stringify({ message: "invalid" }), { status: 422 }) : Response.json({ id: "re_ok" }));
   const a = await sendNotice(env, "retry-test", { confirm: h, limit: 50 }, () => NOW);
@@ -621,8 +623,8 @@ await test("failures: a 5xx is tried again within a day with the same key, a 4xx
   assert.equal(resend.at(-1)!.key, "notice:retry-test:u2");
   assert.equal(stale.body.done, true);
   // Resend's rate limit twice: not a try of the email
-  await saveNotice(DB, { id: "rate-test", subject: "x", body: "y" }, "test", NOW);
-  const rh = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'rate-test'`).first<any>())!);
+  await saveNotice(env, { id: "rate-test", subject: "x", body: "y" }, "test", NOW);
+  const rh = await noticeHash(env, (await DB.prepare(`SELECT * FROM notice WHERE id = 'rate-test'`).first<any>())!);
   answer = () => new Response(JSON.stringify({ message: "slow down" }), { status: 429, headers: { "retry-after": "1" } });
   const rl = await sendNotice(env, "rate-test", { confirm: rh }, () => NOW);
   assert.match(String(rl.body.stopped), /rate limit/);
@@ -636,8 +638,8 @@ const event = (type: string, resendId: string, extra: Record<string, unknown> = 
 await test("the stop: the webhook marks delivered and bounced rows; at 5 hard bounces the notice pauses with an alert; resume counts again from there", async () => {
   // Nine users more, so a spike notice has 15 sends
   for (let i = 0; i < 9; i++) user(`s${i}`, `s${i}@example.com`, "S", null, NOW);
-  await saveNotice(DB, { id: "spike", subject: "x", body: "Hi" }, "test", NOW);
-  const h = await noticeHash(DB, (await DB.prepare(`SELECT * FROM notice WHERE id = 'spike'`).first<any>())!);
+  await saveNotice(env, { id: "spike", subject: "x", body: "Hi" }, "test", NOW);
+  const h = await noticeHash(env, (await DB.prepare(`SELECT * FROM notice WHERE id = 'spike'`).first<any>())!);
   let n = 0;
   answer = () => Response.json({ id: `re_spike_${++n}` });
   resend = [];
@@ -725,12 +727,15 @@ await test("the dashboard's line: date, Read and OK; the version and link escape
 
 await test("the move's line: not sent while BV_FROM is unset, nor to an account that moves with less than 30 days to go; accounts made under the BV get the notice without it", async () => {
   main.prepare(`DELETE FROM app_mail_breaker`).run();
-  const E = { ...env, BV_FROM: "2026-12-20T00:00:00Z" };
-  await saveNotice(DB, { id: "move-test", subject: APPROVED.subject, body: APPROVED.body }, "test", NOW);
+  const E = { ...env, BV_FROM: SIGNUPS };
+  await saveNotice(env, { id: "move-test", subject: APPROVED.subject, body: APPROVED.body }, "test", NOW);
   const hash = String((await sendNotice(E, "move-test", { confirm: "?" }, () => NOW)).body.hash);
-  const unset = await sendNotice(env, "move-test", { confirm: hash }, () => NOW);
+  const unset = await sendNotice(env, "move-test", { confirm: (await sendNotice(env, "move-test", { confirm: "?" }, () => NOW)).body.hash }, () => NOW);
   assert.equal(unset.status, 409);
   assert.match(String(unset.body.error), /BV_FROM isn't set/);
+  const early = await sendNotice(E, "move-test", { confirm: hash }, () => Date.parse(SIGNUPS) - 1);
+  assert.equal(early.status, 409);
+  assert.match(String(early.body.error), /Wait until BV_FROM/);
   const late = await sendNotice(E, "move-test", { confirm: hash }, () => Date.parse("2026-12-16T00:00:01Z"));
   assert.equal(late.status, 409);
   assert.match(String(late.body.error), /Only 29 days/);
@@ -750,9 +755,57 @@ await test("the move's line: not sent while BV_FROM is unset, nor to an account 
   assert.doesNotMatch(resend[0].body.text, /15 January/);
   const report = await termsReport(E, NOW);
   const n = report.accounts as { w: number; bv: number };
-  const made = count(`SELECT COUNT(*) AS n FROM "user" WHERE "createdAt" >= ?`, "2026-12-20T00:00:00.000Z");
+  const made = count(`SELECT COUNT(*) AS n FROM "user" WHERE "createdAt" >= ?`, iso(Date.parse(SIGNUPS)));
   assert.ok(made >= 2);
   assert.deepEqual([n.bv, n.w + n.bv], [made, count(`SELECT COUNT(*) AS n FROM "user"`)]);
+});
+
+await test("the move's dates are in the confirmed hash: BV_FROM changed after the dry run refuses the send", async () => {
+  const E = { ...env, BV_FROM: SIGNUPS };
+  const MONDAY = Date.parse("2026-12-14T09:00:00Z");
+  const s = await saveNotice(E, { id: "move-date", subject: APPROVED.subject, body: APPROVED.body }, "test", NOW);
+  assert.ok(!("error" in s));
+  const d: any = await dryRun(E, (s as any).notice);
+  resend = [];
+  // 2025: every account would count as the BV's own and get the notice without the line
+  const r = await sendNotice({ ...env, BV_FROM: "2025-12-20T00:00:00Z" }, "move-date", { confirm: d.hash }, () => MONDAY);
+  assert.equal(r.status, 409);
+  assert.match(String(r.body.error), /a date of the move/);
+  assert.equal(resend.length, 0);
+  const same = await sendNotice(E, "move-date", { confirm: d.hash, limit: 1 }, () => MONDAY);
+  assert.equal(same.status, 200, `unchanged, the same hash holds: ${JSON.stringify(same.body)}`);
+});
+
+await test("a text that names the BV without the moves block or the code's date is refused: at saving, in the dry run and at the send", async () => {
+  const plain = APPROVED.body.replace("{{#if moves}}\n", "").replace("{{/if}}\nFrom 1 February", "From 1 February");
+  assert.ok(plain !== APPROVED.body && plain.includes("Wilmake B.V. runs") && !plain.includes("{{#if moves}}"));
+  const otherDate = APPROVED.body.replace("15 January 2027", "1 March 2027");
+  assert.equal(moveProblem(APPROVED, NOW), null);
+  for (const [id, body, why] of [["plain", plain, /only inside \{\{#if moves\}\}/], ["other-date", otherDate, /must name the date accounts move: 15 January 2027/]] as const) {
+    const s = await saveNotice(env, { id, subject: "x", body }, "test", NOW);
+    assert.ok("error" in s && why.test(s.error), id);
+    // Stored by an older version of this code: refused there too, also on 10 January with BV_FROM empty
+    main.prepare(`INSERT INTO notice (id, subject, body, created_at, updated_at) VALUES (?, 'x', ?, ?, ?)`).run(id, body, iso(NOW), iso(NOW));
+    const row = (await DB.prepare(`SELECT * FROM notice WHERE id = ?`).bind(id).first<any>())!;
+    const d: any = await dryRun(env, row);
+    resend = [];
+    const r = await sendNotice(env, id, { confirm: d.hash }, () => Date.parse("2027-01-10T09:00:00Z"));
+    assert.equal(r.status, 400, id);
+    assert.match(String(r.body.error), why);
+    assert.equal(resend.length, 0);
+  }
+  assert.match(String(moveProblem({ subject: "Wilmake BV takes over", body: "x" }, NOW)), /only inside/, "the subject too");
+  assert.equal(moveProblem({ subject: "x", body: "An invoice from Wilmake B.V." }, Date.parse(BV_ALL_FROM)), null, "after the move it is just our name");
+});
+
+await test("three promises of the move: what you buy is sold by the BV, cancelling gives unused credit back, and who holds the data on payments", () => {
+  const E = { BV_FROM: SIGNUPS };
+  const page = (f: string) => fillMarkers(entityBlocks(readFileSync(join(ROOT, `public/${f}.html`), "utf8"), true), entityTexts(E)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(page("terms"), /What you buy from us from 14 December 2026 \(wallet credit, domains, ads\) is sold by Wilmake B\.V\. in both cases/);
+  assert.match(page("terms"), /if you don't agree, [^.]*cancel[^.]*refund/i);
+  assert.match(page("privacy"), /Your payments to us from 14 December 2026, and our ads service: Wilmake B\.V\./);
+  // Consumers: 14 days for wallet credit, in both versions
+  for (const f of ["terms", "terms-2027-02-01"]) assert.match(page(f), /withdraw from adding credit within 14 days of paying it/, f);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

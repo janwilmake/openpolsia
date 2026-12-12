@@ -46,14 +46,14 @@ shasum -a 256 public/terms-2027-02-01.html public/privacy-2027-02-01.html
 | `{{plan_companies_new}}`, `{{plan_monthly_new}}` | the $20 plan move (#221), superseded by pricing v3: not used by the notice below |
 | `{{credit_usd}}` | pricing v3's credit when the plan ends: 2 months of their current monthly fee (`EARLY_BUILDER_MONTHS` × `{{plan_monthly_old}}`, e.g. $100); only in `{{#if paid}}` text |
 
-Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `free`, `paid` (an active subscription: `paid_one` or `paid_many`), `paid_one`, `paid_many`, `unpaid` (a live subscription whose period isn't paid: past due, unpaid, incomplete, paused), `firmkit`, `openpolsia`, `moves` (the account was made under W, before `BV_FROM`: `entity.ts`). A text with `{{#if moves}}` is refused while `BV_FROM` is unset, and for accounts that move once fewer than 30 days are left. A variant is brand × plan (`firmkit/paid_one`, `openpolsia/unpaid`, …), with `/bv` behind it for accounts made under the BV. A trial counts as active in our records (`user_billing`), but v3 credits nothing for it; trials ended by 11 Dec (none start under v3). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[fee date]") blocks the send.
+Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `free`, `paid` (an active subscription: `paid_one` or `paid_many`), `paid_one`, `paid_many`, `unpaid` (a live subscription whose period isn't paid: past due, unpaid, incomplete, paused), `firmkit`, `openpolsia`, `moves` (the account was made under W, before `BV_FROM`: `entity.ts`). A text with `{{#if moves}}` is refused while `BV_FROM` is unset, and for accounts that move once fewer than 30 days are left. A variant is brand × plan (`firmkit/paid_one`, `openpolsia/unpaid`, …), with `/bv` behind it for accounts made under the BV. A trial counts as active in our records (`user_billing`), but v3 credits nothing for it; trials ended by 11 Dec (none start under v3). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[fee date]") blocks the send. The block must name the date in `BV_ALL_FROM`. Until that date a text that names the BV outside the block is refused, at saving and at the send.
 
 **Steps** (admin token: `scripts/opadmin.sh login`):
 
 1. `post /admin/api/notices/preview '{"subject":"…","body":"…"}'`: a dry run of a text, nothing stored.
 2. `post /admin/api/notices '{"id":"terms-2027-02","subject":"…","body":"…","termsVersion":"2027-02-01"}'`: the draft (changeable until the first send).
 3. `post /admin/api/notices/terms-2027-02/dry-run '{}'`: recipients, counts per brand and variant, excluded counts, one rendered email per variant, and the `hash`. `"list":true` adds every address.
-4. `post /admin/api/notices/terms-2027-02/send '{"confirm":"<hash>","limit":50}'`, repeated until `"done":true` (about a minute per 50). The hash ties the send to the text that was reviewed and to its terms version's pages as published: publishing that version again needs a new dry run.
+4. `post /admin/api/notices/terms-2027-02/send '{"confirm":"<hash>","limit":50}'`, repeated until `"done":true` (about a minute per 50). The hash ties the send to the text that was reviewed and to its terms version's pages as published: publishing that version again, or changing `BV_FROM` or `BV_ALL_FROM`, needs a new dry run.
 5. Watch `GET /admin/api/notices` and `GET /admin/api/notices/<id>/log?status=bounced`.
 
 **Safety:**
@@ -68,7 +68,7 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 
 Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are now free" (it goes out days later), `[new terms link]` filled with the brand's link, and one sentence added to the first bullet by Jan's decision of 8 Dec ("Credit you add stays valid for 12 months.": wallet credit 12 months, credit from before 1 Feb 2027 counted from then; `wallet.ts` WALLET.validMonths, validFrom), and the line on transcription (11 Dec 2026, Jan's price of cost + 10%; `usage.ts` MEET_LIST_PRICES). The new terms and privacy page are version `2027-02-01` (`public/terms-2027-02-01.html`, `public/privacy-2027-02-01.html`; readable at `/terms/2027-02-01` and `/privacy/2027-02-01` on both brands now, and served as `/terms` and `/privacy` from 1 Feb 2027, 00:00 UTC: `terms-versions.ts` SCHEDULED_VERSIONS). Effective date: 1 February 2027.
 
-Changed on 12 December 2026 (the move has its own, earlier date: [move-to-bv.md](move-to-bv.md)): the BV's bullet became its own line with 15 January 2027, only for accounts that move; "Cancel before 1 February 2027 … after that date means you accept them" became "Cancel before the change … after it means you accept it", true for both dates. The rest is as approved.
+Changed on 12 December 2026 (the move has its own, earlier date: [move-to-bv.md](move-to-bv.md)): the BV's bullet became its own line with 15 January 2027, only for accounts that move; "Cancel before 1 February 2027 … after that date means you accept them" became "Cancel before the change … after it means you accept it", true for both dates. The line also says who sells what is bought before that date, and who holds the Stripe and phone accounts (the review of #471), so "Nothing else changes for you" became "The service stays the same". The rest is as approved.
 
 **On the day** (after signing; admin token): deploy with `BV_FROM` = the next midnight UTC; publish the new sign-ups' version before that midnight (`post /admin/api/terms '{"id":"2026-12-14","effectiveAt":"2026-12-14T00:00:00Z","url":"/terms"}'`: it hashes the pages as they read from then) and `2027-02-01` again from the files; store this text; after midnight the dry run; Jan says "send".
 
@@ -81,7 +81,7 @@ Hi {{first_name}},
 
 Your companies on {{brand}} are now free, as many as you like.
 {{#if moves}}
-From 15 January 2027, Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Your contract and data move with it. Nothing else changes for you.
+From 15 January 2027, Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
 {{/if}}
 From 1 February 2027:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.

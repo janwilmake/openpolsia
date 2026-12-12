@@ -123,8 +123,8 @@
       <li>Your payments to us from {{BV_FROM}}, and our ads service: Wilmake B.V.</li>
     </ul>
     <p>
-      Until {{BV_ALL_FROM}} W keeps the accounts at our providers and runs the systems, for Wilmake B.V. as its
-      processor. Questions, for both: <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.
+      Until {{BV_ALL_FROM}} W keeps the accounts at our providers, except Stripe, Twilio and the ad networks, which are
+      already Wilmake B.V.'s, and runs the systems, for Wilmake B.V. as its processor. Questions, for both: <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.
     </p><!--/if:bv-->
 
     <h3>2. What we store</h3>
@@ -197,19 +197,23 @@
       policy. If you ask us to start one of your Claude routines on events, we send Anthropic a short notice of
       the event for you.
     </p>
-    <p>
+    <!--if:bv--><p>
+      <strong>Jan builds your first version.</strong> Only if you ask for it. Jan joins your company as a member, can
+      see and change what is in it, and does the work with Claude, made by Anthropic. What Claude reads in your
+      company for this goes to Anthropic, under its terms and privacy policy for Jan's account. We do this to deliver
+      what you asked for (our contract with you). Jan's access ends when you remove Jan. What Claude read stays in
+      Jan's chats with Claude until they are deleted; ask us, and Jan deletes them.
+    </p>
+    <!--/if:bv--><p>
       <strong>Your own accounts.</strong> When you connect a social account (such as LinkedIn or X) and approve a
       post, we send that post to the network you chose, under its own terms.
     </p>
 
     <h3>6. What we don't do</h3>
-    <!--if:bv--><p>
-      <strong>Jan builds your first version.</strong> If you ask for it, Jan joins your company as a member, sees its
-      data, and uses Claude (Anthropic) to build. We do this to deliver what you asked for. It ends when you remove Jan.
-    </p>
-    <!--/if:bv--><p>
+    <p>
       We don't sell your data, show ads or use third-party tracking. We don't train AI models on your data.
-      <!--if:bv-->Otherwise we<!--/if:bv--><!--if:w-->We<!--/if:w--> look at a company's data only to run the service, answer your support request, fix a fault or stop
+      We look at a company's data only to run the service, <!--if:bv-->build in your company when you ask for it,
+      <!--/if:bv-->answer your support request, fix a fault or stop
       abuse, and that access is logged.
     </p>
 

@@ -14,10 +14,10 @@ Plan of 8 December 2026, changed on 12 December 2026 (Jan: the business in the B
 
 | Problem | Fix |
 |---|---|
-| Stripe has one account, in the BV's name: every invoice now names the BV, also for customers whose contract is with W until 15 January | Pause collection on the running subscriptions until 15 January ([Stripe](https://docs.stripe.com/billing/subscriptions/pause-payment): they stay active, invoices are voided, no emails). What anyone buys from `BV_FROM` (credit, domains, ads) is sold by the BV: the terms say so. Then W has nothing to invoice |
+| Stripe has one account, in the BV's name: every invoice now names the BV, also for customers whose contract is with W until 15 January | Collection on the customers' Company subscriptions is paused until 15 January 01:00 Dutch time (done 12 Dec 2026, "void invoices"; [Stripe](https://docs.stripe.com/billing/subscriptions/pause-payment): they stay active, invoices are voided, no emails). What anyone buys from `BV_FROM` (credit, domains, ads) is sold by the BV: the terms say so. Then W has nothing to invoice |
 | W's invoice numbers are in the same account | Invoice numbering across the account with a new prefix: the BV's own series |
 | `/dpa` promises 30 days' email before a sub-processor is added. The BV working on W's users' data would be one | The other way round: W keeps the provider accounts that hold users' data until 15 January and runs the systems. For the BV's new accounts W is the sub-processor, named in the terms they accept (`/dpa`, `/security`). The sale contract holds the processor clause (GDPR art. 28) |
-| The Stripe account, with payment data of W's users, is already the BV's | Can't be undone and needs no undoing: the notice covers it from 15 January. A small gap until then |
+| The accounts at Stripe, Twilio and the ad networks, with data of W's users, are already the BV's | Can't be undone. Until 15 January the BV is W's processor there: a clause in the sale contract, a row on `/security`, a line in the notice. The DPA's 30 days' notice for a new sub-processor was missed for these three; the row repairs that only from now on |
 | The live terms have no transfer clause | The law allows it (section 2), with the notice and the right to leave |
 | Accounts made in January can't get 30 days' notice of 1 February | The terms they accept name version `2027-02-01` and its date (§16) |
 
@@ -25,7 +25,7 @@ Plan of 8 December 2026, changed on 12 December 2026 (Jan: the business in the B
 - *Everything moves on 15 January, also new sign-ups.* One party at a time, but the business isn't the BV's this weekend and Stripe's invoices are wrong for everyone until then.
 - *Everybody moves at once.* Breaks the promised 30 days.
 
-So: the split, in the text and not in the code. It costs one function and a paragraph per page. If the send slips past 15 December, `BV_ALL_FROM` becomes 1 February 2027.
+So: the split, in the text and not in the code. It costs one function and a paragraph per page. If the send slips past 15 December, `BV_ALL_FROM` becomes 1 February 2027. If only part of it went out by then (the mailer pauses itself at hard bounces), the contract moves whoever got the email later on 1 February, or 30 days after it if that is later; the code has one date, so that group needs its own text and date first.
 
 ## Status (12 December 2026)
 
@@ -61,7 +61,7 @@ So: the split, in the text and not in the code. It costs one function and a para
 - The BV: Stripe Tax registration NL. Until it is on, 21% is inside the price of what Dutch customers and EU consumers pay. EU consumers: Dutch VAT until the BV's cross-border B2C sales pass €10,000 a year, then OSS (register before crossing it).
 
 **KvK**
-- The BV: add the platform activity and the trade names **OpenPolsia** and **Firmkit** (online, Jan).
+- The BV: add the platform activity and the trade names **OpenPolsia** and **Firmkit** (online, Jan), **within a week of the signing** (art. 20(2) Handelsregisterwet): by 20 December when signed on the 13th.
 
 **Closing W, after 15 January**
 1. No contract, domain or provider account left in W's name; the invoice to the BV sent and paid; the price received.
@@ -103,14 +103,17 @@ The platform account stays, with its Connect platform, Express accounts, subscri
 
 **The weekend (by Sunday 13 December)**
 1. Jan: sign the contract and the price note; the BV pays the price.
-2. Jan: Stripe's terms, bank account, details, prefix; pause the running subscriptions until 15 January.
+2. Jan: Stripe's terms, bank account, details, prefix. Collection is paused already (12 Dec). The invoices that were open on the overdue subscriptions are not voided by that: Jan decides what happens to them.
 3. Claude, after Jan's go: merge, set `BV_FROM` to `2026-12-14T00:00:00Z`, deploy before that minute, publish version `2026-12-14` (what new sign-ups accept) and `2027-02-01` again, store the notice. Later than that: the next midnight UTC, and the same date in the `launch` skill.
 
 **Monday 14 December, at the latest the 15th**
 - Claude: dry run. Jan: "send".
 
+**By 20 December** (a week after the signing)
+- Jan: KvK activity and trade names.
+
 **By 28 December**
-- Jan: the BV in the register of the Cyberbeveiligingswet (below); KvK activity and trade names; domain registrants.
+- Jan: the BV in the register of the Cyberbeveiligingswet (below); domain registrants.
 
 **15 January**
 - Jan: billing details at the providers; the processor work of W ends. Subscriptions collect again, now for the BV.
@@ -119,13 +122,13 @@ The platform account stays, with its Connect platform, Express accounts, subscri
 **After**
 - Jan: the letters to authorities in the BV's name; close W (section 1).
 
-**The register of the Cyberbeveiligingswet** (domain resellers). The duty (art. 44, 47) lies with whoever sells the domains: the BV from 14 December, so within two weeks after it. [Mijn NCSC](https://www.ncsc.nl/cyberbeveiligingswet-nis2/registreren), eHerkenning on the BV's KvK number with a mandate: EH2+ says the NCSC, level 3 says the [RDI](https://www.rdi.nl/onderwerpen/digitale-weerbaarheid/cyberbeveiligingswet/registratieplicht).
+**The register of the Cyberbeveiligingswet** (domain resellers). The duty (art. 44, 47) lies with whoever sells the domains. A first registration is due within a month (art. 47(4)); two weeks is only for changes. The BV sells from 14 December: by 14 January. W sold from 8 December until then: by 8 January for those days. 28 December is early enough for both. [Mijn NCSC](https://www.ncsc.nl/cyberbeveiligingswet-nis2/registreren), eHerkenning on the BV's KvK number with a mandate: EH2+ says the NCSC, level 3 says the [RDI](https://www.rdi.nl/onderwerpen/digitale-weerbaarheid/cyberbeveiligingswet/registratieplicht).
 
 ## Code
 
 - `src/platform/entity.ts`: both parties' legal details; `BV_FROM` (a var in wrangler.json, empty: W runs everything); `BV_ALL_FROM` (a constant); `partyOf(env, createdAt, now)`: who an account is with. Counted on `GET /admin/api/terms` (`accounts`).
 - The pages: `<!--if:w-->` and `<!--if:bv-->` blocks and the dates as markers (`price-pages.ts`). From 1 February version `2027-02-01` takes over by itself.
-- `notices.ts`: the flag `moves`; the send refuses the line on the move while `BV_FROM` is unset, or with fewer than 30 days left.
+- `notices.ts`: the flag `moves`; the send refuses the line on the move while `BV_FROM` is unset or still ahead, or with fewer than 30 days left. Both dates are in the hash a send confirms. Until 15 January a text that names the BV outside that block, or a block without the code's date, is refused.
 - Stripe writes the seller on invoices from the account's settings.
 
 ## Sources
