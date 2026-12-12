@@ -10,6 +10,8 @@ Amounts are in the currency's smallest unit (cents): 4900 is 49.00.
 2. Price: {method: "POST", path: "/v1/prices", body: {product: "<prod id>", unit_amount: 4900, currency: "eur"}}. A subscription: add recurring: {interval: "month"}.
 3. Link: {method: "POST", path: "/v1/payment_links", body: {line_items: [{price: "<price id>", quantity: 1}]}}. Its url goes on the buy button. Add after_completion: {type: "redirect", redirect: {url: "https://<website>/thanks"}} for a thank-you page.
 
+Checkout and payment links show iDEAL, Bancontact and other local methods by themselves, next to cards: leave out payment_method_types. iDEAL and Bancontact only show for a one-time payment in euros (never for a USD price or a subscription). A business that takes iDEAL shows its registration number (KvK) and two ways to reach it on its website.
+
 Test card: 4242 4242 4242 4242, any future date, any CVC.
 
 Test data without a browser (mode "test" only): a payment: POST /v1/payment_intents {amount, currency, payment_method: "pm_card_visa", confirm: true, automatic_payment_methods: {enabled: true, allow_redirects: "never"}}; an open invoice paid: POST /v1/invoices/<in id>/pay {paid_out_of_band: true} (a send_invoice invoice has no card to charge). For an app's checkout: `stripeTestEvent`.

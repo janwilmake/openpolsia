@@ -34,6 +34,7 @@ import type { Env } from "../../platform/types";
 import { sendPlatformEmail } from "../email/mail";
 import { moneyText } from "./money";
 import { accountStatus, getAccount, platformCall, StripeApiError, type StripeAccountRow } from "./stripe-connect";
+import { requestLocalMethods } from "./stripe-local-methods";
 import { isSharing, sharedRead } from "./stripe-sharing";
 export { sharedRead };
 
@@ -411,6 +412,8 @@ export async function createSharedLink(env: Env, o: { companyId: string; ref: st
   const id = String(link?.id || "");
   const url = String(link?.url || "");
   await db.prepare(`UPDATE stripe_shared_link SET link_id = ?, url = ?, state = 'on' WHERE ref = ?`).bind(id, url, o.ref).run();
+  // A link shows what the account can take when it is opened: iDEAL and the like too
+  await requestLocalMethods(env, "live", acct.account_id);
   return { id, url };
 }
 

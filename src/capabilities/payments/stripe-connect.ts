@@ -51,6 +51,7 @@ import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
 import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedChargesOf, sharedEventCompany, tellOwner, warnHalfway } from "./stripe-owner";
 import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersFrom, monthOf, tierView, type TierView } from "./fee-tiers";
+import { requestLocalMethods } from "./stripe-local-methods";
 import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
@@ -1022,6 +1023,9 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       return Response.json({ error: "Try again" }, { status: 500 });
     }
   }
+  // Cards on: iDEAL, Bancontact and the like too (stripe-local-methods.ts)
+  if ((acct || owner) && event.type === "account.updated" && event.data?.object?.id === event.account && event.data.object.charges_enabled)
+    waitUntil(requestLocalMethods(env, mode, event.account, event.data.object));
   // Another product's account on the same Stripe account, or a company that is gone
   if (!acct) return Response.json({ received: true });
   const company = acct;
@@ -1142,7 +1146,9 @@ export const isLostDispute = (o: any) => o?.object === "dispute" && o.status ===
 
 /** A payment, capture, refund or lost dispute: the charge's row brought up
  *  to what Stripe says now. Each amount only goes up (MAX), so an event
- *  that comes twice or late changes nothing. */
+ *  that comes twice or late changes nothing (except a refund that failed:
+ *  refundFailed). A payment still on its way (a bank debit: pending for
+ *  days) or failed isn't a sale: it counts from its charge.succeeded. */
 export async function addRevenue(db: D1Database, companyId: string, mode: StripeMode, event: any): Promise<void> {
   const o = event?.data?.object;
   if (!o || typeof o !== "object") return;
@@ -1150,6 +1156,7 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
   const currency = typeof o.currency === "string" ? o.currency.toLowerCase().slice(0, 10) : "";
   if (!currency) return;
   if (/^charge\.(succeeded|captured|refunded|updated)$/.test(event.type) && typeof o.id === "string" && o.object === "charge") {
+    if (o.status === "pending" || o.status === "failed") return;
     const { captured, refunded, fee } = chargeAmounts(o);
     await db
       .prepare(
@@ -1185,6 +1192,17 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
       .bind(o.charge, companyId, mode, currency, o.amount, now, now)
       .run();
   }
+}
+
+/** A refund the customer's bank sent back (it can take days with iDEAL and
+ *  the like) or that was canceled: the money is the company's again, so the
+ *  charge's refunded amount goes down to what Stripe says now. */
+async function refundFailed(env: Env, mode: StripeMode, companyId: string, account: string, chargeId: string): Promise<void> {
+  const ch = await platformCall(env, mode, "GET", `/v1/charges/${chargeId}`, undefined, { account });
+  if (ch?.id !== chargeId || !Number.isInteger(ch.amount_refunded)) return;
+  await env.DB.prepare("UPDATE stripe_charge SET refunded = ?, updated_at = ? WHERE charge_id = ? AND company_id = ? AND refunded > ?")
+    .bind(ch.amount_refunded, new Date().toISOString(), chargeId, companyId, ch.amount_refunded)
+    .run();
 }
 
 /** What a charge counts for: captured, refunded, OpenPolsia's fee. */
@@ -1654,6 +1672,7 @@ async function onRefundEvent(env: Env, mode: StripeMode, companyId: string, acco
   const o = event?.data?.object;
   if (!FEE_RETURN_EVENTS.includes(event?.type)) return;
   if (o?.object === "refund" && typeof o.charge === "string" && (o.status === "failed" || o.status === "canceled")) {
+    if (/^(ch|py)_[A-Za-z0-9_]+$/.test(o.charge)) await refundFailed(env, mode, companyId, account, o.charge);
     await flagFailedRefund(env, mode, companyId, account, o);
     return;
   }
