@@ -26,9 +26,9 @@
 // under apps/<app>/, that app's preview files (env.FILES of the preview;
 // the live app's files are its own data, never written from here). An
 // image too large to be a document is refused in an app folder: it would
-// be no file of the app, so its pages couldn't show it. Photos on their way
-// into an app's folder are made ready for a page first (photo.ts): smaller,
-// without where they were taken, a .heic as a .jpg.
+// be no file of the app, so its pages couldn't show it. Every
+// file is stored byte for byte as it was sent (photos from a chat are the
+// exception, and are made ready before they get here: mcp-file-transfer.ts).
 // Refused: absolute paths, "..", links, devices; at most
 // MAX_UPLOAD_ENTRIES entries and MAX_UPLOAD_BYTES sent and unpacked, and
 // MCP_UPLOAD_BYTES_PER_DAY per company per day (caps.ts). Nothing is lost:
@@ -43,7 +43,6 @@
 // does, and the company chat gets one note ("An outside agent (MCP)
 // uploaded 12 files to `apps/blog/`.").
 import { BINARY_EXTS_LABEL, IMAGE_EXTS_LABEL, binaryFitsPath, isBinaryPath } from "../capabilities/files/image-types";
-import { MAX_IMAGE_BYTES, isAppPhoto, photoPath, readyPhotos } from "../capabilities/files/photo";
 import { emailOf, recordAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -51,7 +50,7 @@ import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } fr
 import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
 import { deletesUnlocked, unlockAnswer } from "../platform/delete-unlock";
 import { b64url, sha256Hex } from "../platform/encode";
-import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, toBase64, type FolderLimit, type NotSaved } from "../platform/doc-store";
+import { MAX_IMAGE_BYTES, MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, toBase64, type FolderLimit, type NotSaved } from "../platform/doc-store";
 import { FilesError, ScopedFiles, trashedFileName } from "../capabilities/files/files";
 import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "../platform/trash";
 import { chatAt, chatNote } from "../platform/chat-note";
@@ -108,7 +107,7 @@ export function uploadLinkTool(ctx: ToolContext) {
       "Your shell sends the bytes, never the tool call. One file: pass path (where it goes in the folder, e.g. \"video.mp4\"); the answer's command sends it (`curl -sS -T video.mp4 '<url>'`, the URL has ?path= in it). " +
       "A folder: no path; send it as a .tar.gz with `tar czf - -C ./dist . | curl -sS -T - '<url>'`. A file sent without ?path= that isn't a .tar.gz is refused. " +
       `The URL works for one upload, for ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files; a refused upload doesn't use it (fix it and send again). ` +
-      `Text and image (${IMAGE_EXTS_LABEL}) files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply; a photo there (.jpg, .png, .webp, .heic as .jpg) is made smaller and loses its location first, any other image too large is refused; an app's fonts, PDFs and audio (${BINARY_EXTS_LABEL}) are documents too, served live); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
+      `Text and image (${IMAGE_EXTS_LABEL}) files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply; a larger image is refused there, as no page could show it; an app's fonts, PDFs and audio (${BINARY_EXTS_LABEL}) are documents too, served live); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
       "Documents the upload changes keep their earlier version in the trash, and replace: true also moves the folder's documents that aren't in the upload there: one entry, restoreFromTrash undoes the upload. A file already at a path goes to the trash before it is replaced. The answer of curl lists saved and notSaved (with the reason). Documents in an app folder are online after the next deployApp.",
     inputSchema: z.object({
       folder: z.string().describe('Folder of documents, e.g. "apps/blog/" ("" for the top)'),
@@ -215,8 +214,8 @@ export interface UploadRequest {
    *  was sent is known to be an upload that can be saved */
   linkHash?: string;
 }
-/** One file of an upload. photo: made ready already (readyAppPhotos), and
- *  what was done to it */
+/** One file of an upload. photo: what was done to a photo from a chat
+ *  (mcp-file-transfer.ts), for the answer */
 export interface UploadEntry {
   path: string;
   bytes: Uint8Array;
@@ -432,27 +431,6 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLengt
 
 /** Finder's own files: never what someone means to upload */
 export const isMacFile = (rel: string) => /(^|\/)(\._[^/]*|\.DS_Store)$/.test(rel);
-/** The photos among these files (paths in the folder) made ready for an
- *  app's pages (photo.ts), in place; those that can't be: in notSaved */
-export async function readyAppPhotos(d: McpDeps, folder: string, files: UploadEntry[], notSaved: NotSaved[]): Promise<UploadEntry[]> {
-  const titleOf = (path: string) => (folder ? `${folder}/${path}` : path);
-  const photos = files.filter((f) => f.photo === undefined && isAppPhoto(titleOf(f.path)));
-  const names = new Set(files.map((f) => f.path));
-  const refused = new Set<UploadEntry>();
-  const no = (f: UploadEntry, reason: string) => (refused.add(f), notSaved.push({ path: f.path, reason }));
-  for (const f of photos) {
-    const to = photoPath(f.path);
-    if (to === f.path) continue;
-    if (names.has(to)) no(f, `it would be saved as ${to}, which is in this upload too: give one another name`);
-    names.add(to);
-  }
-  await readyPhotos({ images: d.env?.IMAGES, db: d.db, companyId: d.companyId, paid: d.paid }, photos.filter((f) => !refused.has(f)), (f, r) => {
-    if ("reason" in r) no(f, r.reason);
-    else (f.path = r.path), (f.bytes = r.bytes), (f.photo = r.note);
-  });
-  return files.filter((f) => !refused.has(f));
-}
-
 /** One after the other per file (company and path): what a path holds is
  *  read, kept in the trash and replaced without another upload in between */
 const pathLocks = new Map<string, Promise<unknown>>();
@@ -551,7 +529,6 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const binaries = new Map<string, Uint8Array>();
   const notes = new Map<string, string>();
   let gitSkipped = false;
-  let files: UploadEntry[] = [];
   for (const e of entries) {
     const rel = relPath(e.path);
     if (rel === null) continue;
@@ -573,12 +550,6 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       notSaved.push({ path: rel, reason: titleBad });
       continue;
     }
-    files.push({ path: rel, bytes: e.bytes, photo: e.photo });
-  }
-  files = await readyAppPhotos(d, folder, files, notSaved);
-  for (const e of files) {
-    const rel = e.path;
-    const title = folder ? `${folder}/${rel}` : rel;
     if (e.photo) notes.set(title, e.photo);
     const p = planEntry(rel, title, e.bytes);
     if ("reason" in p) notSaved.push({ path: rel, reason: p.reason });
@@ -614,8 +585,12 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   let toTrash: { id: string; title: string }[] = [];
   if (u.replace) {
     const keep = new Set(docPlan.map((p) => p.title));
+    // A file the upload has but that was refused: what is there stays (a
+    // refused link may stand for a folder: all in it)
+    const refused = notSaved.map((n) => relPath(n.path)).filter((p): p is string => typeof p === "string").map((p) => (folder ? `${folder}/${p}` : p));
+    const isRefused = (title: string) => refused.some((r) => title === r || title.startsWith(r + "/"));
     toTrash = ([...sql.exec("SELECT id, title FROM document WHERE title >= ? AND title < ?", folder + "/", folder + "0")] as any[])
-      .filter((r) => !keep.has(String(r.title)))
+      .filter((r) => !keep.has(String(r.title)) && !isRefused(String(r.title)))
       .map((r) => ({ id: String(r.id), title: String(r.title) }));
   }
   const goneTitles = new Set(toTrash.map((r) => r.title));
@@ -664,6 +639,10 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const unlocked = toTrash.length > 0 && (await deletesUnlocked(d.db, caller.grantId, d.companyId));
   const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`, unlocked);
   // (the drop zone keeps them one by one in step 6)
+  // (a document whose new version goes to files waits until that is stored)
+  const asFile = new Set(filePlan.map((p) => p.title));
+  const waiting = toTrash.filter((r) => asFile.has(r.title));
+  const leaving = toTrash.filter((r) => !asFile.has(r.title));
   let versions = u.dropZone ? [] : writes.filter((w) => w.old).map((w) => w.old!);
   let toTrashCount = toTrash.length + versions.length;
   if (toTrash.length) {
@@ -738,11 +717,11 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     writes.splice(writes.indexOf(w), 1);
     versions = versions.filter((v) => v !== w.old);
   }
-  toTrashCount = toTrash.length + versions.length;
+  toTrashCount = leaving.length + versions.length;
   if (toTrashCount) {
     const out = trashReplaced(
       sql,
-      { moved: toTrash.map((r) => r.id), versions, added: writes.map((w) => w.id) },
+      { moved: leaving.map((r) => r.id), versions, added: writes.map((w) => w.id) },
       "mcp",
       `an outside agent's upload to ${folder ? folder + "/" : "the documents"}`
     );
@@ -776,6 +755,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   // earlier version, counted with the documents' ones).
   const tier = d.paid ? "paid" : "free";
   let filesTrashed = 0;
+  const stored = new Set<string>();
   const bucket = d.env?.FILES;
   for (const p of filePlan) {
     if (!bucket) {
@@ -802,6 +782,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
           const got = old.size === p.data.byteLength ? await files.get(path) : null;
           if (got && sameBytes(new Uint8Array(await new Response(got.body).arrayBuffer()), p.data)) {
             unchanged++;
+            stored.add(p.title);
             return;
           }
           if (!(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
@@ -817,6 +798,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
           }
         }
         await files.put(path, p.data);
+        stored.add(p.title);
         // The path listFiles, fileLink and payload.media take
         const filePath = m ? `apps/${m[1]}/preview/${m[2]}` : p.title;
         saved.push({
@@ -840,9 +822,18 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     });
   }
 
+  // The documents whose new version is a file now that is stored
+  const gone = waiting.filter((r) => stored.has(r.title));
+  if (gone.length) {
+    const out = trashReplaced(sql, { moved: gone.map((r) => r.id), versions: [], added: [] }, "mcp", `an outside agent's upload to ${folder}/`);
+    if (!("error" in out)) trashed.push(...out.trashed);
+  }
+  if (waiting.length > gone.length) budget.give("documents", waiting.length - gone.length);
+  toTrash = [...leaving, ...gone];
+
   // 8. One note in the company chat (no name the agent chose, see mcp-tools.ts)
   const docs = saved.filter((s) => s.kind !== "file").length;
-  const stored = saved.length - docs;
+  const filesSaved = saved.length - docs;
   if (u.dropZone) {
     if (saved.length && runningNote(sql, u.dropZone.noteId, folder, saved.length)) d.onDataChange?.("chat");
   } else if (saved.length || trashed.length) {
@@ -856,7 +847,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     if (chatNote(sql, `${MCP_NOTE_LABEL} ${parts.join(" and ")}.`, "mcp")) d.onDataChange?.("chat");
   }
   if (docs || toTrash.length) d.onDataChange?.("document");
-  if (stored) d.onDataChange?.("files");
+  if (filesSaved) d.onDataChange?.("files");
   if (trashed.length) d.onDataChange?.("trash");
   return {
     status: 200,

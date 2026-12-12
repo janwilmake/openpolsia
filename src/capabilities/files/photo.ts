@@ -1,33 +1,32 @@
-// Photos on their way into an app's folder (mcp-upload.ts: uploadLink, the
-// drop zone, saveFile): an app's files are public, and a phone's photo is
-// larger than a page needs, says where it was taken, and may be a .heic no
-// browser shows. For .jpg, .png, .webp and .heic:
+// Photos sent from a chat on their way into an app's folder (saveFile:
+// mcp-file-transfer.ts; nothing else comes here: uploadLink, the drop zone,
+// commits and imports store what they get). An app's files are public, and a
+// phone's photo is larger than a page needs, says where it was taken, and may
+// be a .heic no browser shows. For .jpg, .png, .webp and .heic:
 //  - what says where, when and with what it was taken (EXIF, XMP, IPTC,
 //    comments, a second picture behind the first) is taken out here, from
-//    the file itself, so it is gone whatever happens next, also from a small
-//    photo. Only what draws the picture stays, with its way up
-//  - a large one (over MAX_PIXELS, or WANT_BYTES) is made smaller by the
-//    Cloudflare Images binding (IMAGES), within the company's image
-//    transforms a day (image-transform.ts). It gets the picture without
+//    the file itself, so it is gone whatever happens next. Only what draws
+//    the picture stays, with its way up
+//  - a file too large for an app (MAX_IMAGE_BYTES), and a JPEG of more than
+//    MAX_PIXELS in all, is made smaller by the Cloudflare Images binding
+//    (IMAGES), CHAT_PHOTOS_PER_DAY a company. It gets the picture without
 //    those details, and the turn it needs as an instruction; what comes back
 //    is cleaned again (the binding keeps some of them and has no setting)
 //  - a .heic becomes a .jpg
-// The binding down, or the day's transforms used: a photo small enough to be
-// the app's file is kept at its own size, without the details; any other
-// isn't saved, with the reason. GIF, ICO and SVG are left as they are; an
-// animated WebP or PNG keeps its size.
-import { reserveDailyLimit } from "../../platform/caps";
-import { MAX_SAVED_DOC_BYTES } from "../../platform/doc-store";
+// The binding down, or the day's photos used: one small enough to be the
+// app's file is kept at its own size, without the details; any other isn't
+// saved, with the reason. GIF, ICO and SVG are left as they are, and an AVIF
+// too (its details are named in the answer); an animation keeps its size.
+import { CHAT_PHOTOS_PER_DAY, reserveDailyLimit } from "../../platform/caps";
+import { MAX_IMAGE_BYTES } from "../../platform/doc-store";
 import { recordImageTransformUsage } from "../../platform/metrics";
-import { IMAGE_TRANSFORM_DAILY, MAX_IMAGE_INPUT_BYTES } from "./image-transform";
+import { dailyLimit } from "../../platform/paid-limits";
+import { MAX_IMAGE_INPUT_BYTES } from "./image-transform";
 import { kindFitsPath, sniffImage } from "./image-types";
 
-/** The largest image a document holds: base64 is 4/3 of the bytes */
-export const MAX_IMAGE_BYTES = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
-/** The longest side of a photo on a page */
-export const MAX_PIXELS = 2000;
-/** A photo over this is made smaller, also when its sides are short enough */
-const WANT_BYTES = 500 * 1024;
+/** A photo on a page, all its pixels (2309 x 1732 of a phone's 4:3). Not
+ *  the longest side: a tall menu or a wide strip stays readable */
+export const MAX_PIXELS = 4_000_000;
 /** All photos of one upload together (Claude waits 60 s for saveFile) */
 const ALL_PHOTOS_MS = 40_000;
 const ONE_PHOTO_MS = 20_000;
@@ -35,7 +34,7 @@ const AT_ONCE = 4;
 /** The second try: what the first made is still too large for the app */
 const TRIES = [
   { pixels: MAX_PIXELS, quality: 80 },
-  { pixels: 1400, quality: 70 }
+  { pixels: MAX_PIXELS / 2, quality: 70 }
 ];
 
 const APP_PHOTO = /^apps\/[^/]+\/.*[^/]\.(jpe?g|png|webp|avif|hei[cf])$/i;
@@ -94,16 +93,19 @@ function readJpeg(b: Uint8Array): Photo | null {
   const parts = [b.subarray(0, 2)];
   let at = 2, orientation = 1, width = 0, height = 0, details = false, scans = 0;
   while (at < b.length) {
-    if (b[at] !== 0xff) return null;
-    while (b[at + 1] === 0xff) at++;
-    const m = b[at + 1];
+    // Between two parts a decoder skips what it doesn't know: so do we
+    const m = b[at] === 0xff ? b[at + 1] : 0;
+    if (m === 0xff || m === 0 || m === 1 || (m >= 0xd0 && m <= 0xd7)) {
+      at += m === 0xff || b[at] !== 0xff ? 1 : 2;
+      continue;
+    }
     // The end: what follows it (a second picture, with its own details) goes
     if (m === 0xd9) {
       if (at + 2 < b.length) details = true;
       parts.push(b.subarray(at, at + 2));
       break;
     }
-    if (m === undefined || m === 0 || at + 4 > b.length) return null;
+    if (m === undefined || at + 4 > b.length) return scans ? { bare: join(parts), orientation, width, height, animated: false, details } : null;
     const end = at + 2 + ((b[at + 2] << 8) | b[at + 3]);
     if (end > b.length || end < at + 4) return null;
     const isSize = m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc;
@@ -243,18 +245,36 @@ const TURNS: Record<number, ImageTransform> = {
   8: { rotate: 270 }
 };
 
-async function smaller(d: PhotoDeps, input: Uint8Array, kind: Kind, orientation: number, t: (typeof TRIES)[number], first: boolean, until: number): Promise<Photo | { failed: string }> {
+/** The longest side that leaves a picture of this size at most `pixels`
+ *  (whichever way up); of unknown size: as if it were a phone's */
+function longest(size: { width: number; height: number } | null, pixels: number): number {
+  const { width: w, height: h } = size ?? { width: 4000, height: 3000 };
+  return Math.max(1, Math.floor(Math.max(w, h) * Math.min(1, Math.sqrt(pixels / (w * h)))));
+}
+/** A .heic's size, as its header says it ("ispe": of the whole picture, and
+ *  of the tiles it is made of) */
+function heicSize(b: Uint8Array): { width: number; height: number } | null {
+  let best: { width: number; height: number } | null = null;
+  const v = view(b);
+  for (let i = 0, end = Math.min(b.length, 65536) - 16; i < end; i++) {
+    if (b[i] !== 0x69 || ascii(b, i, i + 4) !== "ispe") continue;
+    const width = v.getUint32(i + 8), height = v.getUint32(i + 12);
+    if (width && height && width * height > (best ? best.width * best.height : 0)) best = { width, height };
+  }
+  return best;
+}
+
+async function smaller(d: PhotoDeps, input: Uint8Array, kind: Kind, orientation: number, side: number, quality: number, until: number): Promise<Photo | { failed: string }> {
   const ms = Math.min(ONE_PHOTO_MS, until - Date.now());
   if (!d.images || ms <= 0) return { failed: "images can't be made smaller right now" };
-  const limit = IMAGE_TRANSFORM_DAILY[d.paid ? "paid" : "free"];
-  if (!(await reserveDailyLimit(d.db, `image_transform:${d.companyId}`, limit))) return { failed: `this company's ${limit} image transforms of today (UTC) are used` };
+  const limit = dailyLimit(CHAT_PHOTOS_PER_DAY, d.paid);
+  if (!(await reserveDailyLimit(d.db, `chat_photo:${d.companyId}`, limit))) return { failed: `this company's ${limit} photos of today (UTC) are used` };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const work = (async () => {
       const out = await d.images!.input(new Response(input as BufferSource).body!)
-        .transform({ ...TURNS[orientation], width: t.pixels, height: t.pixels, fit: "scale-down" })
-        // A PNG with a quality may lose colours (a palette): only if it must
-        .output({ format: `image/${kind}`, ...(kind === "png" && first ? {} : { quality: t.quality }) });
+        .transform({ ...TURNS[orientation], width: side, height: side, fit: "scale-down" })
+        .output({ format: `image/${kind}`, quality });
       return new Uint8Array(await out.response().arrayBuffer());
     })();
     work.catch(() => {});
@@ -279,44 +299,44 @@ export async function readyPhoto(d: PhotoDeps, from: string, bytes: Uint8Array, 
   const no = (reason: string): ReadyPhoto => ({ path: from, reason });
   const sniffed = sniffImage(bytes);
   if (sniffed === "avif") {
-    const problem = avifProblem(bytes);
-    return problem ? no(problem) : { path, bytes, note: null };
+    return { path, bytes, note: avifNote(bytes) };
   }
   const heic = isHeic(bytes);
   if (!(heic && /\.jpe?g$/i.test(path)) && !kindFitsPath(path, sniffed)) return HEIC_EXT.test(from) ? no("not a valid .heic photo") : { path, bytes, note: null };
   if (bytes.byteLength > MAX_IMAGE_INPUT_BYTES) return no(`a photo for an app can be at most ${MAX_IMAGE_INPUT_BYTES / 1024 / 1024} MB`);
   const kind = heic ? "jpeg" : (sniffed as Kind);
   const photo = heic ? null : readPhoto(bytes, kind);
-  if (!photo && !heic) {
-    if (mayHaveDetails(bytes)) return no("the file is damaged, so its location and camera details can't be taken out: save it again as a .jpg");
-    return { path, bytes, note: null };
-  }
+  // Not read to its end, and nothing in it to take out: as it is
+  if (!photo && !heic && !mayHaveDetails(bytes)) return { path, bytes, note: null };
   const renamed = path === from ? [] : ["saved as .jpg (browsers don't show .heic)"];
   const own = photo && withOrientation(photo, kind);
   const keep = (why?: string): ReadyPhoto => ({ path, bytes: own!, note: [...renamed, ...(photo!.details ? [GONE] : []), ...(why ? [`kept at its own size: ${why}`] : [])].join("; ") || null });
   const fits = !!own && own.byteLength <= MAX_IMAGE_BYTES;
   // (an animation stays as it is: too large, planEntry says so)
-  if (photo && (photo.animated || (Math.max(photo.width, photo.height) <= MAX_PIXELS && own!.byteLength <= WANT_BYTES))) return keep();
+  // Made smaller when it has to be; a JPEG, a photo, also when it has more
+  // pixels than a page needs. A PNG or WebP may be a menu or a sprite sheet
+  if (photo && (photo.animated || (fits && (kind !== "jpeg" || photo.width * photo.height <= MAX_PIXELS)))) return keep();
+  const size = photo ?? (heic ? heicSize(bytes) : null);
+  const must = heic ? "a .heic photo has to become a .jpg" : photo ? "too large for an app, so it has to be made smaller" : "the file is damaged, and its location and camera details have to go";
   let made: Photo | null = null;
-  for (const [i, t] of TRIES.entries()) {
-    const out = await smaller(d, photo?.bare ?? bytes, kind, photo?.orientation ?? 1, t, !i, until);
-    if ("failed" in out) return fits ? keep(out.failed) : no(`${heic ? "a .heic photo has to become a .jpg" : "too large for an app, so it has to be made smaller"}, but ${out.failed}. It wasn't saved: try again later, or send it as a smaller .jpg`);
+  for (const t of TRIES) {
+    const out = await smaller(d, photo?.bare ?? bytes, kind, photo?.orientation ?? 1, longest(size, t.pixels), t.quality, until);
+    if ("failed" in out) return fits ? keep(out.failed) : no(`${must}, but ${out.failed}. It wasn't saved: try again later, or send it as a smaller .jpg`);
     made = out;
     if (withOrientation(out, kind).byteLength <= MAX_IMAGE_BYTES) break;
   }
   const result = withOrientation(made!, kind);
-  // Not a pixel less, and no smaller: the photo as it was
-  if (fits && Math.max(photo!.width, photo!.height) <= MAX_PIXELS && result.byteLength >= own!.byteLength) return keep();
-  const note = [...renamed, `made smaller (${made!.width} x ${made!.height} pixels)`, ...(heic || photo!.details ? [GONE] : [])].join("; ");
+  const note = [...renamed, `made ready for the web (${made!.width} x ${made!.height} pixels)`, ...(!photo || photo.details ? [GONE] : [])].join("; ");
   return { path, bytes: result, note };
 }
 
-/** The binding doesn't read AVIF on our plan, so one with such details isn't
- *  for an app's folder. They are named in its header, before the picture. */
-function avifProblem(bytes: Uint8Array): string | null {
+/** The binding doesn't read AVIF on our plan, and we don't take it apart:
+ *  one with such details (its header names them, before the picture) is
+ *  saved with them, and the answer says so. */
+function avifNote(bytes: Uint8Array): string | null {
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, 65536));
   const at = head.indexOf("mdat");
-  return /Exif|application\/rdf\+xml/.test(at < 0 ? head : head.slice(0, at)) ? "this .avif has camera details in it, maybe where it was taken, and an app's files are public: save it as a .jpg or .webp" : null;
+  return /Exif|application\/rdf\+xml/.test(at < 0 ? head : head.slice(0, at)) ? "this .avif has camera details in it, maybe where it was taken, and they couldn't be removed: tell the founder before it goes live (sent as a .jpg or .webp it loses them)" : null;
 }
 
 /** The photos of one upload, a few at a time */

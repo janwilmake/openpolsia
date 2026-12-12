@@ -264,7 +264,7 @@ try {
     const one = await save(undefined, args);
     assert.equal((await put(one.uploads[0].url, photo.length, photo)).status, 204);
     const there = await save(one.requestState, args);
-    assert.match(there.content[0].text, /made smaller \(1500 x 2000 pixels\); location and other camera details removed/);
+    assert.match(there.content[0].text, /made ready for the web \(1732 x 2309 pixels\); location and other camera details removed/);
     const doc = JSON.parse(there.content[0].text).saved[0];
     assert.ok(doc.bytes < photo.length && doc.kind === "image", JSON.stringify(doc));
   });

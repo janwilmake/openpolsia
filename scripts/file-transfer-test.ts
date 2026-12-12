@@ -6,7 +6,9 @@
 // first call, the PUT to each URL, the second call. In workerd itself:
 // scripts/two-files-test.ts.
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -288,6 +290,16 @@ function pdf(size = 600): Uint8Array {
   const b = new Uint8Array(size).fill(0xff);
   b.set(text("%PDF-1.7\n"));
   return b;
+}
+/** A folder of these files as uploadLink takes it */
+function tarball(files: Record<string, Uint8Array>): ReadableStream<Uint8Array> {
+  const dir = mkdtempSync(join(tmpdir(), "op-tar-"));
+  try {
+    for (const [name, b] of Object.entries(files)) writeFileSync(join(dir, name), b);
+    return new Response(execFileSync("tar", ["czf", "-", "-C", dir, ...Object.keys(files)], { env: { ...process.env, COPYFILE_DISABLE: "1" }, maxBuffer: 64 * 1024 * 1024 }) as any).body!;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 const docOf = (id: string, title: string) => ([...companyOf(id).sql.exec("SELECT content FROM document WHERE title = ?", title)][0] as any)?.content;
 const refusedState = (r: Rpc) => {
@@ -763,28 +775,87 @@ await test("two saves to one path at once: nothing lost without a way back (a do
 
 // ---------- A phone's photo ----------
 
-await test("a phone's photo of some MB, with its location: taken on the first call, small, upright and without it on the site, by saveFile, uploadLink and the drop zone", async () => {
+const caller = () => ({ userId: "u1", grantId: ada.grant, client: "Claude" }) as McpCaller;
+const transforms = () => q(`SELECT kind, n FROM daily_cap WHERE kind LIKE 'image_transform:%' OR kind LIKE 'chat_photo:%'`);
+
+await test("a phone's photo of some MB, with its location, by saveFile: taken on the first call, small, upright and without it on the site; the live app's image limit isn't touched", async () => {
   const noise = Buffer.alloc(3000 * 2250 * 3, 0).map((_, i) => ((i * 2654435761) >>> 24) & 0x7f);
   const photo = new Uint8Array(await sharp(noise, { raw: { width: 3000, height: 2250, channels: 3 } }).jpeg({ quality: 92 }).withExif({ IFD0: { Make: "SECRETCAM" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "52/1 22/1 0/1" } }).withMetadata({ orientation: 6 }).toBuffer());
   assert.ok(photo.byteLength > 1.5 * 1024 * 1024 && photo.byteLength < 20 * 1024 * 1024, String(photo.byteLength));
-  const caller = { userId: "u1", grantId: ada.grant, client: "Claude" } as McpCaller;
-  const send = (name: string, dropZone?: { noteId: string }) => receiveUpload(depsOf("c1"), caller, { folder: "apps/site/images", replace: false, path: name, dropZone }, new Response(photo as any).body!);
   const r = await whole(ada.token, { company: "acme", folder: "apps/site/images", files: [file("p", "phone.jpg", photo)] }, [photo]);
   assert.ok(!r.result.isError, JSON.stringify(r.result));
-  const out = [data(r), (await send("link.jpg")).body, (await send("drop.jpg", { noteId: "n1" })).body];
-  for (const [i, name] of ["phone.jpg", "link.jpg", "drop.jpg"].entries()) {
-    assert.match(out[i].saved[0].photo, /made smaller \(1500 x 2000 pixels\); location and other camera details removed/);
-    const b = Buffer.from(docOf("c1", "apps/site/images/" + name), "base64");
-    const m = await sharp(b).metadata();
-    assert.deepEqual([m.format, m.width, m.height, m.exif], ["jpeg", 1500, 2000, undefined]);
+  const m = await sharp(Buffer.from(docOf("c1", "apps/site/images/phone.jpg"), "base64")).metadata();
+  assert.equal(m.format, "jpeg");
+  assert.equal(m.exif, undefined);
+  assert.ok(m.height! > m.width! && m.width! * m.height! <= 4_000_000 && m.width! * m.height! > 3_900_000, `${m.width} x ${m.height}`);
+  assert.ok(data(r).saved[0].photo.startsWith(`made ready for the web (${m.width} x ${m.height} pixels); location and other camera details removed`), data(r).saved[0].photo);
+  assert.deepEqual(transforms().map((x) => x.kind), ["chat_photo:c1"]);
+  // An .avif with details: saved as it is, and the answer says so
+  const avif = new Uint8Array(await sharp({ create: { width: 200, height: 100, channels: 3, background: "#39c" } }).avif().withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer());
+  const v = await whole(ada.token, { company: "acme", folder: "apps/site/images", files: [file("p", "phone.avif", avif)] }, [avif]);
+  assert.match(data(v).saved[0].line, /couldn't be removed/);
+  assert.equal(docOf("c1", "apps/site/images/phone.avif"), Buffer.from(avif).toString("base64"));
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
+});
+
+await test("uploadLink (a file, a folder) and the drop zone store images byte for byte, and never ask the image service", async () => {
+  const flat = (width: number, height: number) => sharp({ create: { width, height, channels: 3, background: "#39c" } });
+  const images: Record<string, Uint8Array> = {
+    "gps.jpg": new Uint8Array(await flat(3000, 2000).jpeg().withExif({ IFD0: { Make: "SECRETCAM" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "52/1 22/1 0/1" } }).withMetadata({ orientation: 6 }).toBuffer()),
+    "a.avif": new Uint8Array(await flat(200, 100).avif().withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer()),
+    "menu.png": new Uint8Array(await flat(1080, 8000).png().toBuffer()),
+    "sprites.png": new Uint8Array(await flat(4096, 256).png().toBuffer())
+  };
+  const before = [asked.length, JSON.stringify(transforms())];
+  const same = (folder: string, name: string) => assert.equal(docOf("c1", `${folder}/${name}`), Buffer.from(images[name]).toString("base64"), `${folder}/${name}`);
+  for (const [name, b] of Object.entries(images)) {
+    for (const [folder, dropZone] of [["apps/site/link", undefined], ["apps/site/drop", { noteId: "n1" }]] as const) {
+      const out = await receiveUpload(depsOf("c1"), caller(), { folder, replace: false, path: name, dropZone }, new Response(b as any).body!);
+      assert.equal((out.body as any).saved[0].photo, undefined);
+      same(folder, name);
+    }
   }
+  const out = await receiveUpload(depsOf("c1"), caller(), { folder: "apps/site/tar", replace: true }, tarball(images));
+  assert.equal((out.body as any).saved.length, 4, JSON.stringify(out.body));
+  for (const name of Object.keys(images)) same("apps/site/tar", name);
+  assert.deepEqual([asked.length, JSON.stringify(transforms())], before);
+});
+
+await test("replace: true: a file that is refused leaves the one that is there; the rest of the folder is replaced", async () => {
+  const co = companyOf("c1");
+  const folder = "apps/swap";
+  const old = { "hero.png": Buffer.from(png(300)).toString("base64"), "page.jpg": Buffer.from("old").toString("base64"), "big.txt": "old big", "gone.txt": "old gone", "index.html": "old" };
+  for (const [name, v] of Object.entries(old)) co.write(`${folder}/${name}`, v);
+  const large = new Uint8Array(2 * 1024 * 1024);
+  large.set(png(400));
+  const run = () => receiveUpload(depsOf("c1"), caller(), { folder, replace: true }, tarball({ "hero.png": large, "page.jpg": text("<html>"), "big.txt": new Uint8Array(2 * 1024 * 1024).fill(97), "index.html": text("new") }));
+  // big.txt is too large for a document, so it becomes a file: storage down, the document stays
+  const real = r2.put;
+  r2.put = async () => {
+    throw new Error("R2 down");
+  };
+  const out: any = (await run()).body;
+  r2.put = real;
+  assert.deepEqual(out.saved.map((x: any) => x.path), ["index.html"], JSON.stringify(out));
+  assert.deepEqual(out.notSaved.map((x: any) => x.path).sort(), ["big.txt", "hero.png", "page.jpg"]);
+  for (const name of ["hero.png", "page.jpg", "big.txt"] as const) assert.equal(docOf("c1", `${folder}/${name}`), old[name], name + " stays");
+  assert.equal(docOf("c1", `${folder}/gone.txt`), undefined);
+  assert.equal(docOf("c1", `${folder}/index.html`), "new");
+  const titles = () => ([...co.sql.exec("SELECT title FROM trash_document WHERE title LIKE 'apps/swap/%' ORDER BY title")] as any[]).map((r) => r.title);
+  assert.deepEqual(titles(), [`${folder}/gone.txt`, `${folder}/index.html`]);
+  // Stored this time: the file takes the document's place
+  const again: any = (await run()).body;
+  assert.deepEqual(again.saved.map((x: any) => x.path), ["big.txt"], JSON.stringify(again));
+  assert.equal(docOf("c1", `${folder}/big.txt`), undefined);
+  assert.deepEqual(titles(), [`${folder}/big.txt`, `${folder}/gone.txt`, `${folder}/index.html`]);
+  assert.equal(docOf("c1", `${folder}/hero.png`), old["hero.png"]);
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
 });
 
 await test("the image service down: a photo too large for an app isn't saved and the answer says why; one small enough is, at its size, without its location", async () => {
   imagesDown = true;
   const make = async (w: number, q: number) => new Uint8Array(await sharp(Buffer.alloc(w * 1800 * 3, 0).map((_, i) => ((i * 2654435761) >>> 24) & 0x7f), { raw: { width: w, height: 1800, channels: 3 } }).jpeg({ quality: q }).withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer());
-  const big = await make(2400, 95), ok = await make(2100, 10);
+  const big = await make(2400, 95), ok = await make(2400, 10);
   assert.ok(big.byteLength > 1.4 * 1024 * 1024 && ok.byteLength < 1.3 * 1024 * 1024, `${big.byteLength} ${ok.byteLength}`);
   const r = await whole(ada.token, { company: "acme", folder: "apps/site/down", files: [file("1", "big.jpg", big)] }, [big]);
   assert.equal(r.result.isError, true);

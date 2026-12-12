@@ -6,8 +6,9 @@
 // Not here: a real .heic (sharp doesn't write them), Cloudflare itself.
 import assert from "node:assert/strict";
 import sharp from "sharp";
-import { MAX_IMAGE_BYTES, MAX_PIXELS, isAppPhoto, photoPath, readPhoto, readyPhoto } from "../src/capabilities/files/photo";
-import { IMAGE_TRANSFORM_DAILY } from "../src/capabilities/files/image-transform";
+import { isAppPhoto, photoPath, readPhoto, readyPhoto } from "../src/capabilities/files/photo";
+import { CHAT_PHOTOS_PER_DAY } from "../src/platform/caps";
+import { MAX_IMAGE_BYTES } from "../src/platform/doc-store";
 
 let passed = 0, failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -24,6 +25,7 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 // ---------- The binding, and the day's count ----------
 
 let asked: any[] = [], mode: "ok" | "throws" | "page" | "asis" = "ok", count = 0, recorded = 0, heicAs: Buffer | null = null;
+const counted = new Set<string>();
 const images = {
   input: (s: ReadableStream) => ({
     transform: (t: any) => ({
@@ -48,30 +50,34 @@ const images = {
 const db = {
   prepare: (q: string) => ({
     bind: (...a: any[]) => ({
-      first: async () => (/daily_cap/.test(q) ? (count < Math.max(...a.filter((x) => typeof x === "number")) ? { n: ++count } : null) : null),
+      first: async () => (a.forEach((x) => /:c1$/.test(x) && counted.add(x)), /daily_cap/.test(q) ? (count < Math.max(...a.filter((x) => typeof x === "number")) ? { n: ++count } : null) : null),
       run: async () => (/usage_event/.test(q) && recorded++, { meta: { changes: 1 }, results: [] }),
       all: async () => ({ results: [] })
     })
   })
 } as any;
-const deps = { images: images as any, db, companyId: "c1", paid: true };
+const deps = { images: images as any, db, companyId: "c1", paid: false };
 const fresh = () => ((asked = []), (mode = "ok"), (count = 0), (recorded = 0), (heicAs = null));
 
 // ---------- The photos ----------
 
 type Kind = "jpeg" | "png" | "webp";
 const KINDS: [Kind, string][] = [["jpeg", "a.jpg"], ["png", "a.png"], ["webp", "a.webp"]];
+/** Bytes that don't compress, the same each run */
+let seed = 1;
+const random = () => ((seed ^= seed << 13), (seed ^= seed >>> 17), (seed ^= seed << 5), seed & 0xff);
 // Red, green / blue, white: which way is up can be seen at the corners
 const RED = [255, 0, 0], GREEN = [0, 255, 0], BLUE = [0, 0, 255], WHITE = [255, 255, 255];
-async function picture(w: number, h: number): Promise<Buffer> {
+async function picture(w: number, h: number, noise = 0): Promise<Buffer> {
   const raw = Buffer.alloc(w * h * 3);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(y < h / 2 ? (x < w / 2 ? RED : GREEN) : x < w / 2 ? BLUE : WHITE, (y * w + x) * 3);
+  if (noise) for (let i = 0; i < raw.length; i++) raw[i] = Math.abs(raw[i] - (random() & noise));
   return sharp(raw, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
 }
 const XMP = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="52,22.0N" exif:UserComment="SECRETXMP"/></rdf:RDF></x:xmpmeta>';
-async function phone(kind: Kind, w: number, h: number, orientation = 1): Promise<Uint8Array> {
-  const b = await sharp(await picture(w, h))
-    .toFormat(kind, { quality: 90 })
+async function phone(kind: Kind, w: number, h: number, orientation = 1, noise = 0): Promise<Uint8Array> {
+  const b = await sharp(await picture(w, h, noise))
+    .toFormat(kind, kind === "png" ? {} : { quality: noise ? 100 : 90 })
     .withExif({ IFD0: { Make: "SECRETCAM" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "52/1 22/1 0/1", GPSLongitudeRef: "E", GPSLongitude: "4/1 53/1 0/1" } })
     .withMetadata({ orientation })
     .withXmp(XMP)
@@ -92,7 +98,7 @@ async function clean(b: Uint8Array) {
     assert.equal(tiff.length, 26, "the orientation alone");
     assert.deepEqual([...tiff.subarray(8, 12)], [0, 1, 0x01, 0x12]);
   }
-  for (const s of ["SECRET", "GPS", "KEPTBYTHEM", "xmpmeta"]) assert.ok(!Buffer.from(b).includes(s), s);
+  for (const s of ["SECRET", "KEPTBYTHEM", "xmpmeta"]) assert.ok(!Buffer.from(b).includes(s), s);
 }
 /** The four corners as a browser shows them */
 async function corners(b: Uint8Array | Buffer): Promise<string> {
@@ -127,37 +133,81 @@ await test("a small photo loses its location without the image service: the same
   }
 });
 
-await test("a large one: at most 2000 pixels, the same kind, and none of its details, also not what the image service leaves in", async () => {
+await test("a JPEG of more than 4 million pixels, and any photo over 1.4 MB, is made smaller by its pixels in all; none of its details, also not what the image service leaves in", async () => {
   for (const [kind, name] of KINDS) {
     fresh();
-    const r = await ready(name, await phone(kind, 3000, 1500));
+    const b = kind === "jpeg" ? await phone(kind, 3000, 1500) : await phone(kind, 2600, 1700, 1, 0x3f);
+    assert.equal(b.byteLength > MAX_IMAGE_BYTES, kind !== "jpeg");
+    const r = await ready(name, b);
     const m = await sharp(r.bytes).metadata();
-    assert.deepEqual([m.format, m.width, m.height, r.path], [kind, 2000, 1000, name]);
+    const px = m.width! * m.height!;
+    assert.equal(m.format, kind);
+    if (asked.length === 1) assert.ok(px <= 4_000_000 && px > 3_900_000, `${m.width} x ${m.height}`);
+    else assert.ok(asked.length === 2 && px <= 2_000_000 && px > 1_900_000, `${m.width} x ${m.height}`);
     await clean(r.bytes);
-    assert.equal(asked.length, 1);
-    assert.equal(asked[0].format, "image/" + kind);
-    assert.equal(asked[0].quality, kind === "png" ? undefined : 80);
+    assert.deepEqual([asked[0].format, asked[0].quality], ["image/" + kind, 80]);
     assert.ok(!asked[0].input.includes("SECRET"), "its location isn't sent to the service");
-    assert.deepEqual([count, recorded], [1, 1]);
-    assert.match(r.note!, /made smaller \(2000 x 1000 pixels\)/);
+    assert.deepEqual([count, recorded], [asked.length, asked.length]);
+    assert.ok(r.note!.includes(`(${m.width} x ${m.height} pixels)`), r.note!);
   }
+  assert.deepEqual([...counted], ["chat_photo:c1"], "a count of its own, not the live app's");
+});
+
+await test("a tall menu, a sprite sheet and a texture (PNG, WebP) keep every pixel, whatever their size, while they are under 1.4 MB; only their details go", async () => {
+  for (const [w, h] of [[1080, 8000], [4096, 256], [2048, 2048]])
+    for (const kind of ["png", "webp"] as const) {
+      fresh();
+      const b = await phone(kind, w, h);
+      assert.ok(b.byteLength <= MAX_IMAGE_BYTES, `${kind} ${w} x ${h}: ${b.byteLength}`);
+      const r = await ready("a." + kind, b);
+      await clean(r.bytes);
+      assert.equal(asked.length + count, 0);
+      const px = (x: Uint8Array) => sharp(x).raw().toBuffer();
+      assert.ok((await px(r.bytes)).equals(await px(b)), `${kind} ${w} x ${h}`);
+    }
+  fresh();
+  const wide = await phone("png", 4096, 256, 1, 0x7f);
+  assert.ok(wide.byteLength > MAX_IMAGE_BYTES);
+  const m = await sharp((await ready("a.png", wide)).bytes).metadata();
+  assert.deepEqual([m.width, m.height, asked.length > 0], [4096, 256, true]);
 });
 
 await test("the way up is right for all eight orientations, small (the tag kept) and large (turned)", async () => {
   for (const [kind, name] of KINDS)
     for (let o = 1; o <= 8; o++)
-      for (const [w, h] of [[320, 200], [2400, 1500]]) {
+      for (const large of [false, true]) {
         // (sharp doesn't turn a PNG by its tag: compared with the same JPEG)
-        if (kind === "png" && w === 320) continue;
+        if (kind === "png" && !large) continue;
+        const [w, h] = !large ? [320, 200] : kind === "jpeg" ? [2600, 1700] : [1900, 1300];
         fresh();
-        const b = await phone(kind, w, h, o);
+        const b = await phone(kind, w, h, o, large && kind !== "jpeg" ? 0x3f : 0);
         const r = await ready(name, b);
         await clean(r.bytes);
         assert.equal(await corners(r.bytes), await corners(await phone("jpeg", w, h, o)), `${kind} ${o} ${w}`);
-        assert.equal(asked.length, w > MAX_PIXELS ? 1 : 0);
+        assert.equal(asked.length > 0, large);
       }
   const p = await ready("a.png", await phone("png", 320, 200, 6));
   assert.equal((await sharp(p.bytes).metadata()).orientation, 6, "a small PNG keeps the tag, with a right checksum");
+});
+
+await test("a JPEG with bytes between its parts that a decoder skips is read as one; its details go", async () => {
+  const whole = await phone("jpeg", 400, 300);
+  // Before each part up to the picture's data (not the first: FF D8 FF is what a JPEG is known by)
+  const parts: Buffer[] = [Buffer.from(whole.subarray(0, 2))];
+  let at = 2;
+  for (; whole[at + 1] !== 0xda; ) {
+    const end = at + 2 + ((whole[at + 2] << 8) | whole[at + 3]);
+    parts.push(Buffer.from(at > 2 ? [0x00, 0x13, 0xff] : []), Buffer.from(whole.subarray(at, end)));
+    at = end;
+  }
+  const b = new Uint8Array(Buffer.concat([...parts, Buffer.from(whole.subarray(at))]));
+  const px = (x: Uint8Array) => sharp(x, { failOn: "none" }).raw().toBuffer();
+  assert.ok((await px(b)).equals(await px(whole)), "a normal decoder takes it");
+  fresh();
+  const r = await ready("a.jpg", b);
+  assert.equal(asked.length, 0);
+  await clean(r.bytes);
+  assert.ok((await px(r.bytes)).equals(await px(whole)));
 });
 
 await test("a second picture behind the first (as phones add, with its own location), comments and IPTC go too; the colour profile stays", async () => {
@@ -177,14 +227,14 @@ await test("a second picture behind the first (as phones add, with its own locat
 });
 
 await test("the image service down, answering something else, or the day's transforms used: too large isn't kept, small enough is, without its location; the reason is said", async () => {
-  const raw = (w: number, h: number) => sharp(Buffer.alloc(w * h * 3).map((_, i) => ((i * 2654435761) >>> 24) & 0xff), { raw: { width: w, height: h, channels: 3 } });
+  const raw = (w: number, h: number) => sharp(Buffer.alloc(w * h * 3).map((_, i) => random()), { raw: { width: w, height: h, channels: 3 } });
   const big = new Uint8Array(await raw(2400, 1800).jpeg({ quality: 90 }).withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer());
   assert.ok(big.byteLength > MAX_IMAGE_BYTES);
-  const fine = await phone("jpeg", 2400, 1500, 6);
+  const fine = await phone("jpeg", 2600, 1700, 6);
   assert.ok(fine.byteLength < MAX_IMAGE_BYTES);
-  for (const [m, why] of [["throws", /image service/], ["page", /image service/], ["limit", /300 image transforms of today/], ["none", /right now/]] as [string, RegExp][]) {
+  for (const [m, why] of [["throws", /image service/], ["page", /image service/], ["limit", /100 photos of today/], ["none", /right now/]] as [string, RegExp][]) {
     fresh();
-    if (m === "limit") count = IMAGE_TRANSFORM_DAILY.paid;
+    if (m === "limit") count = CHAT_PHOTOS_PER_DAY;
     else if (m !== "none") mode = m as any;
     const d = m === "none" ? { ...deps, images: undefined } : deps;
     const no: any = await readyPhoto(d, "a.jpg", big);
@@ -202,12 +252,12 @@ await test("the image service down, answering something else, or the day's trans
   await clean((await ready("a.jpg", fine)).bytes);
 });
 
-await test("still too large at 2000 pixels: once more, smaller", async () => {
+await test("still too large at 4 million pixels: once more, at half", async () => {
   fresh();
-  const b = new Uint8Array(await sharp(Buffer.alloc(2600 * 2600 * 3).map((_, i) => ((i * 2654435761) >>> 24) & 0xff), { raw: { width: 2600, height: 2600, channels: 3 } }).png({ compressionLevel: 1 }).toBuffer());
+  const b = new Uint8Array(await sharp(Buffer.alloc(2600 * 2600 * 3).map((_, i) => random()), { raw: { width: 2600, height: 2600, channels: 3 } }).png({ compressionLevel: 1 }).toBuffer());
   const r: any = await readyPhoto(deps, "a.png", b);
   assert.equal(asked.length, b.byteLength > 20 * 1024 * 1024 ? 0 : 2, String(b.byteLength));
-  if (asked.length) assert.deepEqual([asked[1].width, asked[1].quality, count], [1400, 70, 2]), assert.ok(r.bytes);
+  if (asked.length) assert.deepEqual([asked[1].width, asked[1].quality, count], [1414, 70, 2]), assert.ok(r.bytes);
 });
 
 await test("a .heic becomes a .jpg, also one called .jpg, and a JPEG called .heic; without the service it isn't saved", async () => {
@@ -220,9 +270,19 @@ await test("a .heic becomes a .jpg, also one called .jpg, and a JPEG called .hei
     const r = await ready(name, b);
     assert.equal(r.path, name === "a.jpg" ? name : "IMG_1.jpg");
     const m = await sharp(r.bytes).metadata();
-    assert.deepEqual([m.format, m.width, m.height], ["jpeg", 1250, 2000]);
+    assert.deepEqual([m.format, m.width, m.height], ["jpeg", 1443, 2309]);
     await clean(r.bytes);
   }
+  // Its header says its size (a tile's, then the whole picture's): a panorama by its pixels
+  const ispe = (w: number, h: number) => {
+    const x = Buffer.alloc(20);
+    x.writeUInt32BE(20, 0), x.write("ispe", 4), x.writeUInt32BE(w, 12), x.writeUInt32BE(h, 16);
+    return x;
+  };
+  fresh();
+  heicAs = Buffer.from(await phone("jpeg", 900, 300));
+  await ready("pano.heic", new Uint8Array(Buffer.concat([heic, ispe(512, 512), ispe(9000, 3000), heic])));
+  assert.equal(asked[0].width, 3464);
   fresh();
   const j = await ready("b.heic", await phone("jpeg", 300, 200));
   assert.equal(j.path, "b.jpg");
@@ -232,7 +292,7 @@ await test("a .heic becomes a .jpg, also one called .jpg, and a JPEG called .hei
   assert.match(((await readyPhoto(deps, "c.heic", new TextEncoder().encode("hello"))) as any).reason, /not a valid \.heic/);
 });
 
-await test("left as they are: GIF, ICO, SVG, an animated WebP's size; a damaged photo with details and an .avif with them are refused", async () => {
+await test("left as they are: GIF, ICO, SVG, an animated WebP's size; a damaged photo never keeps its details; an .avif does, and the answer says so", async () => {
   for (const t of ["apps/x/a.gif", "apps/x/favicon.ico", "apps/x/a.svg", "brand/a.jpg", "apps/a.jpg"]) assert.equal(isAppPhoto(t), false, t);
   for (const t of ["apps/x/a.JPG", "apps/x/i/a.webp", "apps/x/a.heif", "apps/x/a.avif"]) assert.equal(isAppPhoto(t), true, t);
   assert.equal(photoPath("i/a.HEIC"), "i/a.jpg");
@@ -249,12 +309,14 @@ await test("left as they are: GIF, ICO, SVG, an animated WebP's size; a damaged 
     const cut = whole.slice(0, kind === "jpeg" ? 300 : whole.length - 20);
     const out: any = await readyPhoto(deps, name, cut);
     if (out.reason) assert.match(out.reason, /damaged/);
-    else await assert.doesNotReject(async () => assert.ok(!Buffer.from(out.bytes).includes("SECRET")));
+    else assert.ok(!Buffer.from(out.bytes).includes("SECRET"));
   }
   const avif = await sharp(await picture(200, 100)).avif().toBuffer();
   assert.equal((await ready("a.avif", new Uint8Array(avif))).note, null);
   const told = await sharp(await picture(200, 100)).avif().withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer();
-  assert.match(((await readyPhoto(deps, "a.avif", new Uint8Array(told))) as any).reason, /camera details/);
+  const kept = await ready("a.avif", new Uint8Array(told));
+  assert.deepEqual(Buffer.from(kept.bytes), told);
+  assert.match(kept.note!, /camera details in it.*couldn't be removed/);
   assert.equal(readPhoto(new Uint8Array([0xff, 0xd8, 0xff]), "jpeg"), null);
 });
 

@@ -16,7 +16,9 @@
 //     files, checks size, digest and kind of each, and only when all are
 //     right takes the requestState (once) and saves them by receiveUpload's
 //     rules (saveStagedFiles): uploadLink's documents, company or preview
-//     files, limits, trash versions and note
+//     files, limits, trash versions and note. Photos for an app's folder are
+//     made ready for a page before that (photo.ts), only here: what comes in
+//     any other way is stored as it was sent
 //
 // The URL: 256 random bits, only their hash stored; one write, of exactly the
 // declared size, for URL_TTL; no redirect, no CORS, no cookies. requestState:
@@ -32,14 +34,14 @@
 import { IMAGE_EXTS_LABEL, binaryFitsPath, isBinaryPath } from "../capabilities/files/image-types";
 import { exactly } from "../capabilities/files/files";
 import { MAX_IMAGE_INPUT_BYTES } from "../capabilities/files/image-transform";
-import { isShrunk, photoPath } from "../capabilities/files/photo";
+import { isAppPhoto, isShrunk, photoPath, readyPhotos } from "../capabilities/files/photo";
 import { MCP_UPLOAD_BYTES_PER_DAY, capDay } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { newTitleError, type NotSaved } from "../platform/doc-store";
 import { burstLimit, dailyLimit, isPaidAccount, isPaidCompany, payLifts } from "../platform/paid-limits";
 import { companyAccess, type McpCompany } from "./mcp-account";
 import { liveGrant } from "./grants";
-import { MAX_UPLOAD_BYTES, appImageTooLarge, cleanFolder, isMacFile, planEntry, readyAppPhotos, receiveUpload, relPath, uploadFolderError, type UploadAnswer, type UploadEntry } from "./mcp-upload";
+import { MAX_UPLOAD_BYTES, appImageTooLarge, cleanFolder, isMacFile, planEntry, receiveUpload, relPath, uploadFolderError, type UploadAnswer, type UploadEntry } from "./mcp-upload";
 import { logMcpCall } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpDeps, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
@@ -89,7 +91,7 @@ export const saveFileTool = (): McpToolDef => ({
   description:
     "Save files the founder added to this chat (a photo, a PDF, any document), or that you made here, to the company. Pass the files themselves: the app sends their bytes straight to us. Never write a file's contents out. " +
     `folder: where they go, e.g. "apps/site/images/" for the company's website, "brand/", "research/", "" for the top. Up to ${MAX_FILES} files and ${MAX_UPLOAD_BYTES / MB} MB in one call (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
-    `They land as with uploadLink: text and image (${IMAGE_EXTS_LABEL}) files become documents, and an app's fonts, PDFs and audio too; other files company files, or under apps/<app>/ that app's preview files. A photo (.jpg, .png, .webp, .heic) for an app folder can be up to ${MAX_IMAGE_INPUT_BYTES / MB} MB: we make it smaller, take out where it was taken, and save a .heic as .jpg (use the path in the answer on the page). ` +
+    `They land as with uploadLink: text and image (${IMAGE_EXTS_LABEL}) files become documents, and an app's fonts, PDFs and audio too; other files company files, or under apps/<app>/ that app's preview files. A photo (.jpg, .png, .webp, .heic) for an app folder can be up to ${MAX_IMAGE_INPUT_BYTES / MB} MB: we make a large one smaller, take out where it was taken, and save a .heic as .jpg (use the path in the answer on the page). ` +
     "A document it replaces keeps its earlier version in the trash (restoreFromTrash). The answer lists saved and notSaved; documents in an app folder are online after the next deployApp. " +
     "If the app can't send files here, use uploadFiles (a drop zone in the chat) or, with a shell, uploadLink.",
   inputSchema: {
@@ -410,6 +412,26 @@ export async function saveStagedFiles(d: McpDeps, caller: McpCaller, x: StagedFi
     handling.delete(x.state);
   }
 }
+/** The photos among these files (paths in the folder) made ready for an
+ *  app's pages (photo.ts), in place; those that can't be: in notSaved */
+async function readyAppPhotos(d: McpDeps, folder: string, files: UploadEntry[], notSaved: NotSaved[]): Promise<UploadEntry[]> {
+  const photos = files.filter((f) => isAppPhoto(titleOf(folder, f.path)));
+  const names = new Set(files.map((f) => f.path));
+  const refused = new Set<UploadEntry>();
+  const no = (f: UploadEntry, reason: string) => (refused.add(f), notSaved.push({ path: f.path, reason }));
+  for (const f of photos) {
+    const to = photoPath(f.path);
+    if (to === f.path) continue;
+    if (names.has(to)) no(f, `it would be saved as ${to}, which is in this upload too: give one another name`);
+    names.add(to);
+  }
+  await readyPhotos({ images: d.env?.IMAGES, db: d.db, companyId: d.companyId, paid: d.paid }, photos.filter((f) => !refused.has(f)), (f, r) => {
+    if ("reason" in r) no(f, r.reason);
+    else (f.path = r.path), (f.bytes = r.bytes), (f.photo = r.note);
+  });
+  return files.filter((f) => !refused.has(f));
+}
+
 async function saveChecked(d: McpDeps, caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
   const notSaved: NotSaved[] = [];
   let entries: UploadEntry[] = [];
