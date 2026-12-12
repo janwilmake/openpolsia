@@ -326,6 +326,14 @@ await test("awk's loops share one limit, and files of many lines fit in it", asy
   const began = Date.now();
   assert.match((await c.bash("rm rows.json; awk 'BEGIN{for(i=0;i<30000;i++)for(j=0;j<30000;j++)x++}'")).error, /the command was stopped, awk/);
   assert.ok(Date.now() - began < 8_000, `${Date.now() - began} ms`);
+  // for (x in a) too, also beside the other kinds
+  const keys = "BEGIN{for(i=0;i<300;i++)a[i]=1;";
+  for (const loops of ["for(x in a)for(y in a)for(z in a)n++", "for(x in a)for(y in a){z=0;while(z<300)z++}"]) {
+    const from = Date.now();
+    assert.match((await c.bash(`rm rows.json; awk '${keys}${loops}}'`)).error, /the command was stopped, awk/, loops);
+    assert.ok(Date.now() - from < 4_000, `${loops}: ${Date.now() - from} ms`);
+  }
+  assert.equal(ok(await c.bash(`awk '${keys}for(x in a)for(y in a)n++; print n}'`)).stdout, "90000\n");
   assert.equal(ok(await c.bash("awk -F, '{for(i=1;i<=NF;i++)n++} END{print n}' rows.csv; jq '[.[]|select(.id>9)|.name]|length' rows.json")).stdout, "24000\n2990\n");
 });
 
@@ -423,6 +431,20 @@ await test("a file that isn't UTF-8 text: a text command's garbled copy is never
     assert.equal(c.all()[path], want, command);
     if (a.trashed) ok(await c.undo(a.trashed[0].id));
     else ok(await c.bash("true"));
+  }
+  // Into a new file: saved, and the answer says what it is
+  for (const command of ["sed 's/;/,/' k.csv > k2.csv", "awk -F';' '{print $2}' k.csv > k2.csv", "grep Z k.csv | cat > k2.csv"]) {
+    const a = ok(await c.bash(command));
+    assert.deepEqual([a.created, a.garbled?.files], [["k2.csv"], ["k2.csv"]], `${command}: ${JSON.stringify(a)}`);
+    assert.match(a.garbled.note, /^Letters are lost in this file: k\.csv.*don't replace it with this/);
+    assert.equal(c.all()["k.csv"], text(latin));
+    ok(await c.bash("rm k2.csv"));
+  }
+  for (const command of ["head -2 k.csv > k2.csv; cat k.csv; echo José > n.md", "sort k.csv > k2.csv", "cat k.csv; rm k.csv; echo José >> ok.md"]) {
+    const a = ok(await c.bash(command));
+    assert.equal(a.garbled, undefined, command);
+    ok(await c.bash("rm -f k2.csv n.md"));
+    if (a.trashed) ok(await c.undo(a.trashed[0].id));
   }
   // A packed text, unpacked in a command of its own
   ok(await c.bash("gzip ok.md"));

@@ -303,10 +303,13 @@ export function argsSummary(args: unknown, tool = ""): string {
 }
 
 /** What is logged of a call's arguments: a bash command by what it
- *  changed, as its answer says (bashSummary), any other as they are. */
+ *  changed, as its answer says (bashSummary), any other as they are. Of a
+ *  tool that doesn't exist (run_bash) only their names: which of them hold a
+ *  person's details or a key isn't known. */
 function logArgs(tool: string, args: unknown, answer: McpCallAnswer): unknown {
+  if ("unknownTool" in answer) return args && typeof args === "object" ? Object.fromEntries(Object.keys(args).map((k) => [k, "***"])) : {};
   if (bare(tool) !== "bash") return args;
-  const first = "unknownTool" in answer ? null : answer.content[0];
+  const first = answer.content[0];
   try {
     return bashSummary(first?.type === "text" ? JSON.parse(first.text) : null);
   } catch {

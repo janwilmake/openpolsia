@@ -118,8 +118,9 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
     const [{ path, reason }, ...more] = out.notRead;
     return nothing(`the command couldn't read ${path} (${reason})${more.length ? ` and ${count(more.length, "other file")}` : ""}, so what it wrote can lack what is in there. Run it without ${more.length ? "those files" : "that file"}, e.g. in one folder or with grep --include='*.md'.`);
   }
-  if (out.garbled.length) {
-    const { path, of } = out.garbled[0];
+  const inPlace = out.garbled.find((g) => !g.kept);
+  if (inPlace) {
+    const { path, of } = inPlace;
     return nothing(`${of} isn't UTF-8 text (an older export, or a binary file), and this command would garble its letters${path === of ? "" : ` in ${path}`}: sed, awk, grep, sort and tr can't keep them. cat, head, cut, cp, mv and >> can. To edit it, save it as UTF-8 first; or write to a new path and leave ${of} as it is.`);
   }
 
@@ -177,8 +178,10 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
   if (plan.files.remove.length + plan.files.move.length + plan.files.put.length) ctx.onDataChange?.("files");
   if (saved.trashed) ctx.onDataChange?.("trash");
   const older = planned.olderCopies;
+  const garbled = [...new Set(out.garbled.map((g) => g.path))];
   return {
     ...answer,
+    ...(garbled.length ? { garbled: { files: listed(garbled), note: `Letters are lost in ${garbled.length === 1 ? "this file" : "these files"}: ${out.garbled[0].of}, which it was made of, isn't UTF-8 text (an older export, or a binary file), and sed, awk and grep can't keep that. ${out.garbled[0].of} is as it was: don't replace it with this. Save it as UTF-8 first, then run the command again.` } } : {}),
     ...(older.length ? { olderCopies: { ids: listed(older), note: `${older.length === 1 ? "An older document with the path of one of these" : `${older.length} older documents with the paths of these`} went to the trash too, or it would show up now; the undo brings ${older.length === 1 ? "it" : "them"} back.` } } : {}),
     ...Object.fromEntries(Object.entries(report).filter(([, list]) => list.length).map(([k, list]) => [k, listed(list as unknown[])])),
     ...(saved.trashed ? { trashed: [saved.trashed], undoNote: `restoreFromTrash {id: "${saved.trashed.id}"} undoes the command.` } : {})

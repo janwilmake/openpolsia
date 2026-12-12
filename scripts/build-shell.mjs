@@ -35,7 +35,10 @@ execFileSync(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "
 const PATCHES = [
   ["the limit error", 1, /name="ExecutionLimitError";static EXIT_CODE=126;constructor\((\w+),\w+,\w+="",\w+=""\)\{super\([^)]*\)/g, (all, message) => `${all},globalThis.__shellLimit??=String(${message})`],
   ["the deadline error", 1, /name="ExecutionAbortedError";constructor\(\w+="",(\w+)=""\)\{super\([^)]*\)/g, (all, message) => `${all},/ deadline/.test(${message})&&(globalThis.__shellLate=true)`],
-  ["awk's loops", 3, /if\((\w+)\+\+,\1>(\w+)\.maxIterations\)/g, (_, __, ctx) => `if((globalThis.__shellLoops=(globalThis.__shellLoops||0)+1)>${ctx}.maxIterations)`]
+  ["awk's loops", 3, /if\((\w+)\+\+,\1>(\w+)\.maxIterations\)/g, (_, __, ctx) => `if((globalThis.__shellLoops=(globalThis.__shellLoops||0)+1)>${ctx}.maxIterations)`],
+  // for (x in a) has no limit of its own: the one of the loop before it
+  ["awk's for-in loop", 1, /(throw new \w+\()`awk: for loop exceeded maximum iterations \(\$\{(\w+)\.maxIterations\}\)`(,"iterations",\2\.output\))((?:(?!async function)[^])*async function \w+\((\w+),(\w+)\)\{\w+\(\5,"for-in execution"\);let \w+=\5\.arrays\[\6\.array\];if\(\w+\)for\(let \w+ of Object\.keys\(\w+\)\)\{)/g,
+    (all, fail, _ctx, _end, _between, ctx) => `${all}if((globalThis.__shellLoops=(globalThis.__shellLoops||0)+1)>${ctx}.maxIterations)${fail}\`awk: for-in loop exceeded maximum iterations (\${${ctx}.maxIterations})\`,"iterations",${ctx}.output);`]
 ];
 function patch(code) {
   for (const [what, places, at, to] of PATCHES) {

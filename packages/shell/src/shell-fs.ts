@@ -105,13 +105,16 @@ function notText(b: Uint8Array): NotText | null {
   return { lost: lostIn(b), high, binary: b.includes(0) };
 }
 /** Was this made of such a file by a text command? What has no 0 byte isn't
- *  a binary's own content (gunzip). */
-function madeOf(b: Uint8Array, was: NotText): boolean {
+ *  a binary's own content (gunzip). `letters`: also when its letters are
+ *  right, but stored as UTF-8 (sort, tr); else only the ones that are lost:
+ *  U+FFFD, or Windows' € and quotes as control characters. */
+function madeOf(b: Uint8Array, was: NotText, letters: boolean): boolean {
   if (was.binary && !b.includes(0)) return false;
   if (lostIn(b) > was.lost) return true;
   const text = utf8Text(b);
   if (text === null) return false;
-  for (let i = 0; i < text.length; i++) if (was.high.has(text.charCodeAt(i))) return true;
+  const last = letters || was.binary ? 0xff : 0x9f;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) <= last && was.high.has(text.charCodeAt(i))) return true;
   return false;
 }
 
@@ -548,17 +551,23 @@ export class CompanyFs implements IFileSystem {
   }
 
   /** The new contents that a text command made of a file that isn't UTF-8
-   *  text, when that file isn't kept as it was. */
-  garbled(): { path: string; of: string }[] {
+   *  text. `kept`: that file itself is still as it was. */
+  garbled(): { path: string; of: string; kept: boolean }[] {
     const read = [...this.odd].filter(([ref]) => this.used.has(ref));
     if (!read.length) return [];
     const { changes, gone } = this.outcome();
     const lost = new Set(gone);
     for (const c of changes) if (c.was !== undefined && !("ref" in c.content && c.content.ref === c.was)) lost.add(c.was);
-    const out: { path: string; of: string }[] = [];
+    const listed = new Set(this.entries.map((e) => e.path));
+    const out: { path: string; of: string; kept: boolean }[] = [];
     for (const [ref, was] of read) {
-      if (!lost.has(ref)) continue;
-      for (const c of changes) if ("bytes" in c.content && madeOf(c.content.bytes, was)) out.push({ path: c.path, of: this.entries[ref].path });
+      const of = this.entries[ref].path;
+      const kept = !lost.has(ref);
+      for (const c of changes) {
+        // Right letters in another file that was there can be its own (echo é >> notes.md)
+        const inItsPlace = !kept && (c.path === of || !listed.has(c.path));
+        if ("bytes" in c.content && madeOf(c.content.bytes, was, inItsPlace)) out.push({ path: c.path, of, kept });
+      }
     }
     return out;
   }

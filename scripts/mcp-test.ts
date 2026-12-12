@@ -2020,10 +2020,10 @@ await test("bash over MCP: it changes the files; the call log and the activity h
     assert.doesNotMatch(JSON.stringify(logged), /Jane|John|sed|cat/);
     const audit = q(`SELECT detail, ok FROM company_audit WHERE action = 'bash' ORDER BY rowid`);
     assert.deepEqual(audit, [{ detail: '{"files":1,"changed":["people/list.md"]}', ok: 1 }, { detail: '{"files":0}', ok: 0 }], "reading isn't in the activity");
-    // "Bash" is no tool here, and its call is logged all the same
-    for (const name of ["Bash", "BASH", "Edit_File"]) await callTool(build.access_token, name, { command: "rm 'Jane Doe'", oldText: "Jane Doe" });
-    const unknown = q(`SELECT args, error, ok FROM mcp_call WHERE tool IN ('Bash', 'BASH', 'Edit_File') ORDER BY rowid`);
-    assert.deepEqual(unknown.map((r) => r.args), ['{"files":0}', '{"files":0}', '{"command":"***","oldText":"***"}']);
+    // No tools here, and their calls are logged all the same: without what they hold
+    for (const name of ["Bash", "run_bash", "shell", "Edit_File"]) await callTool(build.access_token, name, { command: "rm 'Jane Doe'", oldText: "Jane Doe" });
+    const unknown = q(`SELECT args, error, ok FROM mcp_call WHERE tool IN ('Bash', 'run_bash', 'shell', 'Edit_File') ORDER BY rowid`);
+    assert.deepEqual(unknown.map((r) => r.args), Array(4).fill('{"command":"***","oldText":"***"}'));
     assert.doesNotMatch(JSON.stringify(unknown) + JSON.stringify(q(`SELECT detail FROM company_audit WHERE action != 'writeFile'`)), /Jane/);
   } finally {
     delete doEnvExtra.LOADER;
@@ -3043,7 +3043,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"page"}' && r.ok === 1));
   assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"curl"}' && r.ok === 1));
   assert.ok(saves.some((r) => r.args === '{"name":"ROOM_KEY","via":"curl"}' && r.ok === 0), "a save that failed");
-  assert.ok(callArgs("setSecret").every((r) => r.args === '{"name":"OLD_KEY","value":"***"}' && r.ok === 0), "masked in the log");
+  assert.ok(callArgs("setSecret").every((r) => r.args === '{"name":"***","value":"***"}' && r.ok === 0), "masked in the log");
   const everything = [
     secretAnswers.join("\n"),
     JSON.stringify(oldJson),

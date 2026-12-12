@@ -45,8 +45,8 @@ export interface ShellOutcome {
   /** Listed files whose content a command used */
   used: number[];
   /** Files that aren't UTF-8 text (`of`) whose letters a text command
-   *  changed on the way into `path`, in place of the file itself */
-  garbled: { path: string; of: string }[];
+   *  changed on the way into `path`. Not `kept`: in place of the file itself */
+  garbled: { path: string; of: string; kept: boolean }[];
   /** Files a command couldn't read, with the reason */
   notRead: { path: string; reason: string }[];
 }
