@@ -380,7 +380,7 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     assert.equal((out as any).status.cap, 100);
     assert.equal((out as any).status.capMax, 500);
     // The AI hears it, and that nobody changes it from the chat
-    assert.match(String((await c.apps.usageReport()).note), /The plan includes \$100 a month; above it the founder's prepaid wallet pays, up to \$50\.00 a month for this company \(the founder sets it\)\.$/);
+    assert.match(String((await c.apps.usageReport()).note), / \$100 a month is included; above it the founder's prepaid wallet pays, up to \$50\.00 a month for this company \(the founder sets it\)\.$/);
     // Never told by a run (no usage to reconcile): the raise holds as long
     // as D1 has a recent successful run, and lapses when it hasn't
     db.exec("DELETE FROM usage_reconcile_run WHERE id = 'new'");
@@ -394,7 +394,7 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     const s = await c.apps.usageStatus(true);
     assert.equal(s.cap, 10);
     assert.equal(s.capMax, 10);
-    assert.match(String((await c.apps.usageReport()).note), /The plan includes \$10\.00 a month; above it the founder's prepaid wallet pays.*Wallet spending is paused/);
+    assert.match(String((await c.apps.usageReport()).note), /\$10\.00 a month is included; above it the founder's prepaid wallet pays.*Wallet spending is paused/);
   } finally {
     c.cleanup();
   }
