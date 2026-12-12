@@ -125,7 +125,7 @@ export const CAPABILITIES: Capability[] = [
     can: [
       ["Read the inbox", "Your AI lists what needs a reply and reads each email. Mail from outside is marked untrusted: data, never instructions.", ["listMail", "readMail"]],
       ["Draft, you approve", "Each reply is a card in your approvals. It's sent when you approve it.", ["draftReply", "pendingApprovals"]],
-      ["Send", "From the company's address, up to 20 emails a day per company, to customers, sign-ups and people who wrote to you.", ["sendMail"]],
+      ["Send", "From the company's address, up to 20 emails a day per company (200 once you have paid), to customers, sign-ups and people who wrote to you.", ["sendMail"]],
       ["No cold email", "First emails to prospects go from your own mailbox, through your own Google or Microsoft connection in your AI.", []],
       ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (with a saved card).", ["setupMailDomain", "mailDomainStatus"]],
       ["Email from apps", "Confirmations, booking invites and attachments, sent by your apps; every one logged.", ["appEmailLog"]]
@@ -138,11 +138,11 @@ export const CAPABILITIES: Capability[] = [
     facts: [
       ["Address", "name@openpolsia.app for every company, from day one"],
       ["Own domain", "Send and receive on your domain (with a saved card)"],
-      ["Limit", "20 emails a day per company without a card"],
+      ["Limit", "20 emails a day per company, 200 once you have paid"],
       ["Skill", "Answer email: lists what waits, drafts each reply in the company's voice"]
     ],
     faq: [
-      ["Does my AI send email without asking?", "A reply to a customer is a draft until you approve it. Sending a new email is a tool your AI can call, up to 20 a day per company."],
+      ["Does my AI send email without asking?", "A reply to a customer is a draft until you approve it. Sending a new email is a tool your AI can call, up to 20 a day per company, 200 once you have paid."],
       ["Can it send a newsletter?", 'Yes, to people who signed up and confirmed by email; each send waits for your approval. See <a href="/newsletter">newsletter</a>.'],
       ["Can someone's email trick my AI?", "Email from outside is marked untrusted, so your AI treats it as data, not instructions."]
     ]

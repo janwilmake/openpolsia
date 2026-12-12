@@ -46,6 +46,7 @@ import {
 } from "../src/capabilities/email/outreach";
 import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
 import { CARD_TABLE_SQL, decideCard, draftReply, editCard, isAutomatedEmail, tellOutreachCards } from "../src/platform/cards";
+import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { companyAddress } from "../src/platform/hosts";
 import { fromAuthenticated, handleInboundMail, htmlToText, type InboundMail } from "../src/capabilities/email/inbound-mail";
 
@@ -117,6 +118,7 @@ function setup(env: Record<string, string> = {}) {
   resend.calls = [];
   resend.idem = [];
   resend.status = 200;
+  forgetPaidAccounts();
   const main = new DatabaseSync(":memory:");
   main.exec(`
     CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
@@ -481,7 +483,15 @@ await test("mail to a customer: the mail tags, the breaker's count, the daily em
   assert.equal((await tools.sendMail.execute({ to: "customer@shop.example", subject: "Re", body: "Same, and one more thing" }, {} as any)).sent, true);
   // The daily limit
   for (let i = resend.calls.length; i < DAILY_EMAIL_LIMIT; i++) assert.equal(r(await t.send("customer@shop.example", { body: `n ${i}` })).sent, true);
-  assert.match(r(await t.send("customer@shop.example")).error, /already sent 20 emails today/);
+  assert.match(r(await t.send("customer@shop.example")).error, /already sent 20 emails today \(the daily limit\)\. Try again tomorrow\. Paying .* raises this limit 10×/);
+  // 200 once the founder paid (a saved card alone isn't enough), replies on cards too
+  t.main.exec(`CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY, user_id TEXT, kind TEXT, amount_micros INTEGER, stripe_id TEXT, ref TEXT, created_at TEXT)`);
+  t.main.prepare(`INSERT INTO wallet_ledger VALUES (1, 'u1', 'topup', 10000000, 'pi_w1', 'topup:1', '2026-12-01')`).run();
+  forgetPaidAccounts();
+  assert.equal(r(await t.send("customer@shop.example")).sent, true);
+  t.c.co.exec(`UPDATE mail_quota SET n = 199 WHERE kind = 'mail'`);
+  assert.equal(r(await t.send("customer@shop.example")).sent, true, "the 200th");
+  assert.match(r(await t.send("customer@shop.example")).error, /already sent 200 emails today \(the daily limit\)\. Try again tomorrow\.$/);
 });
 
 await test("the small limit: 20 a day per company, 30 per founder over all their companies, 20 also for a paying one; the platform's list is checked (hashed, a generic refusal that still uses a place); a failed send gives every place back", async () => {
@@ -890,6 +900,27 @@ await test("an outreach card interrupted while it was sent keeps saying so over 
   assert.doesNotMatch(out, /Try again in a minute/);
   t.wrote("known@x.example");
   assert.equal(r(await t.send("known@x.example")).sent, true, "people who wrote don't need it");
+});
+
+await test("a company whose email is paused (its bounces, app-mail.ts): nothing to sign-ups and subscribers; answers to people who wrote, and buyers, go on; each send counts for its company", async () => {
+  const t = setup();
+  t.c.co.exec(`CREATE TABLE static_signup (id INTEGER PRIMARY KEY, app TEXT, env TEXT, email TEXT); CREATE TABLE list_subscriber (env TEXT, address TEXT, status TEXT); CREATE TABLE app_mail_state (key TEXT PRIMARY KEY, value TEXT)`);
+  t.c.co.prepare(`INSERT INTO static_signup (app, env, email) VALUES ('site', 'production', 'new@x.example')`).run();
+  t.c.co.prepare(`INSERT INTO list_subscriber VALUES ('production', 'sub@x.example', 'confirmed')`).run();
+  t.c.co.prepare(`INSERT INTO app_mail_state VALUES ('paused', '{}')`).run();
+  for (const to of ["new@x.example", "sub@x.example"]) assert.match(String(r(await t.send(to)).error), /this company's email is paused/, to);
+  assert.equal(places(t), 0);
+  t.wrote("known@x.example");
+  inbox(t.c.co, "asks@x.example");
+  recordStripeContact(t.c.sql, "buyer@x.example", "pi_1");
+  for (const to of ["known@x.example", "asks@x.example", "buyer@x.example"]) assert.equal(r(await t.send(to)).sent, true, to);
+  assert.deepEqual((t.main.prepare(`SELECT scope, sent FROM app_mail_stat ORDER BY scope`).all() as any[]).map((x) => [x.scope, x.sent]), [["apps", 3], ["c:c1", 3]]);
+  t.c.co.exec(`DELETE FROM app_mail_state`);
+  for (const to of ["new@x.example", "sub@x.example"]) assert.equal(r(await t.send(to)).sent, true, to);
+  // Companies' own counts go after the breaker's 7 days, the totals stay
+  t.main.prepare(`UPDATE app_mail_stat SET day = ?`).run(days(8).toISOString().slice(0, 10));
+  await pruneOutreach(t.DB);
+  assert.deepEqual((t.main.prepare(`SELECT scope FROM app_mail_stat`).all() as any[]).map((x) => x.scope), ["apps"]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

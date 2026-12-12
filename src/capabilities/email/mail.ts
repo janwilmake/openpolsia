@@ -43,6 +43,7 @@
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { GATE_GRACE_DAYS } from "../../platform/pricing";
+import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
@@ -434,9 +435,9 @@ export function releaseDailyCount(sql: any, kind: string) {
 
 /** Take one place of today's email budget (and drop rows older than a
  *  week); false when it is used up. */
-function reserveMailQuota(sql: any): boolean {
+function reserveMailQuota(sql: any, limit: number): boolean {
   sql.exec("DELETE FROM mail_quota WHERE day < ?", new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10));
-  return reserveDailyCount(sql, "mail", DAILY_EMAIL_LIMIT);
+  return reserveDailyCount(sql, "mail", limit);
 }
 
 /** Resend refused the From because its domain isn't a verified sending
@@ -488,9 +489,11 @@ export async function sendCompanyEmail(
     releaseDailyCount(sql, "mail");
     gate.release?.();
   };
-  if (!reserveMailQuota(sql)) {
+  const paid = from.db ? await isPaidCompany(from.db, from.companyId) : false;
+  const limit = paidCeiling(DAILY_EMAIL_LIMIT, paid);
+  if (!reserveMailQuota(sql, limit)) {
     gate.release?.();
-    return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
+    return { error: `Not sent: this company already sent ${limit} emails today (the daily limit). Try again tomorrow.${paid ? "" : payLifts(null, false, true)}` };
   }
   let body = mail.body;
   let headers = opts.headers;
@@ -520,7 +523,7 @@ export async function sendCompanyEmail(
       to,
       new Date().toISOString()
     );
-    if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db);
+    if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db, from.companyId);
   };
 
   if (from.mailDryRun) {

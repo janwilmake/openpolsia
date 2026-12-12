@@ -67,7 +67,7 @@ export const DAILY_CAPS = {
    *  also TRIALS_PER_IP and TRIALS_PER_ASN). Reaching it alerts the owner */
   agent_trial: 300,
   /** Notices to every account (notices.ts: terms, prices, who runs the
-   *  service; an admin call per batch, one a second). A day takes about
+   *  service; an admin call per batch). A day takes about
    *  this many accounts; the rest goes the next day */
   notice_email: 3000,
   /** Sign-in emails from the sign-in page, all addresses (sign-in.ts: a

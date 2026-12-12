@@ -1310,7 +1310,7 @@ export class CompanyList {
     if (picked.length - ok) await giveBack(picked.length - ok);
     if (!dry && ok) {
       this.h.bill(ok);
-      await countMailStat(this.h.env.DB, "apps", "sent", now, ok).catch((e) => console.error("newsletter stat failed", String(e).slice(0, 200)));
+      await countMailStat(this.h.env.DB, "apps", "sent", now, ok, companyId).catch((e) => console.error("newsletter stat failed", String(e).slice(0, 200)));
     }
     const runSent = Number(n.run_sent || 0) + ok;
     this.sql.exec("UPDATE newsletter SET run_sent = ? WHERE id = ?", runSent, id);
