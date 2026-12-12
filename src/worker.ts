@@ -1,5 +1,6 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
+import { firstHere } from "./platform/fresh-server";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
@@ -370,6 +371,7 @@ const worker = {
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
   // companies per run.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    firstHere();
     // Ads (ads-kyc.ts): the sanctions lists loaded (their own run: large files), then every founder with ads screened
     if (controller.cron === SANCTIONS_CRON) {
       ctx.waitUntil(loadSanctionLists(env).then(() => screenAll(env)).then((r) => r.hits && console.log("ads sanctions hits", r.hits)).catch((e) => console.log("ads sanctions failed", String(e).slice(0, 120))));
@@ -526,6 +528,7 @@ const worker = {
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const began = Date.now();
+    const fresh = firstHere();
     // --- A request from the catch-all's edge worker (edge-forward.ts): the
     // visitor's own request (host, IP) when its signature is valid now,
     // else 403. Any other request: untouched ---
@@ -598,7 +601,7 @@ const worker = {
     // apps with a database by the company DO (app-edge.ts) ---
     const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname), { request, waitUntil: (p) => ctx.waitUntil(p) });
     if (target instanceof Response) return target;
-    if (target) return appEdge.serve(request, env, ctx, target, began);
+    if (target) return appEdge.serve(request, env, ctx, target, began, fresh);
     // Any other name on openpolsia.app (a.b.openpolsia.app, ...): never
     // OpenPolsia's own pages, which live on openpolsia.com only
     if (onSitesDomain(hostname)) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -1125,6 +1128,7 @@ const worker = {
   // mail to <slug>@openpolsia.com, if that zone still routes it here, is
   // refused.
   async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
+    firstHere();
     const slug = slugOfCompanyAddress(message.to);
     console.log("incoming email", slug);
     if (!slug) {

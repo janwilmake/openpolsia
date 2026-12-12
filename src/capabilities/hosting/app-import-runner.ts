@@ -19,6 +19,7 @@
 // go through ScopedFiles (putMany: the storage guard, the size rows, the
 // billing's size change, which the report carries to the company DO).
 
+import { firstHere } from "../../platform/fresh-server";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { FilesError, ScopedFiles } from "../files/files";
@@ -75,6 +76,7 @@ export class AppImportRunner extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    firstHere();
     this.storage = (ctx as unknown as { storage: RunnerStorage }).storage;
     this.bindings = env;
     this.storage.sql.exec(SQL);

@@ -45,6 +45,7 @@
 // early: the app was deleted or turned off, the company deleted, the plan
 // paused.
 
+import { firstHere } from "../../platform/fresh-server";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { hostStub, hostOp } from "./app-host";
@@ -182,6 +183,7 @@ export class AppCronRunner extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    firstHere();
     this.st = ctx as unknown as RunnerState;
     this.bindings = env;
     this.st.storage.sql.exec(LEASE_SQL);

@@ -63,6 +63,7 @@
 // to the company DO in batches; for every other request the caller captures
 // them (the edge, the company DO).
 
+import { firstHere } from "../../platform/fresh-server";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import {
@@ -382,6 +383,7 @@ export class AppHost extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    firstHere();
     this.host = ctx as unknown as HostState;
     this.bindings = env;
     const sql = this.host.storage.sql;
