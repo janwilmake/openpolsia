@@ -80,6 +80,8 @@
 // Bursts: requests that run app code meet a per-company rate limit
 // (APP_RATE binding, APP_RATE_LIMIT) before anything else.
 
+import { dbTroubleResponse, isDbTrouble, retryRead } from "../../platform/db-retry";
+import { OneAtATime } from "../../platform/one-at-a-time";
 import type { Env } from "../../platform/types";
 import {
   APP_LIMITS,
@@ -190,12 +192,15 @@ function stringBytes(s: string): number {
 }
 
 /** OpenPolsia couldn't serve the app right now (not the app's fault). */
-const unavailable = () => page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
+const unavailable = (request?: Request) =>
+  dbTroubleResponse(request ?? new Request("https://app.invalid/", { headers: { accept: "text/html" } }), "This app can't be reached right now. Please try again in a moment.");
+
+class NoAnswer extends Error {}
 
 /** A promise that fails after ms (the timer is cleared either way). */
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms)));
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new NoAnswer(`${what}: no answer within ${ms} ms`)), ms)));
   return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
@@ -382,17 +387,64 @@ export class AppEdge {
   /** Host name → app target, kept hostMs: the worker's D1 lookups (company
    *  slug, custom domain) leave the hot path. A removed custom domain or a
    *  deleted company stops resolving within hostMs. Redirects and errors
-   *  aren't kept. */
-  async target(hostname: string, resolve: () => Promise<AppTarget | Response | null>): Promise<AppTarget | Response | null> {
+   *  aren't kept. While D1 has trouble (or takes longer than rpcTimeoutMs)
+   *  the last target serves until it is staleMs old, as a record does; a
+   *  host without one is asked again shortly, then a 503: never a 404 or
+   *  another company's app. Requests at once share one lookup, and a
+   *  failed one is remembered freshMs: an overloaded D1 isn't asked once
+   *  per visitor. */
+  async target(hostname: string, resolve: () => Promise<AppTarget | Response | null>, o: { request?: Request; waitUntil?: (p: Promise<unknown>) => void } = {}): Promise<AppTarget | Response | null> {
     const hit = this.hosts.get(hostname);
-    if (hit && this.now() - hit.at < this.limits.hostMs) return hit.target;
-    const t = await resolve();
-    if (t && !(t instanceof Response)) {
-      this.hosts.delete(hostname);
-      this.hosts.set(hostname, { target: t, at: this.now() });
-      while (this.hosts.size > this.limits.hosts) this.hosts.delete(this.hosts.keys().next().value!);
+    const age = hit ? this.now() - hit.at : Infinity;
+    if (hit && age < this.limits.hostMs) return hit.target;
+    const stale = hit && age < this.limits.staleMs ? hit.target : null;
+    // Asked a moment ago, in vain: not again for every request
+    const failed = this.hostFailed.get(hostname);
+    if (failed !== undefined) {
+      if (this.now() < failed) return stale ?? unavailable(o.request);
+      this.hostFailed.delete(hostname);
     }
-    return t;
+    let mine = false;
+    const ask = () => ((mine = true), stale ? resolve() : retryRead(resolve));
+    const lookup = this.hostLookups.get(hostname, ask, { keep: o.waitUntil, settled: (r) => this.hostAnswered(hostname, r, !stale) });
+    let t: AppTarget | Response | null;
+    try {
+      t = await withTimeout(lookup, stale ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "host lookup");
+    } catch (e) {
+      const late = e instanceof NoAnswer;
+      if (!stale && !late && !isDbTrouble(e)) throw e;
+      // (a lookup that hangs is as good as a failed one)
+      if (late) this.noteHostFailed(hostname);
+      if (mine) console.error("app edge: host not looked up", hostname, stale ? "(the last target serves)" : "", String(e).slice(0, 200));
+      return stale ?? unavailable(o.request);
+    }
+    // A redirect keeps the path of the request it was made for
+    return !mine && t instanceof Response ? resolve() : t;
+  }
+
+  private hostLookups = new OneAtATime<AppTarget | Response | null>();
+  private hostFailed = new Map<string, number>();
+
+  private noteHostFailed(hostname: string) {
+    if (this.hostFailed.size >= this.limits.hosts) this.hostFailed.clear();
+    this.hostFailed.set(hostname, this.now() + this.limits.freshMs);
+  }
+
+  /** The answer of a lookup, kept when it comes, also when nobody waits for
+   *  it anymore. A name that no longer is an app's, or now redirects, loses
+   *  its last target: D1 failing later can't bring it back. */
+  private hostAnswered(hostname: string, r: { value: AppTarget | Response | null } | { error: unknown }, first: boolean) {
+    // (a bug of ours stays an error, unless a last target serves)
+    if ("error" in r) {
+      if (!first || isDbTrouble(r.error)) this.noteHostFailed(hostname);
+      return;
+    }
+    const t = r.value;
+    this.hosts.delete(hostname);
+    this.hostFailed.delete(hostname);
+    if (!t || t instanceof Response) return;
+    this.hosts.set(hostname, { target: t, at: this.now() });
+    while (this.hosts.size > this.limits.hosts) this.hosts.delete(this.hosts.keys().next().value!);
   }
 
   /** The record of one app environment (see the top of this file): fresh
@@ -565,7 +617,7 @@ export class AppEdge {
    *  here: in the answer, every hit would report them again. */
   async front(request: Request, env: Env, ctx: ExecutionContext, p: AppFrontProps): Promise<Response> {
     const spec = JSON.parse(request.headers.get(FRONT_HEADER) || "null") as FrontSpec | null;
-    if (!spec || !p?.companyId) return notStored(unavailable());
+    if (!spec || !p?.companyId) return notStored(unavailable(request));
     if (!(await this.rateOk(env, p.companyId))) return notStored(tooManyAtOnce());
     const target: AppTarget = { companyId: p.companyId, slug: "", app: p.app, env: p.env, via: "app-host" };
     const rec = { tier: spec.tier, full: spec.full, version: spec.v } as AppRecord;
@@ -583,7 +635,7 @@ export class AppEdge {
     } catch (e) {
       if (e instanceof NotTheApp) {
         console.error("app front: not served", p.companyId, p.app, String(e).slice(0, 200));
-        return notStored(unavailable());
+        return notStored(unavailable(request));
       }
       error = String((e as Error)?.stack || (e as Error)?.message || e);
       res = notStored(appErrorPage());
@@ -611,7 +663,7 @@ export class AppEdge {
       rec = await this.record(control, target.companyId, target.app, target.env, (p) => ctx.waitUntil(p));
     } catch (e) {
       console.error("app edge: no record", target.companyId, target.app, String(e).slice(0, 200));
-      return unavailable();
+      return unavailable(request);
     }
     const url = new URL(request.url);
     const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token, noindex: target.noindex });
@@ -673,7 +725,7 @@ export class AppEdge {
       // A file or the app's code couldn't be read from the DO: OpenPolsia's
       // failure, not the app's (no lastError, no failure metric)
       console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
-      return unavailable();
+      return unavailable(request);
     }
     let response = adjustHeaders(out.response, noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {});
     // Another address of a live app (the other brand's host, a request not

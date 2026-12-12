@@ -61,7 +61,8 @@ function d1() {
     run: async () => (raw.prepare(q).run(...args), { success: true }),
     all: async <T = any>() => ({ results: raw.prepare(q).all(...args) as T[] })
   });
-  return { raw, prepare: (q: string) => stmt(q) } as any;
+  const batch = async (stmts: any[]) => Promise.all(stmts.map((s) => s.all()));
+  return { raw, prepare: (q: string) => stmt(q), batch } as any;
 }
 
 class FakeR2 {

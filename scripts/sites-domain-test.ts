@@ -88,6 +88,31 @@ const companyLookups = (q: Query[]) => q.filter((x) => /FROM "company"/.test(x.s
 
 // ---------- The two domains ----------
 
+await test("the database overloaded: a 503 (a page, or JSON for a client), never a 404, a 401 or an unclaimed trial's site; a bug still throws", async () => {
+  const overloaded = () => {
+    throw new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.");
+  };
+  const { db } = fakeDb([{ id: "t1", slug: "trialco" }]);
+  const prepare = db.prepare;
+  const failing = (re: RegExp) => ({ DB: { ...db, prepare: (sql: string) => (re.test(sql) ? { bind: () => ({ first: async () => overloaded(), all: async () => overloaded(), run: async () => overloaded() }) } : prepare(sql)) } });
+  const html = { headers: { accept: "text/html" } };
+  for (const url of ["https://down1.openpolsia.app/", "https://shop--down2.openpolsia.app/", "https://www.down3.example/"]) {
+    const res = await get(failing(/./), url, html);
+    assert.equal(res.status, 503, url);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.match(await res.text(), /Temporarily unavailable/);
+  }
+  // Only the trial lookup fails: its website isn't served on a guess
+  assert.equal((await get(failing(/FROM agent_trial/), "https://trialco.openpolsia.app/", html)).status, 503);
+  const mcp = await get(failing(/./), "https://openpolsia.com/mcp", { method: "POST", headers: { authorization: "Bearer opat_x", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
+  assert.equal(mcp.status, 503, "not a 401: the client would sign in again");
+  assert.match(((await mcp.json()) as any).error, /try again/);
+  const importing = { DB: { ...db, prepare: () => { throw new Error("D1_ERROR: Currently processing a long-running import."); } } };
+  assert.equal((await get(importing, "https://down5.openpolsia.app/", html)).status, 503, "while a migration file runs");
+  const wrong = { DB: { ...db, prepare: () => { throw new Error("D1_ERROR: no such column: nope: SQLITE_ERROR"); } } };
+  await assert.rejects(() => get(wrong, "https://down4.openpolsia.app/", html), /no such column/);
+});
+
 await test("one value per domain: openpolsia.com is the platform, openpolsia.app the companies'", () => {
   assert.equal(PLATFORM_DOMAIN, "openpolsia.com");
   assert.equal(SITES_DOMAIN, "openpolsia.app");

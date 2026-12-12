@@ -566,7 +566,9 @@ async function unclaimedTrial(db: D1Database, companyId: string, now = Date.now(
     if (!row) return "none";
     // Past its end but not deleted yet (the hourly expiry): nothing served
     return Date.parse(row.expires_at) > now ? "open" : "expired";
-  } catch {
+  } catch (e) {
+    // Not "none" when D1 fails: an unclaimed trial's website would go live
+    if (!/no such table/i.test(String(e))) throw e;
     return "none";
   }
 }
@@ -2481,8 +2483,8 @@ export class CompanyApps {
   async mirrorUsageNow(force = false): Promise<void> {
     const db = this.o.env.DB as D1Database | undefined;
     if (!db || typeof (db as any).batch !== "function") return;
-    if (!force && Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
-    this.mirroredAt = Date.now();
+    if (!force && !this.mirrorDue()) return;
+    this.noteMirrored(Date.now());
     try {
       const tier = await this.tier();
       // The company's own database (documents, trash, email, versions,
@@ -2492,7 +2494,7 @@ export class CompanyApps {
       const now = Date.now();
       // Not decided (D1 failed): nothing of it goes to D1, again in a minute
       if (st.unsure) {
-        this.mirroredAt = now - USAGE_MIRROR_MS + 60_000;
+        this.noteMirrored(now - USAGE_MIRROR_MS + 60_000);
         return;
       }
       await mirrorUsage(db, await this.o.companyId(), this.usage, tier, now, this.raiseAllowed(tier), {
@@ -2508,11 +2510,24 @@ export class CompanyApps {
       await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), st.included);
     } catch (e) {
       console.error("apps: usage not mirrored", String(e).slice(0, 200));
+      this.noteMirrored(Date.now() - USAGE_MIRROR_MS + 60_000);
     }
   }
 
+  /** Kept in the DO's storage too: it is often evicted between two visits,
+   *  and each new instance mirrored again. */
+  private noteMirrored(at: number) {
+    this.mirroredAt = at;
+    this.usage.setStorageValue("mirrored_at", String(at));
+  }
+
+  private mirrorDue(): boolean {
+    this.mirroredAt ||= Number(this.usage.storageValue("mirrored_at")) || 0;
+    return Date.now() - this.mirroredAt >= USAGE_MIRROR_MS;
+  }
+
   private mirrorLater(force = false) {
-    if (!force && Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
+    if (!force && !this.mirrorDue()) return;
     const p = this.mirrorUsageNow(force);
     try {
       this.o.state.waitUntil?.(p);

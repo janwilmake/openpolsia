@@ -80,7 +80,8 @@ function d1(setup = "") {
     run: async () => (raw.prepare(q).run(...args), { success: true }),
     all: async () => ({ results: raw.prepare(q).all(...args) })
   });
-  return { raw, prepare: (q: string) => stmt(q) } as any;
+  const batch = async (stmts: any[]) => Promise.all(stmts.map((s) => s.all()));
+  return { raw, prepare: (q: string) => stmt(q), batch } as any;
 }
 
 /** An in-memory R2 bucket (the parts files.ts uses). */

@@ -47,6 +47,7 @@
 // Clients identify themselves by dynamic client registration (RFC 7591) or
 // a client ID metadata document (an https client_id fetched only for
 // /oauth/authorize and /oauth/consent, stored once a code is issued).
+import { retryRead } from "../platform/db-retry";
 import type { Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
@@ -545,10 +546,13 @@ export interface Grant {
 /** A grant that may be used now: not revoked, of the one access level (an
  *  old preset is revoked here). null otherwise. */
 export async function liveGrant(db: D1Database, grantId: string): Promise<Grant | null> {
-  const g = await db
-    .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, ref, revoked_at FROM mcp_grant WHERE id = ?`)
-    .bind(grantId)
-    .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null }>();
+  const g = await retryRead(() =>
+    db
+      .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, ref, revoked_at FROM mcp_grant WHERE id = ?`)
+      .bind(grantId)
+      .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null }>(),
+    "mcp_grant:" + grantId
+  );
   if (!g || g.revoked_at) return null;
   if (g.preset !== MCP_SCOPE) {
     await revokeGrant(db, g.id);
@@ -627,10 +631,14 @@ const activeGrantCount = async (db: D1Database, userId: string) =>
  *  /mcp endpoint's check, on every request). */
 export async function grantForAccessToken(db: D1Database, token: string, resource: string): Promise<{ grant: Grant } | { error: string }> {
   if (!token || token.length > 200) return { error: "Invalid token" };
-  const t = await db
-    .prepare(`SELECT grant_id, expires_at, resource FROM mcp_token WHERE token_hash = ? AND kind = 'access'`)
-    .bind(await hashOf(token))
-    .first<{ grant_id: string; expires_at: number; resource: string }>();
+  const hash = await hashOf(token);
+  const t = await retryRead(() =>
+    db
+      .prepare(`SELECT grant_id, expires_at, resource FROM mcp_token WHERE token_hash = ? AND kind = 'access'`)
+      .bind(hash)
+      .first<{ grant_id: string; expires_at: number; resource: string }>(),
+    "mcp_token:" + hash
+  );
   if (!t) return { error: "Invalid token" };
   if (Number(t.expires_at) <= Date.now()) return { error: "The access token expired" };
   if (t.resource !== resource) return { error: "The token is for another resource" };

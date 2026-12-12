@@ -1,4 +1,5 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
+import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
@@ -588,7 +589,7 @@ const worker = {
     // --- Company websites and apps (subdomain, app hosts, custom domains):
     // static apps and worker apps without a database are answered here,
     // apps with a database by the company DO (app-edge.ts) ---
-    const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname));
+    const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname), { request, waitUntil: (p) => ctx.waitUntil(p) });
     if (target instanceof Response) return target;
     if (target) return appEdge.serve(request, env, ctx, target);
     // Any other name on openpolsia.app (a.b.openpolsia.app, ...): never
@@ -722,7 +723,7 @@ const worker = {
       const resolve: ResolveAppHost = (to) => {
         const host = to.hostname.toLowerCase().replace(/\.$/, "");
         if (onPlatformDomain(host) || isSitesApex(host)) return Promise.resolve(null);
-        return appEdge.target(host, () => resolveCompanyHost(new Request(to.toString()), env, host));
+        return appEdge.target(host, () => resolveCompanyHost(new Request(to.toString()), env, host), { request, waitUntil: (p) => ctx.waitUntil(p) });
       };
       return appAuthStart ? handleAppAuthStart(request, env, url, resolve) : handleAppAuthCallback(request, env, url, resolve);
     }
@@ -1125,7 +1126,20 @@ const worker = {
 };
 // The handler in-process, for our own pages read from inside the worker (self-fetch.ts: the ads' landing page check)
 setSelfHandler((request, env, ctx) => worker.fetch(request, env, ctx));
-export default worker;
+export default {
+  ...worker,
+  // The database in trouble: a 503 instead of Cloudflare's error 1101
+  // (db-retry.ts). Any other error is a bug and stays one
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    try {
+      return await worker.fetch(request, env, ctx);
+    } catch (e) {
+      if (!isDbTrouble(e)) throw e;
+      console.error("database trouble: answered 503", new URL(request.url).pathname.slice(0, 100), String(e).slice(0, 200));
+      return dbTroubleResponse(request);
+    }
+  }
+};
 
 /** GET /mcp from a browser (mcp.ts mcpPageWanted): signed in, the
  *  founder's connected agents with Revoke (pages/account-pages.ts); signed

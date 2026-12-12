@@ -47,6 +47,7 @@
 
 import { reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, payLifts } from "../../platform/paid-limits";
+import { FILE_COMPANIES_SQL, companyFileBytes, countCompany, noFileTotal, recountCompany } from "../../platform/file-total";
 import { readCapped } from "../../platform/net-guard";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
 import type { TrashHandler } from "../../platform/trash";
@@ -64,7 +65,12 @@ export const fileQuotaBytes = (tier: FilesTier): number | null => (tier === "pai
 type Blocked = "stopped" | "full" | null;
 /** What storageBlocked last read per company in this isolate (its month):
  *  kept while D1 can't be read */
-const lastBlocked = new Map<string, { month: string; v: Blocked }>();
+const lastBlocked = new Map<string, { month: string; v: Blocked; at: number }>();
+/** A put trusts "may grow" this long: an app that stores many files asks D1
+ *  once, and a stop still holds within seconds (a lifted one at once) */
+const BLOCKED_KEEP_MS = 10_000;
+/** Forget what was kept (the tests). */
+export const forgetBlocked = () => lastBlocked.clear();
 
 /** Whether the company's files may grow now, as its company DO wrote it to
  *  D1 (company_usage, this month, app ""): "stopped", the month's budget
@@ -72,9 +78,12 @@ const lastBlocked = new Map<string, { month: string; v: Blocked }>();
  *  to the month's end would cost more than the budget can still pay
  *  (STORAGE_FULL_METRIC, apps.ts guardStorage); null: it may. When D1
  *  can't be read it is logged and the last answer this isolate read
- *  stands: a stop in force stays in force (fail closed). */
-export async function storageBlocked(db: D1Database, companyId: string, now = Date.now()): Promise<Blocked> {
+ *  stands: a stop in force stays in force (fail closed). `keepMs`: a
+ *  "may grow" not older than this is used as it is. */
+export async function storageBlocked(db: D1Database, companyId: string, now = Date.now(), keepMs = 0): Promise<Blocked> {
   const month = new Date(now).toISOString().slice(0, 7);
+  const known = lastBlocked.get(companyId);
+  if (known && !known.v && known.month === month && now - known.at < keepMs) return null;
   try {
     const rows = await db
       .prepare("SELECT metric, amount FROM company_usage WHERE company_id = ? AND month = ? AND app = '' AND metric IN (?, ?)")
@@ -83,8 +92,7 @@ export async function storageBlocked(db: D1Database, companyId: string, now = Da
     const on = (m: string) => (rows.results || []).some((r) => r.metric === m && Number(r.amount) > 0);
     const v: Blocked = on(BUDGET_STOPPED_METRIC) ? "stopped" : on(STORAGE_FULL_METRIC) ? "full" : null;
     if (lastBlocked.size > 10_000) lastBlocked.clear();
-    if (v) lastBlocked.set(companyId, { month, v });
-    else lastBlocked.delete(companyId);
+    lastBlocked.set(companyId, { month, v, at: now });
     return v;
   } catch (e) {
     console.error("files: budget stop not read", companyId, String(e).slice(0, 200));
@@ -252,7 +260,7 @@ function contentTypeFor(path: string, given: unknown, strict: boolean): string {
 // ---------- Usage (D1) ----------
 
 // One row per stored file (file_object): the quota is the sum of a
-// company's rows, checked and written in one INSERT (atomic in D1), so
+// company's rows (kept in file_total), checked and written in one INSERT (atomic in D1), so
 // concurrent puts and deletes can't over- or under-count: a delete removes
 // the row (whoever deletes first), a replacement overwrites it. A row is
 // written before the R2 put (the reservation) and put back if the put fails;
@@ -269,35 +277,53 @@ interface Reservation {
 /** Count `size` bytes for this key (replacing what it counted before), if
  *  the company stays within its quota. A smaller replacement always fits.
  *  Null: over the quota. Throws when D1 fails (writes stop then). quota
- *  null: no limit (a paid company, billed per MB-day): the row is written
- *  without summing the company's files, so a put costs the same with 10 or
- *  650,000 files (bulk imports). */
+ *  null: no limit (a paid company, billed per MB-day). One round trip to
+ *  D1 then, and no sum either way (file_total): a put costs the same with
+ *  10 or 650,000 files. */
 async function reserveObject(db: D1Database, companyId: string, key: string, size: number, quota: number | null): Promise<Reservation | null> {
-  const old = await db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key).first<{ size: number; ver: string }>();
   const ver = newVer();
+  const was = (o?: { size: number | null; ver: string | null } | null) => (o && o.ver !== null ? { size: Number(o.size), ver: String(o.ver) } : null);
   if (quota === null) {
-    const row = await db
-      .prepare(
-        `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at
-         RETURNING ver`
-      )
-      .bind(key, companyId, size, ver, new Date().toISOString())
-      .first<{ ver: string }>();
-    return row ? { key, ver, old: old ? { size: Number(old.size), ver: String(old.ver) } : null } : null;
+    const [old] = await db.batch<{ size: number; ver: string }>([
+      db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key),
+      db
+        .prepare(
+          `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+           ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at`
+        )
+        .bind(key, companyId, size, ver, new Date().toISOString())
+    ]);
+    return { key, ver, old: was(old.results?.[0]) };
+  }
+  // The company's other files: its total less what this key counts now. A
+  // company not counted yet is counted first; without a total the sum is
+  // NULL and nothing fits
+  let others = "(SELECT bytes FROM file_total WHERE company_id = ?2) - COALESCE((SELECT size FROM file_object WHERE key = ?1 AND company_id = ?2), 0)";
+  let old: { size: number | null; ver: string | null; counted?: number } | null;
+  try {
+    old = await db
+      .prepare(`SELECT o.size, o.ver, EXISTS (SELECT 1 FROM file_total WHERE company_id = ?2) AS counted FROM (SELECT 1) LEFT JOIN file_object o ON o.key = ?1`)
+      .bind(key, companyId)
+      .first();
+    if (!old?.counted) await countCompany(db, companyId);
+  } catch (e) {
+    if (!noFileTotal(e)) throw e;
+    // Before migration 0120
+    others = "(SELECT COALESCE(SUM(size), 0) FROM file_object WHERE company_id = ?2 AND key != ?1)";
+    old = await db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key).first();
   }
   const row = await db
     .prepare(
       `INSERT INTO file_object (key, company_id, size, ver, updated_at)
        SELECT ?1, ?2, ?3, ?4, ?5
-       WHERE ?3 <= ?6 - (SELECT COALESCE(SUM(size), 0) FROM file_object WHERE company_id = ?2 AND key != ?1)
+       WHERE ?3 <= ?6 - (${others})
           OR ?3 <= COALESCE((SELECT size FROM file_object WHERE key = ?1), -1)
        ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at
        RETURNING ver`
     )
     .bind(key, companyId, size, ver, new Date().toISOString(), quota)
     .first<{ ver: string }>();
-  return row ? { key, ver, old: old ? { size: Number(old.size), ver: String(old.ver) } : null } : null;
+  return row ? { key, ver, old: was(old) } : null;
 }
 
 /** A put failed: what the key counted before comes back, unless another
@@ -338,12 +364,7 @@ async function forgetObjects(db: D1Database, keys: string[]): Promise<void> {
 }
 
 export async function usedBytes(db: D1Database, companyId: string): Promise<number> {
-  try {
-    const row = await db.prepare("SELECT COALESCE(SUM(size), 0) AS bytes FROM file_object WHERE company_id = ?").bind(companyId).first<{ bytes: number }>();
-    return Number(row?.bytes) || 0;
-  } catch {
-    return 0;
-  }
+  return companyFileBytes(db, companyId).catch(() => 0);
 }
 
 // ---------- Bodies ----------
@@ -547,7 +568,7 @@ export class ScopedFiles {
     let quota: number | null;
     let r: Reservation | null;
     try {
-      blocked = await storageBlocked(this.o.db, this.o.companyId);
+      blocked = await storageBlocked(this.o.db, this.o.companyId, Date.now(), BLOCKED_KEEP_MS);
       // (no limit: null, reserveObject then sums nothing)
       quota = blocked ? Math.min(fixed ?? Number.MAX_SAFE_INTEGER, await usedBytes(this.o.db, this.o.companyId)) : fixed;
       r = await reserveObject(this.o.db, this.o.companyId, key, b.size, quota);
@@ -1050,7 +1071,13 @@ async function moveObject(env: FilesBindings, from: string, to: string, opts: { 
     stored = await bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata });
   }
   try {
-    await env.DB.prepare("UPDATE OR REPLACE file_object SET key = ?, updated_at = ? WHERE key = ?").bind(to, new Date().toISOString(), from).run();
+    // Not UPDATE OR REPLACE: the row it replaces would leave without its
+    // trigger (file_total, 0120). What `to` counted goes only when there is
+    // a row to take its place
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM file_object WHERE key = ?1 AND ?1 != ?2 AND EXISTS (SELECT 1 FROM file_object WHERE key = ?2)").bind(to, from),
+      env.DB.prepare("UPDATE file_object SET key = ?, updated_at = ? WHERE key = ?").bind(to, new Date().toISOString(), from)
+    ]);
   } catch (e) {
     // The cron's reconcile corrects the row
     console.error("files: usage row not moved", String(e).slice(0, 200));
@@ -1243,21 +1270,23 @@ export async function sweepFileCleanups(env: FilesBindings, maxPrefixes = 20): P
 
 /** Rows written in the last minutes are left alone (a put may be running). */
 const RECONCILE_GRACE_MS = 10 * 60_000;
+/** A company too large to check file by file is counted again this often. */
+const RECOUNT_LARGE_MS = 86400_000;
 
 /** Correct the usage rows of a few companies from what R2 really holds
  *  (a put that crashed after its reservation, concurrent replacements):
  *  the companies checked longest ago first. A company with more than
- *  maxObjects files is skipped (and marked checked). */
+ *  maxObjects files is skipped (and marked checked). Then the company's
+ *  total (file_total) is counted again and a difference logged; for those
+ *  large ones at most once a day, and one per run. */
 export async function reconcileFileUsage(env: FilesBindings, opts: { companies?: number; maxObjects?: number; now?: number } = {}): Promise<{ company: string; fixed: number }[]> {
   if (!env.FILES) return [];
   const bucket = env.FILES;
   const now = opts.now ?? Date.now();
-  const { results } = await env.DB.prepare(
-      `SELECT o.company_id FROM (SELECT DISTINCT company_id FROM file_object) o LEFT JOIN file_reconcile r ON r.company_id = o.company_id
-       ORDER BY r.checked_at IS NOT NULL, r.checked_at LIMIT ?`
-    )
-      .bind(opts.companies ?? 3)
-      .all<{ company_id: string }>();
+  const { results } = await env.DB.prepare(`SELECT o.company_id FROM (${FILE_COMPANIES_SQL}) o LEFT JOIN file_reconcile r ON r.company_id = o.company_id ORDER BY r.checked_at IS NOT NULL, r.checked_at LIMIT ?`)
+    .bind(opts.companies ?? 3)
+    .all<{ company_id: string }>();
+  let large = 0;
   const out: { company: string; fixed: number }[] = [];
   for (const { company_id: companyId } of results || []) {
     if (!validCompanyId(companyId)) continue;
@@ -1299,6 +1328,17 @@ export async function reconcileFileUsage(env: FilesBindings, opts: { companies?:
         await env.DB.prepare("INSERT OR IGNORE INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, ?, ?, 'reconciled', ?)").bind(key, companyId, size, stamp).run();
         fixed++;
       }
+    }
+    try {
+      const at = await env.DB.prepare("SELECT counted_at FROM file_total WHERE company_id = ?").bind(companyId).first<{ counted_at: string }>();
+      if (!tooMany || !at || (now - Date.parse(at.counted_at) >= RECOUNT_LARGE_MS && !large++)) {
+        const off = await recountCompany(env.DB, companyId, now);
+        if (off) console.error(JSON.stringify({ file_total_off: companyId, files: off.files, bytes: off.bytes }));
+      }
+    } catch (e) {
+      // (before migration 0120: no totals.) The files were checked: the
+      // company is done, the next ones still get their turn
+      if (!noFileTotal(e)) console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
     }
     await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at")
       .bind(companyId, new Date(now).toISOString())

@@ -437,6 +437,34 @@ await test("an account D1 never answered about: nothing is decided (no mail, no 
   }
 });
 
+await test("the mirror to D1: not again because the company's DO restarted; after a failure in a minute, not five", async () => {
+  const { c, again } = accountCompany();
+  const realNow = Date.now;
+  const o = (c.apps as any).o;
+  let reads = 0;
+  let fails = false;
+  const stmt: any = { bind: () => stmt, first: async () => (reads++, { bytes: 3e9 }), all: async () => ({ results: [] }), run: async () => ({}) };
+  o.env = { ...o.env, DB: { prepare: () => stmt, batch: async () => { if (fails) throw new Error("D1 DB is overloaded"); return []; } } };
+  try {
+    await again().mirrorUsageNow();
+    assert.ok(reads > 0);
+    const first = reads;
+    await again().mirrorUsageNow();
+    assert.equal(reads, first, "a new instance, the same 5 minutes");
+    fails = true;
+    Date.now = () => realNow() + 5 * 60_000 + 1000;
+    await again().mirrorUsageNow();
+    const second = reads;
+    assert.ok(second > first);
+    Date.now = () => realNow() + 6 * 60_000 + 2000;
+    await again().mirrorUsageNow();
+    assert.ok(reads > second, "a minute after the failure");
+  } finally {
+    Date.now = realNow;
+    c.cleanup();
+  }
+});
+
 await test("two budget checks at once on a new instance wait for the same read: no mail about the default amount", async () => {
   const { c, d, again } = accountCompany();
   try {
