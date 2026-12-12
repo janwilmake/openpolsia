@@ -70,14 +70,14 @@ function d1() {
 
 const CHAT_MESSAGE = "CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL, source TEXT, created_at TEXT NOT NULL)";
 /** The Worker Loader, for the shell alone */
-export const shellLoader = (on: { before?: (name: string) => unknown; after?: () => unknown } = {}) => ({
+export const shellLoader = (on: { before?: (name: string) => unknown; after?: () => unknown; timeMs?: () => number | null } = {}) => ({
   get: (name: string, code: () => any) => ({
     getEntrypoint: () => ({
       run: async (input: unknown, reader: unknown) => {
         const k = code();
         if (k.globalOutbound !== null || Object.keys(k.env).length) throw new Error("the shell has a network or bindings");
         on.before?.(name);
-        const out = await new shell.Shell().run(structuredClone(input), async (refs: number[]) => structuredClone(await (reader as any)(refs)));
+        const out = await new shell.Shell().run({ ...structuredClone(input as object), ...(on.timeMs?.() ? { timeMs: on.timeMs() } : {}) }, async (refs: number[]) => structuredClone(await (reader as any)(refs)));
         await on.after?.();
         return structuredClone(out);
       }
@@ -105,12 +105,15 @@ export function company(o: { apps?: string[]; paid?: boolean } = {}) {
     apps,
     /** Runs when a command is done, before anything is saved */
     after: null as null | (() => unknown),
+    /** A command's time, when not its 20 seconds */
+    timeMs: null as null | number,
     runs: 0,
     loads: [] as string[]
   };
   const loader = shellLoader({
     before: (name) => (c.loads.push(name), c.runs++),
-    after: () => c.after?.()
+    after: () => c.after?.(),
+    timeMs: () => c.timeMs
   });
   const env = { DB: db, FILES: r2, LOADER: loader } as any;
   const deps: McpDeps = {

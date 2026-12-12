@@ -71,6 +71,50 @@ function fromBytes(b: Uint8Array, encoding: Encoding): string {
   return latin1(b);
 }
 
+// ---------- Bytes that aren't UTF-8 text ----------
+
+// An older export (Latin-1, as Excel writes) or a binary. just-bash's text
+// commands (sed, awk, grep, sort, tr) read such a byte as U+FFFD, or write
+// it back as two; cat, head, cut, cp and >> keep it.
+
+interface NotText {
+  /** U+FFFD that are in it already */
+  lost: number;
+  /** Its bytes above 127 */
+  high: Set<number>;
+  binary: boolean;
+}
+
+const utf8Text = (b: Uint8Array): string | null => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+  } catch {
+    return null;
+  }
+};
+/** How often U+FFFD is in these bytes, as UTF-8 */
+function lostIn(b: Uint8Array): number {
+  let n = 0;
+  for (let i = b.indexOf(0xef); i >= 0; i = b.indexOf(0xef, i + 1)) if (b[i + 1] === 0xbf && b[i + 2] === 0xbd) n++;
+  return n;
+}
+function notText(b: Uint8Array): NotText | null {
+  if (utf8Text(b) !== null) return null;
+  const high = new Set<number>();
+  for (const x of b) if (x > 127) high.add(x);
+  return { lost: lostIn(b), high, binary: b.includes(0) };
+}
+/** Was this made of such a file by a text command? What has no 0 byte isn't
+ *  a binary's own content (gunzip). */
+function madeOf(b: Uint8Array, was: NotText): boolean {
+  if (was.binary && !b.includes(0)) return false;
+  if (lostIn(b) > was.lost) return true;
+  const text = utf8Text(b);
+  if (text === null) return false;
+  for (let i = 0; i < text.length; i++) if (was.high.has(text.charCodeAt(i))) return true;
+  return false;
+}
+
 const same = (a: Uint8Array, b: Uint8Array) => {
   if (a.byteLength !== b.byteLength) return false;
   for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
@@ -103,6 +147,8 @@ export class CompanyFs implements IFileSystem {
   stopped: string | null = null;
   readonly used = new Set<number>();
   readonly notRead = new Map<string, string>();
+  /** Files read that aren't UTF-8 text */
+  private odd = new Map<number, NotText>();
 
   constructor(
     private entries: ShellEntry[],
@@ -161,6 +207,8 @@ export class CompanyFs implements IFileSystem {
 
   private keep(ref: number, bytes: Uint8Array) {
     this.cache.set(ref, bytes);
+    const odd = this.odd.has(ref) ? null : notText(bytes);
+    if (odd) this.odd.set(ref, odd);
     this.cached += bytes.byteLength;
     for (const [old, b] of this.cache) {
       if (this.cached <= KEEP_BYTES || old === ref) break;
@@ -497,5 +545,21 @@ export class CompanyFs implements IFileSystem {
       if (!here.has(ref)) gone.push(ref);
     });
     return { changes, gone, emptyFolders };
+  }
+
+  /** The new contents that a text command made of a file that isn't UTF-8
+   *  text, when that file isn't kept as it was. */
+  garbled(): { path: string; of: string }[] {
+    const read = [...this.odd].filter(([ref]) => this.used.has(ref));
+    if (!read.length) return [];
+    const { changes, gone } = this.outcome();
+    const lost = new Set(gone);
+    for (const c of changes) if (c.was !== undefined && !("ref" in c.content && c.content.ref === c.was)) lost.add(c.was);
+    const out: { path: string; of: string }[] = [];
+    for (const [ref, was] of read) {
+      if (!lost.has(ref)) continue;
+      for (const c of changes) if ("bytes" in c.content && madeOf(c.content.bytes, was)) out.push({ path: c.path, of: this.entries[ref].path });
+    }
+    return out;
   }
 }

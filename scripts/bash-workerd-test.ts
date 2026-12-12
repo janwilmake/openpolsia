@@ -19,7 +19,7 @@ import { companyTrash } from "./src/mcp/tools/context";
 import { DOC_REV_SQL } from "./src/platform/doc-store";
 import { TRASH_SQL } from "./src/platform/trash";
 import { ScopedFiles } from "./src/capabilities/files/files";
-import { runInShell } from "./src/capabilities/shell/run-shell";
+import { SHELL_LIMITS, runInShell } from "./src/capabilities/shell/run-shell";
 const caller = { userId: "u1", grantId: "g1", client: "Claude", origin: "https://firmkit.test" };
 const encoder = new TextEncoder();
 export class CompanyDO extends DurableObject {
@@ -61,6 +61,14 @@ export class CompanyDO extends DurableObject {
     const began = Date.now();
     const out = await runInShell(this.env, "c1", { command, entries: [] }, async () => [], wallMs).then((o) => ({ out: { exitCode: o.exitCode, stopped: o.stopped } }), (e) => ({ error: e.message }));
     return { ms: Date.now() - began, ...out };
+  }
+  limits() {
+    return SHELL_LIMITS;
+  }
+  // The same with less time than its 20 seconds
+  async timed(command, timeMs) {
+    const entries = [{ path: "notes.md", size: 4, mtime: 0 }];
+    return runInShell(this.env, "t" + timeMs, { command, entries }, async (refs) => refs.map((ref) => ({ ref, bytes: encoder.encode("one\\n") })), 10_000, timeMs).then((o) => ({ out: { exitCode: o.exitCode, stopped: o.stopped, changes: o.changes.length, gone: o.gone.length } }), (e) => ({ error: e.message }));
   }
   async both(slow) {
     const began = Date.now();
@@ -150,6 +158,22 @@ try {
   assert.match(both.other, /one\ntwo/);
   assert.ok(both.otherMs < 2_000, `${both.otherMs} ms`);
   console.log("ok   the company's object answers others while a command runs");
+
+  // A command that only computes can hold the object's thread (it does here):
+  // it has to stop by itself, soon. cpuMs isn't kept by Miniflare
+  assert.ok((await call("limits")).cpuMs <= 3_000);
+  for (const cmd of ["rm notes.md; awk 'BEGIN{for(i=0;i<90000;i++)for(j=0;j<90000;j++)x++}'", "rm notes.md; awk 'BEGIN{for(i=0;i<90000;i++){j=0;while(j<90000)j++}}' | cat", "for i in 1 2 3 4 5 6 7 8 9; do awk 'BEGIN{for(i=0;i<900;i++)for(j=0;j<900;j++)x++}'; done; rm notes.md"]) {
+    const busy = await call("both", cmd);
+    assert.match(busy.slow.error, /^Nothing was saved: the command was stopped, awk/, cmd);
+    assert.match(busy.other, /one\ntwo/);
+    assert.ok(busy.otherMs < 4_000, `${cmd}: ${busy.otherMs} ms`);
+  }
+  console.log("ok   a command that only computes is stopped before the object waits long");
+
+  // Its time is up in a subshell, a pipe or a loop: not saved half done
+  const late = await Promise.all(["(rm notes.md; sleep 25)", "rm notes.md | sleep 25", "rm notes.md; for i in 1 2 3 4 5 6 7 8 9; do sleep 3; echo $i >> n.md; done"].map((c, i) => call("timed", c, 1_000 + i)));
+  for (const r of late) assert.match(r.out?.stopped || "", /it ran longer than/, JSON.stringify(r));
+  console.log("ok   a command whose time is up says so, wherever it was");
 
   // ---------- 2,000 documents ----------
   ok(await bash("rm -r *"));

@@ -9,16 +9,21 @@
 //
 //   the command ended, whatever its exit code   what it did
 //   a limit, the time or a crash stopped it     nothing
+//   it couldn't read a file it asked for        nothing (what it wrote can lack
+//                                               that file's content)
+//   a text command garbled a file that isn't    nothing
+//   UTF-8 text
 //   one file can't be saved, or another call    nothing
 //   changed one meanwhile
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { planChanges, type Planned } from "../../capabilities/shell/plan";
-import { COMMAND_MS, ShellStopped, oneAtATime, runInShell } from "../../capabilities/shell/run-shell";
+import { STILL_RUNNING, oneAtATime } from "../../capabilities/shell/queue";
+import { COMMAND_MS, SHELL_LIMITS, ShellStopped, runInShell } from "../../capabilities/shell/run-shell";
 import { agentMark, savePlan } from "../../capabilities/shell/save";
 import { ROOT, type ShellOutcome } from "../../capabilities/shell/shell-types";
 import { wrapDocument } from "../../platform/cards";
-import { MAX_TREE_FILES, companyTree, readLog, treeReader, usedSources } from "../../capabilities/shell/tree";
+import { MAX_READ_FILES, MAX_READ_FILE_BYTES, MAX_TREE_FILES, companyTree, readLog, treeReader, usedSources } from "../../capabilities/shell/tree";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { MCP_DOC_SOURCE, MEET_DOC_SOURCE, type NotSaved } from "../../platform/doc-store";
 import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
@@ -66,18 +71,18 @@ export function bashTool(ctx: ToolContext) {
   return tool({
     description:
       `Run a bash command over the company's files, to list, search, read and change them (ls, find, grep -rn, cat, sed -i, awk, jq, diff, mv, cp, rm, pipes, loops). The files are in ${ROOT}, where it starts: documents and stored files at the paths listFiles shows, e.g. "apps/site/index.html". An app's stored files are in apps/<app>/preview/; a live app's own data isn't here. ` +
-      "What the command changes is saved when it ends, all of it or nothing; the answer lists created, changed, moved, deleted and notSaved. One restoreFromTrash undoes the whole command. A command that fails (exit code not 0) keeps what it did before that; one stopped by a limit changes nothing. " +
+      "What the command changes is saved when it ends, all of it or nothing; the answer lists created, changed, moved, deleted and notSaved. restoreFromTrash with the answer's trashed id undoes the whole command at once (one that only made new files has no such id: rm them). A command that fails (exit code not 0) keeps what it did before that; one that is stopped by a limit, or couldn't read a file, changes nothing. " +
       "Each call is a new shell: the folder, variables and /tmp don't live on, so put steps that belong together in one command. Folders exist through their files: an empty one isn't kept. " +
-      `No network, no secrets, no python, node or git; ${COMMAND_MS / 1000} seconds at most. Changed app files are online after deployApp.`,
+      `No network, no secrets, no python, node or git. At most ${COMMAND_MS / 1000} seconds, ${SHELL_LIMITS.cpuMs / 1000} of them computing, and ${MAX_READ_FILES} stored files read, each up to ${MAX_READ_FILE_BYTES / 1024 / 1024} MB (documents: all). Changed app files are online after deployApp.`,
     inputSchema: z.object({
-      command: z.string().describe("The command or script, e.g. \"grep -rln 'old name' . | xargs sed -i 's/old name/new name/g'\"")
+      command: z.string().describe("The command or script, e.g. \"grep -rl --include='*.html' 'old name' . | xargs sed -i 's/old name/new name/g'\"")
     }),
     execute: async ({ command }) => {
       if (ctx.mcp?.build) return { error: "Not with this connection: it writes files with writeFile." };
       if (!command.trim()) return { error: "Give a command." };
       if (command.length > MAX_COMMAND) return { error: `A command can be at most ${MAX_COMMAND / 1000} KB: save long text with writeFile.` };
       const done = await oneAtATime(ctx.companyId, () => run(ctx, command));
-      return done ?? { error: "Another command is still running for this company. Nothing was done: try again in a moment." };
+      return done ?? { error: STILL_RUNNING };
     }
   });
 }
@@ -95,11 +100,13 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
   }
   const from = usedSources(ctx, tree, out.used, (s) => (s === MCP_DOC_SOURCE ? "written by an outside agent (MCP)" : s === MEET_DOC_SOURCE ? "written from a call's transcript" : `downloaded from ${s}`));
   const stdout = printed(out.stdout, 22_000, 8_000, from);
+  const stderr = printed(out.stderr, 3_000, 2_000, from);
+  const left = [stdout.left, stderr.left && `${stderr.left} (in stderr)`].filter(Boolean).join("; ");
   const answer: Record<string, unknown> = {
     exitCode: out.exitCode,
-    ...(stdout.left ? { leftOut: `Not shown here, but in the files: ${stdout.left}. Change such a file with sed -i: writing this text back would take them out.` } : {}),
+    ...(left ? { leftOut: `Not shown here, but in the files: ${left}. Change such a file with sed -i: writing this text back would take them out.` } : {}),
     stdout: stdout.text,
-    ...(out.stderr ? { stderr: printed(out.stderr, 3_000, 2_000, from).text } : {}),
+    ...(out.stderr ? { stderr: stderr.text } : {}),
     ...(out.notRead.length ? { notRead: listed(out.notRead) } : {}),
     ...(tree.cut ? { filesNote: `Only the first ${MAX_TREE_FILES} stored files are here: listFiles pages through all.` } : {})
   };
@@ -107,6 +114,14 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
   if (out.stopped) return nothing(`the command was stopped, ${out.stopped}. Do less in one command.`);
   if (out.emptyFolders.length) answer.emptyFolders = { folders: listed(out.emptyFolders), note: "Not kept: a folder exists through its files. Writing to a path makes its folders." };
   if (!out.changes.length && !out.gone.length) return answer;
+  if (out.notRead.length) {
+    const [{ path, reason }, ...more] = out.notRead;
+    return nothing(`the command couldn't read ${path} (${reason})${more.length ? ` and ${count(more.length, "other file")}` : ""}, so what it wrote can lack what is in there. Run it without ${more.length ? "those files" : "that file"}, e.g. in one folder or with grep --include='*.md'.`);
+  }
+  if (out.garbled.length) {
+    const { path, of } = out.garbled[0];
+    return nothing(`${of} isn't UTF-8 text (an older export, or a binary file), and this command would garble its letters${path === of ? "" : ` in ${path}`}: sed, awk, grep, sort and tr can't keep them. cat, head, cut, cp, mv and >> can. To edit it, save it as UTF-8 first; or write to a new path and leave ${of} as it is.`);
+  }
 
   const planned = await planChanges(ctx, tree, out, log, async (ref) => {
     const [r] = await reader([ref]);
@@ -161,8 +176,10 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
   if (p.remove.length + p.move.length + p.write.length + p.add.length) ctx.onDataChange?.("document");
   if (plan.files.remove.length + plan.files.move.length + plan.files.put.length) ctx.onDataChange?.("files");
   if (saved.trashed) ctx.onDataChange?.("trash");
+  const older = planned.olderCopies;
   return {
     ...answer,
+    ...(older.length ? { olderCopies: { ids: listed(older), note: `${older.length === 1 ? "An older document with the path of one of these" : `${older.length} older documents with the paths of these`} went to the trash too, or it would show up now; the undo brings ${older.length === 1 ? "it" : "them"} back.` } } : {}),
     ...Object.fromEntries(Object.entries(report).filter(([, list]) => list.length).map(([k, list]) => [k, listed(list as unknown[])])),
     ...(saved.trashed ? { trashed: [saved.trashed], undoNote: `restoreFromTrash {id: "${saved.trashed.id}"} undoes the command.` } : {})
   };

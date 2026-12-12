@@ -272,11 +272,19 @@ const LOGGED_ARGS: Record<string, string[]> = { editFile: ["title", "path", "id"
  *  old name), an app's (callApp) */
 const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest", "callApp"];
 
+/** A tool's name as these lists have it: "Bash" or "edit_file" is no tool
+ *  here, but such a call is logged too, with what was meant for that tool */
+const bare = (tool: string) => tool.toLowerCase().replace(/[^a-z]/g, "");
+const listFor = (lists: Record<string, string[]>, tool: string): string[] | null => {
+  const name = Object.keys(lists).find((k) => bare(k) === bare(tool));
+  return name ? lists[name] : null;
+};
+
 /** The arguments in short for the log: secrets masked, long text cut. */
 export function argsSummary(args: unknown, tool = ""): string {
   const SECRET = /secret|token|password|passwd|api[_-]?key|authorization|cookie|credential|private/i;
-  const masked = Object.prototype.hasOwnProperty.call(MASKED_ARGS, tool) ? MASKED_ARGS[tool] : [];
-  const logged = Object.prototype.hasOwnProperty.call(LOGGED_ARGS, tool) ? LOGGED_ARGS[tool] : null;
+  const masked = listFor(MASKED_ARGS, tool) || [];
+  const logged = listFor(LOGGED_ARGS, tool);
   const hide = (k: string) => masked.includes(k) || (!!logged && !logged.includes(k));
   const walk = (v: unknown, depth: number): unknown => {
     if (typeof v === "string") return v.length > 80 ? v.slice(0, 80) + "…" : v;
@@ -286,7 +294,7 @@ export function argsSummary(args: unknown, tool = ""): string {
     return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && hide(k)) ? "***" : walk(x, depth + 1)]));
   };
   // A Stripe or app path's query string can hold customer details (search by email)
-  if (STRIPE_PATH_TOOLS.includes(tool) && args && typeof args === "object" && typeof (args as any).path === "string") {
+  if (STRIPE_PATH_TOOLS.some((t) => bare(t) === bare(tool)) && args && typeof args === "object" && typeof (args as any).path === "string") {
     const path: string = (args as any).path;
     args = { ...(args as object), path: path.includes("?") ? path.slice(0, path.indexOf("?")) + "?…" : path };
   }
@@ -297,7 +305,7 @@ export function argsSummary(args: unknown, tool = ""): string {
 /** What is logged of a call's arguments: a bash command by what it
  *  changed, as its answer says (bashSummary), any other as they are. */
 function logArgs(tool: string, args: unknown, answer: McpCallAnswer): unknown {
-  if (tool !== "bash") return args;
+  if (bare(tool) !== "bash") return args;
   const first = "unknownTool" in answer ? null : answer.content[0];
   try {
     return bashSummary(first?.type === "text" ? JSON.parse(first.text) : null);
@@ -327,9 +335,9 @@ export function errorSummary(answer: McpCallAnswer, tool = "", thrown?: string):
     } catch {}
   }
   // A limit's message can quote the script
-  if (tool === "bash") msg = msg.replace(/(the command was stopped)[^]*/, "$1");
+  if (bare(tool) === "bash") msg = msg.replace(/(the command was stopped)[^]*/, "$1");
   if (thrown) msg += ` (thrown: ${thrown})`;
-  return redactError(msg, Object.prototype.hasOwnProperty.call(MASKED_ARGS, tool));
+  return redactError(msg, !!listFor(MASKED_ARGS, tool));
 }
 
 /** An error text without secrets or personal details (errorSummary). */

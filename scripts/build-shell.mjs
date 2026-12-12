@@ -25,14 +25,25 @@ if (!existsSync(installed) || JSON.parse(readFileSync(installed, "utf8")).versio
 }
 execFileSync(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "-p", pkg], { stdio: "inherit" });
 
-/** just-bash's limit error also says so on globalThis: a script's exit code
- *  (126) doesn't tell a limit from a command that failed. One place, or the
- *  build stops: a new version is looked at first. */
-const LIMIT = /name="ExecutionLimitError";static EXIT_CODE=126;constructor\((\w+),\w+,\w+="",\w+=""\)\{super\([^)]*\)/g;
+/** What just-bash doesn't tell a script from outside: an exit code (126, 124)
+ *  can also be a command's own, and the code of a pipe's last command hides
+ *  the others'. So its limit error and its deadline error also say so on
+ *  globalThis (shell-worker.ts reads it). And awk's loops, each with a count
+ *  of its own, share one: a loop in a loop could run for a minute. Each in
+ *  as many places as said, or the build stops: a new version is looked at
+ *  first. */
+const PATCHES = [
+  ["the limit error", 1, /name="ExecutionLimitError";static EXIT_CODE=126;constructor\((\w+),\w+,\w+="",\w+=""\)\{super\([^)]*\)/g, (all, message) => `${all},globalThis.__shellLimit??=String(${message})`],
+  ["the deadline error", 1, /name="ExecutionAbortedError";constructor\(\w+="",(\w+)=""\)\{super\([^)]*\)/g, (all, message) => `${all},/ deadline/.test(${message})&&(globalThis.__shellLate=true)`],
+  ["awk's loops", 3, /if\((\w+)\+\+,\1>(\w+)\.maxIterations\)/g, (_, __, ctx) => `if((globalThis.__shellLoops=(globalThis.__shellLoops||0)+1)>${ctx}.maxIterations)`]
+];
 function patch(code) {
-  const found = [...code.matchAll(LIMIT)];
-  if (found.length !== 1) throw new Error(`just-bash ${version}: the limit error is in ${found.length} places, not 1`);
-  return code.replace(LIMIT, (all, message) => `${all},globalThis.__shellLimit??=String(${message})`);
+  for (const [what, places, at, to] of PATCHES) {
+    const found = [...code.matchAll(at)].length;
+    if (found !== places) throw new Error(`just-bash ${version}: ${what}: in ${found} places, not ${places}`);
+    code = code.replace(at, to);
+  }
+  return code;
 }
 
 const result = await build({

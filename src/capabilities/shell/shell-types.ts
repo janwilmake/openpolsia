@@ -44,6 +44,9 @@ export interface ShellOutcome {
   emptyFolders: string[];
   /** Listed files whose content a command used */
   used: number[];
+  /** Files that aren't UTF-8 text (`of`) whose letters a text command
+   *  changed on the way into `path`, in place of the file itself */
+  garbled: { path: string; of: string }[];
   /** Files a command couldn't read, with the reason */
   notRead: { path: string; reason: string }[];
 }

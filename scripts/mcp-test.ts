@@ -2020,6 +2020,11 @@ await test("bash over MCP: it changes the files; the call log and the activity h
     assert.doesNotMatch(JSON.stringify(logged), /Jane|John|sed|cat/);
     const audit = q(`SELECT detail, ok FROM company_audit WHERE action = 'bash' ORDER BY rowid`);
     assert.deepEqual(audit, [{ detail: '{"files":1,"changed":["people/list.md"]}', ok: 1 }, { detail: '{"files":0}', ok: 0 }], "reading isn't in the activity");
+    // "Bash" is no tool here, and its call is logged all the same
+    for (const name of ["Bash", "BASH", "Edit_File"]) await callTool(build.access_token, name, { command: "rm 'Jane Doe'", oldText: "Jane Doe" });
+    const unknown = q(`SELECT args, error, ok FROM mcp_call WHERE tool IN ('Bash', 'BASH', 'Edit_File') ORDER BY rowid`);
+    assert.deepEqual(unknown.map((r) => r.args), ['{"files":0}', '{"files":0}', '{"command":"***","oldText":"***"}']);
+    assert.doesNotMatch(JSON.stringify(unknown) + JSON.stringify(q(`SELECT detail FROM company_audit WHERE action != 'writeFile'`)), /Jane/);
   } finally {
     delete doEnvExtra.LOADER;
     main.exec("DROP TABLE company_audit");

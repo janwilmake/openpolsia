@@ -46,6 +46,8 @@ export interface Planned {
   versions: number;
   /** New bytes: written or copied */
   bytes: number;
+  /** Documents (ids) that go too: older ones with a changed file's title */
+  olderCopies: string[];
 }
 
 type Doc = TreeEntry & { at: DocAt };
@@ -63,6 +65,7 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
   const report: Report = { created: [], changed: [], moved: [], deleted: [] };
   const refused: NotSaved[] = [];
   const no = (path: string, reason: string) => void refused.push({ path, reason });
+  const olderCopies: string[] = [];
   let versions = 0;
   let bytes = 0;
   let fileBytes = 0;
@@ -87,6 +90,7 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
       if (plan.docs.remove.includes(o.id)) continue;
       expect.docs.set(o.id, { rev: o.rev, title: d.path });
       plan.docs.remove.push(o.id);
+      olderCopies.push(o.id);
       versions++;
     }
   };
@@ -327,7 +331,7 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
   if (docs > MAX_CHANGES) no("(all)", `it changes ${docs} documents; one command can change ${MAX_CHANGES}: do it in parts`);
   if (steps > MAX_FILE_STEPS) no("(all)", `it changes ${steps} stored files; one command can change ${MAX_FILE_STEPS}: do it in parts`);
   if (fileBytes > MAX_FILE_STEP_BYTES) no("(all)", `it moves or copies ${sizeText(fileBytes)} of stored files; one command can do ${MAX_FILE_STEP_BYTES / MB} MB: do it in parts`);
-  return { plan, report, refused, deletes, versions, bytes };
+  return { plan, report, refused, deletes, versions, bytes, olderCopies };
 }
 
 /** The shown path of a place (for tests and messages) */

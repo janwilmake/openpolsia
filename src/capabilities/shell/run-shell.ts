@@ -10,20 +10,20 @@ import source from "./shell-worker.txt";
 import { SHELL_SHA256 } from "./shell-version";
 import type { ShellInput, ShellOutcome, ShellReader } from "./shell-types";
 
-export const SHELL_LIMITS = { cpuMs: 10_000, subRequests: 1_000 };
+/** Little CPU: the isolate can share the object's thread, which answers
+ *  nobody while a command computes (a grep -r over 2,000 documents: 0.1 s) */
+export const SHELL_LIMITS = { cpuMs: 3_000, subRequests: 1_000 };
 /** A command's time, as the shell itself keeps it (between its steps) */
 export const COMMAND_MS = 20_000;
 /** What the company's object waits at most */
 const WALL_MS = 30_000;
-/** A command waits this long for the one before it */
-const QUEUE_MS = 20_000;
 
 /** Counts up when an isolate stopped or hung */
 const generations = new Map<string, number>();
 
 export class ShellStopped extends Error {}
 
-export async function runInShell(env: Env | undefined, companyId: string, input: Omit<ShellInput, "timeMs">, reader: ShellReader, wallMs = WALL_MS): Promise<ShellOutcome> {
+export async function runInShell(env: Env | undefined, companyId: string, input: Omit<ShellInput, "timeMs">, reader: ShellReader, wallMs = WALL_MS, timeMs = COMMAND_MS): Promise<ShellOutcome> {
   const loader = (env as { LOADER?: AppLoader } | undefined)?.LOADER;
   if (!loader) throw new ShellStopped("bash isn't available here");
   const generation = generations.get(companyId) || 0;
@@ -41,7 +41,7 @@ export async function runInShell(env: Env | undefined, companyId: string, input:
         limits: SHELL_LIMITS
       }))
       .getEntrypoint("Shell", { limits: SHELL_LIMITS }) as unknown as { run(input: ShellInput, reader: ShellReader): Promise<ShellOutcome> };
-    const run = shell.run({ ...input, timeMs: COMMAND_MS }, async (refs) => {
+    const run = shell.run({ ...input, timeMs }, async (refs) => {
       // Left behind: it reads nothing more
       if (ended) throw new Error("the command was stopped");
       return reader(refs);
@@ -62,28 +62,5 @@ export async function runInShell(env: Env | undefined, companyId: string, input:
   } finally {
     ended = true;
     clearTimeout(timer);
-  }
-}
-
-// ---------- One at a time ----------
-
-const queues = new Map<string, Promise<unknown>>();
-
-/** Run `work` after the company's earlier commands; null when that takes
- *  too long. */
-export async function oneAtATime<T>(companyId: string, work: () => Promise<T>, waitMs = QUEUE_MS): Promise<T | null> {
-  const before = queues.get(companyId) ?? Promise.resolve();
-  let open!: () => void;
-  const mine = new Promise<void>((r) => (open = r));
-  const tail = before.then(() => mine);
-  queues.set(companyId, tail);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const first = await Promise.race([before.then(() => true), new Promise<false>((r) => (timer = setTimeout(() => r(false), waitMs)))]);
-    return first ? await work() : null;
-  } finally {
-    clearTimeout(timer);
-    open();
-    if (queues.get(companyId) === tail) queues.delete(companyId);
   }
 }

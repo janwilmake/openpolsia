@@ -17,6 +17,9 @@ const MB = 1024 * 1024;
 const LIMITS: NonNullable<BashOptions["executionLimits"]> = {
   maxCommandCount: 20_000,
   maxLoopIterations: 20_000,
+  // A line of a file each (awk: and all its loops together, build-shell.mjs)
+  maxAwkIterations: 1_000_000,
+  maxJqIterations: 200_000,
   maxWorkUnits: 2_000_000,
   maxTraversalWork: 500_000,
   maxGlobOperations: 500_000,
@@ -32,9 +35,10 @@ const LIMITS: NonNullable<BashOptions["executionLimits"]> = {
 const NOT_HERE = ["python3", "python", "js-exec", "node", "sqlite3", "curl", "html-to-markdown", "tar", "yq", "xan"];
 const COMMANDS = getCommandNames().filter((c) => !NOT_HERE.includes(c)) as CommandName[];
 
-/** Set by just-bash's own limit error (build-shell.mjs adds the line): an
- *  exit code alone doesn't tell a limit from a command's failure */
-const limits = globalThis as unknown as { __shellLimit?: string };
+/** Set by just-bash's own errors for a limit and for its deadline, and the
+ *  count of awk's loops (build-shell.mjs adds them): an exit code alone
+ *  doesn't tell a limit from a command's failure, and a pipe hides it */
+const limits = globalThis as unknown as { __shellLimit?: string; __shellLate?: boolean; __shellLoops?: number };
 
 /** cp and mv to a folder that isn't there, written with a "/" at the end:
  *  the folder is made. The company's files have no empty folders, so one
@@ -97,11 +101,11 @@ export async function runShell(input: ShellInput, reader: ShellReader): Promise<
     executionLimits: { ...LIMITS, maxExecutionTimeMs: input.timeMs },
     defenseInDepth: false
   });
-  limits.__shellLimit = undefined;
+  limits.__shellLimit = limits.__shellLate = limits.__shellLoops = undefined;
   const late = new AbortController();
-  let timedOut = false;
+  const began = Date.now();
   const timer = setTimeout(() => {
-    timedOut = true;
+    limits.__shellLate = true;
     late.abort();
   }, input.timeMs);
   let out: { stdout: string; stderr: string; exitCode: number };
@@ -109,11 +113,14 @@ export async function runShell(input: ShellInput, reader: ShellReader): Promise<
     out = await bash.exec(input.command, { rawScript: true, signal: late.signal });
   } catch (e) {
     out = { stdout: "", stderr: `bash: ${String((e as Error)?.message || e).slice(0, 500)}\n`, exitCode: 1 };
-    limits.__shellLimit ??= "the shell itself failed";
+    // (>> to a file that couldn't be read ends it too: notRead tells that)
+    if (!files.notRead.size) limits.__shellLimit ??= "the shell itself failed";
   } finally {
     clearTimeout(timer);
   }
-  const stopped = timedOut ? `it ran longer than ${input.timeMs / 1000} seconds` : (files.stopped ?? limits.__shellLimit);
+  // just-bash's deadline is the same one, and may be first. Where it stopped
+  // only a subshell or one side of a pipe, the command went on or ended well
+  const stopped = limits.__shellLate || Date.now() - began >= input.timeMs ? `it ran longer than ${input.timeMs / 1000} seconds` : (files.stopped ?? limits.__shellLimit);
   return {
     stdout: out.stdout,
     // (just-bash's words for what its bundle for workers leaves out)
@@ -121,6 +128,7 @@ export async function runShell(input: ShellInput, reader: ShellReader): Promise<
     exitCode: out.exitCode,
     ...(stopped ? { stopped, changes: [], gone: [], emptyFolders: [] } : files.outcome()),
     used: [...files.used],
+    garbled: stopped ? [] : files.garbled(),
     notRead: [...files.notRead].slice(0, 100).map(([path, reason]) => ({ path, reason }))
   };
 }

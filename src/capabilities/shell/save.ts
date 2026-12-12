@@ -17,7 +17,8 @@
 // what it replaces goes to an entry of its own.
 import type { ToolContext } from "../../mcp/tools/context";
 import { MCP_DOC_SOURCE, documentSource, type NotSaved } from "../../platform/doc-store";
-import { addTrash, inTrash, newTrashId, trashData, type TrashHandler, type Trashed } from "../../platform/trash";
+import { STILL_RUNNING, oneAtATime } from "./queue";
+import { addTrash, inTrash, newTrashId, trashData, trashRow, type RestoreResult, type TrashHandler, type Trashed } from "../../platform/trash";
 import { FilesError, ScopedFiles, fileTrashHandler, moveObject, scopePrefix, trashFileKey, type FileScope } from "../files/files";
 
 /** What saving needs of the tools' context */
@@ -146,7 +147,7 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
     const scoped = (scope: FileScope) =>
       new ScopedFiles({ bucket, db: ctx.db, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope, onSize: (delta) => ctx.apps?.noteFilesDelta(delta) });
     const targets = [...files.put.map((p) => p.to), ...files.move.map((m) => m.to)];
-    const now = await fileVersions(ctx.db, [...files.remove, ...targets, ...files.move.map((m) => m.from), ...files.put.flatMap((p) => (p.copy ? [p.copy] : []))].map(key));
+    const now = await fileVersions(ctx.db, [...files.remove, ...targets, ...files.move.map((m) => m.from), ...files.put.flatMap((p) => (p.copy ? [p.copy] : []))].map(key).concat(files.put.flatMap((p) => (p.kept ? [trashFileKey(ctx.companyId, p.kept.id)] : []))));
     if (plan.expect) {
       const conflicts: NotSaved[] = [];
       for (const [k, was] of plan.expect.files) if (now.get(k) !== was.ver) conflicts.push({ path: was.path, reason: now.has(k) ? CHANGED : "another call deleted it while the command ran" });
@@ -175,18 +176,27 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
       const first = [...at].find(([, now]) => now === from)?.[0] ?? from;
       at.set(first, to);
       back.push(async () => {
+        // Deleted or moved by another call, which has it now (its count went
+        // with it): what is at `to` still is a copy nobody counts
+        const there = await fileVersions(ctx.db, [to, from]);
+        if (!there.size) {
+          await bucket.delete(to);
+          return;
+        }
         const b = await moveObject(env, to, from, { onlyIfAbsent: true });
         if (!b || b === "taken") throw new Error("its place was taken meanwhile");
         at.set(first, from);
       });
       return r;
     };
-    /** Written by another call between the look and the move (a file keeps
-     *  its version when it moves) */
+    /** Written or deleted by another call between the look and the move (a
+     *  file keeps its version when it moves) */
     const unseen = async () => {
-      const was = [...(plan.expect?.files || [])].filter(([k]) => at.has(k));
-      const got = await fileVersions(ctx.db, was.map(([k]) => at.get(k)!));
-      for (const [k, w] of was) if (got.get(at.get(k)!) !== w.ver) throw new Conflict(w.path);
+      const got = await fileVersions(ctx.db, [...at.values()]);
+      for (const [first, place] of at) {
+        const was = now.get(first);
+        if (was !== undefined && got.get(place) !== was) throw new Conflict(plan.expect?.files.get(first)?.path ?? first.slice(ctx.companyId.length + 1));
+      }
     };
     try {
       for (const f of data.files.kept) {
@@ -296,82 +306,15 @@ export function commandTrashHandler(ctx: StoreCtx): TrashHandler {
     const row = { id: f.id, data: JSON.stringify({ key: trashFileKey(ctx.companyId, f.id), scope: f.scope, path: f.path }) };
     await fileTrashHandler({ FILES: ctx.env.FILES, DB: ctx.db }, ctx.companyId, () => true).purge(row as Parameters<TrashHandler["purge"]>[0]);
   };
+  type Row = Parameters<TrashHandler["restore"]>[0];
   return {
+    // After a command that is being saved, with the entry as it is then
     async restore(row) {
-      const d = read(row);
-      const plan = emptyPlan();
-      const notes: string[] = [];
-      const lostFiles: EntryData["files"]["kept"] = [];
-      // The files first: what is where now (an undo reads, then savePlan
-      // reads again)
-      const app = (f: FilePlace) => f.scope.kind !== "app" || !!ctx.apps?.hasApp(f.scope.app) || !!inTrash(sql, "app", f.scope.app);
-      const { kept, moved, made } = d.files;
-      if (kept.length + moved.length + made.length) {
-        const bucket = ctx.env?.FILES;
-        if (!bucket) return { error: "Files aren't available right now." };
-        const key = (f: FilePlace) => fileKey(ctx.companyId, f);
-        const trashKey = (id: string) => trashFileKey(ctx.companyId, id);
-        const now = await fileVersions(ctx.db, [...moved.flatMap((m) => [key(m.from), key(m.to)]), ...made.map(key), ...kept.map((k) => trashKey(k.id)), ...moved.flatMap((m) => (m.parked ? [trashKey(m.parked)] : []))]);
-        const lost = [...kept, ...moved.map((m) => m.from)].filter((f) => !app(f));
-        if (lost.length) notes.push(`${shown(lost[0])}${lost.length > 1 ? ` and ${lost.length - 1} more` : ""} can't come back: the app doesn't exist anymore.`);
-        // Cut off before its own step: what is there is still the old file
-        const asItWas = new Set(kept.filter((k) => !now.has(trashKey(k.id))).map(key));
-        lostFiles.push(...kept.filter((k) => !app(k) && now.has(trashKey(k.id))));
-        const stays = new Set(moved.map((m) => key(m.to)));
-        for (const f of made) {
-          if (!now.has(key(f)) || stays.has(key(f)) || asItWas.has(key(f))) continue;
-          if (await bucket.head(key(f))) plan.files.remove.push({ scope: f.scope, path: f.path });
-          // Cut off before it was stored: only its count is there
-          else await ctx.db.prepare("DELETE FROM file_object WHERE key = ?").bind(key(f)).run();
-        }
-        for (const m of moved) {
-          if (!app(m.from)) continue;
-          // Cut off while it waited: from where it waits. Not moved yet: it
-          // is still at its place, and another file where it was to go
-          if (m.parked && now.has(trashKey(m.parked))) plan.files.put.push({ to: m.from, kept: { id: m.parked } });
-          else if (now.has(key(m.to)) && !asItWas.has(key(m.to)) && (now.get(key(m.to)) === m.ver || !now.has(key(m.from)))) plan.files.move.push({ from: m.to, to: m.from });
-        }
-        for (const k of kept) if (app(k) && now.has(trashKey(k.id))) plan.files.put.push({ to: { scope: k.scope, path: k.path }, kept: { id: k.id, type: k.type } });
-      }
-      // The documents
-      const old = [...sql.exec("SELECT id, title, created_at, source FROM trash_document WHERE trash_id = ?", row.id)] as { id: string; title: string; created_at: string; source: string | null }[];
-      const mine = new Set<string>();
-      const titles: string[] = [];
-      for (const r of old) {
-        const now = titleOf(r.id);
-        const content = { trash: row.id, doc: r.id };
-        mine.add(r.id);
-        titles.push(r.title);
-        if (now === undefined) plan.docs.add.push({ id: r.id, title: r.title, createdAt: r.created_at, content, source: r.source });
-        else {
-          if (now !== r.title) plan.docs.move.push({ id: r.id, title: r.title });
-          plan.docs.write.push({ id: r.id, content, source: r.source });
-        }
-      }
-      let elsewhere = 0;
-      for (const m of d.moves) {
-        if (titleOf(m.id) !== m.to) {
-          if (titleOf(m.id) !== m.from) elsewhere++;
-          continue;
-        }
-        mine.add(m.id);
-        titles.push(m.from);
-        plan.docs.move.push({ id: m.id, title: m.from });
-      }
-      if (elsewhere) notes.push(`${elsewhere} moved document${elsewhere === 1 ? " was" : "s were"} moved or deleted again since: left as ${elsewhere === 1 ? "it is" : "they are"}.`);
-      const remove = new Set(d.added.filter((id) => titleOf(id) !== undefined && !mine.has(id)));
-      for (const t of titles) for (const r of [...sql.exec("SELECT id FROM document WHERE title = ?", t)] as { id: string }[]) if (!mine.has(String(r.id))) remove.add(String(r.id));
-      plan.docs.remove.push(...remove);
-
-      const out = await savePlan(ctx, plan, { name: `Undid: ${row.name}`.slice(0, 300), by: row.deleted_by, mark: null });
-      if ("conflicts" in out) return { error: `Not undone: ${out.conflicts[0].path}: ${out.conflicts[0].reason}. Try again.` };
-      if ("error" in out) return { error: `Not undone: ${out.error}` };
-      for (const f of lostFiles) await purgeFile(f).catch((e) => console.error("bash: a lost file stayed in the trash", String(e).slice(0, 200)));
-      return {
-        restored: `the files as they were before the command (${row.name})`,
-        ...(out.trashed ? { trashed: [out.trashed], undoNote: `What this undo replaced is in the trash: restoreFromTrash {id: "${out.trashed.id}"} puts it back.` } : {}),
-        ...(notes.length ? { note: notes.join(" ") } : {})
-      };
+      const undone = await oneAtATime(ctx.companyId, async () => {
+        const now = trashRow(sql, row.id);
+        return now ? undo(now) : { error: "That command wasn't saved after all: there is nothing to undo." };
+      });
+      return undone ?? { error: STILL_RUNNING };
     },
     async purge(row) {
       const { kept, moved } = read(row).files;
@@ -379,6 +322,82 @@ export function commandTrashHandler(ctx: StoreCtx): TrashHandler {
       sql.exec("DELETE FROM trash_document WHERE trash_id = ?", row.id);
     }
   };
+  async function undo(row: Row): Promise<RestoreResult> {
+    const d = read(row);
+    const plan = emptyPlan();
+    const notes: string[] = [];
+    const lostFiles: EntryData["files"]["kept"] = [];
+    // The files first: what is where now (an undo reads, then savePlan
+    // reads again)
+    const app = (f: FilePlace) => f.scope.kind !== "app" || !!ctx.apps?.hasApp(f.scope.app) || !!inTrash(sql, "app", f.scope.app);
+    const { kept, moved, made } = d.files;
+    if (kept.length + moved.length + made.length) {
+      const bucket = ctx.env?.FILES;
+      if (!bucket) return { error: "Files aren't available right now." };
+      const key = (f: FilePlace) => fileKey(ctx.companyId, f);
+      const trashKey = (id: string) => trashFileKey(ctx.companyId, id);
+      const now = await fileVersions(ctx.db, [...moved.flatMap((m) => [key(m.from), key(m.to)]), ...made.map(key), ...kept.map((k) => trashKey(k.id)), ...moved.flatMap((m) => (m.parked ? [trashKey(m.parked)] : []))]);
+      const lost = [...kept, ...moved.map((m) => m.from)].filter((f) => !app(f));
+      if (lost.length) notes.push(`${shown(lost[0])}${lost.length > 1 ? ` and ${lost.length - 1} more` : ""} can't come back: the app doesn't exist anymore.`);
+      // Cut off before its own step: what is there is still the old file
+      const asItWas = new Set(kept.filter((k) => !now.has(trashKey(k.id))).map(key));
+      lostFiles.push(...kept.filter((k) => !app(k) && now.has(trashKey(k.id))));
+      const stays = new Set(moved.map((m) => key(m.to)));
+      for (const f of made) {
+        if (!now.has(key(f)) || stays.has(key(f)) || asItWas.has(key(f))) continue;
+        if (await bucket.head(key(f))) plan.files.remove.push({ scope: f.scope, path: f.path });
+        // Cut off before it was stored: only its count is there
+        else await ctx.db.prepare("DELETE FROM file_object WHERE key = ?").bind(key(f)).run();
+      }
+      for (const m of moved) {
+        if (!app(m.from)) continue;
+        // Cut off while it waited: from where it waits. Not moved yet: it
+        // is still at its place, and another file where it was to go
+        if (m.parked && now.has(trashKey(m.parked))) plan.files.put.push({ to: m.from, kept: { id: m.parked } });
+        else if (now.has(key(m.to)) && !asItWas.has(key(m.to)) && (now.get(key(m.to)) === m.ver || !now.has(key(m.from)))) plan.files.move.push({ from: m.to, to: m.from });
+      }
+      for (const k of kept) if (app(k) && now.has(trashKey(k.id))) plan.files.put.push({ to: { scope: k.scope, path: k.path }, kept: { id: k.id, type: k.type } });
+    }
+    // The documents
+    const old = [...sql.exec("SELECT id, title, created_at, source FROM trash_document WHERE trash_id = ?", row.id)] as { id: string; title: string; created_at: string; source: string | null }[];
+    const mine = new Set<string>();
+    const titles: string[] = [];
+    for (const r of old) {
+      const now = titleOf(r.id);
+      const content = { trash: row.id, doc: r.id };
+      mine.add(r.id);
+      titles.push(r.title);
+      if (now === undefined) plan.docs.add.push({ id: r.id, title: r.title, createdAt: r.created_at, content, source: r.source });
+      else {
+        if (now !== r.title) plan.docs.move.push({ id: r.id, title: r.title });
+        plan.docs.write.push({ id: r.id, content, source: r.source });
+      }
+    }
+    let elsewhere = 0;
+    for (const m of d.moves) {
+      if (titleOf(m.id) !== m.to) {
+        if (titleOf(m.id) !== m.from) elsewhere++;
+        continue;
+      }
+      mine.add(m.id);
+      titles.push(m.from);
+      plan.docs.move.push({ id: m.id, title: m.from });
+    }
+    if (elsewhere) notes.push(`${elsewhere} moved document${elsewhere === 1 ? " was" : "s were"} moved or deleted again since: left as ${elsewhere === 1 ? "it is" : "they are"}.`);
+    const remove = new Set(d.added.filter((id) => titleOf(id) !== undefined && !mine.has(id)));
+    for (const t of titles) for (const r of [...sql.exec("SELECT id FROM document WHERE title = ?", t)] as { id: string }[]) if (!mine.has(String(r.id))) remove.add(String(r.id));
+    plan.docs.remove.push(...remove);
+
+    const out = await savePlan(ctx, plan, { name: `Undid: ${row.name}`.slice(0, 300), by: row.deleted_by, mark: null });
+    if ("conflicts" in out) return { error: `Not undone: ${out.conflicts[0].path}: ${out.conflicts[0].reason}. Try again.` };
+    if ("error" in out) return { error: `Not undone: ${out.error}` };
+    for (const f of lostFiles) await purgeFile(f).catch((e) => console.error("bash: a lost file stayed in the trash", String(e).slice(0, 200)));
+    return {
+      restored: `the files as they were before the command (${row.name})`,
+      ...(out.trashed ? { trashed: [out.trashed], undoNote: `What this undo replaced is in the trash: restoreFromTrash {id: "${out.trashed.id}"} puts it back.` } : {}),
+      ...(notes.length ? { note: notes.join(" ") } : {})
+    };
+  }
 }
 
 /** The mark for what an agent writes */
