@@ -1617,8 +1617,10 @@ export async function returnRefundedFees(
     if (plan.returns.length) fee = await platformCall(env, mode, "GET", `/v1/application_fees/${feeId}`).catch(() => fee);
     // The dashboard's row: the charge as Stripe has it, and the fee net of what was refunded of it
     await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
+    // (a fee in another currency can't be kept with the charge's amounts)
+    const same = !fee.currency || String(fee.currency).toLowerCase() === String(ch.currency).toLowerCase();
     await env.DB.prepare("UPDATE stripe_charge SET fee = COALESCE(fee, ?), fee_refunded = MAX(fee_refunded, ?), updated_at = ? WHERE charge_id = ? AND company_id = ?")
-      .bind(fee.amount, Number(fee.amount_refunded) || 0, new Date().toISOString(), ch.id, companyId)
+      .bind(same ? fee.amount : null, same ? Number(fee.amount_refunded) || 0 : 0, new Date().toISOString(), ch.id, companyId)
       .run()
       .catch((e: unknown) => console.error("stripe fee refunded not stored", String(e).slice(0, 200)));
   }
@@ -1793,6 +1795,15 @@ export function paymentRoutineEvent(event: any): { event: RoutineEvent; info: Ro
   return { event: "refund_or_dispute", info: { line, ids } };
 }
 
+/** Why a refund failed and what to do (Stripe's failure_reason). With iDEAL
+ *  and the like Stripe fails it at once when the balance is too low. */
+const refundFailedWhy = (reason: unknown): string =>
+  reason === "insufficient_funds"
+    ? ": your Stripe balance was too low. Add money to your Stripe balance, then refund again."
+    : reason === "charge_for_pending_refund_disputed"
+      ? ": they disputed the payment with their bank meanwhile. Don't refund it again; the dispute decides."
+      : ": their bank didn't take it. The money is in your Stripe balance again. Refund them another way, for example by bank transfer.";
+
 async function emailFounderAboutPayment(env: Env, companyId: string, event: any, opts: { disputeFeeBack?: boolean } = {}): Promise<void> {
   const f = await env.DB.prepare(
     `SELECT u.email AS email, u.name AS user_name, c.name AS company_name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`
@@ -1813,7 +1824,7 @@ async function emailFounderAboutPayment(env: Env, companyId: string, event: any,
     event.type === "charge.refunded"
       ? [`Refund of ${amount((Number(o.amount_refunded) || 0) - before)} at ${name}`, `${amount((Number(o.amount_refunded) || 0) - before)} of a ${amount(o.amount)} payment${o.description ? ` (${String(o.description).slice(0, 80)})` : ""} was refunded to the customer.`]
       : event.type === "refund.failed"
-        ? [`A refund of ${amount(o.amount)} at ${name} failed`, `The customer didn't get their refund of ${amount(o.amount)}: their bank sent it back. The money is in your Stripe balance again. Refund them another way, for example by bank transfer.`]
+        ? [`A refund of ${amount(o.amount)} at ${name} failed`, `The customer didn't get their refund of ${amount(o.amount)}${refundFailedWhy(o.failure_reason)}`]
         : event.type === "charge.dispute.created"
         ? [`A customer disputed a payment at ${name}`, `A customer disputed a payment of ${amount(o.amount)} with their bank (reason: ${String(o.reason || "not given").replace(/_/g, " ")}). Stripe holds that amount until the bank decides. Answer it in your Stripe dashboard before the deadline.`]
         : event.type === "charge.dispute.funds_withdrawn"

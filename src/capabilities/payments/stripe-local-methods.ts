@@ -66,8 +66,8 @@ export async function requestLocalMethods(env: Env, mode: StripeMode, accountId:
       acct = await platformCall(env, mode, "GET", `/v1/accounts/${accountId}`);
     }
     if (!acct?.charges_enabled || !EUROPE.has(acct.country)) return done;
-    const { results: rows } = await env.DB.prepare("SELECT method, state FROM stripe_local_method WHERE account_id = ?").bind(accountId).all<{ method: string; state: string }>();
-    const save = (method: string, state: "requested" | "taken_back" | "needs" | "refused", due: string[] = []) =>
+    const { results: rows } = await env.DB.prepare("SELECT method, state, due FROM stripe_local_method WHERE account_id = ?").bind(accountId).all<{ method: string; state: string; due: string | null }>();
+    const save = (method: string, state: "requested" | "take_back" | "taken_back" | "needs" | "refused", due: string[] = []) =>
       env.DB.prepare(
         "INSERT INTO stripe_local_method (account_id, method, state, due, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account_id, method) DO UPDATE SET state = excluded.state, due = excluded.due, at = excluded.at"
       )
@@ -76,12 +76,21 @@ export async function requestLocalMethods(env: Env, mode: StripeMode, accountId:
     const missing: string[] = [];
     for (const m of LOCAL_METHODS) {
       const state = rows.find((r) => r.method === m)?.state;
+      if (state === "take_back") continue;
       if (!acct.capabilities?.[m]) {
         if (state !== "requested" && state !== "taken_back") missing.push(m);
       } else if (state && state !== "requested") await save(m, "requested"); // on after all: by Stripe, or by hand
     }
-    if (!missing.length || !(await reserveDailyLimit(env.DB, `local_methods:${accountId}`, 1))) return done;
+    const takeBack = rows.filter((r) => r.state === "take_back");
+    if (!(missing.length || takeBack.length) || !(await reserveDailyLimit(env.DB, `local_methods:${accountId}`, 1))) return done;
     const at = (cap: string) => `/v1/accounts/${accountId}/capabilities/${cap}`;
+    const back = async (m: string, due: string[]) => {
+      await save(m, "take_back", due); // until Stripe did it: tried again another day
+      await platformCall(env, mode, "POST", at(m), { requested: false });
+      await save(m, "taken_back", due);
+    };
+    const failed = (m: string, e: unknown) => console.error(`stripe ${m} not requested, or not taken back (${mode})`, accountId, String((e as Error)?.message || e).slice(0, 200));
+    for (const r of takeBack) await back(r.method, JSON.parse(r.due || "[]")).catch((e) => failed(r.method, e));
     const cards = asks(await platformCall(env, mode, "GET", at("card_payments")));
     if (!cards) return done;
     for (const m of missing) {
@@ -97,15 +106,14 @@ export async function requestLocalMethods(env: Env, mode: StripeMode, accountId:
         const now = asks(await platformCall(env, mode, "POST", at(m), { requested: true }));
         const added = now ? beyond(now, cards) : [];
         if (added.length) {
-          await platformCall(env, mode, "POST", at(m), { requested: false }).catch((e) => console.error(`stripe ${m} not taken back (${mode})`, accountId, added.join(", ").slice(0, 100), String(e?.message || e).slice(0, 200)));
-          await save(m, "taken_back", added);
+          await back(m, added).catch((e) => failed(m, e));
           continue;
         }
         await save(m, "requested");
         done.push(m);
       } catch (e) {
         if (e instanceof StripeApiError && e.status === 400) await save(m, "refused");
-        console.error(`stripe ${m} not requested (${mode})`, accountId, String((e as Error)?.message || e).slice(0, 200));
+        failed(m, e);
       }
     }
   } catch (e) {
@@ -119,13 +127,13 @@ const NAMES: Record<string, string> = { ideal_payments: "iDEAL", bancontact_paym
 /** For stripeStatus: why methods aren't on, one short line per reason. */
 export async function localMethodsNote(db: D1Database, accountId: string): Promise<string[]> {
   const { results } = await db
-    .prepare("SELECT method, due FROM stripe_local_method WHERE account_id = ? AND state != 'requested' ORDER BY method")
+    .prepare("SELECT method, state, due FROM stripe_local_method WHERE account_id = ? AND state != 'requested' ORDER BY method")
     .bind(accountId)
-    .all<{ method: string; due: string | null }>()
-    .catch(() => ({ results: [] as { method: string; due: string | null }[] }));
+    .all<{ method: string; state: string; due: string | null }>()
+    .catch(() => ({ results: [] as { method: string; state: string; due: string | null }[] }));
   const why = new Map<string, string[]>();
   for (const r of results) {
-    const words = dueInWords(JSON.parse(r.due || "[]")) || "Stripe refused it.";
+    const words = (dueInWords(JSON.parse(r.due || "[]")) || "Stripe refused it.") + (r.state === "take_back" ? " We asked for it and couldn't take that back yet: tried again each day." : "");
     why.set(words, [...(why.get(words) || []), NAMES[r.method] || r.method]);
   }
   return [...why].map(([words, names]) => `${names.join(", ")} not on (cards are): ${words}`);
