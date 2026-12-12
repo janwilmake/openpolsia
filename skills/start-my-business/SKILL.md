@@ -51,7 +51,7 @@ No testimonials, reviews, ratings, customer counts or results here either: the c
 
 ## What OpenPolsia covers
 
-Once the page is live (for a company that already existed: after step 0), `businessFit` without type lists the business types: pick the one that fits the founder's words and call it again with that type ("other" when none fits). Tell the founder in 2-3 lines what OpenPolsia covers for this business and, for the gaps they need soon, which other MCP server to add next to OpenPolsia (its name and link, and how to add it from the answer; a sign-up at that vendor, and say when it's beta). Recipe gaps you can build here later. Never say OpenPolsia covers a gap, or when it will. Later, when the founder asks for something OpenPolsia can't do, call `businessFit` with `hit` and offer the companion.
+Once the page is live (for a company that already existed: after step 0), `businessFit` without type lists the business types: pick the one that fits the founder's words and call it again with that type ("other" when none fits). Tell the founder in 2-3 lines what OpenPolsia covers for this business and, for the gaps they need soon, which other MCP server to add next to OpenPolsia (its name and link, and how to add it from the answer; a sign-up at that vendor, and say when it's beta). Recipe gaps you can build here later. Never say OpenPolsia covers a gap, or when it will. For something OpenPolsia can't do later on, `businessFit` with `hit` (the gap's id) names the companion to offer.
 
 ## During the trial
 

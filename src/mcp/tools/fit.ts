@@ -3,8 +3,9 @@
 // same client (business-fit.ts holds the map, from
 // research/business-types.md). The model picks the type from the list
 // (a call without type returns it); nothing here guesses it from words.
-// hit records a gap the founder ran into mid-work. Read-only for the
-// company: it only records (company, type, gap ids) for counting.
+// hit looks up one gap by its id. Read-only for the company: it only counts
+// (company, type, gap ids). Nothing of the conversation is stored: no text,
+// also not of a gap that isn't in the list.
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { linkSite } from "../../platform/brand";
@@ -12,7 +13,6 @@ import {
   BUSINESS_TYPES,
   COMPANIONS,
   GAPS,
-  HIT_NOTE_MAX,
   OTHER_TYPE,
   coveredOf,
   gapById,
@@ -57,21 +57,18 @@ const KINDS = "kind: recipe = you can build it here from the platform's tools (d
 export function businessFitTool(ctx: ToolContext) {
   return tool({
     description:
-      "What OpenPolsia covers for the founder's kind of business, what it doesn't (gaps), and for each gap another MCP server the founder can add next to OpenPolsia in the same client, with its URL. At the start of a business: call it without type to get the types, pick the one that fits the founder's own words, and call again with type (\"other\" when none fits). When the founder asks for something OpenPolsia can't do: call it with hit (a gap id, or a few words) to note it and get the companion. Never say OpenPolsia covers a gap.",
+      "What OpenPolsia covers for the founder's kind of business, what it doesn't (gaps), and for each gap another MCP server the founder can add next to OpenPolsia in the same client, with its URL. At the start of a business: call it without type to get the types, pick the one that fits the founder's own words, and call again with type (\"other\" when none fits). For something OpenPolsia can't do: call it with hit (a gap's id from its lists) to get the companion. Never say OpenPolsia covers a gap.",
     inputSchema: z.object({
       type: z.string().max(60).optional().describe('A type id from this tool\'s list, or "other"'),
-      business: z.string().max(1000).optional().describe("The business in the founder's words, for your own choice of type (not stored)"),
-      hit: z.string().max(300).optional().describe("A gap the founder just ran into: its id, or a few words of what they asked for (no names or contact details)")
+      hit: z.string().max(60).optional().describe("A gap's id from this tool's lists, e.g. sms; any other word returns the list")
     }),
     execute: async ({ type, hit }) => {
       const brand = linkSite(ctx.mcp?.origin).brand.name;
       const addAs = addLine(ctx);
       if (hit !== undefined) {
-        const text = oneLine(hit, HIT_NOTE_MAX).trim();
-        if (!text) return { error: "hit needs a gap id or a few words." };
-        const gap = gapById(text.toLowerCase());
+        const gap = gapById(hit.trim().toLowerCase());
         if (gap) {
-          const recorded = await recordHit(ctx.db, ctx.companyId, gap.id, null);
+          const recorded = await recordHit(ctx.db, ctx.companyId, gap.id);
           return {
             recorded,
             gap: gapView(gap),
@@ -79,11 +76,9 @@ export function businessFitTool(ctx: ToolContext) {
             tell: `Say in one line that ${brand} doesn't do this yet${gap.kind === "recipe" ? " as a tool, but you can build it here" : ""}${gap.use.length ? `, and offer ${gap.use.map((id) => COMPANIONS[id].name).join(" or ")} (a sign-up at that vendor)` : ""}. Never say ${brand} does it.`
           };
         }
-        const recorded = await recordHit(ctx.db, ctx.companyId, "other", text);
         return {
-          recorded,
           gap: null,
-          note: "No gap id matched, so it is noted as written. If one below fits, offer its companions (call again with its id for the links).",
+          note: "No gap has this id. If one below fits, call again with its id for its companions.",
           gaps: Object.values(GAPS).map((x) => `${x.id}: ${x.label} (${x.kind})${x.use.length ? ` → ${x.use.map((id) => COMPANIONS[id].name).join(", ")}` : ""}`)
         };
       }
@@ -103,7 +98,7 @@ export function businessFitTool(ctx: ToolContext) {
         ...(known ? { fit: `${known.fit}: ${FIT_TEXT[known.fit]}${known.fitNote ? ` (${known.fitNote})` : ""}` } : {}),
         covered: coveredOf(known ?? null),
         gaps: gaps.map(gapView),
-        ...(known ? {} : { note: "No type fits, so no gaps are known yet: when the founder asks for something this doesn't do, call with hit." }),
+        ...(known ? {} : { note: "No type fits, so no gaps are known yet: call with hit for the list of gaps." }),
         kinds: KINDS,
         addAs,
         tell: `Tell the founder in 2-3 lines what ${brand} covers for this business, and for the gaps they need now which other MCP server to add next to ${brand} (a sign-up at that vendor; beta ones say so). Never say ${brand} covers a gap or when it will.`
