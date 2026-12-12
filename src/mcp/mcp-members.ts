@@ -118,6 +118,8 @@ import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { stopForTransfer } from "../capabilities/ads/ads";
 import { domainsHandedOver, emailDomainHandover } from "../capabilities/domains/domain-sales";
 import { retireAccount } from "../capabilities/payments/stripe-connect";
+import { PAYER_OFFERS_PER_DAY, PAYER_PATH, giveRight, invitedToPay, payerGone, rightFromInvite, rightHolders, takeRight } from "../capabilities/payments/payer";
+import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
@@ -135,6 +137,15 @@ export const MEMBERS_SEATS_TEXT_CHATGPT = `Seats are free; list's seats.max is h
 /** A full company's refusal: its limit now, and (free) that paying raises it */
 const fullText = (name: string, max: number, paid: boolean, origin: string, chatgpt: boolean) =>
   `"${name}" is full: ${max} people besides the owner (open invites count) is the most${paid ? "" : " on a free account"}. Remove someone or revoke an invite first.${paid ? "" : payLifts(origin, chatgpt, true)}`;
+
+/** With TEAM_PAYER on (payer-of.ts): the owner lets someone in the team pay
+ *  for the company. That person accepts on our page, never here. */
+export const MEMBERS_BILLING_TEXT = ` "role" and "invite" with billing true (the owner only): that person may pay for this company instead of the owner; we email them a page where they accept it themselves, with their own card and limit. Nobody can accept for them, you neither. billing false takes it back. list: who may (billing) and who pays (paidBy).`;
+export const withBilling = (t: McpToolDef): McpToolDef => ({
+  ...t,
+  description: t.description + MEMBERS_BILLING_TEXT,
+  inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema as { properties: Record<string, unknown> }).properties, billing: { type: "boolean", description: "role, invite: may pay for this company (the owner only)" } } } as McpToolDef["inputSchema"]
+});
 
 export const MEMBERS_TOOL: McpToolDef = {
   name: "members",
@@ -322,6 +333,10 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const whys = (await whysOfCompany(db, c.id)).filter((w) => atLeast(role, "admin") || w.accepted_by === userId);
     const whyIn = (w: { why: string | null } | undefined) => (w?.why ? { why: w.why } : {});
     const on = await withMembers(async () => (await db.prepare(`SELECT 1 FROM company_member LIMIT 1`).first(), true), () => false);
+    // Who pays, and who may (payer-of.ts)
+    const payers = await payersReady(env);
+    const may = payers ? await rightHolders(db, c.id) : new Set<string>();
+    const pays = payers ? await payerOf(env, c.id) : null;
     return answer({
       company: view,
       you: role,
@@ -335,6 +350,13 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         // A free company: how many once its owner pays (not to ChatGPT)
         ...(paid || state.chatgpt ? {} : { maxWhenPaid: MEMBERS_MAX_PAID, more: `Paying (a wallet top-up, topUpLink, or the billing page: ${billingUrl(state.origin)}) raises it to ${MEMBERS_MAX_PAID}; only the owner pays.` })
       },
+      ...(pays
+        ? {
+            paidBy: people.find((p) => p.user_id === pays.userId)?.email ?? null,
+            ...(may.size ? { billing: people.filter((p) => may.has(p.user_id)).map((p) => p.email) } : {}),
+            ...(pays.grace ? { nobodyAccepted: pays.grace.paused ? "Paused: nobody pays. The owner pays again on the company's page in the dashboard, or someone with billing accepts." : `On the owner's wallet until ${pays.grace.endsAt.slice(0, 10)}, then its apps pause: the owner pays, or someone with billing accepts.` } : {})
+          }
+        : {}),
       ...(on ? {} : { note: NOT_ON })
     });
   }
@@ -374,6 +396,14 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const email = typeof a.email === "string" ? a.email.trim().toLowerCase() : "";
   const wantRole = a.role === undefined || a.role === null || a.role === "" ? undefined : a.role;
   if (wantRole !== undefined && !isInviteRole(wantRole)) return fail('role: "member", "admin" or (invite only) "owner"');
+  const billing = a.billing === undefined || a.billing === null ? undefined : a.billing;
+  if (billing !== undefined) {
+    if (typeof billing !== "boolean") return fail("billing: true or false");
+    if (action !== "role" && action !== "invite") return fail('billing goes with action "role" (someone in the team) or "invite".');
+    if (wantRole === "owner") return fail("billing is for a member or an admin: the owner pays already.");
+    if (!(await payersReady(env))) return fail("Someone else than the owner paying isn't switched on yet.");
+    if (role !== "owner") return fail(`Only the owner decides who may pay for "${c.name}": you are ${article(role)}.`);
+  }
   if (action !== "cancelTransfer" && (!email || email.length > 254 || !EMAIL.test(email))) return fail("email: the person's email address.");
   const person: MemberRow | undefined = people.find((p) => p.email.toLowerCase() === email);
   const by = `${me.email}`;
@@ -504,6 +534,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const token = randomToken("opiv_");
       const id = "inv_" + b64url(crypto.getRandomValues(new Uint8Array(9)));
       const made = await insertInvite(db, { id, tokenHash: await hashOf("invite", token), companyId: c.id, email, role: r, invitedBy: userId });
+      // Once they join, they may pay for it (payer.ts rightFromInvite)
+      if (made && billing) await db.prepare(`UPDATE company_invite SET billing = 1 WHERE id = ?`).bind(id).run();
       if (!made) return fail(full());
       await saveInviteWhy(db, id, { why, task });
       // It sells through its owner's own Stripe account (stripe-owner.ts):
@@ -566,6 +598,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!self && !atLeast(role, "admin")) return fail(`Only an admin or the owner can remove people: you are ${article(role)}. You can leave (remove with your own email).`);
       if (!self && person.role === "admin" && role !== "owner") return fail("Only the owner removes an admin.");
       if (!(await deleteMember(db, c.id, person.user_id))) return fail(`${email} isn't in "${c.name}" anymore.`);
+      // If they paid for it, that ended (payer.ts)
+      await payerGone(env, c.id);
       // Jan, who built its first version (start-build.ts)
       if (person.email === BUILDER_EMAIL) await endBuilderAccess(env, c.id);
       const disconnected = await disconnectTheirAccounts(env, c.id, person.user_id).catch(() => 0);
@@ -581,6 +615,27 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
 
     case "role": {
       if (role !== "owner") return fail(`Only the owner changes roles: you are ${article(role)}.`);
+      if (billing !== undefined) {
+        if (!person) return fail(`${email} isn't in "${c.name}". list shows who is; invite with billing true for someone new.`);
+        if (person.role === "owner") return fail("The owner pays unless someone in the team accepted to: nothing to give.");
+        const was = wantRole && isMemberRole(wantRole) && wantRole !== person.role ? wantRole : null;
+        if (was) await db.prepare(`UPDATE company_member SET role = ? WHERE company_id = ? AND user_id = ?`).bind(was, c.id, person.user_id).run();
+        const o = { companyId: c.id, ownerId: userId, userId: person.user_id };
+        // (an evaluation emails nobody)
+        const gave = billing ? await giveRight(env, { ...o, email: !isEvalGrant(state.grant) }) : null;
+        if (gave === "busy") return fail(`Limit: ${PAYER_OFFERS_PER_DAY} of these emails a day for this company. Try again tomorrow (UTC).`);
+        if (gave === "no") return fail(`${email} isn't in "${c.name}" anymore.`);
+        if (!billing) await takeRight(env, o);
+        waitUntil(teamNote(env, c.id, billing ? `${by} lets ${email} pay for the company.` : `${by} took back that ${email} may pay for the company.`));
+        return answer({
+          email,
+          ...(was ? { role: was } : {}),
+          billing,
+          note: billing
+            ? `We emailed them a page (${state.origin}${PAYER_PATH}${c.id}). You pay until they accept there themselves, signed in, with their own card and limit.`
+            : "They can't pay for it. If they did, it runs on your wallet for 7 days, then its apps pause unless you pay: the company's page in the dashboard."
+        });
+      }
       if (!wantRole) return fail('role: "member" or "admin"');
       if (!isMemberRole(wantRole)) return fail('role: "member" or "admin". To make them the owner: transfer (or invite with role owner).');
       if (!person) return fail(`${email} isn't in "${c.name}". list shows who is.`);
@@ -782,7 +837,7 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
         points: [
           "You and your own AI see and change its documents, apps, email and data.",
           role === "admin" ? "As an admin also its settings, domains, social accounts and members." : "Settings, members and money stay with its admins and owner.",
-          "Its owner pays for it. Joining is free."
+          (await invitedToPay(env, r.id)) ? "You may pay for it: you decide that on the next page. Joining is free." : "Its owner pays for it. Joining is free."
         ],
         ...(why ? { quote: why } : {}),
         button: { label: `Join ${r.name}`, action: url.pathname }
@@ -798,7 +853,11 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
     ctx.waitUntil(
       recordAudit(env.DB, { companyId: r.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role, invitedBy: r.inviter || null, signIn }) })
     );
-    return onward(user.id);
+    // Invited to pay for it too (the owner's invite): on to that page
+    // (the steps for their AI are kept: the pay page links to them)
+    const steps = await onward(user.id);
+    if (await rightFromInvite(env, r.id, user.id).catch(() => false)) return new Response(null, { status: 303, headers: { Location: `${PAYER_PATH}${encodeURIComponent(r.company_id)}?joined=1`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+    return steps;
   }
 }
 
@@ -978,6 +1037,8 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
     await endBuilderAccess(env, companyId);
     await step("disconnecting Jan's social accounts", () => disconnectTheirAccounts(env, companyId, jan!));
   }
+  // Someone in the team paid for the old owner: no longer (the month is closed first)
+  await step("ending who paid for it", () => payerGone(env, companyId));
   const from = await userOf(db, fromUser).catch(() => null);
   await step("the log", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they are an admin now.`));
   // Domains in the new owner's name came along (completeTransfer): their

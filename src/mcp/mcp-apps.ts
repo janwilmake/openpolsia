@@ -284,7 +284,7 @@ const OVERVIEW_OUTPUT = obj({
     properties: {
       month: STR,
       usd: NUM,
-      budgetUsd: NUM,
+      budgetUsd: orNull("number"),
       warn: BOOL,
       reached: BOOL,
       resetsAt: STR,
@@ -424,7 +424,7 @@ export interface DoOverview {
   mailWaiting: number;
   /** Per network, the last 30 days (social-posts.ts networkSummary) */
   social: ReturnType<typeof networkSummary>;
-  usage: { month: string; usd: number; budgetUsd: number; warn: boolean; reached: boolean; resetsAt: string; topApps: { app: string; usd: number }[]; costsMost: string | null } | null;
+  usage: { month: string; usd: number; budgetUsd: number | null; warn: boolean; reached: boolean; resetsAt: string; topApps: { app: string; usd: number }[]; costsMost: string | null } | null;
   tier: "paid" | "free" | null;
 }
 
@@ -490,7 +490,8 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
       ? {
           month: u.month,
           usd: Math.round(u.cost * 100) / 100,
-          budgetUsd: u.cap,
+          // (null: someone else in the team pays, up to their own limit)
+          budgetUsd: u.othersPay ? null : u.cap,
           warn: u.warn,
           reached: u.reached,
           resetsAt: u.resetsAt,
@@ -1228,7 +1229,7 @@ function overviewText(d: any, price = PLAN_PRICE): string {
     ...(d.social?.length ? [`Posts, last 30 days: ${d.social.map((s: { line: string }) => s.line).join("; ")}.`] : []),
     `Domains: ${d.domains.length ? d.domains.map((x: any) => `${x.hostname} (${x.app}${x.env === "preview" ? " preview" : ""}, ${x.live ? "live" : x.problem || "setting up"})`).join("; ") : "none"}.`,
     d.usage
-      ? `Usage this month: ${usd(d.usage.usd)} of ${usd(d.usage.budgetUsd)}${d.usage.reached ? " (reached: apps paused until the month ends)" : d.usage.warn ? " (over 80%)" : ""}${d.usage.topApps.length ? `; top apps: ${d.usage.topApps.map((t: any) => `${t.app} ${usd(t.usd)}`).join(", ")}` : ""}.`
+      ? `Usage this month: ${usd(d.usage.usd)}${d.usage.budgetUsd === null ? "" : ` of ${usd(d.usage.budgetUsd)}`}${d.usage.reached ? " (reached: apps paused until the month ends)" : d.usage.warn ? " (over 80%)" : ""}${d.usage.topApps.length ? `; top apps: ${d.usage.topApps.map((t: any) => `${t.app} ${usd(t.usd)}`).join(", ")}` : ""}.`
       : "Usage this month: unknown."
   );
   return lines.join("\n");

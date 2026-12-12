@@ -86,9 +86,10 @@ export function safeNext(raw: string | null | undefined, origin: string): string
 
 /** Where an emailed link may go after signing in: the dashboard (a
  *  company's page), the account, an invite, a transfer or a step of the
- *  start flow (start-flow.ts), without a query;
+ *  start flow (start-flow.ts), or paying for a company (payer.ts, from an
+ *  email), without a query;
  *  anything else (an OAuth consent, an approval) is the dashboard. */
-const LINK_NEXT = [/^\/dashboard(?:\/[A-Za-z0-9_-]{1,80}){0,2}$/, /^\/account$/, /^\/invite\/opiv_[A-Za-z0-9_-]{43}$/, /^\/transfer\/opxf_[A-Za-z0-9_-]{43}$/];
+const LINK_NEXT = [/^\/dashboard(?:\/[A-Za-z0-9_-]{1,80}){0,2}$/, /^\/account$/, /^\/invite\/opiv_[A-Za-z0-9_-]{43}$/, /^\/transfer\/opxf_[A-Za-z0-9_-]{43}$/, /^\/pay\/[\w-]{1,100}$/];
 export function linkNext(raw: string | null | undefined, origin: string): string {
   const next = safeNext(raw, origin);
   return LINK_NEXT.some((re) => re.test(next)) || isStartPath(next) ? next : HOME;

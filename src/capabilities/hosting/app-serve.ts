@@ -19,7 +19,7 @@ import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
-import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
+import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, TIMING_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
 import { FAVICON_SVG } from "../../platform/brand";
@@ -407,6 +407,9 @@ export interface HostSpec extends HostRef, SandboxCpu {
   tier: Tier;
   /** The Durable Object classes the version exports (env.OBJECTS) */
   classes: string[];
+  /** The names its config gives its KV namespaces and D1 databases, by class
+   *  (missing in a record from before: none known) */
+  stores?: Record<string, string[]>;
   /** Log lines are captured by the AppHost (requests and calls through
    *  env.OBJECTS, whose caller is the app itself); otherwise the caller
    *  captures them */
@@ -515,8 +518,8 @@ export interface RecordVersion extends SandboxCpu {
   /** Exports class App: requests go to its object "main" (AppHost) */
   database: boolean;
   /** A worker: its AppHost key and incarnation (HostRef), and the Durable
-   *  Object classes it exports (env.OBJECTS) */
-  host?: { key: string; incarnation: string; classes: string[] };
+   *  Object classes it exports (env.OBJECTS); stores: HostSpec */
+  host?: { key: string; incarnation: string; classes: string[]; stores?: HostSpec["stores"] };
   /** Every file path of the version */
   files: string[];
   /** .js files with import/export: never served as files */
@@ -652,6 +655,7 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}): 
   headers.delete(SIGNUP_HEADER);
   headers.delete(LOG_HEADER);
   headers.delete(EXC_HEADER);
+  headers.delete(TIMING_HEADER);
   headers.delete("x-openpolsia-busy");
   headers.delete(FRONT_CRASHED);
   headers.delete("set-cookie");

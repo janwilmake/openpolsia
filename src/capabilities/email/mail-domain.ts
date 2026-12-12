@@ -64,6 +64,7 @@
 
 import { escapeHtml, type Env } from "../../platform/types";
 import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS, GATE_SQL } from "../../platform/pricing";
+import { COVERED_SQL, payersReady } from "../payments/payer-of";
 import { normalizeHostname } from "../domains/domains";
 import { findZone, mxHosts } from "../domains/domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
@@ -321,8 +322,8 @@ export async function setDefaultMailDomain(db: D1Database, companyId: string, do
 }
 
 /** SQL: company ?1's owner passes the gate (pricing.ts: a running
- *  subscription or auto-charge ready), checked again inside the INSERT. */
-const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${GATE_SQL("c.user_id")})`;
+ *  subscription or auto-charge ready), or someone in the team pays (payer-of.ts); checked again inside the INSERT. */
+const ELIGIBLE_SQL = (payers: boolean) => `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND (${GATE_SQL("c.user_id")} OR ${COVERED_SQL(payers)}))`;
 
 type Fail = { ok: false; error: string; status: number };
 
@@ -556,7 +557,7 @@ export async function createMailDomain(
     const claimed = await env.DB.prepare(
       `INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at)
        SELECT ?1, ?2, ?3, NOT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND status != 'failed'), 'pending', 0, ?4
-       WHERE ${ELIGIBLE_SQL} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5
+       WHERE ${ELIGIBLE_SQL(await payersReady(env))} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5
          AND NOT EXISTS (${WAITING_SQL})`
     )
       .bind(companyId, domain, lp.localPart, now, cap)
@@ -744,10 +745,11 @@ export async function pruneForwardDests(db: D1Database, companyId: string): Prom
     .run();
 }
 
-/** SQL: user ?u keeps email on own domains: a Company plan (past_due too:
- *  Stripe is still trying the payment) or auto-charge ready (pricing.ts). */
-const KEEPS_SQL = (u: string) =>
-  `(EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = ${u} AND b.subscription_status IN ('active', 'past_due')) OR ${AUTO_CHARGE_READY_SQL(u)})`;
+/** SQL: company row c keeps email on own domains: its owner has a Company
+ *  plan (past_due too: Stripe is still trying the payment) or auto-charge
+ *  ready (pricing.ts), or someone in the team pays (payer-of.ts). */
+const KEEPS_SQL = (payers: boolean) =>
+  `(EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = c.user_id AND b.subscription_status IN ('active', 'past_due')) OR ${AUTO_CHARGE_READY_SQL("c.user_id")} OR ${COVERED_SQL(payers)})`;
 
 const DAY_MS = 86_400_000;
 /** Tries a day per company to send the paused email (mailDomainGate) */
@@ -771,11 +773,12 @@ export async function mailRemoveOn(db: D1Database, companyId: string): Promise<s
 export async function mailDomainGate(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, opts: { userId?: string; now?: number } = {}): Promise<number> {
   const now = opts.now ?? Date.now();
   const at = new Date(now).toISOString();
+  const keeps = KEEPS_SQL(await payersReady(env));
   // Back: the owner passes again, the company has another owner since (a
   // handover: the clock starts again for them), or its domains are gone
   const back = env.DB.prepare(
     `DELETE FROM mail_domain_pause WHERE EXISTS (SELECT 1 FROM "company" c WHERE c.id = mail_domain_pause.company_id${opts.userId ? " AND c.user_id = ?1" : ""}
-         AND (c.user_id != mail_domain_pause.user_id OR ${KEEPS_SQL("c.user_id")}))
+         AND (c.user_id != mail_domain_pause.user_id OR ${keeps}))
        OR NOT EXISTS (SELECT 1 FROM mail_domain m WHERE m.company_id = mail_domain_pause.company_id)`
   );
   await (opts.userId ? back.bind(opts.userId) : back).run();
@@ -783,7 +786,7 @@ export async function mailDomainGate(env: Pick<Env, "DB" | "RESEND_API_KEY"> & {
   const { results } = await env.DB.prepare(
     `INSERT INTO mail_domain_pause (company_id, user_id, paused_at)
      SELECT DISTINCT m.company_id, c.user_id, ?1 FROM mail_domain m JOIN "company" c ON c.id = m.company_id
-     WHERE NOT ${KEEPS_SQL("c.user_id")}${opts.userId ? " AND c.user_id = ?2" : ""}
+     WHERE NOT ${keeps}${opts.userId ? " AND c.user_id = ?2" : ""}
      ON CONFLICT (company_id) DO NOTHING RETURNING company_id`
   )
     .bind(...(opts.userId ? [at, opts.userId] : [at]))
@@ -812,7 +815,7 @@ export async function sweepMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY"> &
     `SELECT DISTINCT m.company_id, c.id IS NOT NULL AS company_exists FROM mail_domain m
      LEFT JOIN "company" c ON c.id = m.company_id
      LEFT JOIN mail_domain_pause p ON p.company_id = m.company_id
-     WHERE c.id IS NULL OR (p.paused_at <= ?1 AND p.user_id = c.user_id AND NOT ${KEEPS_SQL("c.user_id")})`
+     WHERE c.id IS NULL OR (p.paused_at <= ?1 AND p.user_id = c.user_id AND NOT ${KEEPS_SQL(await payersReady(env))})`
   )
     .bind(new Date(now - GATE_GRACE_DAYS * DAY_MS).toISOString())
     .all<{ company_id: string; company_exists: number }>();

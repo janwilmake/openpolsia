@@ -32,7 +32,8 @@ const TESTS = {
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
-  "app-near": ["app-near-test", "app-near-workerd-test"], // apps from near the visitor (APP_NEAR): copies of code and files in KV (app-copies.ts) and the record per region (app-region.ts): deploys, turned off, a region or KV that is down, encryption, secrets, the switch; app-near-workerd: the region's object and the copies in workerd itself
+  "app-near": ["app-near-test", "app-near-workerd-test", "app-timing-workerd-test"], // apps from near the visitor (APP_NEAR): copies of code and files in KV (app-copies.ts) and the record per region (app-region.ts): deploys, turned off, a region or KV that is down, encryption, secrets, the switch; app-near-workerd: the region's object and the copies in workerd itself
+  "app-stores": ["app-stores-workerd-test"], // KV namespaces and D1 databases without the app's code (app-stores.ts), in workerd itself: data from before, deploys, other runtimes, queues
   "app-cache": ["app-front-test", "app-cache-workerd-test"], // the cache in front of an app (cache.enabled) and the Cache API (caches): whose an entry is, what is never stored, purge, deploys, turned off, logs and metering; app-cache-workerd: the app's caches in workerd itself
   "app-gateway": ["app-gateway-test", "app-gateway-workerd-test", "dropped-request-workerd-test"], // an app's fetch() through AppGateway, like a Worker's subrequest: no timeout of ours, the body streamed up to 100 MiB (413 past it), the answer streamed; blocked hosts, the daily limit, metering, redirects; app-gateway-workerd: the body past the cap in workerd itself; dropped-request-workerd: what a request that went away leaves behind in the isolate (an app's files and code, file pacing, the shared reads)
   "app-runtimes": ["app-runtimes-test"], // app runtimes (runtimes/index.ts): the frozen files, each one's sandbox as recorded (runtimes/sandboxes.json), a version pinned to its runtime, deploys, upgradeRuntime, insecure runtimes, the basic app suite on every kept runtime
@@ -51,6 +52,7 @@ const TESTS = {
   "domain-hosts": ["domain-hosts-test"], // several hostnames on one app environment: GET and POST on each through the real worker, the main address for links, primary, removal, the move tool, another company's hostname, migration 0110 (Cloudflare faked)
   "domain-proxy": ["domain-proxy-test"], // connected hostnames behind Cloudflare's proxy: our own zones set to DNS only, no wrong emails or release, the DNS copy (Cloudflare, DNS and Resend mocked)
   "domain-sales": ["domain-sales-test"], // domains bought here: Cloudflare's Registrar API, Stripe, Resend and DNS mocked
+  "host-lookup": ["host-lookup-test"], // which app an address is, in one trip to D1 (host-lookup.ts): every kind of address the same as one table after the other, removed, moved, trials, D1 failing or slow
   catchall: ["catchall-test"], // the catch-all (every subdomain to one app): the edge forward's signature, ownership, the route and * record (Cloudflare mocked), routing through the real worker, removal, the tools and the page
   "dns-move": ["dns-move-test"], // Use Firmkit DNS: the zone made, the public records copied, the nameservers, activation by the cron, takeover only with the TXT proof (Cloudflare and DNS-over-HTTPS mocked)
   files: ["files-test"],
@@ -94,6 +96,7 @@ const TESTS = {
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite
   "sign-in": ["sign-in-test"], // sign-in (sign-in.ts, auth.ts): the page (Google, Microsoft, an emailed link), founder pages to it and back (the next allow-list), Microsoft (state, PKCE, nonce, verified email, linking), the emailed link (hashed, 15 minutes, once, any browser, the old session ended), the rate limits, same-origin only, admin Google-only; the real worker, D1 on SQLite
   "company-tree": ["company-tree-test"], // a company under another, per person (company-tree.ts): set, clear, move, the depth limit, loops, others' companies, per person, lost access, a handover; updateCompany and createCompany parent, listCompanies under; the company page's Under form (same origin); /dashboard's tree; the real worker, D1 on SQLite
+  payer: ["payer-test"], // someone in the team pays for a company (payer.ts): the right, accepting, the switch in a month, the owner's 7 days, failures, leaks; the real worker and CompanyDO
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
   blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo

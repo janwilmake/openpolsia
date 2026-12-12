@@ -485,7 +485,15 @@ async function companyOf(db: D1Database, userId: string, flow: StartFlow | null)
 export async function startForMember(env: Env, request: Request, userId: string, companyId: string, brand: Brand): Promise<string> {
   const lang = chosenLang(request) ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
   await noteFlow(env.DB, userId, { method: INVITED, companyId, lang, brand });
-  return (await liveGrants(env.DB, userId)).length ? "/start/done" : "/start/ai";
+  return stepsFor(env.DB, userId);
+}
+
+const stepsFor = async (db: D1Database, userId: string) => ((await liveGrants(db, userId)).length ? "/start/done" : "/start/ai");
+
+/** The same steps later, from the pay page of the company they were invited to */
+export async function memberSteps(db: D1Database, userId: string, companyId: string): Promise<string | null> {
+  const flow = await startFlowOf(db, userId);
+  return flow?.method === INVITED && flow.company_id === companyId ? stepsFor(db, userId) : null;
 }
 
 /** In someone else's company (members.ts) */

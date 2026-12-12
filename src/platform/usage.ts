@@ -71,7 +71,7 @@
 // complete; until then Cloudflare's numbers are only recorded and shown.
 
 import { companyFileBytes } from "./file-total";
-import type { Tier } from "../capabilities/hosting/app-serve";
+import type { AppEnv, CapturedLog, Tier } from "../capabilities/hosting/app-serve";
 import { pricingV3BillingStart } from "./pricing";
 
 /** Every metric, with what it means for the founder (dashboard, AI). */
@@ -458,6 +458,9 @@ export interface UsageStatus {
   /** The included amount is this company's part of the account's free
    *  allowance (allowanceMode), not an amount of its own */
   allowance?: true;
+  /** Someone in the team pays, not the owner (payer-of.ts): their limit and
+   *  wallet (cap, wallet.cap, wallet.limit) aren't shown to the team */
+  othersPay?: true;
   /** The wallet's part (paid companies; null on the free plan): used this
    *  month, what it adds now (limit: held, at most the cap), the company's
    *  cap, and whether more can be drawn */
@@ -565,6 +568,12 @@ export class CompanyUsage {
   }
   noteAllowanceEmpty(month: string) {
     this.setSetting("allowance_empty", month);
+  }
+  /** Someone else pays from here on (wallet.ts settle): their allowance is
+   *  asked, and the month's budget emails may go out again (to them). */
+  startedOver(month: string) {
+    this.setSetting("allowance_empty", "");
+    this.sql.exec("DELETE FROM usage_alert WHERE month = ? AND (kind = 'warn' OR kind LIKE 'reached%')", month);
   }
   /** The plan's included amount for this company (USD) */
   defaultOf(tier: Tier): number {
@@ -1211,7 +1220,7 @@ export function budgetReachedPage(resetsAt?: string): Response {
 export interface UsageSink {
   appEdgeReport(report: {
     requests: number;
-    logs: never[];
+    logs: { app: string; env: AppEnv; lines: CapturedLog[] }[];
     errors: never[];
     hits: never[];
     usage: { app: string; env: "production"; m: Record<string, number> }[];

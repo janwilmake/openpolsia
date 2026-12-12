@@ -110,14 +110,16 @@
 import { isDbTrouble } from "../../platform/db-retry";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
+import { payerOf, payersReady } from "../payments/payer-of";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
 import { z } from "zod/v4";
-import type { Env } from "../../platform/types";
+import { escapeHtml, type Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
-import { reserveDailyLimit } from "../../platform/caps";
+import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
+import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
@@ -133,6 +135,7 @@ import {
   budgetReachedPage,
   cleanAmounts,
   mirrorUsage,
+  sendReport,
   usageCost,
   companySink,
   CPU_CHARGE_MAX_MS,
@@ -266,8 +269,8 @@ import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from 
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
 import { MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
+import { hostFacts, trialHostState } from "./host-lookup";
 import {
-  COMPANY_SEO_COLUMNS,
   INDEXNOW,
   changedPaths,
   htmlPages,
@@ -391,9 +394,22 @@ const KEEP_PREVIEW_VERSIONS = 5;
 const KEEP_PRODUCTION_VERSIONS = 10;
 
 /** Outgoing fetches per company per day, all apps together (counted in D1:
- *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS. A
- *  guard against a runaway loop; the monthly budget governs the rest. */
-export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
+ *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS.
+ *  Free: exact, each one waits for its place. Paid: only a guard against a
+ *  runaway loop, for what it sends to others from our address. It costs
+ *  about $0.10 a day at 5 million (USAGE_PRICES.fetches), so the monthly
+ *  budget alone would stop it far too late. Counted in batches
+ *  (fetchCounter): passed by at most about 1,000 per isolate, plus what
+ *  leaves while D1 answers. */
+export const APP_DAILY_FETCHES = { free: 200, paid: 5_000_000 } as const;
+/** A paid company past this many on one day: the operator gets an alert. */
+export const APP_FETCHES_ALERT = 1_000_000;
+/** Calls to the email API per paid company per day, refused ones too, next
+ *  to their place among the outgoing fetches: each reaches the company DO
+ *  and D1, which isn't metered. Free: the 200 above hold them. */
+export const APP_DAILY_MAIL_CALLS = 100_000;
+/** This isolate's count of paid companies' outgoing fetches. */
+export const fetchCounter = new DailyCounter();
 
 /** The company DO writes its usage to D1 (and reads D1's back) at most this
  *  often (usage.ts mirrorUsage). */
@@ -571,56 +587,21 @@ function newPreviewToken(): string {
   return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => alphabet[b % alphabet.length]).join("");
 }
 
-/** The company is an agent trial nobody claimed yet (agent_trial,
- *  migrations/0061; a D1 without the table: false). */
-async function unclaimedTrial(db: D1Database, companyId: string, now = Date.now()): Promise<"open" | "expired" | "none"> {
-  try {
-    const row = await db
-      .prepare(`SELECT expires_at FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`)
-      .bind(companyId)
-      .first<{ expires_at: string }>();
-    if (!row) return "none";
-    // Past its end but not deleted yet (the hourly expiry): nothing served
-    return Date.parse(row.expires_at) > now ? "open" : "expired";
-  } catch (e) {
-    // Not "none" when D1 fails: an unclaimed trial's website would go live
-    if (!/no such table/i.test(String(e))) throw e;
-    return "none";
-  }
-}
-
-/** How a host of this company may be served, as far as agent trials go
- *  (mcp-trial.ts):
- *  - an unclaimed trial: "guard" for a preview on the trials' firmkit.dev
- *    (AppTarget.trial), "no" for everything else (its live hosts, own
- *    domains, any host on openpolsia.app or firmkit.cloud): 404, as if
- *    there were no app;
- *  - an unclaimed trial past its end, not deleted yet: "no" everywhere;
- *  - any other company (claimed trials too): "no" on firmkit.dev (a claimed
- *    trial's old preview hosts are gone), "ok" everywhere else. */
-export async function trialHostState(env: Pick<Env, "DB">, companyId: string, appEnv: AppEnv, onTrialDomain = false): Promise<"ok" | "guard" | "no"> {
-  const trial = await unclaimedTrial(env.DB, companyId);
-  if (trial === "none") return onTrialDomain ? "no" : "ok";
-  return trial === "open" && onTrialDomain && appEnv === "preview" ? "guard" : "no";
-}
-
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
  *  app's production lives on the subdomain itself), or a 404 page. A host
  *  on firmkit.dev (parseTrialAppHost) serves only an unclaimed trial's
  *  preview. */
 export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
-  const company = await env.DB.prepare(`SELECT id, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
-    .bind(host.slug)
-    .first<{ id: string; brand?: string | null }>();
+  const { company, trial: unclaimed, own } = await hostFacts(env.DB, "slug", host.slug);
   if (!company) return page(404, "App not found", "There is no app at this address.");
   // An agent trial nobody claimed: previews on firmkit.dev only;
   // firmkit.dev: nothing else
-  const trialState = await trialHostState(env, company.id, host.env, !!host.trialDomain);
+  const trialState = trialHostState(unclaimed, host.env, !!host.trialDomain);
   if (trialState === "no") return page(404, "App not found", "There is no app at this address.");
   // An active own domain is the app's only address: the edge sends
   // visitors there (a preview only after its token was checked, see
   // AppEdge.serve); kept with the target like any host
-  const ownHost = (await activeOwnDomains(env.DB, company.id))[host.app]?.[host.env];
+  const ownHost = own[host.app]?.[host.env];
   if (host.app === MAIN_APP && host.env === "production" && !ownHost) {
     const u = new URL(request.url);
     // On the apps domain it was asked on (site--acme.firmkit.cloud: acme.firmkit.cloud)
@@ -698,17 +679,39 @@ export const WORKER_SUBREQUEST_IP = "2a06:98c0:3600::103";
  *  that is live here (Cloudflare for SaaS, status and certificate active),
  *  or the bare domain of one (domain_alias: redirects to www). A pending
  *  one (a domain still moving in) still reaches its old origin, so it goes
- *  out as usual. Plain SQL: domains.ts imports this file. */
+ *  out as usual. Plain SQL: domains.ts imports this file. Every outgoing
+ *  fetch asks, so an answer is kept a minute per isolate, and a slow or
+ *  failing D1 holds nothing up: after waitMs what was last known counts
+ *  (else not here), and D1 is asked again after retryMs. */
+export const SERVED_HERE = { keepMs: 60_000, waitMs: 1_000, retryMs: 5_000, hosts: 1_000 };
+const servedHosts = new Map<string, { live: boolean; until: number }>();
 export async function servedHere(db: D1Database, host: string): Promise<boolean> {
   const h = (host || "").toLowerCase().replace(/\.$/, "");
   if (!h || h === "?") return false;
+  const known = servedHosts.get(h);
+  if (known && Date.now() < known.until) return known.live;
+  const keep = (live: boolean, ms: number) => {
+    if (servedHosts.size >= SERVED_HERE.hosts) servedHosts.clear();
+    servedHosts.set(h, { live, until: Date.now() + ms });
+    return live;
+  };
+  // One request asks again; the others go on with what is known
+  if (known) known.until = Date.now() + SERVED_HERE.retryMs;
   const live = `hostname = ?1 AND status = 'active' AND ssl_status = 'active' AND verified_at IS NOT NULL`;
-  const row = await db
+  const asked = db
     .prepare(`SELECT 1 AS live FROM custom_domain WHERE ${live} UNION ALL SELECT 1 AS live FROM domain_alias WHERE ${live} LIMIT 1`)
     .bind(h)
     .first<{ live: number }>()
+    .then((row) => keep(!!row, SERVED_HERE.keepMs))
     .catch(() => null);
-  return !!row;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), SERVED_HERE.waitMs)));
+  const answer = await Promise.race([asked, late]);
+  clearTimeout(timer);
+  if (answer !== null) return answer;
+  // What another request heard meanwhile stays
+  const now = servedHosts.get(h);
+  return now && now !== known ? now.live : keep(known?.live ?? false, SERVED_HERE.retryMs);
 }
 
 /** Request headers Cloudflare's edge sets or overwrites on a request from
@@ -773,6 +776,44 @@ export function ownHostRequest(request: Request, hops: number, max: number): Req
  * subRequests limit.
  */
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
+  /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
+   *  null, or why not. Paid: nothing waits for D1, and the app's log says it
+   *  once at 80% and once at the limit. The operator hears of a flood
+   *  (APP_FETCHES_ALERT), once a day: one batch passes it. */
+  private async takeFetch(props: GatewayProps): Promise<string | null> {
+    const companyId = props.companyId;
+    if (!companyId) return "no company.";
+    const tier: Tier = props.tier === "paid" ? "paid" : "free";
+    const limit = APP_DAILY_FETCHES[tier];
+    const most = limit.toLocaleString("en-US");
+    const key = `app_fetch:${companyId}`;
+    const ok =
+      tier === "free"
+        ? await reserveDailyLimit(this.env.DB, key, limit)
+        : fetchCounter.take(this.env.DB, key, limit, (p) => this.ctx?.waitUntil?.(p), async (before, total) => {
+            const passed = (n: number) => before < n && total >= n;
+            const text = passed(limit)
+              ? `The company's apps sent ${most} requests out today, the daily limit: more get a 429 until midnight UTC. Is something looping?`
+              : passed(limit * 0.8)
+                ? `The company's apps sent 80% of today's ${most} outgoing requests: at the limit they get a 429 until midnight UTC. Is something looping?`
+                : null;
+            if (passed(APP_FETCHES_ALERT))
+              await alertOwner(
+                this.env,
+                `app_fetch_flood:${companyId}`,
+                `Outgoing requests: a company passed ${APP_FETCHES_ALERT.toLocaleString("en-US")} today`,
+                `<p>Company ${escapeHtml(companyId)} (last from its app ${escapeHtml(String(props.app || "?"))}): ${total.toLocaleString("en-US")} outgoing requests today (UTC). At ${most} they are refused until midnight UTC.</p>`,
+                0
+              );
+            const sink = companySink(this.env);
+            if (!text || !props.app || !sink(companyId)) return;
+            const env: AppEnv = props.env === "production" ? "production" : "preview";
+            const lines: CapturedLog[] = [{ at: Date.now(), level: "warn", text, status: null }];
+            await sendReport(() => sink(companyId)!, { requests: 0, logs: [{ app: String(props.app), env, lines }], errors: [], hits: [], usage: [] });
+          });
+    return ok ? null : `the daily limit of ${most} outgoing requests is reached.`;
+  }
+
   async fetch(request: Request): Promise<Response> {
     const props = (this.ctx.props || {}) as GatewayProps;
     const host = (() => {
@@ -809,13 +850,10 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("email");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
       // Every call counts as one of the company's outgoing requests, refused or not
-      const mailTier: Tier = props.tier === "paid" ? "paid" : "free";
-      if (!(await reserveDailyLimit(this.env.DB, `app_fetch:${props.companyId}`, APP_DAILY_FETCHES[mailTier]))) {
-        return Response.json(
-          { statusCode: 429, name: "daily_quota_exceeded", message: `The daily limit of ${APP_DAILY_FETCHES[mailTier].toLocaleString("en-US")} outgoing requests is reached.` },
-          { status: 429 }
-        );
-      }
+      let full = await this.takeFetch(props);
+      if (!full && props.tier === "paid" && !fetchCounter.take(this.env.DB, `app_mail_call:${props.companyId}`, APP_DAILY_MAIL_CALLS, (p) => this.ctx?.waitUntil?.(p)))
+        full = `the daily limit of ${APP_DAILY_MAIL_CALLS.toLocaleString("en-US")} calls to the email API is reached.`;
+      if (full) return Response.json({ statusCode: 429, name: "daily_quota_exceeded", message: full[0].toUpperCase() + full.slice(1) }, { status: 429 });
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
     // AI through OpenAI's and Anthropic's own addresses with our placeholder
@@ -868,10 +906,10 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("blocked");
       return new Response(`Blocked by OpenPolsia: ${blocked}.`, { status: 403 });
     }
-    const tier: Tier = props.tier === "paid" ? "paid" : "free";
-    if (!props.companyId || !(await reserveDailyLimit(this.env.DB, `app_fetch:${props.companyId}`, APP_DAILY_FETCHES[tier]))) {
+    const full = await this.takeFetch(props);
+    if (full || !props.companyId) {
       log("daily_limit");
-      return new Response(`Blocked by OpenPolsia: the daily limit of ${APP_DAILY_FETCHES[tier].toLocaleString("en-US")} outgoing requests is reached.`, { status: 429 });
+      return new Response(`Blocked by OpenPolsia: ${full}`, { status: 429 });
     }
     // Metered for the company's monthly budget (usage.ts), in batches to D1
     usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));
@@ -1910,9 +1948,11 @@ export class CompanyApps {
       v3: () => pricingV3BillingOn(this.o.env as { PRICING_V3_BILLING_FROM?: string }),
       paused: async () => {
         const env = this.o.env as Env;
-        const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(await o.companyId()).first<{ user_id: string }>();
-        return !!owner && !!(await billingState(env, owner.user_id))?.paused;
+        // Who pays (payer-of.ts): normally the owner
+        const who = await payerOf(env, await o.companyId());
+        return !!who && (!!who.grace?.paused || !!(await billingState(env, who.userId))?.paused);
       },
+      payers: () => payersReady(this.o.env as Env),
       afterDraw: (userId, empty) => this.o.onWalletDraw?.(userId, empty)
     });
     this.mail = new CompanyAppMail({
@@ -2049,6 +2089,12 @@ export class CompanyApps {
     // D1 while it matters (from 80% of the included amount), and a new hold
     // as the cost nears the limit (wallet.ts)
     const walletOn = tier === "paid";
+    // Someone else pays from here on, or no longer (wallet.ts settle)
+    const included = () => this.usage.status(tier, now, raise, enforce).included;
+    const costOf = (m: string, inc: number) => this.usage.costOf(m, enforce, now, inc);
+    const settle = () => this.wallet.settle(month, now, included(), costOf);
+    if (this.wallet.payerDue(now)) await settle();
+    if (walletOn && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), this.usage.allowanceMode, costOf);
     let status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
     // Pricing v3: the account's free allowance first, in small draws
     if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
@@ -2057,7 +2103,15 @@ export class CompanyApps {
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
       status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
-      if (this.wallet.wants(status, now) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      if (this.wallet.wants(status, now)) {
+        let drew = await this.wallet.draw(status, now);
+        // Who pays changed unseen: first settled, then their draw
+        if (!drew && this.wallet.payerDue(now) && (await settle())) {
+          status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+          drew = this.wallet.wants(status, now) && (await this.wallet.draw(status, now));
+        }
+        if (drew) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      }
     }
     const unsure = this.unsureBudget(tier, status, now);
     const ceiling = unsure && this.pastUndecided(tier, status, now);
@@ -2074,6 +2128,7 @@ export class CompanyApps {
       // Storage that the budget can't pay to the month's end doesn't grow
       await this.guardStorage(tier, status, now, raise);
     }
+    if (walletOn && this.wallet.othersPay()) status = { ...status, othersPay: true };
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -2204,6 +2259,17 @@ export class CompanyApps {
   async walletChanged(): Promise<UsageStatus> {
     await this.wallet.refresh(monthOf(Date.now()), true);
     return this.usageStatus(true);
+  }
+
+  /** Who pays for the company changed (payer.ts): the card gate and the
+   *  free allowance are read again, the month goes on in the new payer's
+   *  name (wallet.ts settle), and the budget is decided again. */
+  async payerChanged(): Promise<UsageStatus> {
+    if (this.paidCache) this.paidCache.at = 0;
+    this.modeFact.at = 0;
+    this.planFact.at = 0;
+    this.wallet.askPayer();
+    return this.walletChanged();
   }
 
   /** The company is being deleted: every open month's wallet use booked
@@ -2524,6 +2590,7 @@ export class CompanyApps {
       // The company's own database (documents, trash, email, versions,
       // logs, analytics...) is storage too: billed like the apps' (app "")
       this.noteCompanyStorage();
+      this.wallet.askPayer();
       const st = await this.usageStatus(true);
       const now = Date.now();
       // Not decided (D1 failed): nothing of it goes to D1, again in a minute
@@ -2913,12 +2980,13 @@ export class CompanyApps {
       month: s.month,
       cost: usd(s.cost),
       ...(s.markup > 0 ? { markup: usd(s.markup) } : {}),
-      budget: usd(s.cap),
+      // (someone else in the team pays: their limit and what their wallet granted are theirs)
+      ...(s.othersPay ? {} : { budget: usd(s.cap) }),
       included: usd(s.included),
-      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) } } : {}),
-      used: `${Math.round(s.ratio * 100)}%`,
+      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), ...(s.othersPay ? {} : { cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) }) } } : {}),
+      ...(s.othersPay ? {} : { used: `${Math.round(s.ratio * 100)}%` }),
       reached: s.reached,
-      ...(s.stop ? { stoppedBy: STOP_WORDS[s.stop] } : {}),
+      ...(s.stop ? { stoppedBy: s.othersPay ? "what its payer covers is used: they know, and can fix it (members says who)" : STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
       apps: s.apps.slice(0, 20).map((a) => ({ app: usageAppLabel(a.app), cost: usd(a.usd) })),
       ...(companyDb ? { companyDatabase: `${(companyDb / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB, not billed yet` } : {}),
@@ -2932,7 +3000,7 @@ export class CompanyApps {
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         `Once a day OpenPolsia compares its count of the apps' Durable Objects with Cloudflare's own numbers for the complete days; ${cloudEnforced(this.o.env) ? "the cost is the higher of the two" : "the cost stays OpenPolsia's count"}. ` +
         (s.wallet
-          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all of the founder's companies together` : `${usd(s.included)} a month is included`}; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
+          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (members says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
           : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (wallet).`).trim(),
     };
@@ -3135,10 +3203,12 @@ export class CompanyApps {
   private async drawAllowanceFor(st: UsageStatus, month: string, now: number): Promise<boolean> {
     const db = this.o.env.DB as D1Database | undefined;
     if (!db || this.usage.allowanceEmpty(month)) return false;
-    if (!(st.cost > 0) || st.cost < st.included - ALLOWANCE.lowWater / 1e6) return false;
+    // (what nobody is charged for since the payer changed asks no allowance)
+    const covered = st.included + this.wallet.skipUsd(month);
+    if (!(st.cost > 0) || st.cost < covered - ALLOWANCE.lowWater / 1e6) return false;
     try {
-      const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - st.included) * 1e6) + ALLOWANCE.chunk);
-      const drew = await drawAllowance(db, await this.o.companyId(), month, want, now);
+      const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - covered) * 1e6) + ALLOWANCE.chunk);
+      const drew = await drawAllowance(db, await this.o.companyId(), month, want, now, await payersReady(this.o.env as Env));
       this.allowanceBroken = false;
       if (drew > 0) {
         this.usage.addAllowance(month, drew / 1e6);
@@ -4609,7 +4679,7 @@ export class CompanyApps {
    *  gateway limits, and a replaced or deleted secret (their dates are
    *  hashed in) or a new payment key starts a new sandbox. Also what the
    *  platform builds into it (sandboxShape). Synchronous; call after
-   *  stripe.ensureApp. */
+   *  stripe.ensureApp. app-stores.ts reads the runtime from its place. */
   private sandboxId(companyId: string, name: string, env: AppEnv, v: VersionRow, tier: Tier, script?: SandboxScript): string {
     // Each listed name's level and date (resolveSecrets; the owner's
     // account secrets as last read: accountSecrets() runs before this)
@@ -4889,7 +4959,7 @@ export class CompanyApps {
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(runs && origins !== null ? { copy: copyTag(origins) } : {}),
           ...(runs ? this.cpuOf(v) : {}),
-          ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes } } : {})
+          ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes, ...this.storesOf(v) } } : {})
         };
       }
       rec = { ...base, found: true, disabled: !!a.disabled_at, previewToken: a.preview_token, version };
@@ -5141,8 +5211,16 @@ export class CompanyApps {
       tier,
       ...this.cpuOf(v),
       classes: this.metaOf(v).classes,
+      ...this.storesOf(v),
       mode: this.objectsFull(tier) ? "full" : ""
     };
+  }
+
+  /** HostSpec.stores: the KV namespaces and D1 databases of its config. */
+  private storesOf(v: VersionRow): Pick<HostSpec, "stores"> {
+    const config = this.configOf(v);
+    const stores = { ...(config?.kv?.length ? { [KV_CLASS]: config.kv } : {}), ...(config?.d1?.length ? { [D1_CLASS]: config.d1 } : {}) };
+    return Object.keys(stores).length ? { stores } : {};
   }
 
   /** An AppHost asks for its spec when its alarm fires (the app's version
@@ -5939,7 +6017,7 @@ export class CompanyApps {
       const worker = loader.get(id, async () => {
         const code = await this.sandboxCode(name, env, v, companyId, script);
         const classes = this.metaOf(v).classes;
-        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, ...cpu, classes } : undefined;
+        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, ...cpu, classes, ...this.storesOf(v) } : undefined;
         const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script, cpu });
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
@@ -7064,7 +7142,7 @@ export class CompanyApps {
         loaderId,
         tier,
         ...this.cpuOf(v),
-        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, ...this.cpuOf(v), classes } } : {})
+        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, ...this.cpuOf(v), classes, ...this.storesOf(v) } } : {})
       }
     };
   }
@@ -7450,7 +7528,7 @@ export class CompanyApps {
         const bytes = res.headers.has(DB_BYTES_HEADER) && Number.isFinite(b) && b >= 0 ? b : null;
         // Its real size, recorded at once (the next objects' room counts it)
         if (bytes !== null) this.noteObjectSize(a.name, env, cls, target, bytes);
-        if (!j || j.ok !== true) return { error: j?.error ? String(j.error).replace(/^NO_MOVE: /, "").slice(0, 400) : `HTTP ${res.status} ${text.slice(0, 200)}`, ...(j?.kept ? { kept: true } : {}) };
+        if (!j || j.ok !== true) return { error: j?.error ? String(j.error).replace(/^NO_MOVE: /, "").slice(0, 400) : `HTTP ${res.status} ${text.slice(0, 200)}`, ...(j?.kept ? { kept: true } : {}), ...(j?.written ? { written: Number(j.written) } : {}) };
         return { answer: j, bytes };
       },
       done: async (target, alarm) => {

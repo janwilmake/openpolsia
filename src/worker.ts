@@ -2,11 +2,14 @@ import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
+import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
+import { payerOf, payersReady } from "./capabilities/payments/payer-of";
+import { handlePayerPage } from "./capabilities/payments/payer-routes";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
-import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView } from "./platform/pages/account-pages";
+import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -24,15 +27,14 @@ import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes"
 import {
   isPlatformHost,
   isServable,
-  getDomainByHostname,
   sweepDomains,
   targetOf,
 } from "./capabilities/domains/domains";
-import { parseAppHost, parseTrialAppHost, resolveAppHost, trialHostState, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
+import { parseAppHost, parseTrialAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback, type ResolveAppHost } from "./capabilities/hosting/app-auth";
-import { activeOwnDomains } from "./capabilities/hosting/app-address";
-import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
+import { hostFacts, trialHostState } from "./capabilities/hosting/host-lookup";
+import { seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
@@ -82,7 +84,7 @@ import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } f
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
-import { REMOVE_BUILDER_PATH, companyWithRole, roleOf } from "./platform/members";
+import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleDeleteUnlockLink, pruneDeleteUnlocks, UNLOCK_LINK_PATH } from "./platform/delete-unlock";
@@ -178,7 +180,8 @@ export type { Env } from "./platform/types";
  * (/mcp/approve/, stripe-approval-link.ts); and a wallet raise's confirm
  * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
  * button and form (/connect/, social-connect.ts); and the Subscribe
- * button of the billing page (/billing, mcp-account.ts); and the Keep
+ * button of the billing page (/billing, mcp-account.ts); and the page where
+ * someone in the team accepts to pay (/pay/, payer-routes.ts); and the Keep
  * button of an agent trial's claim link (/claim/, mcp-trial.ts); and the
  * Join and Take over buttons of an invite and a transfer (/invite/,
  * /transfer/, mcp-members.ts); and the Continue with Stripe button of a
@@ -194,7 +197,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -234,14 +237,12 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
 
   const label = siteLabel(hostname);
   if (label && label !== "www") {
-    const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
-      .bind(label)
-      .first<{ id: string; slug: string; brand?: string | null }>();
+    const { company, trial, own } = await hostFacts(env.DB, "slug", label);
     if (!company) return new Response("Company not found", { status: 404 });
     // An agent trial nobody claimed has no live website (mcp-trial.ts)
-    if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Company not found", { status: 404 });
+    if (trialHostState(trial, "production") !== "ok") return new Response("Company not found", { status: 404 });
     // The website on an active own domain: its only address (AppEdge.serve redirects)
-    const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
+    const ownHost = own[MAIN_APP]?.production;
     return {
       companyId: company.id,
       slug: company.slug,
@@ -257,7 +258,7 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
   // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname
   // is a company's own domain, or unknown
   if (!isPlatformHost(hostname, env)) {
-    const domain = await getDomainByHostname(env, hostname);
+    const { domain, company, trial, own } = await hostFacts(env.DB, "hostname", hostname.toLowerCase());
     // A bare domain (example.com) of a www address: visitors go on to www
     // (domain_alias, see domain-setup.ts)
     if (!domain || !isServable(domain)) {
@@ -269,26 +270,21 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
     if (!domain) {
       const c = await catchallTarget(env.DB, hostname);
       if (c) {
-        const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
-          .bind(c.companyId)
-          .first<{ id: string; slug: string; brand?: string | null }>();
-        if (!company || (await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
+        const { company, trial } = await hostFacts(env.DB, "id", c.companyId);
+        if (!company || trialHostState(trial, "production") !== "ok") return new Response("Not found", { status: 404 });
         return { companyId: company.id, slug: company.slug, app: c.app, env: c.env, via: "custom-domain", ...seoTarget(company, hostname, "", c.env, hostname) };
       }
     }
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
-    const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
-      .bind(domain.company_id)
-      .first<{ id: string; slug: string; brand?: string | null }>();
     if (!company) return new Response("Not found", { status: 404 });
     const t = targetOf(domain);
     // An agent trial nobody claimed has no own domain to serve (mcp-trial.ts)
-    if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
+    if (trialHostState(trial, "production") !== "ok") return new Response("Not found", { status: 404 });
     // The own domain is the app's canonical address itself; another address
     // of the same app (it serves it too, no redirect: a POST to an API host
     // keeps working) names the app's main address as canonical, once that
     // one is active; a preview domain: noindex
-    const main = domain.is_primary ? null : (await activeOwnDomains(env.DB, company.id))[t.app]?.[t.env];
+    const main = domain.is_primary ? null : own[t.app]?.[t.env];
     // x and www.x: a page load on the one that isn't main goes on to the
     // main one (AppEdge.serve, as from an openpolsia.app address: GET and
     // HEAD navigations, 301, never cached: the main one can flip); every
@@ -466,6 +462,8 @@ const worker = {
       // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)
       ctx.waitUntil(sendOnboardingReminders(env).then((r) => r.sent && console.log("stripe onboarding reminders sent", r.sent)).catch((e) => console.log("stripe onboarding reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
+      // Who pays for a company: arrangements that ended, cards that fail, the owner's days over (payer.ts)
+      ctx.waitUntil(payerSweep(env).then((r) => (r.ended || r.paused) && console.log("payers ended", r.ended, "paused", r.paused)).catch((e) => console.log("payer sweep failed", String(e).slice(0, 120))));
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
       // ... and payment links on a founder's own account that should be off (stripe-owner.ts)
@@ -521,6 +519,7 @@ const worker = {
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const began = Date.now();
     // --- A request from the catch-all's edge worker (edge-forward.ts): the
     // visitor's own request (host, IP) when its signature is valid now,
     // else 403. Any other request: untouched ---
@@ -593,7 +592,7 @@ const worker = {
     // apps with a database by the company DO (app-edge.ts) ---
     const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname), { request, waitUntil: (p) => ctx.waitUntil(p) });
     if (target instanceof Response) return target;
-    if (target) return appEdge.serve(request, env, ctx, target);
+    if (target) return appEdge.serve(request, env, ctx, target, began);
     // Any other name on openpolsia.app (a.b.openpolsia.app, ...): never
     // OpenPolsia's own pages, which live on openpolsia.com only
     if (onSitesDomain(hostname)) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -881,6 +880,9 @@ const worker = {
     // --- The founder's billing page: on to Stripe's portal, or the free
     // plan with Subscribe (signed in; mcp-account.ts) ---
     if (url.pathname === BILLING_PATH) return handleBillingPage(request, env, url, auth);
+    // ... and who pays for one company: someone in the team accepts it
+    // there, themselves (payer-routes.ts)
+    if (url.pathname.startsWith(PAYER_PATH)) return handlePayerPage(request, env, url, auth);
 
     // --- New terms: the dashboard's OK (terms-versions.ts). Signed in,
     // same-origin (isCrossSiteWrite above), only a version the founder was
@@ -978,7 +980,21 @@ const worker = {
                 .then(() => (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { secretsCard(userId: string): Promise<SecretsCardView> }).secretsCard(session.user.id))
                 .catch(() => null)
             : null;
-        return html(companyPageHTML({ ...page, company, secrets }));
+        // Who pays (payer-of.ts): the owner's Team card; someone in the team who may: the link
+        let team: TeamCardView | null = null;
+        let pay: "may" | "pays" | null = null;
+        if (await payersReady(env).catch(() => false)) {
+          const [who, may] = await Promise.all([payerOf(env, company.id), rightHolders(env.DB, company.id)]);
+          if (company.role === "owner") {
+            // (alone in the team: nothing to choose, unless the days after a payer run)
+            const people = await companyPeople(env.DB, company.id);
+            if (people.length > 1 || who?.grace) team = {
+              people: people.map((p) => ({ id: p.user_id, email: p.email, name: p.name, role: p.role, may: may.has(p.user_id), pays: p.user_id === who?.userId })),
+              grace: who?.grace ? { until: who.grace.endsAt, paused: who.grace.paused } : null
+            };
+          } else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
+        }
+        return html(companyPageHTML({ ...page, company, secrets, team, pay }));
       }
       const [companies, clients] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),

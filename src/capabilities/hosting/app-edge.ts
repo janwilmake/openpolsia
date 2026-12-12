@@ -127,7 +127,7 @@ import {
   withTrialGuard,
   trialInterstitial
 } from "./app-serve";
-import { APP_SESSION_COOKIE } from "./app-runtime";
+import { APP_SESSION_COOKIE, TIMING_HEADER } from "./app-runtime";
 import type { AppFrontProps } from "./app-front";
 import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
 import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
@@ -136,6 +136,8 @@ import { forwardedCountry } from "../domains/edge-forward";
 import { hostStub, withSpec } from "./app-host";
 import { nearOn } from "./app-copies";
 import { NearControl, regionOf, type NearFar } from "./app-region";
+import { Timing, tellsTime } from "./app-timing";
+import { noteVisit } from "./app-visits";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
 import { imageBytes } from "../files/images";
@@ -556,7 +558,7 @@ export class AppEdge {
 
   /** The version's sandbox (Worker Loader) answers. Its code is in hand
    *  before LOADER.get, so the callback can't fail (see the top). */
-  private async run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request): Promise<Response> {
+  private async run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request, timing?: Timing): Promise<Response> {
     // The company's monthly budget is reached: no app code runs
     if (rec.budget) return budgetReachedPage(rec.budget);
     const v = rec.version;
@@ -567,7 +569,7 @@ export class AppEdge {
     // A class App: its object "main" answers, on its AppHost (app-host.ts)
     if (v.database) {
       if (!host) throw new NotTheApp("This app's object isn't set up.");
-      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), tier: rec.tier, ...cpuPart(v), classes: host.classes, mode: rec.full ? "full" : "", open: true };
+      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), tier: rec.tier, ...cpuPart(v), classes: host.classes, ...(host.stores ? { stores: host.stores } : {}), mode: rec.full ? "full" : "", open: true };
       try {
         return await hostStub(env, spec, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(request, spec));
       } catch (e) {
@@ -603,11 +605,26 @@ export class AppEdge {
     } catch (e) {
       throw new NotTheApp(`The app's code couldn't be fetched: ${String((e as Error)?.message || e).slice(0, 200)}`);
     }
+    if (timing) {
+      timing.step("code", control instanceof NearControl ? control.from.code : undefined);
+      timing.ran = true;
+      // Only in preview: a wrapper that tells its times gives the app a new
+      // env per visit, and live apps may keep things by env or env.DB
+      timing.asked = appEnv === "preview" && tellsTime(base);
+      if (timing.asked) {
+        const headers = new Headers(request.headers);
+        headers.set(TIMING_HEADER, "1");
+        request = new Request(request, { headers });
+      }
+    }
     const reload = this.reloads.get(base);
     const id = reload ? `${base}:reload${reload.n}` : base;
     // Durable Object classes it exports: env.OBJECTS (their AppHosts)
-    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
-    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true, cpu: v }), v));
+    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, ...(host.stores ? { stores: host.stores } : {}), mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
+    const worker = env.LOADER.get(id, () => {
+      if (timing) timing.loaded = true;
+      return withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true, cpu: v }), v);
+    });
     const cpu = await runCpu(env, companyId, cpuPart(v));
     try {
       return await worker.getEntrypoint(null, { limits: appLimits(cpu) }).fetch(request);
@@ -703,8 +720,18 @@ export class AppEdge {
     return res;
   }
 
-  /** A visit to a company app (worker.ts, after the host was resolved). */
-  async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget): Promise<Response> {
+  /** A visit to a company app (worker.ts, after the host was resolved;
+   *  began: when the request came). How long it took is noted
+   *  (app-visits.ts). */
+  async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget, began = this.now()): Promise<Response> {
+    const timing = new Timing(() => this.now(), began);
+    timing.step("host");
+    const res = await this.answer(request, env, ctx, target, timing);
+    noteVisit(env, target, timing, request, res);
+    return res;
+  }
+
+  private async answer(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget, timing: Timing): Promise<Response> {
     // An openpolsia.app address whose live app has an active own domain:
     // that domain is its only address (app-address.ts)
     if (target.ownHost && target.env === "production" && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, "production", target.twin);
@@ -716,6 +743,8 @@ export class AppEdge {
       console.error("app edge: no record", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable(request);
     }
+    timing.step("record", control instanceof NearControl ? control.from.record : undefined);
+    if (rec.version) timing.version = rec.version;
     const url = new URL(request.url);
     const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token, noindex: target.noindex });
     if ("response" in gate) return gate.response;
@@ -755,7 +784,7 @@ export class AppEdge {
           file: (v, path) => this.file(control, target.companyId, v, path),
           image: (v, path) => this.image(control, target.companyId, v, path),
           run: async (req) => {
-            if (!cached) return this.run(env, ctx, control, target, rec, req);
+            if (!cached) return this.run(env, ctx, control, target, rec, req, timing);
             front = true;
             const res = await this.viaFront(cached, rec, req);
             crashed = res.headers.has(FRONT_CRASHED);
@@ -779,6 +808,9 @@ export class AppEdge {
       return unavailable(request);
     }
     let response = adjustHeaders(out.response, noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    if (timing.asked) timing.sandbox(out.response.headers.get(TIMING_HEADER));
+    // A preview's answer says where its time went (app-timing.ts)
+    if (target.env === "preview" && response.status !== 101) response.headers.append("Server-Timing", timing.header());
     // Another address of a live app (the other brand's host, a request not
     // sent on to the own domain): which one counts
     if (target.env === "production" && !noindex) response = withCanonical(response, target.canonical, url);

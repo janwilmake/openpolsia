@@ -926,6 +926,59 @@ await test("review 6: before the object here is emptied, its state says so (the 
   assert.equal(r.cursor, "0.run123456", "a cursor to go on from");
 });
 
+await test("usage: an import counts the rows the database says it wrote, also of a phase that failed or was removed again for its size; a runtime before r32 tells rows and keys", async () => {
+  const run = async (answers: Record<string, any>, bytes = 1) => {
+    const wrote: number[] = [];
+    const port: any = {
+      objectMax: 1000,
+      remote: async (b: any) =>
+        b.op === "digest"
+          ? { ok: true, digest: "d" }
+          : !b.cursor
+            ? { ok: true, schema: { tables: [{ name: "t", sql: "CREATE TABLE t (id TEXT PRIMARY KEY)", cols: ["id"], rowid: false, rows: 2, bytes: 10 }], others: [{ type: "index", name: "i", sql: "CREATE INDEX i ON t (id)" }], seq: [] }, cursor: { p: 1 } }
+            : { ok: true, rows: [{ table: "t", cols: ["id"], rowid: false, rows: [["a"], ["b"]] }], kv: [["k", 1]], cursor: null },
+      local: async (_t: string, b: any) => {
+        const a = answers[b.phase] || {};
+        return a.error ? a : { answer: { ok: true, tables: { t: { rows: 2 } }, ...a }, bytes: b.phase === "rows" ? bytes : 1 };
+      },
+      done: async () => null,
+      room: () => null,
+      state: () => ({ state: null, lastDigest: null, lastTarget: null }),
+      save: () => {},
+      wrote: (n: number) => n && wrote.push(n)
+    };
+    const r = await importObjects({ refs: [{ name: "o" }], onlyChanged: false, port, newRun: () => "run123456" });
+    return [wrote, r.failed.length];
+  };
+  assert.deepEqual(await run({ tables: { written: 3 }, rows: { rows: 2, written: 4 }, kv: { keys: 1, written: 1 }, finish: { written: 3 } }), [[3, 4, 1, 3, 3], 0]);
+  assert.deepEqual(await run({ rows: { error: "UNIQUE", written: 200 } }), [[200], 1], "failed");
+  assert.deepEqual(await run({ rows: { rows: 2, written: 4 } }, 5000), [[4], 1], "too large: removed again");
+  assert.deepEqual(await run({ rows: { rows: 2 }, kv: { keys: 1 } }), [[2, 1], 0], "an older runtime");
+});
+
+await test("usage: the rows a failed phase wrote reach the app's usage", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const st = w.rooms.byName("bad").storage;
+    st.sql.exec("CREATE TABLE t (n INTEGER CHECK (n < 5))");
+    st.sql.exec("PRAGMA ignore_check_constraints = ON");
+    for (const n of [1, 2, 3, 9]) st.sql.exec("INSERT INTO t VALUES (?)", n);
+    const u = (t.c.apps as any).usage;
+    const orig = u.add.bind(u);
+    const written: number[] = [];
+    u.add = (a: string, x: any) => (x.rows_written && written.push(x.rows_written), orig(a, x));
+    const r: any = await t.c.apps.importAppData({ ...base, objects: ["bad"] });
+    assert.match(r.failed?.[0]?.error || "", /CHECK/);
+    // The table, then three rows before the one that failed
+    assert.deepEqual(written.slice(0, 2), [3, 3], JSON.stringify(written));
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
 await test("review 7: a token goes to one host only (the one it was made for), and only a token of this company is used", async () => {
   const t = await deployed();
   const w = oldWorker();

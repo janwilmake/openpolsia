@@ -11,6 +11,12 @@ import { COPY_LIMITS, codeId, nearCode, nearOn, writeCode } from "../src/capabil
 import { AppRegion, REGION_LIMITS, TOLD_LATE, regionOf } from "../src/capabilities/hosting/app-region";
 import { saveSecret } from "../src/platform/secrets";
 import { CompanyApps } from "../src/capabilities/hosting/apps";
+import { AppObjects } from "../src/capabilities/hosting/app-host";
+import { Timing } from "../src/capabilities/hosting/app-timing";
+import { biggestStep, VISIT_NUMBERS } from "../src/capabilities/hosting/app-visits";
+import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
+// @ts-ignore (a plain script)
+import { lines, queries } from "./speed.mjs";
 import { edgeControlOf, fakeCompany, fakeLoader } from "./app-fakes";
 
 let passed = 0;
@@ -146,7 +152,7 @@ function setup(o: { near?: string } = {}) {
   env.APP_NEAR = o.near ?? "c1";
   env.FILES = {};
   const loaders: ReturnType<typeof fakeLoader>[] = [];
-  const ctx: any = { waitUntil: hold, exports: { AppGateway: (x: any) => ({ gateway: x.props }), AppFiles: (x: any) => ({ files: x.props }) } };
+  const ctx: any = { waitUntil: hold, exports: { AppGateway: (x: any) => ({ gateway: x.props }), AppFiles: (x: any) => ({ files: x.props }), AppObjects: (x: any) => Object.assign(new (AppObjects as any)(), { ctx: { props: x.props }, env }) } };
   const settle = async () => {
     while (pending.length) await Promise.all(pending.splice(0));
   };
@@ -155,10 +161,10 @@ function setup(o: { near?: string } = {}) {
     const edge = new AppEdge({ limits: { flushMs: 1 } });
     const l = fakeLoader();
     loaders.push(l);
-    const visit = (app: string, path = "/", init?: RequestInit) => {
+    const visit = (app: string, path = "/", init?: RequestInit, token?: string) => {
       const req = new Request(`https://${app}--acme.openpolsia.app${path}`, init);
       Object.defineProperty(req, "cf", { value: PLACES[place] });
-      return edge.serve(req, { ...env, LOADER: l.loader }, ctx, { companyId: "c1", slug: "acme", app, env: "production", via: "app-host" });
+      return edge.serve(req, { ...env, LOADER: l.loader }, ctx, { companyId: "c1", slug: "acme", app, env: token ? "preview" : "production", token, via: "app-host" });
     };
     return { edge, visit, text: async (app: string, path = "/", init?: RequestInit) => (await visit(app, path, init)).text() };
   };
@@ -772,6 +778,176 @@ await test("changes, visits, lost answers, late pushes and restarts in any order
     Object.assign(REGION_LIMITS, limits);
     quiet.mock.restore();
   }
+});
+
+await test("Server-Timing: the parts and their sums; what isn't a number isn't passed on", () => {
+  let now = 1_000;
+  const t = new Timing(() => now);
+  now += 12;
+  t.step("record", "region");
+  now += 80;
+  t.step("code", "copy");
+  now += 900;
+  t.sandbox([1_092 + 300, 590, 3, 420, 400, 390, 340, 20, 110, 205, 1].join(","));
+  assert.equal(
+    t.header(),
+    'record;dur=12;desc="region", code;dur=80;desc="copy", load;dur=300, app;dur=590, objects;dur=420;desc="3 calls", first;dur=400, first-isolate;dur=10, first-wake;dur=50, first-lease;dur=20, first-code;dur=110, first-run;dur=205;desc="started", total;dur=992'
+  );
+  for (const bad of [null, "", "1,2,secret", '1;desc="x"', Array(12).fill(1).join(",")]) {
+    const u = new Timing(() => 0);
+    u.sandbox(bad);
+    assert.equal(u.header(), "total;dur=0");
+  }
+  return Promise.resolve();
+});
+
+await test("a preview's answer says where its time went, a live one never; the same calls, the app sees nothing of it, requests at once don't mix", () =>
+  run({}, async (t) => {
+    const APP = `export default { async fetch(r, env) {
+      const url = new URL(r.url);
+      const own = { "Server-Timing": "mine;dur=1", "x-openpolsia-timing": "1,2,3" };
+      if (url.pathname === "/none") return Response.json([...r.headers.keys()], { headers: own });
+      if (url.pathname === "/fails") return new Response(await env.STORE.put("", "x").then(() => "put", (e) => "threw " + e.message));
+      await env.STORE.put("k", await r.text() || "v");
+      return new Response(await env.STORE.get("k"));
+    } };`;
+    await t.deploy("api", { "index.js": APP, "openpolsia.json": '{"kv":["STORE"]}' });
+    const token = (t.c.sql.exec("SELECT preview_token FROM app WHERE name = 'api'")[0] as any).preview_token;
+    await t.settle();
+    const parts = (res: Response) => (res.headers.get("server-timing") || "").replace(/;dur=\d+/g, "");
+    const nl = t.isolate("NL");
+    const first = await nl.visit("api", "/", undefined, token);
+    assert.equal(await first.text(), "v");
+    const calls = ', load, app, objects;desc="2 calls", first, first-isolate, first-wake, first-lease, first-code, first-run';
+    assert.equal(parts(first), `host, record;desc="company", code;desc="copy"${calls};desc="started", total`);
+    await t.settle();
+    const cold = await t.isolate("NL").visit("api", "/", undefined, token);
+    assert.equal(parts(cold), `host, record;desc="region", code;desc="copy"${calls}, total`);
+    assert.equal(parts(await nl.visit("api", "/", undefined, token)), `host, record, code${calls}, total`);
+    // The app's own stays; neither header of ours reaches it or the visitor
+    const none = await nl.visit("api", "/none", { headers: { "x-openpolsia-timing": "1" } }, token);
+    assert.equal(parts(none), "mine, host, record, code, load, app, total");
+    assert.ok(!none.headers.has("x-openpolsia-timing"));
+    assert.ok(!(await none.text()).includes("openpolsia"));
+    // At once: each has its own calls
+    const both = await Promise.all(["/none", "/", "/none"].map((path) => nl.visit("api", path, undefined, token)));
+    assert.deepEqual(both.map((res) => /objects/.test(parts(res))), [false, true, false]);
+    // A failed call is the app's to catch, as without it
+    const live = t.isolate("NL");
+    const said = await live.visit("api", "/fails");
+    const fails = await nl.visit("api", "/fails", undefined, token);
+    const text = await fails.text();
+    assert.match(text, /^threw /);
+    assert.equal(text, await said.text());
+    assert.equal(said.headers.get("server-timing"), null);
+    assert.equal((await live.visit("api", "/", { headers: { "x-openpolsia-timing": "1" } })).headers.get("server-timing"), null);
+    const liveNone = await live.visit("api", "/none");
+    assert.deepEqual([liveNone.headers.get("server-timing"), liveNone.headers.has("x-openpolsia-timing")], ["mine;dur=1", false]);
+    // A version on a runtime from before: what the edge knows
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r31'");
+    t.c.apps.recordsChanged();
+    await t.settle();
+    const old = await t.isolate("NL").visit("api", "/", undefined, token);
+    assert.equal(await old.text(), "v");
+    assert.match(parts(old), /^host, record;desc="region", code;desc="\w+", total$/);
+    // A wrong token: no app, no header
+    const wrong = await nl.visit("api", "/", undefined, "wrongtoken12");
+    assert.deepEqual([wrong.status, wrong.headers.get("server-timing")], [404, null]);
+  }));
+
+await test("each visit is one data point: numbers, fixed words, the company, the app and versions; nothing of the visitor", () =>
+  run({}, async (t) => {
+    const APP = `export default { async fetch(r, env) {
+      const { pathname } = new URL(r.url);
+      if (pathname === "/json") return Response.json([...r.headers.keys()]);
+      if (pathname === "/crash") throw new Error("secret words");
+      if (pathname === "/env") return new Response(Object.keys(env).join());
+      if (pathname === "/same") {
+        const same = globalThis.lastStore === env.STORE;
+        globalThis.lastStore = env.STORE;
+        return new Response(String(same));
+      }
+      await env.STORE.put("k", "v");
+      return new Response("<p>hi", { headers: { "content-type": "text/html" } });
+    } };`;
+    await t.deploy("api", { "index.js": APP, "openpolsia.json": '{"kv":["STORE"]}' });
+    await t.deploy("web", { "index.html": "<p>site" });
+    await t.settle();
+    const points: any[] = [];
+    Object.assign(t.env, { APP_VISITS: { writeDataPoint: (p: any) => void points.push(p) }, RELEASE: { id: "release-1" } });
+    const nl = t.isolate("NL");
+    const visit = async (app: string, path: string) => {
+      const res = await nl.visit(app, path, { headers: { "user-agent": "someone", cookie: "a=private" } });
+      const text = await res.text();
+      assert.equal(points.length, 1);
+      return { text, res, ...(points.pop() as { indexes: string[]; blobs: string[]; doubles: number[] }) };
+    };
+    const first = await visit("api", "/who?email=x@example.com");
+    assert.equal(first.res.headers.get("server-timing"), null);
+    assert.deepEqual(first.indexes, ["c1"]);
+    assert.deepEqual(first.blobs.toSpliced(7, 1).toSpliced(4, 1), ["api", "production", "page", "cold", "", RUNTIME_VERSION, "release-1"]);
+    assert.equal([...t.c.sql.exec("SELECT 1 FROM app_version WHERE id = ?", first.blobs[7])].length, 1);
+    assert.equal(first.doubles.length, VISIT_NUMBERS.length);
+    assert.ok(first.doubles.every((n) => Number.isInteger(n) && n >= 0));
+    assert.ok(!/who|example|someone|private/.test(JSON.stringify(first.blobs)));
+    const json = await visit("api", "/json");
+    assert.deepEqual([json.blobs[2], json.blobs[3]], ["api", "warm"]);
+    assert.ok(!json.text.includes("openpolsia"));
+    const crash = await visit("api", "/crash");
+    assert.equal(crash.blobs[2], "error");
+    assert.ok(!JSON.stringify(crash.blobs).includes("secret"));
+    // An app can't reach the dataset
+    assert.ok(!/VISITS|RELEASE/.test((await visit("api", "/env")).text));
+    // A live app may keep things by its bindings: they're the same next visit
+    await visit("api", "/same");
+    assert.equal((await visit("api", "/same")).text, "true");
+    const site = await visit("web", "/");
+    assert.deepEqual([site.blobs[0], site.blobs[2], site.blobs[3]], ["web", "page", ""]);
+    assert.equal((await visit("web", "/nothing.png")).blobs[2], "missing");
+    // A runtime from before doesn't get the header
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r31'");
+    t.c.apps.recordsChanged();
+    await t.settle();
+    const old = await t.isolate("NL").visit("api", "/json");
+    assert.ok(!(await old.text()).includes("openpolsia"));
+    assert.deepEqual([points[0].blobs[3], points[0].blobs[6]], ["cold", "r31"]);
+    // Analytics Engine failing is no visitor's problem
+    const quiet = mock.method(console, "error", () => {});
+    t.env.APP_VISITS = { writeDataPoint: () => { throw new Error("no"); } };
+    assert.equal((await nl.visit("web", "/")).status, 200);
+    assert.equal(quiet.mock.callCount(), 1);
+    quiet.mock.restore();
+  }));
+
+await test("the biggest step of a visit, of steps that don't overlap", () => {
+  const of = (record: number, header: number[], total: number) => {
+    let now = 0;
+    const t = new Timing(() => now);
+    now = record;
+    t.step("record");
+    t.step("code");
+    t.sandbox(header.join(","));
+    now = total;
+    return biggestStep(t);
+  };
+  // at, app, calls, ms, first, host, own, lease, code, run, started
+  assert.equal(of(400, [450, 100, 0, 0], 560), "record");
+  assert.equal(of(10, [310, 100, 0, 0], 420), "load");
+  assert.equal(of(10, [60, 900, 1, 850, 850, 840, 740, 0, 700, 40, 1], 970), "first-code");
+  assert.equal(of(10, [60, 900, 1, 850, 850, 840, 140, 0, 100, 40, 1], 970), "first-wake");
+  assert.equal(of(10, [60, 900, 5, 850, 50, 40, 30, 0, 10, 20], 970), "later-calls");
+  assert.equal(of(10, [60, 900, 0, 0], 970), "app");
+  assert.equal(of(10, [60, 20, 0, 0], 970), "other");
+  return Promise.resolve();
+});
+
+await test("speed.mjs: now next to before, and only names in its questions", () => {
+  const row = { half: "now", visits: "200", slow: "3", p50: 80.4, p90: 300, p99: 1200, ran: "100", cold: "20", cold50: 400 };
+  const steps = [{ half: "now", step: "load", ms: 9 }, { half: "now", step: "app", ms: 3 }];
+  assert.deepEqual(lines([row, { ...row, half: "was", visits: "50", slow: "0" }], steps, () => "all"), [["all", "200", "1.5%", "80/300/1200", "20.0%", "400", "load", "50", "0.0%", "80/300/1200"]]);
+  assert.deepEqual(lines([{ ...row, ran: "0", cold: "0" }], [], () => "all")[0].slice(4), ["-", "-", "-", "-", "-", "-"]);
+  for (const q of queries({ app: "blob1" }, { hours: 24, env: "preview", app: "a' OR '1" })) assert.ok(q.includes("blob2 = 'preview'") && q.includes("blob1 = 'aOR1'"));
+  return Promise.resolve();
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

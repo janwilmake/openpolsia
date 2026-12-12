@@ -35,7 +35,9 @@
 // in app-runtime.ts makes env.OBJECTS of it). A running facet keeps the
 // class it started with, so a new sandbox id (a deploy, a replaced secret,
 // a plan change) restarts it; while an app script runs, other requests use
-// the script's sandbox (the same app code plus the script).
+// the script's sandbox (the same app code plus the script). KV namespaces
+// and D1 databases run in a small sandbox without the app (app-stores.ts):
+// no code to fetch, and a deploy doesn't restart them.
 //
 // What a facet can do was checked on Cloudflare (prototypes/facet-check):
 // memory, blockConcurrencyWhile, the key-value API next to SQL, RPC methods
@@ -87,8 +89,9 @@ import {
   type SandboxCode,
   type SandboxExports
 } from "./app-serve";
-import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS } from "./app-runtime";
+import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS, KV_CLASS, D1_CLASS } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
+import { storeSandbox } from "./app-stores";
 import { codeId, nearCode, nearOn, type BuiltCode } from "./app-copies";
 import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
 
@@ -218,7 +221,7 @@ export function hostStub(env: Pick<Env, "APP_HOST">, spec: Pick<HostSpec, "compa
 export interface AppHostStub {
   fetch(request: Request): Promise<Response>;
   op(spec: HostSpec, request: Request, opts?: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response>;
-  call(spec: HostSpec, method: string, args: unknown[]): Promise<unknown>;
+  call(spec: HostSpec, method: string, args: unknown[], timed?: boolean): Promise<unknown>;
   alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null>;
   abortApp(reason: string): Promise<void>;
   destroy(incarnation: string): Promise<boolean>;
@@ -365,6 +368,8 @@ export class AppHost extends DurableObject<Env> {
    *  only while enough are free) */
   private leaseUntil = 0;
   private leasesFree: number | null = null;
+  /** The company DO's last answer about a place was no */
+  private leaseRefused = false;
   /** How long a refused alarm waits */
   private leaseRetryMs = 60_000;
   private leasing: Promise<string | null> | null = null;
@@ -488,19 +493,25 @@ export class AppHost extends DurableObject<Env> {
   }
 
   /** A method of the object called through env.OBJECTS (RPC): its value, or
-   *  its error thrown again. */
-  async call(spec: HostSpec, method: string, args: unknown[]): Promise<unknown> {
+   *  its error thrown again. timed (a preview, app-timing.ts): {value,
+   *  parts}, what it waited for in ms. */
+  async call(spec: HostSpec, method: string, args: unknown[], timed = false): Promise<unknown> {
+    const began = Date.now();
     const s = checkSpec(spec);
     if (!s) throw new Error("Bad call to an app object.");
     if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
     if (this.budgetReached()) throw new Error("This app's monthly budget is reached: try again next month.");
     const refused = await this.lease(s);
     if (refused) throw new Error(refused);
+    const leased = Date.now();
     if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
     this.inFlight++;
     this.begin(s);
     try {
+      const before = this.startedFrom;
       const facet = await this.start({ ...s, internal: false }, {});
+      const ready = Date.now();
+      const starts = this.startedFrom !== before;
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
       const stopped: CapturedLog[] = [];
@@ -511,12 +522,13 @@ export class AppHost extends DurableObject<Env> {
         out = { error: String(stop?.message || stop).slice(0, 3000) };
         if (stop !== e) stopped.push(stopLine(s, `call ${method}`, stop));
       }
+      const ran = Date.now();
       this.count(s, usageOfAnswer(out?.usage));
       await this.spent(s, out);
       this.queueLines(s, [...linesOf(out?.logs, `call ${method}`), ...stopped], out?.error ? `call ${method}: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
       if (out?.error) throw new Error(String(out.error));
-      return out?.value;
+      return timed ? { value: out?.value, parts: [Date.now() - began, leased - began, ready - leased, ran - ready, starts ? 1 : 0] } : out?.value;
     } finally {
       this.inFlight--;
       this.end();
@@ -748,27 +760,32 @@ export class AppHost extends DurableObject<Env> {
     return p;
   }
 
-  /** The facet, started from the spec's sandbox (or a Response why not). */
+  /** The facet, started from the spec's sandbox, or its stores' (or a
+   *  Response why not). */
   private async start(spec: HostSpec, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<any> {
     const refused = await this.identity(spec);
     if (refused) return refused;
     if (!this.bindings.LOADER) return new Response("Worker apps aren't available here (no LOADER binding).", { status: 503 });
     const facets = this.host.facets;
     if (!facets) return new Response("App objects need Durable Object facets.", { status: 503 });
+    // A KV namespace or D1 database: without the app's code
+    const store = opts.code || opts.bare || opts.script ? null : storeSandbox(spec);
+    const loaderId = store ? store.id : spec.loaderId;
     let code: SandboxCode;
     try {
-      code = opts.code || (await this.code(spec));
+      code = opts.code || store?.code || (await this.code(spec));
     } catch (e) {
       console.error("app host: no code", spec.app, String(e).slice(0, 200));
       return page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
     }
-    const bindings = sandboxBindings(this.host.exports, !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier }, objectsProps(spec));
-    const worker: AppWorker = this.bindings.LOADER.get(spec.loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }, spec) : withBindings(code, bindings, spec)));
+    const own = sandboxBindings(this.host.exports, !store && !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier }, objectsProps(spec));
+    const bindings = store ? { files: own.files, gateway: null } : own;
+    const worker: AppWorker = this.bindings.LOADER.get(loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }, spec) : withBindings(code, bindings, spec)));
     // A running facet keeps the class (and env) it started with: restart it
     // when the sandbox changed. While a script runs, other requests use its
     // sandbox, so they don't restart the facet under it.
     const busyScript = opts.script ? null : this.scriptRun;
-    const useId = busyScript ? busyScript.id : spec.loaderId;
+    const useId = busyScript ? busyScript.id : loaderId;
     const useWorker = busyScript ? busyScript.worker : worker;
     if (this.startedFrom !== null && this.startedFrom !== useId) {
       try {
@@ -952,17 +969,34 @@ export class AppHost extends DurableObject<Env> {
   /** A place among the company's busy objects (the company DO counts them,
    *  outside the sandbox): kept a few seconds and renewed while this object
    *  is used. The refusal's text, or null. When the company DO can't be
-   *  asked, the object goes on (the budget still counts it). */
+   *  asked, the object goes on (the budget still counts it).
+   *  Only who has to waits for the company DO (it can be far or busy): not
+   *  a renewal while the place is still held, and not an object the app's
+   *  config names (boundedObject). Those go on and ask meanwhile; after a
+   *  no, calls wait for its answer again until it is yes. An alarm without
+   *  a place always waits. */
   private lease(spec: HostSpec, alarm = false): Promise<string | null> {
-    if (Date.now() < this.leaseUntil - HOST_LIMITS.leaseRenewMs) return Promise.resolve(null);
+    const left = this.leaseUntil - Date.now();
+    if (left > HOST_LIMITS.leaseRenewMs) return Promise.resolve(null);
+    if (left > 0 || (!alarm && !this.leaseRefused && boundedObject(spec))) {
+      // (not as an alarm: a no here takes no turn)
+      this.waitUntil(this.askLease(spec, false));
+      return Promise.resolve(null);
+    }
+    return this.askLease(spec, alarm);
+  }
+  private askLease(spec: HostSpec, alarm: boolean): Promise<string | null> {
     if (!this.leasing) {
       this.leasing = this.control(spec.companyId)
         .appObjectLease(spec.app, spec.env, spec.cls, spec.name, alarm)
         .then((r) => {
           if ("error" in r) {
             this.leaseRetryMs = Math.max(60_000, Number(r.retryMs) || 0);
+            this.leaseRefused = true;
+            this.leaseUntil = 0;
             return r.error;
           }
+          this.leaseRefused = false;
           this.leaseUntil = Date.now() + r.ms;
           this.leasesFree = typeof r.free === "number" ? r.free : null;
           return null;
@@ -1045,6 +1079,16 @@ export class AppHost extends DurableObject<Env> {
   }
 }
 
+/** An object there is one of per environment because the app's config names
+ *  it (a KV namespace, a D1 database) or its class is App: at most 41 per
+ *  environment. Other classes have as many objects as the app names, and
+ *  app code can name any of them, also of the KV and D1 classes (a KV
+ *  namespace by a D1 database's name too). */
+function boundedObject(spec: HostSpec): boolean {
+  if (spec.cls === MAIN_CLASS) return spec.name === MAIN_OBJECT;
+  return (spec.cls === KV_CLASS || spec.cls === D1_CLASS) && !!spec.stores?.[spec.cls]?.includes(spec.name);
+}
+
 /** The lines the wrapper sent with a call or an alarm, tagged. */
 function linesOf(raw: unknown, tag: string): CapturedLog[] {
   if (typeof raw !== "string" || !raw) return [];
@@ -1085,6 +1129,16 @@ export class AppObjects extends WorkerEntrypoint<Env, ObjectsProps> {
   async call(cls: string, name: string, method: string, args: unknown[]): Promise<unknown> {
     const spec = this.target(cls, name);
     return hostStub(this.env, spec, cls, name).call(spec, String(method), Array.isArray(args) ? args : []);
+  }
+  /** ... for a preview's request that says where its time went (runtime r33
+   *  on, app-timing.ts): the same call, and the parts of its wait. */
+  async callTimed(cls: string, name: string, method: string, args: unknown[]): Promise<{ value: unknown; parts: number[] }> {
+    const spec = this.target(cls, name);
+    const began = Date.now();
+    const r = (await hostStub(this.env, spec, cls, name).call(spec, String(method), Array.isArray(args) ? args : [], true)) as { value: unknown; parts: number[] } | null;
+    // While a release rolls out, the host can still be the one before: the value itself
+    if (!Array.isArray(r?.parts)) return { value: r, parts: [] };
+    return { value: r.value, parts: [Date.now() - began, ...r.parts] };
   }
   /** What an object's WebSocket handlers used (the wrapper sends it every
    *  100 messages or 10 seconds: there is no answer to carry it), to the

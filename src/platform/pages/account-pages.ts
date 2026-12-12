@@ -514,7 +514,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null}): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -530,7 +530,9 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     admin ? `<a href="${domainPagePath(c.id, "site")}">Own domain</a>` : "",
     c.role === "owner" ? `<a href="${companyPath(c.id)}/domains">Domains bought here</a>` : "",
     // Its money on /billing (the owner pays: billing-cycle.ts)
-    c.role === "owner" ? `<a href="/billing?company=${encodeURIComponent(c.slug)}">Billing</a>` : ""
+    c.role === "owner" ? `<a href="/billing?company=${encodeURIComponent(c.slug)}">Billing</a>` : "",
+    // Someone in the team who may pay for it, or does (/pay: payer-routes.ts)
+    i.pay ? `<a href="/pay/${encodeURIComponent(c.id)}">${i.pay === "pays" ? "You pay for it" : "Pay for it"}</a>` : ""
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
@@ -544,10 +546,34 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${
+  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : ""] });
+}
+
+/** The Team card (the owner's, only where someone else may pay:
+ *  payer-of.ts payersReady): who pays, one button per person. */
+export interface TeamCardView {
+  people: { id: string; email: string; name: string | null; role: string; may: boolean; pays: boolean }[];
+  /** A payer ended: the day the owner's wallet stops paying; paused: over */
+  grace: { until: string; paused: boolean } | null;
+}
+function teamCard(companyId: string, t: TeamCardView): string {
+  const form = (op: string, user: string, text: string, cls = "sec sm") =>
+    `<form method="post" action="/pay/${encodeURIComponent(companyId)}"><input type="hidden" name="op" value="${op}">${user ? `<input type="hidden" name="user" value="${escapeHtml(user)}">` : ""}<button type="submit" class="${cls}">${text}</button></form>`;
+  const other = t.people.some((p) => p.pays && p.role !== "owner");
+  const row = (p: TeamCardView["people"][number]) => {
+    const pays = p.pays && !t.grace?.paused ? `<span class="pill">Pays</span>` : "";
+    const act = p.role === "owner" ? (other || t.grace ? form("own", "", "I'll pay", t.grace ? "sm" : "sec sm") : "") : p.may ? `${p.pays ? "" : "· may pay"}${form("take", p.id, "Take back")}` : form("give", p.id, "Let them pay");
+    return `<li><span class="name">${escapeHtml(p.email)}</span><span class="end">${escapeHtml(p.role)} ${pays}${act}</span></li>`;
+  };
+  const note = t.grace
+    ? `<p class="hint">${t.grace.paused ? "Nobody pays: its apps are paused." : `On your wallet until ${escapeHtml(t.grace.until.slice(0, 10))}, then its apps pause.`}</p>`
+    : other
+      ? `<p class="hint">They pay what its apps use. Its domains, phone and ads stay yours.</p>`
+      : `<p class="hint">Someone you let pay accepts it themselves, with their own card. Until then you pay.</p>`;
+  return `<div class="card" id="team"><h2>Team</h2><ul class="rows">${t.people.map(row).join("")}</ul>${note}</div>`;
 }
 
 function agentRows(grants: GrantListItem[]): string {

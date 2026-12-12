@@ -24,6 +24,8 @@ import { MICROS } from "./wallet";
 import { ZERO_DECIMAL } from "./money";
 
 export interface FinCompany {
+  /** Someone in the team pays for its use (payer.ts): their email */
+  paidBy?: string;
   id: string;
   slug: string;
   name: string;
@@ -81,6 +83,8 @@ export interface Finances {
   alerts: { companyId: string | null; text: string }[];
   /** One company: its ad balance (USD micros), when it has one */
   adBalanceMicros?: number | null;
+  /** Others' companies they pay for (payer.ts): named, and no more */
+  paidFor?: FinCompany[];
 }
 
 export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone", domain: "Domains" };
@@ -121,7 +125,7 @@ export async function ownedCompanies(db: D1Database, userId: string): Promise<Fi
 export const ownedCompany = (companies: FinCompany[], key: string | null): FinCompany | null => (key ? companies.find((c) => c.slug === key || c.id === key) ?? null : null);
 
 /** Everything /billing shows of the founder's money; `company` filters to one of theirs. */
-export async function financesOf(db: D1Database, userId: string, o: { companies?: FinCompany[]; company?: FinCompany | null; now?: number; payments?: number; months?: number } = {}): Promise<Finances> {
+export async function financesOf(db: D1Database, userId: string, o: { companies?: FinCompany[]; company?: FinCompany | null; now?: number; payments?: number; months?: number; paidFor?: FinCompany[] } = {}): Promise<Finances> {
   const now = o.now ?? Date.now();
   const companies = o.companies ?? (await ownedCompanies(db, userId));
   const company = o.company ?? null;
@@ -220,6 +224,7 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
     uses,
     sales,
     alerts,
+    ...(o.paidFor?.length && !only ? { paidFor: o.paidFor } : {}),
     ...(only ? { adBalanceMicros: ads && Number(ads.n) > 0 ? Number(ads.micros) || 0 : null } : {})
   };
 }
@@ -379,8 +384,8 @@ const csvCell = (v: string) => {
 const decimals = (amount: number, currency: string) => (ZERO_DECIMAL.includes(currency.toLowerCase()) ? String(amount) : (amount / 100).toFixed(2));
 
 /** The history as CSV for the accountant: payments, then wallet use per month. */
-export function financesCsv(f: { companies: FinCompany[]; payments: Payment[]; uses: WalletUse[] }): string {
-  const name = (id: string | null) => (id === null ? "" : f.companies.find((c) => c.id === id)?.name ?? "Other");
+export function financesCsv(f: { companies: FinCompany[]; payments: Payment[]; uses: WalletUse[]; paidFor?: FinCompany[] }): string {
+  const name = (id: string | null) => (id === null ? "" : [...f.companies, ...(f.paidFor ?? [])].find((c) => c.id === id)?.name ?? "Other");
   const rows = [["date", "company", "type", "item", "amount", "currency"]];
   for (const p of f.payments) rows.push([p.at.slice(0, 10), name(p.companyId), "payment", p.what, decimals(p.amount, p.currency), p.currency.toUpperCase()]);
   for (const u of f.uses) rows.push([u.month, u.companyId === null ? "Other" : name(u.companyId), "wallet use", USE_KINDS[u.kind] || u.kind, (u.usdMicros / MICROS).toFixed(4), "USD"]);

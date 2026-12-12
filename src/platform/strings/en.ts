@@ -11,6 +11,7 @@ export const en = {
     h1: "AI that runs your company *while you sleep*",
     sub: "Website, email, payments and customers, from the AI you already use.",
     cta: "Get started",
+    story: "How we built it",
     signIn: "Sign in",
     only: "The only tool you need.",
     language: "Language",

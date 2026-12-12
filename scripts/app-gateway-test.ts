@@ -10,11 +10,12 @@
 // Run: node scripts/check.mjs app-gateway
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, WORKER_SUBREQUEST_IP } from "../src/capabilities/hosting/apps";
+import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES, APP_FETCHES_ALERT, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, SERVED_HERE, WORKER_SUBREQUEST_IP, fetchCounter, servedHere } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
 import { setSelfHandler } from "../src/platform/self-fetch";
 import { usageBuffer, companySink } from "../src/platform/usage";
+import { DailyCounter, capDay } from "../src/platform/caps";
 
 let passed = 0;
 let failed = 0;
@@ -47,7 +48,7 @@ db.exec(`CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGE
 const reports: any[] = [];
 const env = {
   DB: fakeD1(db),
-  COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appEdgeReport: async (r: any) => void reports.push(r) }) }
+  COMPANY_DO: { idFromName: (n: string) => n, get: (company: string) => ({ appEdgeReport: async (r: any) => void reports.push({ company, ...r }) }) }
 } as any;
 const gateway = Object.assign(Object.create(AppGateway.prototype), {
   env,
@@ -172,7 +173,7 @@ await test("the answer streams back as it comes", async () => {
   assert.equal(await res.text(), "data: 1\n\ndata: 2\n\ndata: 3\n\n");
 });
 
-await test("unchanged: redirects handed back, blocked hosts, metering, the daily limit", async () => {
+await test("unchanged: redirects handed back, blocked hosts, metering", async () => {
   const r = await call("https://api.upstream-test.com/redirect");
   assert.equal(r.status, 302);
   assert.equal(seen.at(-1)!.init!.redirect, "manual");
@@ -184,10 +185,200 @@ await test("unchanged: redirects handed back, blocked hosts, metering, the daily
   await usageBuffer.flush(companySink(env));
   const fetches = reports.flatMap((x) => x.usage).filter((u: any) => u.app === "yumscan").reduce((s: number, u: any) => s + (u.m.fetches || 0), 0);
   assert.ok(fetches >= 6, `metered: ${fetches}`);
-  db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'app_fetch:c1', ?)`).run(new Date().toISOString().slice(0, 10), APP_DAILY_FETCHES.paid);
-  const capped = await call("https://api.upstream-test.com/ok");
-  assert.equal(capped.status, 429);
-  db.prepare(`DELETE FROM daily_cap`).run();
+});
+
+// ---------- The daily number of outgoing requests ----------
+
+/** A gateway of its own company; what it left for waitUntil */
+function gatewayOf(companyId: string, tier: "free" | "paid", DB: unknown = env.DB) {
+  const later: Promise<unknown>[] = [];
+  const gw = Object.assign(Object.create(AppGateway.prototype), {
+    env: { ...env, DB },
+    ctx: { props: { companyId, app: "shop", tier, env: "production" }, waitUntil: (p: Promise<unknown>) => void later.push(p) }
+  }) as AppGateway;
+  return { send: (host = "api.upstream-test.com") => gw.fetch(new Request(`https://${host}/ok`)), settle: () => Promise.all(later) };
+}
+const countOf = (company: string, day = capDay()) => Number((db.prepare(`SELECT n FROM daily_cap WHERE kind = ? AND day = ?`).get(`app_fetch:${company}`, day) as any)?.n || 0);
+const setCount = (company: string, n: number) => db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(capDay(), `app_fetch:${company}`, n);
+const until = async (what: () => boolean) => {
+  for (let i = 0; i < 200 && !what(); i++) await new Promise((r) => setTimeout(r, 5));
+};
+
+await test("the daily limit, free: 200 exactly, each counted in D1 before it leaves; D1 down refuses", async () => {
+  const free = gatewayOf("free1", "free");
+  setCount("free1", APP_DAILY_FETCHES.free - 2);
+  const n = seen.length;
+  const got = await Promise.all([free.send(), free.send(), free.send(), free.send()]);
+  assert.deepEqual(got.map((r) => r.status).sort(), [200, 200, 429, 429]);
+  assert.equal(seen.length, n + 2);
+  assert.equal(countOf("free1"), APP_DAILY_FETCHES.free);
+  assert.match(await got.find((r) => r.status === 429)!.text(), /daily limit of 200 outgoing requests/);
+  const down = { prepare: () => ({ bind: () => ({ first: () => Promise.reject(new Error("D1 down")) }), run: () => Promise.reject(new Error("D1 down")) }) };
+  assert.equal((await gatewayOf("free2", "free", down).send()).status, 429);
+});
+
+await test("the daily limit, paid: not stopped at 100,000; at the limit a 429, and the app's log says it once at 80% and once at 100%", async () => {
+  const lines = (c: string) => reports.filter((r) => r.company === c).flatMap((r) => r.logs).flatMap((g: any) => g.lines.map((l: any) => `${g.app}/${g.env}/${l.level}: ${l.text}`));
+  const many = gatewayOf("paid1", "paid");
+  setCount("paid1", 100_000);
+  for (let i = 0; i < 5; i++) assert.equal((await many.send()).status, 200);
+  await many.settle();
+  assert.deepEqual(lines("paid1"), []);
+  const near = gatewayOf("paid2", "paid");
+  setCount("paid2", APP_DAILY_FETCHES.paid * 0.8 - 1);
+  assert.equal((await near.send()).status, 200);
+  await near.settle();
+  assert.equal(lines("paid2").length, 1);
+  assert.match(lines("paid2")[0], /^shop\/production\/warn: .*80% of today's 5,000,000 outgoing requests/);
+  const over = gatewayOf("paid3", "paid");
+  setCount("paid3", APP_DAILY_FETCHES.paid - 1);
+  assert.equal((await over.send()).status, 200);
+  await over.settle();
+  const n = seen.length;
+  for (let i = 0; i < 3; i++) {
+    const res = await over.send();
+    assert.equal(res.status, 429);
+    assert.match(await res.text(), /daily limit of 5,000,000 outgoing requests/);
+  }
+  await over.settle();
+  assert.equal(seen.length, n, "nothing left after the limit");
+  assert.equal(countOf("paid3"), APP_DAILY_FETCHES.paid, "refused ones write nothing");
+  assert.equal(lines("paid3").length, 1);
+  assert.match(lines("paid3")[0], /5,000,000 requests out today, the daily limit/);
+});
+
+await test("paid: past 1,000,000 a day the operator gets one alert per company, through alert_log", async () => {
+  db.exec(`CREATE TABLE IF NOT EXISTS alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL)`);
+  Object.assign(env, { ADMIN_EMAILS: "ops@example.com", RESEND_API_KEY: "re_test" });
+  const mails = () => seen.filter((s) => s.url === "https://api.resend.com/emails");
+  const was = mails().length;
+  try {
+    for (const company of ["flood1", "flood2"]) {
+      setCount(company, APP_FETCHES_ALERT - 1);
+      // Three isolates' worth: only the batch that passes it alerts
+      for (let i = 0; i < 3; i++) {
+        fetchCounter.reset();
+        const gw = gatewayOf(company, "paid");
+        assert.equal((await gw.send()).status, 200);
+        await gw.settle();
+      }
+      assert.equal(countOf(company), APP_FETCHES_ALERT + 2);
+    }
+    assert.equal(mails().length, was + 2);
+    const body = JSON.parse(String(mails().at(-1)!.init!.body));
+    assert.match(body.subject, /passed 1,000,000 today/);
+    assert.match(body.html, /flood2 .*1,000,000 outgoing requests today/);
+    // The next day again, however soon
+    setCount("flood1", APP_FETCHES_ALERT - 1);
+    await new Promise((r) => setTimeout(r, 5));
+    fetchCounter.reset();
+    const gw = gatewayOf("flood1", "paid");
+    await gw.send();
+    await gw.settle();
+    assert.equal(mails().length, was + 3);
+  } finally {
+    delete env.ADMIN_EMAILS;
+    delete env.RESEND_API_KEY;
+  }
+});
+
+await test("paid: D1 that hangs or fails holds up nothing, and each request is still metered once", async () => {
+  const hung = { prepare: () => ({ bind: () => ({ first: () => new Promise(() => {}) }) }) };
+  const broken = { prepare: () => ({ bind: () => ({ first: () => Promise.reject(new Error("D1 down")) }) }) };
+  const was = SERVED_HERE.waitMs;
+  SERVED_HERE.waitMs = 30;
+  try {
+    for (const [company, d1] of [["hung", hung], ["broken", broken]] as const) {
+      const gw = gatewayOf(company, "paid", d1);
+      const t = Date.now();
+      // (hosts D1 was never asked about: only the first request waits, waitMs)
+      for (let i = 0; i < 20; i++) assert.equal((await gw.send(`${company}.upstream-test.com`)).status, 200, company);
+      assert.ok(Date.now() - t < 1_000, company);
+      await usageBuffer.flush(companySink(env));
+      const metered = reports.filter((r) => r.company === company).flatMap((r) => r.usage).reduce((s: number, u: any) => s + (u.m.fetches || 0), 0);
+      assert.equal(metered, 20, company);
+    }
+  } finally {
+    SERVED_HERE.waitMs = was;
+  }
+});
+
+await test("DailyCounter: one write for many requests, several isolates on one total, and the overshoot", async () => {
+  let writes = 0;
+  const d1 = { prepare: (sql: string) => (writes++, env.DB.prepare(sql)) } as unknown as D1Database;
+  const limit = 20_000;
+  const isolates = [0, 1, 2, 3].map(() => new DailyCounter());
+  const passed: number[] = [];
+  const onTotal = (before: number, total: number) => void (before < limit && total >= limit && passed.push(total));
+  let through = 0;
+  for (let round = 0; round < 10_000; round++) {
+    const later: Promise<unknown>[] = [];
+    for (const c of isolates) if (c.take(d1, "app_fetch:many", limit, (p) => void later.push(p), onTotal)) through++;
+    await Promise.all(later);
+  }
+  assert.ok(through >= limit && through <= limit + isolates.length * 1000, `${through} let through`);
+  assert.ok(writes <= through / 1000 + isolates.length, `${writes} writes`);
+  assert.equal(passed.length, 1, "one isolate sees the limit passed");
+});
+
+await test("DailyCounter: after everyMs the rest is counted too; a new day starts at 0; D1 down: an isolate stops by its own count", async () => {
+  let now = Date.parse("2026-12-12T23:59:50Z");
+  const c = new DailyCounter({ now: () => now });
+  const later: Promise<unknown>[] = [];
+  const take = (d1 = env.DB, limit = 10) => c.take(d1, "app_fetch:day", limit, (p) => void later.push(p));
+  for (let i = 0; i < 4; i++) assert.equal(take(), true);
+  await Promise.all(later);
+  assert.equal(countOf("day", "2026-12-12"), 1, "the first at once");
+  now += 5_000;
+  for (let i = 0; i < 6; i++) assert.equal(take(), true);
+  await Promise.all(later);
+  assert.equal(countOf("day", "2026-12-12"), 5);
+  assert.equal(take(), false);
+  now += 5_000;
+  assert.equal(take(), true, "midnight UTC");
+  await Promise.all(later);
+  assert.equal(countOf("day", "2026-12-13"), 1);
+  const down = { prepare: () => { throw new Error("D1 down"); } };
+  now += 86400_000;
+  let n = 0;
+  while (n < 100 && take(down, 10)) n++;
+  assert.equal(n, 10);
+});
+
+await test("own domains: the answer is kept a minute, so D1 isn't asked per request; a failing D1 keeps what was known", async () => {
+  let asked = 0;
+  let row: unknown = { live: 1 };
+  const d1 = { prepare: () => ({ bind: () => ({ first: async () => { asked++; if (row instanceof Error) throw row; return row; } }) }) } as unknown as D1Database;
+  const real = Date.now;
+  let skew = 0;
+  Date.now = () => real() + skew;
+  try {
+    for (let i = 0; i < 5; i++) assert.equal(await servedHere(d1, "Kept.own-test.com"), true);
+    assert.equal(asked, 1);
+    skew = SERVED_HERE.keepMs + 1;
+    row = new Error("D1 down");
+    assert.equal(await servedHere(d1, "kept.own-test.com"), true);
+    assert.equal(asked, 2);
+    skew += SERVED_HERE.retryMs + 1;
+    row = null;
+    assert.equal(await servedHere(d1, "kept.own-test.com"), false, "gone");
+    // Two ask at once: one hears the answer, the other fails or is late
+    // after it. The answer stays
+    const was = SERVED_HERE.waitMs;
+    SERVED_HERE.waitMs = 30;
+    try {
+      for (const [host, second] of [["fails.own-test.com", () => new Promise((_, no) => setTimeout(() => no(new Error("D1 down")), 10))], ["late.own-test.com", () => new Promise(() => {})]] as const) {
+        const answers = [async () => ({ live: 1 }), second];
+        const two = { prepare: () => ({ bind: () => ({ first: () => answers.shift()!() }) }) } as unknown as D1Database;
+        assert.deepEqual(await Promise.all([servedHere(two, host), servedHere(two, host)]), [true, true], host);
+        assert.equal(await servedHere(two, host), true, host);
+      }
+    } finally {
+      SERVED_HERE.waitMs = was;
+    }
+  } finally {
+    Date.now = real;
+  }
 });
 
 await test("a slow upstream (over 10 s) answers: no timeout of ours", async () => {
@@ -320,13 +511,13 @@ await test("own domain: the hop header survives the edge and the company DO, so 
 await test("own domain: counted and limited like any outgoing request, the body held to the cap", async () => {
   setSelfHandler(async (r) => Response.json({ bytes: r.body ? (await r.arrayBuffer()).byteLength : 0 }));
   const day = new Date().toISOString().slice(0, 10);
-  const n = () => Number((db.prepare(`SELECT n FROM daily_cap WHERE kind = 'app_fetch:c1'`).get() as any)?.n || 0);
-  const was = n();
-  await call("https://app.own-test.com/");
-  assert.equal(n(), was + 1, "one of the company's daily outgoing requests");
-  db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'app_fetch:c1', ?)`).run(day, APP_DAILY_FETCHES.paid);
-  assert.equal((await call("https://app.own-test.com/")).status, 429);
   db.prepare(`DELETE FROM daily_cap`).run();
+  const own = Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "own1", app: "shop", tier: "paid", env: "production" }, waitUntil() {} } }) as AppGateway;
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'app_fetch:own1', ?)`).run(day, APP_DAILY_FETCHES.paid - 1);
+  assert.equal((await own.fetch(new Request("https://app.own-test.com/"))).status, 200);
+  await until(() => countOf("own1") === APP_DAILY_FETCHES.paid);
+  assert.equal(countOf("own1"), APP_DAILY_FETCHES.paid, "one of the company's daily outgoing requests");
+  assert.equal((await own.fetch(new Request("https://app.own-test.com/"))).status, 429);
   const declared = await gateway.fetch(
     new Request("https://app.own-test.com/upload", { method: "POST", headers: { "content-length": String(100 * MB + 1) }, body: chunked(1024), duplex: "half" } as RequestInit)
   );

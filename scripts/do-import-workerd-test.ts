@@ -10,7 +10,7 @@
 // Run: npm run check:do-import-workerd (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
-import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, USAGE_HEADER, OBJECT_MODE_HEADER, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
+import { MOVE_OPS_SOURCE, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, USAGE_HEADER, OBJECT_MODE_HEADER, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
 import { APP_COMPAT_DATE } from "../src/capabilities/hosting/app-serve";
 import { importObjects, checkSchema, type DoImportPort, type ObjectState } from "../src/capabilities/hosting/do-import";
 import { readFileSync } from "node:fs";
@@ -46,6 +46,13 @@ export class D extends DurableObject {
         return json({ ok: false, error: String(e && e.message) });
       }
     }
+    if (kind === "backup" || kind === "restore") {
+      try {
+        return json({ ok: true, out: this.ctx.storage.transactionSync(() => (kind === "backup" ? __backup(sql, args) : __restore(sql, args.id))) });
+      } catch (e) {
+        return json({ ok: false, error: String(e && e.message) });
+      }
+    }
     const c = sql.exec(args.q);
     const rows = c.toArray();
     return json({ rows, rowsWritten: c.rowsWritten });
@@ -77,6 +84,27 @@ try {
     assert.equal((await sql("measure", "SELECT total_changes() AS n")).rows[0].n, 0);
   });
 
+  await test("a table with 100 columns (the most a Durable Object allows): its size, a restore point and back, a move's export", async () => {
+    const cols = Array.from({ length: 100 }, (_, i) => `c${i}`);
+    await sql("wide", `CREATE TABLE wide (${cols.join(", ")})`);
+    await sql("wide", "CREATE TABLE small (a, b)");
+    await sql("wide", `INSERT INTO wide VALUES (${cols.map(() => "'abc'").join(", ")}), (${cols.map((_, i) => (i === 99 ? "'é'" : "NULL")).join(", ")})`);
+    // 100 x 3 bytes, one of 2 bytes, and 16 a row
+    const counts = await call("wide", "op", { op: MOVE_COUNTS_OP, body: {} });
+    assert.equal(counts.ok, true, JSON.stringify(counts));
+    assert.deepEqual(counts.tables, { wide: { rows: 2, bytes: 334 }, small: { rows: 0, bytes: 0 } });
+    const b = await call("wide", "backup", { id: "p1", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
+    assert.equal(b.ok, true, b.error);
+    assert.equal(b.out.bytes, 334);
+    await sql("wide", "DELETE FROM wide");
+    const r = await call("wide", "restore", { id: "p1" });
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual((await sql("wide", "SELECT c0, c99 FROM wide ORDER BY rowid")).rows, [{ c0: "abc", c99: "abc" }, { c0: null, c99: "é" }]);
+    const x = await call("wide", "op", { op: MOVE_EXPORT_OP, body: {} });
+    assert.equal(x.ok, true, JSON.stringify(x).slice(0, 300));
+    assert.equal(x.schema.tables.find((t: any) => t.name === "wide").bytes, 334);
+  });
+
   await test("an honest import goes through every phase: AUTOINCREMENT, UNIQUE, WITHOUT ROWID with a foreign key, 1000 rows, an index over them, a view, triggers with CASE, sqlite_sequence", async () => {
     assert.deepEqual(await op("honest", { phase: "begin", guard: true, run: "r1" }), { ok: true, had: false });
     const tables = [
@@ -88,7 +116,9 @@ try {
     assert.equal(t.ok, true, JSON.stringify(t));
     const rows = Array.from({ length: 1000 }, (_, i) => [i + 1, `hello ${i + 1}`, `u${i + 1}@example.com`]);
     const r = await op("honest", { phase: "rows", rows: [{ table: "msgs", cols: ["body", "email"], rowid: true, rows }, { table: "reads", cols: ["user", "msg"], rowid: false, rows: [["ann", 1]] }] });
-    assert.deepEqual(r, { ok: true, rows: 1001 });
+    // written: the database's own count. msgs: its row, its UNIQUE index and
+    // sqlite_sequence; reads (WITHOUT ROWID): one
+    assert.deepEqual(r, { ok: true, rows: 1001, written: 3001 });
     const f = await op("honest", {
       phase: "finish",
       others: [
@@ -101,11 +131,23 @@ try {
     });
     assert.equal(f.ok, true, JSON.stringify(f));
     assert.equal(f.tables.msgs.rows, 1000);
-    // The rows the two indexes' CREATEs wrote (the app's usage): one per row each
-    assert.ok(f.written >= 2000, `written ${f.written}`);
+    // The app's usage: two indexes of 1 + 1000 rows, the view 2, the trigger 1, sqlite_sequence 2
+    assert.equal(f.written, 2007);
     const next = await sql("honest", "INSERT INTO msgs (body) VALUES ('new') RETURNING id");
     assert.equal(next.rows[0].id, 1001, "AUTOINCREMENT goes on");
     assert.equal((await sql("honest", "SELECT COUNT(*) AS n FROM log")).rows[0].n, 1, "the trigger fires for new rows only");
+  });
+
+  await test("what a failed phase wrote before it failed is told too: rolled back, but Cloudflare counts those rows", async () => {
+    await op("half", { phase: "begin", guard: true, run: "r1" });
+    const t = await op("half", { phase: "tables", tables: [{ name: "t", sql: "CREATE TABLE t (id TEXT PRIMARY KEY, v TEXT)" }] });
+    assert.ok(t.written > 0, JSON.stringify(t));
+    const rows = [...Array.from({ length: 100 }, (_, i) => [`k${i}`, "x"]), ["k1", "again"]];
+    const r = await op("half", { phase: "rows", rows: [{ table: "t", cols: ["id", "v"], rowid: false, rows }] });
+    assert.match(r.error, /UNIQUE/);
+    assert.deepEqual([r.ok, r.written], [false, 200]);
+    assert.equal((await sql("half", "SELECT COUNT(*) AS n FROM t")).rows[0].n, 0);
+    assert.deepEqual(await op("half", { phase: "kv", kv: [["a", 1], ["b", 2]] }), { ok: true, keys: 2, written: 2 });
   });
 
   await test("refused and rolled back: a table from a query, a CREATE with an INSERT or UPDATE after it, two tables at once, another name, a trigger or index with a tail", async () => {
@@ -194,19 +236,22 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
     try {
       assert.equal(await (await old.dispatchFetch(`https://${host}/seed`)).text(), "seeded");
       const states = new Map<string, ObjectState>();
+      let told = 0;
+      let wrote = 0;
       const port: DoImportPort = {
         objectMax: 1e9,
         fullText: true,
         remote: async (body) => (await old.dispatchFetch(`https://${host}/__firmkit/export`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ binding: "ROOMS", ...body }) })).json(),
         local: async (target, body) => {
           const answer = await op(target, body);
+          told += Number(answer.written) || 0;
           return answer.ok ? { answer, bytes: 1 } : { error: String(answer.error) };
         },
         done: async () => null,
         room: () => null,
         state: (ref) => ({ state: states.get(JSON.stringify(ref)) || null, lastDigest: null, lastTarget: null }),
         save: (ref, st) => void states.set(JSON.stringify(ref), st),
-        wrote: () => {}
+        wrote: (n) => void (wrote += n)
       };
       const run = async (replace: boolean) => {
         let cursor: string | undefined;
@@ -221,6 +266,7 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
       const r = await run(false);
       assert.equal(r.imported.length, 1, JSON.stringify(r));
       assert.equal(r.imported[0].rows, 1200 + 2 + 2);
+      assert.ok(wrote === told && wrote >= 1204, `every phase's count, once: ${wrote}, ${told}`);
       const match = async (q: string, t = "docs") => (await sql("search", `SELECT rowid AS r FROM ${t} WHERE ${t} MATCH '${q}' ORDER BY rowid`)).rows.map((x: any) => x.r);
       const runs = await match("run");
       assert.equal(runs.length, 171, "the porter tokenizer: running matches run");
