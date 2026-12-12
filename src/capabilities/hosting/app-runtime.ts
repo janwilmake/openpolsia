@@ -3498,31 +3498,36 @@ Object.defineProperty(globalThis, "caches", { value: caches, configurable: true,
 }
 
 /** A preview's request (TIMING_HEADER): when its handler began and how long
- *  it took, its calls to objects (env.DB, KV, queues, env.OBJECTS) added up,
- *  and the first one with AppObjects.callTimed's parts. The request gets
- *  bindings of its own for that, so requests at the same time don't mix. A
- *  request without the header: one look at it. */
+ *  it took, its calls to env.DB, KV and queues added up, and the first one
+ *  with AppObjects.callTimed's parts. The request gets bindings of its own
+ *  for that, so requests at the same time don't mix. A request without the
+ *  header: one look at it. */
 const TIMING_JS = `function __timed(request, env) {
   if (!request.headers.has("${TIMING_HEADER}")) return null;
   const h = new Headers(request.headers);
   h.delete("${TIMING_HEADER}");
   const t = { at: Date.now(), n: 0, ms: 0, first: [], request: new Request(request, { headers: h }), env };
   const b = env && env.__OBJECTS;
-  if (b) t.env = Object.assign({}, env, { __OBJECTS: {
-    fetch: (r) => b.fetch(r),
-    call: async (cls, name, method, args) => {
-      const first = t.n++ === 0, at = Date.now();
-      let parts = [];
-      try {
-        const r = await b.callTimed(cls, name, method, args);
-        parts = r.parts;
-        return r.value;
-      } finally {
-        const ms = Date.now() - at;
-        t.ms += ms;
-        if (first) t.first = [ms].concat(parts);
-      }
+  if (!b) return t;
+  const timed = async (cls, name, method, args) => {
+    const first = t.n++ === 0, at = Date.now();
+    let parts = [];
+    try {
+      const r = await b.callTimed(cls, name, method, args);
+      parts = r.parts;
+      return r.value;
+    } finally {
+      const ms = Date.now() - at;
+      t.ms += ms;
+      if (first) t.first = [ms].concat(parts);
     }
+  };
+  // The app's own classes: Cloudflare's RPC promise as it is. The app may
+  // chain calls on it, and watching it (then) would keep an error nobody
+  // catches out of the app's log
+  t.env = Object.assign({}, env, { __OBJECTS: {
+    fetch: (r) => b.fetch(r),
+    call: (cls, name, method, args) => ${JSON.stringify([KV_CLASS, D1_CLASS, QUEUE_CLASS])}.includes(cls) ? timed(cls, name, method, args) : b.call(cls, name, method, args)
   } });
   return t;
 }
