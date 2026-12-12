@@ -127,7 +127,7 @@ import {
   withTrialGuard,
   trialInterstitial
 } from "./app-serve";
-import { APP_SESSION_COOKIE } from "./app-runtime";
+import { APP_SESSION_COOKIE, TIMING_HEADER } from "./app-runtime";
 import type { AppFrontProps } from "./app-front";
 import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
 import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
@@ -136,6 +136,7 @@ import { forwardedCountry } from "../domains/edge-forward";
 import { hostStub, withSpec } from "./app-host";
 import { nearOn } from "./app-copies";
 import { NearControl, regionOf, type NearFar } from "./app-region";
+import { Timing } from "./app-timing";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
 import { imageBytes } from "../files/images";
@@ -556,7 +557,7 @@ export class AppEdge {
 
   /** The version's sandbox (Worker Loader) answers. Its code is in hand
    *  before LOADER.get, so the callback can't fail (see the top). */
-  private async run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request): Promise<Response> {
+  private async run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request, timing?: Timing): Promise<Response> {
     // The company's monthly budget is reached: no app code runs
     if (rec.budget) return budgetReachedPage(rec.budget);
     const v = rec.version;
@@ -602,6 +603,12 @@ export class AppEdge {
       );
     } catch (e) {
       throw new NotTheApp(`The app's code couldn't be fetched: ${String((e as Error)?.message || e).slice(0, 200)}`);
+    }
+    if (timing) {
+      timing.step("code", control instanceof NearControl ? control.from.code : undefined);
+      const headers = new Headers(request.headers);
+      headers.set(TIMING_HEADER, "1");
+      request = new Request(request, { headers });
     }
     const reload = this.reloads.get(base);
     const id = reload ? `${base}:reload${reload.n}` : base;
@@ -709,6 +716,8 @@ export class AppEdge {
     // that domain is its only address (app-address.ts)
     if (target.ownHost && target.env === "production" && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, "production", target.twin);
     const control = this.door(env, ctx, target.companyId, request);
+    // A preview's answer says where its time went (app-timing.ts)
+    const timing = target.env === "preview" ? new Timing(() => this.now()) : undefined;
     let rec: AppRecord;
     try {
       rec = await this.record(control, target.companyId, target.app, target.env, (p) => ctx.waitUntil(p), request.method);
@@ -716,6 +725,7 @@ export class AppEdge {
       console.error("app edge: no record", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable(request);
     }
+    timing?.step("record", control instanceof NearControl ? control.from.record : undefined);
     const url = new URL(request.url);
     const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token, noindex: target.noindex });
     if ("response" in gate) return gate.response;
@@ -755,7 +765,7 @@ export class AppEdge {
           file: (v, path) => this.file(control, target.companyId, v, path),
           image: (v, path) => this.image(control, target.companyId, v, path),
           run: async (req) => {
-            if (!cached) return this.run(env, ctx, control, target, rec, req);
+            if (!cached) return this.run(env, ctx, control, target, rec, req, timing);
             front = true;
             const res = await this.viaFront(cached, rec, req);
             crashed = res.headers.has(FRONT_CRASHED);
@@ -779,6 +789,10 @@ export class AppEdge {
       return unavailable(request);
     }
     let response = adjustHeaders(out.response, noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    if (timing && response.status !== 101) {
+      timing.sandbox(out.response.headers.get(TIMING_HEADER));
+      response.headers.append("Server-Timing", timing.header());
+    }
     // Another address of a live app (the other brand's host, a request not
     // sent on to the own domain): which one counts
     if (target.env === "production" && !noindex) response = withCanonical(response, target.canonical, url);

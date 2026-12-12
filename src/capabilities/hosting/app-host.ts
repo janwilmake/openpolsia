@@ -218,7 +218,7 @@ export function hostStub(env: Pick<Env, "APP_HOST">, spec: Pick<HostSpec, "compa
 export interface AppHostStub {
   fetch(request: Request): Promise<Response>;
   op(spec: HostSpec, request: Request, opts?: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response>;
-  call(spec: HostSpec, method: string, args: unknown[]): Promise<unknown>;
+  call(spec: HostSpec, method: string, args: unknown[], timed?: boolean): Promise<unknown>;
   alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null>;
   abortApp(reason: string): Promise<void>;
   destroy(incarnation: string): Promise<boolean>;
@@ -488,19 +488,24 @@ export class AppHost extends DurableObject<Env> {
   }
 
   /** A method of the object called through env.OBJECTS (RPC): its value, or
-   *  its error thrown again. */
-  async call(spec: HostSpec, method: string, args: unknown[]): Promise<unknown> {
+   *  its error thrown again. timed (a preview, app-timing.ts): {value,
+   *  parts}, what it waited for in ms. */
+  async call(spec: HostSpec, method: string, args: unknown[], timed = false): Promise<unknown> {
+    const began = Date.now();
     const s = checkSpec(spec);
     if (!s) throw new Error("Bad call to an app object.");
     if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
     if (this.budgetReached()) throw new Error("This app's monthly budget is reached: try again next month.");
     const refused = await this.lease(s);
     if (refused) throw new Error(refused);
+    const leased = Date.now();
     if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
     this.inFlight++;
     this.begin(s);
     try {
+      const starts = this.startedFrom !== s.loaderId;
       const facet = await this.start({ ...s, internal: false }, {});
+      const ready = Date.now();
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
       const stopped: CapturedLog[] = [];
@@ -511,12 +516,13 @@ export class AppHost extends DurableObject<Env> {
         out = { error: String(stop?.message || stop).slice(0, 3000) };
         if (stop !== e) stopped.push(stopLine(s, `call ${method}`, stop));
       }
+      const ran = Date.now();
       this.count(s, usageOfAnswer(out?.usage));
       await this.spent(s, out);
       this.queueLines(s, [...linesOf(out?.logs, `call ${method}`), ...stopped], out?.error ? `call ${method}: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
       if (out?.error) throw new Error(String(out.error));
-      return out?.value;
+      return timed ? { value: out?.value, parts: [Date.now() - began, leased - began, ready - leased, ran - ready, starts ? 1 : 0] } : out?.value;
     } finally {
       this.inFlight--;
       this.end();
@@ -1085,6 +1091,16 @@ export class AppObjects extends WorkerEntrypoint<Env, ObjectsProps> {
   async call(cls: string, name: string, method: string, args: unknown[]): Promise<unknown> {
     const spec = this.target(cls, name);
     return hostStub(this.env, spec, cls, name).call(spec, String(method), Array.isArray(args) ? args : []);
+  }
+  /** ... for a preview's request that says where its time went (runtime r33
+   *  on, app-timing.ts): the same call, and the parts of its wait. */
+  async callTimed(cls: string, name: string, method: string, args: unknown[]): Promise<{ value: unknown; parts: number[] }> {
+    const spec = this.target(cls, name);
+    const began = Date.now();
+    const r = (await hostStub(this.env, spec, cls, name).call(spec, String(method), Array.isArray(args) ? args : [], true)) as { value: unknown; parts: number[] } | null;
+    // While a release rolls out, the host can still be the one before: the value itself
+    if (!Array.isArray(r?.parts)) return { value: r, parts: [] };
+    return { value: r.value, parts: [Date.now() - began, ...r.parts] };
   }
   /** What an object's WebSocket handlers used (the wrapper sends it every
    *  100 messages or 10 seconds: there is no answer to carry it), to the

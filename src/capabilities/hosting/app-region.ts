@@ -132,6 +132,8 @@ function regionStub(env: Env, companyId: string, region: string): RegionDoor {
 /** The company's door for one request of the edge: its region and the copies
  *  first, the company DO (far) for all else and when they fail. */
 export class NearControl implements EdgeControl {
+  /** Who answered this request (app-timing.ts) */
+  from: { record?: "region" | "company"; code?: "copy" | "company" } = {};
   constructor(
     private env: Env,
     private companyId: string,
@@ -145,18 +147,27 @@ export class NearControl implements EdgeControl {
       try {
         const a = await within(regionStub(this.env, this.companyId, this.region).ask(this.companyId, this.region, app, env, known?.stamp), REGION_LIMITS.askMs);
         const behind = !!a && !!known && a.stamp !== known.stamp && before(a, known);
-        if (a && !behind) return a.rec ?? { unchanged: true, stamp: a.stamp, n: a.n };
+        if (a && !behind) {
+          this.from.record = "region";
+          return a.rec ?? { unchanged: true, stamp: a.stamp, n: a.n };
+        }
       } catch {
         // Down, slow or just being made: the company DO
       }
     }
+    this.from.record = "company";
     return this.far.appEdgeRecord(app, env, known?.stamp);
   }
 
   code(app: string, env: AppEnv, v: Pick<RecordVersion, "id" | "loaderId" | "copy">): Promise<SandboxCode> {
     const id = codeId(v);
+    this.from.code = id ? "copy" : "company";
     if (!id) return this.far.appEdgeCode(app, env, v.id);
-    return nearCode(this.env, { companyId: this.companyId, app, env, id }, () => this.far.appNearCode(app, env, v.id), this.hold);
+    const far = () => {
+      this.from.code = "company";
+      return this.far.appNearCode(app, env, v.id);
+    };
+    return nearCode(this.env, { companyId: this.companyId, app, env, id }, far, this.hold);
   }
 
   appEdgeFile(filesId: string, path: string) {

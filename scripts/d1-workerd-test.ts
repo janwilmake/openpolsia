@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
-import { wrapperSource, D1_CLASS, MOVE_IMPORT_OP, OP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, DB_BYTES_HEADER } from "../src/capabilities/hosting/app-runtime";
+import { wrapperSource, D1_CLASS, MOVE_IMPORT_OP, OP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, DB_BYTES_HEADER, TIMING_HEADER } from "../src/capabilities/hosting/app-runtime";
 import { importObjects } from "../src/capabilities/hosting/do-import";
 
 let passed = 0;
@@ -85,6 +85,9 @@ export class Objects extends WorkerEntrypoint {
     const out = await this.stub(cls, name).__openpolsiaCall(method, args, name, "", null);
     if (out && out.error) throw new Error(out.error);
     return out ? out.value : undefined;
+  }
+  async callTimed(cls, name, method, args) {
+    return { value: await this.call(cls, name, method, args), parts: [5, 4, 1, 1, 1, 0] };
   }
   async fetch(request) {
     const [cls, name] = (request.headers.get(${JSON.stringify(OBJECT_TARGET_HEADER)}) || "/").split("/");
@@ -232,6 +235,15 @@ const REFUSED = [
 ];
 
 try {
+  await test("a preview's timed calls (callTimed): the same answers as without, and the numbers", async () => {
+    const steps = [{ op: "first", sql: "SELECT 1.5 AS r, NULL AS n, x'00ff' AS b, 'text' AS t" }, { op: "batch", stmts: [{ sql: "SELECT ?", params: [1] }, { sql: "SELECT 2" }] }, { op: "run", sql: "SELECT * FROM nope" }];
+    const ask = (headers: Record<string, string>) => mf.dispatchFetch("http://w/", { method: "POST", body: JSON.stringify({ target: "DB", steps }), headers });
+    const [plain, timed] = [await ask({}), await ask({ [TIMING_HEADER]: "1" })];
+    const out = async (res: any) => ((await res.json()) as any[]).map(norm);
+    assert.deepEqual(await out(timed), await out(plain));
+    assert.equal(plain.headers.get(TIMING_HEADER), null);
+    assert.match(timed.headers.get(TIMING_HEADER) || "", /^\d{13},\d+,3,\d+,\d+,5,4,1,1,1,0$/);
+  });
   await test("the same steps on env.DB (a Durable Object's SQLite) and on Miniflare's real D1: the same results, types, changes, last_row_id, changed_db and errors", async () => {
     const shim = await run("DB", STEPS);
     const real = await run("REAL", STEPS);
