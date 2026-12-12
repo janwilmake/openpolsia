@@ -64,6 +64,10 @@ export const isStartPath = (p: string): boolean => STEP.test(p);
 
 const cookieName = (url: URL) => (url.protocol === "https:" ? "__Host-op_start" : "op_start");
 const COOKIE_MAX = 3800;
+/** How long "Jan builds it for me" waits for the sign-in. Later it is asked
+ *  again: on a shared computer the next person never chose it. (An emailed
+ *  link works 15 minutes: sign-in.ts) */
+const BUILD_CHOICE_MS = 30 * 60_000;
 
 const enc = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const dec = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
@@ -238,22 +242,36 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const lang = chosenLang(request) ?? flow?.lang ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
   const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
   const cookie = readStartCookie(request, url);
-  // The box under the line: their tick, if they were here before
-  const box = START_DRAFT?.box?.({ lang, brand }) ?? null;
-  const view: StartView = { brand, lang, nonce, phone: isPhone(request), path: p + (url.searchParams.has("more") ? "?more=1" : ""), agree: START_DRAFT?.agree({ lang, brand }) ?? "", box: box && { ...box, ticked: cookie?.build ?? box.ticked } };
+  // Who builds it (start-hooks.ts): on the two pages with a line
+  const offer = step === "new" || step === "grow" ? ((await START_DRAFT?.offer?.(env, { lang, brand, userId: session?.user.id }).catch(() => null)) ?? null) : null;
+  const view: StartView = { brand, lang, nonce, phone: isPhone(request), path: p + (url.searchParams.has("more") ? "?more=1" : ""), agree: (offer && START_DRAFT?.agree({ lang, brand })) || "", offer };
   const form = method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 8000)) : null;
 
   // The answer, from either of the two pages with a line
   const given = form && (step === "new" || step === "grow") ? answerOf(form, step) : null;
-  // Unticked sends nothing, so the form says that it had the box
-  const build = box && form?.has("box") ? form.get("build") === "1" : undefined;
-  if (view.box && build !== undefined) view.box.ticked = build;
+  const build = form?.get("build") === "1";
   const askAgain = (error: AnswerError, text: string, grow = step === "grow") => page(grow ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: error === "many" ? 429 : 400, cookie: error === "many" && cookie ? startCookie(url, null, 0) : undefined });
   const ask = (answer: Onboarding | null, setCookie?: string) => {
     const text = answer?.text ?? "";
     const html = step === "new" ? newPageHTML(view, answer?.method === "idea" ? text : "") : step === "grow" ? growPageHTML(view, answer?.method === "existing" ? text : "") : choosePageHTML(view);
     return page(html, { nonce, cookie: setCookie });
   };
+
+  // Nobody chose (no button sent), or the offer went while they were choosing
+  if (given && "answer" in given && ((build && !offer) || (offer && !form!.has("build") && !form!.has("onboarding")))) {
+    if (build) {
+      const gone = await START_DRAFT?.gone(env, { lang, brand, userId: session?.user.id });
+      // A second click: Jan has it already
+      if (!gone) return see("/start/ai", [startCookie(url, null, 0)]);
+      view.gone = gone;
+    }
+    return ask(given.answer);
+  }
+
+  // Chosen too long ago to bring someone into a company on it: their line
+  // and the two buttons again
+  const old = !given && cookie?.build && cookie.answer && !(Date.now() - Date.parse(cookie.answer.at) < BUILD_CHOICE_MS) ? cookie.answer : null;
+  const askWho = old && `${START_PATH}/${old.method === "existing" ? "grow" : "new"}`;
 
   // --- Signed out ---
   if (!session) {
@@ -275,16 +293,26 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const noCompany = await hasNoCompany(env.DB, user.id);
   const carried = given && "answer" in given ? given.answer : (cookie?.answer ?? null);
   if (given && "error" in given) return askAgain(given.error, given.text);
+  if (askWho && noCompany) return step === "new" || step === "grow" ? ask(old) : see(askWho);
   if (carried && noCompany) {
     if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
     await saveOnboarding(env.DB, user.id, carried);
     await noteFlow(env.DB, user.id, { method: carried.method, lang, brand });
-    await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => console.error("start draft failed", String(e).slice(0, 120)));
+    const made = await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => void console.error("start draft failed", String(e).slice(0, 120)));
+    // Theirs now: /start goes on with it
+    if (made) await noteFlow(env.DB, user.id, { companyId: made, lang, brand });
     return see(step === "new" || step === "grow" ? START_PATH : p, drop);
   }
   // They have one already: this answer's is made now. A line left in this
   // browser a while ago isn't (they came to start again): it is asked, filled in
   if (carried && !noCompany && (given || (!step && Date.now() - Date.parse(carried.at) < CARRIED_MS))) {
+    // Never one that was meant for Jan (only a first company, start-build.ts)
+    if (given ? build : cookie?.build) {
+      const gone = await START_DRAFT?.gone(env, { lang, brand, userId: user.id });
+      if (!gone) return see("/start/ai", drop);
+      const own = { ...view, offer: null, agree: "", gone };
+      return page(carried.method === "existing" ? growPageHTML(own, carried.text ?? "") : newPageHTML(own, carried.text ?? ""), { nonce, cookie: drop[0] });
+    }
     const c = await startCompany(env, user, carried, brand);
     if (!c) return askAgain("many", carried.text ?? "", carried.method === "existing");
     if (given) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
@@ -339,7 +367,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const message = (await START_DRAFT?.firstMessage(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const plan = (await START_DRAFT?.plan?.(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const grow = (answer?.method ?? flow?.method) === "existing";
-  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html, company: noCompany ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
+  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html, company: noCompany || message ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
 }
 
 /** The answer in a form of /start/new or /start/grow. */

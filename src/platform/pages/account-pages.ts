@@ -33,6 +33,7 @@ import { escapeHtml } from "../types";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
+import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 import { ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
@@ -277,6 +278,10 @@ function people(c: OverviewCompany): string {
   return `<span class="ppl">${c.people.slice(0, MAX_FACES).map((p) => avatar(p)).join("")}${more > 0 ? `<span class="more">+${more}</span>` : ""}</span>`;
 }
 
+/** The owner's button while Jan builds in it (start-build.ts) */
+const removeJan = (c: OverviewCompany): string =>
+  c.role === "owner" && c.people.some((p) => p.email === BUILDER_EMAIL) ? `<form method="post" action="${REMOVE_BUILDER_PATH}"><button name="company" value="${escapeHtml(c.id)}">Remove Jan</button></form>` : "";
+
 /** One entry of a company's list on /dashboard: an app (the website too),
  *  a repo without an app, or a domain without an app (parked). key: what
  *  it shows (its order); repos: the small icons after it. */
@@ -454,7 +459,7 @@ function extrasHtml(c: OverviewCompany): string {
  *  company (depth 1 to 3): indented one step per level. */
 function companyRow(c: OverviewCompany): string {
   const depth = Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
-  return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="doms">${companyEntries(c)
+  return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
     .join("")}${extrasHtml(c)}</span></li>`;
 }

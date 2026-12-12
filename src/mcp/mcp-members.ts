@@ -65,7 +65,7 @@ import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { companyBrand, linkSite } from "../platform/brand";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
-import { isEvalGrant } from "./mcp-oauth";
+import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { disconnectTheirAccounts } from "../capabilities/social/social";
 import { CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
@@ -87,6 +87,7 @@ import {
   completeOwnerInvite,
   completeTransfer,
   companyMembersMax,
+  BUILDER_EMAIL,
   deleteMember,
   insertTransfer,
   isInviteRole,
@@ -553,6 +554,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!self && !atLeast(role, "admin")) return fail(`Only an admin or the owner can remove people: you are ${article(role)}. You can leave (remove with your own email).`);
       if (!self && person.role === "admin" && role !== "owner") return fail("Only the owner removes an admin.");
       if (!(await deleteMember(db, c.id, person.user_id))) return fail(`${email} isn't in "${c.name}" anymore.`);
+      // Jan, who built its first version (start-build.ts)
+      if (person.email === BUILDER_EMAIL) await endBuilderAccess(env, c.id);
       const disconnected = await disconnectTheirAccounts(env, c.id, person.user_id).catch(() => 0);
       waitUntil(teamNote(env, c.id, self ? `${email} left the company.` : `${by} removed ${email} (${person.role}).`));
       return answer({
@@ -952,6 +955,14 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   // would come from the old owner's wallet at the default cap
   if (closed) await step("resetting the wallet cap", () => db.prepare(`DELETE FROM wallet_company WHERE company_id = ?`).bind(companyId).run());
   else failed.push("resetting the wallet cap (skipped: the month isn't closed)");
+  // Jan, who built the first version (start-build.ts), was there for the old owner
+  let jan: string | undefined;
+  await step("finding Jan in the team", async () => (jan = (await withMembers(() => db.prepare(`SELECT u.id FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ? AND u.email = ?`).bind(companyId, BUILDER_EMAIL).first<{ id: string }>(), () => null))?.id));
+  if (jan) {
+    await step("removing Jan", () => deleteMember(db, companyId, jan!));
+    await endBuilderAccess(env, companyId);
+    await step("disconnecting Jan's social accounts", () => disconnectTheirAccounts(env, companyId, jan!));
+  }
   const from = await userOf(db, fromUser).catch(() => null);
   await step("the log", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they are an admin now.`));
   // Domains in the new owner's name came along (completeTransfer): their

@@ -129,5 +129,40 @@ export const nl: Strings = {
     use: "{email} logt hier in met {provider}, niet met een link per e-mail. Kies {provider} op de inlogpagina:",
     works: "De link werkt {minutes} minuten, één keer.",
     ignore: "Niet zelf aangevraagd? Negeer deze e-mail."
+  },
+  build: {
+    yes: "Jan bouwt het voor me",
+    note: "Klaar binnen {days} werkdagen. Jan, de maker van {brand}, komt als lid in je bedrijf en kan zien en wijzigen wat erin staat. Je kunt Jan altijd verwijderen.",
+    no: "Ik bouw het met mijn eigen AI",
+    full: "Jans plekken voor vandaag zijn bezet.",
+    own: "Je eigen AI kan het nu bouwen.",
+    agree: "Door verder te gaan ga je akkoord met de {terms} en het {privacy}.",
+    terms: "Voorwaarden",
+    privacy: "Privacybeleid",
+    joined: "*Jan bouwt je eerste versie.* Je krijgt een e-mail als die klaar is, binnen {days} werkdagen. Je kunt je AI nu al verbinden.",
+    onlyNew: "Jan bouwt alleen het eerste bedrijf van een nieuw account.",
+    missed: "Jan is er niet bij gekomen, en er is geen bedrijf gemaakt. Verbind nu je AI: die bouwt je eerste versie met je.",
+    first: "Gebruik {brand} om naar mijn bedrijf te kijken. Jan bouwt de website, dus bouw er geen. Help me uitzoeken voor wie het is, wat ik verkoop en voor welke prijs.",
+    hi: "Hoi,",
+    hiName: "Hoi {name},",
+    receivedSubject: "Jan bouwt je eerste versie",
+    received: `Je vroeg ons om de eerste versie van "{company}" te bouwen. Wat er nu gebeurt:
+
+- Jan, de maker van {brand}, is lid van je bedrijf en kan zien en wijzigen wat erin staat.
+- Jan bouwt je website met Claude. Je krijgt een e-mail als die klaar is, binnen {days} werkdagen. De website gaat pas live als jij dat zegt.
+- Je kunt je eigen AI nu al verbinden: {site}/start
+
+Moet er iets per se in? Beantwoord deze e-mail: Jan leest het.
+
+Toch liever niet? Klik op "Remove Jan": {site}/dashboard`,
+    readySubject: "Je eerste versie is klaar",
+    ready: `De eerste versie van "{company}" is klaar. Bekijk die hier (log eerst in):
+{preview}
+
+Iets wijzigen, of live zetten:
+- Verbind je eigen AI en vraag het: {site}/start
+- Of beantwoord deze e-mail met wat je wilt, dan doet Jan het.
+
+Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "Remove Jan": {site}/dashboard`
   }
 };

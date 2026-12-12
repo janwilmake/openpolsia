@@ -47,7 +47,7 @@
 // error, and the instructions and plan answers point to the pricing page.
 import { reserveDailyLimit } from "../platform/caps";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
-import { EVAL_CLIENT_ID, grantForAccessToken, isEvalGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
@@ -55,7 +55,7 @@ import {
   actingAs,
   accountTools,
   companyUsedStatement,
-  findCompany,
+  namedCompany,
   findSession,
   noCompanyAnswer,
   notFound,
@@ -170,7 +170,7 @@ const MONEY_LINE = (chatgpt: boolean) =>
  *  2026-07-28, server/discover) the company is the connection's, which
  *  every chat on it shares: the agent passes company to work on another. */
 export function mcpInstructions(
-  company: (Pick<McpCompany, "id" | "name"> & { role?: McpCompany["role"] }) | null,
+  company: (Pick<McpCompany, "id" | "name"> & { role?: McpCompany["role"]; slug?: string }) | null,
   next?: NextSkill | null,
   {
     chatgpt = false,
@@ -184,10 +184,14 @@ export function mcpInstructions(
   // The skill for the company's stage: without a company always the start;
   // with one, whoami's (null when it couldn't be read: whoami says it)
   const stage = company ? next : nextSkill(null);
+  // These are instructions to the agent. The name of someone else's company
+  // is their text (a stranger's line, start-build.ts): its slug instead,
+  // which has only letters, digits and hyphens. Tool answers name it
+  const name = company && (company.role && company.role !== "owner" ? company.slug || company.id : company.name);
   const now = company
     ? sessionless
-      ? `Calls without a company argument work on the company "${company.name}", the one every chat on this connection shares (this client has no MCP session). listCompanies shows all of the founder's companies; to work on another one, or on one createCompany makes, pass its company (id or slug) to every company tool call: switchCompany and createCompany don't move other chats.`
-      : `This session works on the company "${company.name}". listCompanies shows all of the founder's companies; switchCompany works on another one in this session from then on; createCompany makes a new one (this session then works on it). Neither moves other chats.`
+      ? `Calls without a company argument work on the company "${name}", the one every chat on this connection shares (this client has no MCP session). listCompanies shows all of the founder's companies; to work on another one, or on one createCompany makes, pass its company (id or slug) to every company tool call: switchCompany and createCompany don't move other chats.`
+      : `This session works on the company "${name}". listCompanies shows all of the founder's companies; switchCompany works on another one in this session from then on; createCompany makes a new one (this session then works on it). Neither moves other chats.`
     : onboarding
       ? `The founder has no company yet. ${onboardingStep(onboarding)}`
       : "The founder has no company yet: createCompany makes one (ask the founder for the idea first). Until then the company tools answer that a company is needed.";
@@ -196,7 +200,7 @@ export function mcpInstructions(
     ...(trial ? [trialInstructions(trial)] : []),
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent: the tools act for the founder, on ${sessionless ? "the company each call names (else the connection's)" : "this session's company"}; each company tool's answer names its company: check it.`,
     // Someone else's company, where the founder is in the team (members.ts)
-    ...(company?.role && company.role !== "owner" ? [`The founder works on "${company.name}" as ${company.role === "admin" ? "an admin" : "a member"}. ${ROLE_NOTE[company.role]} A tool the role doesn't allow says so: ask the owner then.`] : []),
+    ...(company?.role && company.role !== "owner" ? [`The founder works on "${name}" as ${company.role === "admin" ? "an admin" : "a member"}. ${ROLE_NOTE[company.role]} A tool the role doesn't allow says so: ask the owner then.`] : []),
     // A company an agent trial started and the founder kept (mcp-trial.ts)
     ...(trialMadeAt ? [trialMadeNote(trialMadeAt)] : []),
     chatgpt
@@ -480,7 +484,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   // Which clients load the skills (mcp-skill-use.ts), off the request's path
   const skillUse = (kind: SkillUse, declared?: boolean) => ctx.waitUntil(noteSkillUse(env.DB, grant, kind, { declared }));
   const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
-  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, ...(trial ? { trial: true } : {}) });
+  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
   // A paid account (paid-limits.ts): no daily call limit, bursts ×10; never a trial
   const paid = !trial && (await isPaidAccount(env.DB, grant.user_id));
 
@@ -571,7 +575,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // host's brand; a ChatGPT connection's without the hidden ones
       const all = [...accountTools(chatgpt), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
-      const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all;
+      const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all.filter((t) => !buildRefuses(grant, t.name));
       return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
     }
     case "tools/call": {
@@ -618,19 +622,18 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           const { [COMPANY_ARG]: ref, ...rest } = args as Record<string, unknown>;
           callArgs = rest;
           if (ref !== undefined && ref !== null) {
-            named = await findCompany(env.DB, grant.user_id, ref);
-            // An eval run's grant: only its own eval company (isEvalGrant)
-            if (named && isEvalGrant(grant) && named.id !== grant.company_id) named = null;
+            named = await namedCompany(env.DB, grant, ref);
             if (!named) (refused = notFound(ref)), (badRef = true);
           }
         }
         // members names its company itself (an account tool): the activity
         // goes to that one, and nowhere when it isn't one of the caller's
         if (name === "members" && args.company !== undefined && args.company !== null) {
-          named = await findCompany(env.DB, grant.user_id, args.company);
+          named = await namedCompany(env.DB, grant, args.company);
           if (!named) badRef = true;
         }
         const target = companyTool ? (named ?? state.company) : state.company;
+        if (!refused && buildRefuses(grant, name, callArgs)) refused = { content: [{ type: "text", text: JSON.stringify({ error: "Not with this connection: it only builds this one company's website (the app site, files only, no code) and its preview. Going live is for its owner or Jan." }) }], isError: true };
         // The company this chat worked on is gone (deleted, handed over, or
         // the founder left it): a change without a company argument isn't
         // made on another company unasked, in any chat that meant it, until

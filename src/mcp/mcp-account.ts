@@ -54,7 +54,7 @@ import { NEW_COMPANIES_PER_DAY, createCompanyRecord, deleteCompanyEverything, ma
 import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
 import { connectionApp } from "./mcp-clients";
-import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
+import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isBoundGrant, isBuildGrant, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
@@ -145,6 +145,18 @@ export async function companyAccess(db: D1Database, userId: string, companyId: s
   );
 }
 
+/** A bound grant's company (isBoundGrant), or null: not in it any more.
+ *  Jan's build is a member there, also when the founder made Jan an admin */
+async function boundCompany(db: D1Database, grant: Grant): Promise<McpCompany | null> {
+  const c = await companyAccess(db, grant.user_id, grant.company_id);
+  return c && isBuildGrant(grant) ? { ...c, role: "member" } : c;
+}
+/** The company a call names (findCompany); a bound grant: its own or null */
+export async function namedCompany(db: D1Database, grant: Grant, ref: unknown): Promise<McpCompany | null> {
+  const c = await findCompany(db, grant.user_id, ref);
+  return isBoundGrant(grant) ? (c?.id === grant.company_id ? boundCompany(db, grant) : null) : c;
+}
+
 /** Who acts on a company, for an McpCaller (members.ts): the role, the
  *  owner, and the caller's email when they aren't the owner (the log). */
 export async function actingAs(db: D1Database, userId: string, c: McpCompany): Promise<{ role: Role; ownerId: string; actor?: string; who?: string }> {
@@ -185,8 +197,8 @@ export async function markCompanyUsed(db: D1Database, companyId: string, gapMs =
  *  what a client without a session (over the day's limit) works on. */
 export async function startSession(db: D1Database, grant: Grant): Promise<{ id: string | null; company: McpCompany | null }> {
   if (!(await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY))) return { id: null, company: (await requestCompany(db, grant, null)).company };
-  // An eval run's grant stays on its eval company (isEvalGrant)
-  const company = isEvalGrant(grant) ? await companyAccess(db, grant.user_id, grant.company_id) : await defaultCompany(db, grant.user_id);
+  // A bound grant stays on its company (isBoundGrant)
+  const company = isBoundGrant(grant) ? await boundCompany(db, grant) : await defaultCompany(db, grant.user_id);
   const now = new Date().toISOString();
   const id = randomToken("mcps_");
   await db
@@ -221,8 +233,8 @@ export async function requestCompany(
   grant: Grant,
   session: { hash: string; companyId: string | null } | null
 ): Promise<{ company: McpCompany | null; lost: boolean }> {
-  // An eval run's grant: only its eval company, no fallback (isEvalGrant)
-  if (isEvalGrant(grant)) return { company: await companyAccess(db, grant.user_id, grant.company_id), lost: false };
+  // A bound grant: only its company, no fallback (isBoundGrant)
+  if (isBoundGrant(grant)) return { company: await boundCompany(db, grant), lost: false };
   const want = session ? session.companyId : grant.company_id;
   const owned = await companyAccess(db, grant.user_id, want);
   if (owned) return { company: owned, lost: false };
@@ -363,6 +375,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
 ];
 
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
+
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). */
 export const accountTools = (chatgpt = false): McpToolDef[] =>
@@ -507,8 +520,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const parents = effectiveParents(await placementRows(db, userId), new Set(all.map((c) => c.id)));
       const slugOf = new Map(all.map((c) => [c.id, c.slug]));
       return answer({
-        // (an eval run's grant: only its eval company)
-        companies: all.filter((c) => !isEvalGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
+        // (a bound grant: only its company)
+        companies: all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
           ...companyView(c),
           ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
           active: true,

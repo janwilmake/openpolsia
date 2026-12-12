@@ -22,6 +22,8 @@
 //     allowing, you agree to the Terms and the Privacy policy" (mcp-oauth.ts):
 //     the version in force at that moment. Signing in to the dashboard
 //     alone records nothing: no agreement is shown there.
+//   - accepted, how "start": the button of the start flow, above the same
+//     line, when a company is made there (start-build.ts).
 //   - accepted, how "accept": OK on the dashboard's one line about new
 //     terms (POST /api/terms/accept), shown after a notice until the
 //     version takes effect.
@@ -161,7 +163,7 @@ const lockedSql = (idExpr: string) =>
 /** Accepted: the version in force (consent) or a given published version
  *  (the dashboard's OK). A notified row becomes accepted; an accepted one
  *  stays as it was. Returns the version id, or null when there is none. */
-export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept", versionId?: string, now = Date.now()): Promise<string | null> {
+export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept" | "start", versionId?: string, now = Date.now()): Promise<string | null> {
   const v = versionId ? await getVersion(db, versionId) : await versionInForce(db, now);
   if (!v || !userId) return null;
   await db

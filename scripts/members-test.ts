@@ -473,7 +473,7 @@ await test("a member's agent: Acme in listCompanies (with the role) and switchCo
   assert.equal(sw.data.role, "member");
   assert.match(sw.data.roleNote, /^A member: the work/);
   const init = await rpc(bob.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "1" } });
-  assert.match(init.result.instructions, /The founder works on "Acme" as a member\./);
+  assert.match(init.result.instructions, /The founder works on "acme" as a member\./);
   assert.match(init.result.instructions, /members: the company's team/);
 });
 
