@@ -47,10 +47,11 @@ const overloaded = () => Promise.reject(new Error("D1_ERROR: D1 DB is overloaded
 
 // An app's visits, as worker.ts hands them over: its company DO takes 800 ms
 // for a file or the code, and counts how often it is asked
+// (slow<seconds>...: that long)
 const asked = {};
 const slow = async (what, value) => {
   asked[what] = (asked[what] || 0) + 1;
-  await sleep(800);
+  await sleep(1000 * (/slow([0-9]+)/.exec(what)?.[1] || 0.8));
   return value;
 };
 const version = (app) => ({ id: app, filesId: "f-" + app, hash: "h", kind: app.startsWith("code") ? "worker" : "static", database: false, files: ["index.html", "big.html"], serverModules: [], loaderId: app.startsWith("code") ? "c1:" + app + ":production:h" : null });
@@ -154,11 +155,13 @@ const twenty = (path: string) => Promise.all(Array.from({ length: 20 }, () => vi
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 try {
-  for (const [what, path, name, right] of [
-    ["a big file", "/big.html", "site", "200 <h1>big.html</h1>xx"],
-    ["the app's code", "/", "code", "200 the app ran"]
+  // reads: the file's first one is gone with its visitor; the code's goes on
+  // (waitUntil)
+  for (const [what, path, name, right, reads] of [
+    ["a big file", "/big.html", "site", "200 <h1>big.html</h1>xx", 2],
+    ["the app's code", "/", "code", "200 the app ran", 1]
   ] as const) {
-    await test(`${what}: a visitor leaves while it loads; the next 20 get it, with one read`, async () => {
+    await test(`${what}: a visitor leaves while it loads; the next 20 get it, with ${reads - 1 || "no"} more read`, async () => {
       const path1 = `${path}?app=${name}1`;
       assert.equal(await visit(path1, 300), "200 left");
       await pause(100);
@@ -166,7 +169,7 @@ try {
       assert.deepEqual([...new Set(await twenty(path1))], [right]);
       assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
       const n = (await go("asked")).got;
-      assert.equal(n[name + "1"] ?? n[`f-${name}1`], 2, "the first visitor's read and one more");
+      assert.equal(n[name + "1"] ?? n[`f-${name}1`], reads);
     });
     await test(`${what}: the same when the 20 already wait for it`, async () => {
       const path2 = `${path}?app=${name}2`;
@@ -177,9 +180,15 @@ try {
       assert.equal(await first, "200 left");
       assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
       const n = (await go("asked")).got;
-      assert.equal(n[name + "2"] ?? n[`f-${name}2`], 2, "the first visitor's read and one more");
+      assert.equal(n[name + "2"] ?? n[`f-${name}2`], reads);
     });
   }
+
+  // Slow, nobody leaves: these run on while the rest is tested
+  const started = Date.now();
+  const inMs = async (ms: number, path: string) => (await pause(ms), visit(path));
+  const slowFile = Promise.all(Array.from({ length: 48 }, (_, i) => inMs(i * 20, "/big.html?app=slow10file"))).then((got) => ({ got, ms: Date.now() - started }));
+  const slowCode = Promise.all([0, 2000, 4000, 7000, 9000].map((ms) => inMs(ms, "/?app=codeslow6")));
 
   const dropped = Date.now();
   await go("drop");
@@ -213,6 +222,20 @@ try {
   await new Promise((r) => setTimeout(r, dropped + 21_000 - Date.now()));
   await test("file pacing: 20 seconds later the bytes of a request that is gone are free again", async () => {
     assert.equal((await go("put")).got, "waits");
+  });
+  await test("a file that takes 10 seconds: 48 visitors get it when the first read answers, with 4 reads at most", async () => {
+    const { got, ms } = await slowFile;
+    assert.deepEqual([...new Set(got)], ["200 <h1>big.html</h1>xx"]);
+    assert.ok(ms < 14_000, `${ms} ms`);
+    const n = (await go("asked")).got["f-slow10file"];
+    assert.ok(n <= 4, `${n} reads`);
+  });
+  await test("app code that takes 6 seconds: who comes first gives up after 5, everyone after that gets the app", async () => {
+    const got = await slowCode;
+    assert.equal(got[0].slice(0, 3), "503");
+    assert.deepEqual([...new Set(got.slice(1))], ["200 the app ran"]);
+    const n = (await go("asked")).got.codeslow6;
+    assert.ok(n <= 2, `${n} loads`);
   });
 } finally {
   await mf.dispose();

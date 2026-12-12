@@ -500,12 +500,71 @@ await test("AI speech to text: a call that never ends (its visitor left and it w
   const gone = { ai: { run: () => new Promise<unknown>(() => {}) }, db: d1, meter: () => {} };
   const fine = { ai: { run: async () => ({ text: "ok", transcription_info: { duration: 1 } }) }, db: d1, meter: () => {} };
   const realNow = Date.now;
+  // (what is gone has no timers either)
+  const realTimeout = globalThis.setTimeout;
+  (globalThis as any).setTimeout = (fn: any, ms?: number, ...a: any[]) => (ms === 3 * 60_000 ? 0 : realTimeout(fn, ms, ...a));
   for (let i = 0; i < 2; i++) runAppAi(gone, who, WHISPER, { audio: mp3(100) }).catch(() => {});
   await assert.rejects(runAppAi(fine, who, WHISPER, { audio: mp3(100) }), /At most 2 recordings/);
   try {
-    Date.now = () => realNow() + 3 * 60_000 + 1000;
+    Date.now = () => realNow() + 3 * 60_000 + 5000;
     for (let i = 0; i < 3; i++) await runAppAi(fine, who, WHISPER, { audio: mp3(100) });
   } finally {
+    globalThis.setTimeout = realTimeout;
+    Date.now = realNow;
+  }
+});
+
+await test("AI speech to text: stopped after 3 minutes, the upload and the model's part each: a clear error, nothing charged, its place free; until then it holds its place", async () => {
+  const { d1 } = fakeD1();
+  const who = { companyId: "long", tier: "paid" as const };
+  const metered: number[] = [];
+  let signal: AbortSignal | undefined;
+  const hangs = { ai: { run: (_m: string, _i: any, o?: any) => ((signal = o?.signal), new Promise<unknown>(() => {})) }, db: d1, meter: (n: number) => void metered.push(n) };
+  const fine = { ai: { run: async () => ({ text: "ok", transcription_info: { duration: 1 } }) }, db: d1, meter: () => {} };
+  const realTimeout = globalThis.setTimeout;
+  const realNow = Date.now;
+  let later = 0;
+  const timers: (() => void)[] = [];
+  (globalThis as any).setTimeout = (fn: any, ms?: number, ...a: any[]) => (ms === 3 * 60_000 ? (timers.push(fn), 0) : realTimeout(fn, ms, ...a));
+  Date.now = () => realNow() + later;
+  const tick = () => new Promise((r) => realTimeout(r, 5));
+  try {
+    // The upload takes 170 seconds, then the model hangs
+    let send: ReadableStreamDefaultController<Uint8Array>;
+    const upload = new ReadableStream<Uint8Array>({ start: (c) => void (send = c) });
+    const a = runAppAi(hangs, who, WHISPER, { audio: upload }).catch((e) => e);
+    let cancelled = false;
+    const b = runAppAi(hangs, who, WHISPER, { audio: new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) }) }).catch((e) => e);
+    await tick();
+    later = 170_000;
+    send!.enqueue(mp3(100));
+    send!.close();
+    await tick();
+    assert.ok(signal && !signal.aborted, "the model runs");
+    // b's upload never ends: stopped at 3 minutes
+    later = 180_000;
+    timers[1]();
+    const eb = await b;
+    assert.match(eb.message, /^Reading the audio took over 3 minutes and was stopped/);
+    assert.equal(cancelled, true, "the rest isn't read");
+    // a holds its place up to 3 minutes after the model's start
+    later = 340_000;
+    const c = runAppAi(hangs, who, WHISPER, { audio: mp3(100) }).catch((e) => e);
+    await assert.rejects(runAppAi(fine, who, WHISPER, { audio: mp3(100) }), /At most 2 recordings/);
+    await tick();
+    const first = signal;
+    later = 350_000;
+    timers[2]();
+    const ea = await a;
+    assert.match(ea.message, /^The transcription took over 3 minutes and was stopped: send a shorter recording/);
+    assert.deepEqual([ea.status, ea.code], [504, "timeout"]);
+    await runAppAi(fine, who, WHISPER, { audio: mp3(100) });
+    timers.forEach((f) => f());
+    await c;
+    assert.ok(first!.aborted, "the model's call is told to stop");
+    assert.deepEqual(metered, []);
+  } finally {
+    globalThis.setTimeout = realTimeout;
     Date.now = realNow;
   }
 });

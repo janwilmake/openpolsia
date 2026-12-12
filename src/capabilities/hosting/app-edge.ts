@@ -208,15 +208,20 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
  *  (one per key at a time, also when the visitor it loads for leaves). */
 class ByteCache<V> {
   private items = new Map<string, { value: V; bytes: number; at: number }>();
-  private loading = new OneAtATime<V>();
+  private loading: OneAtATime<V>;
   private total = 0;
-  /** ttl: an item is dropped this long after it was loaded */
+  /** ttl: an item is dropped this long after it was loaded. timeout: each
+   *  caller waits this long for a load, which goes on and is still kept */
   constructor(
     private maxBytes: number,
     private maxItemBytes: number,
     private size: (v: V) => number,
-    private o: { ttlMs?: number; now?: () => number } = {}
-  ) {}
+    private o: { ttlMs?: number; timeoutMs?: number; now?: () => number } = {}
+  ) {
+    // A second load next to a slow one makes both slower: only once the first
+    // caller has given up
+    this.loading = new OneAtATime(o.timeoutMs ? o.timeoutMs + 1_000 : undefined);
+  }
   private now(): number {
     return this.o.now ? this.o.now() : Date.now();
   }
@@ -244,23 +249,23 @@ class ByteCache<V> {
   has(key: string): boolean {
     return this.items.has(key);
   }
-  async load(key: string, load: () => Promise<V>, keep: (v: V) => boolean = () => true): Promise<V> {
+  /** hold: ctx.waitUntil, for a load that comes after its caller gave up. */
+  async load(key: string, load: () => Promise<V>, hold?: (p: Promise<unknown>) => void): Promise<V> {
     const hit = this.get(key);
     if (hit !== undefined) return hit;
-    return this.loading.get(key, async () => {
-      const value = await load();
-      const bytes = keep(value) ? this.size(value) : Infinity;
-      if (bytes <= this.maxItemBytes && !this.items.has(key)) {
-        this.items.set(key, { value, bytes, at: this.now() });
-        this.total += bytes;
-        while (this.total > this.maxBytes && this.items.size) {
-          const [k, old] = this.items.entries().next().value!;
-          this.items.delete(k);
-          this.total -= old.bytes;
-        }
-      }
-      return value;
-    });
+    const got = this.loading.get(key, () => load().then((value) => (this.set(key, value), value)), { keep: hold });
+    return this.o.timeoutMs ? withTimeout(got, this.o.timeoutMs, "load") : got;
+  }
+  private set(key: string, value: V) {
+    const bytes = this.size(value);
+    if (bytes > this.maxItemBytes || this.items.has(key)) return;
+    this.items.set(key, { value, bytes, at: this.now() });
+    this.total += bytes;
+    while (this.total > this.maxBytes && this.items.size) {
+      const [k, old] = this.items.entries().next().value!;
+      this.items.delete(k);
+      this.total -= old.bytes;
+    }
   }
   get bytes(): number {
     return this.total;
@@ -348,7 +353,9 @@ export async function forwardToApp(request: Request, env: Env, target: AppTarget
  *  `appEdge`; tests make their own with a clock, a fake DO and limits. */
 export class AppEdge {
   readonly limits: EdgeLimits;
-  private records = new Map<string, { rec: AppRecord; at: number }>();
+  /** asked: which check brought it (they count up) */
+  private records = new Map<string, { rec: AppRecord; at: number; asked: number }>();
+  private checks = 0;
   private loading: OneAtATime<AppRecord>;
   /** Static files: text content, images decoded ("img" keys) */
   private files: ByteCache<string | Uint8Array<ArrayBuffer> | null>;
@@ -366,7 +373,7 @@ export class AppEdge {
     const L = this.limits;
     this.loading = new OneAtATime(L.checkGiveUpMs);
     this.files = new ByteCache(L.fileCacheBytes, L.fileMaxBytes, (v) => (v === null ? 0 : typeof v === "string" ? stringBytes(v) : v.byteLength));
-    this.codes = new ByteCache(L.codeCacheBytes, L.codeCacheBytes / 4, (c) => stringBytes(JSON.stringify(c)), { ttlMs: L.codeTtlMs, now: () => this.now() });
+    this.codes = new ByteCache(L.codeCacheBytes, L.codeCacheBytes / 4, (c) => stringBytes(JSON.stringify(c)), { ttlMs: L.codeTtlMs, timeoutMs: L.codeTimeoutMs, now: () => this.now() });
   }
 
   private now(): number {
@@ -401,7 +408,8 @@ export class AppEdge {
       this.hostFailed.delete(hostname);
     }
     let mine = false;
-    const ask = () => ((mine = true), stale ? resolve() : retryRead(resolve));
+    let own: AppTarget | Response | null | undefined;
+    const ask = async () => ((mine = true), (own = await (stale ? resolve() : retryRead(resolve))));
     const lookup = this.hostLookups.get(hostname, ask, { keep: o.waitUntil, settled: (r) => this.hostAnswered(hostname, r, !stale) });
     let t: AppTarget | Response | null;
     try {
@@ -415,7 +423,7 @@ export class AppEdge {
       return stale ?? unavailable(o.request);
     }
     // A redirect keeps the path of the request it was made for
-    return !mine && t instanceof Response ? resolve() : t;
+    return t instanceof Response && t !== own ? resolve() : t;
   }
 
   private hostLookups = new OneAtATime<AppTarget | Response | null>();
@@ -474,10 +482,14 @@ export class AppEdge {
     // The answer is stored when it comes, however late; a check that never
     // answers stops blocking new checks after checkGiveUpMs
     return this.loading.get(key, async () => {
+      const asked = ++this.checks;
       const got = await control.appEdgeRecord(app, env, hit?.rec.stamp);
       const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
+      // Asked before the one at hand, answered after it: that one is newer
+      const now = this.records.get(key);
+      if (now && now.asked > asked) return now.rec;
       this.records.delete(key);
-      this.records.set(key, { rec, at: this.now() });
+      this.records.set(key, { rec, at: this.now(), asked });
       while (this.records.size > this.limits.records) this.records.delete(this.records.keys().next().value!);
       return rec;
     });
@@ -527,14 +539,20 @@ export class AppEdge {
     const base = v.loaderId;
     let code: SandboxCode;
     try {
-      const fresh = !this.codes.has(base);
-      code = await this.codes.load(base, () => withTimeout(control.appEdgeCode(app, appEnv, v.id), this.limits.codeTimeoutMs, "app code"));
-      // A newer sandbox of this app environment: the older ones' code (and
-      // secrets) go (sandbox ids start with company:app:env:)
-      if (fresh) {
-        const prefix = `${companyId}:${app}:${appEnv}:`;
-        this.codes.deleteWhere((k) => k !== base && k.startsWith(prefix));
-      }
+      code = await this.codes.load(
+        base,
+        async () => {
+          const c = await control.appEdgeCode(app, appEnv, v.id);
+          // A newer sandbox of this app environment: the older ones' code
+          // (and secrets) go (sandbox ids start with company:app:env:). Not
+          // when this one is the older by now (a slow load)
+          const now = this.records.get(companyId + SEP + app + SEP + appEnv)?.rec.version?.loaderId;
+          const prefix = `${companyId}:${app}:${appEnv}:`;
+          if (!now || now === base) this.codes.deleteWhere((k) => k !== base && k.startsWith(prefix));
+          return c;
+        },
+        (p) => ctx.waitUntil(p)
+      );
     } catch (e) {
       throw new NotTheApp(`The app's code couldn't be fetched: ${String((e as Error)?.message || e).slice(0, 200)}`);
     }

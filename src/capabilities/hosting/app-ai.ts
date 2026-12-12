@@ -322,8 +322,9 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
-/** Read a stream, a Blob or a Response into bytes, at most `cap` (null: too big). */
-export async function readAll(v: unknown, cap: number): Promise<Uint8Array | null> {
+/** Read a stream, a Blob or a Response into bytes, at most `cap` (null: too
+ *  big). stop: what was read is let go, the rest isn't read. */
+export async function readAll(v: unknown, cap: number, stop?: AbortSignal): Promise<Uint8Array | null> {
   if (v && typeof (v as Blob).arrayBuffer === "function" && typeof (v as ReadableStream).getReader !== "function") {
     const size = Number((v as Blob).size);
     if (Number.isFinite(size) && size > cap) return null;
@@ -333,6 +334,10 @@ export async function readAll(v: unknown, cap: number): Promise<Uint8Array | nul
   const reader = (v as ReadableStream<Uint8Array>).getReader();
   const parts: Uint8Array[] = [];
   let n = 0;
+  stop?.addEventListener("abort", () => {
+    parts.length = 0;
+    reader.cancel().catch(() => {});
+  });
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -344,6 +349,7 @@ export async function readAll(v: unknown, cap: number): Promise<Uint8Array | nul
     }
     parts.push(chunk);
   }
+  if (stop?.aborted) throw new AiError("The audio wasn't read.");
   const out = new Uint8Array(n);
   let at = 0;
   for (const p of parts) {
@@ -360,15 +366,15 @@ function isStreamLike(v: unknown): boolean {
 /** Audio given as a stream or a Blob, read into bytes (at most
  *  AI_MAX_AUDIO_BYTES) so checkAiInputs can see its size. Other inputs
  *  pass as they are. */
-export async function readAudioInputs(model: string, inputs: unknown): Promise<unknown> {
+export async function readAudioInputs(model: string, inputs: unknown, stop?: AbortSignal): Promise<unknown> {
   if (aiModel(model)?.kind !== "stt" || !inputs || typeof inputs !== "object") return inputs;
   const raw = { ...(inputs as Record<string, unknown>) };
   const tooBig = () => {
     throw new AiError(`The audio is over ${AI_MAX_AUDIO_BYTES / 1024 / 1024} MB: send it in parts.`);
   };
-  if (isStreamLike(raw.audio)) raw.audio = (await readAll(raw.audio, AI_MAX_AUDIO_BYTES)) ?? tooBig();
+  if (isStreamLike(raw.audio)) raw.audio = (await readAll(raw.audio, AI_MAX_AUDIO_BYTES, stop)) ?? tooBig();
   else if (raw.audio && typeof raw.audio === "object" && isStreamLike((raw.audio as any).body)) {
-    raw.audio = { ...(raw.audio as object), body: (await readAll((raw.audio as any).body, AI_MAX_AUDIO_BYTES)) ?? tooBig() };
+    raw.audio = { ...(raw.audio as object), body: (await readAll((raw.audio as any).body, AI_MAX_AUDIO_BYTES, stop)) ?? tooBig() };
   }
   return raw;
 }
@@ -812,11 +818,11 @@ export async function reserveAi(deps: AiDeps, caller: { companyId: string; tier:
  *  and what it then cost. */
 interface AiCall {
   most: number;
-  run(): Promise<unknown>;
+  run(stop?: AbortSignal): Promise<unknown>;
   settle(out: unknown): Promise<{ out: unknown; neurons: number; after?: () => Promise<void> }>;
 }
 
-async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: string }, model: string, inputs: unknown): Promise<AiCall> {
+async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: string }, model: string, inputs: unknown, stop?: AbortSignal): Promise<AiCall> {
   const fm = deps.frontier ? frontierModel(model) : undefined;
   if (fm && deps.frontier) {
     const cfg = deps.frontier;
@@ -845,25 +851,51 @@ async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: stri
       }
     };
   }
-  const checked = checkAiInputs(model, await readAudioInputs(model, inputs), { tts: deps.tts });
+  const checked = checkAiInputs(model, await readAudioInputs(model, inputs, stop), { tts: deps.tts });
   if ("error" in checked) throw new AiError(checked.error);
   return {
     most: neuronsFor(model, checked.most),
-    run: () => {
+    run: (stop) => {
       // Deepgram takes the audio as a stream (Cloudflare's own example: a fetch's body)
       const a = checked.inputs.audio as { body?: unknown; contentType?: string } | undefined;
       const body = a && a.body instanceof Uint8Array ? { ...checked.inputs, audio: { body: new Response(a.body as unknown as BodyInit).body, contentType: a.contentType } } : checked.inputs;
-      return deps.ai!.run(model, body);
+      return stop ? deps.ai!.run(model, body, { signal: stop }) : deps.ai!.run(model, body);
     },
     settle: async (raw) => ({ out: await shapeOutput(model, raw), neurons: neuronsFor(model, usedAmount(model, checked.most, raw)) })
   };
 }
 
-/** Audio calls running now, per company (this isolate): until when each
- *  counts at most. A call whose visitor left is stopped after a while and
- *  never says so (no finally either): it may not take a place for good */
-const audioInFlight = new Map<string, { until: number }[]>();
-const AI_AUDIO_HELD_MS = 3 * 60_000;
+/** The model gets this long for a recording, and its upload too: then it is
+ *  stopped. */
+const AI_AUDIO_MS = 3 * 60_000;
+interface AudioPlace {
+  until: number;
+}
+/** Audio calls running now, per company (this isolate). A place ends with
+ *  its call, and by itself just after the call would have been stopped: one
+ *  whose visitor left may never say it ended (no finally either). */
+const audioInFlight = new Map<string, AudioPlace[]>();
+
+/** One step of an audio call, stopped after AI_AUDIO_MS; its place lasts as
+ *  long, from now. */
+async function audioStep<T>(place: AudioPlace, what: string, step: (stop: AbortSignal) => Promise<T>): Promise<T> {
+  place.until = Date.now() + AI_AUDIO_MS + 1_000;
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new AiError(`${what} took over ${AI_AUDIO_MS / 60_000} minutes and was stopped: send a shorter recording, or send it in parts.`, 504, "timeout"));
+      stop.abort();
+    }, AI_AUDIO_MS);
+  });
+  try {
+    return await Promise.race([step(stop.signal), late]);
+  } finally {
+    clearTimeout(timer);
+    // What comes between and after the steps (the limits, the settling) is short
+    place.until = Date.now() + AI_AUDIO_MS;
+  }
+}
 
 /** What the app is told when the model or the gateway fails: the status or
  *  error code only (the details go to our logs). */
@@ -883,16 +915,16 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   // At most AI_AUDIO_CONCURRENCY audio calls at once per company, taken
   // before the audio is read into memory
   const audio = AI_MODELS[model]?.kind === "stt" && Object.prototype.hasOwnProperty.call(AI_MODELS, model);
-  const place = { until: Date.now() + AI_AUDIO_HELD_MS };
-  if (audio) {
+  const place: AudioPlace | undefined = audio ? { until: Date.now() + AI_AUDIO_MS } : undefined;
+  if (place) {
     const now = (audioInFlight.get(caller.companyId) || []).filter((x) => Date.now() < x.until);
     if (now.length >= AI_AUDIO_CONCURRENCY) throw new AiError(`At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`);
     audioInFlight.set(caller.companyId, [...now, place]);
   }
   try {
-    return await runChecked(deps, caller, model, inputs);
+    return await runChecked(deps, caller, model, inputs, place);
   } finally {
-    if (audio) {
+    if (place) {
       const left = (audioInFlight.get(caller.companyId) || []).filter((x) => x !== place);
       if (left.length) audioInFlight.set(caller.companyId, left);
       else audioInFlight.delete(caller.companyId);
@@ -900,14 +932,15 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   }
 }
 
-async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown): Promise<unknown> {
-  const call = await prepareCall(deps, caller, model, inputs);
+async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown, place?: AudioPlace): Promise<unknown> {
+  const call = await (place ? audioStep(place, "Reading the audio", (stop) => prepareCall(deps, caller, model, inputs, stop)) : prepareCall(deps, caller, model, inputs));
   const held = await reserveAi(deps, caller, call.most, isTextModel(model));
   let raw: unknown;
   try {
-    raw = await call.run();
+    raw = await (place ? audioStep(place, "The transcription", (stop) => call.run(stop)) : call.run());
   } catch (e) {
     await held.release();
+    if (e instanceof AiError && e.code === "timeout") throw e;
     const msg = String((e as Error)?.message || e);
     logAiFailure(caller, model, msg);
     throw new AiError(failureText(msg), 502, "model_failed");

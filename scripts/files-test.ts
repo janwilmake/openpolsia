@@ -558,6 +558,29 @@ const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
   ok(JSON.stringify(kept) === '[{"value":"slow"}]', "... and is the only one kept", kept);
   const errors = await Promise.all([1, 2, 3].map(() => one.get("e", async () => Promise.reject(new Error("no"))).catch((e) => e.message)));
   ok(errors.join() === "no,no,no" && (await one.get("e", after(1, "yes"))) === "yes", "one at a time: an error is everyone's too, and isn't kept", errors);
+  // However long it takes: everyone gets the first answer when it comes, one more read per turn at most
+  const turn = 100;
+  const runs = await Promise.all(
+    [2.9, 3.1, 10].flatMap((turns) => [20, 500].map(async (n) => {
+      const long = new OneAtATime<string>(turn);
+      let reads = 0;
+      const at = Date.now();
+      const all = await Promise.all(Array.from({ length: n + 1 }, () => long.get("k", () => (reads++, after(turns * turn, "v")()))));
+      return { turns, n, reads, took: (Date.now() - at) / turn, right: all.every((x) => x === "v") };
+    }))
+  );
+  ok(runs.every((r) => r.right && r.reads <= Math.ceil(r.turns) + 1 && r.took < r.turns + 1.5), "one at a time: reads of 2.9, 3.1 and 10 turns, 20 and 500 waiting: one answer for all, a read per turn", runs);
+  // An error only counts when nobody else is reading: the slow one still answers everyone
+  const two = new OneAtATime<string>(40);
+  const slow = two.get("k", after(120, "slow"));
+  const rest = Array.from({ length: 5 }, () => two.get("k", async () => Promise.reject(new Error("no"))).catch((e) => e.message));
+  const got2 = await Promise.all([slow, ...rest]);
+  ok(got2[0] === "slow" && got2.filter((x) => x === "slow").length >= 4, "one at a time: a second read that fails doesn't take the first one's answer away", got2);
+  // ... nor does a read that never answers keep the others waiting for good
+  const hung = new OneAtATime<string>(10);
+  hung.get("k", () => new Promise<string>(() => {})).catch(() => {});
+  const last = await Promise.race([Promise.all([1, 2, 3].map(() => hung.get("k", async () => Promise.reject(new Error("no"))).catch((e) => e.message))), after(2000, "nobody")()]);
+  ok(String(last) === "no,no,no", "one at a time: next to a read that never answers, errors still reach their callers", last);
 }
 // One company's apps can't take the shared database: above the rate a put waits, then 503
 {
