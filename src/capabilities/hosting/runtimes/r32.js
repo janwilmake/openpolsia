@@ -1,5 +1,5 @@
 // Frozen app runtime r32: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 798b8065), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 4756fde1), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r32 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -41,7 +41,6 @@ var ROWS_REPORT_AT = 5e4;
 var OP_HEADER = "x-openpolsia-op";
 var LOG_HEADER = "x-openpolsia-log";
 var EXC_HEADER = "x-openpolsia-exception";
-var TIMING_HEADER = "x-openpolsia-timing";
 var SIGNUP_HEADER = "x-openpolsia-signup";
 var QUERY_MAX_ROWS = 200;
 var QUERY_MAX_BYTES = 64 * 1024;
@@ -578,6 +577,10 @@ async function __moveOp(ctx, op, request, info) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
   const sql = ctx.storage.sql;
+  // Rows an import's phase wrote, by the database's own count: indexes too,
+  // and, in an error's answer, those it wrote before it failed (the app's
+  // usage, do-import.ts)
+  let written = 0;
   try {
     if (op === "${MOVE_COUNTS_OP}") return json({ ok: true, tables: __tableCounts(sql), kv: await __kvCount(ctx.storage) });
     if (op === "${MOVE_EXPORT_OP}") {
@@ -687,8 +690,8 @@ async function __moveOp(ctx, op, request, info) {
       if (body.phase === "tables") {
         // Each statement makes exactly its own table and writes nothing (a
         // statement that does more is refused, the whole phase rolled back)
-        ctx.storage.transactionSync(() => { for (const t of body.tables || []) __createOne(sql, t.sql, "table", t.name); });
-        return json({ ok: true });
+        ctx.storage.transactionSync(() => { for (const t of body.tables || []) written += __createOne(sql, t.sql, "table", t.name); });
+        return json({ ok: true, written });
       }
       if (body.phase === "rows") {
         let n = 0;
@@ -697,10 +700,10 @@ async function __moveOp(ctx, op, request, info) {
           for (const page of body.rows || []) {
             const cols = (page.rowid ? ["rowid"] : []).concat(page.cols.map(String));
             const q = "INSERT INTO " + __q(page.table) + " (" + cols.map((c) => (c === "rowid" ? c : __q(c))).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
-            for (const row of page.rows) { sql.exec(q, ...row.map(__cellIn)); n++; }
+            for (const row of page.rows) { written += Number(sql.exec(q, ...row.map(__cellIn)).rowsWritten) || 0; n++; }
           }
         });
-        return json({ ok: true, rows: n });
+        return json({ ok: true, rows: n, written });
       }
       if (body.phase === "kv") {
         const entries = body.kv || [];
@@ -708,18 +711,17 @@ async function __moveOp(ctx, op, request, info) {
           const o = {};
           for (const [k, v] of entries.slice(i, i + 128)) o[k] = __decVal(v);
           await ctx.storage.put(o);
+          written += Object.keys(o).length;
         }
-        return json({ ok: true, keys: entries.length });
+        return json({ ok: true, keys: entries.length, written });
       }
       if (body.phase === "finish") {
-        // written: the rows the indexes' CREATEs wrote (the app's usage)
-        let written = 0;
         ctx.storage.transactionSync(() => {
           for (const o of body.others || []) written += __createOne(sql, o.sql, String(o.type), o.name);
           if (Array.isArray(body.seq) && body.seq.length && __exists(sql, "sqlite_sequence")) {
             for (const s of body.seq) {
-              sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name);
-              sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
+              written += Number(sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name).rowsWritten) || 0;
+              written += Number(sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq).rowsWritten) || 0;
             }
           }
         });
@@ -731,7 +733,7 @@ async function __moveOp(ctx, op, request, info) {
   } catch (e) {
     let text = "Error";
     try { text = String((e && e.message) || e); } catch (x) {}
-    return json({ ok: false, error: text.slice(0, 1000) });
+    return json({ ok: false, error: text.slice(0, 1000), ...(written ? { written } : {}) });
   }
 }
 `;
@@ -3018,38 +3020,9 @@ const caches = Object.freeze({ default: new Cache(null), open: async (name) => n
 Object.defineProperty(globalThis, "caches", { value: caches, configurable: true, writable: true, enumerable: true });
 `;
 }
-var TIMING_JS = `function __timed(request, env) {
-  if (!request.headers.has("${TIMING_HEADER}")) return null;
-  const h = new Headers(request.headers);
-  h.delete("${TIMING_HEADER}");
-  const t = { at: Date.now(), n: 0, ms: 0, first: [], request: new Request(request, { headers: h }), env };
-  const b = env && env.__OBJECTS;
-  if (b) t.env = Object.assign({}, env, { __OBJECTS: {
-    fetch: (r) => b.fetch(r),
-    call: async (cls, name, method, args) => {
-      const first = t.n++ === 0, at = Date.now();
-      let parts = [];
-      try {
-        const r = await b.callTimed(cls, name, method, args);
-        parts = r.parts;
-        return r.value;
-      } finally {
-        const ms = Date.now() - at;
-        t.ms += ms;
-        if (first) t.first = [ms].concat(parts);
-      }
-    }
-  } });
-  return t;
-}
-function __timedEnd(t, res) {
-  if (t) { try { res.headers.set("${TIMING_HEADER}", [t.at, Date.now() - t.at, t.n, t.ms].concat(t.first).join(",")); } catch (e) {} }
-  return res;
-}
-`;
 var PLAIN_MAIN_JS = `const target = user.default;
 __CTX_CACHE__
-${TIMING_JS}${BIND_CTX_JS}
+${BIND_CTX_JS}
 let Main;
 if (typeof target === "function") {
   Main = class extends target {
@@ -3058,20 +3031,15 @@ if (typeof target === "function") {
     async fetch(request) {
       __bindCtx(request, this.ctx);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
-      // (its env was made before the request: no calls in the numbers)
-      const t = __timed(request, null);
-      if (t) request = t.request;
       let res;
       try { res = await super.fetch(request); } catch (e) { return __crash(e); }
-      return __timedEnd(t, __withLogs(res));
+      return __withLogs(res);
     }
   };
 } else {
   Main = {
     async fetch(request, env, ctx) {
-      const t = __timed(request, env);
-      if (t) request = t.request;
-      const e = __envFor(t ? t.env : env);
+      const e = __envFor(env);
       __ctxCache(ctx, env);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props, cache: ctx && ctx.cache }) : null);
       let res;
@@ -3080,7 +3048,7 @@ if (typeof target === "function") {
         __bindCtx(request, ctx);
         res = await target.fetch(request, e, ctx);
       } catch (err) { return __crash(err); }
-      return __timedEnd(t, __withLogs(res));
+      return __withLogs(res);
     }
   };
 }

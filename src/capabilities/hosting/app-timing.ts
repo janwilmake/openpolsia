@@ -19,7 +19,7 @@
 //   total          until the answer's headers
 //
 // load and what follows come from the sandbox's wrapper (TIMING_JS, runtime
-// r32 on). On Cloudflare the clock stands still while code computes, so the
+// r33 on). On Cloudflare the clock stands still while code computes, so the
 // time of opening the code's copy shows in load.
 
 /** The wrapper's numbers (TIMING_HEADER), in this order. */
