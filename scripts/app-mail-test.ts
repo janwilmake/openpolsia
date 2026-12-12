@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AppGateway, APP_DAILY_FETCHES, fetchCounter, appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
+import { AppGateway, APP_DAILY_FETCHES, APP_DAILY_MAIL_CALLS, fetchCounter, appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
 import {
   addressKey,
   parseAttachments,
@@ -879,6 +879,23 @@ await test("security review: per-company minute cap, address keys, concurrent Id
     const capped = await t.send(gw, email({ to: "later@example.com" }));
     assert.equal(capped.status, 429);
     assert.match((await json(capped)).message, /outgoing requests/);
+    // ... and toward their own limit, refused ones too (a bad body here); past
+    // it the company DO isn't asked, and the app's other requests go on
+    const day = new Date().toISOString().slice(0, 10);
+    const n = (kind: string) => Number((t.db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).get(day, kind) as any)?.n || 0);
+    t.db.prepare(`DELETE FROM daily_cap WHERE kind = 'app_fetch:c1'`).run();
+    t.db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'app_mail_call:c1', ?)`).run(day, APP_DAILY_MAIL_CALLS - 1);
+    fetchCounter.reset();
+    assert.equal((await t.send(gw, { nonsense: true } as any)).status, 422);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(n("app_mail_call:c1"), APP_DAILY_MAIL_CALLS);
+    const sent = resend.calls.length;
+    const full = await t.send(gw, email({ to: "more@example.com" }));
+    assert.equal(full.status, 429);
+    assert.match((await json(full)).message, /^The daily limit of 100,000 calls to the email API/);
+    assert.equal(resend.calls.length, sent);
+    assert.equal(n("app_fetch:c1"), 1, "the shared count goes on as it was");
+    assert.equal(fetchCounter.take(t.c.workerEnv.DB, "app_fetch:c1", APP_DAILY_FETCHES.paid), true, "not the app's other requests");
   } finally {
     t.c.cleanup();
   }
