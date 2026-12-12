@@ -34,7 +34,7 @@
 import { IMAGE_EXTS_LABEL, binaryFitsPath, isBinaryPath } from "../capabilities/files/image-types";
 import { exactly } from "../capabilities/files/files";
 import { MAX_IMAGE_INPUT_BYTES } from "../capabilities/files/image-transform";
-import { isAppPhoto, isShrunk, photoPath, readyPhotos } from "../capabilities/files/photo";
+import { detailsNote, isAppPhoto, isShrunk, photoPath, readyPhotos } from "../capabilities/files/photo";
 import { MCP_UPLOAD_BYTES_PER_DAY, capDay } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { newTitleError, type NotSaved } from "../platform/doc-store";
@@ -91,7 +91,7 @@ export const saveFileTool = (): McpToolDef => ({
   description:
     "Save files the founder added to this chat (a photo, a PDF, any document), or that you made here, to the company. Pass the files themselves: the app sends their bytes straight to us. Never write a file's contents out. " +
     `folder: where they go, e.g. "apps/site/images/" for the company's website, "brand/", "research/", "" for the top. Up to ${MAX_FILES} files and ${MAX_UPLOAD_BYTES / MB} MB in one call (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
-    `They land as with uploadLink: text and image (${IMAGE_EXTS_LABEL}) files become documents, and an app's fonts, PDFs and audio too; other files company files, or under apps/<app>/ that app's preview files. A photo (.jpg, .png, .webp, .heic) for an app folder can be up to ${MAX_IMAGE_INPUT_BYTES / MB} MB: we make a large one smaller, take out where it was taken, and save a .heic as .jpg (use the path in the answer on the page). ` +
+    `They land as with uploadLink: text and image (${IMAGE_EXTS_LABEL}) files become documents, and an app's fonts, PDFs and audio too; other files company files, or under apps/<app>/ that app's preview files. A photo (.jpg, .png, .webp, .heic) for an app folder can be up to ${MAX_IMAGE_INPUT_BYTES / MB} MB: we make a large one smaller, take out where it was taken, and save a .heic or .jfif as .jpg (use the path in the answer on the page). ` +
     "A document it replaces keeps its earlier version in the trash (restoreFromTrash). The answer lists saved and notSaved; documents in an app folder are online after the next deployApp. " +
     "If the app can't send files here, use uploadFiles (a drop zone in the chat) or, with a shell, uploadLink.",
   inputSchema: {
@@ -413,7 +413,8 @@ export async function saveStagedFiles(d: McpDeps, caller: McpCaller, x: StagedFi
   }
 }
 /** The photos among these files (paths in the folder) made ready for an
- *  app's pages (photo.ts), in place; those that can't be: in notSaved */
+ *  app's pages (photo.ts), in place; those that can't be: in notSaved. The
+ *  others get a note when camera details stay in them */
 async function readyAppPhotos(d: McpDeps, folder: string, files: UploadEntry[], notSaved: NotSaved[]): Promise<UploadEntry[]> {
   const photos = files.filter((f) => isAppPhoto(titleOf(folder, f.path)));
   const names = new Set(files.map((f) => f.path));
@@ -429,6 +430,8 @@ async function readyAppPhotos(d: McpDeps, folder: string, files: UploadEntry[], 
     if ("reason" in r) no(f, r.reason);
     else (f.path = r.path), (f.bytes = r.bytes), (f.photo = r.note);
   });
+  // Everything else is saved as it came: camera details never without a word
+  for (const f of files) if (!photos.includes(f)) f.photo = detailsNote(f.path, f.bytes);
   return files.filter((f) => !refused.has(f));
 }
 

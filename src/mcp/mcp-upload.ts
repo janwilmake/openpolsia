@@ -528,6 +528,14 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const planned = new Map<string, Planned>();
   const binaries = new Map<string, Uint8Array>();
   const notes = new Map<string, string>();
+  const noteOf = (title: string) => (notes.has(title) ? `; ${notes.get(title)}` : "");
+  // (of a file that is there already: the note alone)
+  const unchangedNotes: string[] = [];
+  const same = (title: string) => {
+    unchanged++;
+    if (notes.has(title)) unchangedNotes.push(`${title}: ${notes.get(title)}`);
+  };
+  let unchanged = 0;
   let gitSkipped = false;
   for (const e of entries) {
     const rel = relPath(e.path);
@@ -598,11 +606,10 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const folderStats = new Map<string, Map<string, number>>();
   type Write = { p: Extract<Planned, { to: "document" }>; id: string; old?: { id: string; title: string; content: string; created_at: string } };
   const writes: Write[] = [];
-  let unchanged = 0;
   for (const p of docPlan) {
     const existing = [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", p.title)][0] as Write["old"];
     if (existing && String(existing.content) === p.content) {
-      unchanged++;
+      same(p.title);
       continue;
     }
     const limit = appFolderLimit(p.title);
@@ -743,7 +750,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       kind: w.p.kind,
       created: !w.old,
       // What landed, in one line for the AI (the drop zone's message)
-      line: `${w.p.title}: ${w.p.kind} document, ${sizeText(w.p.bytes)}, id ${w.id}${w.old ? ", replaced (the earlier version is in the trash)" : ""}${notes.has(w.p.title) ? `; ${notes.get(w.p.title)}` : ""}`,
+      line: `${w.p.title}: ${w.p.kind} document, ${sizeText(w.p.bytes)}, id ${w.id}${w.old ? ", replaced (the earlier version is in the trash)" : ""}${noteOf(w.p.title)}`,
       ...(notes.has(w.p.title) ? { photo: notes.get(w.p.title) } : {}),
       ...(kept.has(w.id) ? { replaced: `the earlier version is in the trash (${kept.get(w.id)})` } : {})
     });
@@ -781,7 +788,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         if (old) {
           const got = old.size === p.data.byteLength ? await files.get(path) : null;
           if (got && sameBytes(new Uint8Array(await new Response(got.body).arrayBuffer()), p.data)) {
-            unchanged++;
+            same(p.title);
             stored.add(p.title);
             return;
           }
@@ -807,7 +814,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
           bytes: p.data.byteLength,
           kind: "file",
           where,
-          line: `${filePath}: ${m ? `${m[1]}'s preview file` : "company file"} (${p.why}), ${sizeText(p.data.byteLength)}${inTrash ? ", replaced (the earlier file is in the trash)" : ""}`,
+          line: `${filePath}: ${m ? `${m[1]}'s preview file` : "company file"} (${p.why}), ${sizeText(p.data.byteLength)}${inTrash ? ", replaced (the earlier file is in the trash)" : ""}${noteOf(p.title)}`,
+          ...(notes.has(p.title) ? { photo: notes.get(p.title) } : {}),
           ...(inTrash ? { replaced: `the earlier file is in the trash (${inTrash})` } : {})
         });
       } catch (e) {
@@ -856,6 +864,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       saved,
       notSaved,
       ...(unchanged ? { unchanged } : {}),
+      ...(unchangedNotes.length ? { unchangedNotes } : {}),
       ...(trashed.length
         ? {
             trashed,

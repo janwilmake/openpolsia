@@ -2,7 +2,7 @@
 // mcp-file-transfer.ts; nothing else comes here: uploadLink, the drop zone,
 // commits and imports store what they get). An app's files are public, and a
 // phone's photo is larger than a page needs, says where it was taken, and may
-// be a .heic no browser shows. For .jpg, .png, .webp and .heic:
+// be a .heic no browser shows. For .jpg (.jfif), .png, .webp and .heic:
 //  - what says where, when and with what it was taken (EXIF, XMP, IPTC,
 //    comments, a second picture behind the first) is taken out here, from
 //    the file itself, so it is gone whatever happens next. Only what draws
@@ -12,11 +12,13 @@
 //    (IMAGES), CHAT_PHOTOS_PER_DAY a company. It gets the picture without
 //    those details, and the turn it needs as an instruction; what comes back
 //    is cleaned again (the binding keeps some of them and has no setting)
-//  - a .heic becomes a .jpg
+//  - a .heic or .jfif becomes a .jpg
 // The binding down, or the day's photos used: one small enough to be the
 // app's file is kept at its own size, without the details; any other isn't
-// saved, with the reason. GIF, ICO and SVG are left as they are, and an AVIF
-// too (its details are named in the answer); an animation keeps its size.
+// saved, with the reason. An animation keeps its size. Every other file of a
+// chat (a GIF or AVIF, a video, a photo outside an app) is left as it is, and
+// the answer says so when it has such details, or when we can't tell
+// (detailsNote): they never stay without a word.
 import { CHAT_PHOTOS_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { MAX_IMAGE_BYTES } from "../../platform/doc-store";
 import { recordImageTransformUsage } from "../../platform/metrics";
@@ -37,14 +39,14 @@ const TRIES = [
   { pixels: MAX_PIXELS / 2, quality: 70 }
 ];
 
-const APP_PHOTO = /^apps\/[^/]+\/.*[^/]\.(jpe?g|png|webp|avif|hei[cf])$/i;
+const APP_PHOTO = /^apps\/[^/]+\/.*[^/]\.(jpe?g|png|webp|avif|hei[cf]|jfif)$/i;
 const HEIC_EXT = /\.hei[cf]$/i;
 /** A path whose photo is made ready for a page (an .avif: only looked at) */
 export const isAppPhoto = (title: string) => APP_PHOTO.test(title);
 /** ... and is made smaller when it has to be */
 export const isShrunk = (title: string) => isAppPhoto(title) && !/\.avif$/i.test(title);
-/** Where a photo lands: a .heic as .jpg */
-export const photoPath = (path: string) => path.replace(HEIC_EXT, ".jpg");
+/** Where a photo lands: a .heic or .jfif as .jpg */
+export const photoPath = (path: string) => path.replace(/\.(hei[cf]|jfif)$/i, ".jpg");
 
 type Kind = "jpeg" | "png" | "webp";
 export interface Photo {
@@ -57,6 +59,9 @@ export interface Photo {
   animated: boolean;
   /** There were details to take out */
   details: boolean;
+  /** All of the picture's data is in `bare`: false when some was left out,
+   *  so this reader and the file disagree and `bare` isn't to be used */
+  whole: boolean;
 }
 
 // ---------- Reading the three formats ----------
@@ -91,11 +96,13 @@ const orientationOnly = (o: number) => new Uint8Array([0x4d, 0x4d, 0, 0x2a, 0, 0
 
 function readJpeg(b: Uint8Array): Photo | null {
   const parts = [b.subarray(0, 2)];
-  let at = 2, orientation = 1, width = 0, height = 0, details = false, scans = 0;
+  let at = 2, orientation = 1, width = 0, height = 0, details = false, scans = 0, whole = true;
   while (at < b.length) {
     // Between two parts a decoder skips what it doesn't know: so do we
     const m = b[at] === 0xff ? b[at + 1] : 0;
     if (m === 0xff || m === 0 || m === 1 || (m >= 0xd0 && m <= 0xd7)) {
+      // (FF: a fill byte. Anything else after the picture's data began may be more of it)
+      if (m !== 0xff) scans ? (whole = false) : (details = true);
       at += m === 0xff || b[at] !== 0xff ? 1 : 2;
       continue;
     }
@@ -105,7 +112,7 @@ function readJpeg(b: Uint8Array): Photo | null {
       parts.push(b.subarray(at, at + 2));
       break;
     }
-    if (m === undefined || at + 4 > b.length) return scans ? { bare: join(parts), orientation, width, height, animated: false, details } : null;
+    if (m === undefined || at + 4 > b.length) return scans ? { bare: join(parts), orientation, width, height, animated: false, details, whole } : null;
     const end = at + 2 + ((b[at + 2] << 8) | b[at + 3]);
     if (end > b.length || end < at + 4) return null;
     const isSize = m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc;
@@ -118,13 +125,23 @@ function readJpeg(b: Uint8Array): Photo | null {
     else details = true;
     at = end;
     if (m === 0xda) {
-      // The picture's data, up to the next marker
+      // The picture's data, up to the next marker. An FF in it (FF 00) and a
+      // restart (FF D0 to D7) aren't one, with any number of fill bytes (FF) before
       scans++;
-      while (at < b.length && !(b[at] === 0xff && b[at + 1] !== 0 && !(b[at + 1] >= 0xd0 && b[at + 1] <= 0xd7) && b[at + 1] !== undefined)) at++;
+      while (at < b.length) {
+        if (b[at] !== 0xff) {
+          at++;
+          continue;
+        }
+        let next = at + 1;
+        while (b[next] === 0xff) next++;
+        if (next < b.length && b[next] !== 0 && !(b[next] >= 0xd0 && b[next] <= 0xd7)) break;
+        at = Math.min(next + 1, b.length);
+      }
       parts.push(b.subarray(end, at));
     }
   }
-  return scans && width && height ? { bare: join(parts), orientation, width, height, animated: false, details } : null;
+  return scans && width && height ? { bare: join(parts), orientation, width, height, animated: false, details, whole } : null;
 }
 
 /** What draws a PNG: its critical chunks (a capital first) and these */
@@ -144,7 +161,7 @@ function readPng(b: Uint8Array): Photo | null {
     ended = type === "IEND";
   }
   if (at < b.length) details = true;
-  return ended && width && height ? { bare: join(parts), orientation, width, height, animated, details } : null;
+  return ended && width && height ? { bare: join(parts), orientation, width, height, animated, details, whole: true } : null;
 }
 
 const WEBP_KEPT = ["VP8X", "VP8 ", "VP8L", "ALPH", "ICCP", "ANIM", "ANMF"];
@@ -173,7 +190,7 @@ function readWebp(b: Uint8Array): Photo | null {
     at = end;
   }
   if (stop < b.length) details = true;
-  return width && height && parts.length ? { bare: webpOf(parts), orientation, width, height, animated, details } : null;
+  return width && height && parts.length ? { bare: webpOf(parts), orientation, width, height, animated, details, whole: true } : null;
 }
 function webpOf(chunks: Uint8Array[]): Uint8Array {
   const out = join([new Uint8Array(12), ...chunks]);
@@ -221,7 +238,51 @@ export function withOrientation(p: Photo, kind: Kind): Uint8Array {
 
 const isHeic = (b: Uint8Array) => ascii(b, 4, 8) === "ftyp" && ["heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1"].includes(ascii(b, 8, 12)) && !/avif|avis/.test(ascii(b, 12, Math.min(b.length, 40)));
 /** Whether a file we can't take apart seems to have such details */
-const mayHaveDetails = (b: Uint8Array) => /Exif\0|eXIf|EXIF|ns\.adobe\.com|Photoshop 3|tEXt|iTXt|zTXt|GPS/.test(new TextDecoder("latin1").decode(b));
+const mayHaveDetails = (b: Uint8Array) => seen(b, /Exif\0|eXIf|EXIF|ns\.adobe\.com|Photoshop 3|tEXt|iTXt|zTXt|GPS/);
+/** Whether these words (32 bytes at most) are anywhere in the file */
+function seen(b: Uint8Array, words: RegExp): boolean {
+  for (let at = 0; at < b.length; at += 1 << 20) if (words.test(new TextDecoder("latin1").decode(b.subarray(at, at + (1 << 20) + 32)))) return true;
+  return false;
+}
+
+// ---------- What is left as it is ----------
+
+/** Whether a GIF is its pictures alone: no comment, no XMP, nothing behind */
+function plainGif(b: Uint8Array): boolean {
+  const table = (flags: number) => (flags & 0x80 ? 3 << ((flags & 7) + 1) : 0);
+  let at = 13 + table(b[10]);
+  while (at < b.length) {
+    const type = b[at];
+    if (type === 0x3b) return at + 1 === b.length;
+    if (type === 0x2c) at += 11 + table(b[at + 9]);
+    // Extensions: a picture's timing, how often it loops, its colours
+    else if (type === 0x21 && (b[at + 1] === 0xf9 || (b[at + 1] === 0xff && /^(NETSCAPE2\.0|ANIMEXTS1\.0|ICCRGBG1012)$/.test(ascii(b, at + 3, at + 14))))) at += 2;
+    else return false;
+    while (b[at]) at += b[at] + 1;
+    at++;
+  }
+  return false;
+}
+const LEFT = "it may have camera details in it, such as where it was taken, and these weren't removed: tell the founder";
+const PICTURE_OR_VIDEO = /\.(tiff?|dng|cr[23]|nef|arw|orf|rw2|raf|raw|jxl|jp2|jpe?g?|jfif|hei[cf]|avif|psd|mp4|m4v|mov|qt|3gpp?|3g2|avi|mkv|webm|mts|m2ts|insv|360)$/i;
+/** For a file of a chat that is saved as it is: a note when it has such
+ *  details, or is a picture or video we can't tell it of; else null */
+export function detailsNote(path: string, b: Uint8Array): string | null {
+  const kind = sniffImage(b);
+  if (kind === "jpeg" || kind === "png" || kind === "webp") {
+    const p = readPhoto(b, kind);
+    return p?.whole && !p.details ? null : LEFT;
+  }
+  if (kind === "gif") return plainGif(b) ? null : LEFT;
+  // Their parts are named, before the picture or after it
+  if (kind === "avif" || isHeic(b)) return seen(b, /Exif|rdf\+xml|xmpmeta|uuid|udta/) ? LEFT : null;
+  if (kind === "ico") return mayHaveDetails(b) ? LEFT : null;
+  // (ftyp: MP4, MOV, M4A; the last two are TIFF's, also a raw photo's)
+  if (PICTURE_OR_VIDEO.test(path) || ascii(b, 4, 8) === "ftyp" || ["II*\0", "MM\0*"].includes(ascii(b, 0, 4))) return LEFT;
+  if (/\.svg$/i.test(path)) return seen(b, /data:image\/|xmpmeta|exif:/i) ? LEFT : null;
+  // A PDF, an office file, ...: a photo in it whose details can be seen
+  return seen(b, /Exif\0\0|exif:GPS/) ? LEFT : null;
+}
 
 // ---------- Making one ready ----------
 
@@ -280,7 +341,7 @@ async function smaller(d: PhotoDeps, input: Uint8Array, kind: Kind, orientation:
     work.catch(() => {});
     const bytes = await Promise.race([work, new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("timeout")), ms)))]);
     const made = sniffImage(bytes) === kind ? readPhoto(bytes, kind) : null;
-    if (!made) throw new Error("not the image asked for");
+    if (!made?.whole) throw new Error("not the image asked for");
     await recordImageTransformUsage(d.db, d.companyId, "upload");
     return made;
   } catch (e) {
@@ -298,17 +359,18 @@ export async function readyPhoto(d: PhotoDeps, from: string, bytes: Uint8Array, 
   const path = photoPath(from);
   const no = (reason: string): ReadyPhoto => ({ path: from, reason });
   const sniffed = sniffImage(bytes);
-  if (sniffed === "avif") {
-    return { path, bytes, note: avifNote(bytes) };
-  }
+  // (the binding doesn't read AVIF on our plan, and we don't take it apart)
+  if (sniffed === "avif") return { path, bytes, note: detailsNote(path, bytes) };
   const heic = isHeic(bytes);
   if (!(heic && /\.jpe?g$/i.test(path)) && !kindFitsPath(path, sniffed)) return HEIC_EXT.test(from) ? no("not a valid .heic photo") : { path, bytes, note: null };
   if (bytes.byteLength > MAX_IMAGE_INPUT_BYTES) return no(`a photo for an app can be at most ${MAX_IMAGE_INPUT_BYTES / 1024 / 1024} MB`);
   const kind = heic ? "jpeg" : (sniffed as Kind);
-  const photo = heic ? null : readPhoto(bytes, kind);
-  // Not read to its end, and nothing in it to take out: as it is
-  if (!photo && !heic && !mayHaveDetails(bytes)) return { path, bytes, note: null };
-  const renamed = path === from ? [] : ["saved as .jpg (browsers don't show .heic)"];
+  const read = heic ? null : readPhoto(bytes, kind);
+  const photo = read?.whole ? read : null;
+  const renamed = path === from ? [] : [HEIC_EXT.test(from) ? "saved as .jpg (browsers don't show .heic)" : "saved as .jpg"];
+  // Not read to its end with nothing to take out seen, or read differently
+  // than it was written: as it is, rather than a ruined picture
+  if (!photo && !heic && (read ? bytes.byteLength <= MAX_IMAGE_BYTES : !mayHaveDetails(bytes))) return { path, bytes, note: [...renamed, LEFT].join("; ") };
   const own = photo && withOrientation(photo, kind);
   const keep = (why?: string): ReadyPhoto => ({ path, bytes: own!, note: [...renamed, ...(photo!.details ? [GONE] : []), ...(why ? [`kept at its own size: ${why}`] : [])].join("; ") || null });
   const fits = !!own && own.byteLength <= MAX_IMAGE_BYTES;
@@ -328,15 +390,6 @@ export async function readyPhoto(d: PhotoDeps, from: string, bytes: Uint8Array, 
   const result = withOrientation(made!, kind);
   const note = [...renamed, `made ready for the web (${made!.width} x ${made!.height} pixels)`, ...(!photo || photo.details ? [GONE] : [])].join("; ");
   return { path, bytes: result, note };
-}
-
-/** The binding doesn't read AVIF on our plan, and we don't take it apart:
- *  one with such details (its header names them, before the picture) is
- *  saved with them, and the answer says so. */
-function avifNote(bytes: Uint8Array): string | null {
-  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 65536));
-  const at = head.indexOf("mdat");
-  return /Exif|application\/rdf\+xml/.test(at < 0 ? head : head.slice(0, at)) ? "this .avif has camera details in it, maybe where it was taken, and they couldn't be removed: tell the founder before it goes live (sent as a .jpg or .webp it loses them)" : null;
 }
 
 /** The photos of one upload, a few at a time */

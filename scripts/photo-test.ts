@@ -6,7 +6,7 @@
 // Not here: a real .heic (sharp doesn't write them), Cloudflare itself.
 import assert from "node:assert/strict";
 import sharp from "sharp";
-import { isAppPhoto, photoPath, readPhoto, readyPhoto } from "../src/capabilities/files/photo";
+import { detailsNote, isAppPhoto, photoPath, readPhoto, readyPhoto } from "../src/capabilities/files/photo";
 import { CHAT_PHOTOS_PER_DAY } from "../src/platform/caps";
 import { MAX_IMAGE_BYTES } from "../src/platform/doc-store";
 
@@ -294,7 +294,7 @@ await test("a .heic becomes a .jpg, also one called .jpg, and a JPEG called .hei
 
 await test("left as they are: GIF, ICO, SVG, an animated WebP's size; a damaged photo never keeps its details; an .avif does, and the answer says so", async () => {
   for (const t of ["apps/x/a.gif", "apps/x/favicon.ico", "apps/x/a.svg", "brand/a.jpg", "apps/a.jpg"]) assert.equal(isAppPhoto(t), false, t);
-  for (const t of ["apps/x/a.JPG", "apps/x/i/a.webp", "apps/x/a.heif", "apps/x/a.avif"]) assert.equal(isAppPhoto(t), true, t);
+  for (const t of ["apps/x/a.JPG", "apps/x/i/a.webp", "apps/x/a.heif", "apps/x/a.avif", "apps/x/a.jfif"]) assert.equal(isAppPhoto(t), true, t);
   assert.equal(photoPath("i/a.HEIC"), "i/a.jpg");
   fresh();
   const frames = await Promise.all([60, 61].map(async (h) => sharp(await picture(2200, h)).resize(2200, 60, { fit: "cover" }).negate(h > 60).png().toBuffer()));
@@ -316,8 +316,80 @@ await test("left as they are: GIF, ICO, SVG, an animated WebP's size; a damaged 
   const told = await sharp(await picture(200, 100)).avif().withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer();
   const kept = await ready("a.avif", new Uint8Array(told));
   assert.deepEqual(Buffer.from(kept.bytes), told);
-  assert.match(kept.note!, /camera details in it.*couldn't be removed/);
+  assert.match(kept.note!, /camera details in it.*weren't removed/);
   assert.equal(readPhoto(new Uint8Array([0xff, 0xd8, 0xff]), "jpeg"), null);
+});
+
+await test("a JPEG with fill bytes before its restart markers keeps its whole picture; one read differently than it was written is kept as it was, with a note", async () => {
+  // 64 x 48, red, green, blue and white, a restart marker after every block
+  // (Pillow's restart_marker_blocks: sharp doesn't write them)
+  const plain = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/2wBDARUXFx4aHjshITt8U0ZTfHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHz/wAARCAAwAEADASIAAhEBAxEB/8QAFwABAQEBAAAAAAAAAAAAAAAAAAUGBP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAXAQEBAQEAAAAAAAAAAAAAAAAFBgAE/8QAGhEBAAMBAQEAAAAAAAAAAAAAABVioeEUY//dAAQAAf/aAAwDAQACEQMRAD8AlAD1g//QlAD1g//R6QE+ln//0ukBPpZ//9OUJgQhPpnSkvTeP//UlCYEIT6Z0pL03j//1ekaoH+K2C462df/1ukaoH+K2C462df/18uAsHO//9DLgLBzv//R2YDM/9LZgMz/2Q==", "base64");
+  const exif = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 18]), Buffer.from("Exif\0\0SECRETCAM\0")]);
+  const scan = plain.indexOf(Buffer.from([0xff, 0xda]));
+  const out: number[] = [];
+  let restarts = 0;
+  for (let i = scan; i < plain.length; i++) {
+    if (plain[i] === 0xff && plain[i + 1] >= 0xd0 && plain[i + 1] <= 0xd7) restarts++, out.push(0xff, 0xff);
+    out.push(plain[i]);
+  }
+  assert.ok(restarts > 8);
+  const b = new Uint8Array(Buffer.concat([plain.subarray(0, 2), exif, plain.subarray(2, scan), Buffer.from(out)]));
+  const px = (x: Uint8Array) => sharp(x).raw().toBuffer();
+  assert.ok((await px(b)).equals(await px(plain)), "a normal decoder takes it");
+  fresh();
+  const r = await ready("a.jpg", b);
+  assert.deepEqual(Buffer.from(r.bytes), Buffer.concat([plain.subarray(0, scan), Buffer.from(out)]), "only the details are gone");
+  assert.equal(r.note, "location and other camera details removed");
+  // The net: after a part between two scans, something we don't know
+  const end = b.length - 2;
+  const odd = new Uint8Array(Buffer.concat([b.subarray(0, end), Buffer.from([0xff, 0xfe, 0, 4, 65, 66, 0x12, 0x34]), b.subarray(end)]));
+  const kept = await ready("a.jpg", odd);
+  assert.deepEqual(Buffer.from(kept.bytes), Buffer.from(odd));
+  assert.match(kept.note!, /^it may have camera details.*weren't removed/);
+  assert.equal(asked.length, 0);
+});
+
+await test("what is saved as it came says so when it has camera details, or when we can't tell; a file without any has no note", async () => {
+  const u8 = (b: Buffer) => new Uint8Array(b);
+  const flat = () => sharp({ create: { width: 60, height: 40, channels: 3, background: "#39c" } });
+  const note = /^it may have camera details in it, such as where it was taken, and these weren't removed/;
+  // An AVIF's details are named in its "meta" box, which may come after the picture
+  const told = await flat().avif().withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer();
+  const boxes: Record<string, Buffer> = {};
+  for (let at = 0; at < told.length; at += told.readUInt32BE(at)) boxes[told.toString("latin1", at + 4, at + 8)] = told.subarray(at, at + told.readUInt32BE(at));
+  const after = u8(Buffer.concat([boxes.ftyp, boxes.mdat, boxes.meta]));
+  assert.equal(after.length, told.length);
+  assert.match((await ready("a.avif", after)).note!, note);
+  const gif = await flat().gif().toBuffer();
+  const xmp = Buffer.concat([Buffer.from([0x21, 0xff, 11]), Buffer.from("XMP DataXMP"), Buffer.from([XMP.length]), Buffer.from(XMP), Buffer.from([0])]);
+  const comment = Buffer.concat([Buffer.from([0x21, 0xfe, 4]), Buffer.from("home"), Buffer.from([0])]);
+  const more = (x: Buffer) => u8(Buffer.concat([gif.subarray(0, -1), x, gif.subarray(-1)]));
+  const loop = await sharp(await Promise.all(["#000", "#fff"].map((background) => sharp({ create: { width: 20, height: 20, channels: 3, background } }).png().toBuffer())), { join: { animated: true } }).gif({ loop: 0 }).toBuffer();
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from("ftypisom\0\0\0\0")]);
+  for (const [path, b, has] of [
+    ["a.gif", u8(gif), false],
+    ["loop.gif", u8(loop), false],
+    ["xmp.gif", more(xmp), true],
+    ["comment.gif", more(comment), true],
+    ["team.jpg", await phone("jpeg", 60, 40), true],
+    ["team.jfif", await phone("jpeg", 60, 40), true],
+    ["team.bin", await phone("webp", 60, 40), true],
+    ["clean.jpg", u8(await flat().jpeg().toBuffer()), false],
+    ["clean.png", u8(await flat().png().toBuffer()), false],
+    ["cut.jpg", (await phone("jpeg", 60, 40)).slice(0, 300), true],
+    ["a.tif", u8(await flat().tiff().toBuffer()), true],
+    ["clip.mp4", u8(mp4), true],
+    ["memo.m4a", u8(mp4), true],
+    ["a.heic", u8(Buffer.concat([Buffer.from("\0\0\0\x18ftypheic\0\0\0\0mif1heic"), Buffer.from("Exif")])), true],
+    ["a.svg", u8(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')), false],
+    ["photo.svg", u8(Buffer.from('<svg><image href="data:image/jpeg;base64,AAAA"/></svg>')), true],
+    ["a.pdf", u8(Buffer.from("%PDF-1.4")), false],
+    ["photo.pdf", u8(Buffer.concat([Buffer.alloc(1048570), Buffer.from("Exif\0\0MM")])), true],
+    ["a.md", u8(Buffer.from("# Hello")), false]
+  ] as [string, Uint8Array, boolean][]) {
+    const n = detailsNote(path, b);
+    has ? assert.match(n ?? "", note, path) : assert.equal(n, null, path);
+  }
 });
 
 console.log(`${passed} passed, ${failed} failed`);

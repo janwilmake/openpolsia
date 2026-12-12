@@ -793,9 +793,31 @@ await test("a phone's photo of some MB, with its location, by saveFile: taken on
   // An .avif with details: saved as it is, and the answer says so
   const avif = new Uint8Array(await sharp({ create: { width: 200, height: 100, channels: 3, background: "#39c" } }).avif().withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer());
   const v = await whole(ada.token, { company: "acme", folder: "apps/site/images", files: [file("p", "phone.avif", avif)] }, [avif]);
-  assert.match(data(v).saved[0].line, /couldn't be removed/);
+  assert.match(data(v).saved[0].line, /weren't removed/);
   assert.equal(docOf("c1", "apps/site/images/phone.avif"), Buffer.from(avif).toString("base64"));
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
+});
+
+await test("camera details that stay are said, by saveFile: a .gif for the site, a photo and a video in company folders, also when the file is there already; a .jfif is made ready as .jpg", async () => {
+  const flat = () => sharp({ create: { width: 60, height: 40, channels: 3, background: "#39c" } });
+  const gif = await flat().gif().toBuffer();
+  const jpg = new Uint8Array(await flat().jpeg().withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer());
+  const told = new Uint8Array(Buffer.concat([gif.subarray(0, -1), Buffer.from([0x21, 0xfe, 4, 104, 111, 109, 101, 0]), gif.subarray(-1)]));
+  const clip = new Uint8Array(Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from("ftypisom\0\0\0\0"), Buffer.from([0xff, 0xfe, 0xff])]));
+  const send = async (folder: string, name: string, b: Uint8Array) => data(await whole(ada.token, { company: "acme", folder, files: [file("1", name, b)] }, [b]));
+  for (const [folder, name, b] of [["apps/site/notes", "a.gif", told], ["brand", "team.jpg", jpg], ["brand", "clip.mp4", clip]] as const) {
+    const first = await send(folder, name, b);
+    assert.match(first.saved[0].line, /may have camera details.*weren't removed/, name);
+    assert.equal(first.saved[0].photo, first.saved[0].line.split("; ").pop());
+    const again = await send(folder, name, b);
+    assert.equal(again.unchanged, 1, JSON.stringify(again));
+    assert.match(again.unchangedNotes[0], /weren't removed/);
+  }
+  assert.equal(docOf("c1", "brand/team.jpg"), Buffer.from(jpg).toString("base64"));
+  const r = await send("apps/site/notes", "me.jfif", jpg);
+  assert.equal(r.saved[0].title, "apps/site/notes/me.jpg");
+  assert.equal(r.saved[0].photo, "saved as .jpg; location and other camera details removed");
+  assert.ok(!Buffer.from(docOf("c1", "apps/site/notes/me.jpg"), "base64").includes("SECRETCAM"));
 });
 
 await test("uploadLink (a file, a folder) and the drop zone store images byte for byte, and never ask the image service", async () => {
@@ -803,6 +825,8 @@ await test("uploadLink (a file, a folder) and the drop zone store images byte fo
   const images: Record<string, Uint8Array> = {
     "gps.jpg": new Uint8Array(await flat(3000, 2000).jpeg().withExif({ IFD0: { Make: "SECRETCAM" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "52/1 22/1 0/1" } }).withMetadata({ orientation: 6 }).toBuffer()),
     "a.avif": new Uint8Array(await flat(200, 100).avif().withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer()),
+    "fill.jpg": new Uint8Array(Buffer.concat([await flat(60, 40).jpeg().toBuffer(), Buffer.from([0xff, 0xff, 0xd0, 0x12])])),
+    "a.gif": new Uint8Array(Buffer.concat([await flat(60, 40).gif().toBuffer(), Buffer.from("XMP")])),
     "menu.png": new Uint8Array(await flat(1080, 8000).png().toBuffer()),
     "sprites.png": new Uint8Array(await flat(4096, 256).png().toBuffer())
   };
@@ -816,7 +840,7 @@ await test("uploadLink (a file, a folder) and the drop zone store images byte fo
     }
   }
   const out = await receiveUpload(depsOf("c1"), caller(), { folder: "apps/site/tar", replace: true }, tarball(images));
-  assert.equal((out.body as any).saved.length, 4, JSON.stringify(out.body));
+  assert.equal((out.body as any).saved.length, 6, JSON.stringify(out.body));
   for (const name of Object.keys(images)) same("apps/site/tar", name);
   assert.deepEqual([asked.length, JSON.stringify(transforms())], before);
 });
