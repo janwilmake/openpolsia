@@ -53,6 +53,7 @@ What is left, by owner: [TODO.md](TODO.md). Who it's for and how we talk about i
 - Cloudflare Workers, D1 and Durable Objects; how it fits together: [research/mcp-only.md](research/mcp-only.md). `npm run dev` runs it locally.
 - Checks: `npx tsc --noEmit -p .`, `node scripts/check.mjs <suite>`, `node scripts/check-dashboard.mjs`.
 - Deploy: apply each new migration by hand (`npx wrangler d1 execute openpolsia-db --remote --file=migrations/<new>.sql`), then `npm run deploy` (`wrangler deploy --env prod`).
+- The deployed Worker is minified. Cloudflare maps uncaught errors back to the source; a stack we log ourselves says `worker.js:1:<column>`. To read one: check out the deployed commit, run `npx wrangler deploy --dry-run --env prod --outdir /tmp/w`, and look the position up in `/tmp/w/worker.js.map`.
 
 ## Run it yourself
 
