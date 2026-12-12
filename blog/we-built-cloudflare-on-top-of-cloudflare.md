@@ -118,7 +118,9 @@ Every visit goes through our Worker, and that's 13.9 MB. We padded one small Wor
 | 1.2 MB | 90 ms |
 | 13.9 MB | 680–940 ms |
 
-It's a small test: nine starts at the largest size. But all nine were slow. So apps will get a small Worker of their own, without our dashboard, billing and ads.
+It's a small test: nine starts at the largest size. But all nine were slow.
+
+Then we tried it with our real code. Starting an app without loading our dashboard, billing and ads took the typical first answer from 541 to 296 ms. That's still a test build. It's what we ship next.
 
 The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 
