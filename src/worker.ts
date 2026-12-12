@@ -68,6 +68,7 @@ import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
 import { renderPricePage } from "./platform/pages/price-pages";
 import { feeOverRateAlert } from "./capabilities/payments/fee";
+import { missingFees } from "./capabilities/payments/fee-missing";
 import { reconcileUsage } from "./platform/usage-reconcile";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
 import { pruneAudit, recordAudit } from "./platform/audit";
@@ -495,6 +496,8 @@ const worker = {
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
       ctx.waitUntil(feeOverRateAlert(env).catch((e) => console.log("fee over rate check failed", String(e).slice(0, 120))));
+      // ... or less, or nothing (fee-missing.ts)
+      ctx.waitUntil(missingFees(env).catch((e) => console.log("missing fee check failed", String(e).slice(0, 120))));
       // Phone (phone.ts): numbers' months, today's spend against the caps and wallets, stops lifted, grace ended
       if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2

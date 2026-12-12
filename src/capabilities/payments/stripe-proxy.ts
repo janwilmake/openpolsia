@@ -72,6 +72,7 @@ import {
   FEE_BY_STRIPE,
   type StripeMode
 } from "./stripe-connect";
+import { requestLocalMethods } from "./stripe-local-methods";
 import { settledMonth, feeBrackets } from "./fee-tiers";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
@@ -683,6 +684,9 @@ function underMinuteLimit(keyId: string, now = Date.now()): boolean {
 
 // ---------- The proxy ----------
 
+/** Making something a customer pays with */
+const SELLS = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|invoices)$/;
+
 export async function handleStripeApi(request: Request, env: Env, caller: StripeCaller): Promise<Response> {
   const started = Date.now();
   const url = new URL(request.url);
@@ -833,6 +837,11 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     });
   } catch {
     return logged(env, caller, k, method, path, stripeError(502, "Stripe couldn't be reached. Try again.", { type: "api_error" }), started);
+  }
+  // The company sells: its next checkout has iDEAL, Bancontact and the like too
+  if (res.ok && method === "POST" && SELLS.test(path)) {
+    const p = requestLocalMethods(env, k.mode, k.accountId);
+    caller.waitUntil?.(p);
   }
   const out = new Headers();
   for (const h of PASS_HEADERS) {

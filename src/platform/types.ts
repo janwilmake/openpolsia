@@ -100,6 +100,9 @@ export interface Env {
    *  owner's own Stripe account (stripe-owner.ts); a list of company ids:
    *  only those (sharedOn); else off */
   SHARED_STRIPE?: string;
+  /** "on": iDEAL, Bancontact and the like are requested for live accounts
+   *  too (stripe-local-methods.ts); else only in test mode */
+  LOCAL_METHODS_LIVE?: string;
   /** How many new sign-ups a day may choose "Jan builds it for me"
    *  (start-build.ts; Jan: 3); "0" or unset: off, it isn't offered */
   JAN_BUILDS_PER_DAY?: string;
