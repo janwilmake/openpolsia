@@ -12,7 +12,8 @@
 // back to the step where someone stopped; the languages: which one, their
 // addresses and tags, crawlers, the menu, sign-in and its email; the draft hook's place; same-origin POSTs; the page's headers
 // and script; the counts (bots out) and the numbers; every language has
-// the same keys; it runs without its tables.
+// the same keys; it runs without its tables. The dashboard's "Set up
+// routines": which app a connection is, its link, its message.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,6 +29,8 @@ import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type 
 import { en } from "../src/platform/strings/en";
 import { brandOfHost } from "../src/platform/brand";
 import { linkNext } from "../src/platform/sign-in";
+import { appOf, connectedClients, connectionApp, nameClient } from "../src/mcp/mcp-clients";
+import { routinesButton, routinesMessage } from "../src/platform/pages/routines-button";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -474,6 +477,116 @@ await test("they have a company: the answer makes the next one, once; then conne
   assert.equal(over.status, 429);
   assert.ok((await over.text()).includes(en.start.many));
   assert.equal(made().length, 3);
+  // In someone else's company only, no AI connected: the dashboard's "Set up
+  // routines" leads to the choice, with no question first
+  const t = new Browser();
+  await signIn(t, "tom@example.com");
+  main.prepare(`DELETE FROM start_flow WHERE user_id = ?`).run(userId("tom@example.com"));
+  main.prepare(`INSERT INTO company_member VALUES ('c1', ?, 'member', '')`).run(userId("tom@example.com"));
+  assert.equal((await t.go("/start/ai")).path, "/start/ai");
+  assert.equal((await t.followed(await t.post("/start/ai", { ai: "claude" }))).path, "/start/connect/claude");
+  main.prepare(`DELETE FROM company_member WHERE company_id = 'c1'`).run();
+});
+
+// ---------- The dashboard's "Set up routines" (pages/routines-button.ts, mcp/mcp-clients.ts) ----------
+
+const CLAUDE = { client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "Claude", redirect_uris: '["https://claude.ai/api/mcp/auth_callback"]' };
+const CODE = { client_id: "https://claude.ai/oauth/claude-code-client-metadata", client_name: "Claude Code", redirect_uris: '["http://localhost/callback","http://127.0.0.1/callback"]' };
+const GPT = { client_id: "https://chatgpt.com/oauth/client.json", client_name: "ChatGPT", redirect_uris: '["https://chatgpt.com/connector_platform_oauth_redirect"]' };
+const CURSOR = { client_id: "dcr-1", client_name: "Cursor", redirect_uris: '["http://localhost:8787/callback","https://www.cursor.com/agents/mcp/oauth/callback"]' };
+
+await test("which app a connection is: by its own document or callbacks, never by its name", () => {
+  assert.deepEqual([CLAUDE, CODE, GPT, CURSOR].map((c) => appOf(c)?.ref), ["claude", "claude-code", "chatgpt", "cursor"]);
+  // Registered here, with Claude's own callback only
+  assert.equal(appOf({ ...CLAUDE, client_id: "dcr-2" })?.ref, "claude");
+  const no = (redirect_uris: string | null, client_name = "Claude", client_id = "dcr-3") => {
+    const c = { client_id, client_name, redirect_uris };
+    assert.equal(appOf(c), null, String(redirect_uris));
+    return nameClient(c);
+  };
+  // A known name without proof: only where it connects from
+  assert.deepEqual(no('["https://evil.example/cb"]'), { ref: null, name: "evil.example", host: "" });
+  assert.deepEqual(no('["https://evil.example/cb"]', "My ChatGPT (official)").name, "evil.example");
+  assert.deepEqual(no('["http://localhost:4000/cb"]').name, "localhost");
+  // One address of its own next to Claude's, or a lookalike, proves nothing
+  no('["https://claude.ai/api/mcp/auth_callback","https://evil.example/cb"]');
+  no('["https://claude.ai.evil.example/api/mcp/auth_callback"]');
+  no('["https://claude.ai/api/mcp/auth_callback/x"]');
+  no('["https://www.cursor.com/agents/mcp/oauth/callback","evil://cb"]', "Cursor");
+  no('["http://localhost:8787/callback"]', "Cursor");
+  no('["https://evil.example/cb"]', "Claude", "https://evil.example/oauth/mcp-oauth-client-metadata");
+  no("not json");
+  // No client row (a trial, a token made by hand): its own name
+  assert.deepEqual(no(null, "Our agent"), { ref: null, name: "Our agent", host: "" });
+  assert.deepEqual(no('["https://other.example/cb"]', "Other app"), { ref: null, name: "Other app", host: "other.example" });
+});
+
+await test("connected clients: the user's own live ones, the last used first, each once", async () => {
+  const b = new Browser();
+  await signIn(b, "rita@example.com");
+  const put = (c: typeof CLAUDE) => main.prepare(`INSERT OR REPLACE INTO mcp_client (client_id, client_name, redirect_uris, kind, created_at) VALUES (?, ?, ?, 'dcr', '')`).run(c.client_id, c.client_name, c.redirect_uris);
+  const add = (c: typeof CLAUDE, used: string, revoked: string | null = null) => {
+    put(c);
+    main.prepare(`UPDATE mcp_grant SET client_id = ?, last_used_at = ?, revoked_at = ? WHERE id = ?`).run(c.client_id, used, revoked, grant("rita@example.com", c.client_name));
+  };
+  assert.deepEqual(await connectedClients(DB, userId("rita@example.com")), []);
+  add(CLAUDE, "2026-12-01");
+  add(CLAUDE, "2026-12-03");
+  add(CURSOR, "2026-12-02");
+  add(GPT, "2026-12-09", "2026-12-10");
+  assert.deepEqual((await connectedClients(DB, userId("rita@example.com"))).map((c) => c.name), ["Claude", "Cursor"]);
+  assert.deepEqual([await connectionApp(DB, q(`SELECT id FROM mcp_grant WHERE client_id = ?`, CURSOR.client_id)[0].id), await connectionApp(DB, "none"), await connectionApp(DB, undefined)], ["Cursor", "unknown", "unknown"]);
+});
+
+await test("/dashboard: Set up routines for the signed-in founder, in their language, on the brand they're on; on a phone Cursor is copied", async () => {
+  // What the list of companies reads besides them (overview.ts), empty
+  main.exec(`CREATE TABLE company_repo (company_id TEXT, name TEXT, app TEXT); CREATE TABLE company_app (company_id TEXT, name TEXT, live INTEGER)`);
+  main.prepare(`INSERT INTO company (id, user_id, name) VALUES ('c9', ?, 'Rita')`).run(userId("rita@example.com"));
+  const b = new Browser();
+  await signIn(b, "rita@example.com", "/dashboard");
+  const page = async (h: Record<string, string> = {}) => (await b.req("/dashboard", { headers: h })).text();
+  const en = await page();
+  assert.ok(en.includes('<details class="rt">') && en.includes("<span>Claude</span>") && en.includes("https://cursor.com/link/prompt?text="), en.slice(en.indexOf('class="head"'), en.indexOf('class="head"') + 900));
+  assert.ok((await page({ "accept-language": "nl" })).includes(encodeURIComponent("Stel mijn OpenPolsia-routines in om mijn bedrijf op te bouwen.")));
+  assert.ok(!(await page({ "user-agent": IPHONE })).includes("cursor.com"));
+  main.prepare(`UPDATE mcp_grant SET revoked_at = 'x' WHERE user_id = ?`).run(userId("rita@example.com"));
+  assert.ok((await page()).includes('href="/start/ai">Set up routines</a>'));
+  main.prepare(`DELETE FROM company WHERE id = 'c9'`).run();
+});
+
+await test("Set up routines: one app opens with the message in it, several a menu, none the choice of an AI; both brands, every language", () => {
+  const brand = (o: string) => brandOfHost(new URL(o).hostname);
+  const html = (list: (typeof CLAUDE)[], o: { companies?: number; lang?: Lang; phone?: boolean; on?: string } = {}) =>
+    routinesButton({ clients: list.map(nameClient), companies: o.companies ?? 3, lang: o.lang ?? "en", phone: o.phone ?? false }, brand(o.on ?? FIRMKIT));
+  const many = "Set up my Firmkit routines to build my business, for all my businesses.";
+  assert.equal(routinesMessage(brand(FIRMKIT), "en", 2), many);
+  assert.equal(routinesMessage(brand(ORIGIN), "en", 1), "Set up my OpenPolsia routines to build my business.");
+  for (const lang of LANG_CODES) {
+    const [one, all] = [1, 2].map((n) => routinesMessage(brand(FIRMKIT), lang, n));
+    assert.ok(one.includes("Firmkit") && all.startsWith(one.slice(0, -1)) && all.length > one.length && !/[{}]|OpenPolsia/.test(one + all), lang);
+  }
+  assert.equal(html([]), '<a class="cta sec" href="/start/ai">Set up routines</a>');
+  const href = (h: string) => h.match(/href="([^"]*)"/)?.[1].replace(/&amp;/g, "&");
+  const param = (h: string, k: string) => new URL(href(h)!).searchParams.get(k);
+  const claude = html([CLAUDE]);
+  assert.ok(claude.startsWith('<a class="cta sec" href="https://claude.ai/new?q=') && claude.includes('>Set up routines<span class="in"> in Claude</span></a>') && !claude.includes("data-copy"));
+  assert.equal(param(claude, "q"), many);
+  assert.equal(param(html([CURSOR]), "text"), many);
+  // ChatGPT: never ?q=, which sends at once; copied too
+  const gpt = html([GPT]);
+  assert.equal(param(gpt, "prompt"), many);
+  assert.ok(!gpt.includes("q=") && gpt.includes(`data-copy="${many}"`));
+  assert.ok(html([CODE]).includes('href="claude-cli://open?q=') && html([CODE]).includes("data-copy"));
+  // On a phone there is no terminal and no Cursor: copied, nothing opened
+  for (const c of [CODE, CURSOR]) assert.ok(html([c], { phone: true }).startsWith("<button") && !html([c], { phone: true }).includes("href"));
+  // An unproven client: its name as text, no link of any kind
+  const evil = { client_id: "x", client_name: `Bot"><img src=x onerror=alert(1)>`, redirect_uris: '["https://evil.example/cb"]' };
+  const fake = { client_id: "y", client_name: "Claude", redirect_uris: '["https://fake.example/cb"]' };
+  assert.ok(!/href|<img/.test(html([evil])) && !html([fake]).includes("claude.ai"));
+  const menu = html([CLAUDE, evil, fake], { on: ORIGIN });
+  assert.ok(menu.startsWith('<details class="rt">') && menu.includes("<span>Claude</span></a>") && menu.includes("<small>evil.example</small>") && menu.includes("<span>fake.example</span>") && !menu.includes("<img"));
+  assert.equal((menu.match(/Claude/g) ?? []).length, 1);
+  assert.ok(menu.includes("OpenPolsia") && !menu.includes("Firmkit"));
 });
 
 // ---------- Which AI, its steps, connected ----------

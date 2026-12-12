@@ -33,6 +33,7 @@ import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
 import { billingUrl } from "../mcp-chatgpt";
+import { connectionApp } from "../mcp-clients";
 import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
@@ -565,7 +566,8 @@ export function whoamiTool(ctx: ToolContext) {
               reached: usage.reached
             }
           : null,
-        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
+        // app: what the connection proved to be (mcp-clients.ts), for the setup-routines skill
+        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), app: await connectionApp(ctx.db, ctx.mcp?.grantId), access: "full" },
         workingOn: ctx.mcp?.companyArg
           ? `This call works on "${ctx.companyName}" (its company argument).`
           : ctx.mcp?.inSession === false

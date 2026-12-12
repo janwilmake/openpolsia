@@ -118,6 +118,10 @@ export const fr: Strings = {
     confirm: "En tant que {email}.",
     signsOut: "Vous êtes connecté en tant que {email} : ce compte sera déconnecté."
   },
+  routines: {
+    one: "Mets en place mes routines {brand} pour développer mon entreprise.",
+    many: "Mets en place mes routines {brand} pour développer mon entreprise, pour toutes mes entreprises."
+  },
   mail: {
     subject: "Connexion à {brand}",
     hi: "Bonjour,",
