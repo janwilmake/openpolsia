@@ -44,6 +44,8 @@ import { submitIndexNow } from "../capabilities/hosting/app-seo";
 const SOCIAL_EMAILS_PER_DAY = 3;
 /** The alarm runs its upkeep at least this often while a company has apps. */
 const UPKEEP_MS = 24 * 3600_000;
+/** Scheduled posts are tried again this long after a run that failed as a whole. */
+const POSTS_RETRY_MS = 5 * 60_000;
 /** How often counted visits are copied to D1 for /dashboard (syncTraffic): fresh enough for a monthly number, two writes per company at most */
 const TRAFFIC_SYNC_MS = 5 * 60_000;
 import { WINDOW_MS, WritePace } from "./write-pace";
@@ -79,9 +81,11 @@ export class CompanyDO extends DurableObject<Env> {
     firstHere();
   }
 
-  /** The release this object runs (release-check.ts) */
-  release(): Promise<string> {
-    return Promise.resolve(this.env.RELEASE?.id || "unknown");
+  /** Does this object run that release, and does the second part load in it
+   *  (release-check.ts)? */
+  async release(asked: string): Promise<"good" | "broken" | "another"> {
+    if (this.env.RELEASE?.id !== asked) return "another";
+    return late().then(() => "good" as const, () => "broken" as const);
   }
 
   private initialized = false;
@@ -1469,9 +1473,14 @@ export class CompanyDO extends DurableObject<Env> {
     if (jobAlarm !== null) await this.ctx.storage.setAlarm(jobAlarm);
   }
 
+  /** After a run that failed as a whole, the next one waits until here:
+   *  the posts are still due, and the alarm would come back every second */
+  private postsWaitUntil = 0;
+
   /** When the next scheduled post is due (ms), or null. */
   private nextPostAt(): number | null {
-    return nextScheduledPostAt(this.ctx.storage.sql);
+    const at = nextScheduledPostAt(this.ctx.storage.sql);
+    return at === null ? null : Math.max(at, this.postsWaitUntil);
   }
 
   /** Scheduled posts whose time has come go out (cards.ts postDueScheduled:
@@ -2282,6 +2291,7 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       await this.postScheduled();
     } catch (e) {
+      this.postsWaitUntil = Date.now() + POSTS_RETRY_MS;
       console.error("scheduled posts failed", String(e).slice(0, 200));
     }
     const nextPost = this.nextPostAt();
