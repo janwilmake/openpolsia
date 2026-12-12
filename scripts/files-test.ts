@@ -550,7 +550,7 @@ const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
   const kept: unknown[] = [];
   const settled = (a: unknown) => void kept.push(a);
   let more = 0;
-  const first = one.get("k", after(80, "slow"), { settled });
+  const first = one.get("k", after(60, "slow"), { settled });
   const others = Array.from({ length: 10 }, () => one.get("k", () => (more++, after(500, "late")()), { settled }));
   const got = await Promise.race([Promise.all([first, ...others.slice(1)]), after(300, "nobody")()]);
   ok(Array.isArray(got) && got.every((x) => x === "slow") && more === 1, "one at a time: a read that takes long gets one more next to it; the first answer is everyone's", { got, more });
@@ -572,7 +572,7 @@ const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
   ok(runs.every((r) => r.right && r.reads <= Math.ceil(r.turns) + 1 && r.took < r.turns + 1.5), "one at a time: reads of 2.9, 3.1 and 10 turns, 20 and 500 waiting: one answer for all, a read per turn", runs);
   // An error only counts when nobody else is reading: the slow one still answers everyone
   const two = new OneAtATime<string>(40);
-  const slow = two.get("k", after(120, "slow"));
+  const slow = two.get("k", after(100, "slow"));
   const rest = Array.from({ length: 5 }, () => two.get("k", async () => Promise.reject(new Error("no"))).catch((e) => e.message));
   const got2 = await Promise.all([slow, ...rest]);
   ok(got2[0] === "slow" && got2.filter((x) => x === "slow").length >= 4, "one at a time: a second read that fails doesn't take the first one's answer away", got2);
