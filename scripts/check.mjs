@@ -133,6 +133,9 @@ try {
       platform: "node",
       outfile: out,
       logLevel: "error",
+      // Minified as it is deployed (wrangler.json), names kept as wrangler does
+      minify: true,
+      keepNames: true,
       external: ["stripe", "miniflare", "esbuild"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
