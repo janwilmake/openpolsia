@@ -141,7 +141,7 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
       ]);
       return answer({
         ...view,
-        ...(others.length ? { paysFor: others.map((o) => ({ company: o.slug, limitUsd: o.limitCents / 100, page: `${c.origin}${PAYER_PATH}${o.id}` })) } : {}),
+        ...(others.length ? { paysFor: others.map((o) => ({ company: o.slug, name: o.name, limitUsd: o.limitCents / 100, page: `${c.origin}${PAYER_PATH}${o.id}` })) } : {}),
         ...(monthly ? { monthlyTopUp: monthly } : {}),
         ...(expiring ? { expiringSoon: { usd: expiring.usd, firstOn: expiring.firstOn, note: `Credit is valid ${expiring.validMonths} months; the oldest is used first.` } } : {}),
         ...(view.balanceUsd <= 0 ? { next: "topUpLink gives the founder a link to add credit." } : {})

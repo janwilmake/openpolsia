@@ -33,7 +33,7 @@
 //   and emails the owner once.
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
-import { payerFailed, paysFor } from "./payer";
+import { payerFailed, paysNow, paysFor } from "./payer";
 import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
 import { getStripe, createOrGetCustomer, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
 import { reserveDailyCap } from "../../platform/caps";
@@ -383,6 +383,10 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
  *  (only when this turned it off). */
 export async function rechargeFailed(env: WalletEnv, userId: string, ref: string, reason: string, paymentIntent?: string): Promise<void> {
   // What they pay for in others' names goes back to its owners (payer.ts)
+  // Not for one that isn't the recharge now in flight (Stripe said it late):
+  // they accepted since, with a card that was checked then, so it stays on
+  const current = await env.DB.prepare(`SELECT 1 AS x FROM wallet WHERE user_id = ? AND recharge_inflight IN (?, ?)`).bind(userId, ref, paymentIntent ?? ref).first();
+  if (!current && (await paysNow(env, userId).catch(() => false))) return;
   await payerFailed(env, userId).catch((e) => console.error("payer: not ended after a failed recharge", String(e).slice(0, 160)));
   // Pricing v3 (billing-cycle.ts): auto-recharge stays on; the 7 days of
   // grace start, the card isn't tried again until paid, and the founder

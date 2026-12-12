@@ -2069,8 +2069,11 @@ export class CompanyApps {
     // as the cost nears the limit (wallet.ts)
     const walletOn = tier === "paid";
     // Someone else pays from here on, or no longer (wallet.ts settle)
-    const settle = () => this.wallet.settle(month, now, this.usage.status(tier, now, raise, enforce).included, (m, inc) => this.usage.costOf(m, enforce, now, inc));
-    if (this.wallet.payerDue(fresh === true, now)) await settle();
+    const included = () => this.usage.status(tier, now, raise, enforce).included;
+    const costOf = (m: string, inc: number) => this.usage.costOf(m, enforce, now, inc);
+    const settle = () => this.wallet.settle(month, now, included(), costOf);
+    if (this.wallet.payerDue(now)) await settle();
+    if (walletOn && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), this.usage.allowanceMode, costOf);
     let status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
     // Pricing v3: the account's free allowance first, in small draws
     if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
@@ -2082,7 +2085,7 @@ export class CompanyApps {
       if (this.wallet.wants(status, now)) {
         let drew = await this.wallet.draw(status, now);
         // Who pays changed unseen: first settled, then their draw
-        if (!drew && this.wallet.payerDue(false, now) && (await settle())) {
+        if (!drew && this.wallet.payerDue(now) && (await settle())) {
           status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
           drew = this.wallet.wants(status, now) && (await this.wallet.draw(status, now));
         }
@@ -2104,6 +2107,7 @@ export class CompanyApps {
       // Storage that the budget can't pay to the month's end doesn't grow
       await this.guardStorage(tier, status, now, raise);
     }
+    if (walletOn && this.wallet.othersPay()) status = { ...status, othersPay: true };
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -2243,6 +2247,7 @@ export class CompanyApps {
     if (this.paidCache) this.paidCache.at = 0;
     this.modeFact.at = 0;
     this.planFact.at = 0;
+    this.wallet.askPayer();
     return this.walletChanged();
   }
 
@@ -2564,6 +2569,7 @@ export class CompanyApps {
       // The company's own database (documents, trash, email, versions,
       // logs, analytics...) is storage too: billed like the apps' (app "")
       this.noteCompanyStorage();
+      this.wallet.askPayer();
       const st = await this.usageStatus(true);
       const now = Date.now();
       // Not decided (D1 failed): nothing of it goes to D1, again in a minute
@@ -2953,12 +2959,13 @@ export class CompanyApps {
       month: s.month,
       cost: usd(s.cost),
       ...(s.markup > 0 ? { markup: usd(s.markup) } : {}),
-      budget: usd(s.cap),
+      // (someone else in the team pays: their limit and what their wallet granted are theirs)
+      ...(s.othersPay ? {} : { budget: usd(s.cap) }),
       included: usd(s.included),
-      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) } } : {}),
-      used: `${Math.round(s.ratio * 100)}%`,
+      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), ...(s.othersPay ? {} : { cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) }) } } : {}),
+      ...(s.othersPay ? {} : { used: `${Math.round(s.ratio * 100)}%` }),
       reached: s.reached,
-      ...(s.stop ? { stoppedBy: STOP_WORDS[s.stop] } : {}),
+      ...(s.stop ? { stoppedBy: s.othersPay ? "what its payer covers is used: they know, and can fix it (members says who)" : STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
       apps: s.apps.slice(0, 20).map((a) => ({ app: usageAppLabel(a.app), cost: usd(a.usd) })),
       ...(companyDb ? { companyDatabase: `${(companyDb / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB, not billed yet` } : {}),
@@ -2972,7 +2979,7 @@ export class CompanyApps {
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         `Once a day OpenPolsia compares its count of the apps' Durable Objects with Cloudflare's own numbers for the complete days; ${cloudEnforced(this.o.env) ? "the cost is the higher of the two" : "the cost stays OpenPolsia's count"}. ` +
         (s.wallet
-          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all of the founder's companies together` : `${usd(s.included)} a month is included`}; above it ${this.usage.walletValue("payer") ? `the wallet of who pays for it pays (members says who), up to ${usd(s.wallet.cap)} this month, what was paid before them included` : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
+          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (members says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
           : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (wallet).`).trim(),
     };

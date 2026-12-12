@@ -31,7 +31,7 @@ import { monthOf } from "../src/platform/usage";
 import { creditPayment, walletNumbers } from "../src/capabilities/payments/wallet";
 import { rechargeFailed, walletStripe } from "../src/capabilities/payments/wallet-stripe";
 import { forgetPayerTables, payerOf } from "../src/capabilities/payments/payer-of";
-import { acceptPayer, payerSweep } from "../src/capabilities/payments/payer";
+import { acceptPayer, payerSweep, priceWords } from "../src/capabilities/payments/payer";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 const ORIGIN = "https://openpolsia.com";
@@ -433,6 +433,9 @@ await test("accepting: only the person themselves, signed in, on this site, with
   assert.deepEqual([row.user_id, row.owner_id, row.limit_cents, row.ended_at], ["pete", "olive", 2500, null]);
   assert.ok(row.told_at, "the company knows");
   assert.match(row.accepted_text, /Not domains, phone numbers, ads/);
+  assert.match(row.accepted_text, /Price: at cost, \+ 10% from 1 February 2027\. The first \$2 a month is free, once for this and your own companies together/);
+  for (const t of [ready.html, mails.find((m) => m.to === "pete@payer.example")!.text]) assert.match(t, /at cost, \+ 10% from 1 February 2027/);
+  assert.equal(priceWords({ USAGE_MARKUP_FROM: "2026-01-01T00:00:00Z" }), "cost + 10%");
   assert.equal((await w.payer()).userId, "pete");
   assert.deepEqual(mails.map((m) => m.to).sort(), ["olive@owner.example", "pete@payer.example"]);
   await w.accept("pete", "900");
@@ -586,6 +589,62 @@ await test("a booking that fails halfway and runs again, and two at once: booked
   await Promise.all([w.book("c1"), w.book("c1")]);
   await w.book("c1");
   near(w.spent("pete"), 4, "once");
+});
+
+await test("the owner's old plan ends in the month: what was used under it costs the payer nothing, nor their free $2; after that they pay as usual", async () => {
+  for (const when of ["after", "before the first look"]) {
+    const w = await fresh();
+    await w.card("olive", 50, "visa OWNERCARD");
+    await w.card("pete", 50, "visa PAYERCARD");
+    w.db.exec(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'olive'`);
+    w.restart("c1");
+    const s0 = await w.use("c1", 40);
+    assert.equal(s0.included, 50, "the old plan");
+    await w.give("pete");
+    await w.accept("pete", "50");
+    if (when === "after") await w.use("c1", 0.25);
+    w.db.exec(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'olive'`);
+    w.restart("c1");
+    let s = await w.use("c1", 0.25);
+    assert.equal(s.included < 3, true, "the plan is over");
+    assert.equal(s.reached, false);
+    await w.book("c1");
+    near(w.spent("pete"), 0, "the payer's wallet");
+    assert.ok(w.free("pete") <= 1, "their free $2 is kept: " + w.free("pete"));
+    assert.equal(w.spent("olive"), 0, "nor the owner's");
+    s = await w.use("c1", 5);
+    w.company("c1").apps.usage.setWalletValue("booked_day", null);
+    await w.book("c1");
+    near(w.spent("pete") + w.free("pete"), 5, "from then on (what was used before the first look after the plan's end is still the plan's)");
+    w.restart("c1");
+    await w.company("c1").appPayerChanged();
+    w.company("c1").apps.usage.setWalletValue("booked_day", null);
+    await w.book("c1");
+    near(w.spent("pete") + w.free("pete"), 5, "once");
+  }
+});
+
+await test("the included amount falls and comes back (a pause of raised budgets): nothing is billed for it, nothing is free twice", async () => {
+  const w = await paying();
+  const wallet = w.company("c1").apps.wallet;
+  const u = w.company("c1").apps.usage;
+  let cost = 50;
+  const costOf = (_m: string, _i: number) => cost;
+  const m = "2020-01";
+  wallet.noteIncluded(m, 60);
+  wallet.keepIncluded(m, 10, false, costOf);
+  assert.equal(wallet.skipUsd(m), 40);
+  wallet.keepIncluded(m, 60, false, costOf);
+  assert.equal(wallet.skipUsd(m), 0);
+  wallet.keepIncluded(m, 0, true, costOf);
+  assert.equal(wallet.skipUsd(m), 50);
+  cost = 51;
+  wallet.keepIncluded(m, 1, true, costOf);
+  assert.equal(wallet.skipUsd(m), 50, "a draw of the free amount");
+  // Never for a company that had no other payer
+  u.setWalletValue("payer", null);
+  wallet.keepIncluded(m, 0, true, costOf);
+  assert.equal(wallet.skipUsd(m), 50);
 });
 
 await test("at a month's end: last month is closed on whoever paid then, the new month on who pays now", async () => {
@@ -756,6 +815,34 @@ await test("a declined card: ended, the owner's 7 days, both told what they need
   assert.ok((await walletNumbers(w.DB, "olive")).balance >= 0);
 });
 
+await test("a recharge that Stripe reports as failed late doesn't end who accepted since; the one in flight does", async () => {
+  const w = await paying();
+  await rechargeFailed(w.env, "pete", "rc_old", "card_declined", "pi_old");
+  await payerSweep(w.env);
+  assert.equal((await w.payer()).userId, "pete");
+  assert.equal(w.q(`SELECT auto_on AS n FROM wallet WHERE user_id = 'pete'`)[0].n, 1, "nor turns their card off");
+  w.db.exec(`UPDATE wallet SET recharge_inflight = 'pi_now' WHERE user_id = 'pete'`);
+  await rechargeFailed(w.env, "pete", "rc_now", "card_declined", "pi_now");
+  assert.equal(w.q(`SELECT end_reason AS r FROM company_payer`)[0].r, "failed");
+});
+
+await test("the payer's wallet below zero (a top-up refunded or disputed): ended as failed, the owner's 7 days; no accepting until it is made up", async () => {
+  const w = await paying();
+  await w.use("c1", 4);
+  await w.book("c1");
+  w.db.prepare(`INSERT INTO wallet_ledger (ref, user_id, kind, amount_micros, created_at) VALUES ('d1', 'pete', 'dispute', -60000000, ?)`).run(new Date().toISOString());
+  assert.equal((await payerSweep(w.env)).ended, 1);
+  assert.equal(w.q(`SELECT end_reason AS r FROM company_payer`)[0].r, "failed");
+  const p = await w.payer();
+  assert.deepEqual([p.userId, p.grace!.paused], ["olive", false]);
+  assert.equal((await w.accept("pete")).location, "/pay/c1?problem=card");
+  const page = (await w.get("pete", "/pay/c1")).html;
+  assert.match(page, /Your wallet is \$1\d\.\d\d below zero/);
+  assert.ok(!page.includes('value="auto"'));
+  await w.card("pete", 20, "visa PAYERCARD");
+  assert.equal((await w.accept("pete")).location, "/pay/c1?done=on");
+});
+
 await test("the wallet empty and auto-recharge turned off: ended by the sweep or the draw; with it on and at its own monthly most: a limit, not ended", async () => {
   const w = await paying("100");
   w.db.exec(`UPDATE wallet SET auto_on = 0 WHERE user_id = 'pete'`);
@@ -811,6 +898,7 @@ await test("handed to a new owner: the payer and the right end; a payer who beco
     await w.book("c1");
     assert.equal(w.spent("olive"), 0, "the old owner nothing");
     if (to === "mia") near(w.spent("pete"), 2, "Pete nothing more");
+    assert.equal(about().filter((m) => m.to === "pete@payer.example").length, to === "mia" ? 1 : 0, "only who no longer pays hears it");
   }
 });
 
@@ -911,8 +999,17 @@ await test("nothing of the payer's money in what the owner sees, nothing of the 
     members: (await w.tool("olive", "members", { company: "acme" })).text,
     wallet: (await w.tool("olive", "wallet", {})).text,
     whoami: (await w.tool("olive", "whoami", { company: "acme" })).text,
+    usage: (await w.tool("olive", "appUsage", { company: "acme" })).text,
+    overview: (await w.tool("olive", "overview", { company: "acme" })).text,
     export: JSON.stringify(await buildExport(w.env, "olive"))
   };
+  // The limit and what the wallet granted: not for the team either
+  const u = JSON.parse(owner.usage);
+  assert.deepEqual([u.budget, u.used, u.wallet.cap, u.wallet.granted, u.wallet.used], [undefined, undefined, undefined, undefined, "$5.00"], owner.usage.slice(0, 600));
+  none(owner.usage, ["$20", "$22"], "appUsage");
+  const b = JSON.parse(owner.whoami).appBudget;
+  assert.deepEqual([b.budgetUsd, b.walletCapUsd, b.usedUsd], [undefined, undefined, 5]);
+  assert.equal(JSON.parse((await w.tool("olive", "appUsage", { company: "ownerside" })).text).wallet.cap, "$50.00", "their own company as before");
   for (const [k, v] of Object.entries(owner)) none(v, [...PAYER_SECRETS, `$${balance.toFixed(2)}`, "pm_pete", "cus_pete"], `the owner's ${k}`);
   assert.match(owner.company, /pete@payer\.example/);
   assert.match(owner.billing, /pete@payer\.example pays/);
@@ -937,7 +1034,7 @@ await test("nothing of the payer's money in what the owner sees, nothing of the 
   assert.match(payer.pay, /You pay for Acme/);
   assert.match(payer.pay, /\$3\.00|\$5\.00/);
   assert.match(payer.billing, /href="\/pay\/c1">Acme<\/a> <small>you pay/);
-  assert.equal(JSON.parse(payer.wallet).paysFor[0].company, "acme");
+  assert.deepEqual([JSON.parse(payer.wallet).paysFor[0].company, JSON.parse(payer.wallet).paysFor[0].name], ["acme", "Acme"]);
   assert.equal((await w.get("pete", "/billing?company=acme")).status, 404, "the owner's page of the company");
   assert.equal(JSON.parse(payer.export).paidForOthers.length, 1);
   // Another in the team, and someone outside

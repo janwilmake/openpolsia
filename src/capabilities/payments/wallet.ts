@@ -97,6 +97,8 @@ export const money = (usd: number) => `${usd < 0 ? "-" : ""}$${Math.abs(Math.rou
 
 const BALANCE = (user: string) => `(SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ${user})`;
 const RESERVED = (user: string) => `(SELECT COALESCE(SUM(MAX(held_micros - booked_micros, 0)), 0) FROM wallet_month WHERE user_id = ${user} AND closed = 0)`;
+/** SQL: what user ?u can draw (micro-dollars; below zero after a refund or a dispute) */
+export const AVAILABLE_SQL = (user: string) => `(${BALANCE(user)} - ${RESERVED(user)})`;
 /** Whether someone else than the owner may pay (payer-of.ts). on: who pays
  *  and their limit are asked there. based: the month's base_micros counts (a
  *  payer changed in it; also once it is off again). Neither: the owner. */
@@ -792,12 +794,37 @@ export class CompanyWallet {
     return { on, based: on || this.d.usage.walletValue("payer") !== "" };
   }
 
-  /** Who pays may have changed: ask (settle). Always with `force` (a change
-   *  was made, the hourly mirror), else every WALLET.checkMs, and only for a
-   *  company that had another payer. */
-  payerDue(force: boolean, now = Date.now()): boolean {
+  /** Who pays may have changed (a change was made, the mirror): the next
+   *  status asks. */
+  askPayer() {
+    this.moved = true;
+  }
+  /** Ask now (settle): after askPayer or a draw that found a change, else
+   *  every WALLET.checkMs and only for a company that had another payer. */
+  payerDue(now = Date.now()): boolean {
     if (!this.d.payers) return false;
-    return force || this.moved || (this.d.usage.walletValue("payer") !== "" && now - this.payerAt >= WALLET.checkMs);
+    return this.moved || (this.d.usage.walletValue("payer") !== "" && now - this.payerAt >= WALLET.checkMs);
+  }
+
+  /** Someone else than the owner pays now, as this company last knew */
+  othersPay(): boolean {
+    return this.d.usage.walletValue("payer_other") === "1";
+  }
+
+  /** The month's included amount changed (a plan ended) in a company that
+   *  had another payer: what was used under it stays free. Skip follows, so
+   *  that what was billed until now stays what it was. Before any draw.
+   *  `draws`: it is the free allowance, whose own growth is no change. */
+  keepIncluded(month: string, included: number, draws: boolean, costOf: (month: string, included: number) => number) {
+    const u = this.d.usage;
+    const noted = Number(u.walletValue(`included:${month}`) || NaN);
+    const skip = this.skip(month);
+    const fell = included < noted;
+    if (u.walletValue("payer") === "" || !(fell || (included > noted && skip > 0 && !draws))) return;
+    const over = (inc: number) => microsOf(Math.max(0, costOf(month, inc) - inc));
+    const next = Math.max(0, over(included) - Math.max(0, over(noted) - skip));
+    u.setWalletValue(`skip:${month}`, String(fell ? next : Math.min(skip, next)));
+    this.noteIncluded(month, included);
   }
 
   /** Follow a change of who pays. What was used until now is booked to who
@@ -809,6 +836,8 @@ export class CompanyWallet {
     return (this.settling ??= this.settleNow(month, now, included, costOf)
       .catch((e) => {
         console.error("wallet: payer not settled", String(e).slice(0, 200));
+        // (asked again with the next status)
+        this.moved = true;
         return false;
       })
       .finally(() => (this.settling = null)));
@@ -820,12 +849,16 @@ export class CompanyWallet {
     if (!db) return false;
     const on = (await this.d.payers?.()) ?? false;
     const key = u.walletValue("payer");
-    if (!on && !key) return false;
+    if (!on && !key) {
+      this.moved = false;
+      return false;
+    }
     const companyId = await this.d.companyId();
     const s = await payerMonth(db, companyId, month, on);
     if (!s) return false;
     this.payerAt = now;
     this.moved = false;
+    if (this.othersPay() !== (s.payer !== s.owner)) u.setWalletValue("payer_other", s.payer !== s.owner ? "1" : null);
     if (!key && s.payer === s.owner) return false;
     if (key === s.payer && (!s.row || s.row.userId === s.payer)) return false;
     // Both at one moment: what is used from here on is the new payer's
@@ -847,6 +880,7 @@ export class CompanyWallet {
     u.setWalletValue(`skip:${month}`, String(Math.max(0, total - booked)));
     u.setWalletValue("payer", s.payer);
     u.setWalletValue("empty_at", null);
+    this.noteIncluded(month, included);
     u.startedOver(month);
     await this.refresh(month, true, now);
     return true;

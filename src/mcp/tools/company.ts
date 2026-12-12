@@ -560,9 +560,10 @@ export function whoamiTool(ctx: ToolContext) {
           ? {
               month: usage.month,
               usedUsd: Math.round(usage.cost * 100) / 100,
-              budgetUsd: Math.round(usage.cap * 100) / 100,
+              // (someone else pays: their limit is theirs, apps.ts usageReport)
+              ...(usage.othersPay ? {} : { budgetUsd: Math.round(usage.cap * 100) / 100 }),
               includedUsd: usage.included,
-              ...(usage.wallet ? { walletUsedUsd: Math.round(usage.wallet.used * 100) / 100, walletCapUsd: usage.wallet.cap } : {}),
+              ...(usage.wallet ? { walletUsedUsd: Math.round(usage.wallet.used * 100) / 100, ...(usage.othersPay ? {} : { walletCapUsd: usage.wallet.cap }) } : {}),
               reached: usage.reached
             }
           : null,

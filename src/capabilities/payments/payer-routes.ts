@@ -12,13 +12,13 @@ import { brandOfHost } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
 import { recordAudit } from "../../platform/audit";
 import { signInRedirect } from "../../platform/sign-in";
-import { FREE_ALLOWANCE_USD, ownerGate } from "../../platform/pricing";
+import { ownerGate } from "../../platform/pricing";
 import type { Env } from "../../platform/types";
 import { BILLING_PAGE_HEADERS, billingMessageHTML } from "./pages/billing";
 import { payerPageHTML } from "./pages/payer";
-import { PAYER_PATH, acceptPayer, canPay, endPayer, giveRight, limitCents, ownerPays, setPayerLimit, takeRight } from "./payer";
+import { FREE_SHARED, PAYER_PATH, acceptPayer, canPay, endPayer, giveRight, limitCents, ownerPays, priceWords, setPayerLimit, takeRight } from "./payer";
 import { PAYER_GRACE_DAYS, payerOf, payersReady } from "./payer-of";
-import { WALLET, setAutoRecharge, usdOf, walletSettings } from "./wallet";
+import { WALLET, money, setAutoRecharge, usdOf, walletNumbers, walletSettings } from "./wallet";
 import { walletStripe } from "./wallet-stripe";
 
 const page = (title: string, line: string, status: number) => new Response(billingMessageHTML(title, line), { status, headers: BILLING_PAGE_HEADERS });
@@ -146,13 +146,14 @@ export async function handlePayerPage(request: Request, env: Env, url: URL, auth
   if (pays?.arrangement && !mine) return page(`Someone pays for ${c.name}`, "Someone else in the team pays for it already.", 200);
   const d = new Date();
   const monthAt = (back: number) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - back, 1)).toISOString().slice(0, 7);
-  const [last, now, ready, w, months, declined] = await Promise.all([
+  const [last, now, ready, w, months, declined, { available }] = await Promise.all([
     costOf(db, companyId, monthAt(1)),
     costOf(db, companyId, monthAt(0)),
     canPay(db, user.id),
     walletSettings(db, user.id),
     mine ? paidPerMonth(db, user.id, companyId) : [],
-    db.prepare(`SELECT 1 AS x FROM wallet WHERE user_id = ? AND recharge_failed_at IS NOT NULL`).bind(user.id).first()
+    db.prepare(`SELECT 1 AS x FROM wallet WHERE user_id = ? AND recharge_failed_at IS NOT NULL`).bind(user.id).first(),
+    walletNumbers(db, user.id)
   ]);
   const html = payerPageHTML(
     {
@@ -163,16 +164,17 @@ export async function handlePayerPage(request: Request, env: Env, url: URL, auth
       rightId: c.right_id,
       lastMonthUsd: last,
       thisMonthUsd: now,
-      freeUsd: FREE_ALLOWANCE_USD,
+      price: priceWords(env),
+      freeShared: FREE_SHARED,
       limitUsd: mine ? pays!.limitCents! / 100 : WALLET.capDefault,
       limitMax: WALLET.capMax,
       card: ready ? w.card || "saved card" : null,
-      saved: !ready && !declined && w.paymentMethod ? w.card || "saved card" : null,
+      saved: !ready && !declined && available >= 0 && w.paymentMethod ? w.card || "saved card" : null,
       waiting: !ready && url.searchParams.get("wallet") === "topped-up",
       months,
       joined: url.searchParams.get("joined") === "1",
       done: DONE[url.searchParams.get("done") || ""],
-      problem: PROBLEMS[url.searchParams.get("problem") || ""],
+      problem: available < 0 && !mine ? `Your wallet is ${money(-usdOf(available))} below zero: add more than that first.` : PROBLEMS[url.searchParams.get("problem") || ""],
       graceDays: PAYER_GRACE_DAYS
     },
     brandOfHost(url.hostname)

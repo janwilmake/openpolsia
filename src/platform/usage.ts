@@ -458,6 +458,9 @@ export interface UsageStatus {
   /** The included amount is this company's part of the account's free
    *  allowance (allowanceMode), not an amount of its own */
   allowance?: true;
+  /** Someone in the team pays, not the owner (payer-of.ts): their limit and
+   *  wallet (cap, wallet.cap, wallet.limit) aren't shown to the team */
+  othersPay?: true;
   /** The wallet's part (paid companies; null on the free plan): used this
    *  month, what it adds now (limit: held, at most the cap), the company's
    *  cap, and whether more can be drawn */

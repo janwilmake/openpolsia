@@ -122,11 +122,13 @@ export async function isPaidAccount(db: D1Database, userId: string | null | unde
 
 const companyPaid = (db: D1Database, companyId: string): Promise<boolean> =>
   kept("c:" + companyId, async () => {
-    const owner = (await firstRow<{ user_id: string }>(db, `SELECT user_id FROM "company" WHERE id = ?`, companyId))?.user_id;
-    if (!owner || (await accountPaid(db, owner))) return !!owner;
-    // Someone in the team pays for it (payer.ts; none before migration 0122)
-    const payer = (await firstRow<{ user_id: string | null }>(db, `SELECT ${ARRANGEMENT_SQL("user_id")} AS user_id FROM "company" c WHERE c.id = ?`, companyId))?.user_id;
-    return payer ? accountPaid(db, payer) : false;
+    // Its owner, and who in the team pays for it (payer.ts), in one read
+    // (before migration 0122: the owner alone)
+    const c =
+      (await firstRow<{ user_id: string; payer: string | null }>(db, `SELECT c.user_id, ${ARRANGEMENT_SQL("user_id")} AS payer FROM "company" c WHERE c.id = ?`, companyId)) ??
+      (await firstRow<{ user_id: string; payer?: null }>(db, `SELECT user_id FROM "company" WHERE id = ?`, companyId));
+    if (!c) return false;
+    return (await accountPaid(db, c.user_id)) || (!!c.payer && (await accountPaid(db, c.payer)));
   });
 
 /** Whether the company's owner, or who pays for it, has paid. */

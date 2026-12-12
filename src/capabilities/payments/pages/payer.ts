@@ -13,10 +13,11 @@ export interface PayerPageView {
   paying: boolean;
   /** The right they have now (an accept only counts for this one) */
   rightId: string;
-  /** What the company's apps cost (USD), null: nothing counted */
+  /** What the company's apps used (USD, before anything free), null: nothing counted */
   lastMonthUsd: number | null;
   thisMonthUsd: number | null;
-  freeUsd: number;
+  price: string;
+  freeShared: string;
   limitUsd: number;
   limitMax: number;
   /** Their card, when it can pay (label); null: add one first */
@@ -41,18 +42,18 @@ export function payerPageHTML(v: PayerPageView, brand: Brand): string {
   const kv = (k: string, val: string) => `<div class="kv"><span>${escapeHtml(k)}</span><b>${val}</b></div>`;
   const op = (o: string) => `<input type="hidden" name="op" value="${o}">`;
   const limit = moneyInput("Your monthly limit (USD)", `name="limit" type="number" min="1" max="${v.limitMax}" step="1" value="${v.limitUsd}" required`);
-  const usage = `${kv("Last month", usd(v.lastMonthUsd))}${kv("This month so far", usd(v.thisMonthUsd))}`;
+  const usage = `${kv("Its apps' use, last month", usd(v.lastMonthUsd))}${kv("Its apps' use, this month so far", usd(v.thisMonthUsd))}`;
   const what = `<section class="card">
 ${kv("You pay for", "what its apps use: hosting, databases, storage, AI, video calls, email")}
-${kv("Price", `cost + 10%, the first $${v.freeUsd} a month free`)}
+${kv("Price", escapeHtml(v.price))}
 ${kv("Not yours", "domains, phone numbers, ads")}
 ${v.paying ? "" : usage}
-</section>`;
+<p class="note">${escapeHtml(v.freeShared)}</p></section>`;
   const msgs = `${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${v.problem ? `<p class="msg warn">${escapeHtml(v.problem)}</p>` : ""}`;
   let body: string;
   if (v.paying) {
     body = `<div class="head"><h1>You pay for ${name}</h1><p class="muted">${escapeHtml(v.email)}</p></div>${msgs}
-<section class="card"><h3>What its apps cost</h3>${usage}</section>
+<section class="card">${usage}</section>
 <div class="grid"><section class="card"><h3>Your limit</h3>
 <form method="post" action="${action}">${op("limit")}<div class="row">${limit}<span class="muted">a month</span><button type="submit" class="sec">Save</button></div></form>
 <p class="note">Reached: its apps pause until you raise it, or next month.</p></section>

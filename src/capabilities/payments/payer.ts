@@ -29,11 +29,13 @@ import { companyBrand, type Brand } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
 import { AUTO_CHARGE_READY_SQL, FREE_ALLOWANCE_USD, ownerGate } from "../../platform/pricing";
 import type { Env } from "../../platform/types";
+import { usageMarkupOn, usageMarkupStart } from "../../platform/usage";
 import { sendPlatformEmail } from "../email/mail";
 import { ARRANGEMENT_SQL, PAYER_GRACE_DAYS, payerOf, payerTables, payersOn, payersReady } from "./payer-of";
-import { WALLET, companyCap, money, walletNumbers, walletSettings } from "./wallet";
+import { AVAILABLE_SQL, WALLET, companyCap, money, walletNumbers, walletSettings } from "./wallet";
 
-export type PayerCtx = Pick<Env, "DB" | "COMPANY_DO"> & Partial<Pick<Env, "RESEND_API_KEY" | "TEAM_PAYER">>;
+type MarkupEnv = Partial<Pick<Env, "USAGE_MARKUP_FROM" | "PRICING_V3_BILLING_FROM">>;
+export type PayerCtx = Pick<Env, "DB" | "COMPANY_DO"> & Partial<Pick<Env, "RESEND_API_KEY" | "TEAM_PAYER">> & MarkupEnv;
 export const PAYER_PATH = "/pay/";
 export const payerPageUrl = (brand: Pick<Brand, "siteDomain">, companyId: string) => `https://${brand.siteDomain}${PAYER_PATH}${encodeURIComponent(companyId)}`;
 const DAY = 86_400_000;
@@ -45,8 +47,14 @@ export const PAYER_OFFERS_PER_DAY = 10;
 export type PayerEnd = "stopped" | "right" | "left" | "failed" | "account" | "owner" | "handover" | "deleted" | "off";
 const GRACE: readonly PayerEnd[] = ["stopped", "right", "left", "failed", "account"];
 
+/** The price in words: at cost until the mark-up starts (usage.ts) */
+export function priceWords(env: MarkupEnv): string {
+  const from = usageMarkupStart(env);
+  return usageMarkupOn(env) ? "cost + 10%" : `at cost, + 10% from ${Number.isFinite(from) ? new Date(from).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : "1 February 2027"}`;
+}
+export const FREE_SHARED = `The first ${money(FREE_ALLOWANCE_USD).replace(".00", "")} a month is free, once for this and your own companies together.`;
 /** What the page says they pay for, kept with the acceptance. */
-export const PAYS_FOR = `What the company's apps use from now on: hosting, databases, storage, AI, video calls and email, at cost + 10%, up to your limit. The first ${money(FREE_ALLOWANCE_USD).replace(".00", "")} a month is free, for your whole account.`;
+export const paysForText = (env: MarkupEnv): string => `What the company's apps use from now on: hosting, databases, storage, AI, video calls and email, up to your limit. Price: ${priceWords(env)}. ${FREE_SHARED}`;
 export const NOT_YOURS = "Not domains, phone numbers, ads or anything it used before: those stay with its owner.";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
@@ -167,8 +175,9 @@ export function limitCents(v: unknown): number | null {
   return String(v ?? "").trim() !== "" && Number.isFinite(n) && n >= 100 && n <= WALLET.capMax * 100 ? n : null;
 }
 
-/** SQL: user ?u's card can pay: saved, charging by itself, not declined */
-const CAN_PAY = (u: string) => `(${AUTO_CHARGE_READY_SQL(u)} AND NOT EXISTS (SELECT 1 FROM wallet fw WHERE fw.user_id = ${u} AND fw.recharge_failed_at IS NOT NULL))`;
+/** SQL: user ?u can pay: a card saved, charging by itself, not declined, and
+ *  the wallet not below zero (a refund, a dispute: it draws nothing) */
+const CAN_PAY = (u: string) => `(${AUTO_CHARGE_READY_SQL(u)} AND NOT EXISTS (SELECT 1 FROM wallet fw WHERE fw.user_id = ${u} AND fw.recharge_failed_at IS NOT NULL) AND ${AVAILABLE_SQL(u)} >= 0)`;
 export const canPay = async (db: D1Database, userId: string): Promise<boolean> => (await db.prepare(`SELECT ${CAN_PAY("?1")} AS ok`).bind(userId).first<{ ok: number }>())?.ok === 1;
 
 /**
@@ -193,7 +202,7 @@ export async function acceptPayer(env: PayerCtx, o: { companyId: string; user: {
            SELECT ?1, c.id, m.user_id, c.user_id, m.billing_right, ?2, ?3, ?4 FROM "company" c JOIN company_member m ON m.company_id = c.id AND m.user_id = ?5
             WHERE c.id = ?6 AND c.user_id != ?5 AND m.billing_right = ?7 AND m.billing_by = c.user_id AND ${CAN_PAY("?5")}`
         )
-        .bind(row, o.limitCents, at, `${PAYS_FOR} ${NOT_YOURS}`, o.user.id, o.companyId, o.rightId),
+        .bind(row, o.limitCents, at, `${paysForText(env)} ${NOT_YOURS}`, o.user.id, o.companyId, o.rightId),
       db.prepare(`DELETE FROM company_payer_grace WHERE company_id = ?1 AND EXISTS (SELECT 1 FROM company_payer WHERE id = ?2)`).bind(o.companyId, row)
     ]);
     if (!ins?.meta?.changes) return (await canPay(db, o.user.id)) ? "right" : "card";
@@ -207,7 +216,7 @@ export async function acceptPayer(env: PayerCtx, o: { companyId: string; user: {
   const page = payerPageUrl(await companyBrand(db, o.companyId), o.companyId);
   await Promise.all([
     mail(env, o.companyId, c?.email, `${o.user.email} pays for ${c?.name} now`, [`From now on ${o.user.email} pays for what ${c?.name}'s apps use. What it used before stays yours, and so do its domains, phone and ads.`, "", `You can pay yourself again at any time: ${page}`], `payer-on-owner:${row}`),
-    mail(env, o.companyId, o.user.email, `You pay for ${c?.name} now`, [`${PAYS_FOR} ${NOT_YOURS}`, "", `Your limit: ${money(o.limitCents / 100)} a month.`, "", `Change it, or stop: ${page}`], `payer-on:${row}`)
+    mail(env, o.companyId, o.user.email, `You pay for ${c?.name} now`, [`${paysForText(env)} ${NOT_YOURS}`, "", `Your limit: ${money(o.limitCents / 100)} a month.`, "", `Change it, or stop: ${page}`], `payer-on:${row}`)
   ]);
   return "ok";
 }
@@ -293,7 +302,8 @@ async function emailEnd(env: PayerCtx, rowId: string): Promise<void> {
     owner: `You pay for ${name} again.`,
     off: `You pay for ${name} again: paying by someone in the team was switched off.`
   };
-  const oks = [await mail(env, r.company_id, payer?.email, r.why === "failed" ? `Your payment for ${name} failed` : `You no longer pay for ${name}`, [toPayer[r.why], "", "What it used until now is yours, nothing after."], `payer-off:${r.id}`)];
+  // (a payer who became the owner pays on, as one: nothing ended for them)
+  const oks = r.user_id === r.owner_now ? [] : [await mail(env, r.company_id, payer?.email, r.why === "failed" ? `Your payment for ${name} failed` : `You no longer pay for ${name}`, [toPayer[r.why], "", "What it used until now is yours, nothing after."], `payer-off:${r.id}`)];
   const line = toOwner[r.why];
   if (line && r.owner_now === r.owner_id) {
     const cap = await companyCap(db, r.company_id);
@@ -349,6 +359,10 @@ export async function payerFailed(env: PayerCtx, userId: string, now = Date.now(
   for (const r of results ?? []) await endPayer(env, r.company_id, "failed", { rowId: r.id }, now);
   return results?.length ?? 0;
 }
+
+/** Whether they pay for a company of someone else now. */
+export const paysNow = async (env: PayerCtx, userId: string): Promise<boolean> =>
+  (await payerTables(env.DB)) && !!(await env.DB.prepare(`SELECT 1 AS x FROM company_payer WHERE user_id = ? AND ended_at IS NULL`).bind(userId).first());
 
 /** The company's draw found its wallet empty (company-do.ts). When someone
  *  in the team pays and nothing will fill that wallet by itself, they can't
