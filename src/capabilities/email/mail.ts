@@ -43,7 +43,7 @@
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { GATE_GRACE_DAYS } from "../../platform/pricing";
-import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate, releaseUnproven } from "./outreach";
+import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
@@ -482,14 +482,14 @@ export async function sendCompanyEmail(
   // can't send as that mailbox, and never answers it from the company's
   const copy = repliedCopy(sql, to, mail.subject, opts.inReplyToEmailId);
   if (copy) return { error: `Not sent: ${copyRefusal(copy, companyAddress(from.companySlug))}` };
-  const gate = await recipientGate(from, to, { callGuest: opts.callGuest === true });
+  const gate = await recipientGate(from, to, { callGuest: opts.callGuest === true, replyTo: opts.inReplyToEmailId, address: companyAddress(from.companySlug, brand) });
   if ("error" in gate) return { error: gate.error };
   const giveBack = () => {
     releaseDailyCount(sql, "mail");
-    if (gate.unproven) releaseUnproven(sql, from.db, gate.unproven);
+    gate.release?.();
   };
   if (!reserveMailQuota(sql)) {
-    if (gate.unproven) releaseUnproven(sql, from.db, gate.unproven);
+    gate.release?.();
     return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
   }
   let body = mail.body;

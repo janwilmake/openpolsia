@@ -45,7 +45,7 @@ import {
   type OutreachEvent
 } from "../src/capabilities/email/outreach";
 import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
-import { CARD_TABLE_SQL, decideCard, editCard, tellOutreachCards } from "../src/platform/cards";
+import { CARD_TABLE_SQL, decideCard, draftReply, editCard, isAutomatedEmail, tellOutreachCards } from "../src/platform/cards";
 import { companyAddress } from "../src/platform/hosts";
 import { fromAuthenticated, handleInboundMail, htmlToText, type InboundMail } from "../src/capabilities/email/inbound-mail";
 
@@ -176,7 +176,8 @@ function setup(env: Record<string, string> = {}) {
 }
 
 const r = (x: any) => x as any;
-const cold = (x: any, what?: string) => assert.equal(r(x).error, COLD_MAIL_REFUSAL, what);
+const isCold = (x: any) => String(r(x).error || "").startsWith(COLD_MAIL_REFUSAL);
+const cold = (x: any, what?: string) => assert.ok(isCold(x), `${what || "refused as cold"}: ${JSON.stringify(x)}`);
 /** An unproven send: it went, with the places it took and gave */
 const places = (t: ReturnType<typeof setup>, co = t.c) => Number((co.co.prepare(`SELECT n FROM mail_quota WHERE kind = 'unproven'`).get() as any)?.n || 0);
 const founderPlaces = (t: ReturnType<typeof setup>) => Number((t.main.prepare(`SELECT n FROM daily_cap WHERE kind = 'mail_unproven:u1'`).get() as any)?.n || 0);
@@ -200,6 +201,7 @@ function ownDomain(t: ReturnType<typeof setup>, receiving = 0) {
 await test("no cold email: a stranger is refused, once and again, also with the old outreach and followUpOf arguments, from an own domain, for a paying company, or after earlier outreach; nothing is sent or counted", async () => {
   const t = setup();
   cold(await t.send("prospect@business.example"));
+  assert.match(r(await t.send("prospect@business.example")).error, /If they did \(in an app, say\), ask them for one email to acme@openpolsia\.app, or answer from the app\.$/);
   cold(await t.send("prospect@business.example", { outreach: true }));
   // Someone who got an outreach email before: no follow-up either
   earlierOutreach(t.c.sql, "before@business.example");
@@ -320,7 +322,7 @@ await test("B3 known: only a live buyer who paid (not a Customer, a setup checko
   t.c.co.exec(`CREATE TABLE list_subscriber (env TEXT, address TEXT, status TEXT)`);
   t.c.co.prepare(`INSERT INTO list_subscriber VALUES ('production', 'sub@gmail.com', 'confirmed'), ('production', 'gone@x.example', 'unsubscribed'), ('preview', 'test@x.example', 'confirmed')`).run();
   assert.equal(r(await t.send("s.u.b+news@gmail.com")).sent, true);
-  cold(await t.send("gone@x.example"), "unsubscribed");
+  assert.match(r(await t.send("gone@x.example")).error, /unsubscribed from this company's email/);
   cold(await t.send("test@x.example"), "a preview's sign-up");
   t.c.co.exec(`CREATE TABLE app_email (env TEXT, to_addr TEXT, status TEXT)`);
   t.c.co.prepare(`INSERT INTO app_email VALUES ('production', 'emailed@x.example', 'delivered')`).run();
@@ -333,7 +335,7 @@ await test("the company's own people always get mail: its DNS-verified domains, 
   const refused = async (to: string) => {
     t.quota();
     const out = r(await t.send(to));
-    assert.ok(out.sent || out.error === COLD_MAIL_REFUSAL, `${to}: ${out.error}`);
+    assert.ok(out.sent || isCold(out), `${to}: ${out.error}`);
     return !out.sent;
   };
   const ins = t.main.prepare(`INSERT INTO mail_domain (domain, company_id, local_part, status, created_at) VALUES (?, ?, 'hello', ?, '2026-11-01')`);
@@ -415,7 +417,7 @@ await test("cards: a first email that waited for the founder says why it won't g
   assert.deepEqual({ ...row("cold") }, { status: "pending", result: COLD_MAIL_REFUSAL });
   assert.equal(row("reply").result, null, "other cards are untouched");
   const out = r(await decideCard(t.c.sender, "cold", "approve"));
-  assert.equal(out.error, COLD_MAIL_REFUSAL);
+  cold(out);
   assert.equal(row("cold").status, "pending");
   assert.match(String((t.c.co.prepare(`SELECT payload FROM card WHERE id = 'cold'`).get() as any).payload), /Hi Ada/);
   // A reply to someone who wrote goes
@@ -507,7 +509,7 @@ await test("the small limit: 20 a day per company, 30 per founder over all their
   // No hash key: none of these, but people who wrote still get mail
   const k = setup({ OUTREACH_HASH_KEY: "" });
   inbox(k.c.co, "ok@x.example");
-  assert.match(String(r(await k.send("ok@x.example")).error), /couldn't check this address/);
+  assert.match(String(r(await k.send("ok@x.example")).error), /OUTREACH_HASH_KEY isn't set/);
   k.wrote("known@x.example");
   assert.equal(r(await k.send("known@x.example")).sent, true);
 });
@@ -677,7 +679,7 @@ await test("people who wrote before the deploy are known once backfilled; D1 dow
   assert.equal(r(await d.send("known@x.example")).sent, true);
 });
 
-await test("Stripe-known buyers (a refund or dispute takes them back, the platform list still applies, 20 new a day); the legacy backfill stops at the PR's time", async () => {
+await test("Stripe-known buyers (after a refund or dispute not proven, the platform list still applies, any number a day); the legacy backfill stops at the PR's time", async () => {
   const t = setup();
   const paid = (email: string, pi: string) => stripeCustomer({ type: "checkout.session.completed", data: { object: { payment_status: "paid", amount_total: 1000, payment_intent: pi, customer_details: { email } } } })!;
   const a = paid("buyer@shop.example", "pi_1");
@@ -689,7 +691,9 @@ await test("Stripe-known buyers (a refund or dispute takes them back, the platfo
   assert.deepEqual(stripeLostRefs({ type: "charge.refunded", data: { object: { id: "ch_1", payment_intent: "pi_1", refunded: true } } }), ["ch_1", "pi_1"]);
   assert.equal(forgetStripeContacts(t.c.sql, ["ch_1", "pi_1"]), 1);
   t.quota();
-  cold(await t.send("buyer@shop.example", { body: "After the refund." }), "refunded: a stranger again");
+  assert.equal(places(t), 0);
+  assert.equal(r(await t.send("buyer@shop.example", { body: "Your refund is on its way." })).sent, true, "they can hear about the refund");
+  assert.equal(places(t), 1, "but as not proven");
   // A dispute does the same; another payment of the same buyer keeps them known
   recordStripeContact(t.c.sql, "two@shop.example", "pi_2");
   recordStripeContact(t.c.sql, "two@shop.example", "pi_3");
@@ -698,7 +702,10 @@ await test("Stripe-known buyers (a refund or dispute takes them back, the platfo
   assert.equal(r(await t.send("two@shop.example")).sent, true, "still known from pi_3");
   forgetStripeContacts(t.c.sql, ["pi_3"]);
   t.quota();
-  cold(await t.send("two@shop.example"), "no payment left: a stranger again");
+  assert.equal(r(await t.send("two@shop.example")).sent, true);
+  assert.equal(places(t), 1, "no payment left: not proven");
+  t.c.co.prepare(`UPDATE mail_contact SET at = ? WHERE source = 'refunded'`).run(new Date(Date.now() - (UNPROVEN_LIMITS.wroteDays + 1) * 86400_000).toISOString());
+  cold(await t.send("two@shop.example"), "long after the refund: a stranger");
   // Known only from a payment: the platform's list still applies
   recordStripeContact(t.c.sql, "listed@shop.example", "pi_4");
   t.main.prepare(`INSERT INTO mail_suppression (address_hash, reason, at) VALUES (?, 'complained', '2026-01-01')`).run(await addressHash(HASH_KEY, "listed@shop.example"));
@@ -706,14 +713,11 @@ await test("Stripe-known buyers (a refund or dispute takes them back, the platfo
   // ... but not to someone who wrote (their own mail is the proof)
   t.wrote("listed@shop.example");
   assert.equal(r(await t.send("listed@shop.example")).sent, true);
-  // 20 new Stripe contacts a company a day; a known one again doesn't count
+  // A launch day: every buyer is known, and none takes a place of the small limit
   const s = setup();
-  let ok = 0;
-  for (let i = 0; i < 25; i++) if (recordStripeContact(s.c.sql, `b${i}@shop.example`, `pi_b${i}`)) ok++;
-  assert.equal(ok, 20);
-  assert.equal(recordStripeContact(s.c.sql, "b0@shop.example", "pi_again"), true, "a buyer already known");
-  s.quota();
-  cold(await s.send("b24@shop.example"), "ignored: a stranger");
+  for (let i = 0; i < 25; i++) assert.equal(recordStripeContact(s.c.sql, `b${i}@shop.example`, `pi_b${i}`), true);
+  assert.equal(r(await s.send("b24@shop.example")).sent, true);
+  assert.equal(places(s), 0);
 
   // The legacy backfill takes only mail from before the PR was opened
   const b = setup();
@@ -757,6 +761,111 @@ await test("replies also to the sender's own mailbox: two Reply-To addresses (th
   const recv = setup();
   ownDomain(recv, 1);
   assert.match(String((setReplyCopy(recv.c.sql, "acme", await verifiedMailDomains(recv.DB, "c1"), "lisa@acme.com", true) as any).error), /already comes to the company inbox.*setMailRoute/);
+});
+
+const days = (n: number) => new Date(Date.now() - n * 86400_000);
+
+await test("someone who unsubscribed gets no first email, also when they signed up on the site; what they write after it can be answered", async () => {
+  const t = setup();
+  t.c.co.exec(`CREATE TABLE static_signup (id INTEGER PRIMARY KEY, app TEXT, env TEXT, email TEXT); CREATE TABLE list_subscriber (env TEXT, address TEXT, status TEXT, unsubscribed_at INTEGER)`);
+  t.c.co.prepare(`INSERT INTO static_signup (app, env, email) VALUES ('site', 'production', 'gone@x.example')`).run();
+  t.c.co.prepare(`INSERT INTO list_subscriber VALUES ('production', 'gone@x.example', 'unsubscribed', ?)`).run(days(2).getTime());
+  const no = /gone@x\.example unsubscribed from this company's email\. Once they write to the company, it can answer\./;
+  assert.match(String(r(await t.send("gone@x.example")).error), no);
+  inbox(t.c.co, "gone@x.example", { at: days(3).toISOString() });
+  assert.match(String(r(await t.send("gone@x.example")).error), no, "what they wrote before");
+  assert.equal(places(t), 0);
+  inbox(t.c.co, "gone@x.example", { at: days(1).toISOString() });
+  assert.equal(r(await t.send("gone@x.example")).sent, true, "what they wrote after");
+  // A customer who left the newsletter is still a customer
+  t.c.co.prepare(`INSERT INTO list_subscriber VALUES ('production', 'buyer@x.example', 'unsubscribed', ?)`).run(days(1).getTime());
+  recordStripeContact(t.c.sql, "buyer@x.example", "pi_1");
+  assert.equal(r(await t.send("buyer@x.example")).sent, true);
+});
+
+await test("someone who never wrote (a sign-up, a subscriber) gets 3 emails in 7 days, by key; a failed send gives its place back; once they write there is no such limit", async () => {
+  const t = setup();
+  t.c.co.exec(`CREATE TABLE static_signup (id INTEGER PRIMARY KEY, app TEXT, env TEXT, email TEXT); CREATE TABLE list_subscriber (env TEXT, address TEXT, status TEXT, unsubscribed_at INTEGER)`);
+  t.c.co.prepare(`INSERT INTO static_signup (app, env, email) VALUES ('site', 'production', 'one@x.example')`).run();
+  t.c.co.prepare(`INSERT INTO list_subscriber VALUES ('production', 'sub@x.example', 'confirmed', NULL)`).run();
+  for (const who of ["one", "sub"]) {
+    resend.status = 500;
+    assert.ok(r(await t.send(`${who}@x.example`)).error);
+    resend.status = 200;
+    const all = await Promise.all([1, 2, 3, 4, 5].map((i) => t.send(`${who}+${i}@x.example`, { body: `nr ${i}` })));
+    assert.equal(all.filter((x) => r(x).sent).length, 3, who);
+    assert.match(String(r(await t.send(`${who}@x.example`)).error), /never wrote to the company and got 3 emails from it in 7 days/);
+  }
+  assert.equal(places(t), 3, "a refusal takes no place");
+  t.c.co.prepare(`UPDATE mail_quota SET day = ? WHERE kind = 'to:one@x.example'`).run(days(6).toISOString().slice(0, 10));
+  assert.ok(r(await t.send("one@x.example")).error, "6 days ago still counts");
+  t.c.co.prepare(`UPDATE mail_quota SET day = ? WHERE kind = 'to:one@x.example'`).run(days(7).toISOString().slice(0, 10));
+  assert.equal(r(await t.send("one@x.example")).sent, true, "a week later");
+  t.wrote("sub@x.example");
+  for (let i = 0; i < 5; i++) assert.equal(r(await t.send("sub@x.example", { body: `answer ${i}` })).sent, true);
+});
+
+await test("mail from before who wrote was kept (7 December): its sender can be answered, by sendMail and by a card drafted then, as not proven", async () => {
+  const t = setup();
+  t.c.co.exec(`DROP TRIGGER email_person`);
+  t.c.co.exec(CARD_TABLE_SQL);
+  const old = t.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, 'Q', 'Hi', ?, 'acme@openpolsia.app', 'external', ?, ?)`);
+  old.run("o1", "answered@x.example", 0, "2026-12-01T10:00:00.000Z");
+  old.run("o2", "carded@x.example", 1, "2026-12-01T10:00:00.000Z");
+  old.run("o3", "later@x.example", 0, "2026-12-07T10:00:00.000Z");
+  const d = r(draftReply(t.c.sql, { slug: "acme", domain: null } as any, { emailId: "o2", body: "Yes" }));
+  assert.ok(d.card, JSON.stringify(d));
+  assert.equal(backfillLegacyContacts(t.c.sql), 0, "both were answered");
+  assert.equal(r(await t.send("answered@x.example")).sent, true);
+  assert.equal(r(await decideCard(t.c.sender, d.card.id, "approve")).error, undefined);
+  assert.equal(places(t), 2);
+  cold(await t.send("later@x.example"), "since then it is known who was a person");
+});
+
+await test("a contact-form tool (its no-reply address, the visitor in Reply-To): the reply card goes to the visitor, as not proven; nothing else to them does", async () => {
+  const t = setup();
+  t.c.co.exec(CARD_TABLE_SQL);
+  assert.equal(isAutomatedEmail({ get: () => null }, "noreply@formtool.example", [], "New form submission"), true);
+  inbox(t.c.co, "noreply@formtool.example", { replyTo: "visitor@x.example", person: 0 });
+  const id = `in${seq}`;
+  cold(await t.send("visitor@x.example"));
+  const d = r(draftReply(t.c.sql, { slug: "acme", domain: null } as any, { emailId: id, to: "visitor@x.example", body: "Yes" }));
+  assert.ok(d.card, JSON.stringify(d));
+  assert.equal(r(await decideCard(t.c.sender, d.card.id, "approve")).error, undefined);
+  assert.equal(resend.calls.at(-1).to[0], "visitor@x.example");
+  assert.equal(places(t), 1);
+  // The id of an email doesn't open the door to anyone else
+  cold(await sendCompanyEmail(t.c.sender, { to: "stranger@x.example", subject: "Hi", body: "Hi" }, { inReplyToEmailId: id }));
+});
+
+await test("a domain of 49 characters and more is found (a company's SQLite refuses a LIKE pattern over 50 bytes)", async () => {
+  const t = setup();
+  const strict = { exec: (q: string, ...a: any[]) => {
+    if (/ LIKE \?/i.test(q) && a.some((x) => typeof x === "string" && x.length > 50)) throw new Error("LIKE or GLOB pattern too complex");
+    return t.c.sql.exec(q, ...a);
+  } };
+  const to = `ada@${"a".repeat(45)}.example`;
+  inbox(t.c.co, to);
+  assert.equal(r(await sendCompanyEmail({ ...t.c.sender, sql: strict }, { to, subject: "Hi", body: "Hi" })).sent, true);
+});
+
+await test("an outreach card interrupted while it was sent keeps saying so over restarts; without the hash key the refusal doesn't say to try again", async () => {
+  const t = setup();
+  t.c.co.exec(CARD_TABLE_SQL);
+  t.c.co.prepare(`INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('c', 'email_reply', 'E', '', ?, 'sending', 'operator', '2026-12-01')`).run(JSON.stringify({ to: "p@b.example", subject: "s", body: "b", outreach: true }));
+  // As company-do.ts does at each start
+  for (let i = 0; i < 2; i++) {
+    tellOutreachCards(t.c.sql);
+    t.c.sql.exec("UPDATE card SET status = 'pending', result = ? WHERE status = 'sending'", "May already have been sent: check Emails before sending again.");
+  }
+  assert.match(String((t.c.co.prepare("SELECT result FROM card").get() as any).result), /^May already have been sent/);
+  t.workerEnv.OUTREACH_HASH_KEY = undefined;
+  inbox(t.c.co, "asks@x.example");
+  const out = String(r(await t.send("asks@x.example")).error);
+  assert.match(out, /OUTREACH_HASH_KEY isn't set/);
+  assert.doesNotMatch(out, /Try again in a minute/);
+  t.wrote("known@x.example");
+  assert.equal(r(await t.send("known@x.example")).sent, true, "people who wrote don't need it");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
