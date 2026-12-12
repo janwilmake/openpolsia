@@ -72,6 +72,7 @@ const TESTS = {
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   seo: ["app-seo-test"], // also in app-edge
+  "file-transfer": ["file-transfer-test"], // files from a chat straight to saveFile (the MCP extension io.modelcontextprotocol/files), both sides played: the first call, the one-time URLs, the second call, what each refuses, the switch, the sweep; the real worker, D1 on SQLite
   "repo-public": ["repo-public-test"], // the agent's setRepoPublic: both ways, only the named company's repo, an admin's, in the activity (and the page's switch); the real worker, D1 on SQLite
   repos: ["repos-host-test", "repo-import-test"], // repo-import-test: importRepo (url, bundle), repoPushLink and the branch sync, on real git (git upload-pack/receive-pack)
   sites: ["sites-domain-test"],

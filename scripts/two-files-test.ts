@@ -32,7 +32,7 @@ const FETCH_REFUSED = `globalThis.fetch = async () => { throw new Error("no outg
 function localConfig(dir: string) {
   const { env, ai, artifacts, browser, send_email, images, vars, d1_databases, r2_buckets, ...rest } = JSON.parse(readFileSync(join(dir, "wrangler.json"), "utf8"));
   const db = { binding: "DB", database_name: "test", database_id: "00000000-0000-0000-0000-000000000001", migrations_dir: join(ROOT, "migrations") };
-  const config = { ...rest, name: "two-files-test", upload_source_maps: false, vars: { APP_NEAR: "", BETTER_AUTH_SECRET: "test-only-not-a-secret-0123456789abcdef" }, d1_databases: [db], version_metadata: { binding: "RELEASE" }, r2_buckets: [{ binding: "FILES", bucket_name: "test" }] };
+  const config = { ...rest, name: "two-files-test", upload_source_maps: false, vars: { APP_NEAR: "", MCP_FILES: "on", BETTER_AUTH_SECRET: "test-only-not-a-secret-0123456789abcdef" }, d1_databases: [db], version_metadata: { binding: "RELEASE" }, r2_buckets: [{ binding: "FILES", bucket_name: "test" }] };
   writeFileSync(join(dir, "wrangler.json"), JSON.stringify(config));
   writeFileSync(join(dir, config.main), FETCH_REFUSED + readFileSync(join(dir, config.main), "utf8"));
 }
@@ -58,7 +58,7 @@ execFileSync(process.execPath, [WRANGLER, "deploy", "--env", "prod", "--dry-run"
 const freePort = () => new Promise<number>((ok) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as { port: number }; s.close(() => ok(port)); }); });
 let port = 0, server: ChildProcess | null = null, log = "";
 interface Answer { status: number; text: string; headers: http.IncomingHttpHeaders }
-const req = (host: string, path: string, o: { method?: string; headers?: Record<string, string>; body?: string } = {}) =>
+const req = (host: string, path: string, o: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array } = {}) =>
   new Promise<Answer>((ok, no) => {
     const r = http.request({ host: "127.0.0.1", port, path, method: o.method || "GET", headers: { host, ...o.headers } }, (res) => {
       const b: Buffer[] = [];
@@ -221,6 +221,40 @@ try {
       const d = await tool("deployApp", { app, goLive: true });
       assert.ok(d && !d.error, JSON.stringify(d).slice(0, 400));
     }
+  });
+  // (its rules: file-transfer-test.ts; here the stream, its length and R2 as they are)
+  await test("two parts: a file sent to saveFile's URL (mcp-file-transfer.ts), streamed to R2 and saved; one cut off isn't", async () => {
+    const bytes = new Uint8Array(5_000_000).map((_, i) => (i * 31) % 251);
+    const mine = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "Test", version: "1" }, "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/files": { upload: {} } } } };
+    const save = async (requestState?: string) => {
+      const r = await req(OURS, "/mcp", {
+        method: "POST",
+        headers: { ...JSON_HEADERS, authorization: "Bearer " + token, "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "saveFile" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "saveFile", arguments: { folder: "video", files: [{ id: "f", name: "clip.bin", mimeType: "application/octet-stream", size: bytes.length }] }, requestState, _meta: mine } })
+      });
+      assert.equal(r.status, 200, r.text.slice(0, 300));
+      return JSON.parse(r.text).result;
+    };
+    const put = (url: string, length: number, body: Uint8Array) => req(OURS, new URL(url).pathname, { method: "PUT", headers: { "content-type": "application/octet-stream", "content-length": String(length) }, body });
+    const first = await save();
+    assert.equal(first.resultType, "upload_required", JSON.stringify(first).slice(0, 300));
+    const sent = await put(first.uploads[0].url, bytes.length, bytes);
+    assert.equal(sent.status, 204, sent.text);
+    assert.equal((await put(first.uploads[0].url, 3, bytes.subarray(0, 3))).status, 410);
+    const done = await save(first.requestState);
+    assert.ok(!done.isError && done.resultType === "complete", JSON.stringify(done).slice(0, 400));
+    assert.match(done.content[0].text, /clip\.bin/);
+    // The connection gone after half of it: nothing stored, nothing saved
+    const cut = await save();
+    await new Promise<void>((ok) => {
+      const r = http.request({ host: "127.0.0.1", port, path: new URL(cut.uploads[0].url).pathname, method: "PUT", headers: { host: OURS, "content-length": String(bytes.length) } }, () => ok());
+      r.on("error", () => ok());
+      r.write(bytes.subarray(0, 2_000_000), () => setTimeout(() => (r.destroy(), ok()), 500));
+    });
+    await wait(1000);
+    const no = await save(cut.requestState);
+    assert.ok(no.isError, JSON.stringify(no).slice(0, 300));
+    assert.match(no.content[0].text, /didn't arrive/);
   });
   await companyWorks("two parts");
   await test("two parts: what the check around a deploy asks (check-release.mjs) is answered as it expects, by a named release", async () => {

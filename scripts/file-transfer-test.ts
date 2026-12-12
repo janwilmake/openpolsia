@@ -1,0 +1,776 @@
+// Checks for files sent from a chat straight to saveFile, the MCP extension
+// io.modelcontextprotocol/files (src/mcp/mcp-file-transfer.ts): node
+// scripts/check.mjs file-transfer. The real worker (src/worker.ts) with D1 on
+// Node's SQLite, a fake R2 that reads streams in chunks, and a fake company
+// DO that runs the real saveStagedFiles; the test plays Claude's side: the
+// first call, the PUT to each URL, the second call. In workerd itself:
+// scripts/two-files-test.ts.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { fakeCompany } from "./app-fakes";
+import { mcpContext, mcpRunTool, mcpToolList, type McpCaller } from "../src/mcp/mcp-tools";
+import { FILES_EXTENSION, OPEN_BYTES, STATE_TTL, URL_TTL, canonicalJson, saveStagedFiles, sweepFileTransfers } from "../src/mcp/mcp-file-transfer";
+import { MCP_UPLOAD_BYTES_PER_DAY } from "../src/platform/caps";
+import { DOC_REV_SQL } from "../src/platform/doc-store";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- The clock: later() moves it, for what expires ----------
+
+const realNow = Date.now.bind(Date);
+let ahead = 0;
+Date.now = () => realNow() + ahead;
+async function later<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+  ahead += ms;
+  try {
+    return await fn();
+  } finally {
+    ahead -= ms;
+  }
+}
+
+// ---------- Everything logged, for the secrets that must not be in it ----------
+
+const logged: string[] = [];
+for (const k of ["log", "warn", "error", "info"] as const) {
+  const real = console[k].bind(console);
+  console[k] = (...a: unknown[]) => {
+    const line = a.map((x) => (x instanceof Error ? String(x.stack) : typeof x === "string" ? x : JSON.stringify(x))).join(" ");
+    logged.push(line);
+    if (k === "log" && /^(ok  |FAIL|\d)/.test(line)) real(...a);
+  };
+}
+
+// ---------- D1 on Node's SQLite ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+/** The next statement with this text fails (D1 down) */
+let failOn: RegExp | null = null;
+function d1(db: DatabaseSync): D1Database {
+  const trouble = (q: string) => {
+    if (failOn?.test(q)) throw new Error("D1_ERROR: Network connection lost. " + q);
+  };
+  const stmt = (q: string, args: any[] = []): any => ({
+    bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+    first: async (col?: string) => {
+      trouble(q);
+      const r = (db.prepare(q).all(...args) as any[])[0];
+      if (!r) return null;
+      return col ? r[col] : { ...r };
+    },
+    all: async () => (trouble(q), { results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: {} }),
+    run: async () => {
+      trouble(q);
+      const r = db.prepare(q).run(...args);
+      return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    },
+    _exec: () => {
+      trouble(q);
+      if (/\bRETURNING\b/i.test(q)) return { results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), meta: {} };
+      const r = db.prepare(q).run(...args);
+      return { results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    }
+  });
+  return {
+    prepare: (q: string) => stmt(q),
+    // One transaction, as D1's batch
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (q: string) => db.exec(q)
+  } as unknown as D1Database;
+}
+
+const main = new DatabaseSync(":memory:");
+main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(`
+  CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
+  CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
+    subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT, trial_ends_at TEXT);
+`);
+for (const m of [
+  "0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding",
+  "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0105_session_sign_in",
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard",
+  "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0072_members", "0085_company_audit", "0108_company_parent",
+  "0022_files", "0030_company_usage", "0120_file_total", "0091_mcp_call_error", "0125_mcp_file_transfer"
+]) {
+  main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+}
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const nowIso = new Date().toISOString();
+for (const [id, email, name] of [["u1", "ada@example.com", "Ada"], ["u2", "bob@example.com", "Bob"], ["u3", "carol@example.com", "Carol"]]) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, name, email, nowIso, nowIso);
+}
+const company = (id: string, owner: string, name: string, slug: string) =>
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, ?, ?, ?, 'describe', ?, 1)`).run(id, owner, name, slug, nowIso);
+// Ada owns Acme and Beta; Bob is a member of Acme; Carol owns Carol Co
+company("c1", "u1", "Acme", "acme");
+company("c2", "u1", "Beta", "beta");
+company("x1", "u3", "Carol Co", "carol-co");
+main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', ?)`).run(nowIso);
+
+const ORIGIN = "https://openpolsia.com";
+function connect(userId: string, origin = ORIGIN): { token: string; grant: string } {
+  const grant = "g_" + userId + "_" + crypto.randomUUID().slice(0, 8);
+  const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', 'Claude', ?)`).run(grant, userId, nowIso);
+  const hash = createHash("sha256").update("mcp:" + token).digest("hex");
+  main.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, 'cl', ?, ?, ?)`).run(hash, grant, origin + "/mcp", realNow() + 86400_000, realNow());
+  return { token, grant };
+}
+
+// ---------- R2: reads a stream chunk by chunk, keeps nothing of one that errors ----------
+
+class FakeR2 {
+  objects = new Map<string, Uint8Array>();
+  /** The largest piece a put held at once, and puts that started */
+  puts = 0;
+  /** Awaited before a put stores (two requests at once) */
+  hold: Promise<void> | null = null;
+  async get(key: string) {
+    const b = this.objects.get(key);
+    return b ? { key, size: b.byteLength, body: new Response(b as any).body!, httpMetadata: {} } : null;
+  }
+  async head(key: string) {
+    const b = this.objects.get(key);
+    return b ? { key, size: b.byteLength, httpMetadata: {} } : null;
+  }
+  async put(key: string, value: any) {
+    this.puts++;
+    const bytes = value instanceof Uint8Array ? value.slice() : new Uint8Array(await new Response(value).arrayBuffer());
+    if (this.hold) await this.hold;
+    this.objects.set(key, bytes);
+    return { key, size: bytes.byteLength };
+  }
+  async list(o: { prefix?: string } = {}) {
+    return { objects: [...this.objects.keys()].filter((k) => k.startsWith(o.prefix || "")).map((k) => ({ key: k, size: this.objects.get(k)!.byteLength })), truncated: false, delimitedPrefixes: [] };
+  }
+  async delete(keys: string | string[]) {
+    for (const k of Array.isArray(keys) ? keys : [keys]) this.objects.delete(k);
+  }
+}
+const r2 = new FakeR2();
+const staged = () => [...r2.objects.keys()].filter((k) => k.startsWith("mcp-staging/"));
+
+// ---------- The company DO ----------
+
+const fakes: Record<string, ReturnType<typeof fakeCompany>> = {};
+function companyOf(id: string) {
+  if (!fakes[id]) {
+    const co = fakeCompany({ companyId: id });
+    co.sql.exec(DOC_REV_SQL);
+    co.sql.exec("CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL, source TEXT, created_at TEXT NOT NULL)");
+    fakes[id] = co;
+  }
+  return fakes[id];
+}
+const depsOf = (id: string) => {
+  const row = q(`SELECT slug, name FROM "company" WHERE id = ?`, id)[0] as { slug: string; name: string };
+  const co = companyOf(id);
+  return { sql: co.sql, db: DB, env: { DB, FILES: r2 }, apps: co.apps, companyId: id, companySlug: row.slug, companyName: row.name, paid: false, mailDryRun: true } as any;
+};
+let saves = 0;
+const COMPANY_DO = {
+  idFromName: (n: string) => n,
+  get: (id: string) => ({
+    mcpCall: async (caller: McpCaller, name: string, args: unknown) => mcpRunTool(mcpContext(depsOf(id), caller), name, args),
+    mcpTools: async (caller: McpCaller) => mcpToolList(mcpContext(depsOf(id), caller)),
+    mcpAccountNote: async () => {},
+    mcpSaveFiles: async (caller: McpCaller, x: any) => (saves++, saveStagedFiles(depsOf(id), caller, structuredClone(x))),
+    fetch: async () => Response.json({ ok: true })
+  })
+};
+const env: any = { DB, COMPANY_DO, FILES: r2, MCP_FILES: "u1,u2,u3", BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: "test-better-auth-secret-0123456789abcdef", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" };
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+async function call(url: string, init: RequestInit = {}): Promise<Response> {
+  const req = new Request(new URL(url, ORIGIN), { redirect: "manual", ...init });
+  req.headers.set("cf-connecting-ip", "203.0.113.7");
+  const res = await worker.fetch(req, env, ctx);
+  await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+  return res;
+}
+globalThis.fetch = (async (input: any) => {
+  throw new Error("no network in checks: " + (typeof input === "string" ? input : input?.url));
+}) as typeof fetch;
+
+// ---------- Claude's side ----------
+
+const MODERN = "2026-07-28";
+const DECLARED = { "io.modelcontextprotocol/clientCapabilities": { extensions: { [FILES_EXTENSION]: { upload: {} } } } };
+/** The caps a whole test file would meet: a minute's and a day's calls */
+const freshCaps = () => main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%' OR kind LIKE 'mcp_day:%' OR kind LIKE 'mcp_init%'`).run();
+interface Rpc { status: number; result?: any; error?: { code: number; message: string; data?: any } }
+async function rpc(token: string, method: string, params: any, version = MODERN, origin = ORIGIN): Promise<Rpc> {
+  freshCaps();
+  const modern = version === MODERN;
+  const body = { jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: { ...(modern ? { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientInfo": { name: "Claude", version: "1" } } : {}), ...params._meta } } };
+  const headers: Record<string, string> = { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": version };
+  if (modern) (headers["mcp-method"] = method), params.name && (headers["mcp-name"] = params.name);
+  const res = await call(origin + "/mcp", { method: "POST", headers, body: JSON.stringify(body) });
+  const r: any = await res.json();
+  return { status: res.status, result: r.result, error: r.error };
+}
+const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("base64url");
+const file = (id: string, name: string, b: Uint8Array, more: object = {}) => ({ id, name, mimeType: "application/octet-stream", size: b.byteLength, digest: { algorithm: "sha-256", value: sha(b) }, ...more });
+const save = (token: string, args: object, requestState?: string, more: object = {}) => rpc(token, "tools/call", { name: "saveFile", arguments: args, ...(requestState === undefined ? {} : { requestState }), _meta: DECLARED, ...more });
+/** A PUT as Claude's servers send it: the target's headers, a Content-Length */
+async function put(target: { url: string; headers?: Record<string, string> }, b: Uint8Array | ReadableStream, length: number | null = b instanceof Uint8Array ? b.byteLength : null, method = "PUT"): Promise<Response> {
+  return call(target.url, { method, headers: { ...target.headers, ...(length === null ? {} : { "content-length": String(length) }) }, body: b as any, duplex: "half" } as RequestInit);
+}
+/** The first call: its targets, by file id, and requestState */
+async function begin(token: string, args: object): Promise<{ uploads: any[]; state: string }> {
+  const r = await save(token, args);
+  assert.equal(r.result?.resultType, "upload_required", JSON.stringify(r));
+  return { uploads: r.result.uploads, state: r.result.requestState };
+}
+async function whole(token: string, args: object, bytes: Uint8Array[]): Promise<Rpc> {
+  const { uploads, state } = await begin(token, args);
+  for (const [i, u] of uploads.entries()) assert.equal((await put(u, bytes[i])).status, 204);
+  return save(token, args, state);
+}
+const data = (r: Rpc) => JSON.parse(r.result.content[0].text);
+const text = (s: string) => new TextEncoder().encode(s);
+function png(size = 400): Uint8Array {
+  const b = new Uint8Array(size);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (let i = 8; i < size; i++) b[i] = (i * 31) % 251;
+  return b;
+}
+function pdf(size = 600): Uint8Array {
+  const b = new Uint8Array(size).fill(0xff);
+  b.set(text("%PDF-1.7\n"));
+  return b;
+}
+const docOf = (id: string, title: string) => ([...companyOf(id).sql.exec("SELECT content FROM document WHERE title = ?", title)][0] as any)?.content;
+const refusedState = (r: Rpc) => {
+  assert.equal(r.error?.code, -32602, JSON.stringify(r));
+  assert.equal(r.status, 200);
+};
+
+const ada = connect("u1");
+const ada2 = connect("u1");
+const bob = connect("u2");
+const carol = connect("u3");
+
+// ---------- The switch ----------
+
+await test("off (unset or empty): not advertised, not listed, an unknown tool, and the URLs are 404", async () => {
+  for (const v of [undefined, "", " , "]) {
+    env.MCP_FILES = v;
+    assert.ok(!(FILES_EXTENSION in (await rpc(ada.token, "server/discover", {})).result.capabilities.extensions));
+    assert.ok(!(await rpc(ada.token, "tools/list", {})).result.tools.some((t: any) => t.name === "saveFile"));
+    const r = await save(ada.token, { folder: "", files: [file("a", "a.txt", text("a"))] });
+    assert.equal(r.error?.code, -32602);
+    assert.match(r.error!.message, /Unknown tool: saveFile/);
+    assert.equal((await put({ url: "/mcp/files/opft_" + "A".repeat(43) }, text("a"))).status, 404);
+  }
+  const prod = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8"));
+  assert.equal(prod.env.prod.vars.MCP_FILES, "", "off in production");
+});
+
+await test("with test accounts: advertised to everyone alike, uploads only; listed and callable for those accounts only", async () => {
+  env.MCP_FILES = "u1, u2";
+  for (const who of [ada, bob, carol]) {
+    const d = (await rpc(who.token, "server/discover", {})).result;
+    assert.deepEqual(d.capabilities.extensions[FILES_EXTENSION], { upload: {} });
+    assert.ok(d.supportedVersions.includes(MODERN));
+  }
+  const has = async (t: string) => (await rpc(t, "tools/list", {})).result.tools.some((x: any) => x.name === "saveFile");
+  assert.deepEqual([await has(ada.token), await has(bob.token), await has(carol.token)], [true, true, false]);
+  assert.match((await save(carol.token, { folder: "", files: [file("a", "a.txt", text("a"))] })).error!.message, /Unknown tool/);
+  env.MCP_FILES = "on";
+  assert.equal(await has(carol.token), true);
+  env.MCP_FILES = "u1,u2,u3";
+});
+
+await test("server/discover never refuses for the number asked while the extension is on, nor waits long for a slow company", async () => {
+  main.prepare(`DELETE FROM daily_cap`).run();
+  const real = COMPANY_DO.get;
+  COMPANY_DO.get = ((id: string) => ({ ...real(id), mcpCall: () => new Promise(() => {}) })) as any;
+  const began = realNow();
+  try {
+    for (let i = 0; i < 45; i++) {
+      const res = await call("/mcp", { method: "POST", headers: { authorization: `Bearer ${carol.token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": MODERN, "mcp-method": "server/discover" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", params: { _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientInfo": { name: "Claude", version: "1" }, "io.modelcontextprotocol/clientCapabilities": {} } } }) });
+      assert.equal(res.status, 200);
+      assert.ok(((await res.json()) as any).result.capabilities.extensions[FILES_EXTENSION]);
+      if (i === 0) assert.ok(realNow() - began < 1900, `${realNow() - began} ms`);
+    }
+  } finally {
+    COMPANY_DO.get = real;
+  }
+});
+
+await test("the tool: the file object exactly as Claude reads it, no other keyword at the root, its own title and hints, limits in the description", async () => {
+  const r = (await rpc(ada.token, "tools/list", {})).result;
+  assert.equal(r.cacheScope, "private");
+  const t = r.tools.find((x: any) => x.name === "saveFile");
+  assert.deepEqual(Object.keys(t.inputSchema).sort(), ["properties", "required", "type"]);
+  const { description, ...item } = t.inputSchema.properties.files.items;
+  assert.ok(description);
+  assert.deepEqual(item, {
+    type: "object",
+    "x-mcp-file": { maxSize: 25 * 1024 * 1024 },
+    properties: {
+      id: { type: "string", minLength: 1, maxLength: 128 },
+      name: { type: "string" },
+      mimeType: { type: "string" },
+      size: { type: "integer", minimum: 0 },
+      digest: { type: "object", properties: { algorithm: { const: "sha-256" }, value: { type: "string" } }, required: ["algorithm", "value"] }
+    },
+    required: ["id", "mimeType", "size"]
+  });
+  assert.ok(t.inputSchema.properties.company, "takes company, as every company tool");
+  assert.ok(t.title);
+  assert.equal(t.annotations.readOnlyHint, false);
+  assert.equal(t.annotations.destructiveHint, true);
+  for (const s of [/25 MB/, /10 files/, /uploadFiles/, /uploadLink/]) assert.match(t.description, s);
+  // Listed whatever the request declares: Anthropic's page, where it differs from the draft
+  assert.ok((await rpc(ada.token, "tools/list", {}, "2025-06-18")).result.tools.some((x: any) => x.name === "saveFile"));
+});
+
+// ---------- The whole way ----------
+
+await test("a photo for the website and a PDF for the company: first call, PUTs, second call; both land as uploadLink would put them", async () => {
+  const photo = png(), doc = pdf();
+  const args = { company: "acme", folder: "apps/site/images/", files: [file("f1", "hero.png", photo)] };
+  const r = await save(ada.token, args);
+  assert.equal(r.status, 200);
+  assert.deepEqual(Object.keys(r.result).filter((k) => k !== "_meta").sort(), ["requestState", "resultType", "uploads"]);
+  assert.equal(r.result.uploads.length, 1);
+  const [u] = r.result.uploads;
+  assert.deepEqual({ ...u, url: "" }, { fileId: "f1", url: "", headers: { "Content-Type": "application/octet-stream" }, credentials: "omit" });
+  assert.match(u.url, /^https:\/\/openpolsia\.com\/mcp\/files\/opft_[A-Za-z0-9_-]{43}$/);
+  assert.match(r.result.requestState, /^[\x21-\x7e]{20,100}$/);
+  assert.equal(docOf("c1", "apps/site/images/hero.png"), undefined, "nothing before the second call");
+  const sent = await put(u, photo);
+  assert.equal(sent.status, 204);
+  assert.equal(await sent.text(), "");
+  for (const h of ["access-control-allow-origin", "location", "set-cookie"]) assert.equal(sent.headers.get(h), null, h);
+  const done = await save(ada.token, args, r.result.requestState);
+  assert.equal(done.result.resultType, "complete");
+  assert.ok(!done.result.isError, JSON.stringify(done.result));
+  assert.match(JSON.stringify(data(done).saved), /hero\.png/);
+  assert.match(docOf("c1", "apps/site/images/hero.png"), new RegExp(Buffer.from(photo).toString("base64").slice(0, 40).replace(/[+/]/g, "\\$&")));
+
+  const second = await whole(ada.token, { company: "acme", folder: "contracts", files: [file("f2", "offer.pdf", doc)] }, [doc]);
+  assert.ok(!second.result.isError, JSON.stringify(second.result));
+  const kept = [...r2.objects.entries()].find(([k]) => k.startsWith("c1/") && k.endsWith("offer.pdf"));
+  assert.ok(kept, "a company file");
+  assert.equal(sha(kept![1]), sha(doc));
+});
+
+await test("path names the file; a name's own folders are dropped; a document replaced keeps its earlier version in the trash", async () => {
+  const a = text("one"), b = text("two");
+  await whole(ada.token, { company: "acme", folder: "notes", path: "plan.md", files: [file("x", "../../etc/IMG 1.txt", a)] }, [a]);
+  assert.equal(docOf("c1", "notes/plan.md"), "one");
+  const r = data(await whole(ada.token, { company: "acme", folder: "notes", path: "plan.md", files: [file("x", "IMG.txt", b)] }, [b]));
+  assert.equal(docOf("c1", "notes/plan.md"), "two");
+  assert.match(JSON.stringify(r), /trash/i);
+  const c = text("three");
+  await whole(ada.token, { company: "acme", folder: "notes", files: [file("x", "..\\..\\secret\\up.md", c)] }, [c]);
+  assert.equal(docOf("c1", "notes/up.md"), "three");
+});
+
+await test("a large file (24 MB) goes through in chunks; one over 25 MB is refused before it is sent", async () => {
+  const size = 24 * 1024 * 1024, chunk = new Uint8Array(256 * 1024).fill(7);
+  const head = new Uint8Array(256 * 1024).fill(7);
+  head.set(text("%PDF-1.7\n"));
+  const h = createHash("sha256").update(head);
+  for (let i = 1; i < 96; i++) h.update(chunk);
+  const args = { company: "acme", folder: "big", files: [{ id: "b", name: "book.pdf", mimeType: "application/pdf", size, digest: { algorithm: "sha-256", value: h.digest("base64url") } }] };
+  const { uploads, state } = await begin(ada.token, args);
+  let n = 0;
+  const body = new ReadableStream({ pull(c) { if (n === 96) return c.close(); c.enqueue(n++ ? chunk.slice() : head); } });
+  assert.equal((await put(uploads[0], body, size)).status, 204);
+  const r = await save(ada.token, args, state);
+  assert.ok(!r.result.isError, JSON.stringify(r.result));
+  const over = await save(ada.token, { company: "acme", folder: "big", files: [{ id: "b", name: "book.pdf", mimeType: "application/pdf", size: 25 * 1024 * 1024 + 1 }] });
+  assert.equal(over.result.isError, true);
+  assert.match(data(over).error, /at most 25 MB/);
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
+});
+
+await test("an empty file needs no URL: alone it is saved at once, beside another it has no target", async () => {
+  const none = new Uint8Array(0);
+  const alone = await save(ada.token, { company: "acme", folder: "empty", files: [file("e", "a.txt", none, { data: "" })] });
+  assert.equal(alone.result.resultType, "complete");
+  assert.equal(docOf("c1", "empty/a.txt"), "");
+  const b = text("b");
+  const args = { company: "acme", folder: "empty", files: [file("e", "c.txt", none), file("f", "b.txt", b)] };
+  const { uploads, state } = await begin(ada.token, args);
+  assert.deepEqual(uploads.map((u) => u.fileId), ["f"]);
+  await put(uploads[0], b);
+  assert.ok(!(await save(ada.token, args, state)).result.isError);
+  assert.equal(docOf("c1", "empty/b.txt"), "b");
+});
+
+await test("a connector on firmkit.ai or firmkit.cc: its URLs are on that host, and no redirect on the way", async () => {
+  const b = text("hosts");
+  for (const origin of ["https://firmkit.ai", "https://firmkit.cc"]) {
+    const { token } = connect("u1", origin);
+    const params = { name: "saveFile", arguments: { company: "acme", folder: "hosts", files: [file("1", "1.txt", b)] }, _meta: DECLARED };
+    const r = await rpc(token, "tools/call", params, MODERN, origin);
+    assert.equal(new URL(r.result.uploads[0].url).origin, origin);
+    assert.equal((await put(r.result.uploads[0], b)).status, 204);
+    assert.ok(!(await rpc(token, "tools/call", { ...params, requestState: r.result.requestState }, MODERN, origin)).result.isError);
+  }
+});
+
+// ---------- The URL ----------
+
+await test("a wrong size: a Content-Length that differs, none, or a body that isn't what it says; nothing stays in staging", async () => {
+  const b = text("twelve bytes");
+  const args = { company: "acme", folder: "size", files: [file("s", "s.txt", b)] };
+  const before = staged().length;
+  // (the last two: a longer and a shorter body than it says, read up to the size)
+  for (const [body, length, status] of [[b, 13, 413], [b, 11, 400], [new Response(b as any).body!, null, 411], [text("twelve bytes and more"), 12, 400], [text("twelve"), 12, 400]] as [Uint8Array, number | null, number][]) {
+    const x = await begin(ada.token, args);
+    assert.equal((await put(x.uploads[0], body, length)).status, status);
+    // Any try uses the URL
+    assert.equal((await put(x.uploads[0], b)).status, 410);
+    const r = await save(ada.token, args, x.state);
+    assert.equal(r.result.isError, true);
+    assert.match(JSON.stringify(data(r)), /didn't arrive/);
+  }
+  assert.equal(staged().length, before);
+  assert.equal(docOf("c1", "size/s.txt"), undefined);
+});
+
+await test("an endless body is cut off at the size", async () => {
+  const { uploads } = await begin(ada.token, { company: "acme", folder: "size", files: [file("s", "e.txt", new Uint8Array(100_000).fill(65))] });
+  let given = 0;
+  const endless = new ReadableStream({ pull(c) { given += 10_000; c.enqueue(new Uint8Array(10_000)); } });
+  assert.equal((await put(uploads[0], endless, 100_000)).status, 400);
+  assert.ok(given < 400_000, `${given} bytes read`);
+});
+
+await test("one write per URL: again 410, two at once store one; only PUT, no CORS, no tricks in the path", async () => {
+  const b = text("once");
+  const args = { company: "acme", folder: "once", files: [file("s", "s.txt", b)] };
+  const x = await begin(ada.token, args);
+  for (const m of ["GET", "POST", "DELETE", "OPTIONS", "PATCH"]) {
+    const res = await call(x.uploads[0].url, { method: m, headers: { origin: "https://evil.example", "access-control-request-method": "PUT" }, ...(m === "POST" || m === "PATCH" ? { body: "x" } : {}) });
+    assert.equal(res.status, 405, m);
+    assert.equal(res.headers.get("access-control-allow-origin"), null);
+  }
+  for (const p of ["/mcp/files/", "/mcp/files/x", "/mcp/files/" + "opft_" + "A".repeat(43), new URL(x.uploads[0].url).pathname + "/x", "/mcp/files/%2e%2e/c1/x"]) assert.equal((await put({ url: p }, b)).status, 404, p);
+  let go = () => {};
+  r2.hold = new Promise((r) => (go = r));
+  const puts = r2.puts;
+  const both = [put(x.uploads[0], b), put(x.uploads[0], text("evil"))];
+  await new Promise((r) => setTimeout(r, 20));
+  go();
+  r2.hold = null;
+  assert.deepEqual((await Promise.all(both)).map((r) => r.status).sort(), [204, 410]);
+  assert.equal(r2.puts, puts + 1);
+  assert.equal((await put(x.uploads[0], b)).status, 410);
+});
+
+await test("the URL lives 20 minutes or more, 75 with several files, and less long than requestState", async () => {
+  const b = text("b");
+  const one = { company: "acme", folder: "ttl", files: [file("1", "1.txt", b)] };
+  const two = { company: "acme", folder: "ttl", files: [file("1", "1.txt", b), file("2", "2.txt", b)] };
+  const a = await begin(ada.token, one), m = await begin(ada.token, two), a2 = await begin(ada.token, one);
+  await later(21 * 60_000, async () => assert.equal((await put(a.uploads[0], b)).status, 204));
+  await later(76 * 60_000, async () => assert.equal((await put(m.uploads[0], b)).status, 204));
+  await later(URL_TTL.one + 1000, async () => assert.equal((await put(a2.uploads[0], b)).status, 410));
+  await later(URL_TTL.several + 1000, async () => assert.equal((await put(m.uploads[1], b)).status, 410));
+  assert.ok(URL_TTL.one < STATE_TTL.one && URL_TTL.several < STATE_TTL.several);
+});
+
+await test("the connection revoked, the member removed, or the switch off after the first call: the URL takes nothing", async () => {
+  const b = text("b");
+  const args = { company: "acme", folder: "gone", files: [file("1", "1.txt", b)] };
+  const dave = connect("u2");
+  const x = await begin(dave.token, args), y = await begin(bob.token, args);
+  main.prepare(`UPDATE mcp_grant SET revoked_at = ? WHERE id = ?`).run(nowIso, dave.grant);
+  assert.equal((await put(x.uploads[0], b)).status, 403);
+  main.prepare(`DELETE FROM company_member WHERE user_id = 'u2'`).run();
+  assert.equal((await put(y.uploads[0], b)).status, 403);
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', ?)`).run(nowIso);
+  env.MCP_FILES = "u1";
+  assert.equal((await put(y.uploads[0], b)).status, 403);
+  env.MCP_FILES = "";
+  assert.equal((await put(y.uploads[0], b)).status, 404);
+  env.MCP_FILES = "u1,u2,u3";
+  assert.equal((await put(y.uploads[0], b)).status, 204);
+});
+
+// ---------- The second call ----------
+
+await test("changed arguments, another tool's state, a changed letter: -32602 and nothing saved; order and number spelling don't matter", async () => {
+  const b = text("bound");
+  const f = file("1", "1.txt", b);
+  const args = { company: "acme", folder: "bound", files: [f] };
+  const { uploads, state } = await begin(ada.token, args);
+  await put(uploads[0], b);
+  const before = saves;
+  for (const changed of [
+    { ...args, folder: "other" },
+    { ...args, path: "x.txt" },
+    { ...args, company: "beta" },
+    { folder: "bound", files: [f] },
+    { ...args, files: [{ ...f, name: "2.txt" }] },
+    { ...args, files: [{ ...f, size: 4 }] },
+    { ...args, files: [f, { ...f, id: "2" }] }
+  ]) refusedState(await save(ada.token, changed, state));
+  for (const i of [10, 25, state.length - 10]) refusedState(await save(ada.token, args, state.slice(0, i) + (state[i] === "A" ? "B" : "A") + state.slice(i + 1)));
+  for (const s of ["", "x", 5, null, {}, state + "A"]) refusedState(await save(ada.token, args, s as any));
+  assert.equal(saves, before);
+  assert.equal(canonicalJson({ b: [1, { d: 1e2, c: null }], a: "x" }), canonicalJson(JSON.parse('{"a":"x","b":[1.0,{"c":null,"d":100}]}')));
+  const { digest, size, ...rest } = f;
+  const r = await save(ada.token, { files: [{ size, digest: { value: digest.value, algorithm: digest.algorithm }, ...rest }], folder: "bound", company: "acme" }, state);
+  assert.ok(!r.result?.isError, JSON.stringify(r));
+  assert.equal(docOf("c1", "bound/1.txt"), "bound");
+});
+
+await test("another user of the same company, another connection of the same user, and a founder of another company: -32602", async () => {
+  const b = text("mine");
+  const args = { company: "acme", folder: "users", files: [file("1", "1.txt", b)] };
+  const { uploads, state } = await begin(ada.token, args);
+  await put(uploads[0], b);
+  refusedState(await save(bob.token, args, state));
+  refusedState(await save(ada2.token, args, state));
+  // Carol isn't in Acme: refused before requestState is looked at
+  const r = await save(carol.token, args, state);
+  assert.ok(r.error?.code === -32602 || r.result?.isError, JSON.stringify(r));
+  assert.equal(docOf("c1", "users/1.txt"), undefined);
+  assert.equal(docOf("x1", "users/1.txt"), undefined);
+  const noCompany = { folder: "users", files: args.files };
+  const mine = await begin(carol.token, noCompany);
+  assert.equal((await put(mine.uploads[0], b)).status, 204);
+  refusedState(await save(ada.token, noCompany, mine.state));
+  assert.ok(!(await save(ada.token, args, state)).result.isError);
+});
+
+await test("a wrong digest: the tool isn't run, and says which file", async () => {
+  const b = text("right one"), w = text("wrong one");
+  const args = { company: "acme", folder: "digest", files: [file("1", "1.txt", b)] };
+  const { uploads, state } = await begin(ada.token, args);
+  assert.equal((await put(uploads[0], w)).status, 204);
+  const r = await save(ada.token, args, state);
+  assert.equal(r.result.isError, true);
+  assert.match(JSON.stringify(data(r).notSaved), /1\.txt.*digest/);
+  assert.equal(docOf("c1", "digest/1.txt"), undefined);
+});
+
+await test("bytes that aren't what the name says (a page as .png, a text as .pdf): nothing saved", async () => {
+  const html = text("<script>alert(1)</script>");
+  for (const [folder, name] of [["apps/site", "a.png"], ["docs", "a.pdf"]]) {
+    const r = await whole(ada.token, { company: "acme", folder, files: [file("1", name, html)] }, [html]);
+    assert.equal(r.result.isError, true, name);
+    assert.deepEqual(data(r).saved, []);
+  }
+});
+
+await test("several files, one missing or wrong: none is saved, the answer names the one", async () => {
+  const bs = ["a", "b", "c"].map((s) => text(s + " text"));
+  const args = { company: "acme", folder: "several", files: bs.map((b, i) => file("f" + i, `${i}.txt`, b)) };
+  const x = await begin(ada.token, args);
+  assert.deepEqual(x.uploads.map((u) => u.fileId), ["f0", "f1", "f2"]);
+  await put(x.uploads[2], bs[2]);
+  await put(x.uploads[0], bs[0]);
+  let r = await save(ada.token, args, x.state);
+  assert.equal(r.result.isError, true);
+  assert.deepEqual(data(r).notSaved.map((f: any) => f.path), ["1.txt"]);
+  const y = await begin(ada.token, args);
+  for (const i of [0, 1, 2]) await put(y.uploads[i], i === 1 ? text("x text") : bs[i]);
+  r = await save(ada.token, args, y.state);
+  assert.equal(r.result.isError, true);
+  assert.deepEqual(data(r).notSaved.map((f: any) => f.path), ["1.txt"]);
+  for (const i of [0, 1, 2]) assert.equal(docOf("c1", `several/${i}.txt`), undefined);
+  r = await whole(ada.token, args, bs);
+  assert.equal(data(r).saved.length, 3);
+});
+
+await test("a repeated first call: new URLs and a new state, both calls work; a repeated second call: -32602; two at once: saved once", async () => {
+  const b = text("again");
+  const args = { company: "acme", folder: "repeat", files: [file("1", "1.txt", b)] };
+  const x = await begin(ada.token, args), y = await begin(ada.token, args);
+  assert.notEqual(x.state, y.state);
+  assert.notEqual(x.uploads[0].url, y.uploads[0].url);
+  await put(x.uploads[0], b);
+  await put(y.uploads[0], b);
+  assert.ok(!(await save(ada.token, args, x.state)).result.isError);
+  refusedState(await save(ada.token, args, x.state));
+  assert.equal((await put(x.uploads[0], b)).status, 410);
+  const both = await Promise.all([save(ada.token, args, y.state), save(ada.token, args, y.state)]);
+  assert.equal(both.filter((r) => r.error?.code === -32602).length, 1, JSON.stringify(both));
+  assert.equal(both.filter((r) => r.result).length, 1);
+});
+
+await test("an expired state: -32602; after it the sweep deletes the staged bytes and the rows, not others'", async () => {
+  const b = text("late");
+  const args = { company: "acme", folder: "late", files: [file("1", "1.txt", b)] };
+  const x = await begin(ada.token, args);
+  await put(x.uploads[0], b);
+  await later(STATE_TTL.one - 60_000, async () => {
+    const y = await begin(ada.token, args);
+    await put(y.uploads[0], b);
+  });
+  await later(STATE_TTL.one + 1000, async () => refusedState(await save(ada.token, args, x.state)));
+  assert.equal(docOf("c1", "late/1.txt"), undefined);
+  const other = [...r2.objects.keys()].filter((k) => !k.startsWith("mcp-staging/"));
+  // Two hours on, only the one begun an hour later is left... then none
+  const left = await later(STATE_TTL.several + 1000 - 60 * 60_000 + 60_000, async () => (await sweepFileTransfers(env), staged().length));
+  assert.ok(left >= 1);
+  await later(5 * 60 * 60_000, async () => assert.ok((await sweepFileTransfers(env)) > 0));
+  assert.deepEqual(staged(), []);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_file_upload`)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_file_call`)[0].n, 0);
+  assert.deepEqual([...r2.objects.keys()], other);
+});
+
+await test("a PUT that ends after its call was swept leaves no bytes", async () => {
+  const b = text("slow");
+  const { uploads } = await begin(ada.token, { company: "acme", folder: "late", files: [file("1", "1.txt", b)] });
+  let go = () => {};
+  r2.hold = new Promise((r) => (go = r));
+  const p = put(uploads[0], b);
+  await new Promise((r) => setTimeout(r, 20));
+  await later(5 * 60 * 60_000, () => sweepFileTransfers(env));
+  go();
+  r2.hold = null;
+  assert.equal((await p).status, 400);
+  assert.deepEqual(staged(), []);
+});
+
+// ---------- The first call's refusals ----------
+
+await test("refused before anything is sent: a file twice, its bytes in the call, two on one path, a photo too large for a page, bad folders and names", async () => {
+  const b = text("b");
+  const big = { id: "1", name: "photo.jpg", mimeType: "image/jpeg", size: 3 * 1024 * 1024 };
+  const rows = q(`SELECT COUNT(*) AS n FROM mcp_file_call`)[0].n;
+  for (const [args, why] of [
+    [{ folder: "x", files: [file("1", "1.txt", b), file("1", "2.txt", b)] }, /same id/],
+    [{ folder: "x", files: [file("1", "1.txt", b, { data: "Yg" })] }, /aren't taken in the call/],
+    [{ folder: "x", files: [file("1", "1.txt", b, { data: null })] }, /aren't taken in the call/],
+    [{ folder: "x", files: [file("1", "a/1.txt", b), file("2", "b/1.txt", b)] }, /Two files would be saved/],
+    [{ folder: "apps/site/images", files: [big] }, /smaller/],
+    [{ folder: "../x", files: [file("1", "1.txt", b)] }, /./],
+    [{ folder: "x", path: "../1.txt", files: [file("1", "1.txt", b)] }, /./],
+    [{ folder: "x", files: [file("1", "", b)] }, /no name/],
+    [{ folder: "x", files: [] }, /files is required/],
+    [{ folder: "x", files: Array.from({ length: 11 }, (_, i) => file("f" + i, `${i}.txt`, b)) }, /At most 10/],
+    [{ folder: "x", files: [file("1", "1.txt", b)], more: 1 }, /no argument/],
+    [{ folder: "x", files: [{ ...file("1", "1.txt", b), size: -1 }] }, /file from the chat/],
+    [{ folder: "x", files: [{ ...file("1", "1.txt", b), size: 1.5 }] }, /file from the chat/],
+    [{ files: [file("1", "1.txt", b)] }, /folder is required/]
+  ] as [object, RegExp][]) {
+    const r = await save(ada.token, { company: "acme", ...args });
+    assert.equal(r.result?.isError, true, JSON.stringify([args, r]).slice(0, 400));
+    assert.match(data(r).error, why);
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_file_call`)[0].n, rows);
+  // The same photo is fine outside an app
+  assert.equal((await save(ada.token, { company: "acme", folder: "photos", files: [big] })).result.resultType, "upload_required");
+});
+
+await test("the company's bytes a day, and what a user may have on its way, are checked before anything is sent", async () => {
+  const size = 20 * 1024 * 1024;
+  const args = { company: "beta", folder: "many", files: [{ id: "1", name: "a.zip", mimeType: "application/zip", size }] };
+  main.prepare(`DELETE FROM mcp_file_call`).run();
+  let open = 0;
+  for (; open < 40; open++) {
+    const r = await save(ada.token, args);
+    if (r.result.isError) {
+      assert.match(data(r).error, /Too many files/);
+      break;
+    }
+  }
+  assert.equal(open, Math.floor(OPEN_BYTES / size));
+  // Not another user's
+  assert.equal((await save(bob.token, { ...args, company: "acme" })).result.resultType, "upload_required");
+  main.prepare(`DELETE FROM mcp_file_call`).run();
+  const day = new Date(Date.now()).toISOString().slice(0, 10);
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c2', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 10);
+  const r = await save(ada.token, args);
+  assert.equal(r.result.isError, true);
+  assert.match(data(r).error, /50 MB today/);
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c2'`).run();
+});
+
+// ---------- An old client ----------
+
+await test("a client that can't send files: -32021 with what is missing (HTTP 400 on the new revision), the tool not run; all its other tools as before", async () => {
+  const b = text("b");
+  const args = { company: "acme", folder: "old", files: [file("1", "1.txt", b)] };
+  const ext = (v: unknown) => ({ _meta: { "io.modelcontextprotocol/clientCapabilities": { extensions: { [FILES_EXTENSION]: v } } } });
+  for (const more of [{ _meta: { "io.modelcontextprotocol/clientCapabilities": {} } }, ext({}), ext({ upload: [] }), ext({ download: {} }), ext({ upload: {}, revision: "2099-01-01" })]) {
+    const r = await save(ada.token, args, undefined, more);
+    assert.equal(r.status, 400, JSON.stringify(r));
+    assert.equal(r.error?.code, -32021);
+    assert.deepEqual(r.error?.data, { requiredCapabilities: { extensions: { [FILES_EXTENSION]: { upload: {} } } } });
+    assert.match(r.error!.message, /uploadFiles/);
+  }
+  // An older revision can't declare it, whatever it says
+  const old = await rpc(ada.token, "tools/call", { name: "saveFile", arguments: args, _meta: DECLARED }, "2025-06-18");
+  assert.deepEqual([old.status, old.error?.code], [200, -32021]);
+  const link = await rpc(ada.token, "tools/call", { name: "uploadLink", arguments: { company: "acme", folder: "old" } }, "2025-06-18");
+  assert.ok(!link.result.isError && /\/mcp\/upload\//.test(link.result.content[0].text));
+  const init = await rpc(ada.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } }, "2025-06-18");
+  assert.ok(!(FILES_EXTENSION in init.result.capabilities.extensions));
+});
+
+// ---------- Trouble, and what is written down ----------
+
+await test("the database down during a PUT: 503 from the endpoint itself, its URL in no log line", async () => {
+  const b = text("b");
+  const { uploads } = await begin(ada.token, { company: "acme", folder: "down", files: [file("1", "1.txt", b)] });
+  failOn = /mcp_file_upload f JOIN/;
+  const res = await put(uploads[0], b);
+  failOn = null;
+  assert.equal(res.status, 503);
+  assert.equal((await put(uploads[0], b)).status, 204);
+});
+
+await test("in the company's activity once per save; no URL, state, digest or bytes in a log, a row or an answer", async () => {
+  const b = text("a-secret-sentence-of-the-founder");
+  const args = { company: "acme", folder: "audit", files: [file("id-1", "1.txt", b)] };
+  main.prepare(`DELETE FROM company_audit`).run();
+  main.prepare(`DELETE FROM mcp_call`).run();
+  const { uploads, state } = await begin(ada.token, args);
+  await put(uploads[0], b);
+  const done = await save(ada.token, args, state);
+  const rows = q(`SELECT tool, args, ok, error FROM mcp_call ORDER BY rowid`);
+  assert.deepEqual(rows.map((r) => [r.tool, r.ok]), [["saveFileStart", 1], ["saveFileUpload", 1], ["saveFile", 1]]);
+  assert.match(rows[0].args, /1\.txt/);
+  const audit = q(`SELECT action, actor_label, ok FROM company_audit`);
+  assert.equal(audit.length, 1, JSON.stringify(audit));
+  assert.equal(audit[0].ok, 1);
+  const token = uploads[0].url.split("/").pop()!;
+  const written = JSON.stringify([rows, audit, q(`SELECT * FROM company_audit`), q(`SELECT * FROM mcp_file_call`), q(`SELECT * FROM mcp_file_upload`), done.result]) + JSON.stringify([...companyOf("c1").sql.exec("SELECT * FROM chat_message")]);
+  for (const s of [token, state, token.slice(5), state.slice(5)]) assert.ok(!written.includes(s));
+  assert.ok(!JSON.stringify([rows, audit]).includes(sha(b)));
+  assert.ok(!logged.some((l) => /opft_[A-Za-z0-9_-]{20}|opfs_[A-Za-z0-9_-]{20}/.test(l)), "a URL or state was logged");
+});
+
+console.log(`${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

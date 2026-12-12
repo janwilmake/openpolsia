@@ -39,7 +39,8 @@
 // activateCompany, billing, deleteCompany) run here (mcp-account.ts), the
 // rest in the company DO (mcp-tools.ts: the company tools, src/tools/),
 // the app tools (pendingApprovals, decideCard, stripeRule,
-// overview, uploadFiles) here with the DO's help (mcp-apps.ts). Every tool's title and
+// overview, uploadFiles) here with the DO's help (mcp-apps.ts), and so
+// saveFile (files from the chat, off for now: mcp-file-transfer.ts). Every tool's title and
 // annotations: mcp-tool-meta.ts. Every call is logged in mcp_call (arguments in short,
 // secrets, secret values and Stripe request bodies masked; 30 days).
 // A ChatGPT connection (mcp-chatgpt.ts, isChatGptClient) doesn't get
@@ -67,6 +68,7 @@ import {
   type McpState
 } from "./mcp-account";
 import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
+import { FILES_EXTENSION, SAVE_FILE, fileTransfersOn, loggedFiles, saveFileCall, saveFileTool, showsSaveFile, type SaveFileOutcome, type SaveFileStub } from "./mcp-file-transfer";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
@@ -109,6 +111,9 @@ export const MCP_MODERN_VERSIONS = ["2026-07-28"];
 // MCP Apps (io.modelcontextprotocol/ui) declared too: claude.ai shows a
 // server's views only when it does
 export const MCP_CAPABILITIES = { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { [SKILLS_EXTENSION]: {}, "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } };
+/** server/discover's, with file uploads where they are on (mcp-file-transfer.ts):
+ *  the same for every user, as Claude keeps it for all of them */
+const discoverCapabilities = (env: Env) => (fileTransfersOn(env) ? { ...MCP_CAPABILITIES, extensions: { ...MCP_CAPABILITIES.extensions, [FILES_EXTENSION]: { upload: {} } } } : MCP_CAPABILITIES);
 /** Who answers: OpenPolsia on openpolsia.com, Firmkit on firmkit.ai (brand.ts) */
 export const serverInfoOf = (brand: Brand) => ({ name: brand.id, title: brand.name, version: "1.0.0" });
 /** How long a modern client may keep tools/list and server/discover
@@ -276,6 +281,8 @@ export function argsSummary(args: unknown, tool = ""): string {
     if (Array.isArray(v)) return v.slice(0, 5).map((x) => walk(x, depth + 1));
     return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && masked.includes(k)) ? "***" : walk(x, depth + 1)]));
   };
+  // Files of a chat: their names and sizes (also from a call that put their bytes in)
+  if (tool === SAVE_FILE) args = loggedFiles(args);
   // A Stripe or app path's query string can hold customer details (search by email)
   if (STRIPE_PATH_TOOLS.includes(tool) && args && typeof args === "object" && typeof (args as any).path === "string") {
     const path: string = (args as any).path;
@@ -562,13 +569,21 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   state.company = resolved.company;
   state.lost = resolved.lost;
   const caller = () => callerOf(!!session);
+  // saveFile (mcp-file-transfer.ts), off in production: listed for its users
+  // whatever this request declares (the call checks that); ChatGPT can't send files
+  const savesFiles = !chatgpt && !trial && showsSaveFile(env, grant.user_id);
 
   switch (msg.method) {
     case "server/discover": {
-      if (!(await startAllowed())) return startLimited();
-      const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
+      // With file uploads on, Claude wants an answer within two seconds and
+      // never an error (it then leaves them off for a day): past the limit,
+      // or with a slow company, the instructions just don't name its stage
+      const files = fileTransfersOn(env);
+      const allowed = await startAllowed();
+      if (!allowed && !files) return startLimited();
+      const next = state.company && allowed ? await stageOf(state.company.id, stubOf(state.company.id), caller(), files ? 1000 : undefined) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -576,7 +591,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones
-      const all = [...accountTools(chatgpt, payersOn(env)), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      const all = [...accountTools(chatgpt, payersOn(env)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all.filter((t) => !buildRefuses(grant, t.name));
       return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
@@ -617,8 +632,11 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // Refused: the chat's company is gone (no company to name or log it on)
       let lostRefused = false;
       let acting: Awaited<ReturnType<typeof actingAs>> | null = null;
+      // saveFile's answer, when it isn't a tool result: an error of the
+      // protocol, or the request to send the files
+      let files: Exclude<SaveFileOutcome, { answer: McpCallAnswer }> | null = null;
       try {
-        companyTool = APP_TOOL_NAMES.includes(name) || (await mcpToolListWithoutCompany()).some((t) => t.name === name);
+        companyTool = APP_TOOL_NAMES.includes(name) || (savesFiles && name === SAVE_FILE) || (await mcpToolListWithoutCompany()).some((t) => t.name === name);
         let callArgs: Record<string, unknown> = args;
         let refused: McpCallAnswer | null = null;
         if (companyTool && Object.prototype.hasOwnProperty.call(args, COMPANY_ARG)) {
@@ -691,6 +709,16 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
             : null;
         if (own) answer = own;
         else if (app) answer = app;
+        else if (target && savesFiles && name === SAVE_FILE) {
+          const out = await saveFileCall(
+            { env, caller: { ...caller(), companyArg: !!named, ...acting }, origin: issuer, company: target, stub: stubOf(target.id) as unknown as SaveFileStub, modern },
+            msg.params,
+            callArgs
+          );
+          if ("answer" in out) answer = out.answer;
+          // (answer: for the log only)
+          else (files = out), (answer = { content: [{ type: "text", text: "error" in out ? out.error.message : "" }], isError: "error" in out });
+        }
         else if (target) {
           // The role and the owner (the plan is theirs) go to the DO too
           answer = await stubOf(target.id).mcpCall({ ...caller(), companyArg: !!named, ...acting }, name, callArgs);
@@ -741,7 +769,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           companyId,
           grantId: grant.id,
           client: grant.client_name,
-          tool: asked.slice(0, 64),
+          tool: files && "upload" in files ? "saveFileStart" : asked.slice(0, 64),
           args: argsSummary(askedArgs, asked),
           ok,
           ms: Date.now() - started,
@@ -757,7 +785,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       );
       // The company's activity (audit.ts): each change, also a refused one,
       // with the person whose connection made it (the owner's too)
-      if (companyId && !badRef && !lostRefused && (companyTool || name === "members") && isAuditedCall(name, args)) {
+      if (companyId && !badRef && !lostRefused && !files && (companyTool || name === "members") && isAuditedCall(name, args)) {
         const who = acting?.who;
         ctx.waitUntil(
           (async () =>
@@ -775,6 +803,9 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         );
       }
       if ("unknownTool" in answer) return reply(rpcError(id, -32602, `Unknown tool: ${name.slice(0, 64)}. tools/list has the tools; a chat's list can be out of date: start a new chat.`));
+      // (its resultType over done's "complete")
+      if (files && "upload" in files) return done({ resultType: "upload_required", ...files.upload });
+      if (files) return reply({ jsonrpc: "2.0", id, error: files.error }, files.error.code === -32021 && modern ? 400 : 200);
       return done(answer);
     }
     default:
@@ -843,12 +874,12 @@ function rememberStage(companyId: string, next: NextSkill | null): void {
 
 /** The skill for the company's stage, from whoami's nextSkill (the company
  *  DO knows the facts); null when it can't be read in time. */
-async function stageOf(companyId: string, stub: McpStub, caller: McpCaller): Promise<NextSkill | null> {
+async function stageOf(companyId: string, stub: McpStub, caller: McpCaller, waitMs = 3000): Promise<NextSkill | null> {
   const kept = stageCache.get(companyId);
   if (kept && Date.now() - kept.at < STAGE_TTL_MS) return kept.next;
   let answer: McpCallAnswer | null = null;
   try {
-    answer = await Promise.race([stub.mcpCall(caller, "whoami", {}), new Promise<null>((r) => setTimeout(() => r(null), 3000))]);
+    answer = await Promise.race([stub.mcpCall(caller, "whoami", {}), new Promise<null>((r) => setTimeout(() => r(null), waitMs))]);
   } catch {
     answer = null;
   }

@@ -375,6 +375,16 @@ const utf8Size = (s: string) => new TextEncoder().encode(s).byteLength;
 /** "245 KB", "1.2 MB" (the lines of what landed) */
 export const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < MB ? `${Math.round(n / 1024)} KB` : `${Math.round((n / MB) * 10) / 10} MB`);
 
+/** The largest image a document holds: base64 is 4/3 of the bytes */
+const MAX_IMAGE_BYTES = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
+/** Why an image of this size can't go into an app's folder, or null: it
+ *  would be a preview file, no file of the app, so its pages couldn't show
+ *  it, on the preview or once live */
+export function appImageTooLarge(title: string, size: number): string | null {
+  if (size <= MAX_IMAGE_BYTES || !isImagePath(title) || !/^apps\/[^/]+\/./.test(title)) return null;
+  return `${Math.round(size / 1024)} KB: an image of an app can be at most ${Math.round(MAX_IMAGE_BYTES / 1024)} KB, or its pages can't show it (preview or live). Make it smaller (fewer pixels, or .webp/.jpg) and upload it again.`;
+}
+
 type Planned =
   | { rel: string; title: string; to: "document"; content: string; kind: "text" | "image" | "binary"; bytes: number }
   | { rel: string; title: string; to: "file"; data: Uint8Array; why: string };
@@ -387,14 +397,9 @@ export function planEntry(rel: string, title: string, bytes: Uint8Array): Planne
   if (isImagePath(title)) {
     const wrong = imageKindError(title, bytes);
     if (wrong) return { reason: wrong };
-    // base64 is 4/3 of the bytes
-    const maxImage = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
-    if (bytes.byteLength > maxImage) {
-      // In an app folder it would be a preview file, no file of the app: its
-      // pages couldn't show it, on the preview or once live
-      if (/^apps\/[^/]+\/./.test(title)) {
-        return { reason: `${Math.round(bytes.byteLength / 1024)} KB: an image of an app can be at most ${Math.round(maxImage / 1024)} KB, or its pages can't show it (preview or live). Make it smaller (fewer pixels, or .webp/.jpg) and upload it again.` };
-      }
+    const large = appImageTooLarge(title, bytes.byteLength);
+    if (large) return { reason: large };
+    if (bytes.byteLength > MAX_IMAGE_BYTES) {
       return { rel, title, to: "file", data: bytes, why: `over the ${kb} KB a document holds (as base64)` };
     }
     return { rel, title, to: "document", content: toBase64(bytes), kind: "image", bytes: bytes.byteLength };
@@ -418,12 +423,14 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLength && a.every((x, i) => x === b[i]);
 
 /** Unpack an upload into the folder (see the top of this file). The worker
- *  checked the link and the grant; this runs in the company DO. */
-export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
+ *  checked the link and the grant; this runs in the company DO. body: what
+ *  was sent, or the files themselves (mcp-file-transfer.ts, which read and
+ *  checked them). */
+export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array> | { path: string; bytes: Uint8Array }[]): Promise<UploadAnswer> {
   const sql = d.sql;
   const folder = cleanFolder(u.folder);
   const fail = (status: number, error: string): UploadAnswer => {
-    body.cancel().catch(() => {});
+    if (!Array.isArray(body)) body.cancel().catch(() => {});
     return { status, body: { error } };
   };
   const bad = uploadFolderError(folder, u.replace);
@@ -437,24 +444,27 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   // What arrives, counted before it is unpacked
   let seen = 0;
   let over = false;
-  const counted = body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, c) {
-        seen += chunk.byteLength;
-        if (seen > MAX_UPLOAD_BYTES) {
-          over = true;
-          throw new TarError(413, tooLarge);
+  const counted = (sent: ReadableStream<Uint8Array>) =>
+    sent.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, c) {
+          seen += chunk.byteLength;
+          if (seen > MAX_UPLOAD_BYTES) {
+            over = true;
+            throw new TarError(413, tooLarge);
+          }
+          c.enqueue(chunk);
         }
-        c.enqueue(chunk);
-      }
-    })
-  );
+      })
+    );
   try {
-    if (u.path != null) {
-      const bytes = new Uint8Array(await new Response(counted).arrayBuffer());
+    if (Array.isArray(body)) {
+      entries = body;
+    } else if (u.path != null) {
+      const bytes = new Uint8Array(await new Response(counted(body)).arrayBuffer());
       entries = [{ path: u.path, bytes }];
     } else {
-      const r = new ByteReader(counted.getReader());
+      const r = new ByteReader(counted(body).getReader());
       const head = await r.peek(512);
       if (!head.byteLength) {
         r.cancel();

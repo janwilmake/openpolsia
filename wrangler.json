@@ -97,6 +97,7 @@
         "STORAGE_BILLING_FROM": "",
         "PRICING_V3_BILLING_FROM": "",
         "TEAM_PAYER": "true",
+        "MCP_FILES": "",
         "BV_FROM": "",
         "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",
