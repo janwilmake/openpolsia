@@ -327,6 +327,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       domains: await by("custom_domain"),
       mailDomains: await by("mail_domain"),
       mailRoutes: await by("mail_route"),
+      mailDays: await by("mail_record_day", "ORDER BY day"),
       domainsBought: await by("domain_registration", "", ["contact", "registrant_email", "agreed_ip", "payment_method_id"]),
       stripe: await by("stripe_account", "", ["created_for_email", "onboarding_for_email", "onboarded_by_email"]),
       stripeRules: await by("stripe_app_rule"),
@@ -667,6 +668,9 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     `DELETE FROM outreach_block WHERE user_id = ?`,
+    // How their companies' email arrived (mail-record.ts), also deleted companies'
+    `DELETE FROM mail_record_day WHERE user_id = ?`,
+    `DELETE FROM mail_record_step WHERE user_id = ?`,
     `DELETE FROM outreach_first WHERE user_id = ?`,
     `DELETE FROM social_oauth_state WHERE user_id = ?`,
     `DELETE FROM social_page_choice WHERE user_id = ?`,

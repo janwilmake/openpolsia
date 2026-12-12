@@ -16,6 +16,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { MAIL_RECORD_SQL } from "../src/capabilities/email/mail-record";
 import { DatabaseSync } from "node:sqlite";
 import { DAILY_EMAIL_LIMIT, MAIL_QUOTA_TABLE_SQL, replyCopyOn, sendCompanyEmail, setReplyCopy, verifiedMailDomains, type MailSender } from "../src/capabilities/email/mail";
 import {
@@ -89,7 +90,10 @@ function fakeSql(db: DatabaseSync) {
   return {
     exec(query: string, ...args: any[]) {
       const st = db.prepare(query);
-      if (/^\s*select\b/i.test(query) || /\breturning\b/i.test(query)) return st.all(...args);
+      if (/^\s*select\b/i.test(query) || /\breturning\b/i.test(query)) {
+        const rows = st.all(...args);
+        return Object.assign(rows, { toArray: () => rows });
+      }
       st.run(...args);
       return [];
     }
@@ -137,6 +141,7 @@ function setup(env: Record<string, string> = {}) {
     co.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER NOT NULL DEFAULT 0, created_at TEXT, outreach TEXT, auth TEXT, person INTEGER)`);
     PERSON_TRIGGER(co);
     co.exec(MAIL_QUOTA_TABLE_SQL);
+    co.exec(MAIL_RECORD_SQL);
     const sql = fakeSql(co);
     companies[id] = { co, sql, sender: { sql, resendApiKey: "re_test", companySlug: id === "c1" ? "acme" : id, companyName: "Acme", db: DB, companyId: id, env: workerEnv } };
   }
@@ -151,6 +156,7 @@ function setup(env: Record<string, string> = {}) {
         if (out.block) await blockForFounder(workerEnv, id, out.block.address, out.block.reason);
         return { ok: true };
       },
+      companyMailEvent: async () => ({ ok: true }),
       outreachOptOut: async (address: string) => {
         optOuts.push(address);
         outreachSuppress(companies[id].sql, address, "optout");
@@ -890,6 +896,7 @@ await test("a company whose email is paused (its bounces, app-mail.ts): nothing 
   inbox(t.c.co, "asks@x.example");
   recordStripeContact(t.c.sql, "buyer@x.example", "pi_1");
   for (const to of ["known@x.example", "asks@x.example", "buyer@x.example"]) assert.equal(r(await t.send(to)).sent, true, to);
+  assert.deepEqual({ ...(t.c.co.prepare(`SELECT kind, sent FROM mail_day`).get() as any) }, { kind: "reply", sent: 3 }, "and in its mail record");
   assert.deepEqual((t.main.prepare(`SELECT scope, sent FROM app_mail_stat ORDER BY scope`).all() as any[]).map((x) => [x.scope, x.sent]), [["apps", 3], ["c:c1", 3]]);
   t.c.co.exec(`DELETE FROM app_mail_state`);
   for (const to of ["new@x.example", "sub@x.example"]) assert.equal(r(await t.send(to)).sent, true, to);

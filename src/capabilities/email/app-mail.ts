@@ -81,6 +81,7 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { knownPaidCompany, payLifts } from "../../platform/paid-limits";
 import { alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
 import { wrapUntrusted } from "../../platform/cards";
+import { recordDomain, recordEvent, recordRefused, recordSent } from "./mail-record";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { PLATFORM_DOMAIN } from "../../platform/hosts";
 import { noticeEvent, noticeTag } from "../../platform/notices";
@@ -441,6 +442,8 @@ export interface AppMailDoor {
   appMailSuppress(address: string, reason: SuppressReason): Promise<{ ok: true }>;
   /** Paused because it pushed all companies' rates over (checkBreaker): whether it wasn't paused yet */
   appMailStop(reason: string): Promise<{ paused: boolean }>;
+  /** What came back for one of the company's emails (sendMail, replies): counted (mail-record.ts) */
+  companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number }): Promise<{ ok: true }>;
 }
 
 export function appMailDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): AppMailDoor {
@@ -888,6 +891,14 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       }
     }
   }
+  // How well the company's email arrives (mail-record.ts): only counted, so
+  // a failure isn't tried again
+  const mailOf = companyMailTag(d.tags);
+  const what = type === "email.delivered" ? "delivered" : countedBounce ? "bounced" : complaint ? "complained" : null;
+  if (mailOf && what && resendId) {
+    const at = Date.parse(String(event.created_at || "")) || Date.now();
+    await appMailDoor(env, mailOf).companyMailEvent({ resendId, what, at }).catch((e) => console.log("company mail not counted", String(e).slice(0, 120)));
+  }
   // A forward of inbound mail (mail-routes.ts) bounced hard or was marked
   // as spam: its destination has to confirm again
   // (Suppressed too: Resend won't deliver to it, so it can't stay confirmed)
@@ -1284,6 +1295,7 @@ export class CompanyAppMail {
     const base = { app, env, at: now, to_addr: email.to, sent_to: null as string | null, subject: email.subject, resend_id: null as string | null };
     const refuse = (a: AppMailAnswer, status = "refused") => {
       this.record({ ...base, status, error: String(a.body.message || "") });
+      if (env === "production") recordRefused(this.sql, "app", "", now);
       return a;
     };
     if (appMailOff(this.h.env)) return refuse(fail(503, "application_error", "App email is turned off on OpenPolsia for now. Try again later."));
@@ -1456,6 +1468,7 @@ export class CompanyAppMail {
       console.log("app mail: resend refused", r.status, r.message.slice(0, 200));
       return refuse(answer, "failed");
     }
+    if (env === "production") recordSent(this.sql, { resendId: r.id, kind: "app", domain: recordDomain(facts.slug, identity.address), to: email.to }, now);
     // One email, and one more for each started MB of attachments
     const attached = (email.attachments || []).reduce((n, a) => n + a.bytes, 0);
     this.h.bill(app, 1 + Math.ceil(attached / (1024 * 1024)));
@@ -1492,6 +1505,8 @@ export class CompanyAppMail {
     if (hard) this.suppress(to, "bounced", ev.app);
     else if (ev.type === "complained") this.suppress(to, "complained", ev.app);
     else if (ev.type === "suppressed") this.suppress(to, "suppressed", ev.app);
+    const what = ev.type === "delivered" || ev.type === "complained" ? ev.type : hard && ev.bounceSubType !== "Suppressed" ? "bounced" : null;
+    if (what) recordEvent(this.sql, String(ev.resendId), what, ev.at);
     // A newsletter's: its own rates decide (newsletter.ts NEWSLETTER_PAUSE)
     if (ev.newsletter) return { ok: true };
     const at = Number.isFinite(ev.at) && ev.at <= now ? ev.at : now;

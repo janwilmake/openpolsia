@@ -34,6 +34,7 @@ import {
 import { handleResendInbound } from "../src/capabilities/email/inbound-mail";
 import { sendPlatformEmail, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { outreachSuppress, recordContact } from "../src/capabilities/email/outreach";
+import { recordEvent } from "../src/capabilities/email/mail-record";
 import { forgetPaidAccounts, withoutPayLines } from "../src/platform/paid-limits";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { MCP_TOOL_NAMES } from "../src/mcp/tools";
@@ -155,6 +156,7 @@ function setup(opts: { companyId?: string; paid?: boolean; brand?: string } = {}
         appMailSend: async (app: string, env: any, email: any, idem?: string) => copy(await c.apps.appMailSend(app, env, copy(email), idem)),
         appMailEvent: async (ev: any) => copy(c.apps.appMailEvent(copy(ev))),
         appMailSuppress: async (a: string, r: any) => copy(c.apps.appMailSuppress(a, r)),
+        companyMailEvent: async (ev: any) => (recordEvent(c.sql, ev.resendId, ev.what, ev.at), { ok: true }),
         appMailStop: async (reason: string) => ({ paused: c.apps.mail.pause(reason, Date.now(), true) })
       };
     }
@@ -944,6 +946,7 @@ await test("all companies' rates over: the companies that cause it are paused fi
       get: (id: string) => ({
         appMailEvent: async () => ({ ok: true }),
         outreachEvent: async () => ({ ok: true }),
+        companyMailEvent: async () => ({ ok: true }),
         appMailStop: async (reason: string) => {
           if (opts.down?.includes(id)) throw new Error("down");
           const paused = !stopped[id];
@@ -1084,6 +1087,27 @@ await test("the owner hears of a bad rate at low volume: 10 bounces and 3%, or 2
   const spam = await run(2500, 0, "email.complained");
   assert.equal(spam.length, 1);
   assert.match(spam[0].body.html, /2 of 2500 emails were marked as spam/);
+});
+
+await test("the mail record (mail-record.ts): live sends, what came back and refusals are counted for the company, previews aren't", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    const live = t.gateway("site", "production");
+    assert.equal((await t.send(t.gateway("site", "preview"), email({ to: "p@example.com" }))).status, 200);
+    const ids: string[] = [];
+    for (const to of ["a@gmail.com", "b@example.com", "c@example.com"]) ids.push((await json(await t.send(live, email({ to })))).id);
+    t.c.apps.mail.suppress("gone@example.com", "bounced", "site");
+    assert.notEqual((await t.send(live, email({ to: "gone@example.com" }))).status, 200);
+    const back = (resendId: string, type: any, o: object = {}) => t.c.apps.appMailEvent({ type, resendId, app: "site", env: "production", to: "", at: Date.now(), ...o });
+    back(ids[0], "delivered");
+    back(ids[1], "bounced", { to: "b@example.com", bounceType: "Permanent", bounceSubType: "General" });
+    back(ids[2], "bounced", { to: "c@example.com", bounceType: "Permanent", bounceSubType: "Suppressed" });
+    const rows = t.c.sql.exec("SELECT kind, sent, people, delivered, gmail, bounced, refused FROM mail_day").toArray().map((r: any) => ({ ...r }));
+    assert.deepEqual(rows, [{ kind: "app", sent: 3, people: 3, delivered: 1, gmail: 1, bounced: 1, refused: 1 }]);
+  } finally {
+    t.c.cleanup();
+  }
 });
 
 await test("security review: per-company minute cap, address keys, concurrent Idempotency-Key, the fetch cap, the slot a second, platform mail retried on 429", async () => {

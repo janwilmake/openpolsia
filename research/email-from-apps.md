@@ -109,7 +109,7 @@ Also from the security review: display names lose full-width and compatibility f
 
 - Logs: `app_email` in the company DO (500 per app and environment, 14 days), one line per send in `appLogs`, `appEmailLog` for the agent (read-only), the emails a request sent in `testApp`'s answer.
 - Billing: usage metric `emails`, $1 per 1,000, each email Resend sent (preview copies too).
-- Admin: `GET /admin/api/app-mail` (breaker, account numbers, thresholds), `POST /admin/api/app-mail/breaker {on}`, `GET`/`POST /admin/api/company/:id/app-mail {paused, reason?}`.
+- Admin: `GET /admin/api/app-mail` (breaker, account numbers, thresholds, which companies bounce, and `record`: each company's week and the step it would have in limits that grow with good sending, mail-record.ts; measuring only), `POST /admin/api/app-mail/breaker {on}`, `GET`/`POST /admin/api/company/:id/app-mail {paused, reason?}`.
 - Resend dashboard: the existing webhook (`/webhooks/resend-inbound`, same secret) also subscribes to `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed`.
 
 ## Built (phase 3, wave 7: newsletter)

@@ -47,6 +47,7 @@
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
+import { recordDomain, recordRefused, recordSent } from "./mail-record";
 import { singleAddress, reserveDailyCount, releaseDailyCount, dailyCount, mailIdentity, verifiedMailDomain, shortHash, resendSend } from "./mail";
 import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayName, NEWSLETTER_KIND, type AppMailAnswer, type AppMailEvent, type AppEmail } from "./app-mail";
 import { reserveDailyAmount, releaseDailyAmount, reserveDailyLimit, capDay } from "../../platform/caps";
@@ -1259,6 +1260,7 @@ export class CompanyList {
     const companyId = await this.h.companyId();
     const dry = await this.h.evalCompany?.().catch(() => false);
     let outcomes: EmailOutcome[];
+    let domain = "";
     if (dry) {
       outcomes = picked.map(() => ({ id: `dry-run-${crypto.randomUUID()}` }));
     } else {
@@ -1267,6 +1269,7 @@ export class CompanyList {
         return this.later(id, again, null);
       }
       const identity = mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId), await companyBrand(this.h.env.DB, companyId));
+      domain = recordDomain(f.slug, identity.address);
       const emails: Record<string, unknown>[] = [];
       for (const r of picked) {
         const out = await this.renderFor(n, f, postal, r.email);
@@ -1302,9 +1305,11 @@ export class CompanyList {
       const o = outcomes[i] ?? "untried";
       if (typeof o === "object") {
         ok++;
+        if (!dry) recordSent(this.sql, { resendId: o.id, kind: "newsletter", domain, to: r.email }, now);
         this.sql.exec("UPDATE newsletter_send SET status = 'sent', resend_id = ?, at = ? WHERE newsletter = ? AND address = ?", o.id || null, now, id, r.address);
       } else if (o === "refused") {
         this.sql.exec("UPDATE newsletter_send SET status = 'failed', at = ? WHERE newsletter = ? AND address = ?", now, id, r.address);
+        recordRefused(this.sql, "newsletter", domain, now);
       }
     });
     if (picked.length - ok) await giveBack(picked.length - ok);

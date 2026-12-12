@@ -44,6 +44,7 @@ import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { GATE_GRACE_DAYS } from "../../platform/pricing";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
+import { recordDomain, recordRefused, recordSent } from "./mail-record";
 import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
@@ -574,14 +575,17 @@ export async function sendCompanyEmail(
     return { error: "Failed to send email", details: String(e).slice(0, 300) };
   }
 
+  const domain = recordDomain(from.companySlug, fromAddr);
   if (!resendRes.ok) {
     giveBack();
+    recordRefused(sql, "reply", domain);
     if (err === null) err = await resendRes.text().catch(() => "");
     return { error: "Failed to send email", details: err.slice(0, 500) };
   }
 
   const resendData = (await resendRes.json().catch(() => ({}))) as any;
   const resendId = String(resendData?.id ?? "");
+  recordSent(sql, { resendId, kind: "reply", domain, to });
   const emailId = crypto.randomUUID();
   await store(emailId);
   return { sent: true, resend_id: resendId, email_id: emailId, ...note };

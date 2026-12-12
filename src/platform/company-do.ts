@@ -18,6 +18,7 @@ import {
   trafficDays
 } from "../capabilities/analytics/analytics";
 import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
+import { MAIL_RECORD_SQL, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
@@ -504,19 +505,64 @@ export class CompanyDO extends DurableObject<Env> {
   async appMailSend(app: string, env: AppEnv, email: AppEmail, idempotencyKey?: string): Promise<AppMailAnswer> {
     if (!this.hasApps()) return { status: 403, body: { statusCode: 403, name: "restricted_api_key", message: "This company has no apps." } };
     await this.ensureInit();
-    return this.apps.appMailSend(String(app), this.envOf(env), email, typeof idempotencyKey === "string" ? idempotencyKey : undefined);
+    const out = await this.apps.appMailSend(String(app), this.envOf(env), email, typeof idempotencyKey === "string" ? idempotencyKey : undefined);
+    this.copyMailSoon();
+    return out;
   }
 
   async appMailEvent(ev: AppMailEvent): Promise<{ ok: true }> {
     if (!this.hasApps()) return { ok: true };
     await this.ensureInit();
-    return this.apps.appMailEvent({ ...ev, env: this.envOf(ev?.env) });
+    const out = this.apps.appMailEvent({ ...ev, env: this.envOf(ev?.env) });
+    this.copyMailSoon();
+    return out;
+  }
+
+  /** What came back for an email of the company itself (mail-record.ts). */
+  async companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number }): Promise<{ ok: true }> {
+    // (No tables: nothing was counted, or the company is deleted: no ensureInit, which would make them again)
+    if (!this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_sent'").toArray().length) return { ok: true };
+    recordEvent(this.ctx.storage.sql, String(ev.resendId), ev.what === "bounced" || ev.what === "complained" ? ev.what : "delivered", Number(ev.at) || Date.now());
+    this.copyMailSoon();
+    return { ok: true };
+  }
+
+  private mailCopying = false;
+  /** New email counts go to D1 (mail-record.ts): now when the last copy was
+   *  five minutes ago, else by the alarm. */
+  private copyMailSoon(): void {
+    const at = this.mailCopying ? null : mailCopyAt(this.ctx.storage.sql);
+    if (at === null) return;
+    this.mailCopying = true;
+    const work = async () => {
+      if (at <= Date.now() && !(await this.copyMailNow())) return;
+      const next = mailCopyAt(this.ctx.storage.sql);
+      const want = next === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(next, Date.now() + 1000));
+      if (want !== null) await this.ctx.storage.setAlarm(want);
+    };
+    this.ctx.waitUntil(
+      work()
+        .catch((e) => console.error("mail record copy failed", String(e).slice(0, 200)))
+        .finally(() => (this.mailCopying = false))
+    );
+  }
+
+  /** false: this company's counts aren't copied (an eval's, or no D1) */
+  private async copyMailNow(): Promise<boolean> {
+    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+    if (!companyId || !this.env.DB || (await this.isEvalCompany())) return false;
+    await copyMailRecord({ sql: this.ctx.storage.sql, db: this.env.DB, companyId });
+    return true;
   }
 
   async appMailSuppress(address: string, reason: SuppressReason): Promise<{ ok: true }> {
     if (!this.hasApps()) return { ok: true };
     await this.ensureInit();
     const r: SuppressReason[] = ["bounced", "complained", "suppressed", "unsubscribed"];
+    if (reason === "unsubscribed") {
+      recordUnsubscribed(this.ctx.storage.sql, "app", String(address));
+      this.copyMailSoon();
+    }
     return this.apps.appMailSuppress(String(address), r.includes(reason) ? reason : "unsubscribed");
   }
 
@@ -539,6 +585,8 @@ export class CompanyDO extends DurableObject<Env> {
   async listUnsubscribe(email: string): Promise<{ ok: true }> {
     if (!this.hasApps()) return { ok: true };
     await this.ensureInit();
+    recordUnsubscribed(this.ctx.storage.sql, "newsletter", String(email));
+    this.copyMailSoon();
     return this.apps.newsletter.unsubscribe(String(email));
   }
 
@@ -546,7 +594,7 @@ export class CompanyDO extends DurableObject<Env> {
   async appMailStatus(): Promise<Record<string, unknown>> {
     if (!this.hasApps()) return { apps: false };
     await this.ensureInit();
-    return this.apps.mail.status();
+    return { ...(await this.apps.mail.status()), record: await mailRecordOf(this.ctx.storage.sql) };
   }
 
   /** Admin: pause (with a reason) or turn back on the company's live app email. */
@@ -1244,6 +1292,7 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(REPO_TABLE_SQL);
     sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
+    sql.exec(MAIL_RECORD_SQL);
     this.ensureAnalyticsReady();
     // Company secrets (secrets.ts) and the company AI's old bash request
     // log (doc-store.ts; kept, nothing writes it now)
@@ -1488,6 +1537,9 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM email");
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
+      // How its email arrived stays in D1 for 90 days (mail-record.ts): the last counts first
+      await this.copyMailNow();
+      clearMailRecord(sql);
       sql.exec("DELETE FROM company_secret");
       sql.exec("DELETE FROM company_secret_use");
       sql.exec("DELETE FROM company_secret_retired");
@@ -2169,6 +2221,8 @@ export class CompanyDO extends DurableObject<Env> {
     }
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
+    // How the company's email arrives, to D1 (mail-record.ts)
+    this.copyMailSoon();
     // Regions that didn't confirm a change (app-region.ts)
     this.apps.near.retry();
     // Objects still to stop after the budget was reached (in batches)
