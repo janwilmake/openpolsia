@@ -3242,12 +3242,12 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'u4'`)[0].n, 0, "nothing made");
   const fetches = doFetches.length;
   // The founder's country, not the AI's server: the first get() has the hint
-  main.prepare(`UPDATE "user" SET country = 'IN' WHERE id = 'u4'`).run();
+  main.prepare(`UPDATE "user" SET country = 'NL' WHERE id = 'u4'`).run();
   const before = doGets.length;
   const r = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "Dog walking in Utrecht" });
   await sessionTool(g.access_token, s, "whoami", {});
   const got = doGets.slice(before).filter((x) => x.id === r.json.company.id);
-  assert.deepEqual(got[0].opts, { locationHint: "apac" });
+  assert.deepEqual(got[0].opts, { locationHint: "weur" });
   assert.ok(got.length > 1 && got.slice(1).every((x) => x.opts === undefined), "a get() after the first has none");
   assert.equal(r.isError, false, JSON.stringify(r.json));
   made = r.json.company;

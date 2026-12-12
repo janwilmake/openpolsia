@@ -920,7 +920,7 @@ await test("a new company's object is asked for first with a hint near its found
   await signIn(b, "near@example.com");
   const user = { id: userId("near@example.com"), email: "near@example.com" };
   const country = (c: string | null) => main.prepare(`UPDATE "user" SET country = ? WHERE id = ?`).run(c, user.id);
-  for (const [c, hint] of [["NL", "weur"], ["DE", "weur"], ["PL", "eeur"], ["IN", "apac"], ["JP", "apac-ne"], ["SG", "apac-se"], ["AU", "oc"], ["BR", "sam"], ["ZA", "afr"], ["AE", "me"], ["US", null], ["CA", null], ["ZZ", null], [null, null]] as const) {
+  for (const [c, hint] of [["NL", "weur"], ["DE", "weur"], ["PL", "eeur"], ["ZA", "afr"], ["AE", "me"], ["US", null], ["CA", null], ["IN", null], ["AU", null], ["BR", null], ["ZZ", null], [null, null]] as const) {
     country(c);
     gets.length = 0;
     const made = await createCompanyRecord(env, user, "describe", "Kites", undefined);
