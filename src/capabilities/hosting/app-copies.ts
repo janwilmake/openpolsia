@@ -16,6 +16,11 @@
 // and once more later for whoever was just writing it (app-region.ts
 // app_code_old); one that slips through stays, encrypted, for ttlS at most.
 // Copies go by themselves after ttlS unless they are read.
+//
+// In front of a file's KV copy: Cloudflare's cache in the visitor's own data
+// centre, under the same key, for live apps only. The visit's record is
+// checked first as always (which version, disabled, gone), so nothing asks
+// for a file that is no longer to be seen; what is left goes after cacheS.
 // Whatever goes wrong here, the caller asks the company's object, as without
 // copies.
 
@@ -43,6 +48,10 @@ export const COPY_LIMITS = {
   cacheTtlS: 300,
   /** KV has this long, then the company's object is asked */
   readMs: 1_000,
+  /** A live app's file stays in a data centre's cache at most this long ... */
+  cacheS: 86_400,
+  /** ... which has this long to answer, then KV is asked */
+  cacheMs: 250,
   /** Files of one version copied at its deploy (the others when first read) */
   files: 500,
   /** Copies deleted at once with an app or company (the rest expire) */
@@ -123,12 +132,29 @@ async function read<T extends string | ArrayBuffer>(kv: KVNamespace, key: string
   }
 }
 
-/** One file of a version: its copy, or from the company's object (far), and
- *  then copied. */
-export async function nearFile(env: Env, companyId: string, filesId: string, path: string, far: () => Promise<string | null>, hold?: Hold): Promise<string | null> {
+const FILE_CACHE = "app-files-v1";
+const cacheUrl = (key: string) => `https://app-files.openpolsia.com/${key}`;
+
+/** One file of a version: from this data centre's cache (live apps), its
+ *  copy, or from the company's object (far), and then kept nearer. */
+export async function nearFile(env: Env, appEnv: AppEnv | undefined, companyId: string, filesId: string, path: string, far: () => Promise<string | null>, hold?: Hold): Promise<string | null> {
+  const key = await fileKey(companyId, filesId, path);
+  const here = appEnv === "production" && typeof caches !== "undefined" ? () => caches.open(FILE_CACHE) : null;
+  if (here) {
+    const hit = await within(here().then(async (c) => (await c.match(cacheUrl(key)))?.text()), COPY_LIMITS.cacheMs).catch(() => undefined);
+    if (hit !== undefined) return hit;
+  }
+  const content = await copiedFile(env, key, far, hold);
+  if (here && content !== null) {
+    const keep = new Response(content, { headers: { "Cache-Control": `public, max-age=${COPY_LIMITS.cacheS}` } });
+    hold?.(quietly("file not cached", here().then((c) => c.put(cacheUrl(key), keep))));
+  }
+  return content;
+}
+
+async function copiedFile(env: Env, key: string, far: () => Promise<string | null>, hold?: Hold): Promise<string | null> {
   const kv = env.APP_COPIES;
   if (!kv) return far();
-  const key = await fileKey(companyId, filesId, path);
   const copy = await read<string>(kv, key, "text", hold);
   if (copy !== null) return copy;
   const content = await far();

@@ -71,7 +71,9 @@ export default {
     if (u.pathname === "/seen") return Response.json(await company.seen());
     if (u.pathname === "/keys") return Response.json((await env.APP_COPIES.list()).keys);
     if (u.pathname === "/forget") return Response.json(await env.APP_REGION.get(env.APP_REGION.idFromName("c1:" + u.searchParams.get("region"))).forget().then(() => ({})));
-    const near = new NearControl(env, "c1", company, (p) => ctx.waitUntil(p), u.searchParams.get("region") || "weur");
+    const near = new NearControl(env, "c1", company, (p) => ctx.waitUntil(p), u.searchParams.get("region") || "weur", u.searchParams.get("env") || "production");
+    if (u.pathname === "/file") return Response.json(await near.appEdgeFile(u.searchParams.get("of"), u.searchParams.get("path")));
+    if (u.pathname === "/dropfiles") return Response.json(await Promise.all((await env.APP_COPIES.list({ prefix: "f/" })).keys.map((k) => env.APP_COPIES.delete(k.name))));
     const rec = await near.record("shop", "production");
     const c = await near.code("shop", "production", rec.version);
     return Response.json({ v: rec.version.id, key: c.env.KEY, size: c.modules["m.js"].js.length, file: await near.appEdgeFile(rec.version.filesId, "a.css") });
@@ -134,6 +136,28 @@ try {
   assert.equal((await call("/visit?region=weur")).v, "v3");
   assert.equal((await call("/seen")).record, 1);
   console.log("ok   a region that forgot asks first");
+
+  // A live app's file in the data centre's cache: without its copy in KV the
+  // company's object isn't asked; a preview's always is, as before
+  const file = (of: string, path: string, env = "production") => call(`/file?of=${of}&path=${path}&env=${env}`);
+  const objectAsked = async () => (await call("/seen")).file;
+  await file("f1", "a.css", "preview");
+  await call("/dropfiles");
+  await objectAsked();
+  assert.equal(await file("f1", "a.css"), "f1a.css");
+  assert.equal(await objectAsked(), 1, "a preview left nothing in the cache");
+  await until("in the cache", async () => {
+    await call("/dropfiles");
+    await objectAsked();
+    assert.equal(await file("f1", "a.css"), "f1a.css");
+    return (await objectAsked()) === 0;
+  });
+  await call("/dropfiles");
+  assert.equal(await file("f1", "a.css", "preview"), "f1a.css");
+  assert.equal(await objectAsked(), 1, "a preview doesn't read it");
+  assert.deepEqual([await file("f2", "a.css"), await file("f1", "b.css")], ["f2a.css", "f1b.css"]);
+  assert.equal(await objectAsked(), 2, "another version or path is another file");
+  console.log("ok   a live app's file comes from the data centre's cache, a preview's never");
 } catch (e) {
   failed = true;
   console.log("FAIL " + String((e as Error)?.stack || e).split("\n").slice(0, 12).join("\n  "));

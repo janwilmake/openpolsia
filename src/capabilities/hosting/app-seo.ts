@@ -23,7 +23,7 @@
 // Imports only types from app-serve.ts (which imports this file).
 
 import type { RecordVersion } from "./app-serve";
-import { isPrivateFile } from "./app-runtime";
+import { isPrivateFile } from "./runtime-api";
 import { sha256Hex } from "../../platform/encode";
 import { brandOf } from "../../platform/brand";
 import { LOCAL_SITES_DOMAIN } from "../../platform/hosts";

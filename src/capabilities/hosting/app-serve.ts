@@ -19,7 +19,7 @@ import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
-import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, TIMING_HEADER, isPrivateFile } from "./app-runtime";
+import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, TIMING_HEADER, isPrivateFile } from "./runtime-api";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
 import { FAVICON_SVG } from "../../platform/brand";
@@ -459,7 +459,7 @@ export function sandboxBindings(
     ...(exports?.AppBrowser ? { BROWSER: () => exports.AppBrowser!({ props: p }) } : {}),
     ...(exports?.AppMeet ? { MEET: () => exports.AppMeet!({ props: p }) } : {}),
     ...(exports?.AppCache ? { CACHE: () => exports.AppCache!({ props: { companyId: p.companyId, app: p.app, env: p.env } }) } : {}),
-    ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId } }) } : {})
+    ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId, env: p.env } }) } : {})
   };
   return { files, gateway, platform, ...(tails ? { tails } : {}) };
 }

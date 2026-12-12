@@ -8,7 +8,7 @@ import { cronDuration } from "./app-cron-runner";
 import { CRON_LIMITS } from "./app-crons";
 import { IMPORT_LIMITS } from "./app-import";
 import { APP_LOG_LIMITS } from "./app-logs";
-import { QUERY_MAX_BYTES, QUERY_MAX_ROWS } from "./app-runtime";
+import { QUERY_MAX_BYTES, QUERY_MAX_ROWS } from "./runtime-api";
 import { PROOF_DAYS, SCRIPT_LIMITS } from "./app-scripts";
 import { noApp, type CompanyApps } from "./apps";
 import { DO_IMPORT_LIMITS } from "./do-import";

@@ -6,16 +6,18 @@
 // app's wrangler.toml) in the first part, under its size; nothing in both
 // parts, or its caches and counters would exist twice; and an app's own door
 // with what its sandbox calls, smaller still, without the company's object.
-// The frozen runtimes are counted apart.
+// The frozen runtimes are counted apart; the source of the current one
+// (app-runtime.ts) is in neither part.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { build, type Metafile } from "esbuild";
 
 /** Minified, as deployed. Over it? See who imports the new file (the test
  *  says it) and load that behind late() */
-const MAX_FIRST_KB = 1510;
+const MAX_FIRST_KB = 1300;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
-const MAX_DOOR_KB = 650;
+const MAX_DOOR_KB = 380;
 
 const options = {
   bundle: true,
@@ -25,6 +27,8 @@ const options = {
   platform: "node",
   mainFields: ["module", "main"],
   external: ["cloudflare:*"],
+  // As production: without app-runtime.ts, only the frozen runtimes
+  define: JSON.parse(readFileSync("wrangler.json", "utf8")).env.prod.define as Record<string, string>,
   loader: { ".md": "text", ".html": "text", ".png": "binary" },
   logLevel: "error"
 } as const;
@@ -59,6 +63,7 @@ for (const f of first) for (const i of outputs[f].imports) if (!i.external && i.
 const places = new Map<string, string[]>();
 for (const [f, o] of Object.entries(outputs)) for (const [path, v] of Object.entries(o.inputs)) if (v.bytesInOutput) places.set(path, [...(places.get(path) || []), f]);
 assert.deepEqual([...places].filter(([, f]) => f.length > 1), [], "a module is in two files");
+assert.deepEqual([...places.keys()].filter((p) => p.endsWith("/app-runtime.ts")), [], "app-runtime.ts is in the production build: import from runtime-api.ts");
 console.log(`ok   one import() of ours, and each of ${places.size} modules in one file only`);
 const used = [...first].flatMap((f) => Object.entries(outputs[f].inputs).map(([path, v]) => ({ path, kb: v.bytesInOutput / 1000 })));
 // Reached by static imports: also a file of which nothing is left

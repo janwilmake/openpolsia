@@ -49,7 +49,7 @@ import { parse as parseToml } from "smol-toml";
 import { parseJsonc } from "./app-entry";
 import type { AssetsSetting, NotFoundHandling } from "./app-assets";
 import { wranglerCrons, type CronSpec } from "./app-crons";
-import { QUEUE_LIMITS } from "./app-runtime";
+import { QUEUE_LIMITS } from "./runtime-api";
 import { APP_CPU_MAX_MS, APP_LIMITS } from "./app-serve";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;

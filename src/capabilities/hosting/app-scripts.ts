@@ -47,7 +47,7 @@
 // Its imports (encode.ts, app-runtime.ts) import nothing but types, so the
 // tests can run it in Node.
 import { sha256Hex } from "../../platform/encode";
-import { exportsDefaultFunction } from "./app-runtime";
+import { exportsDefaultFunction } from "./runtime-api";
 
 export const SCRIPT_LIMITS = {
   /** Size of one script file */

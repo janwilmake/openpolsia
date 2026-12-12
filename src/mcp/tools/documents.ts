@@ -3,7 +3,7 @@
 // trash first (editVersion, mcp-upload.ts).
 import { tool } from "ai";
 import { findEntry } from "../../capabilities/hosting/app-entry";
-import { isPrivateFile } from "../../capabilities/hosting/app-runtime";
+import { isPrivateFile } from "../../capabilities/hosting/runtime-api";
 import { isScriptContent } from "../../capabilities/hosting/app-scripts";
 import { z } from "zod/v4";
 import { MAX_SAVED_DOC_BYTES, documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE, MEET_DOC_SOURCE } from "../../platform/doc-store";

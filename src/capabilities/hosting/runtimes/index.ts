@@ -17,7 +17,8 @@
 // check:app-runtimes fails when it changes. After a freeze:
 // OP_RECORD_SANDBOXES=1 npm run check:app-runtimes.
 
-import { RUNTIME_VERSION, RUNTIME_MODULE, WRAPPER_MODULE, CACHES_MODULE, wrapperSource, runtimeModuleSource, cachesModuleSource, type WrapperOptions } from "../app-runtime";
+import type { WrapperOptions } from "../app-runtime";
+import { RUNTIME_MODULE, WRAPPER_MODULE, CACHES_MODULE } from "../runtime-api";
 import type { SandboxCode } from "../app-serve";
 
 /** What a runtime builds for a version: its modules. */
@@ -59,13 +60,24 @@ export const BASELINE_RUNTIME = runtimeOrder(Object.keys(FROZEN))[0];
  *  rows move). Add the reason, e.g. r17: "the query rollback can be skipped". */
 export const INSECURE_RUNTIMES: Record<string, string> = {};
 
-/** The frozen runtimes, plus RUNTIME_VERSION built from app-runtime.ts
- *  itself while it isn't frozen yet (a bump before `npm run
- *  runtime:freeze`; check:app-runtimes fails until it is frozen). */
+/** Set by the production build only (wrangler.json, env prod): app-runtime.ts
+ *  isn't in it, as the frozen files have all it needs. Both deploys refuse
+ *  when the two differ (scripts/runtime-frozen.mjs). */
+declare const FROZEN_ONLY: true | undefined;
+declare function require(path: "../app-runtime"): typeof import("../app-runtime");
+/** The runtime app-runtime.ts builds now (development and tests). With
+ *  require() esbuild leaves the file out of a build that never gets here; an
+ *  import would stay. */
+const source = typeof FROZEN_ONLY === "undefined" ? require("../app-runtime") : null;
+const current = source ? source.RUNTIME_VERSION : runtimeOrder(Object.keys(FROZEN)).at(-1)!;
+
+/** The frozen runtimes, plus, in development and tests, RUNTIME_VERSION
+ *  built from app-runtime.ts itself while it isn't frozen yet (a bump before
+ *  `npm run runtime:freeze`; check:app-runtimes fails until it is frozen). */
 export const RUNTIMES: RuntimeRegistry = {
-  current: RUNTIME_VERSION,
+  current,
   baseline: BASELINE_RUNTIME,
-  builds: RUNTIME_VERSION in FROZEN ? FROZEN : { ...FROZEN, [RUNTIME_VERSION]: { RUNTIME_VERSION, wrapperSource, runtimeModuleSource, cachesModuleSource } },
+  builds: source && !(current in FROZEN) ? { ...FROZEN, [current]: source } : FROZEN,
   insecure: INSECURE_RUNTIMES
 };
 

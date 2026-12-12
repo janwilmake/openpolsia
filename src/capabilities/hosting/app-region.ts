@@ -140,7 +140,8 @@ export class NearControl implements EdgeControl {
     private companyId: string,
     private far: NearFar,
     private hold: (p: Promise<unknown>) => void,
-    private region: string
+    private region: string,
+    private appEnv: AppEnv
   ) {}
 
   async record(app: string, env: AppEnv, known?: NearRecord): Promise<NearRecord | NearUnchanged> {
@@ -172,7 +173,7 @@ export class NearControl implements EdgeControl {
   }
 
   appEdgeFile(filesId: string, path: string) {
-    return nearFile(this.env, this.companyId, filesId, path, () => this.far.appEdgeFile(filesId, path), this.hold);
+    return nearFile(this.env, this.appEnv, this.companyId, filesId, path, () => this.far.appEdgeFile(filesId, path), this.hold);
   }
   appEdgeRecord(app: string, env: AppEnv, known?: string) {
     return this.far.appEdgeRecord(app, env, known);

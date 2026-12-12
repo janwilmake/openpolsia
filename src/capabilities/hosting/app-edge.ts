@@ -127,7 +127,7 @@ import {
   withTrialGuard,
   trialInterstitial
 } from "./app-serve";
-import { APP_SESSION_COOKIE, TIMING_HEADER } from "./app-runtime";
+import { APP_SESSION_COOKIE, TIMING_HEADER } from "./runtime-api";
 import type { AppFrontProps } from "./app-front";
 import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
 import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
@@ -415,10 +415,10 @@ export class AppEdge {
 
   /** ... as this request uses it: from near the visitor when APP_NEAR is on
    *  for the company. */
-  private door(env: Env, ctx: ExecutionContext, companyId: string, request: Request): EdgeControl {
+  private door(env: Env, ctx: ExecutionContext, { companyId, env: appEnv }: { companyId: string; env: AppEnv }, request: Request): EdgeControl {
     const far = this.control(env, companyId);
     if (!nearOn(env, companyId)) return far;
-    return new NearControl(env, companyId, far as NearFar, (p) => ctx.waitUntil(p), regionOf((request as any).cf));
+    return new NearControl(env, companyId, far as NearFar, (p) => ctx.waitUntil(p), regionOf((request as any).cf), appEnv);
   }
 
   /** Host name → app target, kept hostMs: the worker's D1 lookups (company
@@ -694,7 +694,7 @@ export class AppEdge {
     let error: string | undefined;
     let res: Response;
     try {
-      const got = await runCaptured(() => this.run(env, ctx, this.door(env, ctx, p.companyId, request), target, rec, req), req, lines);
+      const got = await runCaptured(() => this.run(env, ctx, this.door(env, ctx, p, request), target, rec, req), req, lines);
       res = adjustHeaders(got);
       // One with a cookie isn't stored: adjustHeaders may have taken its
       // cookie off, so it is said here. A 304 is about the stored answer,
@@ -735,7 +735,7 @@ export class AppEdge {
     // An openpolsia.app address whose live app has an active own domain:
     // that domain is its only address (app-address.ts)
     if (target.ownHost && target.env === "production" && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, "production", target.twin);
-    const control = this.door(env, ctx, target.companyId, request);
+    const control = this.door(env, ctx, target, request);
     let rec: AppRecord;
     try {
       rec = await this.record(control, target.companyId, target.app, target.env, (p) => ctx.waitUntil(p), request.method);
@@ -781,12 +781,12 @@ export class AppEdge {
         rec,
         appRequest,
         {
-          file: (v, path) => this.file(control, target.companyId, v, path),
-          image: (v, path) => this.image(control, target.companyId, v, path),
+          file: (v, path) => this.file(control, target.companyId, v, path).finally(() => timing.step("file")),
+          image: (v, path) => this.image(control, target.companyId, v, path).finally(() => timing.step("file")),
           run: async (req) => {
-            if (!cached) return this.run(env, ctx, control, target, rec, req, timing);
+            if (!cached) return this.run(env, ctx, control, target, rec, req, timing).finally(() => timing.step("run"));
             front = true;
-            const res = await this.viaFront(cached, rec, req);
+            const res = await this.viaFront(cached, rec, req).finally(() => timing.step("front"));
             crashed = res.headers.has(FRONT_CRASHED);
             return res;
           },

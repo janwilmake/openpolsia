@@ -10,7 +10,7 @@
 // (it runs in the object) and for a runtime this platform doesn't know.
 // Queues run in the app's sandbox always: they call its queue handler.
 import { APP_COMPAT_DATE, APP_OBJECT_LIMITS, type HostSpec, type SandboxCode, type Tier } from "./app-serve";
-import { D1_CLASS, KV_CLASS, WRAPPER_MODULE, syncHash } from "./app-runtime";
+import { D1_CLASS, KV_CLASS, WRAPPER_MODULE, syncHash } from "./runtime-api";
 import { runtimeOf } from "./app-timing";
 import { RUNTIMES, sandboxShapeParts } from "./runtimes/index";
 
