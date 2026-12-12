@@ -1,5 +1,5 @@
 // The company: whoami, listTasks, listSecrets, deleteSecret, moveSecret,
-// getAnalytics, checkDomain, assignDomain, updateCompany and sendMessage.
+// getAnalytics, checkDomain, assignDomain and updateCompany.
 import { isSharing } from "../../capabilities/payments/stripe-sharing";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -28,7 +28,6 @@ import { wrapUntrusted } from "../../platform/cards";
 import { MAIN_APP } from "../../capabilities/hosting/apps";
 import { PLATFORM_DOMAIN, SITES_DOMAIN } from "../../platform/hosts";
 import { websiteAddress } from "../../capabilities/hosting/app-address";
-import { chatAt } from "../../platform/chat-note";
 import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
@@ -106,20 +105,6 @@ export function companyInfoTools(ctx: ToolContext) {
         return {
           tasks: [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")]
         };
-      }
-    }),
-
-    // A note in the company's internal log, labelled as the outside agent's
-    sendMessage: tool({
-      description: "Keep a note in the company's internal log (for OpenPolsia support; the founder doesn't see it). To tell the founder something, say it in your answer.",
-      inputSchema: z.object({
-        content: z.string().describe("Message content")
-      }),
-      execute: async ({ content }) => {
-        const id = crypto.randomUUID();
-        sql.exec("INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'assistant', ?, 'mcp', ?)", id, `An outside agent (MCP) wrote:\n\n${String(content)}`, chatAt(sql));
-        ctx.onDataChange?.("chat");
-        return { id, sent: true };
       }
     }),
 

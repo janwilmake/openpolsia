@@ -250,7 +250,6 @@ export const TOOL_ROLES: Record<string, Need> = {
   sendMail: "member",
   draftReply: "member",
   markNoReply: "member",
-  sendMessage: "member",
   sendWeeklyUpdate: "member",
   draftNewsletter: "member",
   sendToList: "member",
