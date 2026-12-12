@@ -1,6 +1,6 @@
 # Solo companies sell through their owner's Stripe account
 
-Plan, 11 Dec 2026. PR 1 to 3 are built (#470, #472, #474), off, not live. A company where only its owner can act sells through the owner's verified account, with no setup. It gets its own before anyone else joins. Links are Stripe's pages.
+Plan, 11 Dec 2026. PR 1 to 3 are built and live since 12 Dec (#470, #472, #474), switched on for one test company of ours (`SHARED_STRIPE`); for every founder after that test. PR 4 and 5 (apps, subscriptions) aren't built. A company where only its owner can act sells through the owner's verified account, with no setup. It gets its own before anyone else joins. Links are Stripe's pages.
 
 ## The two checks first
 
@@ -79,7 +79,7 @@ Sharing saves [€2 per account in a month with a payout][price]. Without any ve
 
 ## Decided
 
-- One account of the owner, for every founder the same. Turned on when PR 1, 2 and 3 are live.
+- One account of the owner, for every founder the same. Turned on for everyone (`SHARED_STRIPE` = `on`) once the live test is done: sale, refund, and the fee returned.
 - The owner confirms "sold by (name or BV), not for a client" per company, never for all at once.
 - Open: €1,000 in total sales per company; Jan hasn't confirmed the number. It is one constant.
 
