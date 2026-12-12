@@ -1,7 +1,9 @@
 // Finding and replacing text in a document, for editFile (documents.ts).
-// No SQL and no tools here, only strings. Everything takes
-// time in step with the text's length, whatever the text or the search is:
-// it runs in the company's object, where one slow call holds up the rest.
+// No SQL and no tools here, only strings. Everything takes time in step
+// with the text's length, whatever the text or the search is, or is refused
+// past a limit: it runs in the company's object, where one slow call holds
+// up the rest.
+import { Ints, View, hunksOf, sameLook, sameReading, type Hunk } from "./text-view";
 
 /** Where `find` is in `text`, overlapping places too. Knuth-Morris-Pratt:
  *  indexOf can take length x length on text made for it. */
@@ -26,51 +28,113 @@ export function* occurrences(text: string, find: string): Generator<number> {
   }
 }
 
-/** The text as an agent read it: readFile gives outside text through
- *  cleanUntrusted (cards.ts: "…" as "...", no invisible characters, ">>>"
- *  as "> > >"), and an agent writes \n for \r\n. from and to: for each
- *  character, the piece of the text it stands for. */
-export function asRead(text: string): { text: string; from: number[]; to: number[] } {
-  const from: number[] = [];
-  const to: number[] = [];
-  const out: string[] = [];
-  const same = (a: number, b: number) => {
-    out.push(text.slice(a, b));
-    for (let i = a; i < b; i++) from.push(i), to.push(i + 1);
-  };
-  let at = 0;
-  for (const m of text.matchAll(/\r\n|<{3,}|>{3,}|[^\p{M}\r\n]\p{M}+|[^\x00-\x7f]/gu)) {
-    const raw = m[0];
-    const read = raw === "\r\n" ? "\n" : /^[<>]/.test(raw) && !/[^<>]/.test(raw) ? raw.split("").join(" ") : raw.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
-    if (read === raw) continue;
-    same(at, m.index);
-    at = m.index + raw.length;
-    out.push(read);
-    for (let i = 0; i < read.length; i++) from.push(m.index), to.push(at);
-  }
-  same(at, text.length);
-  return { text: out.join(""), from, to };
-}
-
+/** The places of one edit: how often it occurs (overlapping places too),
+ *  where the first ones are, and the ones to change (none inside the one
+ *  before: "aa" in "aaa"), from and to in the view and in the text. */
 interface Places {
-  starts: number[];
-  ends: number[];
+  view: View;
+  oldView: View;
+  count: number;
+  first: number[];
+  from: Ints;
+  to: Ints;
+  start: Ints;
+  end: Ints;
 }
-/** Where `find` is: exactly, else as the agent read the text. */
-function placesOf(text: string, find: string): Places {
-  const starts = [...occurrences(text, find)];
-  if (starts.length) return { starts, ends: starts.map((s) => s + find.length) };
-  const read = asRead(text);
-  const wanted = asRead(find).text;
-  const out: Places = { starts: [], ends: [] };
-  for (const s of occurrences(read.text, wanted)) {
-    const e = s + wanted.length;
+const NOBODY_SEES = /^\p{Default_Ignorable_Code_Point}{1,16}|\p{Default_Ignorable_Code_Point}{1,16}$/gu;
+
+function placesIn(text: string, find: string, view: View, oldView: View): Places {
+  const out: Places = { view, oldView, count: 0, first: [], from: new Ints(), to: new Ints(), start: new Ints(), end: new Ints() };
+  // Characters nobody sees at the ends of oldText: the view hasn't them
+  const ends = oldView.text.length < find.length ? (find.match(NOBODY_SEES) ?? []) : [];
+  const lead = ends.find((x) => find.startsWith(x)) ?? "";
+  const tail = ends.find((x) => find.endsWith(x)) ?? "";
+  let free = 0;
+  let freeRaw = 0;
+  for (const s of occurrences(view.text, oldView.text)) {
+    const e = s + oldView.text.length;
     // Not from or to the middle of a piece (one dot of "…")
-    if ((s > 0 && read.from[s - 1] === read.from[s]) || (e < read.from.length && read.from[e] === read.from[e - 1])) continue;
-    out.starts.push(read.from[s]);
-    out.ends.push(read.to[e - 1]);
+    if (view.inside(s) || view.inside(e)) continue;
+    let start = view.startOf(s);
+    let end = view.endOf(e);
+    out.count++;
+    if (out.first.length < SHOWN) out.first.push(start);
+    if (s < free) continue;
+    if (lead && start - lead.length >= freeRaw && text.startsWith(lead, start - lead.length)) start -= lead.length;
+    if (tail && text.startsWith(tail, end)) end += tail.length;
+    out.from.push(s);
+    out.to.push((free = e));
+    out.start.push(start);
+    out.end.push((freeRaw = end));
   }
   return out;
+}
+
+/** Where oldText is. Places that look the same count together, also when
+ *  one of them is exactly oldText: an agent can't tell them apart. Only
+ *  when there are none: what reads the same. null: too large to look. */
+function placesOf(text: string, oldText: string): Places | null {
+  const find = lf(oldText);
+  const look = sameLook(text);
+  const wanted = sameLook(find);
+  if (!look || !wanted) return null;
+  // Only characters nobody sees: exactly those
+  if (!wanted.text) return placesIn(text, find, plain(text), plain(find));
+  const same = placesIn(text, find, look, wanted);
+  if (same.count) return same;
+  const reading = sameReading(text);
+  const wantedToo = sameReading(find);
+  if (!reading || !wantedToo) return null;
+  return wantedToo.text ? placesIn(text, find, reading, wantedToo) : same;
+}
+const lf = (text: string) => text.replace(/\r\n/g, "\n");
+const plain = (text: string) => Object.assign(new View(), { text });
+
+/** The glyph's own tail: a variation selector or a joiner after it */
+const TAIL = /[\ufe00-\ufe0f\u200d]/;
+
+/** One place with the change in it: what oldText and newText share keeps
+ *  the characters the document has. */
+function changedPlace(text: string, p: Places, i: number, old: string, now: string, hunks: Hunk[], crlf: boolean): string {
+  const s = p.from.at(i);
+  const start = p.start.at(i);
+  const end = p.end.at(i);
+  // A place in old as one in the view; null in the middle of a piece
+  const place = (o: number) => {
+    const v = p.oldView.placeOf(o);
+    return v === null || p.view.inside(s + v) ? null : s + v;
+  };
+  const out: string[] = [];
+  let at = start;
+  let done = 0;
+  for (let h = 0; h < hunks.length; h++) {
+    let { from, to, newFrom, newTo } = hunks[h];
+    while (from > done && place(from) === null) from--, newFrom--;
+    // Up to a whole piece; into the next change: one with it
+    for (;;) {
+      const next = hunks[h + 1];
+      const max = next ? next.from : old.length;
+      while (to < max && place(to) === null) to++, newTo++;
+      if (!next || place(to) !== null) break;
+      to = next.to;
+      newTo = next.newTo;
+      h++;
+    }
+    done = to;
+    const a = Math.min(end, Math.max(at, p.view.startOf(place(from) ?? s)));
+    let b = a;
+    if (to > from) {
+      const v = place(to) ?? p.to.at(i);
+      b = Math.min(end, Math.max(a, p.view.endOf(v)));
+      const next = Math.min(end, p.view.startOf(v));
+      while (b < next && TAIL.test(text[b])) b++;
+    }
+    const add = now.slice(newFrom, newTo);
+    out.push(text.slice(at, a), crlf ? add.replace(/\n/g, "\r\n") : add);
+    at = b;
+  }
+  out.push(text.slice(at, end));
+  return out.join("");
 }
 
 // ---------- Lines ----------
@@ -176,6 +240,11 @@ export interface TextEdit {
 /** Places shown in one answer */
 export const SHOWN = 10;
 
+/** Characters looked through for one call, all edits together: a large
+ *  document with 50 edits would hold up the company's object. */
+const LOOK_MAX = 20_000_000;
+const PLAIN = /^[\x00-\x0c\x0e-\x7f]*$/;
+
 /** The edits in order, each on the result of the one before: the new text,
  *  how many places changed, and the lines around them. Or the first edit
  *  that doesn't fit, and `near`: the lines that help to correct it (the
@@ -185,60 +254,72 @@ export function applyEdits(text: string, edits: TextEdit[], maxLength: number): 
   const crlf = text.includes("\r\n") && !/(^|[^\r])\n/.test(text);
   let now = text;
   let replaced = 0;
+  let looked = 0;
   let spans: Span[] = [];
   for (const [n, e] of edits.entries()) {
     const no = (why: string, near?: string) => ({ error: `${edits.length > 1 ? `Edit ${n + 1} of ${edits.length}: ` : ""}${why} Nothing was changed.`, ...(near ? { near } : {}) });
     if (e.oldText === e.newText) return no("oldText and newText are the same.");
-    const { starts, ends } = placesOf(now, e.oldText);
-    if (!starts.length) {
+    looked += PLAIN.test(now) ? now.length / 4 : now.length;
+    if (n && looked > LOOK_MAX) return no(`too many edits at once for a document this large: send the first ${n} in one call and the rest in another.`);
+    const p = placesOf(now, e.oldText);
+    if (!p?.count) {
       const near = nearest(now, e.oldText);
-      return no(`oldText occurs 0 times${n ? " (after the edits before it)" : ""}. ${near ? "The nearest lines are in near: copy the text from there, without the line numbers." : "Nothing looks like it: read the document."}`, near);
-    }
-    if (starts.length > 1 && !e.replaceAll) {
-      const { lineAt } = lineIndex(now);
-      const at = [...new Set(starts.slice(0, SHOWN).map((s) => lineAt(s) + 1))].join(", ");
       return no(
-        `oldText occurs ${starts.length} times (line ${at}${starts.length > SHOWN ? ", …" : ""}); it must occur once. Add text around it until it does, or set replaceAll: true to change them all.`,
-        excerpt(now, starts.slice(0, 5).map((start) => ({ start, end: start })), 1)
+        `${p ? "oldText occurs 0 times" : "oldText isn't in the document in exactly this form, and the document is too large to look for it in another"}${n ? " (after the edits before it)" : ""}. ${near ? "The nearest lines are in near: copy the text from there, without the line numbers." : "Nothing looks like it: read the document."}`,
+        near
       );
     }
-    const add = crlf ? e.newText.replace(/\r?\n/g, "\r\n") : e.newText;
-    // The places to change: none inside the one before ("aa" in "aaa")
-    const s: number[] = [];
-    const t: number[] = [];
-    let length = now.length;
-    for (let i = 0, end = 0; i < starts.length; i++) {
-      if (starts[i] < end) continue;
-      s.push(starts[i]);
-      t.push((end = ends[i]));
-      length += add.length - (ends[i] - starts[i]);
+    if (p.count > 1 && !e.replaceAll) {
+      const { lineAt } = lineIndex(now);
+      const at = [...new Set(p.first.map((s) => lineAt(s) + 1))].join(", ");
+      return no(
+        `oldText occurs ${p.count} times (line ${at}${p.count > SHOWN ? ", …" : ""}); it must occur once. Add text around it until it does, or set replaceAll: true to change them all.`,
+        excerpt(now, p.first.slice(0, 5).map((start) => ({ start, end: start })), 1)
+      );
     }
-    if (length > maxLength) return no("the document would be too large.");
+    const exact = crlf ? e.oldText.replace(/\r?\n/g, "\r\n") : e.oldText;
+    const add = crlf ? e.newText.replace(/\r?\n/g, "\r\n") : e.newText;
+    // Only for a place that isn't exactly oldText: what differs
+    let hunks: Hunk[] | null | undefined;
+    // Where each place is in the new text
+    const starts = new Ints();
+    const ends = new Ints();
     const whole: string[] = [];
     let parts: string[] = [];
     let at = 0;
-    for (let i = 0; i < s.length; i++) {
-      parts.push(now.slice(at, s[i]), add);
-      at = t[i];
+    let length = 0;
+    const places = p.start.length;
+    for (let i = 0; i < places; i++) {
+      const start = p.start.at(i);
+      const end = p.end.at(i);
+      let put = add;
+      if (end - start !== exact.length || !now.startsWith(exact, start)) {
+        if (hunks === undefined) hunks = hunksOf(lf(e.oldText), lf(e.newText));
+        if (!hunks) {
+          return no("oldText isn't exactly the document's text, and newText differs from it in too many places to keep the rest as it is. Copy oldText from near, without the line numbers, or make smaller edits.", excerpt(now, [{ start, end }]));
+        }
+        put = changedPlace(now, p, i, lf(e.oldText), lf(e.newText), hunks, crlf);
+      }
+      length += start - at;
+      starts.push(length);
+      ends.push((length += put.length));
+      if (length > maxLength) return no("the document would be too large.");
+      parts.push(now.slice(at, start), put);
+      at = end;
       if (parts.length > 2000) whole.push(parts.join("")), (parts = []);
     }
+    if (length + now.length - at > maxLength) return no("the document would be too large.");
     whole.push(parts.join(""), now.slice(at));
     // Where the earlier changes are now, and the first of these
-    const moved = (p: number, end: boolean) => {
-      let by = 0;
-      for (let i = 0; i < s.length && s[i] < p; i++) {
-        if (t[i] > p) return s[i] + by + (end ? add.length : 0);
-        by += add.length - (t[i] - s[i]);
-      }
-      return p + by;
+    const moved = (from: number, end: boolean) => {
+      const i = p.start.below(from) - 1;
+      if (i < 0) return from;
+      return p.end.at(i) > from ? (end ? ends : starts).at(i) : from + ends.at(i) - p.end.at(i);
     };
     spans = spans.map((x) => ({ start: moved(x.start, false), end: moved(x.end, true) }));
-    for (let i = 0, by = 0; i < s.length && spans.length < SHOWN; i++) {
-      spans.push({ start: s[i] + by, end: s[i] + by + add.length });
-      by += add.length - (t[i] - s[i]);
-    }
+    for (let i = 0; i < places && spans.length < SHOWN; i++) spans.push({ start: starts.at(i), end: ends.at(i) });
     now = whole.join("");
-    replaced += s.length;
+    replaced += places;
   }
   if (now === text) return { error: "The edits together leave the document as it was. Nothing was changed." };
   return { text: now, replaced, changed: excerpt(now, spans) };

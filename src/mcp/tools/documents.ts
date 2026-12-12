@@ -1,16 +1,16 @@
 // Documents: readFile, writeFile and editFile. A document an outside
 // agent wrote is marked (doc-store.ts); its earlier version goes to the
-// trash first (keepEditVersion, mcp-upload.ts).
+// trash first (editVersion, mcp-upload.ts).
 import { tool } from "ai";
 import { findEntry } from "../../capabilities/hosting/app-build";
 import { isPrivateFile } from "../../capabilities/hosting/app-runtime";
 import { isScriptContent } from "../../capabilities/hosting/app-scripts";
 import { z } from "zod/v4";
 import { MAX_SAVED_DOC_BYTES, documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE, MEET_DOC_SOURCE } from "../../platform/doc-store";
-import { wrapUntrusted } from "../../platform/cards";
+import { wrapDocument } from "../../platform/cards";
 import { imageBytes, imageSummary, isBase64Title, isImageTitle } from "../../capabilities/files/images";
-import { keepEditVersion } from "../mcp-upload";
-import { newDeleteBudget, trashDocuments, type Trashed } from "../../platform/trash";
+import { editVersion, type KeptVersion } from "../mcp-upload";
+import { newDeleteBudget, trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
 
@@ -43,10 +43,11 @@ function buildWriteRefusal(sql: ToolContext["sql"], title: string, content: stri
 
 /** Text of a document for the agent: between untrusted markers when it is
  *  from outside (saved by the company AI's bash from a download, written by
- *  an outside agent, or a call's notes), and what the answer says of it */
-function documentText(sql: ToolContext["sql"], doc: { id: string; title: string }, text: string): { text: string; from: Record<string, string> } {
+ *  an outside agent, or a call's notes), what the answer says of it, and
+ *  what of the text isn't shown (leftOut) */
+function documentText(sql: ToolContext["sql"], doc: { id: string; title: string }, text: string): { text: string; from: Record<string, string>; left: { leftOut?: string } } {
   const source = documentSource(sql, doc.id);
-  if (!source) return { text, from: {} };
+  if (!source) return { text, from: {}, left: {} };
   const [what, from] =
     source === MCP_DOC_SOURCE
       ? ["written by an outside agent the founder connected (MCP)", { writtenBy: "an outside agent (MCP)" }]
@@ -54,7 +55,12 @@ function documentText(sql: ToolContext["sql"], doc: { id: string; title: string 
         source === MEET_DOC_SOURCE
         ? ["written from a call's transcript (what the people in the call said)", { writtenFrom: "a call's transcript" }]
         : [`downloaded from ${source}`, { downloadedFrom: source }];
-  return { text: wrapUntrusted(`document "${oneLine(doc.title, 100)}", ${what}`, text), from: from as Record<string, string> };
+  const shown = wrapDocument(`document "${oneLine(doc.title, 100)}", ${what}`, text);
+  return {
+    text: shown.text,
+    from: from as Record<string, string>,
+    left: shown.left ? { leftOut: `Not shown here, but in the document: ${shown.left}. Change it with editFile: writing this text back with writeFile would take them out.` } : {}
+  };
 }
 
 const BINARY = "This document is binary (an image, font, PDF or audio). Upload a new one with uploadFiles or uploadLink.";
@@ -110,18 +116,17 @@ export function documentTools(ctx: ToolContext) {
         return { error: BINARY };
       }
       // An outside agent (MCP): the earlier version goes to the trash
-      // first (restoreFromTrash undoes the edit; see keepEditVersion)
-      let kept: { trashId: string; trashed?: Trashed[] } | undefined;
+      // first (restoreFromTrash undoes the edit; see editVersion)
+      let keep: Exclude<Awaited<ReturnType<typeof editVersion>>, { error: string }> | undefined;
       if (ctx.mcp && (String(existing.content) !== content || String(existing.title) !== title)) {
-        const k = await keepEditVersion(sql, ctx.db, ctx.mcp.grantId, existing);
+        const k = await editVersion(sql, ctx.db, ctx.mcp.grantId, id);
         if ("error" in k) return { error: `Not changed: ${k.error}` };
-        kept = k;
-        if (k.trashed) ctx.onDataChange?.("trash");
+        keep = k;
       }
-      // keepEditVersion awaited D1: another call may have changed this
-      // document or this path meanwhile. Check again, with no await
-      // between the check and the write.
-      const now = [...sql.exec("SELECT title, content FROM document WHERE id = ?", id)][0] as any;
+      // editVersion awaited D1: another call may have changed this document
+      // or this path meanwhile. Check again, with no await between the
+      // check, the version for the trash and the write.
+      const now = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
       if (!now) {
         return { error: "Not saved: the document was deleted while this edit ran. Write it again." };
       }
@@ -132,6 +137,13 @@ export function documentTools(ctx: ToolContext) {
       if (byPath) {
         const newest = atPath(title);
         if (newest && String(newest.id) !== id) return { error: "Not saved: another write to this path happened at the same time. Read it and write again." };
+      }
+      let kept: Exclude<KeptVersion, { error: string }> | undefined;
+      if (keep) {
+        const k = keep.now(now);
+        if ("error" in k) return { error: `Not changed: ${k.error}` };
+        kept = k;
+        if (k.trashed) ctx.onDataChange?.("trash");
       }
       sql.exec(
         "UPDATE document SET title = ?, content = ? WHERE id = ?",
@@ -186,8 +198,9 @@ export function documentTools(ctx: ToolContext) {
         // Images, fonts, PDFs, audio: only where to find them, not the
         // base64 content (a font saved as text before: its text)
         if (isImageTitle(doc.title) || (isBase64Title(doc.title) && imageBytes(String(doc.content)))) return imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx));
-        const { text, from } = documentText(sql, doc, String(doc.content));
-        return Object.keys(from).length ? { ...doc, content: text, ...from } : doc;
+        const { text, from, left } = documentText(sql, doc, String(doc.content));
+        // (leftOut first: a long answer is cut at its end)
+        return Object.keys(from).length ? { ...left, ...doc, content: text, ...from } : doc;
       }
     }),
 
@@ -231,12 +244,15 @@ export function documentTools(ctx: ToolContext) {
         if (isBase64Title(doc.title)) return { error: BINARY };
         const read = String(doc.content);
         const out = applyEdits(read, edits, MAX_SAVED_DOC_BYTES);
-        if ("error" in out) return { error: out.error, ...(out.near ? { near: documentText(sql, doc, out.near).text } : {}) };
+        if ("error" in out) {
+          const near = out.near ? documentText(sql, doc, out.near) : null;
+          return { error: out.error, ...(near ? { near: near.text, ...near.left } : {}) };
+        }
         // No await since the read
         const saved = await save({ id: String(doc.id), title: String(doc.title), content: out.text }, { read, byPath: !id });
         if ("error" in saved) return saved;
-        const { text, from } = documentText(sql, doc, out.changed);
-        return { ...saved, replaced: out.replaced, ...(out.replaced > SHOWN ? { note: `changed shows ${SHOWN} of the ${out.replaced} places.` } : {}), changed: text, ...from };
+        const { text, from, left } = documentText(sql, doc, out.changed);
+        return { ...saved, replaced: out.replaced, ...(out.replaced > SHOWN ? { note: `changed shows ${SHOWN} of the ${out.replaced} places.` } : {}), changed: text, ...left, ...from };
       }
     })
   };

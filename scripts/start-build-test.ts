@@ -669,6 +669,7 @@ await test("Claude for one company: an admin's click only; works in that company
   // The founder's activity
   const seen = q(`SELECT actor_label, via FROM company_audit WHERE company_id = ? AND action = 'writeFile'`, two.id);
   assert.deepEqual(seen[0], { actor_label: BUILDER_EMAIL, via: "Jan's Claude" });
+  assert.deepEqual(q(`SELECT detail FROM company_audit WHERE company_id = ? AND action = 'editFile' AND ok = 1`, two.id), [{ detail: '{"title":"apps/site/index.html","edits":"***"}' }], "an edit's text isn't kept");
   assert.equal(q(`SELECT 1 FROM company_audit WHERE company_id = ? AND via = 'Jan''s Claude'`, sanne.id).length, 0);
 
   // A new one ends the first; Ready ends it

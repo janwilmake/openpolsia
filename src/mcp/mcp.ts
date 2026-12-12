@@ -251,6 +251,8 @@ const MASKED_ARGS: Record<string, string[]> = {
   stripeRead: ["body", "idempotencyKey"],
   stripeWrite: ["body", "idempotencyKey"],
   stripeRequest: ["body", "idempotencyKey"],
+  // A document's text, the old and the new
+  editFile: ["edits"],
   // What an app gets as the founder (a lead's details, notes)
   callApp: ["body"],
   // The company's details: a person's name, contact and address (company-identity.ts)
