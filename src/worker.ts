@@ -521,6 +521,7 @@ const worker = {
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const began = Date.now();
     // --- A request from the catch-all's edge worker (edge-forward.ts): the
     // visitor's own request (host, IP) when its signature is valid now,
     // else 403. Any other request: untouched ---
@@ -593,7 +594,7 @@ const worker = {
     // apps with a database by the company DO (app-edge.ts) ---
     const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname), { request, waitUntil: (p) => ctx.waitUntil(p) });
     if (target instanceof Response) return target;
-    if (target) return appEdge.serve(request, env, ctx, target);
+    if (target) return appEdge.serve(request, env, ctx, target, began);
     // Any other name on openpolsia.app (a.b.openpolsia.app, ...): never
     // OpenPolsia's own pages, which live on openpolsia.com only
     if (onSitesDomain(hostname)) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });

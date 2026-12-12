@@ -1,8 +1,10 @@
-// Where a preview's time went, in its answer's Server-Timing header (the
-// browser's network panel shows it): previews only, never a live app. Fixed
-// words and milliseconds: no names, ids or secrets. It adds no call and no
-// wait: each part notes the clock around what it waits for anyway.
+// Where a visit's time went: in a preview's answer as its Server-Timing
+// header (the browser's network panel shows it; never a live app's), and of
+// every visit as one data point (app-visits.ts). Fixed words and
+// milliseconds: no names, ids or secrets. It adds no call and no wait: each
+// part notes the clock around what it waits for anyway.
 //
+//   host           which app the address is (worker.ts, until serve)
 //   record         which version, and from where (region, company; no source:
 //                  this server had it, or was getting it already)
 //   code           its code (copy, company)
@@ -25,9 +27,22 @@
 /** The wrapper's numbers (TIMING_HEADER), in this order. */
 const PARTS = 11;
 
+/** The runtime in a sandbox's id (apps.ts sandboxId). */
+export const runtimeOf = (loaderId: string | null | undefined): string => loaderId?.split(":")[5] || "";
+/** Its wrapper knows TIMING_HEADER (r33 on); one before would hand it to the app. */
+export const tellsTime = (loaderId: string): boolean => Number(runtimeOf(loaderId).slice(1)) >= 33;
+
 export class Timing {
-  private parts: string[] = [];
+  private parts: { name: string; ms: number; desc?: string }[] = [];
   private last: number;
+  /** The app's sandbox was asked, ... */
+  ran = false;
+  /** ... it was told to add its numbers (tellsTime) ... */
+  asked = false;
+  /** ... and the loader wanted its code: none was running here */
+  loaded = false;
+  /** The version that answered (app-visits.ts) */
+  version?: { id: string; loaderId: string | null };
   constructor(
     private now: () => number,
     private began = now()
@@ -36,11 +51,11 @@ export class Timing {
   }
 
   private add(name: string, ms: number, desc?: string) {
-    this.parts.push(`${name};dur=${Math.max(0, Math.round(ms))}${desc ? `;desc="${desc}"` : ""}`);
+    this.parts.push({ name, ms: Math.max(0, Math.round(ms)), desc });
   }
 
   /** What was waited for since the last step. */
-  step(name: "record" | "code", from?: "region" | "company" | "copy") {
+  step(name: "host" | "record" | "code", from?: "region" | "company" | "copy") {
     const now = this.now();
     this.add(name, now - this.last, from);
     this.last = now;
@@ -64,8 +79,17 @@ export class Timing {
     this.add("first-run", run, started ? "started" : undefined);
   }
 
+  /** A part's ms (0: it wasn't there); "total": until now. */
+  ms(name: string): number {
+    return name === "total" ? Math.max(0, Math.round(this.now() - this.began)) : this.parts.find((p) => p.name === name)?.ms || 0;
+  }
+
+  /** The first object's own code was loaded for this call. */
+  get started(): boolean {
+    return this.parts.some((p) => p.name === "first-run" && p.desc);
+  }
+
   header(): string {
-    this.add("total", this.now() - this.began);
-    return this.parts.join(", ");
+    return [...this.parts, { name: "total", ms: this.ms("total"), desc: "" }].map((p) => `${p.name};dur=${p.ms}${p.desc ? `;desc="${p.desc}"` : ""}`).join(", ");
   }
 }
