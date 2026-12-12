@@ -184,6 +184,23 @@ async function main() {
       ok(form.status === 415, `${m} ${p}: refused without a JSON body`);
     }
   }
+  // An admin page opened on firmkit.ai goes to openpolsia.com, where the passkey works
+  {
+    const page = async (u: string, method = "GET", e: any = env) => {
+      const res = (await handleAdmin(new Request(u, { method }), e, auth, new URL(u)))!;
+      return { status: res.status, to: res.headers.get("location") };
+    };
+    const metrics = await page("https://firmkit.ai/admin/metrics?days=7");
+    ok(metrics.status === 302 && metrics.to === "https://openpolsia.com/admin/access?next=%2Fadmin%2Fmetrics%3Fdays%3D7", "firmkit.ai/admin/metrics goes to openpolsia.com's access page", metrics);
+    const access = await page("https://firmkit.ai/admin/access?code=ABCD-2345");
+    ok(access.to === "https://openpolsia.com/admin/access?code=ABCD-2345", "the access page keeps its code", access);
+    const odd = await page("https://firmkit.ai/admin//evil.example");
+    ok(new URL(odd.to!).origin === "https://openpolsia.com", "an odd path never leaves openpolsia.com", odd);
+    ok((await page("https://openpolsia.com/admin/metrics")).status === 404, "openpolsia.com answers itself (no loop)");
+    ok((await page("http://localhost:8787/admin/metrics")).status === 404, "the local server answers itself");
+    ok((await page("https://firmkit.ai/admin/api/eval/companies")).status === 401, "the admin API isn't redirected");
+    ok((await page("https://firmkit.ai/admin/passkey/auth/options", "POST")).status === 403, "a write on firmkit.ai stays refused");
+  }
   // A 30-day token: it ends when its user leaves ADMIN_EMAILS, and logout revokes it
   {
     const T2 = "opa_secondtoken_456";

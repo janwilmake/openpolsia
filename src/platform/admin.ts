@@ -42,7 +42,7 @@ import { planMove } from "../capabilities/payments/plan-move";
 import { sampleReminders, sendOnboardingReminders } from "../capabilities/payments/stripe-onboarding-reminder";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { BRANDS } from "./brand";
-import { adminWriteRefusal } from "./admin-guard";
+import { adminPageElsewhere, adminWriteRefusal } from "./admin-guard";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { newCompanyObject } from "./company-place";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
@@ -213,6 +213,9 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // (admin-guard.ts)
   const refused = adminWriteRefusal(request, url, env);
   if (refused) return json({ error: refused.error }, refused.status);
+  // A page opened on firmkit.ai: to openpolsia.com, where the passkey works
+  const elsewhere = adminPageElsewhere(method, url, env);
+  if (elsewhere) return Response.redirect(elsewhere, 302);
 
   // ---------- Device login for API clients (no auth needed to start) ----------
   if (path === "/admin/api/device/start" && method === "POST") {
