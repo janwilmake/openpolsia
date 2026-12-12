@@ -260,7 +260,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   // Nobody chose (no button sent), or the offer went while they were choosing
   if (given && "answer" in given && ((build && !offer) || (offer && !form!.has("build") && !form!.has("onboarding")))) {
     if (build) {
-      const gone = await START_DRAFT!.gone(env, { lang, brand, userId: session?.user.id });
+      const gone = await START_DRAFT?.gone(env, { lang, brand, userId: session?.user.id });
       // A second click: Jan has it already
       if (!gone) return see("/start/ai", [startCookie(url, null, 0)]);
       view.gone = gone;
