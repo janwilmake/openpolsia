@@ -251,8 +251,6 @@ const MASKED_ARGS: Record<string, string[]> = {
   stripeRead: ["body", "idempotencyKey"],
   stripeWrite: ["body", "idempotencyKey"],
   stripeRequest: ["body", "idempotencyKey"],
-  // A document's text, the old and the new
-  editFile: ["edits"],
   // What an app gets as the founder (a lead's details, notes)
   callApp: ["body"],
   // The company's details: a person's name, contact and address (company-identity.ts)
@@ -263,6 +261,10 @@ const MASKED_ARGS: Record<string, string[]> = {
   // Phone paperwork: the business's and its representative's details (phone-compliance.ts)
   phoneCompliance: ["fields"]
 };
+/** Tools of which only these arguments are logged: the others hold a
+ *  document's text, also in a call with other names for them (oldText or
+ *  old_string beside the path) */
+const LOGGED_ARGS: Record<string, string[]> = { editFile: ["title", "path", "id", "company"] };
 /** Tools whose path's query is masked: a Stripe path (stripeRequest: the
  *  old name), an app's (callApp) */
 const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest", "callApp"];
@@ -271,12 +273,14 @@ const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest", "callAp
 export function argsSummary(args: unknown, tool = ""): string {
   const SECRET = /secret|token|password|passwd|api[_-]?key|authorization|cookie|credential|private/i;
   const masked = Object.prototype.hasOwnProperty.call(MASKED_ARGS, tool) ? MASKED_ARGS[tool] : [];
+  const logged = Object.prototype.hasOwnProperty.call(LOGGED_ARGS, tool) ? LOGGED_ARGS[tool] : null;
+  const hide = (k: string) => masked.includes(k) || (!!logged && !logged.includes(k));
   const walk = (v: unknown, depth: number): unknown => {
     if (typeof v === "string") return v.length > 80 ? v.slice(0, 80) + "…" : v;
     if (!v || typeof v !== "object") return v;
     if (depth > 2) return "…";
     if (Array.isArray(v)) return v.slice(0, 5).map((x) => walk(x, depth + 1));
-    return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && masked.includes(k)) ? "***" : walk(x, depth + 1)]));
+    return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && hide(k)) ? "***" : walk(x, depth + 1)]));
   };
   // A Stripe or app path's query string can hold customer details (search by email)
   if (STRIPE_PATH_TOOLS.includes(tool) && args && typeof args === "object" && typeof (args as any).path === "string") {
