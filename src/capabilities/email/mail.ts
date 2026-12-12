@@ -53,6 +53,7 @@ import { COMPANY_MAIL_KIND, countCompanyMailSent, followUpSource, followUpSubjec
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
+import { ADDR, singleAddress } from "./address";
 import { copyRefusal, repliedCopy } from "./copied-mail";
 
 /** Max emails a day per company (AI email and approved replies), to protect
@@ -334,15 +335,7 @@ export function setReplyCopy(
   return { address: r.address, on, replyTo: on ? [r.replyTo, r.address] : [r.replyTo] };
 }
 
-const ADDR = "[^\\s<>@,;\"']+@[^\\s<>@,;\"']+\\.[^\\s<>@,;\"']+";
-
-/** The one address in "a@b.co" or "Name <a@b.co>", or "" when the text is
- *  not exactly one address. */
-export function singleAddress(to: string): string {
-  const t = String(to || "").trim();
-  const m = t.match(new RegExp(`^(${ADDR})$`)) || t.match(new RegExp(`^[^<>@,;]*<(${ADDR})>$`));
-  return m ? m[1].toLowerCase() : "";
-}
+export { singleAddress } from "./address";
 
 /** An address that must never be sent to: a .invalid domain (RFC 2606),
  *  such as an agent trial's placeholder founder (mcp-trial.ts). Sending
