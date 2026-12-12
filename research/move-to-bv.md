@@ -7,7 +7,7 @@ Plan of 8 December 2026, changed on 12 December 2026 (Jan: the business in the B
 1. **The sale is signed on the weekend of 12 December 2026.** From that day the brands, domains, code rights, the Stripe account and the business's result are the BV's. Nothing retroactive.
 2. **Accounts made on or after 14 December 2026** (`BV_FROM`) are with the BV from the start.
 3. **Older accounts and their data move on 15 January 2027** (`BV_ALL_FROM`), after 30 days' notice (terms §16). The email goes out by 15 December; Monday 14 December is the plan.
-4. **Prices don't move:** 1 February 2027, as before (`PRICING_V3_BILLING_FROM`, `FEE_FLAT_FROM`, terms version `2027-02-01`).
+4. **Prices don't move:** 1 February 2027, as before (`PRICING_V3_BILLING_FROM`, terms version `2027-02-01`). Only the flat 10% on sales starts earlier: 12 December 2026, 11:00 UTC (`FEE_FLAT_FROM`).
 5. **One text for both groups.** The pages name both dates and both parties, so nobody needs a page of their own and nothing has to switch on 15 January.
 
 ## What signing now breaks, and the smallest fix
