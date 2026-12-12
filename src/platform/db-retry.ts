@@ -14,8 +14,10 @@ export function isDbTrouble(e: unknown): boolean {
 
 /** How long a failed read is remembered (not asked again meanwhile). */
 export const TROUBLE_KEEP_MS = 2_000;
-/** Per key: read again by someone right now, or failed until then */
-const retrying = new Set<string>();
+/** Per key: read again by someone until then at most (a request that went
+ *  away never says it stopped), or failed until then */
+const RETRYING_MS = 3_000;
+const retrying = new Map<string, { until: number }>();
 const failedUntil = new Map<string, number>();
 /** Forget what failed (the tests). */
 export const forgetTrouble = () => (retrying.clear(), failedUntil.clear());
@@ -32,7 +34,7 @@ export async function retryRead<T>(read: () => Promise<T>, key?: string, waits: 
     if (Date.now() < until) throw new Error("D1 DB had trouble a moment ago: not asked again yet.");
     failedUntil.delete(key!);
   }
-  let mine = false;
+  let mine: { until: number } | undefined;
   try {
     for (let i = 0; ; i++) {
       try {
@@ -40,9 +42,9 @@ export async function retryRead<T>(read: () => Promise<T>, key?: string, waits: 
       } catch (e) {
         if (!isDbTrouble(e)) throw e;
         if (key && !mine) {
-          if (retrying.has(key)) throw e;
-          retrying.add(key);
-          mine = true;
+          if (Date.now() < (retrying.get(key)?.until ?? 0)) throw e;
+          if (retrying.size > 5_000) retrying.clear();
+          retrying.set(key, (mine = { until: Date.now() + RETRYING_MS }));
         }
         if (i >= waits.length) {
           if (key) {
@@ -55,7 +57,7 @@ export async function retryRead<T>(read: () => Promise<T>, key?: string, waits: 
       }
     }
   } finally {
-    if (mine) retrying.delete(key!);
+    if (mine && retrying.get(key!) === mine) retrying.delete(key!);
   }
 }
 

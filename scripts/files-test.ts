@@ -47,6 +47,7 @@ import { usageBuffer, companySink } from "../src/platform/usage";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { COUNT_COMPANY_SQL, FILE_COMPANIES_SQL, companyFileBytes, countCompany, forgetCounts, recountCompany } from "../src/platform/file-total";
 import * as script from "./file-total-backfill.mjs";
+import { OneAtATime } from "../src/platform/one-at-a-time";
 import { AppFiles, appFilesFor, paceFiles } from "../src/capabilities/hosting/app-files";
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -425,6 +426,14 @@ const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
   ok(lines.length === 0, "reconcile: a large company counted less than a day ago isn't again", lines);
   await reconcileFileUsage({ FILES: b as any, DB: t } as any, { companies: 9, maxObjects: 0, now: Date.now() + 25 * 3600_000 });
   ok(lines.filter((l) => /file_total_off/.test(l)).length === 1, "reconcile: after a day it is, one large company per run", lines);
+  // One company's count fails: said, and the run goes on (that company is done too)
+  t.raw.exec("DELETE FROM file_reconcile");
+  lines.length = 0;
+  console.error = (...x: any[]) => lines.push(x.join(" "));
+  const brokenCount = { prepare: (q: string) => t.prepare(q), batch: async (s: any[]) => (s[0].args?.[0] === "c1" || lines.length === 0 ? Promise.reject(new Error("D1_ERROR: D1 DB is overloaded.")) : (t as any).batch(s)) };
+  const all = await reconcileFileUsage({ FILES: b as any, DB: brokenCount } as any, { companies: 9 });
+  const marked = Number((t.raw.prepare("SELECT COUNT(*) AS n FROM file_reconcile").get() as any).n);
+  ok(all.length > 1 && marked === all.length && lines.filter((l) => /total not counted/.test(l)).length === 1, "reconcile: a count that fails is logged, the company marked, the next ones handled", { all, marked, lines });
   console.error = realError;
 
   // Before the migration; the migration itself
@@ -461,6 +470,14 @@ const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
   };
   const slept: number[] = [];
   const o = { sleep: async (ms: number) => void slept.push(ms), log: () => {}, pauseMs: 1000 };
+  // Nothing is counted before the migration is there, all of it
+  for (const [drop, name] of [["TRIGGER file_total_update", /no trigger file_total_update\. Run migrations/], ["TABLE file_total", /no table file_total\. Run migrations/]] as const) {
+    const part = d1();
+    part.raw.exec(`INSERT INTO file_object VALUES ('x', 'c1', 3, 'v', 'x'); DROP ${drop}`);
+    const asked: string[] = [];
+    await throws(() => script.backfill(async (sql: string) => (asked.push(sql), { rows: part.raw.prepare(sql).all(), ms: 1 }), o) as any, name, `backfill: stops without ${drop.toLowerCase()}`);
+    ok(asked.length === 1, "... before anything else");
+  }
   stopAt = 2;
   await throws(() => script.backfill(run, o) as any, /overloaded/, "backfill: stops at a D1 error");
   ok(!!totalRow(t, "two") && !!totalRow(t, "one") && !totalRow(t, "mid") && !totalRow(t, "big"), "... the small ones done first");
@@ -525,6 +542,22 @@ const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
   }
   console.error = realError;
   ok(!wrong && checks > 1500, "random puts, replaces, deletes, moves, copies, bulk puts and counts: total = sum", wrong || checks);
+}
+// One read per key at a time: a slow one is waited for only so long, and still counts when it answers first
+{
+  const one = new OneAtATime<string>(40);
+  const after = (ms: number, v: string) => () => new Promise<string>((r) => setTimeout(() => r(v), ms));
+  const kept: unknown[] = [];
+  const settled = (a: unknown) => void kept.push(a);
+  let more = 0;
+  const first = one.get("k", after(80, "slow"), { settled });
+  const others = Array.from({ length: 10 }, () => one.get("k", () => (more++, after(500, "late")()), { settled }));
+  const got = await Promise.race([Promise.all([first, ...others.slice(1)]), after(300, "nobody")()]);
+  ok(Array.isArray(got) && got.every((x) => x === "slow") && more === 1, "one at a time: a read that takes long gets one more next to it; the first answer is everyone's", { got, more });
+  await others[0];
+  ok(JSON.stringify(kept) === '[{"value":"slow"}]', "... and is the only one kept", kept);
+  const errors = await Promise.all([1, 2, 3].map(() => one.get("e", async () => Promise.reject(new Error("no"))).catch((e) => e.message)));
+  ok(errors.join() === "no,no,no" && (await one.get("e", after(1, "yes"))) === "yes", "one at a time: an error is everyone's too, and isn't kept", errors);
 }
 // One company's apps can't take the shared database: above the rate a put waits, then 503
 {

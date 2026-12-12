@@ -51,7 +51,21 @@ const PACE_TRIES = 6;
 /** Bodies that wait are held in this isolate's memory (128 MB, shared with
  *  everything else in it): more than this isn't let in to wait */
 export const PACE_WAITING_BYTES = 24 * 1024 * 1024;
-let waitingBytes = 0;
+/** A call waits at most about 18 s. One whose request went away never goes
+ *  on (no finally either): after this it no longer counts */
+export const PACE_WAITING_MS = 20_000;
+const waiting = new Set<{ bytes: number; until: number }>();
+
+/** The bytes that wait now. */
+function waitingBytes(): number {
+  const now = Date.now();
+  let sum = 0;
+  for (const w of waiting) {
+    if (now >= w.until) waiting.delete(w);
+    else sum += w.bytes;
+  }
+  return sum;
+}
 
 /** What a waiting call holds, about: a stream isn't read yet. */
 function heldBytes(body: unknown): number {
@@ -66,21 +80,20 @@ function heldBytes(body: unknown): number {
  *  is to be stored; a stream that is refused is cancelled. */
 export async function paceFiles(rate: Env["FILES_RATE"], companyId: string | undefined, body?: unknown, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<void> {
   if (!rate || !companyId) return;
-  let held = 0;
+  let held: { bytes: number; until: number } | undefined;
   try {
     for (let i = 0; i < PACE_TRIES; i++) {
       // The limiter failing holds nobody up
       if ((await rate.limit({ key: companyId }).catch(() => ({ success: true }))).success !== false) return;
       if (!held) {
         const bytes = heldBytes(body);
-        if (waitingBytes + bytes > PACE_WAITING_BYTES) break;
-        held = bytes;
-        waitingBytes += held;
+        if (waitingBytes() + bytes > PACE_WAITING_BYTES) break;
+        waiting.add((held = { bytes, until: Date.now() + PACE_WAITING_MS }));
       }
       await sleep(1500 + Math.random() * 1500);
     }
   } finally {
-    waitingBytes -= held;
+    if (held) waiting.delete(held);
   }
   if (body instanceof ReadableStream) body.cancel().catch(() => {});
   throw new FilesError(503, `This company's apps store or delete more than ${FILES_RATE_LIMIT.files} files in ${FILES_RATE_LIMIT.periodSeconds} seconds: try again in a few seconds, with fewer at once.`);

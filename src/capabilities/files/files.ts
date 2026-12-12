@@ -1336,8 +1336,9 @@ export async function reconcileFileUsage(env: FilesBindings, opts: { companies?:
         if (off) console.error(JSON.stringify({ file_total_off: companyId, files: off.files, bytes: off.bytes }));
       }
     } catch (e) {
-      // (before migration 0120: no totals)
-      if (!noFileTotal(e)) throw e;
+      // (before migration 0120: no totals.) The files were checked: the
+      // company is done, the next ones still get their turn
+      if (!noFileTotal(e)) console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
     }
     await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at")
       .bind(companyId, new Date(now).toISOString())

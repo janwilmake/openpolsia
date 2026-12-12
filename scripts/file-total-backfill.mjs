@@ -20,9 +20,14 @@ export const FILE_COMPANIES_SQL = `WITH RECURSIVE c(company_id) AS (
   UNION ALL SELECT (SELECT MIN(company_id) FROM file_object WHERE company_id > c.company_id) FROM c WHERE c.company_id IS NOT NULL
 ) SELECT company_id FROM c WHERE company_id IS NOT NULL`;
 
+const NEEDED = ["file_total", "file_total_insert", "file_total_update", "file_total_delete"];
+
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** A company's files are counted up to this many to put them in order */
 const SIZES = [1_000, 20_000, 400_000];
+
+/** The migration has to run first. */
+export class NotReady extends Error {}
 
 /** run(sql): one statement, its rows and how long it took (ms). Throws on
  *  any D1 error. */
@@ -30,6 +35,10 @@ export async function backfill(run, o = {}) {
   const { check = false, dryRun = false, pauseMs = 2000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log } = o;
   // After a long statement a longer rest: D1 gets at most a tenth of its time from us
   const rest = (ms) => sleep(Math.max(pauseMs, ms * 10));
+  // Without the triggers a total is wrong from the next write on
+  const there = new Set((await run(`SELECT name FROM sqlite_master WHERE (type = 'table' AND name = 'file_total') OR (type = 'trigger' AND tbl_name = 'file_object')`)).rows.map((r) => r.name));
+  const lacks = NEEDED.filter((x) => !there.has(x));
+  if (lacks.length) throw new NotReady(`the database has no ${lacks.map((x) => (x === "file_total" ? "table " : "trigger ") + x).join(", ")}. Run migrations/0120_file_total.sql first; nothing was counted.`);
   const list = await run(FILE_COMPANIES_SQL);
   const counted = new Set((await run("SELECT company_id FROM file_total")).rows.map((r) => r.company_id));
   const ids = list.rows.map((r) => String(r.company_id));
@@ -104,7 +113,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const r = await backfill(run, { check: a.includes("--check"), dryRun: a.includes("--dry-run"), pauseMs: Number(value("--pause", 2000)) });
     if (r.off.length || (a.includes("--check") && r.missing)) process.exitCode = 1;
   } catch (e) {
-    console.error(`Stopped: ${e.message}\nRun it again later: it goes on with the companies that are left.`);
+    console.error(`Stopped: ${e.message}${e instanceof NotReady ? "" : "\nRun it again later: it goes on with the companies that are left."}`);
     process.exitCode = 1;
   }
 }

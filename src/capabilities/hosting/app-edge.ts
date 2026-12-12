@@ -81,6 +81,7 @@
 // (APP_RATE binding, APP_RATE_LIMIT) before anything else.
 
 import { dbTroubleResponse, isDbTrouble, retryRead } from "../../platform/db-retry";
+import { OneAtATime } from "../../platform/one-at-a-time";
 import type { Env } from "../../platform/types";
 import {
   APP_LIMITS,
@@ -403,9 +404,9 @@ export class AppEdge {
       if (this.now() < failed) return stale ?? unavailable(o.request);
       this.hostFailed.delete(hostname);
     }
-    const running = this.hostLookups.get(hostname);
-    const lookup = running ?? this.lookup(hostname, resolve, !stale);
-    if (!running) o.waitUntil?.(lookup.catch(() => {}));
+    let mine = false;
+    const ask = () => ((mine = true), stale ? resolve() : retryRead(resolve));
+    const lookup = this.hostLookups.get(hostname, ask, { keep: o.waitUntil, settled: (r) => this.hostAnswered(hostname, r, !stale) });
     let t: AppTarget | Response | null;
     try {
       t = await withTimeout(lookup, stale ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "host lookup");
@@ -414,14 +415,14 @@ export class AppEdge {
       if (!stale && !late && !isDbTrouble(e)) throw e;
       // (a lookup that hangs is as good as a failed one)
       if (late) this.noteHostFailed(hostname);
-      if (!running) console.error("app edge: host not looked up", hostname, stale ? "(the last target serves)" : "", String(e).slice(0, 200));
+      if (mine) console.error("app edge: host not looked up", hostname, stale ? "(the last target serves)" : "", String(e).slice(0, 200));
       return stale ?? unavailable(o.request);
     }
     // A redirect keeps the path of the request it was made for
-    return running && t instanceof Response ? resolve() : t;
+    return !mine && t instanceof Response ? resolve() : t;
   }
 
-  private hostLookups = new Map<string, Promise<AppTarget | Response | null>>();
+  private hostLookups = new OneAtATime<AppTarget | Response | null>();
   private hostFailed = new Map<string, number>();
 
   private noteHostFailed(hostname: string) {
@@ -429,38 +430,21 @@ export class AppEdge {
     this.hostFailed.set(hostname, this.now() + this.limits.freshMs);
   }
 
-  /** One lookup per host at a time; its answer is kept when it comes, also
-   *  when nobody waits for it anymore. A name that no longer is an app's,
-   *  or now redirects, loses its last target: D1 failing later can't bring
-   *  it back. */
-  private lookup(hostname: string, resolve: () => Promise<AppTarget | Response | null>, retry: boolean): Promise<AppTarget | Response | null> {
-    const current = () => this.hostLookups.get(hostname) === mine;
-    const mine: Promise<AppTarget | Response | null> = (retry ? retryRead(resolve) : resolve())
-      .then(
-        (t) => {
-          if (current()) {
-            this.hosts.delete(hostname);
-            this.hostFailed.delete(hostname);
-            if (t && !(t instanceof Response)) {
-              this.hosts.set(hostname, { target: t, at: this.now() });
-              while (this.hosts.size > this.limits.hosts) this.hosts.delete(this.hosts.keys().next().value!);
-            }
-          }
-          return t;
-        },
-        (e) => {
-          // (a bug of ours stays an error, unless a last target serves)
-          if (current() && (!retry || isDbTrouble(e))) this.noteHostFailed(hostname);
-          throw e;
-        }
-      )
-      .finally(() => {
-        clearTimeout(giveUp);
-        if (current()) this.hostLookups.delete(hostname);
-      });
-    const giveUp = setTimeout(() => current() && this.hostLookups.delete(hostname), this.limits.checkGiveUpMs);
-    this.hostLookups.set(hostname, mine);
-    return mine;
+  /** The answer of a lookup, kept when it comes, also when nobody waits for
+   *  it anymore. A name that no longer is an app's, or now redirects, loses
+   *  its last target: D1 failing later can't bring it back. */
+  private hostAnswered(hostname: string, r: { value: AppTarget | Response | null } | { error: unknown }, first: boolean) {
+    // (a bug of ours stays an error, unless a last target serves)
+    if ("error" in r) {
+      if (!first || isDbTrouble(r.error)) this.noteHostFailed(hostname);
+      return;
+    }
+    const t = r.value;
+    this.hosts.delete(hostname);
+    this.hostFailed.delete(hostname);
+    if (!t || t instanceof Response) return;
+    this.hosts.set(hostname, { target: t, at: this.now() });
+    while (this.hosts.size > this.limits.hosts) this.hosts.delete(this.hosts.keys().next().value!);
   }
 
   /** The record of one app environment (see the top of this file): fresh

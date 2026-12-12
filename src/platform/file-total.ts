@@ -5,6 +5,8 @@
 // keep it. scripts/file-total-backfill.mjs counts all of them after the
 // migration; reconcileFileUsage (files.ts) counts again now and then.
 
+import { OneAtATime } from "./one-at-a-time";
+
 /** Counts one company (?1; ?2: now, ISO): one statement, so a write is
  *  either in it or comes after it and fires the triggers. */
 export const COUNT_COMPANY_SQL = `INSERT INTO file_total (company_id, files, bytes, counted_at)
@@ -23,7 +25,7 @@ export const FILE_COMPANIES_SQL = `WITH RECURSIVE c(company_id) AS (
 export const noFileTotal = (e: unknown): boolean => /no such table: (main\.)?file_total/i.test(String(e));
 
 /** Counts running in this isolate, and the ones that failed until when */
-const counting = new Map<string, Promise<number>>();
+const counting = new OneAtATime<number>();
 const failed = new Map<string, number>();
 const COUNT_WAIT_MS = 10_000;
 const FAILED_KEEP_MS = 5_000;
@@ -47,36 +49,27 @@ export function countCompany(db: D1Database, companyId: string): Promise<number>
 }
 
 /** One count per company at a time in an isolate; after a failure none for
- *  a few seconds. A caller never waits longer than COUNT_WAIT_MS (the
- *  request that started it may be gone). */
+ *  a few seconds. A caller never waits longer than COUNT_WAIT_MS. */
 async function shared(companyId: string, read: () => Promise<{ bytes: number } | null>): Promise<number> {
   if (Date.now() < (failed.get(companyId) ?? 0)) throw new Error("The company's files couldn't be counted a moment ago.");
-  let p = counting.get(companyId);
-  if (!p) {
-    const mine = read().then(
-      (r) => {
-        if (!r) throw new Error("The company's files weren't counted.");
-        return Number(r.bytes) || 0;
+  const count = counting.get(
+    companyId,
+    async () => {
+      const r = await read();
+      if (!r) throw new Error("The company's files weren't counted.");
+      return Number(r.bytes) || 0;
+    },
+    {
+      settled: (r) => {
+        if (!("error" in r)) return;
+        if (failed.size > 1_000) failed.clear();
+        failed.set(companyId, Date.now() + FAILED_KEEP_MS);
       }
-    );
-    p = mine;
-    counting.set(companyId, mine);
-    const over = () => counting.get(companyId) === mine && counting.delete(companyId);
-    mine.then(over, () => {
-      over();
-      if (failed.size > 1_000) failed.clear();
-      failed.set(companyId, Date.now() + FAILED_KEEP_MS);
-    });
-  }
-  const waited = p;
+    }
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      if (counting.get(companyId) === waited) counting.delete(companyId);
-      reject(new Error("The company's files weren't counted in time."));
-    }, COUNT_WAIT_MS);
-  });
-  return Promise.race([waited, late]).finally(() => clearTimeout(timer));
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("The company's files weren't counted in time.")), COUNT_WAIT_MS)));
+  return Promise.race([count, late]).finally(() => clearTimeout(timer));
 }
 /** Forget what failed (the tests). */
 export const forgetCounts = () => (counting.clear(), failed.clear());
