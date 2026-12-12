@@ -16,7 +16,7 @@ That's just dumb. It's usually where a quick idea ends.
 
 This one didn't. [Thin Walls Club](https://thinwallsclub.com), on the morning of 11 December:
 
-| | |
+| Time | What happened |
 |---|---|
 | 9:10 | The first version of the recorder is written |
 | 9:14 | It's online |
