@@ -6,7 +6,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { handleDomainRoutes, domainPage } from "../src/capabilities/domains/domain-routes";
-import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, maybeEmailLive, storedDomainSummaries, recheckLiveDomains, recheckLiveAliases } from "../src/capabilities/domains/domain-setup";
+import { aliasRedirect, canonicalHostname, setupDomain, checkPendingDomains, checkDomainForAi, getAppDomain, maybeEmailLive, storedDomainSummaries, recheckLiveDomains, recheckLiveAliases } from "../src/capabilities/domains/domain-setup";
 import { domainStepsPage } from "../src/capabilities/domains/pages/domain-steps";
 import { DOMAIN_PANEL_SCRIPT } from "../src/capabilities/domains/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/capabilities/domains/domain-guide";
@@ -1088,6 +1088,17 @@ async function ticksAndWildcard() {
   ok(r.data.wildcard.live === true, "TXT found: live");
 
   console.log("\n# the AI puts apps on subdomains (assignDomain)");
+  fresh();
+  for (const [version, says] of [["preview", 'For the website use setupDomain {domain: "test.example.com", env: "preview"}.'], ["production", 'For the website use setupDomain {domain: "test.example.com"}, on the founder\'s word (env: "preview" for its preview).']] as const) {
+    const w = await assignSubdomain(env, "c1", "site", version, "https://Test.example.com/");
+    ok(!w.ok && w.error === says, "the website: refused, with the call that works: " + (!w.ok && w.error));
+  }
+  {
+    const p: any = await setupDomain(env, "c1", "site", "test.example.com", { www: true, bare: true }, { env: "preview" });
+    ok(p.ok && rows().join() === "test.example.com:site:preview" && aliases().length === 0, "setupDomain env preview: only test.example.com, for the preview: " + rows().join());
+    const b: any = await setupDomain(env, "c1", "site", "example.com", { www: true, bare: true }, { env: "preview" });
+    ok(!b.ok && /Give a subdomain for the preview/.test(b.error) && rows().length === 1, "env preview with the bare domain: refused (" + b.error + ")");
+  }
   fresh();
   sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, zone, created_at, updated_at) VALUES ('www.example.com', 'c1', 'site', 'production', 't', '${now()}', 'example.com', '${now()}', '${now()}')`);
   let a = await assignSubdomain(env, "c1", "shop", "production", "shop.example.com", { dashboardUrl: "https://openpolsia.com/dashboard/c1/domain" });
