@@ -2111,7 +2111,7 @@ await test("KYC before the first campaign (a verified live Stripe Connect accoun
 await test("OFAC interim: the EU, UN and UK lists are required, OFAC isn't; a pushed SDN.CSV (multi-line records), ALT.CSV or SDN.XML loads and screens; only OFAC's lists are pushed; a daily admin alert while OFAC is stale", async () => {
   reset();
   const d = fresh(500);
-  const e = env(d, { ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  const e = env(d, { ADMIN_EMAILS: "admin@firmkit.ai", RESEND_API_KEY: "re_test" });
   // No OFAC copy at all: launches still pass the gate (EU, UN, UK fresh)
   d.db.exec(`DELETE FROM ad_sanction_source WHERE source IN ('ofac', 'ofac_alt')`);
   assert.ok(await listsReady(e.DB));
@@ -2326,7 +2326,7 @@ await test("automatic stops: a dispute or a fraud warning stops every campaign o
   // (a new session)
   stripe.refunds = [];
   const d = fresh(500);
-  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.ai", RESEND_API_KEY: "re_test" });
   d.db.prepare(`UPDATE ad_balance_ledger SET created_at = ? WHERE ref = 'topup:cs_test'`).run(new Date(Date.now() - 10 * DAY).toISOString());
   const live = async (input: Record<string, unknown> = googleDraft) => {
     const r = await approved(e, input);
@@ -2429,7 +2429,7 @@ await test("the fraud rules' review cases: a refused card's refund that failed i
   stripe.calls = [];
   stripe.refunds = [];
   const d = fresh(500);
-  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.ai", RESEND_API_KEY: "re_test" });
   // A prepaid card whose refund fails at Stripe: the webhook asks for a retry; the retry refunds (once)
   d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, method) VALUES ('cs_pre', 'c1', 'u1', 3000, 'usd', 'open', '${new Date().toISOString()}', 'card')`);
   stripe.card = { fingerprint: "fp_pre2", funding: "prepaid" };
@@ -2528,7 +2528,7 @@ await test("the landing page: its text kept at approval, read hourly while it ru
   const page = (title: string, body: string) => new Response(`<html><head><title>${title}</title><script>var x = Date.now()</script></head><body><h1>${title}</h1><p>${body}</p></body></html>`, { headers: { "content-type": "text/html" } });
   const copy = "Send invoices in a minute and get paid by card. Free to start, no card needed. Built for freelancers in the Netherlands and Belgium who want to get paid in two days.";
   pages["https://acme.openpolsia.app/invoices"] = () => page("Acme invoices", copy);
-  const e = env(d, { ADS_LIVE: "1", RESEND_API_KEY: "re_test", ADMIN_EMAILS: "admin@firmkit.cc" });
+  const e = env(d, { ADS_LIVE: "1", RESEND_API_KEY: "re_test", ADMIN_EMAILS: "admin@firmkit.ai" });
   e.adsPageFetch = async (r: Request) => {
     const p = pages[r.url];
     if (!p) return new Response("not found", { status: 404 });
@@ -2629,7 +2629,7 @@ await test("the landing page on the company's own domain: every verified domain 
     "https://acme.example/invoices": () => new Response(null, { status: 301, headers: { location: "https://www.acme.example/invoices" } }),
     "https://www.acme.example/invoices": () => new Response(`<p>${copy}</p>`)
   };
-  const e = env(d, { ADS_LIVE: "1", RESEND_API_KEY: "re_test", ADMIN_EMAILS: "admin@firmkit.cc" });
+  const e = env(d, { ADS_LIVE: "1", RESEND_API_KEY: "re_test", ADMIN_EMAILS: "admin@firmkit.ai" });
   e.adsPageFetch = async (r: Request) => (pages[r.url] ? pages[r.url]() : new Response("not found", { status: 404 }));
   const row = await approved(e, { ...googleDraft, landingUrl: "https://acme.example/invoices" });
   assert.ok((await snapshotLanding(e, { campaignId: row.id, companyId: "c1", hash: row.spec_hash, url: "https://acme.example/invoices" })).ok, "apex to www, both the company's");
@@ -2650,7 +2650,7 @@ await test("the landing page on the company's own domain: every verified domain 
 await test("notices (DSA art. 16): the form's fields checked, stored, a receipt to the notifier and the admins told; undecided after 24 hours the ads on that page pause; a person decides (upheld: stopped; rejected: may run again) and both sides hear why", async () => {
   reset();
   const d = fresh(500);
-  const e = env(d, { ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  const e = env(d, { ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.ai", RESEND_API_KEY: "re_test" });
   const brand = { name: "Firmkit" } as any;
   const post = (fields: Record<string, string>, ip = "1.2.3.4") =>
     handleNotice(new Request("https://firmkit.cc/report", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip }, body: new URLSearchParams(fields).toString() }), e, brand);
@@ -2674,7 +2674,7 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
   assert.ok(emails.some((m) => /DSA notice #2/.test(m.subject) && /adc_/.test(m.html)), "the admins, with the campaigns it concerns");
   // The receipt's link confirms the notifier's address (a wrong token doesn't)
   const receipt = emails.find((m) => /We received your report \(#2\)/.test(m.subject))!;
-  assert.equal(receipt.reply_to, "support@firmkit.cc");
+  assert.equal(receipt.reply_to, "support@firmkit.ai");
   // Nothing the sender chose but the host: no name, no addresses
   assert.ok(!/Eve|\/invoices/.test(receipt.text) && /acme\.example/.test(receipt.text), receipt.text);
   const link = String(receipt.text).match(/https:\/\/firmkit\.cc\/report\/confirm\?n=2&t=[A-Za-z0-9_-]+/)![0];
@@ -2736,7 +2736,7 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
 await test("notices, the edges: stale reminded ones don't hold a confirmed one back; a launching campaign keeps the notice open; an upheld stop the network refused is tried again; a report about one address of a site holds its others; the reason from before comes back", async () => {
   reset();
   const d = fresh(500);
-  const e = env(d, { ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  const e = env(d, { ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.ai", RESEND_API_KEY: "re_test" });
   const now = new Date().toISOString();
   const old = new Date(Date.now() - 2 * DAY).toISOString();
   // The company's own domain serves its website, as acme.openpolsia.app and acme.firmkit.cloud do

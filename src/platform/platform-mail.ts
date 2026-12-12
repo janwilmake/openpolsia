@@ -4,7 +4,7 @@
 //
 // Off until wrangler.json has the binding (env.prod); that is the switch:
 //   "send_email": [{ "name": "PLATFORM_MAIL", "allowed_sender_addresses":
-//     ["noreply@openpolsia.com", "noreply@firmkit.cc", "monitor@openpolsia.com"] }]
+//     ["noreply@openpolsia.com", "noreply@firmkit.ai", "monitor@openpolsia.com"] }]
 // First each sender's domain is onboarded: Cloudflare dashboard, Compute >
 // Email Service > Email Sending. It adds cf-bounce.<domain> (MX and SPF) and
 // cf-bounce._domainkey.<domain> (DKIM), and leaves what is there alone.

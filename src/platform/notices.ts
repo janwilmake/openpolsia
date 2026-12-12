@@ -19,7 +19,7 @@
 // bounces, complaints, Resend's suppressions; skipped and logged, as they
 // would only bounce or complain again). From the brand the user signed up
 // on (user.brand: the sender's name and {{brand}}, {{site}}), from that
-// brand's noreply@ like all platform mail (noreply@firmkit.cc for Firmkit,
+// brand's noreply@ like all platform mail (noreply@firmkit.ai for Firmkit,
 // brand.ts brandMail), replies to a person (reply_to).
 //
 // The template (markdown) has placeholders and blocks:
@@ -73,7 +73,7 @@ import { PLAN_MOVE_MIN_COMPANIES, PLAN_MOVE_UNIT_CENTS } from "../capabilities/p
 export const NOTICE_KIND = "notice";
 /** A notice id (also a Resend tag value: letters, digits, - and _ only) */
 export const NOTICE_ID = /^[a-z0-9][a-z0-9-]{2,59}$/;
-export const DEFAULT_REPLY_TO = "jan@firmkit.cc";
+export const DEFAULT_REPLY_TO = "jan@firmkit.ai";
 
 export const NOTICE_LIMITS = {
   /** Emails per admin call (default and most) */

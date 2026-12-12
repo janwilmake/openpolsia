@@ -119,7 +119,7 @@ export function ownDnsText(d: OwnDns, row: Pick<CustomDomainRow, "cf_id" | "veri
   if (d.state === "catchall") return `${d.hostname} works through the catch-all *.${d.zone}. Nothing to do.`;
   if (d.state === "missing") return `${d.hostname} has no record yet. Run ${again} again: it makes the record.`;
   const error = lastError(row);
-  return `The record of ${d.hostname} is in place (${d.zone}'s DNS is here). Its certificate is being made, usually within minutes. Nothing to do.${error ? ` Cloudflare's last word${error}: if it stays like this, email support@firmkit.cc.` : ""}`;
+  return `The record of ${d.hostname} is in place (${d.zone}'s DNS is here). Its certificate is being made, usually within minutes. Nothing to do.${error ? ` Cloudflare's last word${error}: if it stays like this, email support@firmkit.ai.` : ""}`;
 }
 
 function lastError(row: Pick<CustomDomainRow, "verification">): string {

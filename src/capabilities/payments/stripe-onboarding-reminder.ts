@@ -27,7 +27,7 @@
 //   the ones before to that address revoked once the email went out (a
 //   failed send leaves both working: Resend may have taken it anyway).
 // - In the company's brand (company.brand), from its noreply@ (Firmkit
-//   <noreply@firmkit.cc>: brand.ts brandMail, via sendPlatformEmail),
+//   <noreply@firmkit.ai>: brand.ts brandMail, via sendPlatformEmail),
 //   plain short text, what Stripe
 //   still needs in one line of plain words (requirements.currently_due),
 //   one stop link (signed, per account; also List-Unsubscribe one-click).

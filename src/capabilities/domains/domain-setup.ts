@@ -1007,7 +1007,7 @@ export async function shareView(env: Env, row: DomainRow, checkDns: boolean): Pr
 // --- The AI's checkDomain tool ---
 
 /** Where founders write to us (account.ts, ads-const.ts). */
-const SUPPORT_EMAIL = "support@firmkit.cc";
+const SUPPORT_EMAIL = "support@firmkit.ai";
 /** A domain bought here that isn't live this long after we connected it:
  *  ours to look into, not the founder's. */
 const BOUGHT_SETTLE_MS = 48 * 3600_000;
