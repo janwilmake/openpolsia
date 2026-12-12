@@ -117,7 +117,7 @@ import type { Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
-import { reserveDailyLimit } from "../../platform/caps";
+import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
@@ -133,6 +133,7 @@ import {
   budgetReachedPage,
   cleanAmounts,
   mirrorUsage,
+  sendReport,
   usageCost,
   companySink,
   CPU_CHARGE_MAX_MS,
@@ -391,9 +392,16 @@ const KEEP_PREVIEW_VERSIONS = 5;
 const KEEP_PRODUCTION_VERSIONS = 10;
 
 /** Outgoing fetches per company per day, all apps together (counted in D1:
- *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS. A
- *  guard against a runaway loop; the monthly budget governs the rest. */
-export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
+ *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS.
+ *  Free: exact, each one waits for its place. Paid: only a guard against a
+ *  runaway loop, for what it sends to others from our address. It costs
+ *  about $0.10 a day at 5 million (USAGE_PRICES.fetches), so the monthly
+ *  budget alone would stop it far too late. Counted in batches
+ *  (fetchCounter): passed by at most about 1,000 per isolate, plus what
+ *  leaves while D1 answers. */
+export const APP_DAILY_FETCHES = { free: 200, paid: 5_000_000 } as const;
+/** This isolate's count of paid companies' outgoing fetches. */
+export const fetchCounter = new DailyCounter();
 
 /** The company DO writes its usage to D1 (and reads D1's back) at most this
  *  often (usage.ts mirrorUsage). */
@@ -698,17 +706,36 @@ export const WORKER_SUBREQUEST_IP = "2a06:98c0:3600::103";
  *  that is live here (Cloudflare for SaaS, status and certificate active),
  *  or the bare domain of one (domain_alias: redirects to www). A pending
  *  one (a domain still moving in) still reaches its old origin, so it goes
- *  out as usual. Plain SQL: domains.ts imports this file. */
+ *  out as usual. Plain SQL: domains.ts imports this file. Every outgoing
+ *  fetch asks, so an answer is kept a minute per isolate, and a slow or
+ *  failing D1 holds nothing up: after waitMs what was last known counts
+ *  (else not here), and D1 is asked again after retryMs. */
+export const SERVED_HERE = { keepMs: 60_000, waitMs: 1_000, retryMs: 5_000, hosts: 1_000 };
+const servedHosts = new Map<string, { live: boolean; until: number }>();
 export async function servedHere(db: D1Database, host: string): Promise<boolean> {
   const h = (host || "").toLowerCase().replace(/\.$/, "");
   if (!h || h === "?") return false;
+  const known = servedHosts.get(h);
+  if (known && Date.now() < known.until) return known.live;
+  const keep = (live: boolean, ms: number) => {
+    if (servedHosts.size >= SERVED_HERE.hosts) servedHosts.clear();
+    servedHosts.set(h, { live, until: Date.now() + ms });
+    return live;
+  };
+  // One request asks again; the others go on with what is known
+  if (known) known.until = Date.now() + SERVED_HERE.retryMs;
   const live = `hostname = ?1 AND status = 'active' AND ssl_status = 'active' AND verified_at IS NOT NULL`;
-  const row = await db
+  const asked = db
     .prepare(`SELECT 1 AS live FROM custom_domain WHERE ${live} UNION ALL SELECT 1 AS live FROM domain_alias WHERE ${live} LIMIT 1`)
     .bind(h)
     .first<{ live: number }>()
+    .then((row) => keep(!!row, SERVED_HERE.keepMs))
     .catch(() => null);
-  return !!row;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), SERVED_HERE.waitMs)));
+  const answer = await Promise.race([asked, late]);
+  clearTimeout(timer);
+  return answer ?? keep(known?.live ?? false, SERVED_HERE.retryMs);
 }
 
 /** Request headers Cloudflare's edge sets or overwrites on a request from
@@ -773,6 +800,35 @@ export function ownHostRequest(request: Request, hops: number, max: number): Req
  * subRequests limit.
  */
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
+  /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
+   *  null, or why not. Paid: nothing waits for D1, and the app's log says it
+   *  once at 80% and once at the limit. */
+  private async takeFetch(props: GatewayProps): Promise<string | null> {
+    const companyId = props.companyId;
+    if (!companyId) return "no company.";
+    const tier: Tier = props.tier === "paid" ? "paid" : "free";
+    const limit = APP_DAILY_FETCHES[tier];
+    const most = limit.toLocaleString("en-US");
+    const key = `app_fetch:${companyId}`;
+    const ok =
+      tier === "free"
+        ? await reserveDailyLimit(this.env.DB, key, limit)
+        : fetchCounter.take(this.env.DB, key, limit, (p) => this.ctx?.waitUntil?.(p), async (before, total) => {
+            const passed = (n: number) => before < n && total >= n;
+            const text = passed(limit)
+              ? `The company's apps sent ${most} requests out today, the daily limit: more get a 429 until midnight UTC. Is something looping?`
+              : passed(limit * 0.8)
+                ? `The company's apps sent 80% of today's ${most} outgoing requests: at the limit they get a 429 until midnight UTC. Is something looping?`
+                : null;
+            const sink = companySink(this.env);
+            if (!text || !props.app || !sink(companyId)) return;
+            const env: AppEnv = props.env === "production" ? "production" : "preview";
+            const lines: CapturedLog[] = [{ at: Date.now(), level: "warn", text, status: null }];
+            await sendReport(() => sink(companyId)!, { requests: 0, logs: [{ app: String(props.app), env, lines }], errors: [], hits: [], usage: [] });
+          });
+    return ok ? null : `the daily limit of ${most} outgoing requests is reached.`;
+  }
+
   async fetch(request: Request): Promise<Response> {
     const props = (this.ctx.props || {}) as GatewayProps;
     const host = (() => {
@@ -809,13 +865,8 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("email");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
       // Every call counts as one of the company's outgoing requests, refused or not
-      const mailTier: Tier = props.tier === "paid" ? "paid" : "free";
-      if (!(await reserveDailyLimit(this.env.DB, `app_fetch:${props.companyId}`, APP_DAILY_FETCHES[mailTier]))) {
-        return Response.json(
-          { statusCode: 429, name: "daily_quota_exceeded", message: `The daily limit of ${APP_DAILY_FETCHES[mailTier].toLocaleString("en-US")} outgoing requests is reached.` },
-          { status: 429 }
-        );
-      }
+      const full = await this.takeFetch(props);
+      if (full) return Response.json({ statusCode: 429, name: "daily_quota_exceeded", message: full[0].toUpperCase() + full.slice(1) }, { status: 429 });
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
     // AI through OpenAI's and Anthropic's own addresses with our placeholder
@@ -868,10 +919,10 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("blocked");
       return new Response(`Blocked by OpenPolsia: ${blocked}.`, { status: 403 });
     }
-    const tier: Tier = props.tier === "paid" ? "paid" : "free";
-    if (!props.companyId || !(await reserveDailyLimit(this.env.DB, `app_fetch:${props.companyId}`, APP_DAILY_FETCHES[tier]))) {
+    const full = await this.takeFetch(props);
+    if (full || !props.companyId) {
       log("daily_limit");
-      return new Response(`Blocked by OpenPolsia: the daily limit of ${APP_DAILY_FETCHES[tier].toLocaleString("en-US")} outgoing requests is reached.`, { status: 429 });
+      return new Response(`Blocked by OpenPolsia: ${full}`, { status: 429 });
     }
     // Metered for the company's monthly budget (usage.ts), in batches to D1
     usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));

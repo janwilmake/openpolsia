@@ -393,8 +393,9 @@ await test("file operations: the overshoot is bounded (100 per request or object
   const day = FILE_DAILY_OPS.paid.write * USAGE_PRICES.r2_class_a + FILE_DAILY_OPS.paid.read * USAGE_PRICES.r2_class_a;
   assert.ok(day < 0.25, `at most $${day.toFixed(4)} a day`);
   assert.equal(FILE_OPS_PER_REQUEST, 100);
-  // Outgoing fetches: no fee per subrequest, about 1 ms of CPU each
-  assert.ok(APP_DAILY_FETCHES.paid * USAGE_PRICES.fetches < 0.01);
+  // Outgoing fetches: no fee per subrequest, about 1 ms of CPU each. A loop
+  // at the limit every day of a month stays a few dollars
+  assert.ok(APP_DAILY_FETCHES.paid * USAGE_PRICES.fetches <= 0.1 + 1e-9);
 });
 
 await test("mirrorUsage: the DO's numbers written as they are (a repeat writes the same), files' size as storage, the month's cost and budget", async () => {
@@ -641,10 +642,10 @@ await test("the budget's email: no \"plan\"; the account's free $2 for all compa
   for (const t of texts) assert.doesNotMatch(Object.values(t).join(" "), /\bplan\b|undefined|NaN/i);
 });
 
-await test("limits by plan: paid companies have no daily visit cap, 100,000 fetches a day, 1 s CPU and 1,000 fetches per request, 10 MB per app; free ones keep theirs", async () => {
+await test("limits by plan: paid companies have no daily visit cap, 5,000,000 fetches a day, 1 s CPU and 1,000 fetches per request, 10 MB per app; free ones keep theirs", async () => {
   assert.equal(APP_DAILY_REQUESTS.paid, Number.POSITIVE_INFINITY);
   assert.equal(APP_DAILY_REQUESTS.free, 2_000);
-  assert.equal(APP_DAILY_FETCHES.paid, 100_000);
+  assert.equal(APP_DAILY_FETCHES.paid, 5_000_000);
   assert.equal(APP_DAILY_FETCHES.free, 200);
   assert.deepEqual({ ...APP_LIMITS }, { cpuMs: 1_000, subRequests: 1_000 });
   assert.equal(MAX_APP_BYTES, 2 * 1024 * 1024);
