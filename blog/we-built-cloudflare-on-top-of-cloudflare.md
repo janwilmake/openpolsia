@@ -78,7 +78,11 @@ I feared the worst: that this was a limit of facets, of all this new technology,
 
 It turned out to be two things.
 
-**One database that everyone shared.** Almost everything is separate per company, except one database for accounts, domains and the list of files. Moving one busy site in meant copying about 110 files a second, and we kept adding up every file a company has. The database gave up, and visitors of other companies' sites got errors. Now those totals are kept, not counted, and each company's copying is paced.
+**One database that everyone shared.** Almost everything is separate per company, except one database for accounts, domains and the list of files.
+
+In my first version, every visit to every app asked that database first: whose app is this? It's the easy way to build it, and it's a trap. Every app is then as slow as that one database, and they all go down together. Now a server remembers the answer for ten seconds, and keeps using it when the database is in trouble. It should leave the visit altogether, and it will.
+
+Then I moved one busy site in. That meant copying about 110 files a second, while we kept adding up every file a company has. The database gave up, and visitors of other companies' sites got errors. Now those totals are kept, not counted, and each company's copying is paced.
 
 Bots cost us too. Every visit wrote about 13 rows in its company's own database. For a busy company it's now less than one.
 
@@ -140,7 +144,7 @@ The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 <li><strong>Give every wait an end and a fallback.</strong> A slightly old answer now beats a fresh one in two seconds.</li>
 <li><strong>Never share a promise between requests without <code>waitUntil</code>.</strong> It dies with the request that started it.</li>
 <li><strong>Say where an object should live.</strong> The first call decides, and it never moves.</li>
-<li><strong>Find the one thing everyone shares.</strong> That's where one busy app hurts all the others.</li>
+<li><strong>Keep the database everyone shares out of the visit.</strong> That's where one busy app hurts all the others.</li>
 </ol>
 
 ## Good ideas should thrive

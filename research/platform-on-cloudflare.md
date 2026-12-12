@@ -219,6 +219,8 @@ Cloudflare provides the network and the storage. We try not to be the weak link.
 - **Clean limits.** A full database refuses writes. A spent budget stops growth and never deletes anything.
 - **Watched.** A public [status page](https://firmkit.ai/status) checks sites, apps, MCP, database and files at most once a minute.
 
+**The trap at the start.** In the first version every visit to every app read the shared D1 to find out whose app a hostname is. Since 1 December a server remembers that for ten seconds, and uses the last answer while D1 is in trouble. The next step is a copy near the visitor, so no visit waits for D1.
+
 **What broke.** On 11 December one company's large file copy, plus sums over every file once a minute, overloaded the D1 database that all companies share. Visitors of unrelated sites got errors. Now totals are kept instead of summed, one company's writes are paced, and a short database error is survived.
 
 **The sneakiest bug.** We load an app's code once and share that load with everyone who asks meanwhile. When the visitor who started it leaves, Cloudflare ends their request, and the load never finishes: no error, no `finally`. Every later visitor on that server got a 503. A shared load now gets a `waitUntil`, and the next visitor can take it over ([one-at-a-time.ts](https://github.com/janwilmake/openpolsia/blob/main/src/platform/one-at-a-time.ts)).
