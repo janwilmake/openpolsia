@@ -113,11 +113,12 @@ import { billingState } from "../payments/billing-cycle";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
 import { z } from "zod/v4";
-import type { Env } from "../../platform/types";
+import { escapeHtml, type Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
+import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
@@ -400,6 +401,12 @@ const KEEP_PRODUCTION_VERSIONS = 10;
  *  (fetchCounter): passed by at most about 1,000 per isolate, plus what
  *  leaves while D1 answers. */
 export const APP_DAILY_FETCHES = { free: 200, paid: 5_000_000 } as const;
+/** A paid company past this many on one day: the operator gets an alert. */
+export const APP_FETCHES_ALERT = 1_000_000;
+/** Calls to the email API per paid company per day, refused ones too, next
+ *  to their place among the outgoing fetches: each reaches the company DO
+ *  and D1, which isn't metered. Free: the 200 above hold them. */
+export const APP_DAILY_MAIL_CALLS = 100_000;
 /** This isolate's count of paid companies' outgoing fetches. */
 export const fetchCounter = new DailyCounter();
 
@@ -735,7 +742,10 @@ export async function servedHere(db: D1Database, host: string): Promise<boolean>
   const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), SERVED_HERE.waitMs)));
   const answer = await Promise.race([asked, late]);
   clearTimeout(timer);
-  return answer ?? keep(known?.live ?? false, SERVED_HERE.retryMs);
+  if (answer !== null) return answer;
+  // What another request heard meanwhile stays
+  const now = servedHosts.get(h);
+  return now && now !== known ? now.live : keep(known?.live ?? false, SERVED_HERE.retryMs);
 }
 
 /** Request headers Cloudflare's edge sets or overwrites on a request from
@@ -802,7 +812,8 @@ export function ownHostRequest(request: Request, hops: number, max: number): Req
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
   /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
    *  null, or why not. Paid: nothing waits for D1, and the app's log says it
-   *  once at 80% and once at the limit. */
+   *  once at 80% and once at the limit. The operator hears of a flood
+   *  (APP_FETCHES_ALERT), once a day: one batch passes it. */
   private async takeFetch(props: GatewayProps): Promise<string | null> {
     const companyId = props.companyId;
     if (!companyId) return "no company.";
@@ -820,6 +831,14 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
               : passed(limit * 0.8)
                 ? `The company's apps sent 80% of today's ${most} outgoing requests: at the limit they get a 429 until midnight UTC. Is something looping?`
                 : null;
+            if (passed(APP_FETCHES_ALERT))
+              await alertOwner(
+                this.env,
+                `app_fetch_flood:${companyId}`,
+                `Outgoing requests: a company passed ${APP_FETCHES_ALERT.toLocaleString("en-US")} today`,
+                `<p>Company ${escapeHtml(companyId)} (last from its app ${escapeHtml(String(props.app || "?"))}): ${total.toLocaleString("en-US")} outgoing requests today (UTC). At ${most} they are refused until midnight UTC.</p>`,
+                0
+              );
             const sink = companySink(this.env);
             if (!text || !props.app || !sink(companyId)) return;
             const env: AppEnv = props.env === "production" ? "production" : "preview";
@@ -865,7 +884,9 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("email");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
       // Every call counts as one of the company's outgoing requests, refused or not
-      const full = await this.takeFetch(props);
+      let full = await this.takeFetch(props);
+      if (!full && props.tier === "paid" && !fetchCounter.take(this.env.DB, `app_mail_call:${props.companyId}`, APP_DAILY_MAIL_CALLS, (p) => this.ctx?.waitUntil?.(p)))
+        full = `the daily limit of ${APP_DAILY_MAIL_CALLS.toLocaleString("en-US")} calls to the email API is reached.`;
       if (full) return Response.json({ statusCode: 429, name: "daily_quota_exceeded", message: full[0].toUpperCase() + full.slice(1) }, { status: 429 });
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
