@@ -40,6 +40,7 @@
 // webhook (wallet-stripe.ts), keyed by the PaymentIntent; refunds and
 // disputes of them debit it (it may go below zero: then no company draws,
 // and the ones that hold stop at what they used).
+import { isDbTrouble } from "../../platform/db-retry";
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
 import { dayOf, includedForPrice, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
 import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, monthBounds } from "../../platform/pricing";
@@ -76,6 +77,10 @@ export const WALLET = {
    *  again this long after a draw found nothing */
   checkMs: 10 * 60_000,
   retryMs: 60_000,
+  /** While D1 can't be asked for a draw the apps run on, at most this long
+   *  and at most this much (USD) past the budget (apps.ts usageStatus) */
+  undecidedMs: 3600_000,
+  undecidedUsd: 10,
   /** A recharge in flight longer than this is given up (its webhook lost) */
   inflightStaleMs: 24 * 3600_000
 } as const;
@@ -698,7 +703,7 @@ export interface CompanyWalletDeps {
  */
 export class CompanyWallet {
   private checked = 0;
-  /** When a draw last couldn't reach D1 (0: the last one had an answer) */
+  /** When D1 last had trouble with a draw (0: the last one had an answer) */
   private failedAt = 0;
   constructor(private d: CompanyWalletDeps) {}
 
@@ -706,6 +711,13 @@ export class CompanyWallet {
    *  wallet can pay isn't known, so it must not stop the apps. */
   unsure(now = Date.now()): boolean {
     return now - this.failedAt < WALLET.retryMs;
+  }
+
+  /** The last draw failed, and not because D1 had trouble (a constraint, a
+   *  bug): nothing was granted, so the apps stop as with an empty wallet,
+   *  but for another reason. Tried again after WALLET.retryMs. */
+  broken(): boolean {
+    return this.d.usage.walletValue("broken") === "1";
   }
 
   /** The wallet's part of the budget now (no D1). */
@@ -775,8 +787,8 @@ export class CompanyWallet {
   }
 
   /** Draw a hold: enough to get WALLET.chunk above the cost, within the
-   *  cap. True when the limit grew. A draw that couldn't reach D1 isn't an
-   *  empty wallet (unsure). */
+   *  cap. True when the limit grew. Only D1 in trouble leaves it open
+   *  whether the wallet can pay (unsure); any other failure is a no. */
   async draw(st: UsageStatus, now = Date.now()): Promise<boolean> {
     const w = st.wallet;
     const db = this.d.db();
@@ -791,6 +803,7 @@ export class CompanyWallet {
       }
       const out = await drawHold(db, await this.d.companyId(), st.month, microsOf(want), now, this.d.v3?.() ?? false);
       this.failedAt = 0;
+      if (this.broken()) this.d.usage.setWalletValue("broken", null);
       this.store(st.month, { held: out.held, ...("available" in out ? { available: out.available } : {}) });
       if ("error" in out) {
         this.d.usage.setWalletValue("empty_at", String(now));
@@ -802,7 +815,11 @@ export class CompanyWallet {
       return true;
     } catch (e) {
       console.error("wallet: draw failed", String(e).slice(0, 200));
-      this.failedAt = now;
+      if (isDbTrouble(e)) this.failedAt = now;
+      else {
+        this.d.usage.setWalletValue("broken", "1");
+        this.d.usage.setWalletValue("empty_at", String(now));
+      }
       return false;
     }
   }

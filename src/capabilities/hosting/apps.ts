@@ -107,6 +107,7 @@
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
+import { isDbTrouble } from "../../platform/db-retry";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -411,7 +412,8 @@ const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
   included: "the included amount is used",
   paused: "the included amount is used, and wallet spending is paused (OpenPolsia's check against Cloudflare's numbers isn't running)",
   empty: "the included amount is used and the founder's wallet is empty",
-  cap: "the included amount and this company's monthly wallet cap are used"
+  cap: "the included amount and this company's monthly wallet cap are used",
+  unchecked: "the included amount is used and the founder's wallet couldn't be charged: a fault of the platform, its team was told"
 };
 /** Objects of a company busy at once (a request, call or alarm in the
  *  last few seconds), counted here outside the sandbox: past it, a new
@@ -1648,6 +1650,10 @@ export interface AppsHostOptions {
    *  ("warn"), the first time this month, or reached, the first time this
    *  month for each reason (status.stop): tell the owner (email, card). */
   onBudget?: (kind: "warn" | "reached", status: UsageStatus) => void;
+  /** The apps stopped because the allowance or the wallet couldn't be
+   *  charged (stop "unchecked"), the first time this month: tell the admins.
+   *  dbTrouble: D1 gave no answer for too long; else a draw that fails. */
+  onUnchecked?: (status: UsageStatus, dbTrouble: boolean) => void;
   /** The wallet (wallet.ts): after a draw, the owner's side (auto-recharge,
    *  the wallet-low email), in the background */
   onWalletDraw?: (userId: string, empty: boolean) => void;
@@ -1982,7 +1988,10 @@ export class CompanyApps {
    *  code within seconds; the first warning and the first stop of a month
    *  go to the owner (onBudget), and the stop closes the objects' sockets.
    *  Only what D1 really said counts: while a read it depends on failed
-   *  (`unsure`), nothing is stopped, lifted, mailed or written. */
+   *  (`unsure`), nothing is stopped, lifted, mailed or written. That has a
+   *  ceiling (pastUndecided): then the apps stop after all, and the admins
+   *  hear it. A draw that failed for any other reason than D1's trouble
+   *  isn't undecided: no money was granted, the apps stop at once. */
   async usageStatus(fresh: boolean | "report" = false): Promise<UsageStatus> {
     const tier = await this.tier();
     const now = Date.now();
@@ -2015,11 +2024,16 @@ export class CompanyApps {
       if (this.wallet.wants(status, now) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
     }
     const unsure = this.unsureBudget(tier, status, now);
-    if (unsure) {
+    const ceiling = unsure && this.pastUndecided(tier, status, now);
+    if (ceiling) {
+      status = { ...status, warn: false, reached: true, stop: "unchecked", ...(this.accountUnknown(tier) ? { unsure: true as const } : {}) };
+    } else if (unsure) {
       const s = this.usage.stopState();
       const reached = s.reached && s.month === month;
       status = { ...status, warn: false, reached, stop: reached ? (status.stop ?? "included") : null, unsure: true };
     } else {
+      if (this.usage.storageValue("undecided")) this.usage.setStorageValue("undecided", "");
+      if ((status.stop === "empty" && this.wallet.broken()) || (status.stop && status.stop !== "cap" && this.allowanceBroken)) status = { ...status, stop: "unchecked" };
       if (walletOn) this.wallet.noteIncluded(month, status.included);
       // Storage that the budget can't pay to the month's end doesn't grow
       await this.guardStorage(tier, status, now, raise);
@@ -2033,25 +2047,47 @@ export class CompanyApps {
       // stop once per reason: the included amount, wallet paused, empty,
       // cap)
       if (this.usage.noteReached(status.month, status.reached)) this.stopObjects(true);
+      if (status.stop === "unchecked" && this.usage.claimAlert(status.month, "unchecked:admins")) this.o.onUnchecked?.(status, ceiling);
       if (status.warn && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
-      if (status.reached && this.usage.claimAlert(status.month, status.stop === "included" || !status.stop ? "reached" : `reached:${status.stop}`)) this.o.onBudget?.("reached", status);
+      if (status.reached && !unsure && this.usage.claimAlert(status.month, status.stop === "included" || !status.stop ? "reached" : `reached:${status.stop}`)) this.o.onBudget?.("reached", status);
     } catch (e) {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
     }
     return status;
   }
 
+  /** The owner's account was never read: not what it includes, nor
+   *  whether it is paid. */
+  private accountUnknown(tier: Tier): boolean {
+    return this.paidCache?.known === false || (tier === "paid" && !!this.o.planIncluded && !this.planFact.known) || (!!this.o.allowanceMode && !this.modeFact.known);
+  }
+
   /** Whether the budget can't be decided now: the owner's account was never
-   *  read, or the allowance or the wallet couldn't be asked for more. What
-   *  is used meanwhile counts: the first draw that works covers it. */
+   *  read, or D1 had trouble when the allowance or the wallet was asked for
+   *  more. What is used meanwhile counts: the first draw that works covers
+   *  it. */
   private unsureBudget(tier: Tier, st: UsageStatus, now: number): boolean {
-    if (this.paidCache?.known === false) return true;
-    if (tier === "paid" && this.o.planIncluded && !this.planFact.known) return true;
-    if (this.o.allowanceMode && !this.modeFact.known) return true;
+    if (this.accountUnknown(tier)) return true;
     if (!st.reached) return false;
     const allowanceFailed = this.usage.allowanceMode && now - this.allowanceFailedAt < WALLET.retryMs;
     const reconcileUnknown = st.stop === "paused" && this.reconciled.failed && !this.reconciled.at;
     return allowanceFailed || reconcileUnknown || (!!st.wallet?.allowed && !st.wallet.frozen && !st.wallet.empty && this.wallet.unsure(now));
+  }
+
+  /** Undecided over its budget for too long (WALLET.undecidedMs), or too far
+   *  over it (undecidedUsd; not while the budget itself may be a wrong
+   *  default). Counted from the first time, also across restarts, until
+   *  something is decided. Apps that were stopped already stay so. */
+  private pastUndecided(tier: Tier, st: UsageStatus, now: number): boolean {
+    const [month, at] = this.usage.storageValue("undecided").split("|");
+    let since = month === st.month ? Number(at) : 0;
+    if (!since) {
+      const s = this.usage.stopState();
+      if (!st.reached || (s.reached && s.month === st.month)) return false;
+      since = now;
+      this.usage.setStorageValue("undecided", `${st.month}|${now}`);
+    }
+    return st.reached && (now - since >= WALLET.undecidedMs || (!this.accountUnknown(tier) && st.cost - st.cap >= WALLET.undecidedUsd));
   }
 
   /** The mark-up on what calls running now may still cost, at most. */
@@ -2979,7 +3015,10 @@ export class CompanyApps {
     }
   }
 
+  /** When D1 last had trouble with such a draw; and whether the last one
+   *  failed for another reason (no money granted, not undecided) */
   private allowanceFailedAt = 0;
+  private allowanceBroken = false;
   /** Draw from the account's allowance (wallet.ts drawAllowance) when this
    *  month's cost nears what the company drew: true when it drew. Once the
    *  allowance is used up, no more tries this month. */
@@ -2990,6 +3029,7 @@ export class CompanyApps {
     try {
       const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - st.included) * 1e6) + ALLOWANCE.chunk);
       const drew = await drawAllowance(db, await this.o.companyId(), month, want, now);
+      this.allowanceBroken = false;
       if (drew > 0) {
         this.usage.addAllowance(month, drew / 1e6);
         return true;
@@ -2997,7 +3037,8 @@ export class CompanyApps {
       this.usage.noteAllowanceEmpty(month);
     } catch (e) {
       console.error("apps: allowance not drawn", String(e).slice(0, 200));
-      this.allowanceFailedAt = now;
+      if (isDbTrouble(e)) this.allowanceFailedAt = now;
+      else this.allowanceBroken = true;
     }
     return false;
   }

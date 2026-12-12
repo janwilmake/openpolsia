@@ -326,8 +326,9 @@ export interface WalletLimit {
 
 /** Why the apps stopped: the included amount with no wallet behind it (the
  *  free plan), wallet spending paused (reconciliation doesn't run), the
- *  wallet empty, or the company's wallet cap reached. */
-export type BudgetStop = "included" | "paused" | "empty" | "cap";
+ *  wallet empty, the company's wallet cap reached, or the wallet couldn't
+ *  be charged: our fault, the admins are told (apps.ts usageStatus). */
+export type BudgetStop = "included" | "paused" | "empty" | "cap" | "unchecked";
 
 /** The metrics Cloudflare measures per AppHost (usage-reconcile.ts): its
  *  numbers replace ours for the days it has complete. */
@@ -450,7 +451,8 @@ export interface UsageStatus {
   /** Why it is reached (null while it isn't) */
   stop: BudgetStop | null;
   /** D1 couldn't be asked, so nothing was decided: "reached" is what it
-   *  was before, no warning (apps.ts usageStatus) */
+   *  was before (or the ceiling on that, stop "unchecked"), no warning
+   *  (apps.ts usageStatus) */
   unsure?: true;
   /** The included amount is this company's part of the account's free
    *  allowance (allowanceMode), not an amount of its own */
