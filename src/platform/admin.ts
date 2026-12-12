@@ -44,6 +44,7 @@ import { sendPlatformEmail } from "../capabilities/email/mail";
 import { BRANDS } from "./brand";
 import { adminWriteRefusal } from "./admin-guard";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
+import { newCompanyObject } from "./company-place";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { RUNTIMES, runtimeOrder } from "../capabilities/hosting/runtimes/index";
@@ -792,7 +793,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       ).bind(id, EVAL_USER_IDS[tier], name, slug, description || null, description || null, now, tier === "paid" ? 1 : null, tier === "paid" ? now : null),
       env.DB.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES (?, ?, ?)`).bind(id, tier, now)
     ]);
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id));
+    // (no hint: the eval users have no country)
+    const stub = newCompanyObject(env, id);
     let failure = "";
     try {
       const res = await stub.fetch(

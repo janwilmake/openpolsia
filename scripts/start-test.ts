@@ -15,7 +15,7 @@
 // the same keys; it runs without its tables. The dashboard's "Set up
 // routines": which app a connection is, its link, its message.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
@@ -25,6 +25,8 @@ import { donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
 import { startFunnelSection } from "../src/platform/pages/admin-metrics";
 import { pendingOnboarding } from "../src/platform/onboarding";
+import { createCompanyRecord } from "../src/platform/companies";
+import { placeOf } from "../src/platform/company-place";
 import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type Lang } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
 import { brandOfHost } from "../src/platform/brand";
@@ -107,9 +109,11 @@ const SECRET = "test-better-auth-secret-0123456789abcdef";
 const ORIGIN = "https://openpolsia.com";
 const FIRMKIT = "https://firmkit.ai";
 const inits: any[] = [];
+/** Every get() of a company's object: whose, and with which options */
+const gets: { id: string; opts: unknown }[] = [];
 const env: any = {
   DB,
-  COMPANY_DO: { idFromName: (id: string) => id, get: () => ({ fetch: async (r: Request) => (inits.push(await r.json()), new Response("ok")) }) },
+  COMPANY_DO: { idFromName: (id: string) => id, get: (id: string, opts?: unknown) => (gets.push({ id, opts }), { fetch: async (r: Request) => (inits.push(await r.json()), new Response("ok")) }) },
   BETTER_AUTH_URL: ORIGIN,
   BETTER_AUTH_SECRET: SECRET,
   GOOGLE_CLIENT_ID: "google-client",
@@ -909,6 +913,42 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   assert.deepEqual([built.total.firstCall, built.total.built, built.byAi[0].built], [1, 1, 1]);
   assert.deepEqual(BUILT_TOOLS.filter((t) => !TOOL_META[t] || TOOL_META[t].annotations.readOnlyHint), []);
   assert.ok(startFunnelSection(r).includes("<td>Claude</td><td>1</td>") && startFunnelSection(null).includes("0118"));
+});
+
+await test("a new company's object is asked for first with a hint near its founder; no country, no hint", async () => {
+  const b = new Browser();
+  await signIn(b, "near@example.com");
+  const user = { id: userId("near@example.com"), email: "near@example.com" };
+  const country = (c: string | null) => main.prepare(`UPDATE "user" SET country = ? WHERE id = ?`).run(c, user.id);
+  for (const [c, hint] of [["NL", "weur"], ["DE", "weur"], ["PL", "eeur"], ["ZA", "afr"], ["AE", "me"], ["US", null], ["CA", null], ["IN", null], ["AU", null], ["BR", null], ["ZZ", null], [null, null]] as const) {
+    country(c);
+    gets.length = 0;
+    const made = await createCompanyRecord(env, user, "describe", "Kites", undefined);
+    assert.deepEqual(gets, [{ id: made.id, opts: hint ? { locationHint: hint } : undefined }], String(c));
+  }
+  // Through /start, as a founder who has a company already
+  country("NL");
+  gets.length = 0;
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Kites for children" });
+  const id = flowOf("near@example.com").company_id;
+  assert.deepEqual(gets.filter((g) => g.id === id)[0], { id, opts: { locationHint: "weur" } });
+  // The country can't be read: made as before, without a hint
+  gets.length = 0;
+  const noUsers = { ...env, DB: { ...DB, prepare: (sql: string) => { if (/^SELECT country/.test(sql)) throw new Error("D1 down"); return DB.prepare(sql); } } };
+  const made = await createCompanyRecord(noUsers, user, "describe", "Kites", undefined);
+  assert.deepEqual(gets, [{ id: made.id, opts: undefined }]);
+});
+
+await test("countries are in one place only; only company-place.ts gives a hint, and every new company row goes through it", () => {
+  const codes = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].flatMap((x) => [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((y) => x + y));
+  const list = [...readFileSync(join(ROOT, "src/platform/company-place.ts"), "utf8").matchAll(/: "([A-Z]{2}(?: [A-Z]{2})*)"/g)].flatMap((m) => m[1].split(" "));
+  assert.equal(new Set(list).size, list.length, "no country twice");
+  assert.deepEqual(codes.filter((c) => placeOf(c)).sort(), [...list].sort());
+  const src = readdirSync(join(ROOT, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts")).map((f) => ({ f, s: readFileSync(join(ROOT, "src", f), "utf8") }));
+  assert.deepEqual(src.filter(({ s }) => /COMPANY_DO[!?]?\.get\([^\n]*locationHint/.test(s)).map(({ f }) => f), ["platform/company-place.ts"]);
+  const inserts = src.filter(({ s }) => /INSERT INTO "company"/.test(s));
+  assert.deepEqual(inserts.map(({ f }) => f).sort(), ["platform/admin.ts", "platform/companies.ts"]);
+  for (const { f, s } of inserts) assert.match(s.slice(s.indexOf('INSERT INTO "company"')).match(/newCompanyObject\(|COMPANY_DO\.get\(/)![0], /newCompanyObject/, f);
 });
 
 await test("without its tables (the migration not applied yet) the flow still runs", async () => {

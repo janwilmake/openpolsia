@@ -260,6 +260,7 @@ main.exec(`
 `);
 // The brand of users and companies (Firmkit next to OpenPolsia)
 main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0068_user_country.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 // The trial funnel (paywall.ts): trial_ends_at and funnel_event (the
 // migration's backfill INSERT reads revenue_event, not made here)
@@ -419,9 +420,11 @@ function founderDeps(id: string, company: { id: string; slug: string; name: stri
     actions: () => ({ ...d.apps!.cardActions(), ...stripeCardActions({ env: d.env, sql: d.sql, companyId: async () => company.id, stripe: (d.apps as any).stripe }) }),
   };
 }
+/** Every get() of a company's object: whose, and with which options */
+const doGets: { id: string; opts: unknown }[] = [];
 const COMPANY_DO = {
   idFromName: (n: string) => n,
-  get: (id: string) => ({
+  get: (id: string, opts?: unknown) => (doGets.push({ id, opts }), {
     // As company-do.ts mcpDeps: the own domains and the brand loaded first
     mcpTools: async (caller: McpCaller) => {
       doCalls.push({ company: id, caller });
@@ -3238,7 +3241,14 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   }
   assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'u4'`)[0].n, 0, "nothing made");
   const fetches = doFetches.length;
+  // The founder's country, not the AI's server: the first get() has the hint
+  main.prepare(`UPDATE "user" SET country = 'NL' WHERE id = 'u4'`).run();
+  const before = doGets.length;
   const r = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "Dog walking in Utrecht" });
+  await sessionTool(g.access_token, s, "whoami", {});
+  const got = doGets.slice(before).filter((x) => x.id === r.json.company.id);
+  assert.deepEqual(got[0].opts, { locationHint: "weur" });
+  assert.ok(got.length > 1 && got.slice(1).every((x) => x.opts === undefined), "a get() after the first has none");
   assert.equal(r.isError, false, JSON.stringify(r.json));
   made = r.json.company;
   assert.equal(made.name, "Dog walking in Utrecht");
