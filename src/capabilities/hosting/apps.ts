@@ -7313,7 +7313,7 @@ export class CompanyApps {
         const bytes = res.headers.has(DB_BYTES_HEADER) && Number.isFinite(b) && b >= 0 ? b : null;
         // Its real size, recorded at once (the next objects' room counts it)
         if (bytes !== null) this.noteObjectSize(a.name, env, cls, target, bytes);
-        if (!j || j.ok !== true) return { error: j?.error ? String(j.error).replace(/^NO_MOVE: /, "").slice(0, 400) : `HTTP ${res.status} ${text.slice(0, 200)}`, ...(j?.kept ? { kept: true } : {}) };
+        if (!j || j.ok !== true) return { error: j?.error ? String(j.error).replace(/^NO_MOVE: /, "").slice(0, 400) : `HTTP ${res.status} ${text.slice(0, 200)}`, ...(j?.kept ? { kept: true } : {}), ...(j?.written ? { written: Number(j.written) } : {}) };
         return { answer: j, bytes };
       },
       done: async (target, alarm) => {
