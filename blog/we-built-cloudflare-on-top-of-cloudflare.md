@@ -3,16 +3,31 @@ title: We built Cloudflare on top of Cloudflare
 date: 2026-12-12
 author: Jan Wilmake
 author_url: https://x.com/janwilmake
-summary: I was tired of spending an hour on setup for a ten-minute idea. So we run other people's Workers inside one Worker. It was as fast as the real thing, until my own game felt slow.
+summary: A ten-minute idea shouldn't need an hour of setup. So we run other people's Workers inside one Worker. It was as fast as the real thing, until my own game felt slow.
 ---
 
-When I have an idea, I spend ten minutes prompting an AI. Then I spend an hour setting up the tools: a domain, hosting, a database, email, payments. Each one wants a login and an API key, and AI isn't great at either.
+A friend of mine has noisy neighbours. It got so bad that they're thinking about moving. The hard part is proving it.
 
-That's just dumb. I run several companies, so I've paid that hour many times.
+So I had an idea: put an old phone by the wall and let it record only when it gets loud. Then help them take the proof to the right people.
 
-So I'm building Firmkit: one connector that lets your AI do all of it. No Cloudflare account, no keys, no setup. You say "start a company for my idea", and minutes later it has a website, a database, email and payments.
+With AI, I can build that in minutes. But to get it into my friend's hands I also need a domain, email and payments. Each one wants a login and an API key, and AI isn't great at either. So ten minutes of prompting becomes an hour of setup, and I've paid that hour for several companies.
 
-Under the hood, that means running other people's Cloudflare Workers inside one Cloudflare Worker. It looked as fast as the real thing. Then my own game felt slow.
+That's just dumb. It's usually where a quick idea ends.
+
+This one didn't. [Thin Walls Club](https://thinwallsclub.com), on the morning of 11 December:
+
+| | |
+|---|---|
+| 9:10 | The first version of the recorder is written |
+| 9:14 | It's online |
+| 9:22 | It has its own domain |
+| 9:24 | Email is set up |
+| 9:37 | It can take payments, through a Stripe account I already had |
+| 9:45 | There's a Dutch page too |
+
+My AI did that through Firmkit, the thing I'm building: one connector, no Cloudflare account, no keys. I paid for the domain. That was my part.
+
+Under the hood, it means running other people's Cloudflare Workers inside one Cloudflare Worker. It looked as fast as the real thing. Then my own game felt slow.
 
 ## Isn't this just a wrapper?
 
@@ -46,24 +61,24 @@ Apps expect more than a database. They want KV, queues and scheduled jobs. We ke
 
 So most existing Worker repos deploy as they are.
 
-## I was proud of this table
+## As fast as the real thing
 
 | 50 requests at once | Requests a second | Median |
 |---|--:|--:|
 | Plain Cloudflare Worker | 2,013 | 23.3 ms |
 | App on Firmkit | 1,939 | 24.4 ms |
 
-One millisecond. Done, I thought.
+One millisecond. It looked done.
 
 ## Then my game felt slow
 
-I opened a game I run on Firmkit, and it just felt slow. Not always. But often enough.
+Then I used a game I run on Firmkit, and it just felt slow.
 
 I feared the worst: that this was a limit of facets, of all this new technology, and that the whole thing would be a flop.
 
 So we measured like a visitor, not like a benchmark. Ten loads on one connection: **1.98 seconds for the first, 0.10 to 0.14 for the rest.**
 
-My proud table had only measured the rest.
+Our table had only measured the rest.
 
 In one morning of real use, 12 of 82 pages took over a second. Those 12 were **62% of all the waiting**.
 
@@ -125,4 +140,4 @@ The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 
 I had 622 Workers on my own Cloudflare account. I'm moving the ones worth keeping to Firmkit, so every slow page annoys me first.
 
-It's all [open source](https://github.com/janwilmake/openpolsia), and the [long version](https://github.com/janwilmake/openpolsia/blob/main/research/platform-on-cloudflare.md) has queues, domains, billing and every number. Or give [Firmkit](https://firmkit.ai) to your AI and tell it your idea. That should be the ten minutes, without the hour.
+It's all [open source](https://github.com/janwilmake/openpolsia), and the [long version](https://github.com/janwilmake/openpolsia/blob/main/research/platform-on-cloudflare.md) has queues, domains, billing and every number. Or give [Firmkit](https://firmkit.ai) to your AI and tell it your idea. Mine took 35 minutes, domain included.
