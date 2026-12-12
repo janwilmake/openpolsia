@@ -114,6 +114,7 @@
       return;
     }
     if (m.method === "ui/notifications/tool-result") gotResult(m.params);
+    else if (m.method === "ui/notifications/tool-input") { var a = m.params && m.params.arguments; if (!companyRef && a && typeof a.company === "string") companyRef = a.company; }
     else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
     else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
   });
@@ -142,9 +143,12 @@
       if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
     });
   }
-  // The company the result was for (its _meta): every call of the view
-  // names it, so a chat that works on another company never moves it
+  // The company the result was for (its _meta), or that the agent's call
+  // named: every call of the view names it
   var companyRef = null;
+  // A call that named no company where it must (mcp-account.ts chooseCompany)
+  var ASK_ONE = "You have more than one company: ask for one by name.";
+  function namesNone(text) { try { return Array.isArray(JSON.parse(text).companies); } catch (e) { return false; } }
   function callTool(name, args) {
     var a = Object.assign({}, args || {});
     if (companyRef && a.company == null) a.company = companyRef;
@@ -153,6 +157,7 @@
       if (r && r.isError) {
         var msg = text;
         try { msg = JSON.parse(text).error || text; } catch (e) {}
+        if (namesNone(text)) msg = ASK_ONE;
         throw { message: msg };
       }
       return r || {};
@@ -183,6 +188,7 @@
   function gotResult(r) {
     var s = r && r.structuredContent;
     keepStored(r);
+    if (r && r.isError && namesNone(r.content && r.content[0] && r.content[0].text)) { error = ASK_ONE; cards = []; render(); return; }
     if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; posted = null; render(); }
     else load();
   }
@@ -347,9 +353,9 @@
     if (posted) return drawPosted(main);
     if (!c) {
       var empty = el("div", "empty");
-      empty.appendChild(el("div", "big", cards ? "Nothing waits for you." : "Loading…"));
+      empty.appendChild(el("div", "big", error === ASK_ONE ? error : cards ? "Nothing waits for you." : "Loading…"));
       if (done.length) empty.appendChild(el("div", "small", done.length + " decided just now."));
-      if (error) empty.appendChild(el("div", "err", error));
+      if (error && error !== ASK_ONE) empty.appendChild(el("div", "err", error));
       if (note) empty.appendChild(noteNode());
       main.appendChild(empty);
       return;

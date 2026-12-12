@@ -1,6 +1,6 @@
 // The drop zone: uploads from claude.ai chat (web, desktop, mobile), where
 // Claude has no shell to curl a folder to uploadLink. uploadFiles {folder,
-// replace?} shows a view in the chat (ui://openpolsia/upload-2.html, MCP Apps,
+// replace?} shows a view in the chat (ui://openpolsia/upload-3.html, MCP Apps,
 // mcp-apps.ts and mcp-apps/upload.html) where the founder picks or drops
 // files or a whole folder; they land in the company's documents exactly as
 // an uploadLink upload's (receiveUpload in mcp-upload.ts: documents, or
@@ -45,7 +45,7 @@ import type { Env } from "../platform/types";
 export const UPLOAD_FILES_PATH = "/mcp/upload-files";
 export const UPLOAD_FILES_TTL_MS = 60 * 60_000;
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
-export const UPLOAD_URI = "ui://openpolsia/upload-2.html";
+export const UPLOAD_URI = "ui://openpolsia/upload-3.html";
 /** The result's _meta key with what the view needs to upload (not for the model) */
 export const UPLOAD_META = "com.openpolsia/upload";
 const MB = 1024 * 1024;

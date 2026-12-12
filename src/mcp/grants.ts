@@ -10,7 +10,7 @@ export const MCP_SCOPE = "full";
 export interface Grant {
   id: string;
   user_id: string;
-  /** The connection's company (requests without a session, every chat on it), or null.
+  /** The connection's company (requests without a session, while the founder has one), or null.
    *  Not checked here: mcp-account.ts checks the owner on every request. */
   company_id: string | null;
   client_id: string;

@@ -37,7 +37,7 @@
 //   One number, its parts in the title.
 // - MCP calls (anyone in the company): how busy the founder's AI is, per
 //   UTC day for the last MCP_DAYS days ending today, from mcp_call (every
-//   tools/call, logged with the company it named, else the connection's;
+//   tools/call, logged with the company it worked on;
 //   kept 30 days, mcp.ts; index mcp_call_company, migration 0113). Failed
 //   calls count; a link's use logged there (NOT_TOOL_CALLS: an upload, a
 //   pasted secret, a connected account) doesn't. Shown only when the days

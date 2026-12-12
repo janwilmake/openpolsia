@@ -67,7 +67,8 @@
       if (m.error) w.reject(m.error); else w.resolve(m.result);
       return;
     }
-    if (m.method === "ui/notifications/tool-result") { if (m.params && m.params.structuredContent) render(m.params.structuredContent); else load(); }
+    if (m.method === "ui/notifications/tool-result") { if (!got(m.params)) load(); }
+    else if (m.method === "ui/notifications/tool-input") { var a = m.params && m.params.arguments; if (!companyRef && a && typeof a.company === "string") companyRef = a.company; }
     else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
     else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
   });
@@ -93,8 +94,25 @@
     });
   }
   var shown = false;
+  // The company the agent's call named, or the one its answer was for
+  var companyRef = null;
+  function got(r) {
+    var co = r && r._meta && r._meta["com.openpolsia/company"];
+    if (typeof co === "string" && co) companyRef = co;
+    if (r && r.structuredContent) { render(r.structuredContent); return true; }
+    // A call that named no company where it must (mcp-account.ts chooseCompany)
+    try {
+      if (!Array.isArray(JSON.parse(r.content[0].text).companies)) return false;
+    } catch (e) { return false; }
+    shown = true;
+    var main = document.getElementById("main");
+    main.textContent = "";
+    main.appendChild(el("div", "sub", "You have more than one company: ask for one by name."));
+    sendSize();
+    return true;
+  }
   function load() {
-    request("tools/call", { name: "overview", arguments: {} }).then(function (r) { if (r && r.structuredContent) render(r.structuredContent); }).catch(function () {});
+    request("tools/call", { name: "overview", arguments: companyRef ? { company: companyRef } : {} }).then(got).catch(function () {});
   }
 
   function el(tag, cls, text) {

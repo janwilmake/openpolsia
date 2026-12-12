@@ -11,11 +11,11 @@
 // switchCompany and createCompany change only the calling session's company
 // (a new session starts on the latest used: the company just made or
 // chosen). A request without a session (protocol 2026-07-28 has none:
-// Claude Code, claude.ai) works on the connection's company
-// (mcp_grant.company_id), which every chat on the connection shares: a
-// switch or a new company in one chat never moves it (only switchCompany
-// with connectionDefault, a connection without a company, or a lost company
-// does); such a chat passes company to each call instead. Every company
+// Claude Code, claude.ai) works on the founder's only company; with more
+// than one, a call that names none is refused and lists them (companyChoices,
+// mcp.ts): one connection has many chats, so no company is assumed. The
+// connection's company (mcp_grant.company_id) is kept for a founder with one
+// company: it says when that one is gone (requestCompany). Every company
 // tool's answer names its company (mcp.ts: namedAnswer), so an agent sees a
 // mismatch. A session id is no credential: the bearer token
 // is checked first, and the session must belong to that grant. On every
@@ -184,6 +184,40 @@ export async function defaultCompany(db: D1Database, userId: string): Promise<Mc
   );
 }
 
+/** The companies the user is in (any role): their own first, latest used first */
+async function companiesOf(db: D1Database, userId: string): Promise<McpCompany[]> {
+  const order = `ORDER BY (c.user_id = ?1) DESC, COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC`;
+  const { results } = await withMembers(
+    () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<McpCompany>(),
+    () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<McpCompany>()
+  );
+  return results ?? [];
+}
+
+/** For a request without a session: the companies a call must choose from,
+ *  when the founder is in more than one; else null. A bound grant has one. */
+export async function companyChoices(db: D1Database, grant: Grant): Promise<McpCompany[] | null> {
+  if (isBoundGrant(grant)) return null;
+  const all = await companiesOf(db, grant.user_id);
+  return all.length > 1 ? all : null;
+}
+
+/** The companies a refusal lists; listCompanies has them all */
+const CHOICES_MAX = 20;
+/** The answer to a call that names no company where it must. The error is
+ *  one fixed text (mcp_call counts by it), so no names in it. lost: a change
+ *  while the connection's company is gone. */
+export function chooseCompany(choices: McpCompany[], lost = false): McpCallAnswer {
+  const more = choices.length - CHOICES_MAX;
+  return fail(
+    `Nothing was done: ${lost ? "the company this connection worked on is gone, and " : ""}this call names no company. The founder has more than one and this chat has no MCP session, so make the same call again with company (an id from companies), and pass it on every call. Use the one the founder or the task names; if none is named, ask.`,
+    {
+      companies: choices.slice(0, CHOICES_MAX).map((c) => ({ ...companyView(c), ...(c.role !== "owner" ? { role: c.role } : {}) })),
+      ...(more > 0 ? { more: `${more} more: listCompanies shows them all.` } : {})
+    }
+  );
+}
+
 /** SQL: the founder worked on this company now (at most once per gapMs). */
 export function companyUsedStatement(db: D1Database, companyId: string, gapMs = 0): D1PreparedStatement {
   const now = Date.now();
@@ -258,21 +292,21 @@ async function setSessionCompany(db: D1Database, sessionHash: string, companyId:
   await db.prepare(`UPDATE mcp_session SET company_id = ? WHERE id_hash = ?`).bind(companyId, sessionHash).run();
 }
 
-/** The connection's company: what requests without a session work on, in
- *  every chat on the connection (switchCompany with connectionDefault, the
- *  first company of a connection without one, or its company was lost). */
+/** The connection's company: what requests without a session work on while
+ *  the founder has one company (the first company of a connection without
+ *  one, or switchCompany with connectionDefault after it was lost). */
 async function setConnectionCompany(db: D1Database, grant: Grant, companyId: string | null): Promise<void> {
   await db.prepare(`UPDATE mcp_grant SET company_id = ? WHERE id = ?`).bind(companyId, grant.id).run();
   grant.company_id = companyId;
 }
 
-/** Without a session: calls without company stay on the connection's
- *  company (stays); this chat passes company for the one it asked for. */
-function sessionlessNote(c: Pick<McpCompany, "id" | "name">, stays: McpCompany, lost = false): string {
-  const now = lost
-    ? "The company this connection worked on is gone: changes without company are refused in every chat on it until switchCompany with connectionDefault: true"
-    : `Calls without company still work on "${stays.name}" (${stays.slug})`;
-  return `${now}: this chat has no MCP session (protocol 2026-07-28 has none), and every chat on this connection shares that company. Pass company "${c.id}" (its id, which stays when the slug changes) to every company tool call for "${c.name}".`;
+/** Without a session: how this chat works on c. Its founder has more
+ *  companies, or (lost) one, after the connection's was gone. */
+function sessionlessNote(c: Pick<McpCompany, "id" | "name">, lost = false): string {
+  const pass = `pass company "${c.id}" (its id, which stays when the slug changes) to every company tool call for "${c.name}"`;
+  return lost
+    ? `The company this connection worked on is gone: changes without company are refused in every chat on it until switchCompany with connectionDefault: true. Until then ${pass}.`
+    : `This chat has no MCP session, and the founder has more than one company, so every call names its company: ${pass}. A call without company is refused.`;
 }
 
 // ---------- Tools ----------
@@ -281,18 +315,18 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "listCompanies",
     description:
-      "The founder's companies: id, slug, name, which one this session works on (current) and under (the slug of the company the founder put it under: updateCompany parent). Also the plan: companies are free; the card gate (autoCharge) and the allowance.",
+      "The founder's companies: id, slug, name, which one this session works on (current; none in a chat without an MCP session when there are more) and under (the slug of the company the founder put it under: updateCompany parent). Also the plan: companies are free; the card gate (autoCharge) and the allowance.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
     name: "switchCompany",
     description:
-      "Work on another of the founder's companies from now on in this MCP session: every company tool after this acts on it; other chats keep theirs. company: its slug or id (listCompanies). A chat without a session (protocol 2026-07-28) keeps the connection's company for calls without company: pass company to each call instead. connectionDefault: true also makes it the connection's company, for every chat on it without a session: only when the founder asks for that.",
+      "Work on another of the founder's companies from now on in this MCP session: every company tool after this acts on it; other chats keep theirs. company: its slug or id (listCompanies). In a chat without a session (protocol 2026-07-28) it switches nothing: pass company to each call instead. connectionDefault does nothing while the founder has more than one company.",
     inputSchema: {
       type: "object",
       properties: {
         company: { type: "string", description: "Slug or id" },
-        connectionDefault: { type: "boolean", description: "Also the connection's company, for every chat on it (only when the founder asks)" }
+        connectionDefault: { type: "boolean", description: "Only when a refusal says so: the founder's one company is the connection's again, after its earlier one is gone" }
       },
       required: ["company"],
       additionalProperties: false
@@ -515,13 +549,10 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "listCompanies": {
       const plan = await getPlan(env, userId);
       // Each with the caller's role; their own first
-      const order = `ORDER BY (c.user_id = ?1) DESC, COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC`;
-      const { results } = await withMembers(
-        () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<McpCompany>(),
-        () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<McpCompany>()
-      );
+      const all = await companiesOf(db, userId);
+      // Without a session and with more than one: this chat works on none
+      const current = !state.sessionHash && !isBoundGrant(state.grant) && all.length > 1 ? null : state.company;
       // Where the founder put each one (company-tree.ts): the parent's slug
-      const all = results ?? [];
       const parents = effectiveParents(await placementRows(db, userId), new Set(all.map((c) => c.id)));
       const slugOf = new Map(all.map((c) => [c.id, c.slug]));
       return answer({
@@ -530,12 +561,13 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
           ...companyView(c),
           ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
           active: true,
-          current: c.id === state.company?.id,
+          current: c.id === current?.id,
           // Someone else's company: the caller's role there (members)
           ...(c.role !== "owner" ? { role: c.role } : {})
         })),
         plan: await v3Plan(env, userId, plan.subscribed),
-        workingOn: state.company ? state.company.slug : null
+        workingOn: current ? current.slug : null,
+        ...(state.company && !current ? { companyArgument: "Pass company (id or slug) to every company tool call: this chat has no MCP session, and a call without it is refused." } : {})
       });
     }
 
@@ -549,21 +581,26 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (state.sessionHash) await setSessionCompany(db, state.sessionHash, c.id);
       if (forConnection || (!state.sessionHash && !state.company)) await setConnectionCompany(db, state.grant, c.id);
       await markCompanyUsed(db, c.id);
-      // Without a session and without connectionDefault: calls without
-      // company stay where they were (on a lost company: refused for changes)
-      const stays = !state.sessionHash && !forConnection && state.company && (state.lost || state.company.id !== c.id) ? state.company : null;
-      if (!stays) state.company = c;
+      const many = !!(await companyChoices(db, state.grant));
+      // Without a session: no switch when the founder has more companies, or
+      // when the connection's is gone and stays so
+      const still = !state.sessionHash && (many || (!forConnection && state.lost));
+      if (!still) state.company = c;
       return answer({
         company: companyView(c),
         ...(c.role !== "owner" ? { role: c.role, roleNote: ROLE_NOTE[c.role], ...(await invitedFor(db, c.id, userId)) } : {}),
         workingOn: state.sessionHash
-          ? `From now on this session works on "${c.name}"; other chats keep their company.${forConnection ? ` Calls without company from chats on this connection without a session work on it too.` : ""}`
-          : stays
-            ? sessionlessNote(c, stays, state.lost)
+          ? `From now on this session works on "${c.name}"; other chats keep their company.${!forConnection ? "" : many ? " connectionDefault does nothing while the founder has more than one company: chats without a session pass company to each call." : " Calls without company from chats on this connection without a session work on it too."}`
+          : still
+            ? `Nothing was switched${forConnection ? ", also not with connectionDefault" : ""}. ${sessionlessNote(c, !many)}`
             : `Calls without company from every chat on this connection without a session work on "${c.name}" now.`,
-        companyArgument: state.sessionHash
-          ? "A company tool's company argument (slug or id) still picks another company for that call only."
-          : `To be sure, pass company "${c.id}" (its id, which stays when the slug changes) to each company tool call.`
+        ...(still
+          ? {}
+          : {
+              companyArgument: state.sessionHash
+                ? "A company tool's company argument (slug or id) still picks another company for that call only."
+                : `To be sure, pass company "${c.id}" (its id, which stays when the slug changes) to each company tool call.`
+            })
       });
     }
 
@@ -605,8 +642,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         workingOn: state.sessionHash
           ? "This session works on it now; other chats keep their company."
           : stays
-            ? sessionlessNote(c, stays, state.lost)
-            : "Calls without company from this connection work on it now (it had no company).",
+            ? sessionlessNote(c)
+            : "Calls without company from this connection work on it now (it is the founder's only company). With a second one, every call names its company.",
         next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
         plan: await v3Plan(env, userId, plan.subscribed)
       });

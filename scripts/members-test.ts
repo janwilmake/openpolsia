@@ -484,6 +484,24 @@ await test("a member's agent: Acme in listCompanies (with the role) and switchCo
   assert.match(init.result.instructions, /members: the company's team/);
 });
 
+await test("without a session, someone with a company of their own and one they're a member of names one on every call: the choice has the role; before, nothing runs", async () => {
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u4', 'member', ?)`).run(nowIso);
+  doCalls.length = 0;
+  const r = await tool(dave.token, "listFiles");
+  assert.equal(r.isError, true);
+  assert.match(r.data.error, /^Nothing was done: this call names no company\./);
+  assert.deepEqual(r.data.companies, [{ id: "c3", slug: "dave-co", name: "Dave Co" }, { id: "c1", slug: "acme", name: "Acme", role: "member" }]);
+  // The team of which company? Also asked
+  assert.match((await tool(dave.token, "members", { action: "leave" })).data.error, /names no company/);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE user_id = 'u4'`)[0].n, 1);
+  assert.equal(doCalls.length, 0);
+  assert.equal((await tool(dave.token, "listFiles", { company: "acme" })).isError, false);
+  main.prepare(`DELETE FROM company_member WHERE user_id = 'u4'`).run();
+  // One company again: no argument needed
+  assert.equal((await tool(dave.token, "listFiles")).isError, false);
+  assert.deepEqual(doCalls.map((c) => c.company), ["c1", "c3"]);
+});
+
 await test("a member's calls: the DO gets the role, the owner and their email; work goes through", async () => {
   doCalls.length = 0;
   for (const [name, args] of [["whoami", {}], ["deployApp", { app: "site" }], ["sendMail", { to: "a@b.example", subject: "s", text: "t" }], ["stripeWrite", { mode: "test", method: "POST", path: "/v1/products" }]] as [string, any][]) {
