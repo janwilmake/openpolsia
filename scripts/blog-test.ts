@@ -112,6 +112,16 @@ await test("/blog/<slug>: title, meta, canonical on firmkit.ai, Open Graph, JSON
       const ld = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]);
       assert.equal(ld["@graph"][0]["@type"], "BlogPosting");
       assert.equal(ld["@graph"][0].datePublished, p.meta.date);
+      if (p.meta.author_url) {
+        assert.ok(html.includes(`<a href="${p.meta.author_url}" rel="author noopener"><b>${esc(p.meta.author)}</b></a>`), "the author links to their page");
+        assert.equal(ld["@graph"][0].author.url, p.meta.author_url);
+        if (p.meta.author_photo) {
+          assert.ok(html.includes(`<img src="${p.meta.author_photo}" alt="${esc(p.meta.author)}"`), "the author's photo is shown");
+          const photo = await call("https://firmkit.ai" + p.meta.author_photo);
+          assert.equal(photo.headers.get("content-type"), "image/png");
+        }
+        if (p.meta.author_org_url) assert.ok(html.includes(` at <a href="${p.meta.author_org_url}" rel="noopener">${esc(p.meta.author_org)}</a>`), "the role links to the company");
+      }
       assert.ok(html.includes('aria-label="On this page"'));
       assert.ok(!html.includes("{{diagram:"), "no diagram left as text");
       assert.ok(!/<p>\s*(#{1,4} |```|\|)/.test(html), "no markdown left unrendered");
@@ -119,8 +129,9 @@ await test("/blog/<slug>: title, meta, canonical on firmkit.ai, Open Graph, JSON
       assert.ok(!/\]\((?:https?:|\/)/.test(html.replace(/<pre>[\s\S]*?<\/pre>/g, "")), "no [text](link) left");
       // Each diagram: an SVG with its title and desc, and its own arrow heads
       const svgs = [...html.matchAll(/<svg class="dg"[\s\S]*?<\/svg>/g)].map((m) => m[0]);
-      const used = (p.body.match(/^\{\{diagram:[a-z0-9-]+\}\}$/gm) || []).length;
-      assert.equal(svgs.length, used, "one SVG per diagram line");
+      const used = [...p.body.matchAll(/^\{\{diagram:([a-z0-9-]+)\}\}$/gm)].reduce((n, m) => n + (diagram(m[1]).match(/<svg /g) || []).length, 0);
+      assert.equal(svgs.length, used, "every diagram's SVGs (a carousel has several)");
+      assert.equal(html.includes('querySelectorAll(".car")'), html.includes('class="car"'), "the carousel's script only with a carousel");
       for (const s of svgs) {
         const id = s.match(/aria-labelledby="([\w-]+)-t /)![1];
         assert.ok(s.includes(`<title id="${id}-t">`) && s.includes(`<desc id="${id}-d">`), id);
@@ -210,9 +221,10 @@ await test("every diagram renders alone, with unique ids", () => {
   const ids = new Set<string>();
   for (const name of DIAGRAM_NAMES) {
     const html = diagram(name);
-    const id = html.match(/aria-labelledby="([\w-]+)-t /)![1];
-    assert.ok(!ids.has(id), `${name}: id ${id} used twice`);
-    ids.add(id);
+    for (const [, id] of html.matchAll(/aria-labelledby="([\w-]+)-t /g)) {
+      assert.ok(!ids.has(id), `${name}: id ${id} used twice`);
+      ids.add(id);
+    }
     assert.ok(!/NaN|undefined/.test(html), `${name}: no NaN or undefined`);
   }
 });

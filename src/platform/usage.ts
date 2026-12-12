@@ -71,7 +71,7 @@
 // complete; until then Cloudflare's numbers are only recorded and shown.
 
 import { companyFileBytes } from "./file-total";
-import type { Tier } from "../capabilities/hosting/app-serve";
+import type { AppEnv, CapturedLog, Tier } from "../capabilities/hosting/app-serve";
 import { pricingV3BillingStart } from "./pricing";
 
 /** Every metric, with what it means for the founder (dashboard, AI). */
@@ -1211,7 +1211,7 @@ export function budgetReachedPage(resetsAt?: string): Response {
 export interface UsageSink {
   appEdgeReport(report: {
     requests: number;
-    logs: never[];
+    logs: { app: string; env: AppEnv; lines: CapturedLog[] }[];
     errors: never[];
     hits: never[];
     usage: { app: string; env: "production"; m: Record<string, number> }[];

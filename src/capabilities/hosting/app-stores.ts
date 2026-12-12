@@ -11,21 +11,18 @@
 // Queues run in the app's sandbox always: they call its queue handler.
 import { APP_COMPAT_DATE, APP_OBJECT_LIMITS, type HostSpec, type SandboxCode, type Tier } from "./app-serve";
 import { D1_CLASS, KV_CLASS, WRAPPER_MODULE, syncHash } from "./app-runtime";
+import { runtimeOf } from "./app-timing";
 import { RUNTIMES, sandboxShapeParts } from "./runtimes/index";
 
 /** The app's entry, for the wrapper's import: nothing */
 const ENTRY = "index.js";
 const built = new Map<string, { code: SandboxCode; shape: string }>();
 
-/** The runtime in a sandbox id (apps.ts sandboxId: company, app,
- *  environment, content, plan, runtime, ...). */
-export const runtimeOfSandbox = (loaderId: string): string => loaderId.split(":")[5] || "";
-
 /** The sandbox for this object, or null: the app's own. The id has all that
  *  shapes the code and what its env says of the app, nothing of a version. */
 export function storeSandbox(spec: HostSpec): { id: string; code: SandboxCode } | null {
   if (spec.cls !== KV_CLASS && spec.cls !== D1_CLASS) return null;
-  const runtime = runtimeOfSandbox(spec.loaderId);
+  const runtime = runtimeOf(spec.loaderId);
   if (!Object.hasOwn(RUNTIMES.builds, runtime) || RUNTIMES.insecure[runtime]) return null;
   const classes = [KV_CLASS, D1_CLASS].filter((c) => spec.classes.includes(c));
   const key = [runtime, spec.tier, ...classes].join(":");

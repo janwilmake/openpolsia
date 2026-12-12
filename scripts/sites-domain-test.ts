@@ -62,6 +62,7 @@ function fakeDb(companies: { id: string; slug: string; brand?: string | null; in
     bind: (...a: unknown[]) => stmt(sql, a),
     first: async () => {
       queries.push({ sql, args });
+      if (/FROM (agent_trial|custom_domain)/.test(sql)) return null;
       if (/FROM "company" WHERE slug = \?/.test(sql)) return companies.find((c) => c.slug === args[0]) || null;
       if (/FROM "company" WHERE id = \?/.test(sql)) return companies.find((c) => c.id === args[0]) || null;
       return null;

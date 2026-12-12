@@ -12,7 +12,7 @@
 import { page, esc } from "./site-kit";
 import { FOOTER } from "./guides";
 import { renderMarkdown, type Rendered } from "./blog-md";
-import { diagram, DIAGRAM_CSS } from "./blog-diagrams";
+import { CAROUSEL_JS, diagram, DIAGRAM_CSS } from "./blog-diagrams";
 import { POSTS, type Post } from "./blog-posts";
 
 /** Where the posts' canonical addresses are */
@@ -30,8 +30,12 @@ const CSS = `
 .kicker a{text-decoration:none}
 .blog-head h1{font-size:clamp(36px,5vw,58px);line-height:1.04;margin-top:12px;text-wrap:balance}
 .dek{font-size:clamp(18px,2vw,21px);line-height:1.5;color:var(--muted);margin-top:16px;text-wrap:pretty}
-.byline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-top:20px;font-size:14.5px;color:var(--muted)}
+.byline{display:flex;align-items:center;gap:14px;margin-top:22px;font-size:14.5px;line-height:1.45;color:var(--muted)}
+.byline img{width:52px;height:52px;border-radius:50%;object-fit:cover;flex:none}
+.byline .line{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px}
+.byline .role{display:block;margin-top:2px}
 .byline b{color:var(--ink);font-weight:600}
+.byline a{color:var(--ink);text-decoration-thickness:1px;text-underline-offset:3px}
 .byline .dot{opacity:.5}
 .post-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,44rem) minmax(0,1fr);column-gap:40px;margin-top:34px}
 .post-grid .toc{grid-column:1;justify-self:end;width:200px}
@@ -79,6 +83,9 @@ const CSS = `
 .code-box ul{list-style:none;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 22px;margin-top:16px;font-size:15.5px;line-height:1.45}
 .code-box li a{font-family:var(--mono);font-size:13.5px;font-weight:600}
 .code-box li span{display:block;color:var(--muted);font-size:14px}
+.me{display:flex;gap:28px;align-items:flex-start;margin-top:22px}
+.me img{width:144px;height:144px;border-radius:50%;object-fit:cover;flex:none}
+.me p:first-child{margin-top:0}
 .post-end{margin-top:40px;padding-top:24px;border-top:1px solid var(--rule);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-size:15px;color:var(--muted)}
 .post-end a{color:var(--forest)}
 .posts{list-style:none;max-width:44rem;margin:28px auto 0;display:grid;gap:14px}
@@ -106,6 +113,7 @@ const CSS = `
   .code-box{padding:20px}
   .code-box ul{grid-template-columns:minmax(0,1fr)}
   .post blockquote{font-size:19px}
+  .me{flex-direction:column;gap:18px}
 }
 ${DIAGRAM_CSS}`;
 
@@ -124,6 +132,20 @@ function renderOf(p: Post): Rendered {
   }
   return r;
 }
+
+/** The author's own page (front matter author_url, optional): https only */
+const authorUrl = (p: Post) => (/^https:\/\/[^\s"<>]+$/.test(p.meta.author_url || "") ? p.meta.author_url : "");
+const byAuthor = (p: Post) => (authorUrl(p) ? `<a href="${esc(authorUrl(p))}" rel="author noopener"><b>${esc(p.meta.author)}</b></a>` : `<b>${esc(p.meta.author)}</b>`);
+
+/** Under the name (all optional): author_role, author_org with its
+ *  author_org_url (https only), and author_photo, a file of ours (logo.ts) */
+const roleLine = (p: Post) => {
+  const { author_role: role, author_org: org, author_org_url: url } = p.meta;
+  if (!role) return "";
+  const at = org ? ` at ${/^https:\/\/[^\s"<>]+$/.test(url || "") ? `<a href="${esc(url)}" rel="noopener">${esc(org)}</a>` : esc(org)}` : "";
+  return `<span class="role">${esc(role)}${at}</span>`;
+};
+const authorPhoto = (p: Post) => (/^\/[a-z0-9-]+\.png$/.test(p.meta.author_photo || "") ? `<img src="${p.meta.author_photo}" alt="${esc(p.meta.author)}" width="52" height="52" />` : "");
 
 /** Minutes to read a post */
 export const readingMinutes = (p: Post) => Math.max(1, Math.round(renderOf(p).words / WPM));
@@ -183,19 +205,19 @@ export function blogPostHtml(slug: string): string | null {
     <div class="kicker"><a href="/blog">Blog</a></div>
     <h1>${esc(p.meta.title)}</h1>
     <p class="dek">${esc(p.meta.summary)}</p>
-    <div class="byline"><b>${esc(p.meta.author)}</b><span class="dot">·</span><time datetime="${p.meta.date}">${longDate(p.meta.date)}</time><span class="dot">·</span><span>${readingMinutes(p)} min read</span></div>
+    <div class="byline">${authorPhoto(p)}<div class="who"><div class="line">${byAuthor(p)}<span class="dot">·</span><time datetime="${p.meta.date}">${longDate(p.meta.date)}</time><span class="dot">·</span><span>${readingMinutes(p)} min read</span></div>${roleLine(p)}</div></div>
   </header>
   <div class="post-grid">${toc}<article class="post">
 ${r.html}
   <div class="post-end"><a href="/blog">← All posts</a><a href="/blog/feed.xml">Atom feed</a></div>
   </article></div>
-</div>`;
+</div>${r.html.includes('class="car"') ? `\n<script>${CAROUSEL_JS}</script>` : ""}`;
   const ld = {
     "@type": "BlogPosting",
     headline: p.meta.title,
     description: p.meta.summary,
     datePublished: p.meta.date,
-    author: { "@type": "Person", name: p.meta.author },
+    author: { "@type": "Person", name: p.meta.author, ...(authorUrl(p) ? { url: authorUrl(p) } : {}), ...(p.meta.author_role ? { jobTitle: p.meta.author_role } : {}), ...(p.meta.author_org ? { worksFor: { "@type": "Organization", name: p.meta.author_org, ...(p.meta.author_org_url ? { url: p.meta.author_org_url } : {}) } } : {}) },
     publisher: { "@type": "Organization", name: "Firmkit", url: BLOG_ORIGIN },
     mainEntityOfPage: url,
     url
