@@ -714,7 +714,7 @@ export const isBuildGrant = (grant: { client_id: string }) => grant.client_id ==
  *  refused. The company DO takes no code from it either, written or deployed
  *  (McpCaller.build: code could read the company's secrets). Arguments:
  *  buildRefuses */
-export const BUILD_TOOLS: readonly string[] = ["listCompanies", "whoami", "readSkill", "listFiles", "readFile", "writeFile", "listApps", "deployApp", "testApp", "testAppWrite", "screenshotPage"];
+export const BUILD_TOOLS: readonly string[] = ["listCompanies", "whoami", "readSkill", "listFiles", "readFile", "writeFile", "editFile", "listApps", "deployApp", "testApp", "testAppWrite", "screenshotPage"];
 /** The documents it works with, by path: the website's, the brand's and
  *  research, and the ones in no folder ("Business Profile"); no call notes
  *  (meetings/) or app files, and no ids */
@@ -731,7 +731,7 @@ export function buildRefuses(grant: { client_id: string }, name: string, args: R
   // (a missing argument: the tool's own error)
   if (name === "deployApp" && (args.goLive || !["apps/site", "apps/site/"].includes(String(args.folder ?? "apps/site")))) return true;
   if (name === "readFile") return args.id !== undefined && !isBuildDocument(args.id);
-  if (name === "writeFile") return args.id !== undefined || (args.title !== undefined && !isBuildDocument(args.title));
+  if (name === "writeFile" || name === "editFile") return args.id !== undefined || (args.title !== undefined && !isBuildDocument(args.title));
   if (name === "listFiles") return !!args.folder && !BUILD_FOLDER.test(String(args.folder));
   return args.app !== undefined && args.app !== "site";
 }

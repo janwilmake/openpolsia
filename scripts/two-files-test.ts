@@ -28,7 +28,9 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- The builds ----------
 
-const FETCH_REFUSED = `globalThis.fetch = async () => { throw new Error("no outgoing requests in this test"); };\n`;
+const FETCH_REFUSED = `import { env as theTestsEnv } from "cloudflare:workers";
+console.log("release " + theTestsEnv.RELEASE.id);
+globalThis.fetch = async () => { throw new Error("no outgoing requests in this test"); };\n`;
 /** A build's wrangler.json for this machine: local bindings only */
 function localConfig(dir: string) {
   const { env, ai, artifacts, browser, send_email, images, vars, d1_databases, r2_buckets, ...rest } = JSON.parse(readFileSync(join(dir, "wrangler.json"), "utf8"));
@@ -269,17 +271,21 @@ try {
     assert.ok(doc.bytes < photo.length && doc.kind === "image", JSON.stringify(doc));
   });
   await companyWorks("two parts");
+  const release = () => /release ([0-9a-f-]{36})/.exec(log)![1];
   await test("two parts: what the check around a deploy asks (check-release.mjs) is answered as it expects, by a named release", async () => {
     for (const q of questions({ our: "https://" + OURS, site: "https://" + site, app: "https://" + shop })) {
       const u = new URL(q.url);
       const o = { method: q.post ? "POST" : "GET", headers: q.post ? JSON_HEADERS : {}, body: q.post };
-      const r = await req(u.host, u.pathname, { ...o, headers: { ...o.headers, "x-release-check": "1" } });
+      const r = await req(u.host, u.pathname, { ...o, headers: { ...o.headers, "x-release-check": release() } });
       const seen = `${q.name} ${r.status} ${JSON.stringify(r.headers)}`;
-      assert.ok(q.ok({ status: r.status, location: r.headers.location || "" }), seen);
-      assert.match(String(r.headers["x-release"]), /^[0-9a-f-]{36}$/, seen);
-      assert.equal(r.headers["x-release-object"], q.object ? r.headers["x-release"] : undefined, seen);
-      // Only when asked
-      assert.equal((await req(u.host, u.pathname, o)).headers["x-release"], undefined);
+      assert.ok(q.ok({ status: r.status, location: r.headers.location || "", object: r.headers["x-release-object"] }), seen);
+      assert.equal(r.headers["x-release"], release(), seen);
+      assert.equal(r.headers["x-release-object"], q.object ? "good" : undefined, seen);
+      // Only to who knows the release's id
+      for (const guess of [{}, { "x-release-check": "1" }, { "x-release-check": "00000000-0000-4000-8000-000000000001" }]) {
+        const { headers } = await req(u.host, u.pathname, { ...o, headers: { ...o.headers, ...guess } });
+        assert.deepEqual([headers["x-release"], headers["x-release-object"]], [undefined, undefined]);
+      }
     }
   });
   await test("two parts: our own crons", async () => {
@@ -298,6 +304,13 @@ try {
       assert.match(r.text, /broken at its top/);
     }
     assert.match(log, /the second part was asked for/);
+    const said = () => log.match(/the second part of the Worker doesn't load on this server/g)?.length || 0;
+    for (let i = 0; i < 50 && !said(); i++) await wait(100);
+    assert.equal(said(), 1, "in the log, once");
+  });
+  await test("second part broken: the check around a deploy hears it from the company's object", async () => {
+    const r = await req(site, "/", { headers: { "x-release-check": release() } });
+    assert.deepEqual([r.status, r.headers["x-release-object"]], [200, "broken"]);
   });
   await test("second part broken: the website and the app still answer after that", async () => {
     assert.equal((await req(site, "/")).status, 200);

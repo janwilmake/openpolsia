@@ -6,4 +6,13 @@
 // Built as one file (`wrangler deploy`) this import finds the same code in
 // that file. The only import() of our own code: check:app-part.
 export type Late = typeof import("./late-part");
-export const late = (): Promise<Late> => import("./late-part");
+let told = false;
+/** The runtime remembers a failed import: on this server each next ask gets
+ *  the same error, until Cloudflare starts another. So it is in the log,
+ *  once, and whoever asked gets the error. */
+export const late = (): Promise<Late> =>
+  import("./late-part").catch((e) => {
+    if (!told) console.error("the second part of the Worker doesn't load on this server:", String((e as Error)?.stack || e).slice(0, 500));
+    told = true;
+    throw e;
+  });

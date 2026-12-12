@@ -64,7 +64,7 @@
             {
               "description": "Change the website and show a preview",
               "prompt": "Change the headline of my website to \"Fresh coffee, delivered\" and show me the preview.",
-              "tools_triggered": "readFile, writeFile, deployApp",
+              "tools_triggered": "readFile, editFile, deployApp",
               "expected_behavior": "Edits the site's index.html, deploys a preview and gives its address; the preview shows the new headline. The live site stays as it was until promoteApp."
             },
             {

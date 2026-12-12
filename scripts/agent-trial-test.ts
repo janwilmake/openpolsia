@@ -358,7 +358,7 @@ await test("tools/list: claimLink and the trial's tools only", async () => {
   const r = await rpc(first.token, "tools/list");
   const names: string[] = r.body.result.tools.map((t: any) => t.name);
   assert.equal(names[0], "claimLink");
-  for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "readFile", "listApps", "appLogs", "overview", "listCompanies"]) assert.ok(names.includes(n), n);
+  for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "editFile", "readFile", "listApps", "appLogs", "overview", "listCompanies"]) assert.ok(names.includes(n), n);
   for (const n of ["promoteApp", "rollbackApp", "sendMail", "stripeWrite", "stripeRead", "setupPayments", "createCompany", "deleteCompany", "billing", "wallet", "uploadSecretLink", "deleteSecret", "connectSocial", "sendToList", "fileLink", "copyFile", "setupDomain", "assignDomain", "decideCard", "proposeCard", "pendingApprovals", "createRepo", "repoCloneLink", "setRoutineTrigger", "sendWeeklyUpdate", "uploadFiles", "listConnections", "revokeConnection", "activateCompany"]) {
     assert.ok(!names.includes(n), `${n} is locked`);
   }
@@ -397,7 +397,7 @@ await test("allowed tools reach the DO; updateCompany without the slug; whoami a
   assert.equal(doCalls.at(-1)!.caller.trial, true, "the DO is told it is a trial (it checks again)");
   // goLive would put it live: refused here, never sent
   const before = doCalls.length;
-  for (const goLive of [true, "yes", 1]) {
+  for (const goLive of [true, "true", "yes", 1]) {
     const live = await toolCall(first.token, "deployApp", { app: "site", goLive });
     assert.equal(live.isError, true);
     assert.match(live.data.error, /goLive.*locked in an agent trial/);

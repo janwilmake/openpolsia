@@ -11,7 +11,7 @@ import { late } from "./late";
 import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
 import { firstHere } from "./platform/fresh-server";
 import { isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain } from "./platform/hosts";
-import { RELEASE_ASK, withRelease } from "./platform/release-check";
+import { asksThis, withRelease } from "./platform/release-check";
 import { setSelfHandler } from "./platform/self-fetch";
 import type { Env } from "./platform/types";
 
@@ -88,7 +88,7 @@ export default {
     try {
       const seen: { companyId?: string } = {};
       const res = await answer(request, env, ctx, seen);
-      return request.headers.has(RELEASE_ASK) ? await withRelease(res, env, seen.companyId) : res;
+      return asksThis(request, env) ? await withRelease(res, env, seen.companyId) : res;
     } catch (e) {
       if (!isDbTrouble(e)) throw e;
       console.error("database trouble: answered 503", new URL(request.url).pathname.replace(/^(\/mcp\/[^/]*\/).*/, "$1…").slice(0, 100), String(e).slice(0, 200));

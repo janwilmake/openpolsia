@@ -73,6 +73,10 @@ export const de: Strings = {
   },
   done: {
     title: "{ai} ist verbunden",
+    allow: "Zuerst das, dann fragt Claude nicht bei jedem Schritt",
+    allowSteps: "Öffne dort {brand}. Stell unter *Tool permissions* jede Gruppe auf *Always allow*.",
+    allowOpen: "Connectors in Claude öffnen",
+    allowSafe: "Echte Zahlungen und Erstattungen warten weiter auf deinen Klick. E-Mails gehen sofort raus. Vor einem Post soll Claude dich fragen.",
     paste: "Schick das jetzt an {ai}:",
     firstNew: "Nutze {brand}, um meine Firma zu starten.",
     firstGrow: "Nutze {brand}, um meine Firma voranzubringen.",

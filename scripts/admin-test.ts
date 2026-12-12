@@ -184,6 +184,34 @@ async function main() {
       ok(form.status === 415, `${m} ${p}: refused without a JSON body`);
     }
   }
+  // An admin page opened on firmkit.ai goes to openpolsia.com, where the passkey works
+  {
+    const page = async (u: string, method = "GET", e: any = env) => {
+      const res = (await handleAdmin(new Request(u, { method }), e, auth, new URL(u)))!;
+      return { status: res.status, to: res.headers.get("location") };
+    };
+    const metrics = await page("https://firmkit.ai/admin/metrics?days=7");
+    ok(metrics.status === 302 && metrics.to === "https://openpolsia.com/admin/access?next=%2Fadmin%2Fmetrics%3Fdays%3D7", "firmkit.ai/admin/metrics goes to openpolsia.com's access page", metrics);
+    const access = await page("https://firmkit.ai/admin/access?code=ABCD-2345");
+    ok(access.to === "https://openpolsia.com/admin/access?code=ABCD-2345", "the access page keeps its code", access);
+    const odd = await page("https://firmkit.ai/admin//evil.example");
+    ok(new URL(odd.to!).origin === "https://openpolsia.com", "an odd path never leaves openpolsia.com", odd);
+    ok((await page("https://openpolsia.com/admin/metrics")).status === 404, "openpolsia.com answers itself (no loop)");
+    ok((await page("http://localhost:8787/admin/metrics")).status === 404, "the local server answers itself");
+    ok((await page("https://firmkit.ai/admin/api/eval/companies")).status === 401, "the admin API isn't redirected");
+    ok((await page("https://firmkit.ai/admin/passkey/auth/options", "POST")).status === 403, "a write on firmkit.ai stays refused");
+  }
+  // The access page as a signed-in admin: the address to go on to can't end its script
+  {
+    const db2 = new DatabaseSync(":memory:");
+    db2.exec(`CREATE TABLE "session" (id TEXT PRIMARY KEY, sign_in TEXT); INSERT INTO "session" VALUES ('s1', 'google');`);
+    db2.exec(readFileSync(join(ROOT, "migrations/0011_admin_access.sql"), "utf8"));
+    const signedIn: any = { api: { getSession: async () => ({ user: { id: "admin1", email: "admin@example.com" }, session: { id: "s1" } }) } };
+    const u = new URL("https://openpolsia.com/admin/access?next=" + encodeURIComponent("/admin</script><script>alert(1)</script>"));
+    const res = (await handleAdmin(new Request(u), { ...env, DB: d1(db2) }, signedIn, u))!;
+    const html = await res.text();
+    ok(res.status === 200 && html.split("</script>").length === 2 && !html.includes("<script>alert"), "the access page: next can't end the page's script");
+  }
   // A 30-day token: it ends when its user leaves ADMIN_EMAILS, and logout revokes it
   {
     const T2 = "opa_secondtoken_456";
@@ -518,7 +546,7 @@ async function main() {
   // ---------- Weekly active founders (retention.ts) ----------
   console.log("weekly active founders");
   {
-    ok(["deployApp", "writeFile", "sendMail", "proposeCard", "setupDomain", "stripeWrite", "upload", "decideCard"].every(isDoingTool), "doing: deploy, write, send, card, domain, payments, an upload, a decision");
+    ok(["deployApp", "writeFile", "editFile", "sendMail", "proposeCard", "setupDomain", "stripeWrite", "upload", "decideCard"].every(isDoingTool), "doing: deploy, write, send, card, domain, payments, an upload, a decision");
     ok(!["whoami", "listApps", "readFile", "overview", "stripeStatus", "switchCompany", "pendingApprovals", "nope"].some(isDoingTool), "not doing: reads, switching company, unknown tools");
 
     const wdb = mainDb();

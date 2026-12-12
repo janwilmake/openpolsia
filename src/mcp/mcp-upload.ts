@@ -171,29 +171,47 @@ export function uploadLinkTool(ctx: ToolContext) {
  *  the first earlier version (that entry), so the trash isn't flooded.
  *  Counted per grant and day (MCP_VERSIONS_PER_DAY), not from the delete
  *  budget. */
-export async function keepEditVersion(
-  sql: any,
-  db: D1Database,
-  grantId: string,
-  existing: { id: string; title: string; content: string; created_at: string }
-): Promise<{ trashId: string; trashed?: Trashed[] } | { error: string }> {
+export async function keepEditVersion(sql: any, db: D1Database, grantId: string, existing: EditedDocument): Promise<KeptVersion> {
+  const keep = await editVersion(sql, db, grantId, existing.id);
+  return "error" in keep ? keep : keep.now(existing);
+}
+interface EditedDocument {
+  id: string;
+  title: string;
+  content: string;
+  created_at: string;
+}
+export type KeptVersion = { trashId: string; trashed?: Trashed[] } | { error: string };
+
+/** The same in two steps, for a caller that checks the document again after
+ *  the wait on D1 (writeFile, editFile): this takes one of the day's
+ *  versions, now() puts the document in the trash without waiting. A write
+ *  refused in between leaves nothing in the trash. */
+export async function editVersion(sql: any, db: D1Database, grantId: string, docId: string): Promise<{ now: (doc: EditedDocument) => KeptVersion } | { error: string }> {
   const since = new Date(Date.now() - EDIT_COALESCE_MS).toISOString();
-  const open = [...sql.exec(
-    "SELECT id FROM trash WHERE kind = 'document' AND deleted_by = 'mcp' AND deleted_at >= ? AND json_extract(data, '$.editOf') = ? AND json_extract(data, '$.grant') = ? ORDER BY deleted_at DESC LIMIT 1",
-    since,
-    String(existing.id),
-    grantId
-  )][0] as { id: string } | undefined;
-  if (open) return { trashId: String(open.id) };
-  if (!(await reserveDailyAmount(db, `mcp_versions:${grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
+  const open = () =>
+    [...sql.exec(
+      "SELECT id FROM trash WHERE kind = 'document' AND deleted_by = 'mcp' AND deleted_at >= ? AND json_extract(data, '$.editOf') = ? AND json_extract(data, '$.grant') = ? ORDER BY deleted_at DESC LIMIT 1",
+      since,
+      String(docId),
+      grantId
+    )][0] as { id: string } | undefined;
+  if (!open() && !(await reserveDailyAmount(db, `mcp_versions:${grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
     return { error: `the earlier version would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day (UTC). Try again tomorrow, or write it under a new path.` };
   }
-  const t = trashReplaced(sql, { moved: [], versions: [existing], added: [String(existing.id)] }, "mcp", `an outside agent's edit of ${String(existing.title).slice(0, 200)}`, {
-    editOf: String(existing.id),
-    grant: grantId
-  });
-  if ("error" in t) return t;
-  return { trashId: t.trashed[0].id, trashed: t.trashed };
+  return {
+    now: (doc) => {
+      // (another call of this connection may have kept one meanwhile)
+      const at = open();
+      if (at) return { trashId: String(at.id) };
+      const t = trashReplaced(sql, { moved: [], versions: [doc], added: [String(doc.id)] }, "mcp", `an outside agent's edit of ${String(doc.title).slice(0, 200)}`, {
+        editOf: String(doc.id),
+        grant: grantId
+      });
+      if ("error" in t) return t;
+      return { trashId: t.trashed[0].id, trashed: t.trashed };
+    }
+  };
 }
 const EDIT_COALESCE_MS = 3600_000;
 
