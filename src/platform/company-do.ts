@@ -22,7 +22,7 @@ import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecide
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { includedForPrice, type CloudAnswer, type UsageStatus } from "./usage";
+import { includedForPrice, usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
@@ -73,7 +73,7 @@ import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
-import { alertOwner } from "./owner-alert";
+import { alertAdmins, alertOwner } from "./owner-alert";
 import { writeMeetNotes } from "../capabilities/meet/meet-notes";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
@@ -170,6 +170,10 @@ export class CompanyDO extends DurableObject<Env> {
       // once a month each (a stop once per reason)
       onBudget: (kind, status) => {
         this.ctx.waitUntil(this.budgetAlert(kind, status).catch((e) => console.error("budget alert failed", String(e).slice(0, 200))));
+      },
+      // ... or the wallet couldn't be charged: the platform's own problem
+      onUnchecked: (status, dbTrouble) => {
+        this.ctx.waitUntil(this.budgetUnchecked(status, dbTrouble).catch((e) => console.error("budget admin alert failed", String(e).slice(0, 200))));
       },
       // The wallet (wallet.ts): after a draw, auto-recharge or the
       // wallet-low email, in the background (wallet-stripe.ts)
@@ -1880,6 +1884,15 @@ export class CompanyDO extends DurableObject<Env> {
       { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
       `usage-${kind}${s.stop && s.stop !== "included" ? "-" + s.stop : ""}-${companyId}-${s.month}`
     );
+  }
+
+  /** A company's apps stopped because its usage couldn't be charged: an
+   *  email to the admins (no D1 needed), once a month per company. */
+  private async budgetUnchecked(s: UsageStatus, dbTrouble: boolean) {
+    const id = ((await this.ctx.storage.get("companyId")) as string) || "";
+    const why = dbTrouble ? "D1 gave no answer for too long" : "the draw itself fails (see the logs: wallet: draw failed, apps: allowance not drawn)";
+    console.error(JSON.stringify({ budget_unchecked: id, db_trouble: dbTrouble, cost: s.cost, cap: s.cap }));
+    await alertAdmins(this.env, "Budget: a company's apps stopped, its usage couldn't be charged", `<p>Company ${id.replace(/[^\w-]/g, "")}: ${usd(s.cost)} used this month, ${usd(s.cap)} covered; ${why}. They start again with the first draw that works.</p>`);
   }
 
   /** An agent trial nobody claimed yet and that hasn't ended (agent_trial,

@@ -26,7 +26,9 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
     ? `A new month starts on ${resets}. In Claude, ask Open Polsia what costs most (appUsage)${w?.allowed ? ", or add credit (topUpLink, autoRecharge)" : ""}.`
     : !w || s.stop === "paused"
       ? `It starts again on ${resets}. In Claude, ask Open Polsia what costs most (appUsage).`
-      : s.stop === "cap"
+      : s.stop === "unchecked"
+        ? "You don't have to do anything: our team was told and looks into it. Your apps start again once it works."
+        : s.stop === "cap"
         ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: setWalletCap; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
         : `It starts again on ${resets}, or as soon as you add credit (in Claude: topUpLink, or autoRecharge). Ask Open Polsia what costs most (appUsage).`;
 
@@ -48,10 +50,11 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
     included,
     paused: `${included}, and wallet spending is paused for now (OpenPolsia's check of usage against Cloudflare's own numbers isn't running)`,
     empty: `${included}${w && w.used > 0 ? ` and ${usd(w.used)} from your wallet` : ""}, and your wallet has no credit left`,
-    cap: `${included} and this company's ${usd(w?.cap ?? 0)} monthly wallet cap`
+    cap: `${included} and this company's ${usd(w?.cap ?? 0)} monthly wallet cap`,
+    unchecked: `${included}, and your wallet couldn't be charged: a fault on our side`
   }[s.stop || "included"];
   return {
-    title: s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : "Your apps are paused: this month's budget is used",
+    title: s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : s.stop === "unchecked" ? "Your apps are paused: a fault on our side" : "Your apps are paused: this month's budget is used",
     line: `Your apps cost ${usd(s.cost)} this month. Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.`,
     next
   };

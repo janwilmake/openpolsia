@@ -550,7 +550,8 @@ export async function liveGrant(db: D1Database, grantId: string): Promise<Grant 
     db
       .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, ref, revoked_at FROM mcp_grant WHERE id = ?`)
       .bind(grantId)
-      .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null }>()
+      .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null }>(),
+    "mcp_grant:" + grantId
   );
   if (!g || g.revoked_at) return null;
   if (g.preset !== MCP_SCOPE) {
@@ -635,7 +636,8 @@ export async function grantForAccessToken(db: D1Database, token: string, resourc
     db
       .prepare(`SELECT grant_id, expires_at, resource FROM mcp_token WHERE token_hash = ? AND kind = 'access'`)
       .bind(hash)
-      .first<{ grant_id: string; expires_at: number; resource: string }>()
+      .first<{ grant_id: string; expires_at: number; resource: string }>(),
+    "mcp_token:" + hash
   );
   if (!t) return { error: "Invalid token" };
   if (Number(t.expires_at) <= Date.now()) return { error: "The access token expired" };

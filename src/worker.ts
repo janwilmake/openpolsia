@@ -586,7 +586,7 @@ const worker = {
     // --- Company websites and apps (subdomain, app hosts, custom domains):
     // static apps and worker apps without a database are answered here,
     // apps with a database by the company DO (app-edge.ts) ---
-    const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname));
+    const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname), { request, waitUntil: (p) => ctx.waitUntil(p) });
     if (target instanceof Response) return target;
     if (target) return appEdge.serve(request, env, ctx, target);
     // Any other name on openpolsia.app (a.b.openpolsia.app, ...): never
@@ -720,7 +720,7 @@ const worker = {
       const resolve: ResolveAppHost = (to) => {
         const host = to.hostname.toLowerCase().replace(/\.$/, "");
         if (onPlatformDomain(host) || isSitesApex(host)) return Promise.resolve(null);
-        return appEdge.target(host, () => resolveCompanyHost(new Request(to.toString()), env, host));
+        return appEdge.target(host, () => resolveCompanyHost(new Request(to.toString()), env, host), { request, waitUntil: (p) => ctx.waitUntil(p) });
       };
       return appAuthStart ? handleAppAuthStart(request, env, url, resolve) : handleAppAuthCallback(request, env, url, resolve);
     }

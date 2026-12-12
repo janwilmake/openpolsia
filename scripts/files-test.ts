@@ -35,6 +35,8 @@ import {
   usedBytes,
   FILE_FREE_BYTES,
   fileQuotaBytes,
+  trashFileKey,
+  copyAppFilesPage,
   storageBlocked,
   forgetBlocked,
   FILE_DAILY_OPS,
@@ -43,7 +45,8 @@ import {
 } from "../src/capabilities/files/files";
 import { usageBuffer, companySink } from "../src/platform/usage";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
-import { companyFileBytes } from "../src/platform/file-total";
+import { COUNT_COMPANY_SQL, FILE_COMPANIES_SQL, companyFileBytes, countCompany, forgetCounts, recountCompany } from "../src/platform/file-total";
+import * as script from "./file-total-backfill.mjs";
 import { AppFiles, appFilesFor, paceFiles } from "../src/capabilities/hosting/app-files";
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -338,17 +341,22 @@ await sized.put("sized.bin", new Uint8Array(10));
 await sized.delete("sized.bin");
 ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
 // The company's total (file_total, migration 0120): one row, kept by triggers
+const totalRow = (t: any, c: string) => t.raw.prepare("SELECT files, bytes FROM file_total WHERE company_id = ?").get(c) as { files: number; bytes: number } | undefined;
+const realRow = (t: any, c: string) => ({ ...(t.raw.prepare("SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM file_object WHERE company_id = ?").get(c) as any) });
+const wholeReads = /SUM\(|COUNT\(|DISTINCT/i;
 {
   const t = d1();
   const b = new FakeR2();
-  const sumOf = (c: string) => Number((t.raw.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM file_object WHERE company_id = ?").get(c) as any).n);
-  const row = (c: string) => ({ ...(t.raw.prepare("SELECT files, bytes FROM file_total WHERE company_id = ?").get(c) as any) });
+  const row = (c: string) => ({ ...totalRow(t, c) });
   const f = new ScopedFiles({ bucket: b as any, db: t, companyId: "c1", tier: "paid", scope: { kind: "company" } });
   await f.put("a.bin", new Uint8Array(30));
+  ok(totalRow(t, "c1") === undefined, "total: a company that isn't counted stays so (its files aren't 1 of 1)");
+  ok((await companyFileBytes(t, "c1")) === 30 && row("c1").files === 1, "total: counted when it is read the first time", row("c1"));
   await f.put("a.bin", new Uint8Array(12));
   await f.put("b.bin", new Uint8Array(5));
   t.raw.exec("INSERT OR IGNORE INTO file_object VALUES ('c1/files/c.bin', 'c1', 7, 'v', 'x'); INSERT OR IGNORE INTO file_object VALUES ('c1/files/c.bin', 'c1', 900, 'v', 'x');");
-  ok(JSON.stringify(row("c1")) === '{"files":3,"bytes":24}' && sumOf("c1") === 24, "total: puts, a replacement and an ignored insert", row("c1"));
+  ok(JSON.stringify(row("c1")) === '{"files":3,"bytes":24}', "total: puts, a replacement and an ignored insert", row("c1"));
+  await countCompany(t, "c2");
   t.raw.exec("INSERT INTO file_object VALUES ('c1/files/c.bin', 'c2', 8, 'v', 'x') ON CONFLICT(key) DO UPDATE SET company_id = excluded.company_id, size = excluded.size");
   await f.delete("b.bin");
   ok(JSON.stringify([row("c1"), row("c2")]) === '[{"files":1,"bytes":12},{"files":1,"bytes":8}]', "total: a file that changes company, a delete", [row("c1"), row("c2")]);
@@ -357,7 +365,21 @@ ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
   await f.put("new.bin", new Uint8Array(99)).catch(() => {});
   b.failPut = false;
   ok((await companyFileBytes(t, "c1")) === 12 && (await companyFileBytes(t, "nobody")) === 0, "total: failed puts put back; a company without files: 0");
-  // No statement goes over a company's files: not the put, nor its total, also while it may not grow
+
+  // Moving a file over another (trash, restore): the replaced one's row leaves the total
+  const id = "00000000-0000-4000-8000-00000000000";
+  for (let i = 0; i < 4; i++) {
+    await f.put("doc.bin", new Uint8Array(500 + i));
+    t.raw.prepare("INSERT OR IGNORE INTO file_object VALUES (?, 'c1', 5000, 'old', 'x')").run(trashFileKey("c1", id + i));
+    await f.trash("doc.bin", id + i);
+  }
+  ok(JSON.stringify(row("c1")) === JSON.stringify(realRow(t, "c1")) && !t.raw.prepare("SELECT 1 FROM file_object WHERE size = 5000").get(), "total: a file moved over another one", [row("c1"), realRow(t, "c1")]);
+  b.objects.set("c1/files/norow.bin", { bytes: new Uint8Array(3), uploaded: new Date() });
+  t.raw.exec(`INSERT INTO file_object VALUES ('${trashFileKey("c1", id + "9")}', 'c1', 4, 'v', 'x')`);
+  await f.trash("norow.bin", id + "9");
+  ok(!!t.raw.prepare("SELECT 1 FROM file_object WHERE size = 4").get() && JSON.stringify(row("c1")) === JSON.stringify(realRow(t, "c1")), "moving a file without a row removes no other row");
+
+  // Once counted, nothing goes over a company's files: not a put, nor one that is refused
   const seen: string[] = [];
   const spy = { ...t, prepare: (q: string) => (seen.push(q), t.prepare(q)) };
   const many = new ScopedFiles({ bucket: b as any, db: spy as any, companyId: "c1", tier: "paid", scope: { kind: "company" } });
@@ -367,10 +389,45 @@ ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
   ok(seen.filter((q) => /company_usage/.test(q)).length === 1, "three puts: the budget's stop read once", seen.filter((q) => /company_usage/.test(q)));
   t.raw.prepare("INSERT INTO company_usage VALUES ('c1', ?, '', 'budget_stopped', 1, 'x')").run(month);
   forgetBlocked();
-  await throws(() => many.put("no.bin", new Uint8Array(2)), /monthly budget is used/, "stopped: refused by the kept total", 507);
-  await reconcileFileUsage({ FILES: b as any, DB: spy as any } as any, { companies: 5 });
-  ok(!seen.some((q) => /SUM\(|COUNT\(|DISTINCT/i.test(q)), "no sum, count or distinct over file_object", seen.filter((q) => /SUM\(|COUNT\(|DISTINCT/i.test(q)));
-  // The migration on a table with files; run twice
+  for (let i = 0; i < 3; i++) await throws(() => many.put("no.bin", new Uint8Array(2)), /monthly budget is used/, "stopped: refused by the kept total", 507);
+  ok(!seen.some((q) => wholeReads.test(q)), "no sum, count or distinct over file_object", seen.filter((q) => wholeReads.test(q)));
+
+  // Not counted yet, and many writes at once: one count, and the limit holds
+  t.raw.exec("DELETE FROM file_total");
+  seen.length = 0;
+  const tries = await Promise.all(Array.from({ length: 20 }, (_, i) => many.put(`at-once-${i}.bin`, new Uint8Array(2)).then(() => "stored", (e) => e.status)));
+  ok(tries.every((x) => x === 507) && seen.filter((q) => wholeReads.test(q)).length === 1, "not counted yet: 20 refused puts share one count", [tries, seen.filter((q) => wholeReads.test(q)).length]);
+  const free = new ScopedFiles({ bucket: b as any, db: spy as any, companyId: "c3", tier: "free", scope: { kind: "company" } });
+  t.raw.prepare("INSERT INTO file_object VALUES ('c3/files/big', 'c3', ?, 'v', 'x')").run(FILE_FREE_BYTES - 10);
+  await throws(() => free.put("w.bin", new Uint8Array(11)), /over 100 MB/, "not counted yet: the free limit isn't checked against 0", 507);
+  await free.put("w.bin", new Uint8Array(10));
+  ok(JSON.stringify({ ...totalRow(t, "c3") }) === JSON.stringify(realRow(t, "c3")), "and then it fits exactly");
+  // The count fails: refused, and D1 isn't asked to count again for every put
+  t.raw.exec("DELETE FROM file_total");
+  seen.length = 0;
+  const bad = { ...spy, prepare: (q: string) => (/INTO file_total/.test(q) ? (seen.push(q), { bind: () => ({ first: async () => { throw new Error("D1_ERROR: D1 DB is overloaded."); } }) }) : t.prepare(q)) };
+  const worse = new ScopedFiles({ bucket: b as any, db: bad as any, companyId: "c3", tier: "free", scope: { kind: "company" } });
+  for (let i = 0; i < 5; i++) await throws(() => worse.put("v.bin", new Uint8Array(1)), /couldn't be stored right now/, "the count fails: the put is refused", 503);
+  ok(seen.length === 1, "... and counted again only after a few seconds", seen.length);
+  forgetCounts();
+
+  // The reconcile counts again: small companies each time, a large one once a day
+  await reconcileFileUsage({ FILES: b as any, DB: t } as any, { companies: 9 });
+  t.raw.exec("UPDATE file_total SET files = files + 5, bytes = bytes + 5000 WHERE company_id = 'c1'");
+  const lines: string[] = [];
+  const realError = console.error;
+  console.error = (x: any) => lines.push(String(x));
+  await reconcileFileUsage({ FILES: b as any, DB: t } as any, { companies: 9 });
+  ok(lines.some((l) => l === '{"file_total_off":"c1","files":5,"bytes":5000}') && JSON.stringify(row("c1")) === JSON.stringify(realRow(t, "c1")), "reconcile: a total that is off is logged and right again", lines);
+  t.raw.exec("UPDATE file_total SET bytes = bytes + 7 WHERE company_id IN ('c1', 'c3')");
+  lines.length = 0;
+  await reconcileFileUsage({ FILES: b as any, DB: t } as any, { companies: 9, maxObjects: 0 });
+  ok(lines.length === 0, "reconcile: a large company counted less than a day ago isn't again", lines);
+  await reconcileFileUsage({ FILES: b as any, DB: t } as any, { companies: 9, maxObjects: 0, now: Date.now() + 25 * 3600_000 });
+  ok(lines.filter((l) => /file_total_off/.test(l)).length === 1, "reconcile: after a day it is, one large company per run", lines);
+  console.error = realError;
+
+  // Before the migration; the migration itself
   const old = d1(false);
   old.raw.exec("INSERT INTO file_object VALUES ('x', 'c1', 3, 'v', 'x'), ('y', 'c1', 4, 'v', 'x'), ('z', 'c2', 5, 'v', 'x')");
   ok((await companyFileBytes(old, "c1")) === 7, "before the migration: the sum");
@@ -382,7 +439,92 @@ ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
   old.raw.exec("DELETE FROM file_object; INSERT INTO file_object VALUES ('x', 'c1', 3, 'v', 'x'), ('y', 'c1', 4, 'v', 'x')");
   old.raw.exec(TOTALS);
   old.raw.exec(TOTALS);
-  ok((await companyFileBytes(old, "c1")) === 7, "the migration counts what is there, also run again");
+  ok(totalRow(old, "c1") === undefined && (await companyFileBytes(old, "c1")) === 7, "the migration (also run twice) counts nothing; the first read does");
+}
+// The script that counts them all (scripts/file-total-backfill.mjs)
+{
+  ok(script.COUNT_COMPANY_SQL === COUNT_COMPANY_SQL && script.FILE_COMPANIES_SQL === FILE_COMPANIES_SQL, "the script's statements are the code's");
+  const t = d1();
+  const add = t.raw.prepare("INSERT INTO file_object VALUES (?, ?, ?, 'v', 'x')");
+  for (const [c, n] of [["big", 1500], ["mid", 40], ["one", 1], ["two", 2]] as const) for (let i = 0; i < n; i++) add.run(`${c}/files/${i}`, c, i + 1);
+  let stopAt = Infinity;
+  const ran: string[] = [];
+  // Other companies' and its own writes go on between the statements
+  let n = 0;
+  const run = async (sql: string) => {
+    if (ran.filter((x) => /INTO file_total/.test(x)).length >= stopAt && /INTO file_total/.test(sql)) throw new Error("D1: overloaded");
+    ran.push(sql);
+    const rows = t.raw.prepare(sql).all() as any[];
+    for (const c of ["big", "mid", "one"]) add.run(`${c}/files/new-${n++}`, c, 100);
+    t.raw.prepare("DELETE FROM file_object WHERE key = 'mid/files/' || ?").run(n % 40);
+    return { rows, ms: 300 };
+  };
+  const slept: number[] = [];
+  const o = { sleep: async (ms: number) => void slept.push(ms), log: () => {}, pauseMs: 1000 };
+  stopAt = 2;
+  await throws(() => script.backfill(run, o) as any, /overloaded/, "backfill: stops at a D1 error");
+  ok(!!totalRow(t, "two") && !!totalRow(t, "one") && !totalRow(t, "mid") && !totalRow(t, "big"), "... the small ones done first");
+  stopAt = Infinity;
+  ran.length = 0;
+  ok((await script.backfill(run, o)).done === 2, "run again: only what is left");
+  const order = ran.filter((x) => /INTO file_total/.test(x)).map((x) => /'(\w+)', COUNT/.exec(x)![1]);
+  ok(order.join() === "mid,big" && slept.every((ms) => ms === 3000), "the largest last, a rest of ten times each statement", [order, slept]);
+  ok(["big", "mid", "one", "two"].every((c) => JSON.stringify({ ...totalRow(t, c) }) === JSON.stringify(realRow(t, c))), "every total right, with writes before, between and after the counts");
+  ran.length = 0;
+  let r = await script.backfill(run, { ...o, check: true });
+  ok(r.done === 4 && r.off.length === 0 && !ran.some((x) => /INSERT|UPDATE|DELETE/.test(x)), "check: all right, nothing written", r);
+  t.raw.exec("UPDATE file_total SET files = files + 1 WHERE company_id = 'mid'");
+  r = await script.backfill(run, { ...o, check: true });
+  ok(r.off.join() === "mid", "check: names the one that is off", r);
+}
+// Random work on three companies, many calls at once, counted at any moment: each total is its sum
+{
+  let seed = 7;
+  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  const realError = console.error;
+  console.error = () => {};
+  let checks = 0;
+  let wrong: any = null;
+  for (let round = 0; round < 25 && !wrong; round++) {
+    const t = d1();
+    const b = new FakeR2();
+    const companies = ["f1", "f2", "f3"];
+    const of = (c: string, app: number) => new ScopedFiles({ bucket: b as any, db: t, companyId: c, tier: c === "f3" ? "free" : "paid", scope: app ? { kind: "app", app: "shop", env: "production" } : { kind: "company" } });
+    const trashed: { c: string; id: string }[] = [];
+    const op = async () => {
+      const c = companies[rnd(3)];
+      const f = of(c, rnd(2));
+      const path = `p${rnd(6)}.bin`;
+      const size = rnd(5) === 0 ? 0 : rnd(900);
+      switch (rnd(11)) {
+        case 0: case 1: case 2: return f.put(path, new Uint8Array(size));
+        case 3: return f.delete(path);
+        case 4: {
+          const id = `00000000-0000-4000-8000-${String(rnd(6)).padStart(12, "0")}`;
+          trashed.push({ c, id });
+          return f.trash(path, id);
+        }
+        case 5: return f.putMany(Array.from({ length: rnd(5) + 1 }, () => ({ path: `p${rnd(6)}.bin`, body: new Uint8Array(rnd(400)), size: 0 })).map((x) => ({ ...x, size: x.body.byteLength })));
+        case 6: return copyAppFilesPage({ FILES: b as any, DB: t } as any, { from: c, to: companies[rnd(3)], app: "shop" });
+        case 7: return f.copyFrom(of(c, rnd(2)), path, `p${rnd(6)}.bin`);
+        case 8: b.failPut = rnd(3) === 0; return;
+        case 9: return rnd(2) ? countCompany(t, c) : recountCompany(t, c);
+        case 10: return rnd(4) ? companyFileBytes(t, c) : reconcileFileUsage({ FILES: b as any, DB: t } as any, { companies: 3, now: Date.now() + 20 * 60_000 });
+      }
+    };
+    for (let i = 0; i < 40 && !wrong; i++) {
+      await Promise.all(Array.from({ length: 1 + rnd(8) }, () => op().catch(() => {})));
+      for (const c of companies) {
+        const has = totalRow(t, c);
+        if (!has) continue;
+        checks++;
+        if (JSON.stringify({ ...has }) !== JSON.stringify(realRow(t, c))) wrong = { round, i, c, has: { ...has }, real: realRow(t, c) };
+      }
+    }
+    forgetCounts();
+  }
+  console.error = realError;
+  ok(!wrong && checks > 1500, "random puts, replaces, deletes, moves, copies, bulk puts and counts: total = sum", wrong || checks);
 }
 // One company's apps can't take the shared database: above the rate a put waits, then 503
 {
@@ -390,18 +532,51 @@ ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
   const sleep = async (ms: number) => void waits.push(ms);
   let free = 2;
   const rate = { limit: async ({ key }: { key: string }) => ({ success: key !== "c1" || free-- > 0 }) };
-  await paceFiles(rate, "c1", sleep);
-  await paceFiles(rate, "c1", sleep);
+  await paceFiles(rate, "c1", undefined, sleep);
+  await paceFiles(rate, "c1", undefined, sleep);
   ok(waits.length === 0, "pace: within the rate, no wait");
   const back = { limit: async () => ({ success: waits.length >= 2 }) };
-  await paceFiles(back, "c1", sleep);
+  await paceFiles(back, "c1", undefined, sleep);
   ok(waits.length === 2, "pace: above it, the put waits its turn");
-  await throws(() => paceFiles(rate, "c1", sleep), /more than 500 files in 10 seconds: try again/, "pace: then it is refused", 503);
+  await throws(() => paceFiles(rate, "c1", undefined, sleep), /store or delete more than 500 files in 10 seconds: try again/, "pace: then it is refused", 503);
   waits.length = 0;
-  await paceFiles(rate, "c2", sleep);
-  await paceFiles({ limit: async () => Promise.reject(new Error("no limiter")) }, "c1", sleep);
-  await paceFiles(undefined, "c1", sleep);
+  await paceFiles(rate, "c2", undefined, sleep);
+  await paceFiles({ limit: async () => Promise.reject(new Error("no limiter")) }, "c1", undefined, sleep);
+  await paceFiles(undefined, "c1", undefined, sleep);
   ok(waits.length === 0, "pace: another company isn't held up; nor anyone when the limiter fails or isn't there");
+  // What waits is in memory: above 24 MB it is refused at once; a refused stream is cancelled
+  const full = { limit: async () => ({ success: false }) };
+  let release = () => {};
+  const hold = new Promise<void>((r) => (release = r));
+  const big = Array.from({ length: 3 }, () => paceFiles(full, "c1", new Uint8Array(10 * MB), () => hold).then(() => "in", (e) => e.status));
+  ok((await Promise.race([big[2], new Promise((r) => setTimeout(() => r("waits"), 50))])) === 503, "pace: two bodies of 10 MB wait, the third is refused at once");
+  release();
+  ok((await Promise.all(big)).every((x) => x === 503), "... and the others after their tries");
+  let cancelled = 0;
+  await throws(() => paceFiles(full, "c1", new ReadableStream({ cancel: () => void cancelled++ }), async () => {}), /try again/, "pace: a refused stream", 503);
+  ok(cancelled === 1, "... is cancelled");
+  // env.FILES: a refused put or delete touches nothing and isn't metered; deletes are paced too
+  const metered: string[] = [];
+  const inst = (limit: () => Promise<{ success: boolean }>) => {
+    const x: any = Object.create(AppFiles.prototype);
+    x.env = { ...env, FILES_RATE: { limit } };
+    x.ctx = { props: { companyId: "c1", app: "shop", env: "preview" }, waitUntil: () => {} };
+    x.meter = (m: string) => metered.push(m);
+    return x as AppFiles;
+  };
+  const realTimeout = globalThis.setTimeout;
+  (globalThis as any).setTimeout = (fn: any, ms?: number) => realTimeout(fn, Math.min(ms ?? 0, 1));
+  await shopPreview.put("paced.txt", "here");
+  let asked = 0;
+  const no = inst(async () => (asked++, { success: false }));
+  await throws(() => no.put("paced.txt", "new"), /try again/, "env.FILES.put above the rate");
+  await throws(() => no.delete("paced.txt"), /try again/, "env.FILES.delete above the rate");
+  (globalThis as any).setTimeout = realTimeout;
+  ok(asked === 12 && metered.length === 0 && r2.text("c1/apps/shop/preview/paced.txt") === "here", "... nothing changed, nothing metered", { asked, metered });
+  const yes = inst(async () => ({ success: true }));
+  await yes.put("paced.txt", "new");
+  await yes.delete("paced.txt");
+  ok(metered.join() === "r2_class_a" && !r2.objects.has("c1/apps/shop/preview/paced.txt"), "within the rate: both done, the put metered");
 }
 // putMany (bulk imports): the checks of put, the bookkeeping once for all
 {

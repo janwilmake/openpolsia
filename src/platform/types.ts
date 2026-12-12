@@ -26,7 +26,7 @@ export interface Env {
   /** Per-company burst limit at the edge (rate limiting binding, see
    *  APP_RATE_LIMIT in app-serve.ts) */
   APP_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
-  /** How fast one company's apps may store files (app-files.ts FILES_RATE_LIMIT) */
+  /** How fast one company's apps may store and delete files (app-files.ts FILES_RATE_LIMIT) */
   FILES_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;

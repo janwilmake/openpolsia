@@ -41,22 +41,49 @@ export function appFilesFor(env: Pick<Env, "DB" | "FILES">, props: Partial<AppFi
   });
 }
 
-/** Files one company's apps store in 10 seconds (the FILES_RATE binding in
- *  wrangler.json; per Cloudflare location, about): each file is a write in
- *  the database every company shares. Above it a put waits its turn, a few
- *  tries long. Bulk imports (putMany) write in batches and aren't counted. */
+/** Files one company's apps store or delete in 10 seconds (the FILES_RATE
+ *  binding in wrangler.json; per Cloudflare location, about): each is a
+ *  write in the database every company shares. Above it a call waits its
+ *  turn, a few tries long. Bulk imports (putMany) write in batches and
+ *  aren't counted. */
 export const FILES_RATE_LIMIT = { files: 500, periodSeconds: 10 } as const;
 const PACE_TRIES = 6;
+/** Bodies that wait are held in this isolate's memory (128 MB, shared with
+ *  everything else in it): more than this isn't let in to wait */
+export const PACE_WAITING_BYTES = 24 * 1024 * 1024;
+let waitingBytes = 0;
 
-/** Wait until the company may store another file. */
-export async function paceFiles(rate: Env["FILES_RATE"], companyId: string | undefined, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<void> {
+/** What a waiting call holds, about: a stream isn't read yet. */
+function heldBytes(body: unknown): number {
+  const call = 16 * 1024;
+  if (typeof body === "string") return call + body.length * 2;
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return call + body.byteLength;
+  if (typeof Blob !== "undefined" && body instanceof Blob) return call + body.size;
+  return call;
+}
+
+/** Wait until the company may store or delete another file. `body`: what
+ *  is to be stored; a stream that is refused is cancelled. */
+export async function paceFiles(rate: Env["FILES_RATE"], companyId: string | undefined, body?: unknown, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<void> {
   if (!rate || !companyId) return;
-  for (let i = 0; i < PACE_TRIES; i++) {
-    // The limiter failing holds nobody up
-    if ((await rate.limit({ key: companyId }).catch(() => ({ success: true }))).success !== false) return;
-    await sleep(1500 + Math.random() * 1500);
+  let held = 0;
+  try {
+    for (let i = 0; i < PACE_TRIES; i++) {
+      // The limiter failing holds nobody up
+      if ((await rate.limit({ key: companyId }).catch(() => ({ success: true }))).success !== false) return;
+      if (!held) {
+        const bytes = heldBytes(body);
+        if (waitingBytes + bytes > PACE_WAITING_BYTES) break;
+        held = bytes;
+        waitingBytes += held;
+      }
+      await sleep(1500 + Math.random() * 1500);
+    }
+  } finally {
+    waitingBytes -= held;
   }
-  throw new FilesError(503, `This company's apps store more than ${FILES_RATE_LIMIT.files} files in ${FILES_RATE_LIMIT.periodSeconds} seconds: try again in a few seconds, with fewer at once.`);
+  if (body instanceof ReadableStream) body.cancel().catch(() => {});
+  throw new FilesError(503, `This company's apps store or delete more than ${FILES_RATE_LIMIT.files} files in ${FILES_RATE_LIMIT.periodSeconds} seconds: try again in a few seconds, with fewer at once.`);
 }
 
 /** Errors reach the app as a plain Error with our message. */
@@ -82,6 +109,9 @@ export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
     const p = (this.ctx.props || {}) as Partial<AppFilesProps>;
     if (p.companyId) usageBuffer.add(companySink(this.env), p.companyId, String(p.app || ""), metric, 1, (x) => this.ctx.waitUntil?.(x));
   }
+  private pace(body?: unknown) {
+    return paceFiles(this.env.FILES_RATE, (this.ctx.props as Partial<AppFilesProps> | undefined)?.companyId, body);
+  }
   async get(path: string, options?: { range?: { offset?: number; length?: number; suffix?: number } }) {
     this.meter("r2_class_b");
     return call(() => this.files().get(String(path), options || {}));
@@ -91,9 +121,9 @@ export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
     return call(() => this.files().head(String(path)));
   }
   async put(path: string, body: unknown, options?: { contentType?: string; size?: number }) {
-    this.meter("r2_class_a");
     return call(async () => {
-      await paceFiles(this.env.FILES_RATE, (this.ctx.props as Partial<AppFilesProps> | undefined)?.companyId);
+      await this.pace(body);
+      this.meter("r2_class_a");
       return this.files().put(String(path), body, options || {});
     });
   }
@@ -102,6 +132,9 @@ export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
     return call(() => this.files().list(options || {}));
   }
   async delete(path: string) {
-    return call(() => this.files().delete(String(path)));
+    return call(async () => {
+      await this.pace();
+      return this.files().delete(String(path));
+    });
   }
 }

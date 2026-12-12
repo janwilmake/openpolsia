@@ -497,6 +497,11 @@ await test("the budget's email: no \"plan\"; the account's free $2 for all compa
   assert.equal(texts[2].title, "This month's free usage is used up");
   assert.match(texts[2].line, /your account's \$2\.00 of free usage a month \(all your companies together\) is used up\./);
   assert.match(texts[3].line, /Used up: your account's \$2\.00 of free usage a month \(all your companies together\), and your wallet has no credit left\./);
+  const ours = budgetAlertText("reached", { ...u.status("paid", now, true, false, w), stop: "unchecked" });
+  assert.equal(ours.title, "Your apps are paused: a fault on our side");
+  assert.match(ours.line, /and your wallet couldn't be charged: a fault on our side\./);
+  assert.match(ours.next, /^You don't have to do anything/);
+  texts.push(ours);
   for (const t of texts) assert.doesNotMatch(Object.values(t).join(" "), /\bplan\b|undefined|NaN/i);
 });
 
