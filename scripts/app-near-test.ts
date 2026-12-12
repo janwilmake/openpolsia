@@ -6,10 +6,11 @@
 // Run: node scripts/check.mjs app-near
 import assert from "node:assert/strict";
 import { mock } from "node:test";
-import { AppEdge, type EdgeControl } from "../src/capabilities/hosting/app-edge";
+import { AppEdge, EDGE_LIMITS, type EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { COPY_LIMITS, codeId, nearCode, nearOn, writeCode } from "../src/capabilities/hosting/app-copies";
 import { AppRegion, REGION_LIMITS, TOLD_LATE, regionOf } from "../src/capabilities/hosting/app-region";
 import { saveSecret } from "../src/platform/secrets";
+import { CompanyApps } from "../src/capabilities/hosting/apps";
 import { edgeControlOf, fakeCompany, fakeLoader } from "./app-fakes";
 
 let passed = 0;
@@ -49,7 +50,7 @@ function fakeKv() {
       return { value: o.type === "arrayBuffer" ? new Uint8Array(hit.value).buffer : hit.value, metadata: hit.metadata };
     },
     async put(key: string, value: any, o: any) {
-      await kv.trouble();
+      if (kv.mode === "down") throw new Error("KV is down");
       kv.puts++;
       data.set(key, { value: typeof value === "string" ? value : new Uint8Array(value), metadata: o.metadata, ttl: o.expirationTtl });
     },
@@ -76,6 +77,9 @@ function setup(o: { near?: string } = {}) {
   (c.state as any).storage.setAlarm = async (at: number) => void alarms.push(at);
   // The company DO's RPC, counted
   const far = { record: 0, code: 0, file: 0, near: 0, nearCode: 0, down: false };
+  /** Answers to a region are made, and come once this is done */
+  const slow: { until: Promise<unknown> | null } = { until: null };
+  let apps = c.apps;
   const inner = edgeControlOf(c.apps);
   const up = () => {
     if (far.down) throw new Error("DO overloaded");
@@ -85,9 +89,14 @@ function setup(o: { near?: string } = {}) {
     appEdgeRecord: async (...a: Parameters<EdgeControl["appEdgeRecord"]>) => (far.record++, up(), inner.appEdgeRecord(...a)),
     appEdgeCode: async (...a: Parameters<EdgeControl["appEdgeCode"]>) => (far.code++, up(), inner.appEdgeCode(...a)),
     appEdgeFile: async (...a: Parameters<EdgeControl["appEdgeFile"]>) => (far.file++, up(), inner.appEdgeFile(...a)),
-    appNearRecord: async (...a: Parameters<typeof c.apps.nearRecord>) => (far.near++, up(), copy(await c.apps.nearRecord(...a))),
-    appNearCode: async (...a: Parameters<typeof c.apps.nearCode>) => (far.nearCode++, up(), copy(await c.apps.nearCode(...a))),
-    appRegionGone: async (region: string) => c.apps.near.gone(region)
+    appNearRecord: async (...a: Parameters<typeof c.apps.nearRecord>) => {
+      far.near++;
+      up();
+      const out = copy(await apps.nearRecord(...a));
+      await slow.until;
+      return out;
+    },
+    appNearCode: async (...a: Parameters<typeof c.apps.nearCode>) => (far.nearCode++, up(), copy(await apps.nearCode(...a)))
   };
   env.COMPANY_DO = { idFromName: (n: string) => n, get: () => company };
   // The regions' objects, each with its storage; restart: out of memory
@@ -99,6 +108,7 @@ function setup(o: { near?: string } = {}) {
       put: async (k: any, v: any) => void (typeof k === "string" ? r.storage.set(k, copy(v)) : Object.entries(k).forEach(([a, b]) => r.storage.set(a, copy(b)))),
       delete: async (k: string) => r.storage.delete(k),
       deleteAll: async () => r.storage.clear(),
+      list: async ({ prefix }: { prefix: string }) => new Map([...r.storage].filter(([k]: any) => k.startsWith(prefix)).map(([k, v]: any) => [k, copy(v)])),
       getAlarm: async () => r.alarm,
       setAlarm: async (t: number) => void (r.alarm = t),
       deleteAlarm: async () => void (r.alarm = null)
@@ -153,13 +163,16 @@ function setup(o: { near?: string } = {}) {
     assert.equal(out.error, undefined, String(out.error));
   };
   const reset = () => Object.assign(far, { record: 0, code: 0, file: 0, near: 0, nearCode: 0 });
-  const rows = () => [...c.sql.exec("SELECT region, app, env, stamp FROM app_region ORDER BY region")] as any[];
+  const rows = () => [...c.sql.exec("SELECT region, app, env, stamp, pending FROM app_region ORDER BY region, env")] as any[];
+  const pending_ = () => rows().filter((r) => r.pending).map((r) => r.region);
+  /** The company DO starts again: only its storage is left */
+  const restartCompany = () => (apps = new CompanyApps((c.apps as any).o));
   const cleanup = async () => {
     await settle();
     c.cleanup();
     loaders.forEach((l) => l.cleanup());
   };
-  return { c, env, kv, far, regions, region, restart, alarms, isolate, deploy, settle, reset, rows, cleanup, tick: (ms: number) => mock.timers.tick(ms) };
+  return { c, env, kv, far, slow, restartCompany, owed: pending_, regions, region, restart, alarms, isolate, deploy, settle, reset, rows, cleanup, tick: (ms: number) => mock.timers.tick(ms) };
 }
 async function run(o: Parameters<typeof setup>[0], fn: (t: ReturnType<typeof setup>) => Promise<unknown>) {
   const t = setup(o);
@@ -185,7 +198,7 @@ await test("a cold isolate asks the company DO nothing: the record from its regi
     await t.deploy("api", { "index.js": WORKER("v1") });
     await t.deploy("site", { "index.html": "home", "a.css": "css" });
     await t.settle();
-    assert.equal(t.kv.keys("f/c1/").length, 3, "copied at the deploy");
+    assert.equal(t.kv.keys("f/c1/").length, 2, "copied at the deploy");
     assert.equal(t.kv.keys("c/c1/api/").length, 2, "its preview and live code");
     // The region's first visit: it has no record yet, the company DO is asked
     assert.equal(await t.isolate("NL").text("api"), "v1 no key");
@@ -209,7 +222,7 @@ await test("a deploy, a rollback and a turned-off app are seen in every region o
     await t.settle();
     assert.equal(t.rows().length, 3);
     const seen = async (want: RegExp | number) => {
-      t.tick(REGION_LIMITS.freshMs + 1);
+      t.tick(EDGE_LIMITS.freshMs + 1);
       t.reset();
       for (const i of all) {
         const res = await i.visit("api");
@@ -231,7 +244,7 @@ await test("a deploy, a rollback and a turned-off app are seen in every region o
     assert.equal(t.kv.keys("c/c1/api/production/").length, 0, "turned off: no copy of its live code stays");
   }));
 
-await test("a region that doesn't confirm: the tool's answer says so, it is tried again, and given up in the end; its visitors get the new version from the company DO", () =>
+await test("a region that doesn't confirm: the tool's answer says so, it stays pending and is tried again; its visitors get the new version from the company DO", () =>
   run({}, async (t) => {
     await t.deploy("site", { "index.html": "v1" });
     const us = t.isolate("US");
@@ -242,24 +255,101 @@ await test("a region that doesn't confirm: the tool's answer says so, it is trie
     await t.deploy("site", { "index.html": "v2" });
     assert.equal(await t.c.apps.near.told(), TOLD_LATE);
     await t.settle();
-    assert.deepEqual(t.rows().map((r) => [r.region, r.stamp === ""]), [["enam", true], ["weur", false]]);
+    assert.deepEqual(t.owed(), ["enam"]);
     assert.ok(t.alarms.length, "the company DO's alarm tries again");
-    t.tick(REGION_LIMITS.freshMs + 1);
+    t.tick(EDGE_LIMITS.freshMs + 1);
     assert.equal(await us.text("site"), "v2", "down for visitors too: as without regions");
     // Only the push failed: the region still has v1, the isolate knows v2
     t.region("c1:enam").mode = "";
-    t.tick(REGION_LIMITS.freshMs + 1);
+    t.tick(EDGE_LIMITS.freshMs + 1);
     assert.equal(await us.text("site"), "v2", "never back to the version before");
     t.c.apps.near.retry();
     await t.settle();
+    assert.deepEqual(t.owed(), []);
     assert.equal(await t.c.apps.near.told(), null);
-    t.region("c1:enam").mode = "down";
-    await t.deploy("site", { "index.html": "v3" });
+    assert.equal(await t.isolate("US").text("site"), "v2");
+  }));
+
+await test("the first visit after 10 quiet minutes, and after hours, waits for nothing of the company DO, which is asked in the background", () =>
+  run({}, async (t) => {
+    await t.deploy("api", { "index.js": WORKER("v1") });
+    await t.isolate("NL").text("api");
     await t.settle();
-    t.tick(REGION_LIMITS.giveUpMs + 1);
-    t.c.apps.near.retry();
+    for (const quiet of [10 * 60_000, 23 * 3_600_000]) {
+      t.tick(quiet);
+      t.restart("c1:weur");
+      t.reset();
+      let answer = () => {};
+      t.slow.until = new Promise<void>((r) => (answer = r));
+      assert.equal(await t.isolate("NL").text("api"), "v1 no key");
+      assert.deepEqual(t.far, { ...NONE, near: 1 }, "only the region's own look, still without its answer");
+      answer();
+      t.slow.until = null;
+      await t.settle();
+    }
+    // What changed without a push (D1: the plan, secrets): one visit late
+    const was = t.c.apps.usageStatus.bind(t.c.apps);
+    (t.c.apps as any).usageStatus = async () => ({ ...(await was()), reached: true, resetsAt: "2027-01-01T00:00:00.000Z" });
+    t.tick(10 * 60_000);
+    assert.equal(await t.isolate("NL").text("api"), "v1 no key");
     await t.settle();
-    assert.deepEqual(t.rows().map((r) => r.region), ["weur"]);
+    assert.doesNotMatch(await t.isolate("NL").text("api"), /^v1/);
+  }));
+
+await test("a push lost by a restart of the company DO still arrives; the mark is there as soon as the change is", () =>
+  run({}, async (t) => {
+    await t.deploy("site", { "index.html": "v1" });
+    await t.isolate("NL").text("site");
+    await t.settle();
+    const push = (t.c.apps.near as any).run;
+    (t.c.apps.near as any).run = async () => {}; // (it stops before it did anything)
+    t.c.apps.setDisabled("site", true);
+    assert.deepEqual(t.owed(), ["weur"], "stored with the change, with nothing awaited");
+    assert.equal(await t.c.apps.near.told(), TOLD_LATE);
+    (t.c.apps.near as any).run = push;
+    assert.equal(await t.isolate("NL").text("site"), "v1");
+    const apps = t.restartCompany();
+    apps.near.retry();
+    await t.settle();
+    assert.deepEqual(t.owed(), []);
+    assert.equal((await t.isolate("NL").visit("site")).status, 503);
+  }));
+
+await test("a region's look that began before a deploy doesn't bring the version before back; nor does a late push", () =>
+  run({}, async (t) => {
+    await t.deploy("site", { "index.html": "v1" });
+    await t.isolate("NL").text("site");
+    await t.settle();
+    const old = await t.c.apps.record("site", "production");
+    for (const known of [true, false]) {
+      // known false: the region lost its record, so the answer is a whole one
+      t.tick(REGION_LIMITS.refreshMs + 1);
+      if (!known) {
+        t.region("c1:weur").storage.clear();
+        t.restart("c1:weur");
+      }
+      let answer = () => {};
+      t.slow.until = new Promise<void>((r) => (answer = r));
+      await t.isolate("NL").text("site");
+      await new Promise((r) => setTimeout(r, 20));
+      const v = known ? "v2" : "v3";
+      await t.deploy("site", { "index.html": v });
+      assert.equal(await t.c.apps.near.told(), null, "pushed while the answer with the version before is on its way");
+      answer();
+      t.slow.until = null;
+      await t.settle();
+      t.reset();
+      assert.equal(await t.isolate("NL").text("site"), v);
+      assert.equal(t.far.record, 0, "from the region");
+    }
+    await t.region("c1:weur").obj.push(old);
+    assert.equal(await t.isolate("NL").text("site"), "v3");
+    // The number goes on after a restart
+    const n = (await t.c.apps.record("site", "production")).n!;
+    const again = t.restartCompany();
+    assert.equal((await again.record("site", "production")).n, n);
+    again.setDisabled("site", true);
+    assert.equal((await again.record("site", "production")).n, n + 1);
   }));
 
 await test("a region that hangs costs about 300 ms, then the company DO answers; a push to it ends after 2 s", () =>
@@ -278,44 +368,53 @@ await test("a region that hangs costs about 300 ms, then the company DO answers;
     assert.ok(performance.now() - b2 < 2_600);
   }));
 
-await test("a record over 60 s old is never served, also not when it aged in two places; younger ones are while the company DO is down", () =>
+await test("a region that isn't registered anymore serves nothing: it asks first a day after it last asked, the company DO tells it for longer", () =>
+  run({}, async (t) => {
+    await t.deploy("site", { "index.html": "v1" });
+    await t.isolate("NL").text("site");
+    await t.settle();
+    t.tick(REGION_LIMITS.leaseMs - 1_000);
+    // Told of a change, not asked itself: that is no longer lease
+    await t.deploy("site", { "index.html": "v2" });
+    assert.equal(await t.c.apps.near.told(), null);
+    t.tick(2_000);
+    t.region("c1:weur").mode = "down";
+    await t.deploy("site", { "index.html": "v3" });
+    await t.settle();
+    assert.equal(t.owed().length, 1, "still registered");
+    t.tick(REGION_LIMITS.rowMs - REGION_LIMITS.leaseMs);
+    t.c.apps.near.retry();
+    await t.settle();
+    assert.equal(t.rows().length, 0);
+    // Back, with v2 in its storage
+    const r = t.region("c1:weur");
+    r.mode = "";
+    assert.match(JSON.stringify([...r.storage.values()]), /"found":true/);
+    t.reset();
+    assert.equal(await t.isolate("NL").text("site"), "v3");
+    assert.equal(t.far.record, 1, "the company DO, before the answer");
+    await t.settle();
+    assert.equal(t.rows().length, 1, "registered again");
+    t.tick(REGION_LIMITS.leaseMs / 2);
+    await r.obj.alarm();
+    assert.ok(r.storage.size > 0 && r.alarm);
+    t.tick(REGION_LIMITS.leaseMs);
+    await r.obj.alarm();
+    assert.deepEqual([r.storage.size, r.alarm], [0, null], "nothing stays");
+  }));
+
+await test("without its region an isolate has the rules of before: the company DO down, its record serves 60 s, then a 503", () =>
   run({}, async (t) => {
     await t.deploy("site", { "index.html": "v1" });
     const nl = t.isolate("NL");
     await nl.text("site");
     await t.settle();
     t.far.down = true;
-    t.tick(40_000);
-    const other = t.isolate("NL");
-    assert.equal(await other.text("site"), "v1", "40 s in the region");
-    t.tick(1_500);
-    assert.equal((await other.visit("site")).status, 200);
-    t.tick(19_000);
-    // 60.5 s since the company DO said so, 20.5 s since this isolate heard it
-    assert.equal((await other.visit("site")).status, 503);
-    assert.equal((await t.isolate("NL").visit("site")).status, 503);
-  }));
-
-await test("a region out of memory goes on from its storage; nobody for a day: it unregisters and is empty", () =>
-  run({}, async (t) => {
-    await t.deploy("site", { "index.html": "v1" });
-    await t.isolate("NL").text("site");
-    await t.settle();
-    await t.deploy("site", { "index.html": "v2" });
-    await t.c.apps.near.told();
-    t.restart("c1:weur");
-    t.reset();
-    assert.equal(await t.isolate("NL").text("site"), "v2");
-    assert.deepEqual(t.far, NONE);
-    const r = t.region("c1:weur");
-    assert.ok(r.alarm);
-    t.tick(REGION_LIMITS.idleMs / 2);
-    await r.obj.alarm();
-    assert.equal(t.rows().length, 1, "used today");
-    t.tick(REGION_LIMITS.idleMs);
-    await r.obj.alarm();
-    assert.deepEqual([t.rows().length, r.storage.size, r.alarm], [0, 0, null]);
-    assert.equal(await t.isolate("NL").text("site"), "v2");
+    t.region("c1:weur").mode = "down";
+    t.tick(50_000);
+    assert.equal(await nl.text("site"), "v1");
+    t.tick(11_000);
+    assert.equal((await nl.visit("site")).status, 503);
   }));
 
 await test("no copy, KV down or hanging, no KV at all, a copy that doesn't open: the company DO's, and the copy is made (again)", () =>
@@ -385,7 +484,7 @@ await test("a replaced secret: the new value everywhere, the copy with the old o
     await save("new-key");
     t.c.apps.recordsChanged();
     assert.equal(await t.c.apps.near.told(), null);
-    t.tick(REGION_LIMITS.freshMs + 1);
+    t.tick(EDGE_LIMITS.freshMs + 1);
     assert.equal(await nl.text("api"), "v1 new-key");
     assert.equal(await t.isolate("NL").text("api"), "v1 new-key");
     await t.settle();
@@ -422,6 +521,7 @@ await test("copies are written again while they are read, and go with their app 
     await t.settle();
     assert.equal(t.kv.data.size, 0);
     assert.equal(t.region("c1:weur").storage.size, 0, "the region forgot the company");
+    assert.deepEqual(t.rows(), []);
   }));
 
 await test("an app with a database: its AppHost reads the code's copy", () =>
@@ -437,24 +537,24 @@ await test("an app with a database: its AppHost reads the code's copy", () =>
     assert.equal(asked, 0);
   }));
 
-await test("off, also after it was on: no region, no copy, no push; on again: nothing old", () =>
+await test("off: no region, no copy, the record as it was; off after it was on: the regions forget, so on again shows nothing old", () =>
   run({ near: "" }, async (t) => {
-    const quiet = async (what: string) => {
-      const before = [t.kv.puts, t.kv.data.size, t.regions.size, t.rows().length];
-      const trouble = t.kv.mode;
+    const quiet = async (v: string) => {
+      const before = [t.kv.puts, t.kv.data.size];
       t.kv.mode = "hang";
       t.reset();
-      await t.deploy("api", { "index.js": WORKER(what) });
-      assert.equal(await t.isolate("NL").text("api"), `${what} no key`);
+      await t.deploy("api", { "index.js": WORKER(v) });
+      assert.equal(await t.isolate("NL").text("api"), `${v} no key`);
       assert.deepEqual([t.far.record, t.far.code, t.far.near, t.far.nearCode], [1, 1, 0, 0]);
       const rec = await t.c.apps.record("api", "production");
-      assert.ok(!("built" in rec) && !("copy" in rec.version!), "the record as it was");
+      assert.ok(!("n" in rec) && !("copy" in rec.version!));
       assert.equal(await t.c.apps.near.told(), null);
       await t.settle();
-      t.kv.mode = trouble;
-      assert.deepEqual([t.kv.puts, t.kv.data.size, t.regions.size, t.rows().length], before, what);
+      t.kv.mode = "";
+      assert.deepEqual([t.kv.puts, t.kv.data.size], before);
     };
     await quiet("v1");
+    assert.equal(t.regions.size, 0);
     t.env.APP_NEAR = "on";
     t.c.apps.recordsChanged();
     assert.equal(await t.isolate("NL").text("api"), "v1 no key");
@@ -462,13 +562,16 @@ await test("off, also after it was on: no region, no copy, no push; on again: no
     assert.equal(t.rows().length, 1);
     for (const off of ["", "another-company"]) {
       t.env.APP_NEAR = off;
-      // (the switch comes with a deploy, which restarts the company DO)
+      // (the switch comes with a deploy of the platform, which restarts the company DO)
       (t.c.apps as any).recordCache.clear();
       await quiet("off" + off.length);
+      assert.deepEqual([t.rows().length, t.region("c1:weur").storage.size], [0, 0]);
+      t.env.APP_NEAR = "on";
+      (t.c.apps as any).recordCache.clear();
+      assert.equal(await t.isolate("NL").text("api"), `off${off.length} no key`);
+      await t.settle();
+      assert.equal(t.rows().length, 1);
     }
-    t.tick(REGION_LIMITS.staleMs);
-    t.env.APP_NEAR = "on";
-    assert.match(await t.isolate("NL").text("api"), /^off15 /);
   }));
 
 console.log(`\n${passed} passed, ${failed} failed`);

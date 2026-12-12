@@ -2,7 +2,7 @@
 
 A preview's address (`deployApp` gives it) is a secret link: anyone who has it can open the preview, without an account, and search engines don't index it. This recipe adds a small Review box to every page of the preview: the client types their name, comments on the page they're on, and clicks Approve when it's right. The founder gets an email for an approval and for new comments (at most one an hour). The live app never shows the box, and its review addresses answer 404.
 
-Share the preview address only with the client. It stays the same across deploys and doesn't expire; there is no tool yet to make a new one. To stop taking comments, set `open: false` and deploy.
+Share the preview address only with the client. On the company's own domain, when the founder wants a nicer name: `setupDomain` {domain: "test.example.com", app, env: "preview"}; anyone who knows that name sees the preview. It stays the same across deploys and doesn't expire; there is no tool yet to make a new one. To stop taking comments, set `open: false` and deploy.
 
 Needs a worker app (the trial or the Company plan). For the website, "site" becomes one; sign-ups keep working.
 

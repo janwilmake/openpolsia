@@ -377,9 +377,8 @@ export async function forwardToApp(request: Request, env: Env, target: AppTarget
  *  `appEdge`; tests make their own with a clock, a fake DO and limits. */
 export class AppEdge {
   readonly limits: EdgeLimits;
-  /** asked: which check brought it (they count up). old: how long ago the
-   *  company DO had said so then (a region's record; else 0) */
-  private records = new Map<string, { rec: AppRecord; at: number; asked: number; old: number }>();
+  /** asked: which check brought it (they count up) */
+  private records = new Map<string, { rec: AppRecord; at: number; asked: number }>();
   private checks = 0;
   private loading: OneAtATime<AppRecord>;
   /** Static files: text content, images decoded ("img" keys) */
@@ -417,8 +416,7 @@ export class AppEdge {
   private door(env: Env, ctx: ExecutionContext, companyId: string, request: Request): EdgeControl {
     const far = this.control(env, companyId);
     if (!nearOn(env, companyId)) return far;
-    const careful = request.method !== "GET" && request.method !== "HEAD";
-    return new NearControl(env, companyId, far as NearFar, (p) => ctx.waitUntil(p), { region: regionOf((request as any).cf), careful });
+    return new NearControl(env, companyId, far as NearFar, (p) => ctx.waitUntil(p), regionOf((request as any).cf));
   }
 
   /** Host name → app target, kept hostMs: the worker's D1 lookups (company
@@ -494,9 +492,7 @@ export class AppEdge {
     const key = companyId + SEP + app + SEP + env;
     const hit = this.records.get(key);
     const age = hit ? this.now() - hit.at : Infinity;
-    // Since the company DO said so (a region's record was some time there)
-    const said = hit ? age + hit.old : Infinity;
-    if (hit && age < this.limits.freshMs && said < this.limits.staleMs) return hit.rec;
+    if (hit && age < this.limits.freshMs) return hit.rec;
     const check = this.check(control, key, app, env, hit);
     // The check goes on (and its answer is kept) even when this request
     // stops waiting for it
@@ -505,7 +501,7 @@ export class AppEdge {
     const near = control instanceof NearControl;
     if (hit && age < this.limits.blockMs && !near) return hit.rec;
     // Too old to fall back on: as good as none, so it gets the long wait
-    const usable = hit && said < this.limits.staleMs;
+    const usable = hit && age < this.limits.staleMs;
     const careful = age >= this.limits.blockMs && (hit?.rec.version?.database || (method !== "GET" && method !== "HEAD"));
     try {
       return await withTimeout(check, !usable ? this.limits.firstWaitMs : careful ? this.limits.carefulWaitMs : this.limits.rpcTimeoutMs, "record check");
@@ -526,14 +522,12 @@ export class AppEdge {
     return this.loading.get(key, async () => {
       const asked = ++this.checks;
       const got = control instanceof NearControl ? await control.record(app, env, hit?.rec) : await control.appEdgeRecord(app, env, hit?.rec.stamp);
-      const { age: old = 0 } = got as { age?: number };
-      delete (got as { age?: number }).age;
       const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
       // Asked before the one at hand, answered after it: that one is newer
       const now = this.records.get(key);
       if (now && now.asked > asked) return now.rec;
       this.records.delete(key);
-      this.records.set(key, { rec, at: this.now(), asked, old });
+      this.records.set(key, { rec, at: this.now(), asked });
       while (this.records.size > this.limits.records) this.records.delete(this.records.keys().next().value!);
       return rec;
     });

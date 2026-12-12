@@ -25,7 +25,7 @@ import { includedForPrice, usd, type CloudAnswer, type UsageStatus } from "./usa
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import type { BuiltCode } from "../capabilities/hosting/app-copies";
-import type { NearRecord } from "../capabilities/hosting/app-region";
+import type { NearRecord, NearUnchanged } from "../capabilities/hosting/app-region";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
 import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
 import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
@@ -308,7 +308,7 @@ export class CompanyDO extends DurableObject<Env> {
   // --- ... and from near the visitor (APP_NEAR: app-region.ts, app-copies.ts) ---
 
   /** The record for a region's object, which is told of its changes. */
-  async appNearRecord(app: string, env: AppEnv, known: string | undefined, region: string): Promise<NearRecord | { unchanged: true; stamp: string; built?: number }> {
+  async appNearRecord(app: string, env: AppEnv, known: string | undefined, region: string): Promise<NearRecord | NearUnchanged> {
     if (!this.hasApps()) return missingRecord(String(app), this.envOf(env));
     await this.ensureInit();
     return this.apps.nearRecord(String(app), this.envOf(env), typeof known === "string" ? known : undefined, String(region));
@@ -319,13 +319,6 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) throw new Error("This company has no apps.");
     await this.ensureInit();
     return this.apps.nearCode(String(app), this.envOf(env), String(versionId));
-  }
-
-  /** A region nobody visited for a day. */
-  async appRegionGone(region: string): Promise<void> {
-    if (!this.hasApps()) return;
-    await this.ensureInit();
-    this.apps.near.gone(String(region));
   }
 
   /** An app empties its cache (ctx.cache.purge, app-cache.ts). */
@@ -1402,6 +1395,8 @@ export class CompanyDO extends DurableObject<Env> {
   private async scheduleDueAlarm() {
     this.alarmsChecked = true;
     if (this.inAlarm) return;
+    // A change its regions didn't confirm before this restart (app-region.ts)
+    this.apps.near.retry();
     const cron = earlierAlarm(await this.ctx.storage.getAlarm(), this.apps.nextCronAt());
     if (cron !== null) await this.ctx.storage.setAlarm(cron);
     // ... or for the next purge of the trash

@@ -136,6 +136,8 @@ const zone = (name: string) => cf.zones.find((z) => z.name === name);
 const ok = (result: unknown) => Response.json({ success: true, errors: [], result, result_info: { total_pages: 1 } });
 const err = (status: number, code: number, message: string) => Response.json({ success: false, errors: [{ code, message }] }, { status });
 const scripts = new Set<string>();
+const saas = new Map<string, string>();
+let saasDown = false;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const req = new Request(input as any, init);
@@ -154,6 +156,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (u.hostname !== "api.cloudflare.com") throw new Error("unexpected fetch: " + u.hostname);
   const path = u.pathname.replace("/client/v4", "");
+  // Cloudflare for SaaS (the addresses connected here)
+  if (path.startsWith("/zones/z_saas/custom_hostnames")) {
+    if (saasDown) return err(500, 1, "internal");
+    const id = path.split("/")[4];
+    const b = req.method === "GET" || req.method === "DELETE" ? null : ((await req.json()) as any);
+    if (b?.hostname) saas.set(`ch_${++cf.n}`, b.hostname);
+    const key = id || [...saas.keys()].at(-1)!;
+    return ok({ id: key, hostname: saas.get(key), status: "pending", ssl: { status: "pending_validation", method: b?.ssl?.method || "http" } });
+  }
   if ((req.headers.get("authorization") || "") !== "Bearer tok_reg") return err(403, 9109, "Unauthorized");
   cf.calls.push({ method: req.method, path });
   const body = req.method === "POST" || req.method === "PATCH" ? await req.json() : undefined;
@@ -619,6 +630,163 @@ await test("setupDomain firmkitDns starts it (only that) and answers the nameser
   const free = mcpDashboardTools({ ...ctx, companyId: "c3", companySlug: "free" }) as any;
   const pw = await free.setupDomain.execute({ app: "site", domain: "free.dev", www: true, bare: true, preview: false, wildcard: false, email: false, firmkitDns: true });
   assert.equal(pw.paywall, undefined, JSON.stringify(pw));
+});
+
+/** The dashboard tools of a company; the app always exists. */
+const toolsOf = (d1: any, env: any) => (companyId: string, slug: string) =>
+  mcpDashboardTools({ db: d1, env, companyId, companySlug: slug, sql: { exec: () => [] }, mcp: { origin: "https://openpolsia.com" }, apps: { hasApp: () => true, ownDomains: async () => null } } as any) as any;
+const setupArgs = { app: "site", www: true, bare: true, preview: false, wildcard: false, email: false, primary: false, firmkitDns: false };
+const rec = (type: string, name: string, content: string, more: object = {}) => zone("bought.com")!.dns.push({ id: `r_${++cf.n}`, type, name, content, proxied: false, ...more } as any);
+const a = (name: string, data: string) => dns.set(`${name}|A`, [{ name, type: T.A, data }]);
+/** bought.com is c2's and its zone is in use here. */
+function boughtHereDb() {
+  resetCf();
+  publicDns();
+  saas.clear();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { CF_SAAS_TOKEN: "saas", CF_ZONE_ID: "z_saas" });
+  dns.set("bought.com|NS", [{ name: "bought.com", type: T.NS, data: "ada.ns.cloudflare.com." }]);
+  db.prepare(`UPDATE domain_registration SET zone_id = 'z_bought' WHERE id = 'dr_1'`).run();
+  return { db, d1, env, tools: toolsOf(d1, env), t: toolsOf(d1, env)("c2", "other") };
+}
+
+await test("setupDomain env preview in a zone that is here makes that one record; a pending zone: the founder's steps; again: no second one; domainSteps makes nothing; another company gets no record", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { CF_SAAS_TOKEN: "saas", CF_ZONE_ID: "z_saas" });
+  const acme = toolsOf(d1, env)("c1", "acme");
+  dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "kim.ns.cloudflare.com." }]);
+  await startDnsMove(env, "c1", "example.com");
+  // Pending: the zone isn't in use, so the steps are the founder's
+  const early = await acme.setupDomain.execute({ ...setupArgs, domain: "early.example.com", env: "preview" });
+  assert.equal(early.addresses[0].dnsHere, undefined);
+  assert.ok(!recs("example.com").some((r) => / early\.example\.com /.test(r)));
+  zone("example.com")!.status = "active";
+  await dnsMoveTick(env);
+  const steps = await acme.domainSteps.execute({ domain: "early.example.com", share: false });
+  assert.equal(steps.addresses[0].dnsHere, true);
+  assert.match(steps.addresses[0].steps, /early\.example\.com has no record yet\. Run setupDomain \{domain: "early\.example\.com", env: "preview"\}/);
+  assert.doesNotMatch(steps.note, /provider; you can't/);
+  assert.ok(!recs("example.com").some((r) => / early\.example\.com /.test(r)));
+  // Another company had the name before: the zone here is the proof
+  db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('test.example.com', 'c2', ?)`).run(new Date().toISOString());
+  const before = recs("example.com");
+  const out = await acme.setupDomain.execute({ ...setupArgs, domain: "test.example.com", env: "preview" });
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(recs("example.com").filter((r) => !before.includes(r)), ["CNAME test.example.com fallback.openpolsia.com"], "that one record, DNS only");
+  assert.equal(out.addresses.length, 1);
+  assert.equal(out.addresses[0].connectWithCloudflare, undefined);
+  assert.match(out.addresses[0].steps, /The record of test\.example\.com is in place.*Nothing to do/);
+  assert.deepEqual(q(db, `SELECT app_name, env, setup_method, verified_at IS NOT NULL AS proven, cf_id IS NOT NULL AS made FROM custom_domain WHERE hostname = 'test.example.com'`), [{ app_name: "site", env: "preview", setup_method: "cloudflare", proven: 1, made: 1 }]);
+  await acme.setupDomain.execute({ ...setupArgs, domain: "test.example.com", env: "preview" });
+  assert.equal(recs("example.com").filter((r) => / test\.example\.com /.test(r)).length, 1);
+  assert.match((await acme.removeDomain.execute({ hostname: "test.example.com" })).note, /Its record stays in example\.com's DNS here/);
+  // A zone of another company
+  const b = boughtHereDb();
+  const thief = await b.tools("c1", "acme").setupDomain.execute({ ...setupArgs, domain: "test.bought.com", env: "preview" });
+  assert.equal(thief.addresses[0].dnsHere, undefined);
+  assert.deepEqual(recs("bought.com"), []);
+});
+
+await test("a preview never takes a name with other records (also MX, TXT), and replaces a site behind * only with a notice", async () => {
+  const { t } = boughtHereDb();
+  rec("MX", "mail.bought.com", "mxa.mailgun.org", { priority: 10 });
+  rec("TXT", "mail.bought.com", "v=spf1 -all");
+  const mail = await t.setupDomain.execute({ ...setupArgs, domain: "mail.bought.com", env: "preview" });
+  assert.match(mail.addresses[0].steps, /mail\.bought\.com has other DNS records \(MX mxa\.mailgun\.org, TXT v=spf1 -all\), so we left it alone/);
+  assert.equal(recs("bought.com").length, 2);
+  rec("A", "*.bought.com", "192.0.2.50");
+  a("old.bought.com", "192.0.2.50");
+  const old = await t.setupDomain.execute({ ...setupArgs, domain: "old.bought.com", env: "preview" });
+  assert.match(old.notice, /Until now old\.bought\.com showed another site, through a "\*" record in bought\.com's DNS/);
+  assert.ok(recs("bought.com").includes("CNAME old.bought.com fallback.openpolsia.com"));
+});
+
+await test("a preview in a zone that left our account, or that Cloudflare can't show: nothing is proven or made", async () => {
+  for (const gone of [true, false]) {
+    const { db, t } = boughtHereDb();
+    db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('test.bought.com', 'c1', ?)`).run(new Date().toISOString());
+    const net = globalThis.fetch;
+    if (gone) cf.zones = [];
+    else globalThis.fetch = (async (i: any, n: any) => (/\/zones\/z_bought/.test(String(i?.url ?? i)) ? err(500, 1, "internal") : net(i, n))) as any;
+    try {
+      const out = await t.setupDomain.execute({ ...setupArgs, domain: "test.bought.com", env: "preview" });
+      assert.deepEqual(q(db, `SELECT verified_at, cf_id FROM custom_domain WHERE hostname = 'test.bought.com'`), [{ verified_at: null, cf_id: null }], String(gone));
+      if (gone) assert.equal(out.addresses[0].dnsHere, undefined, "the founder's steps again, with the TXT");
+      else assert.match(out.addresses[0].steps, /couldn't read or make the record/);
+    } finally {
+      globalThis.fetch = net;
+    }
+  }
+});
+
+await test("Cloudflare refuses the hostname: no record is made, so nobody else can take the name through it", async () => {
+  const { t } = boughtHereDb();
+  saasDown = true;
+  try {
+    const out = await t.setupDomain.execute({ ...setupArgs, domain: "test.bought.com", env: "preview" });
+    assert.deepEqual(recs("bought.com"), []);
+    assert.match(out.addresses[0].steps, /isn't set up at Cloudflare yet \(.*internal.*\).*again in a few minutes/);
+  } finally {
+    saasDown = false;
+  }
+});
+
+await test("a live version in a zone that is here: we make no record; the usual steps (proof, move, bare domain), with where the records go in on top; MX and TXT stay", async () => {
+  const { db, t } = boughtHereDb();
+  // The bare domain was another company's before: its proof is in the steps
+  db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('bought.com', 'c1', ?)`).run(new Date().toISOString());
+  const free = await t.setupDomain.execute({ ...setupArgs, domain: "bought.com" });
+  assert.deepEqual(recs("bought.com"), []);
+  const w = free.addresses.find((x: any) => x.hostname === "www.bought.com");
+  assert.equal(w.dnsHere, true);
+  assert.equal(w.connectWithCloudflare, undefined);
+  assert.match(w.steps, /^bought\.com's DNS is here, not at a provider: put the records below in with the domains tool[\s\S]*leave the MX and TXT records that are there alone/);
+  assert.match(w.steps, /TXT \| [^\n]*_openpolsia[^\n]*/, "the bare domain's proof");
+  assert.doesNotMatch(free.note, /at the domain's provider/);
+  // A site elsewhere: the two steps of a move
+  const m = boughtHereDb();
+  rec("A", "www.bought.com", "192.0.2.50");
+  a("www.bought.com", "192.0.2.50");
+  const out = await m.t.setupDomain.execute({ ...setupArgs, bare: false, domain: "www.bought.com" });
+  assert.deepEqual(recs("bought.com"), ["A www.bought.com 192.0.2.50"]);
+  assert.match(out.addresses.find((x: any) => x.hostname === "www.bought.com").steps, /domains tool[\s\S]*Move www\.bought\.com without downtime/);
+  // "*" alone: the calls, not a provider
+  const s = boughtHereDb();
+  const star = await s.t.setupDomain.execute({ ...setupArgs, www: false, bare: false, wildcard: true, domain: "bought.com" });
+  assert.match(star.wildcard[0].records.join(" "), /domains \{action: "addRecord", domain: "bought\.com"/);
+  assert.doesNotMatch(star.note, /you can't/);
+});
+
+await test("a preview on a name that is in use: the website's steps don't name it, so nothing there is deleted", async () => {
+  for (const [type, host, to] of [["A", "app.bought.com", "192.0.2.50"], ["MX", "mail.bought.com", "mxa.mailgun.org"]] as const) {
+    const { t } = boughtHereDb();
+    rec(type, host, to);
+    const p = await t.setupDomain.execute({ ...setupArgs, domain: host, env: "preview" });
+    assert.match(p.addresses[0].steps, /so we left it alone/);
+    const out = await t.setupDomain.execute({ ...setupArgs, domain: "www.bought.com" });
+    const www = out.addresses.find((x: any) => x.hostname === "www.bought.com");
+    assert.match(www.steps, /www/);
+    assert.doesNotMatch(JSON.stringify([www.steps, www.dns]), new RegExp(`\\b${host.split(".")[0]}\\b(?! record)`), host);
+  }
+});
+
+await test("a live version under the catch-all of its domain: no record is made, also the second time", async () => {
+  const { env, t } = boughtHereDb();
+  const c: any = await setCatchall(env, "c2", "bought.com", "site");
+  assert.equal(c.ok, true, JSON.stringify(c));
+  const before = recs("bought.com");
+  a("shop.bought.com", "104.21.5.6");
+  for (const k of [1, 2]) {
+    const out = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "shop.bought.com" });
+    assert.deepEqual(recs("bought.com"), before, `call ${k}`);
+    const shop = out.addresses.find((x: any) => x.hostname === "shop.bought.com");
+    assert.equal(shop.steps, "shop.bought.com works through the catch-all *.bought.com. Nothing to do: add no record for it.");
+    assert.equal(shop.status, "works through the catch-all");
+  }
+  const p = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "test.bought.com", env: "preview" });
+  assert.match(p.notice, /went to the live version of site \(the catch-all/);
+  assert.deepEqual(recs("bought.com"), before);
 });
 
 await test("the domains tool on a zone moved here: dns, addRecord (SRV, CAA), deleteRecord of the copied *; the owner only; no renewals or transfers", async () => {

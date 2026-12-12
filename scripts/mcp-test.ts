@@ -295,7 +295,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
-for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0110_domain_hostnames"]) {
+for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0097_domain_move", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0110_domain_hostnames"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 // The usage wallet, the card gate and pricing v3 (billing, whoami, listCompanies, createCompany read them)
@@ -4768,6 +4768,58 @@ await test("setupDomain: nothing set up because of the daily limit is an error w
     main.prepare(`DELETE FROM daily_cap WHERE kind = 'domain_connect:c1'`).run();
   }
   assert.equal(q(`SELECT COUNT(*) AS n FROM custom_domain`)[0].n, 0, "nothing connected");
+});
+
+await test("setupDomain env preview over MCP: in the schema, exactly that address, nothing else; the bare domain and another company's hostname refused; assignDomain for the website names the call", async () => {
+  const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
+  const schema = list.result.tools.find((t: any) => t.name === "setupDomain").inputSchema;
+  assert.deepEqual(schema.properties.env.enum, ["production", "preview"]);
+  assert.ok(!(schema.required || []).includes("env"), "optional");
+  const at = new Date().toISOString();
+  doEnvExtra.CF_SAAS_TOKEN = "cf-saas-token";
+  doEnvExtra.CF_ZONE_ID = "f".repeat(32);
+  const net = globalThis.fetch;
+  let n = 0;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    const u = new URL(req.url);
+    if (u.hostname !== "api.cloudflare.com" || !u.pathname.includes("/custom_hostnames")) return net(input, init);
+    const body = req.method === "POST" ? ((await req.json()) as any) : null;
+    return Response.json({ success: true, errors: [], result: { id: `ch_${++n}`, hostname: body?.hostname || "test.acme-shop.com", status: "pending", ssl: { status: "pending_validation", method: "http" } } });
+  }) as typeof fetch;
+  try {
+    await withNet(async () => {
+      await withPlan("active", 1, async () => {
+        main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, created_at, updated_at) VALUES ('test.other-co.com', 'c2', 'tok', 'site', 'production', 'other-co.com', 'cloudflare', ?, ?)`).run(at, at);
+        const r = await s7("setupDomain", { domain: "test.acme-shop.com", app: "site", env: "preview" });
+        assert.equal(r.isError, false, JSON.stringify(r.json));
+        assert.equal(r.json.notSetUp, undefined);
+        assert.deepEqual(r.json.addresses.map((a: any) => `${a.hostname} ${a.app} ${a.env}`), ["test.acme-shop.com site preview"]);
+        assert.match(r.json.addresses[0].steps, /fallback\.openpolsia\.com/);
+        assert.deepEqual(q(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = 'c1'`), [{ hostname: "test.acme-shop.com", app_name: "site", env: "preview" }]);
+        assert.equal(q(`SELECT COUNT(*) AS n FROM domain_alias`)[0].n, 0);
+        assert.equal(lastC1Note(), "(Note: An outside agent (MCP) put the preview of `site` on `test.acme-shop.com`.)");
+        for (const domain of ["acme-shop.com", "www.acme-shop.com"]) {
+          const bare = await s7("setupDomain", { domain, env: "preview" });
+          assert.equal(bare.isError, true);
+          assert.match(bare.json.error, /Give a subdomain for the preview, e\.g\. test\.acme-shop\.com/);
+        }
+        const other = await s7("setupDomain", { domain: "test.other-co.com", env: "preview" });
+        assert.equal(other.isError, true);
+        assert.match(other.json.error, /already connected to another company/);
+        if ((companies.c1.apps as any).hasApp("site")) {
+          const a = await s7("assignDomain", { app: "site", hostname: "test.acme-shop.com", env: "preview" });
+          assert.equal(a.json.error, 'For the website use setupDomain {domain: "test.acme-shop.com", env: "preview"}.');
+        }
+      });
+    });
+  } finally {
+    globalThis.fetch = net;
+    delete doEnvExtra.CF_SAAS_TOKEN;
+    delete doEnvExtra.CF_ZONE_ID;
+    main.prepare(`DELETE FROM custom_domain`).run();
+    main.prepare(`DELETE FROM domain_history`).run();
+  }
 });
 
 await test("several email domains: any address on a verified one (sendMail from), never on a shared domain; routing rules; removeMailDomain asks which", async () => {

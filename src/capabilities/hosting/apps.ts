@@ -262,7 +262,7 @@ import {
 } from "./app-serve";
 import { hostOp, hostStub } from "./app-host";
 import { codeId, copyTag, nearOn, type BuiltCode } from "./app-copies";
-import { APP_REGION_SQL, RegionPush, type NearRecord } from "./app-region";
+import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from "./app-region";
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
 import { MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
@@ -4860,8 +4860,17 @@ export class CompanyApps {
       }
       rec = { ...base, found: true, disabled: !!a.disabled_at, previewToken: a.preview_token, version };
     }
-    const built = near ? { built: (this.lastBuilt = Math.max(Date.now(), this.lastBuilt + 1)) } : {};
-    const out = { ...rec, stamp: await recordStamp(rec), ...built };
+    const build = ++this.builds;
+    const out: NearRecord = { ...rec, stamp: await recordStamp(rec) };
+    if (near) {
+      // A later look at the app has its number already: this one is older
+      if ((this.numbered.get(ck) || 0) > build) return this.record(name, env);
+      const n = this.near.number(out);
+      if (n !== undefined) {
+        out.n = n;
+        this.numbered.set(ck, build);
+      }
+    }
     if (this.recordGen === gen) {
       this.recordCache.set(ck, { key, rec: out, at: Date.now() });
       if (near) this.near.built(out);
@@ -4893,10 +4902,13 @@ export class CompanyApps {
 
   /** ... for the app's record in a region (app-region.ts), which is told of
    *  its changes from now on. */
-  async nearRecord(name: string, env: AppEnv, known: string | undefined, region: string): Promise<NearRecord | { unchanged: true; stamp: string; built?: number }> {
+  async nearRecord(name: string, env: AppEnv, known: string | undefined, region: string): Promise<NearRecord | NearUnchanged> {
+    const on = nearOn(this.o.env, await this.o.companyId());
+    const gen = this.recordGen;
     const rec: NearRecord = await this.record(name, env);
-    if (nearOn(this.o.env, await this.o.companyId())) this.near.has(region, rec);
-    return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp, built: rec.built } : rec;
+    // (changed while it was built: told after all)
+    if (on) this.near.has(region, rec, known, gen === this.recordGen);
+    return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp, n: rec.n } : rec;
   }
 
   /** edgeCode to be copied (app-copies.ts): with the id it was built as, or
@@ -4916,11 +4928,14 @@ export class CompanyApps {
     const brand = this.envBrand?.brand;
     const { AUTH_URL, PHONE_URL } = code.env as Record<string, string | undefined>;
     if (brand && brand.id !== DEFAULT_BRAND.id && [AUTH_URL, this.phoneKeyCache?.key ? "" : PHONE_URL].some((u) => u && !u.startsWith(`https://${brand.siteDomain}/`))) return { code, id: null };
-    this.near.codeGiven(name, env, v, id);
+    this.near.codeGiven(name, env, id);
     return { code, id };
   }
 
-  private lastBuilt = 0;
+  /** Builds of records counted as they read the app, and the last of each
+   *  that got its number (RegionPush.number) */
+  private builds = 0;
+  private numbered = new Map<string, number>();
 
   /** The platform's addresses in a version's env (AUTH_URL, PHONE_URL),
    *  which its sandbox id doesn't have: by the company's brand, read every 5
