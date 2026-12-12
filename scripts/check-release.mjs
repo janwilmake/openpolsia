@@ -19,8 +19,8 @@
 // Exit 0: good. 1: the release is broken. 2: couldn't tell (why is said).
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Right answers from the asked release that each address must give */
 const NEED = 3;
@@ -139,7 +139,8 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+// (Its questions are also imported by two-files-test.ts)
+if (basename(process.argv[1] || "") === "check-release.mjs")
   main().then(
     () => console.log("the new release is good"),
     (e) => {
