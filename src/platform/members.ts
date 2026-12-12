@@ -232,6 +232,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   saveFile: "member",
   writeFile: "member",
   editFile: "member",
+  bash: "member",
+  bashWrite: "member",
   deployApp: "member",
   promoteApp: "member",
   rollbackApp: "member",

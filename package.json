@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
+    "shell:build": "node scripts/build-shell.mjs",
     "dev": "wrangler dev",
     "check:dashboard": "node scripts/check-dashboard.mjs",
     "check:company-tree": "node scripts/check.mjs company-tree",

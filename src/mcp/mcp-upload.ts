@@ -67,7 +67,7 @@ import type { Env } from "../platform/types";
 
 /** App folders keep the limits deployApp checks (apps.ts; the larger,
  *  paid size here: deployApp holds a free company to its own). */
-const appFolderLimit: FolderLimit = (title) => {
+export const appFolderLimit: FolderLimit = (title) => {
   const m = title.match(/^apps\/([a-z0-9-]{2,30})\//);
   if (!m || m[1].includes("--")) return null;
   const main = m[1] === MAIN_APP;

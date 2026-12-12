@@ -531,7 +531,7 @@ export const START_STEPS = ["seen", "start", "choice", "signin", "signedUp", "ai
 export type StartStepName = (typeof START_STEPS)[number];
 type Counts = Record<StartStepName, number>;
 /** "Built something": a company made or changed, or a deploy */
-export const BUILT_TOOLS = ["createCompany", "updateCompany", "deployApp", "promoteApp", "commitFolder", "writeFile", "editFile", "uploadFiles"];
+export const BUILT_TOOLS = ["createCompany", "updateCompany", "deployApp", "promoteApp", "commitFolder", "writeFile", "editFile", "bashWrite", "uploadFiles"];
 
 export interface StartFunnelReport {
   days: number;
