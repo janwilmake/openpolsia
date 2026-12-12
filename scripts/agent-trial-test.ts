@@ -358,7 +358,7 @@ await test("tools/list: claimLink and the trial's tools only", async () => {
   const r = await rpc(first.token, "tools/list");
   const names: string[] = r.body.result.tools.map((t: any) => t.name);
   assert.equal(names[0], "claimLink");
-  for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "readFile", "listApps", "appLogs", "overview", "listCompanies"]) assert.ok(names.includes(n), n);
+  for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "editFile", "readFile", "listApps", "appLogs", "overview", "listCompanies"]) assert.ok(names.includes(n), n);
   for (const n of ["promoteApp", "rollbackApp", "sendMail", "stripeWrite", "stripeRead", "setupPayments", "createCompany", "deleteCompany", "billing", "wallet", "uploadSecretLink", "deleteSecret", "connectSocial", "sendToList", "fileLink", "copyFile", "setupDomain", "assignDomain", "decideCard", "proposeCard", "pendingApprovals", "createRepo", "repoCloneLink", "setRoutineTrigger", "sendWeeklyUpdate", "uploadFiles", "listConnections", "revokeConnection", "activateCompany"]) {
     assert.ok(!names.includes(n), `${n} is locked`);
   }

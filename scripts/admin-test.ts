@@ -518,7 +518,7 @@ async function main() {
   // ---------- Weekly active founders (retention.ts) ----------
   console.log("weekly active founders");
   {
-    ok(["deployApp", "writeFile", "sendMail", "proposeCard", "setupDomain", "stripeWrite", "upload", "decideCard"].every(isDoingTool), "doing: deploy, write, send, card, domain, payments, an upload, a decision");
+    ok(["deployApp", "writeFile", "editFile", "sendMail", "proposeCard", "setupDomain", "stripeWrite", "upload", "decideCard"].every(isDoingTool), "doing: deploy, write, send, card, domain, payments, an upload, a decision");
     ok(!["whoami", "listApps", "readFile", "overview", "stripeStatus", "switchCompany", "pendingApprovals", "nope"].some(isDoingTool), "not doing: reads, switching company, unknown tools");
 
     const wdb = mainDb();

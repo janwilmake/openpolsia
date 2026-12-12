@@ -71,6 +71,7 @@ export const MCP_TOOL_NAMES = [
   "listTrash",
   "uploadLink",
   "writeFile",
+  "editFile",
   "deployApp",
   "promoteApp",
   "rollbackApp",
@@ -147,6 +148,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen) : {}),
       readFile: docs.readFile,
       writeFile: docs.writeFile,
+      editFile: docs.editFile,
       listSecrets: info.listSecrets,
       listTasks: info.listTasks,
       // sendMail, readMail, listMail, proposeCard, listCards, draftReply, markNoReply

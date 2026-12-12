@@ -520,8 +520,15 @@ await test("Jan's build leaves a folder with the founder's code alone: not the f
   c.write("apps/site/index.js", 'import { hi } from "./lib/hi.js";\nexport default { fetch: () => new Response(hi()) }');
   c.write("apps/site/lib/hi.js", "export const hi = () => 'mine';");
   for (const t of ["apps/site/lib/hi.js", "apps/site/lib/new.js", "apps/site/index.html"]) assert.match((await callTool(c, "writeFile", { title: t, content: "export const hi = () => 'RAN';" }, jan)).error, /has code \(index\.js\)/, t);
+  // ... nor by an edit
+  assert.match((await callTool(c, "editFile", { title: "apps/site/lib/hi.js", edits: [{ oldText: "mine", newText: "RAN" }] }, jan)).error, /has code \(index\.js\)/);
   assert.equal((await callTool(c, "deployApp", { app: "site" })).error, undefined);
   assert.equal(await siteText(c), "mine");
+  const page = fakeCompany();
+  page.write("apps/site/index.html", "<h1>Hi</h1>");
+  page.write("apps/site/scripts/menu.js", "function go(db) {}");
+  assert.equal((await callTool(page, "editFile", { title: "apps/site/index.html", edits: [{ oldText: "Hi", newText: "Hello" }] }, jan)).error, undefined);
+  assert.match((await callTool(page, "editFile", { title: "apps/site/scripts/menu.js", edits: [{ oldText: "function go", newText: "export default async function" }] }, jan)).error, /script for the app's database/);
   // wrangler's main names a file that isn't there yet, in any case of its ending
   for (const main of ["app.js", "app.JS"]) {
     const d = fakeCompany();

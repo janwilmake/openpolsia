@@ -82,6 +82,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   readFile: read("Read Document"),
   // Overwrites a document (the earlier version goes to the trash)
   writeFile: destructive("Write Document", true),
+  // As writeFile; twice the same edit can change the text twice
+  editFile: destructive("Edit Document", false),
   listSecrets: read("List Secrets"),
   listTasks: read("List Tasks"),
 

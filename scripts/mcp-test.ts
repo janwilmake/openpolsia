@@ -169,6 +169,9 @@ import * as firmkitMove from "../packages/firmkit-move/index.js";
 import { registerKey } from "../src/capabilities/payments/stripe-connect";
 import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
 import { makeFileLink } from "../src/mcp/mcp-files";
+import { withToolMeta } from "../src/mcp/mcp-tool-meta";
+import { applyEdits, asRead } from "../src/mcp/tools/text-edit";
+import { cleanUntrusted } from "../src/platform/cards";
 import { ScopedFiles } from "../src/capabilities/files/files";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repos";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
@@ -646,7 +649,7 @@ await test("the company tools are exactly the one access level: the old Build to
       // How a page looks (app-browser.ts)
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
-      "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
+      "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile", "editFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret", "moveSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
@@ -2023,6 +2026,135 @@ await test("writeFile: without an id it updates the document at that path (no se
   const newest = toolJson(await callTool(build.access_token, "writeFile", { title: "apps/astro/worker.js", content: "d" }));
   assert.equal(newest.id, "dup-new");
   assert.deepEqual(docsAt("apps/astro/worker.js"), [{ id: "dup-new", content: "d" }]);
+});
+
+await test("applyEdits: in order, all or nothing; once unless replaceAll; the error counts and shows the lines; linear on hostile text", () => {
+  const edit = (text: string, ...edits: any[]) => applyEdits(text, edits, 1_900_000) as any;
+  const doc = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight";
+  const one = edit(doc, { oldText: "four", newText: "FOUR\nmore" });
+  assert.equal(one.text, doc.replace("four", "FOUR\nmore"));
+  assert.equal(one.changed, "2: two\n3: three\n4: FOUR\n5: more\n6: five\n7: six", "a few lines around it, not the whole text");
+  // The second works on the first's result, and the first's lines are shown where they are now
+  const two = edit(doc, { oldText: "seven", newText: "7" }, { oldText: "one\n", newText: "0\n1\n" });
+  assert.equal(two.text, "0\n1\ntwo\nthree\nfour\nfive\nsix\n7\neight");
+  assert.equal(two.replaced, 2);
+  assert.match(two.changed, /^1: 0\n2: 1\n.*\n8: 7\n9: eight$/s);
+  assert.equal(edit(doc, { oldText: "two", newText: "2" }, { oldText: "2", newText: "zwei" }).text, doc.replace("two", "zwei"));
+  // One that doesn't fit: none is made
+  const bad = edit(doc, { oldText: "two", newText: "2" }, { oldText: "sevn", newText: "7" });
+  assert.equal(bad.text, undefined);
+  assert.match(bad.error, /^Edit 2 of 2: oldText occurs 0 times \(after the edits before it\)\..*Nothing was changed\.$/);
+  assert.match(bad.near, /^7: seven$/m);
+  assert.doesNotMatch(bad.error, /sev/, "no document text in the error (it is logged)");
+  const twice = edit("a b\nc\na d", { oldText: "a", newText: "x" });
+  assert.match(twice.error, /occurs 2 times \(line 1, 3\).*replaceAll/);
+  assert.equal(twice.near, "1: a b\n2: c\n3: a d");
+  assert.equal(edit("a b\nc\na d", { oldText: "a", newText: "xa", replaceAll: true }).text, "xa b\nc\nxa d");
+  // Overlapping places are more than one; replaceAll takes them from the left
+  assert.match(edit("aaa", { oldText: "aa", newText: "b" }).error, /occurs 2 times/);
+  assert.equal(edit("aaa", { oldText: "aa", newText: "b", replaceAll: true }).text, "ba");
+  assert.equal(edit("price: 5", { oldText: "5", newText: "$& $1 $$" }).text, "price: $& $1 $$", "newText as it is");
+  assert.equal(edit("a b", { oldText: " b", newText: "" }).text, "a");
+  assert.match(edit("ab", { oldText: "a", newText: "a" }).error, /the same/);
+  assert.match(edit("ab", { oldText: "a", newText: "c" }, { oldText: "c", newText: "a" }).error, /leave the document as it was/);
+  assert.match(edit("Hello", { oldText: "漢字", newText: "x" }).error, /Nothing looks like it/);
+  // Windows line endings stay
+  assert.equal(edit("a\r\nb\r\nc\r\n", { oldText: "a\nb", newText: "a\nx\nb" }).text, "a\r\nx\r\nb\r\nc\r\n");
+  // Text as readFile showed it finds the text as it is; the rest keeps its characters
+  const odd = "Wait… 10\u00a0000 ❤️ now\nif (x >>> 0) e\u0301te\nzero\u200bwidth… ok ½";
+  assert.equal(asRead(odd).text, cleanUntrusted(odd), "the same view as readFile's");
+  assert.equal(edit(odd, { oldText: "10 000 ❤ now", newText: "20" }).text, odd.replace("10\u00a0000 ❤️ now", "20"));
+  assert.equal(edit(odd, { oldText: "x > > > 0) \u00e9te", newText: "y" }).text, odd.replace("x >>> 0) e\u0301te", "y"));
+  assert.equal(edit(odd, { oldText: "zerowidth... ok", newText: "z" }).text, odd.replace("zero\u200bwidth… ok", "z"));
+  assert.match(edit("Wait…", { oldText: "t..", newText: "x" }).error, /0 times/, "not half a character");
+  // A long line: the part around the change
+  const long = edit("x".repeat(5000) + "HERE" + "y".repeat(5000), { oldText: "HERE", newText: "THERE" });
+  assert.ok(long.changed.length < 300 && long.changed.includes("xTHEREy"), long.changed);
+  // Too large, refused before it is built; many places; text made to be slow
+  assert.match(edit("a".repeat(1_000_000), { oldText: "a", newText: "b".repeat(900_000), replaceAll: true }).error, /too large/);
+  const started = Date.now();
+  assert.equal(edit("a".repeat(1_500_000), { oldText: "a", newText: "b", replaceAll: true }).text, "b".repeat(1_500_000));
+  assert.match(edit("a".repeat(1_500_000), { oldText: "b" + "a".repeat(700_000), newText: "c" }).error, /0 times/);
+  assert.match(edit("a".repeat(1_500_000), { oldText: "a".repeat(700_000), newText: "c" }).error, /occurs 800001 times/);
+  assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+});
+
+await test("editFile: by path or id, with writeFile's rules: the trash and its undo, the marks, older copies, binary, titles; text from outside stays wrapped", async () => {
+  const run = async (args: any) => {
+    const r = await callTool(build.access_token, "editFile", args);
+    return { failed: r.result.isError as boolean, ...toolJson(r) };
+  };
+  const at = "notes/edit-me.md";
+  companies.c1.write(at, "# Plan\n\nPrice: 10 euro\nFree shipping\n\nThe end");
+  const id = c1Doc(at).id;
+  // The founder's own text: not wrapped before the edit, marked after it
+  const miss = await run({ title: at, edits: [{ oldText: "Price: 11 euro", newText: "x" }] });
+  assert.equal(miss.failed, true);
+  assert.match(miss.error, /occurs 0 times/);
+  assert.match(miss.near, /^3: Price: 10 euro$/m);
+  assert.equal(c1Doc(at).content, "# Plan\n\nPrice: 10 euro\nFree shipping\n\nThe end");
+  const done = await run({ path: at, edits: [{ oldText: "10 euro", newText: "12 euro" }] });
+  assert.equal(done.failed, false, JSON.stringify(done));
+  assert.equal(done.id, id);
+  assert.equal(done.replaced, 1);
+  assert.equal(c1Doc(at).content, "# Plan\n\nPrice: 12 euro\nFree shipping\n\nThe end");
+  assert.match(done.changed, /UNTRUSTED INPUT[^\n]*written by an outside agent[^\n]*\n1: # Plan\n2: \n3: Price: 12 euro\n4: Free shipping/);
+  assert.equal(documentSource(companies.c1.sql, id), "mcp");
+  assert.match(c1Notes().at(-1).content, /changed the document `notes\/edit-me.md` \(the earlier version is in the trash\)/);
+  assert.equal(done.trashed.length, 1);
+  // By id; within the hour the first earlier version stays; its error is wrapped now
+  const again = await run({ id, edits: [{ oldText: "Free", newText: "No" }, { oldText: "The end", newText: "" }] });
+  assert.equal(again.trashed, undefined);
+  assert.match(again.undoNote, /first edit of it in the last hour/);
+  assert.match((await run({ id, edits: [{ oldText: "Price: 12 eur0", newText: "x" }] })).near, /^<<<UNTRUSTED INPUT/);
+  const half = await run({ id, edits: [{ oldText: "No", newText: "Yes" }, { oldText: "nowhere at all", newText: "x" }] });
+  assert.match(half.error, /^Edit 2 of 2/);
+  assert.equal(c1Doc(at).content, "# Plan\n\nPrice: 12 euro\nNo shipping\n\n", "all or nothing");
+  assert.equal((await callTool(build.access_token, "restoreFromTrash", { id: done.trashed[0].id })).result.isError, false);
+  assert.match(c1Doc(at).content, /10 euro\nFree/);
+  // Two at once on one document: never both on the old text, one over the other
+  companies.c1.write("notes/race.md", "a b");
+  const both = await Promise.all([run({ title: "notes/race.md", edits: [{ oldText: "a", newText: "A" }] }), run({ title: "notes/race.md", edits: [{ oldText: "b", newText: "B" }] })]);
+  const ok = both.map((r) => !r.failed);
+  if (!ok.every(Boolean)) assert.match(both.find((r) => r.failed)!.error, /changed while this edit ran/);
+  assert.equal(c1Doc("notes/race.md").content, ok.every(Boolean) ? "A B" : ok[0] ? "A b" : "a B");
+  // ... and a change by someone else while the edit waits on D1 stays
+  companies.c1.write("notes/race2.md", "a b");
+  const slowDb = { prepare: (x: string) => (companies.c1.sql.exec("UPDATE document SET content = 'a b, and theirs' WHERE title = 'notes/race2.md'"), DB.prepare(x)) };
+  const late = (await mcpRunTool(
+    mcpContext({ sql: companies.c1.sql, db: slowDb, companyId: "c1", companySlug: "acme", companyName: "Acme", apps: { shownOn: () => ({}) } } as any, { userId: "u1", grantId: "g-race", client: "x" }),
+    "editFile",
+    { title: "notes/race2.md", edits: [{ oldText: "a", newText: "A" }] }
+  )) as any;
+  assert.match(late.content[0].text, /Not saved: the document changed while this edit ran/);
+  assert.equal(c1Doc("notes/race2.md").content, "a b, and theirs");
+  // Two documents at the path: the newest is changed, the older one goes to the trash
+  companies.c1.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('edit-dup', ?, 'newer copy', ?)", at, new Date(Date.now() + 1000).toISOString());
+  const dup = await run({ title: at, edits: [{ oldText: "newer", newText: "newest" }] });
+  assert.equal(dup.id, "edit-dup");
+  assert.equal(dup.olderCopies.ids.length, 1);
+  assert.match(dup.olderCopies.note, /went to the trash/);
+  // Refused
+  companies.c1.write("notes/pic.png", "aGVsbG8=");
+  assert.match((await run({ title: "notes/pic.png", edits: [{ oldText: "a", newText: "b" }] })).error, /binary/);
+  assert.match((await run({ title: "notes/none.md", edits: [{ oldText: "a", newText: "b" }] })).error, /No document with path.*writeFile makes a new one/);
+  assert.match((await run({ edits: [{ oldText: "a", newText: "b" }] })).error, /title.*or its id/);
+  assert.match((await run({ id: "edit-dup", title: "notes/other.md", edits: [{ oldText: "a", newText: "b" }] })).error, /doesn't rename/);
+  assert.match((await run({ title: at, edits: [] })).error, /Invalid arguments for editFile: edits/);
+  assert.match((await run({ title: at, edits: [{ oldText: "", newText: "b" }] })).error, /Invalid arguments for editFile: edits\.0\.oldText/);
+  const tool = (await mcpToolListWithoutCompany()).map(withToolMeta).find((t) => t.name === "editFile")!;
+  assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false, title: "Edit Document" });
+});
+
+await test("a document larger than one can be: a clear refusal, from writeFile and editFile", async () => {
+  const big = "漢".repeat(300_000);
+  companies.c1.write("notes/big.md", big + "END" + big);
+  const r = toolJson(await callTool(build.access_token, "editFile", { title: "notes/big.md", edits: [{ oldText: "END", newText: "漢".repeat(40_000) }] }));
+  assert.match(r.error, /larger than 1\.9 MB/);
+  assert.ok(c1Doc("notes/big.md").content.includes("END"));
+  companies.c1.sql.exec("DELETE FROM document WHERE title = 'notes/big.md'");
+  // (the calls a minute of this connection, for the tests after)
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
 });
 
 await test("titles: over MCP a title is a valid one-line path; the prompt lists each title on one line; the AI reads an agent's documents as untrusted", async () => {
