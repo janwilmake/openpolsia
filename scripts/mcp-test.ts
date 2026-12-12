@@ -143,6 +143,7 @@ import worker from "../src/worker";
 import { pruneSessions } from "../src/platform/auth";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, toolAlias, type McpCaller } from "../src/mcp/mcp-tools";
+import { textBooleans } from "../src/mcp/arg-help";
 import { PAYWALL_WHY, PLAN_PRICE } from "../src/platform/paywall";
 import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
@@ -4847,6 +4848,31 @@ async function withNet(fn: () => Promise<void>) {
     globalThis.fetch = real;
   }
 }
+
+await test("\"true\" and \"false\" as text are booleans where a tool's schema says boolean, nowhere else", async () => {
+  const schema = { type: "object", properties: { on: { type: "boolean" }, text: { type: "string" }, any: {}, either: { type: ["boolean", "string"] }, deep: { type: "object", properties: { on: { type: "boolean" }, text: { type: "string" } } }, list: { type: "array", items: { type: "object", properties: { on: { type: "boolean" } } } } } };
+  const sent = { on: "true", text: "true", any: "true", either: "true", deep: { on: "false", text: "false" }, list: [{ on: "true" }, { on: 1 }], other: "true" };
+  const kept = JSON.stringify(sent);
+  assert.deepEqual(textBooleans(schema, sent), { on: true, text: "true", any: "true", either: "true", deep: { on: false, text: "false" }, list: [{ on: true }, { on: 1 }], other: "true" });
+  assert.equal(JSON.stringify(sent), kept, "what was sent stays as it was");
+  for (const v of ["True", "TRUE", " true", "yes", "1", "", 1, 0, null, {}, ["true"]]) assert.deepEqual(textBooleans(schema, { on: v }), { on: v });
+  for (const v of ["true", null, 3, ["true"]]) assert.deepEqual(textBooleans(schema, v), v);
+  assert.deepEqual(textBooleans(undefined, { on: "true" }), { on: "true" }, "an unknown tool");
+  // Every boolean of every tool is written so that it is found
+  const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
+  let booleans = 0;
+  const walk = (tool: string, s: any, at: string) => {
+    for (const x of [...(s.anyOf || []), ...(s.oneOf || []), ...(s.allOf || [])]) assert.ok(!JSON.stringify(x).includes('"boolean"'), `${tool} ${at}: a boolean in a union isn't read from text`);
+    if (s.type === "boolean") {
+      booleans++;
+      assert.deepEqual(textBooleans({ properties: { x: s } }, { x: "false" }), { x: false });
+    }
+    for (const [k, p] of Object.entries(s.properties || {})) walk(tool, p, `${at}.${k}`);
+    if (s.items) walk(tool, s.items, `${at}[]`);
+  };
+  for (const t of list.result.tools) walk(t.name, t.inputSchema, "");
+  assert.ok(booleans > 20, String(booleans));
+});
 
 await test("step 7: the connection works on c1; every new tool is listed", async () => {
   assert.equal((await s7("whoami")).json.company.id, "c1");
