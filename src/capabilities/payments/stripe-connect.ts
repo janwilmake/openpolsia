@@ -1194,6 +1194,13 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
   }
 }
 
+/** Did a refund of this charge fail before (an event of the last 7 days)? */
+const hadFailedRefund = async (db: D1Database, companyId: string, mode: StripeMode, chargeId: string): Promise<boolean> =>
+  !!(await db
+    .prepare("SELECT 1 AS x FROM stripe_event WHERE company_id = ? AND mode = ? AND type = 'refund.failed' AND instr(payload, ?) > 0 LIMIT 1")
+    .bind(companyId, mode, JSON.stringify(chargeId))
+    .first());
+
 /** A refund the customer's bank sent back (it can take days with iDEAL and
  *  the like) or that was canceled: the money is the company's again, so the
  *  charge's refunded amount goes down to what Stripe says now. */
@@ -1458,7 +1465,7 @@ export function isTransientStripeError(e: unknown): boolean {
   return c instanceof StripeNetworkError || (c instanceof StripeApiError && (c.status >= 500 || c.status === 429 || c.status === 409));
 }
 
-const feeIdOf = (ch: any): string | null => {
+export const feeIdOf = (ch: any): string | null => {
   const f = ch?.application_fee;
   const id = typeof f === "string" ? f : typeof f?.id === "string" ? f.id : null;
   return id && /^fee_[A-Za-z0-9_]+$/.test(id) ? id : null;
@@ -1681,6 +1688,8 @@ async function onRefundEvent(env: Env, mode: StripeMode, companyId: string, acco
   else if (o?.object === "refund" && (o.status === "succeeded" || heldForBalance(o)) && typeof o.charge === "string") charge = o.charge;
   if (!charge) return;
   await returnRefundedFees(env, mode, companyId, account, charge, { since: await feeReturnsFrom(env), apply: true });
+  // A late charge.refunded, from before its refund failed, raised the amount again
+  if (o?.object === "charge" && typeof o.id === "string" && (await hadFailedRefund(env.DB, companyId, mode, o.id))) await refundFailed(env, mode, companyId, account, o.id);
 }
 
 export interface FeeReturnProblem {
@@ -1751,7 +1760,7 @@ export async function returnPastFees(
 }
 
 /** Live events the founder gets an email about, each one. */
-export const PAYMENT_ALERT_EVENTS = ["charge.refunded", "charge.dispute.created", "charge.dispute.closed", "charge.dispute.funds_withdrawn"];
+export const PAYMENT_ALERT_EVENTS = ["charge.refunded", "refund.failed", "charge.dispute.created", "charge.dispute.closed", "charge.dispute.funds_withdrawn"];
 
 /** A live Stripe event as a routine trigger's event (routine-triggers.ts):
  *  an amount and ids, never the customer's details or the description. */
@@ -1768,7 +1777,9 @@ export function paymentRoutineEvent(event: any): { event: RoutineEvent; info: Ro
   const line =
     event.type === "charge.refunded"
       ? `refund of ${amount((Number(o.amount_refunded) || 0) - before)} on a ${amount(o.amount)} payment`
-      : event.type === "charge.dispute.created"
+      : event.type === "refund.failed"
+        ? `a refund of ${amount(o.amount)} failed: the customer didn't get it`
+        : event.type === "charge.dispute.created"
         ? `a customer disputed a ${amount(o.amount)} payment`
         : event.type === "charge.dispute.funds_withdrawn"
           ? `${amount(o.amount)} held for a dispute`
@@ -1776,7 +1787,7 @@ export function paymentRoutineEvent(event: any): { event: RoutineEvent; info: Ro
   const ids: Record<string, string> = { eventId: id(event.id) };
   if (o.object === "charge") ids.chargeId = id(o.id);
   else {
-    ids.disputeId = id(o.id);
+    ids[o.object === "refund" ? "refundId" : "disputeId"] = id(o.id);
     if (id(o.charge)) ids.chargeId = id(o.charge);
   }
   return { event: "refund_or_dispute", info: { line, ids } };
@@ -1801,7 +1812,9 @@ async function emailFounderAboutPayment(env: Env, companyId: string, event: any,
   const [subject, line] =
     event.type === "charge.refunded"
       ? [`Refund of ${amount((Number(o.amount_refunded) || 0) - before)} at ${name}`, `${amount((Number(o.amount_refunded) || 0) - before)} of a ${amount(o.amount)} payment${o.description ? ` (${String(o.description).slice(0, 80)})` : ""} was refunded to the customer.`]
-      : event.type === "charge.dispute.created"
+      : event.type === "refund.failed"
+        ? [`A refund of ${amount(o.amount)} at ${name} failed`, `The customer didn't get their refund of ${amount(o.amount)}: their bank sent it back. The money is in your Stripe balance again. Refund them another way, for example by bank transfer.`]
+        : event.type === "charge.dispute.created"
         ? [`A customer disputed a payment at ${name}`, `A customer disputed a payment of ${amount(o.amount)} with their bank (reason: ${String(o.reason || "not given").replace(/_/g, " ")}). Stripe holds that amount until the bank decides. Answer it in your Stripe dashboard before the deadline.`]
         : event.type === "charge.dispute.funds_withdrawn"
           ? [`${amount(o.amount)} held for a dispute at ${name}`, `Stripe took ${amount(o.amount)} from your balance while the bank looks at a customer's dispute.`]
@@ -2435,6 +2448,7 @@ export async function removeCompanyStripe(env: Env, companyId: string): Promise<
       console.log("stripe test account delete failed", String((e as Error)?.message || e).slice(0, 200))
     );
   }
+  await env.DB.prepare("DELETE FROM stripe_local_method WHERE account_id IN (SELECT account_id FROM stripe_account WHERE company_id = ?)").bind(companyId).run().catch(() => null);
   await env.DB.prepare("DELETE FROM stripe_account WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_account_attempt WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_event WHERE company_id = ?").bind(companyId).run();

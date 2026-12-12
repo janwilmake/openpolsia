@@ -413,7 +413,8 @@ export async function createSharedLink(env: Env, o: { companyId: string; ref: st
   const url = String(link?.url || "");
   await db.prepare(`UPDATE stripe_shared_link SET link_id = ?, url = ?, state = 'on' WHERE ref = ?`).bind(id, url, o.ref).run();
   // A link shows what the account can take when it is opened: iDEAL and the like too
-  await requestLocalMethods(env, "live", acct.account_id);
+  // (in the background: it never throws, and the founder has their link)
+  void requestLocalMethods(env, "live", acct.account_id);
   return { id, url };
 }
 
