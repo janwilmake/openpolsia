@@ -1197,7 +1197,9 @@ await test("alarm: a cron that comes due while a long task runs runs on time (in
     return out;
   };
   await alarmWithCrons(h, { minTimerMs: 10 });
-  assert.equal(h.calls.filter((c) => c === "crons").length, 2, h.calls.join(","));
+  // A timer can fire a millisecond early: then it looks once more, right after
+  const looks = h.calls.filter((c) => c === "crons").length;
+  assert.ok(looks === 2 || looks === 3, h.calls.join(","));
   assert.ok(h.calls.indexOf("tasks") < h.calls.lastIndexOf("crons"), "during the task");
   assert.equal(h.alarm, due, "then the alarm for the next one");
 });

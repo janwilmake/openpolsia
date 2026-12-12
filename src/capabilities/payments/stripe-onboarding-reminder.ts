@@ -78,6 +78,7 @@ const LABELS = [
   "a proof of address",
   "your role in the business",
   "the type of business",
+  "the tax or company registration number",
   "the company's details",
   "the owners and directors",
   "what the business sells",
@@ -97,6 +98,7 @@ export function labelOf(field: string): Label {
   if (f === "business_profile.support_phone") return "a support phone number";
   if (f.startsWith("business_profile.") || f.startsWith("settings.")) return "what the business sells";
   if (/^(owners|directors|executives)/.test(f) || /\.(owner|director|executive)$/.test(f)) return "the owners and directors";
+  if (/^company\.(tax_id|vat_id|registration_number)/.test(f)) return "the tax or company registration number";
   if (f.startsWith("company.")) return "the company's details";
   // A person: individual.*, representative.*, person_<id>.*
   if (/^(individual|representative|person_[a-z0-9]+)\./.test(f)) {

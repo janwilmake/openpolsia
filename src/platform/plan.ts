@@ -4,6 +4,7 @@
 // it ends) or auto-charge ready (passesGate). An own domain needs neither.
 import type { Env } from "./types";
 import { autoChargeOf } from "./pricing";
+import { companyCovered } from "../capabilities/payments/payer-of";
 
 export interface Plan {
   /** An old Company-plan subscription still runs */
@@ -25,6 +26,13 @@ export async function getPlan(env: Env, userId: string): Promise<Plan> {
  *  subscription or auto-charge ready. */
 export function passesGate(plan: Plan): boolean {
   return plan.subscribed || plan.ready;
+}
+
+/** The company passes it: its owner does, or someone in the team pays for it
+ *  (payer-of.ts), for what the payer pays (apps' usage, email on an own
+ *  domain). Phone and ads ask the owner's own (passesGate). */
+export async function companyPassesGate(env: Env, companyId: string, ownerId: string): Promise<boolean> {
+  return passesGate(await getPlan(env, ownerId)) || companyCovered(env, companyId);
 }
 
 /** Wake a company once it is active: crons paused for the plan get another look. */

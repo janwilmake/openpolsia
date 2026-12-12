@@ -110,14 +110,16 @@
 import { isDbTrouble } from "../../platform/db-retry";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
+import { payerOf, payersReady } from "../payments/payer-of";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
 import { z } from "zod/v4";
-import type { Env } from "../../platform/types";
+import { escapeHtml, type Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
+import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
@@ -400,6 +402,12 @@ const KEEP_PRODUCTION_VERSIONS = 10;
  *  (fetchCounter): passed by at most about 1,000 per isolate, plus what
  *  leaves while D1 answers. */
 export const APP_DAILY_FETCHES = { free: 200, paid: 5_000_000 } as const;
+/** A paid company past this many on one day: the operator gets an alert. */
+export const APP_FETCHES_ALERT = 1_000_000;
+/** Calls to the email API per paid company per day, refused ones too, next
+ *  to their place among the outgoing fetches: each reaches the company DO
+ *  and D1, which isn't metered. Free: the 200 above hold them. */
+export const APP_DAILY_MAIL_CALLS = 100_000;
 /** This isolate's count of paid companies' outgoing fetches. */
 export const fetchCounter = new DailyCounter();
 
@@ -700,7 +708,10 @@ export async function servedHere(db: D1Database, host: string): Promise<boolean>
   const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), SERVED_HERE.waitMs)));
   const answer = await Promise.race([asked, late]);
   clearTimeout(timer);
-  return answer ?? keep(known?.live ?? false, SERVED_HERE.retryMs);
+  if (answer !== null) return answer;
+  // What another request heard meanwhile stays
+  const now = servedHosts.get(h);
+  return now && now !== known ? now.live : keep(known?.live ?? false, SERVED_HERE.retryMs);
 }
 
 /** Request headers Cloudflare's edge sets or overwrites on a request from
@@ -767,7 +778,8 @@ export function ownHostRequest(request: Request, hops: number, max: number): Req
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
   /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
    *  null, or why not. Paid: nothing waits for D1, and the app's log says it
-   *  once at 80% and once at the limit. */
+   *  once at 80% and once at the limit. The operator hears of a flood
+   *  (APP_FETCHES_ALERT), once a day: one batch passes it. */
   private async takeFetch(props: GatewayProps): Promise<string | null> {
     const companyId = props.companyId;
     if (!companyId) return "no company.";
@@ -785,6 +797,14 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
               : passed(limit * 0.8)
                 ? `The company's apps sent 80% of today's ${most} outgoing requests: at the limit they get a 429 until midnight UTC. Is something looping?`
                 : null;
+            if (passed(APP_FETCHES_ALERT))
+              await alertOwner(
+                this.env,
+                `app_fetch_flood:${companyId}`,
+                `Outgoing requests: a company passed ${APP_FETCHES_ALERT.toLocaleString("en-US")} today`,
+                `<p>Company ${escapeHtml(companyId)} (last from its app ${escapeHtml(String(props.app || "?"))}): ${total.toLocaleString("en-US")} outgoing requests today (UTC). At ${most} they are refused until midnight UTC.</p>`,
+                0
+              );
             const sink = companySink(this.env);
             if (!text || !props.app || !sink(companyId)) return;
             const env: AppEnv = props.env === "production" ? "production" : "preview";
@@ -830,7 +850,9 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("email");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
       // Every call counts as one of the company's outgoing requests, refused or not
-      const full = await this.takeFetch(props);
+      let full = await this.takeFetch(props);
+      if (!full && props.tier === "paid" && !fetchCounter.take(this.env.DB, `app_mail_call:${props.companyId}`, APP_DAILY_MAIL_CALLS, (p) => this.ctx?.waitUntil?.(p)))
+        full = `the daily limit of ${APP_DAILY_MAIL_CALLS.toLocaleString("en-US")} calls to the email API is reached.`;
       if (full) return Response.json({ statusCode: 429, name: "daily_quota_exceeded", message: full[0].toUpperCase() + full.slice(1) }, { status: 429 });
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
@@ -1657,8 +1679,9 @@ export interface AppsHostOptions {
    *  includedForPrice); without it the current plan's */
   planIncluded?: () => Promise<number>;
   /** Pricing v3 (pricing.ts) and the owner has no running subscription:
-   *  the included amount is drawn from the account's free allowance */
-  allowanceMode?: () => Promise<boolean>;
+   *  the included amount is drawn from the account's free allowance.
+   *  subscribed: one runs */
+  allowanceMode?: () => Promise<{ allowance: boolean; subscribed: boolean }>;
   /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
    *  apps never go live (liveLocked) */
   agentTrial?: () => Promise<boolean>;
@@ -1926,9 +1949,11 @@ export class CompanyApps {
       v3: () => pricingV3BillingOn(this.o.env as { PRICING_V3_BILLING_FROM?: string }),
       paused: async () => {
         const env = this.o.env as Env;
-        const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(await o.companyId()).first<{ user_id: string }>();
-        return !!owner && !!(await billingState(env, owner.user_id))?.paused;
+        // Who pays (payer-of.ts): normally the owner
+        const who = await payerOf(env, await o.companyId());
+        return !!who && (!!who.grace?.paused || !!(await billingState(env, who.userId))?.paused);
       },
+      payers: () => payersReady(this.o.env as Env),
       afterDraw: (userId, empty) => this.o.onWalletDraw?.(userId, empty)
     });
     this.mail = new CompanyAppMail({
@@ -2065,15 +2090,34 @@ export class CompanyApps {
     // D1 while it matters (from 80% of the included amount), and a new hold
     // as the cost nears the limit (wallet.ts)
     const walletOn = tier === "paid";
-    let status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+    // Someone else pays from here on, or no longer (wallet.ts settle)
+    const included = () => this.usage.status(tier, now, raise, enforce).included;
+    const costOf = (m: string, inc: number) => this.usage.costOf(m, enforce, now, inc);
+    const settle = () => this.wallet.settle(month, now, included(), costOf);
+    if (this.wallet.payerDue(now)) await settle();
+    // A plan that ended in the month: what was used under it stays free
+    // (not on a guess: only what D1 really said about the account; nor for a
+    // budget an admin set: lowering that stops the apps)
+    const adminSet = !this.usage.allowanceMode && this.usage.capSetting() !== null;
+    if (!adminSet && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), costOf);
+    const look = () => this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
+    let status = look();
     // Pricing v3: the account's free allowance first, in small draws
     if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
-      status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+      status = look();
     }
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
-      status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
-      if (this.wallet.wants(status, now) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      status = look();
+      if (this.wallet.wants(status, now)) {
+        let drew = await this.wallet.draw(status, now);
+        // Who pays changed unseen: first settled, then their draw
+        if (!drew && this.wallet.payerDue(now) && (await settle())) {
+          status = look();
+          drew = this.wallet.wants(status, now) && (await this.wallet.draw(status, now));
+        }
+        if (drew) status = look();
+      }
     }
     const unsure = this.unsureBudget(tier, status, now);
     const ceiling = unsure && this.pastUndecided(tier, status, now);
@@ -2090,6 +2134,7 @@ export class CompanyApps {
       // Storage that the budget can't pay to the month's end doesn't grow
       await this.guardStorage(tier, status, now, raise);
     }
+    if (walletOn && this.wallet.othersPay()) status = { ...status, othersPay: true };
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -2173,7 +2218,7 @@ export class CompanyApps {
       // Synchronous from here to the hold
       const no = refused();
       if (no) return no;
-      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null);
+      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
       const cost = st.cost + this.heldCost(st, most);
       if (cost <= st.cap) {
         this.usage.addHold(id, name, neurons, now);
@@ -2220,6 +2265,17 @@ export class CompanyApps {
   async walletChanged(): Promise<UsageStatus> {
     await this.wallet.refresh(monthOf(Date.now()), true);
     return this.usageStatus(true);
+  }
+
+  /** Who pays for the company changed (payer.ts): the card gate and the
+   *  free allowance are read again, the month goes on in the new payer's
+   *  name (wallet.ts settle), and the budget is decided again. */
+  async payerChanged(): Promise<UsageStatus> {
+    if (this.paidCache) this.paidCache.at = 0;
+    this.modeFact.at = 0;
+    this.planFact.at = 0;
+    this.wallet.askPayer();
+    return this.walletChanged();
   }
 
   /** The company is being deleted: every open month's wallet use booked
@@ -2368,8 +2424,8 @@ export class CompanyApps {
       // draws from the account's free allowance until it is used up
       const included = this.usage.allowanceMode && !this.usage.allowanceEmpty(st.month) ? Math.max(st.included, FREE_ALLOWANCE_USD) : st.included;
       // Past the included amount: the wallet's numbers as D1 has them
-      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included) await this.wallet.refresh(st.month, false, now);
-      const headroom = included + room() - st.cost - ahead;
+      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included + (st.free ?? 0)) await this.wallet.refresh(st.month, false, now);
+      const headroom = included + (st.free ?? 0) + room() - st.cost - ahead;
       this.headroom = { month: st.month, usd: headroom };
       const before = this.storageFull(now);
       const full = headroom < 0;
@@ -2540,6 +2596,7 @@ export class CompanyApps {
       // The company's own database (documents, trash, email, versions,
       // logs, analytics...) is storage too: billed like the apps' (app "")
       this.noteCompanyStorage();
+      this.wallet.askPayer();
       const st = await this.usageStatus(true);
       const now = Date.now();
       // Not decided (D1 failed): nothing of it goes to D1, again in a minute
@@ -2929,12 +2986,15 @@ export class CompanyApps {
       month: s.month,
       cost: usd(s.cost),
       ...(s.markup > 0 ? { markup: usd(s.markup) } : {}),
-      budget: usd(s.cap),
+      // (someone else in the team pays: their limit and what their wallet granted are theirs)
+      ...(s.othersPay ? {} : { budget: usd(s.cap) }),
       included: usd(s.included),
-      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) } } : {}),
-      used: `${Math.round(s.ratio * 100)}%`,
+      // (under a plan that ended this month, or before who pays changed)
+      ...(s.free ? { notCharged: usd(s.free) } : {}),
+      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), ...(s.othersPay ? {} : { cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) }) } } : {}),
+      ...(s.othersPay ? {} : { used: `${Math.round(s.ratio * 100)}%` }),
       reached: s.reached,
-      ...(s.stop ? { stoppedBy: STOP_WORDS[s.stop] } : {}),
+      ...(s.stop ? { stoppedBy: s.othersPay ? "what its payer covers is used: they know, and can fix it (members says who)" : STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
       apps: s.apps.slice(0, 20).map((a) => ({ app: usageAppLabel(a.app), cost: usd(a.usd) })),
       ...(companyDb ? { companyDatabase: `${(companyDb / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB, not billed yet` } : {}),
@@ -2948,7 +3008,7 @@ export class CompanyApps {
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         `Once a day OpenPolsia compares its count of the apps' Durable Objects with Cloudflare's own numbers for the complete days; ${cloudEnforced(this.o.env) ? "the cost is the higher of the two" : "the cost stays OpenPolsia's count"}. ` +
         (s.wallet
-          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all of the founder's companies together` : `${usd(s.included)} a month is included`}; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
+          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (members says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
           : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (wallet).`).trim(),
     };
@@ -3102,11 +3162,23 @@ export class CompanyApps {
   }
 
   private modeFact: AccountFact = { at: 0, known: false, busy: null };
-  /** Pricing v3 without a subscription (allowanceMode). */
+  /** Pricing v3 without a subscription (allowanceMode), and whether one runs:
+   *  one answer, kept as one ("plan": it runs). */
   private refreshAllowanceMode(): Promise<void> {
     const read = this.o.allowanceMode;
     if (!read) return Promise.resolve();
-    return this.refreshFact(this.modeFact, "allowance", async () => ((await read()) ? "1" : "0"), (v) => (this.usage.allowanceMode = v === "1"));
+    return this.refreshFact(
+      this.modeFact,
+      "allowance",
+      async () => {
+        const r = await read();
+        return r.subscribed ? "plan" : r.allowance ? "1" : "0";
+      },
+      (v) => {
+        this.usage.allowanceMode = v === "1";
+        this.usage.subscribed = v === "plan";
+      }
+    );
   }
 
   /** One fact about the owner's account, read from D1 at most every
@@ -3151,10 +3223,12 @@ export class CompanyApps {
   private async drawAllowanceFor(st: UsageStatus, month: string, now: number): Promise<boolean> {
     const db = this.o.env.DB as D1Database | undefined;
     if (!db || this.usage.allowanceEmpty(month)) return false;
-    if (!(st.cost > 0) || st.cost < st.included - ALLOWANCE.lowWater / 1e6) return false;
+    // (what nobody is charged for asks no allowance)
+    const covered = st.included + (st.free ?? 0);
+    if (!(st.cost > 0) || st.cost < covered - ALLOWANCE.lowWater / 1e6) return false;
     try {
-      const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - st.included) * 1e6) + ALLOWANCE.chunk);
-      const drew = await drawAllowance(db, await this.o.companyId(), month, want, now);
+      const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - covered) * 1e6) + ALLOWANCE.chunk);
+      const drew = await drawAllowance(db, await this.o.companyId(), month, want, now, await payersReady(this.o.env as Env));
       this.allowanceBroken = false;
       if (drew > 0) {
         this.usage.addAllowance(month, drew / 1e6);

@@ -10,7 +10,7 @@
 // Run: npm run check:do-import-workerd (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
-import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, USAGE_HEADER, OBJECT_MODE_HEADER, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
+import { MOVE_OPS_SOURCE, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, USAGE_HEADER, OBJECT_MODE_HEADER, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
 import { APP_COMPAT_DATE } from "../src/capabilities/hosting/app-serve";
 import { importObjects, checkSchema, type DoImportPort, type ObjectState } from "../src/capabilities/hosting/do-import";
 import { readFileSync } from "node:fs";
@@ -46,6 +46,13 @@ export class D extends DurableObject {
         return json({ ok: false, error: String(e && e.message) });
       }
     }
+    if (kind === "backup" || kind === "restore") {
+      try {
+        return json({ ok: true, out: this.ctx.storage.transactionSync(() => (kind === "backup" ? __backup(sql, args) : __restore(sql, args.id))) });
+      } catch (e) {
+        return json({ ok: false, error: String(e && e.message) });
+      }
+    }
     const c = sql.exec(args.q);
     const rows = c.toArray();
     return json({ rows, rowsWritten: c.rowsWritten });
@@ -75,6 +82,27 @@ try {
     const t = await sql("measure", "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)");
     assert.ok(t.rowsWritten > 0, `CREATE TABLE: ${t.rowsWritten}`);
     assert.equal((await sql("measure", "SELECT total_changes() AS n")).rows[0].n, 0);
+  });
+
+  await test("a table with 100 columns (the most a Durable Object allows): its size, a restore point and back, a move's export", async () => {
+    const cols = Array.from({ length: 100 }, (_, i) => `c${i}`);
+    await sql("wide", `CREATE TABLE wide (${cols.join(", ")})`);
+    await sql("wide", "CREATE TABLE small (a, b)");
+    await sql("wide", `INSERT INTO wide VALUES (${cols.map(() => "'abc'").join(", ")}), (${cols.map((_, i) => (i === 99 ? "'é'" : "NULL")).join(", ")})`);
+    // 100 x 3 bytes, one of 2 bytes, and 16 a row
+    const counts = await call("wide", "op", { op: MOVE_COUNTS_OP, body: {} });
+    assert.equal(counts.ok, true, JSON.stringify(counts));
+    assert.deepEqual(counts.tables, { wide: { rows: 2, bytes: 334 }, small: { rows: 0, bytes: 0 } });
+    const b = await call("wide", "backup", { id: "p1", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
+    assert.equal(b.ok, true, b.error);
+    assert.equal(b.out.bytes, 334);
+    await sql("wide", "DELETE FROM wide");
+    const r = await call("wide", "restore", { id: "p1" });
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual((await sql("wide", "SELECT c0, c99 FROM wide ORDER BY rowid")).rows, [{ c0: "abc", c99: "abc" }, { c0: null, c99: "é" }]);
+    const x = await call("wide", "op", { op: MOVE_EXPORT_OP, body: {} });
+    assert.equal(x.ok, true, JSON.stringify(x).slice(0, 300));
+    assert.equal(x.schema.tables.find((t: any) => t.name === "wide").bytes, 334);
   });
 
   await test("an honest import goes through every phase: AUTOINCREMENT, UNIQUE, WITHOUT ROWID with a foreign key, 1000 rows, an index over them, a view, triggers with CASE, sqlite_sequence", async () => {

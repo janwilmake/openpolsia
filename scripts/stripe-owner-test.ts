@@ -598,7 +598,7 @@ await test("someone invited while it sells: the invite waits (no email, no link)
   const sold = await made(w, "c1", link(500, 1, "Last one"));
   await w.event("charge.succeeded", charge(l, "ch_1", 1000));
   await w.event("charge.succeeded", charge(sold, "ch_2", 500));
-  const inv = await w.members("c1", { action: "invite", email: "bob@other.example" });
+  const inv = await w.members("c1", { action: "invite", email: "bob@other.example", why: "" });
   assert.match(inv.text, /Not sent yet/);
   assert.ok(!/\/invite\//.test(inv.text), "no link to hand out");
   await giveOwnAccounts(w.env);
@@ -623,7 +623,7 @@ await test("someone invited while it sells: the invite waits (no email, no link)
   assert.equal(await sendHeldInvites(w.env), 0);
   await giveOwnAccounts(w.env);
   assert.equal(w.emails.length, 2);
-  const url = w.emails[1].text.match(/Join: (\S+)/)[1];
+  const url = w.emails[1].text.match(/Join [^:]+: (\S+)/)[1];
   assert.equal(await acceptInvite(w.DB, w.q("SELECT token_hash FROM company_invite WHERE email = 'bob@other.example'")[0].token_hash, { id: "u2" }), true);
   assert.match(url, /^https:\/\/firmkit\.cc\/invite\/opiv_/);
   // What was sold before: still the founder's account, the company's numbers, the founder's email
@@ -637,8 +637,8 @@ await test("the other way out: payments off, the invite goes; a withdrawn one do
   const w = await world();
   await w.owner();
   const l = await made(w, "c1");
-  await w.members("c1", { action: "invite", email: "bob@other.example" });
-  await w.members("c1", { action: "invite", email: "eve@other.example" });
+  await w.members("c1", { action: "invite", email: "bob@other.example", why: "" });
+  await w.members("c1", { action: "invite", email: "eve@other.example", why: "" });
   await w.members("c1", { action: "revoke", email: "eve@other.example" });
   await w.page((await w.write("c1", `/v1/payment_links/${l.link_id}`, { active: false })).approvalUrl, { decision: "approve" });
   assert.equal(await sendHeldInvites(w.env), 1);

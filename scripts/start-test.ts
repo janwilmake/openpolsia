@@ -229,6 +229,7 @@ await test("landing: one promise, one button to /start, Sign in; canonical and s
   const html = await (await new Browser().get("/")).text();
   assert.equal((html.match(/class="cta"/g) || []).length, 1);
   assert.ok(html.includes('<a class="cta" href="/start">Get started</a>'));
+  assert.ok(html.includes('<a class="story" href="/blog/we-built-cloudflare-on-top-of-cloudflare">How we built it</a>'), "a quiet link next to it");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
   assert.ok(html.includes('<a href="/dashboard">Sign in</a>'));
   assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />') && html.includes('property="og:title"'));

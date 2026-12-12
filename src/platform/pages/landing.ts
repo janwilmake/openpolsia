@@ -1,5 +1,6 @@
 // The landing page (public/mcp.html, at / and at /mcp for browsers): one
-// promise and one button, Get started (/start, start-flow.ts). Its texts
+// promise and one button, Get started (/start, start-flow.ts), and a quiet link
+// to how it was built (the blog). Its texts
 // come from strings/, a page per language (/nl, /pt-br, ...; English is /);
 // written naming OpenPolsia, the worker serves it through brandText. Also here: the "Also works in" row of client logos on
 // the signed-in /mcp page (account-pages.ts).
@@ -48,7 +49,7 @@ const head = (lang: Lang, title: string, description: string) => `<link rel="can
 export function landingHTML(page: string, lang: Lang = DEFAULT_LANG): string {
   const s = stringsOf(lang).landing;
   const text = (k: keyof typeof s) => esc(fill(s[k], BRAND));
-  const parts: Record<string, string> = { lang: langTag(lang), title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"), sub: text("sub"), cta: text("cta"), signIn: text("signIn"), only: text("only"),
+  const parts: Record<string, string> = { lang: langTag(lang), title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"), sub: text("sub"), cta: text("cta"), story: text("story"), signIn: text("signIn"), only: text("only"),
     langCss: LANG_MENU_CSS,
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),

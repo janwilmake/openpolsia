@@ -20,9 +20,10 @@
 // a wallet payment (top-up, auto-recharge, monthly top-up) not refunded
 // and not disputed (a disputed one counts again once the dispute is won). Plan invoices'
 // refunds aren't recorded here, so a plan invoice counts only while its
-// subscription is active. A company is paid when its owner is. Kept a
-// minute per isolate.
+// subscription is active. A company is paid when its owner is, or who pays
+// for it now (payer-of.ts). Kept a minute per isolate.
 import { billingUrl } from "../mcp/mcp-chatgpt";
+import { ARRANGEMENT_SQL } from "../capabilities/payments/payer-of";
 
 /** A lifted limit (an integer D1 binds; never reached) */
 export const LIFTED = Number.MAX_SAFE_INTEGER;
@@ -118,11 +119,16 @@ export async function isPaidAccount(db: D1Database, userId: string | null | unde
 
 const companyPaid = (db: D1Database, companyId: string): Promise<boolean> =>
   kept("c:" + companyId, async () => {
-    const owner = (await firstRow<{ user_id: string }>(db, `SELECT user_id FROM "company" WHERE id = ?`, companyId))?.user_id;
-    return owner ? accountPaid(db, owner) : false;
+    // Its owner, and who in the team pays for it (payer.ts), in one read
+    // (before migration 0122: the owner alone)
+    const c =
+      (await firstRow<{ user_id: string; payer: string | null }>(db, `SELECT c.user_id, ${ARRANGEMENT_SQL("user_id")} AS payer FROM "company" c WHERE c.id = ?`, companyId)) ??
+      (await firstRow<{ user_id: string; payer?: null }>(db, `SELECT user_id FROM "company" WHERE id = ?`, companyId));
+    if (!c) return false;
+    return (await accountPaid(db, c.user_id)) || (!!c.payer && (await accountPaid(db, c.payer)));
   });
 
-/** Whether the company's owner has paid. */
+/** Whether the company's owner, or who pays for it, has paid. */
 export async function isPaidCompany(db: D1Database, companyId: string | null | undefined): Promise<boolean> {
   return companyId ? orNotPaid(companyPaid(db, companyId)) : false;
 }

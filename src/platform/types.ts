@@ -100,6 +100,9 @@ export interface Env {
    *  owner's own Stripe account (stripe-owner.ts); a list of company ids:
    *  only those (sharedOn); else off */
   SHARED_STRIPE?: string;
+  /** "on": iDEAL, Bancontact and the like are requested for live accounts
+   *  too (stripe-local-methods.ts); else only in test mode */
+  LOCAL_METHODS_LIVE?: string;
   /** How many new sign-ups a day may choose "Jan builds it for me"
    *  (start-build.ts; Jan: 3); "0" or unset: off, it isn't offered */
   JAN_BUILDS_PER_DAY?: string;
@@ -114,6 +117,9 @@ export interface Env {
   STORAGE_BILLING_FROM?: string;
   /** Pricing v3's billing part (pricing.ts): the combined notice's date */
   PRICING_V3_BILLING_FROM?: string;
+  /** "true": a person in the team may pay for a company (payer-of.ts);
+   *  unset or empty: its owner always does */
+  TEAM_PAYER?: string;
   /** From when (ISO time, UTC) new accounts are Wilmake B.V.'s (entity.ts);
    *  unset or empty: W runs everything */
   BV_FROM?: string;

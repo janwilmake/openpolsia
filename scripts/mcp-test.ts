@@ -3385,7 +3385,7 @@ await test("onboarding: Allow stores the choice; empty is skipped; Cancel, cross
   assert.equal((await postConsent(five, fields, { onboarding_text: "Sneaky idea" }, { cookie: five, "sec-fetch-site": "cross-site" })).status, 403);
   assert.equal((await postConsent(five, fields, { onboarding_text: "Sneaky idea" }, { cookie: five, origin: "https://evil.example" })).status, 403);
   assert.equal((await postConsent(five, { ...fields, redirect_uri: "http://localhost:1/callback" }, { onboarding_text: "Forged" })).status, 400);
-  assert.equal((await postConsent(five, { ...fields, sig: "x" + fields.sig.slice(1) }, { onboarding_text: "Forged" })).status, 400);
+  assert.equal((await postConsent(five, { ...fields, sig: (fields.sig[0] === "x" ? "y" : "x") + fields.sig.slice(1) }, { onboarding_text: "Forged" })).status, 400);
   assert.equal((await postConsent(five, { ...fields, ts: String(Date.now() - 2 * 3600_000) }, { onboarding_text: "Old" })).status, 400);
   assert.equal((await postConsent(six, fields, { onboarding_text: "Not mine" })).status, 400, "another user's session doesn't match the signature");
   const cancel = await postConsent(five, fields, { decision: "deny", onboarding_text: "Said no" });

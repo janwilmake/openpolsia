@@ -4,15 +4,17 @@
 // per interval (alert_log, migration 0010).
 import { adminEmails, type Env } from "./types";
 
-export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<void> {
+/** True when Resend took it. */
+export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<boolean> {
   const to = adminEmails(env);
-  if (!to.length || !env.RESEND_API_KEY) return;
+  if (!to.length || !env.RESEND_API_KEY) return false;
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({ from: "OpenPolsia Monitor <monitor@openpolsia.com>", to, subject, html })
   });
   if (!res.ok) console.error("monitor email failed", res.status, (await res.text()).slice(0, 300));
+  return res.ok;
 }
 
 /** An alert of `kind`, unless one went out less than `everyMs` ago. The

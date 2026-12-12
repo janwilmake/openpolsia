@@ -7,7 +7,40 @@ import { FREE_ALLOWANCE_USD } from "./pricing";
 import { usageAppLabel, usd, type UsageStatus } from "./usage";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+/** Used under a plan that ended this month (or before who pays changed) */
+const notCharged = (s: UsageStatus) => (s.free && s.free >= 0.005 ? ` ${usd(s.free)} of it isn't charged.` : "");
 const PAUSED_PAGE = 'visitors see a "paused for this month" page';
+
+/** The same when someone in the team pays (payer-of.ts): the payer's email,
+ *  and the owner's (and the card the team sees), which says who pays and
+ *  what the company used, nothing of the payer's wallet. */
+export function payerAlertText(kind: "warn" | "reached", s: UsageStatus, o: { company: string; payer: string; limitUsd: number; page: string }): { payer: { title: string; line: string; next: string }; owner: { title: string; line: string; next: string } } {
+  const top = s.apps[0] ? ` Most of it: ${usageAppLabel(s.apps[0].app)} (${usd(s.apps[0].usd)}).` : "";
+  const cost = `${o.company}'s apps cost ${usd(s.cost)} so far this month${s.allowance ? "" : `, ${usd(s.included)} of it included`}.${notCharged(s)}${top}`;
+  const limit = `${usd(o.limitUsd)} a month`;
+  const free = { title: `${o.company}: this month's free usage is used up`, line: cost };
+  if (kind === "warn") {
+    return {
+      payer: { ...free, next: `From here your wallet pays, up to your limit for it (${limit}). Its usage, your limit and card: ${o.page}` },
+      owner: { ...free, next: `${o.payer} pays for it.` }
+    };
+  }
+  const paused = { title: `${o.company}'s apps are paused`, line: `${cost} They wait: ${PAUSED_PAGE}. The website's pages and files stay online.` };
+  const resets = day(s.resetsAt);
+  const [why, fix] =
+    s.stop === "cap"
+      ? [`Your limit for it is reached (${limit}).`, `Raise it: ${o.page}`]
+      : s.stop === "empty"
+        ? ["Your wallet has no credit left for it.", `Add credit: ${o.page}`]
+        : s.stop === "unchecked"
+          ? ["We couldn't charge your wallet: a fault on our side. Our team was told.", "You don't have to do anything."]
+          : ["This month's budget is used.", `Its usage: ${o.page}`];
+  return {
+    payer: { ...paused, line: `${paused.line} ${why}`, next: `${fix} Or it starts again on ${resets}.` },
+    // (that it stopped and who can fix it; not how their wallet stands)
+    owner: { ...paused, next: `${o.payer} pays for it and knows. They can fix it, you can pay instead (the company's page), or it starts again on ${resets}.` }
+  };
+}
 
 export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { title: string; line: string; next: string } {
   const resets = day(s.resetsAt);
@@ -55,7 +88,7 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
   }[s.stop || "included"];
   return {
     title: s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : s.stop === "unchecked" ? "Your apps are paused: a fault on our side" : "Your apps are paused: this month's budget is used",
-    line: `Your apps cost ${usd(s.cost)} this month. Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.`,
+    line: `Your apps cost ${usd(s.cost)} this month.${notCharged(s)} Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.`,
     next
   };
 }

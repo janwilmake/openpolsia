@@ -1,5 +1,8 @@
 import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
-import { budgetAlertText } from "./budget-alert";
+import { companyCap } from "../capabilities/payments/wallet";
+import { budgetAlertText, payerAlertText } from "./budget-alert";
+import { COVERED_SQL, payerOf, payersReady } from "../capabilities/payments/payer-of";
+import { payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
@@ -193,8 +196,14 @@ export class CompanyDO extends DurableObject<Env> {
       },
       // The wallet (wallet.ts): after a draw, auto-recharge or the
       // wallet-low email, in the background (wallet-stripe.ts)
-      onWalletDraw: (userId) => {
-        this.ctx.waitUntil(walletCheck(this.env, userId).catch((e) => console.error("wallet check failed", String(e).slice(0, 200))));
+      onWalletDraw: (userId, empty) => {
+        this.ctx.waitUntil(
+          walletCheck(this.env, userId)
+            .catch((e) => console.error("wallet check failed", String(e).slice(0, 200)))
+            // Someone else than the owner pays and can't: 7 days on the owner's wallet (payer.ts)
+            .then(() => (empty ? this.payerEmpty(userId) : undefined))
+            .catch((e) => console.error("payer check failed", String(e).slice(0, 200)))
+        );
       },
       // Eval companies send no app email (dry run)
       evalCompany: () => this.isEvalCompany(),
@@ -462,6 +471,20 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     await this.apps.walletChanged();
     return { ok: true };
+  }
+
+  /** Who pays for the company changed (payer.ts): what was used until now
+   *  stays with who paid, from here on the new payer's. */
+  async appPayerChanged(): Promise<{ ok: true }> {
+    if (!this.hasApps()) return { ok: true };
+    await this.ensureInit();
+    await this.apps.payerChanged();
+    return { ok: true };
+  }
+
+  private async payerEmpty(userId: string): Promise<void> {
+    const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
+    if (await payerWalletEmpty(this.env, companyId, userId)) await this.apps.payerChanged();
   }
 
   /** The company is being deleted (companies.ts): what its apps used of the
@@ -1929,7 +1952,24 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const { title, line, next } = budgetAlertText(kind, s);
+    // Someone in the team pays (payer-of.ts): the email goes to them too, each their own text
+    const who = await payerOf(this.env, companyId).catch(() => null);
+    const pays =
+      who?.arrangement
+        ? await this.env.DB.prepare(`SELECT u.email, u.brand, c.name FROM "user" u, "company" c WHERE u.id = ? AND c.id = ?`).bind(who.userId, companyId).first<{ email: string; brand: string | null; name: string }>().catch(() => null)
+        : null;
+    const texts = pays ? payerAlertText(kind, s, { company: pays.name || slug, payer: pays.email, limitUsd: who!.limitCents! / 100, page: payerPageUrl(await companyBrand(this.env.DB, companyId), companyId) }) : null;
+    // (the owner's own limit, without what a payer before them spent: wallet.ts skip)
+    const cap = who && !pays && s.wallet && (await payersReady(this.env).catch(() => false)) ? await companyCap(this.env.DB, companyId).catch(() => s.wallet!.cap) : null;
+    const { title, line, next } = texts?.owner ?? budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } });
+    if (texts && pays && this.env.RESEND_API_KEY && (await reserveDailyCap(this.env.DB, "usage_email"))) {
+      const t = texts.payer;
+      await sendPlatformEmail(
+        this.env.RESEND_API_KEY,
+        { to: pays.email, subject: t.title, text: ["Hi,", "", t.line, "", t.next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
+        `usage-payer-${kind}${s.stop ? "-" + s.stop : ""}-${companyId}-${who!.arrangement}-${s.month}`
+      ).catch((e) => console.error("payer's budget email failed", String(e).slice(0, 120)));
+    }
     try {
       asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
@@ -1994,16 +2034,21 @@ export class CompanyDO extends DurableObject<Env> {
    *  new way to run worker apps) or a grandfathered company whose
    *  subscription ended (never the plan's included amount for free): an
    *  account without a card keeps the free plan's included amount per
-   *  company until the notice's date. */
-  private async allowanceMode(): Promise<boolean> {
+   *  company until the notice's date. `subscribed`: one runs (only what is
+   *  used under it stays free when it ends, wallet.ts keepIncluded). */
+  private async allowanceMode(): Promise<{ allowance: boolean; subscribed: boolean }> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
-    if (!companyId) return false;
+    if (!companyId) return { allowance: false, subscribed: false };
+    // Someone in the team pays, or did until days ago (payer-of.ts): from
+    // the payer's free allowance too, never the plan's included amount
+    const payers = await payersReady(this.env);
     const r = await this.env.DB.prepare(
-      `SELECT ${SUBSCRIBED_SQL("c.user_id")} AS sub, ${AUTO_CHARGE_READY_SQL("c.user_id")} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ready FROM company c WHERE c.id = ?`
+      `SELECT ${SUBSCRIBED_SQL("c.user_id")} AS sub, ${AUTO_CHARGE_READY_SQL("c.user_id")} OR ${COVERED_SQL(payers)} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ready FROM company c WHERE c.id = ?`
     )
       .bind(companyId)
       .first<{ sub: number; ready: number }>();
-    return !!r && r.sub !== 1 && (r.ready === 1 || pricingV3BillingOn(this.env));
+    const subscribed = r?.sub === 1;
+    return { allowance: !!r && !subscribed && (r.ready === 1 || pricingV3BillingOn(this.env)), subscribed };
   }
 
   private async isTrialOrPaid(): Promise<boolean> {
@@ -2012,7 +2057,7 @@ export class CompanyDO extends DurableObject<Env> {
     // Pricing v3 (pricing.ts): a subscription still running, or the owner's
     // saved card with auto-recharge on; a company whose apps could run when
     // v3 started (v3_grandfather, migration 0094) keeps running
-    const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ok FROM company c WHERE c.id = ?`)
+    const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} OR ${COVERED_SQL(await payersReady(this.env))} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ok FROM company c WHERE c.id = ?`)
       .bind(companyId)
       .first<{ ok: number }>();
     return r?.ok === 1;

@@ -40,6 +40,7 @@ import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
+import { invitedFor } from "../../platform/invite-why";
 import { MAX_NESTING, checkPlacement, savePlacement } from "../../platform/company-tree";
 
 /** The site the founder's agent came through (firmkit.ai or openpolsia.com:
@@ -523,7 +524,7 @@ export function whoamiTool(ctx: ToolContext) {
         founder: { email: ctx.userEmail || null },
         // Someone in the team who isn't the owner (members.ts): who, and what
         // their role allows
-        ...(notOwner ? { you: { email: ctx.mcp?.actor ?? null, role: ctx.mcp!.role, can: ROLE_NOTE[ctx.mcp!.role!] } } : {}),
+        ...(notOwner ? { you: { email: ctx.mcp?.actor ?? null, role: ctx.mcp!.role, can: ROLE_NOTE[ctx.mcp!.role!], ...(await invitedFor(ctx.db, ctx.companyId, ctx.mcp!.userId)) } } : {}),
         // The company's saved details (company-identity.ts; updateCompany identity sets them)
         ...(identityNow ? { companyIdentity: { ...identityNow, missing: missingFields(identityNow) } } : {}),
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
@@ -560,9 +561,10 @@ export function whoamiTool(ctx: ToolContext) {
           ? {
               month: usage.month,
               usedUsd: Math.round(usage.cost * 100) / 100,
-              budgetUsd: Math.round(usage.cap * 100) / 100,
+              // (someone else pays: their limit is theirs, apps.ts usageReport)
+              ...(usage.othersPay ? {} : { budgetUsd: Math.round(usage.cap * 100) / 100 }),
               includedUsd: usage.included,
-              ...(usage.wallet ? { walletUsedUsd: Math.round(usage.wallet.used * 100) / 100, walletCapUsd: usage.wallet.cap } : {}),
+              ...(usage.wallet ? { walletUsedUsd: Math.round(usage.wallet.used * 100) / 100, ...(usage.othersPay ? {} : { walletCapUsd: usage.wallet.cap }) } : {}),
               reached: usage.reached
             }
           : null,

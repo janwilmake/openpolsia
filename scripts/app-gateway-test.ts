@@ -10,7 +10,7 @@
 // Run: node scripts/check.mjs app-gateway
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, SERVED_HERE, WORKER_SUBREQUEST_IP, servedHere } from "../src/capabilities/hosting/apps";
+import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES, APP_FETCHES_ALERT, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, SERVED_HERE, WORKER_SUBREQUEST_IP, fetchCounter, servedHere } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
 import { setSelfHandler } from "../src/platform/self-fetch";
@@ -247,6 +247,41 @@ await test("the daily limit, paid: not stopped at 100,000; at the limit a 429, a
   assert.match(lines("paid3")[0], /5,000,000 requests out today, the daily limit/);
 });
 
+await test("paid: past 1,000,000 a day the operator gets one alert per company, through alert_log", async () => {
+  db.exec(`CREATE TABLE IF NOT EXISTS alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL)`);
+  Object.assign(env, { ADMIN_EMAILS: "ops@example.com", RESEND_API_KEY: "re_test" });
+  const mails = () => seen.filter((s) => s.url === "https://api.resend.com/emails");
+  const was = mails().length;
+  try {
+    for (const company of ["flood1", "flood2"]) {
+      setCount(company, APP_FETCHES_ALERT - 1);
+      // Three isolates' worth: only the batch that passes it alerts
+      for (let i = 0; i < 3; i++) {
+        fetchCounter.reset();
+        const gw = gatewayOf(company, "paid");
+        assert.equal((await gw.send()).status, 200);
+        await gw.settle();
+      }
+      assert.equal(countOf(company), APP_FETCHES_ALERT + 2);
+    }
+    assert.equal(mails().length, was + 2);
+    const body = JSON.parse(String(mails().at(-1)!.init!.body));
+    assert.match(body.subject, /passed 1,000,000 today/);
+    assert.match(body.html, /flood2 .*1,000,000 outgoing requests today/);
+    // The next day again, however soon
+    setCount("flood1", APP_FETCHES_ALERT - 1);
+    await new Promise((r) => setTimeout(r, 5));
+    fetchCounter.reset();
+    const gw = gatewayOf("flood1", "paid");
+    await gw.send();
+    await gw.settle();
+    assert.equal(mails().length, was + 3);
+  } finally {
+    delete env.ADMIN_EMAILS;
+    delete env.RESEND_API_KEY;
+  }
+});
+
 await test("paid: D1 that hangs or fails holds up nothing, and each request is still metered once", async () => {
   const hung = { prepare: () => ({ bind: () => ({ first: () => new Promise(() => {}) }) }) };
   const broken = { prepare: () => ({ bind: () => ({ first: () => Promise.reject(new Error("D1 down")) }) }) };
@@ -327,6 +362,20 @@ await test("own domains: the answer is kept a minute, so D1 isn't asked per requ
     skew += SERVED_HERE.retryMs + 1;
     row = null;
     assert.equal(await servedHere(d1, "kept.own-test.com"), false, "gone");
+    // Two ask at once: one hears the answer, the other fails or is late
+    // after it. The answer stays
+    const was = SERVED_HERE.waitMs;
+    SERVED_HERE.waitMs = 30;
+    try {
+      for (const [host, second] of [["fails.own-test.com", () => new Promise((_, no) => setTimeout(() => no(new Error("D1 down")), 10))], ["late.own-test.com", () => new Promise(() => {})]] as const) {
+        const answers = [async () => ({ live: 1 }), second];
+        const two = { prepare: () => ({ bind: () => ({ first: () => answers.shift()!() }) }) } as unknown as D1Database;
+        assert.deepEqual(await Promise.all([servedHere(two, host), servedHere(two, host)]), [true, true], host);
+        assert.equal(await servedHere(two, host), true, host);
+      }
+    } finally {
+      SERVED_HERE.waitMs = was;
+    }
   } finally {
     Date.now = real;
   }

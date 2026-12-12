@@ -503,7 +503,7 @@ function accountCompany(included = 50) {
   };
   o.isPaid = fails(true);
   o.planIncluded = fails(included);
-  o.allowanceMode = fails(false);
+  o.allowanceMode = fails({ allowance: false, subscribed: false });
   o.onBudget = (kind: string, s: any) => d.told.push(`${kind} of $${s.included}`);
   const again = () => new (c.apps.constructor as any)(o) as typeof c.apps;
   return { c, d, again };

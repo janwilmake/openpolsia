@@ -98,7 +98,7 @@ for (const m of [
   "0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref",
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
-  "0067_founder_activity", "0072_members", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
+  "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
   "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
@@ -250,6 +250,7 @@ addCompany("c3", "u2", "Dave Co", "dave-co");
 run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c3', 'u1', 'member', 'u2', ?)`, nowIso);
 run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'admin', 'u1', ?)`, nowIso);
 run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_1', 'h1', 'c3', 'olive@example.com', 'admin', 'u2', ?, ?)`, nowIso, Date.now() + 86400_000);
+run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by, why, task) VALUES ('inv_2', 'h2', 'c3', 'olive@example.com', 'admin', 'u2', ?, ?, ?, 'u1', 'Cover for her leave', 'Look at it')`, nowIso, Date.now(), Date.now());
 run(`INSERT INTO user_billing (user_id, subscription_status, stripe_customer_id, subscribed_company_count) VALUES ('u1', 'active', 'cus_olive', 2)`);
 run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c3', 'mcp', 'u1', 'olive@example.com', 'Claude', 'writeFile', 'x', 1)`, nowIso);
 run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', 'email', 'trig_1', 'SEALED-ROUTINE-TOKEN', ?, ?)`, nowIso, nowIso);
@@ -444,6 +445,7 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   assert.ok(notes.some((n) => n.company === "c3" && n.text === "Someone left the company: they deleted their account."));
   assert.deepEqual(forgotten, [{ company: "c3", email: "olive@example.com" }], "their cards there name them no more");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE email = 'olive@example.com'`)[0].n, 0);
+  assert.deepEqual({ ...q(`SELECT email, why, task FROM company_invite WHERE id = 'inv_2'`)[0] }, { email: "", why: null, task: null });
   for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `account_delete_link WHERE user_id = 'u1'`]) {
     assert.equal(q(`SELECT COUNT(*) AS n FROM ${t}`)[0].n, 0, t);
   }
