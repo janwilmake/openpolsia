@@ -61,6 +61,7 @@ import type { McpCaller, McpCallAnswer, McpDeps, McpToolDef } from "../mcp/mcp-t
 import { mcpNote } from "../mcp/mcp-note";
 import { chatNote } from "./chat-note";
 import type { UploadAnswer, UploadRequest } from "../mcp/mcp-upload";
+import type { SavedAnswer, StagedFiles } from "../mcp/mcp-file-transfer";
 import type { SecretSaveAnswer } from "../mcp/mcp-secret";
 import type { FounderCardAnswer, FounderCardDeps, FounderCardInput } from "./founder-cards";
 import type { McpAppCompany } from "../mcp/mcp-apps";
@@ -1207,6 +1208,13 @@ export class CompanyDO extends DurableObject<Env> {
   async mcpUploadBegin(caller: McpCaller, folder: string): Promise<UploadAnswer> {
     const { beginDropZone } = await late();
     return beginDropZone(await this.mcpDeps(), caller, String(folder));
+  }
+
+  /** saveFile's second call (mcp-file-transfer.ts), after the worker checked
+   *  it: the staged files checked, then saved. */
+  async mcpSaveFiles(caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
+    const { saveStagedFiles } = await late();
+    return saveStagedFiles(await this.mcpDeps(), caller, x);
   }
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker

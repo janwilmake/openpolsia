@@ -370,7 +370,7 @@ export async function usedBytes(db: D1Database, companyId: string): Promise<numb
 // ---------- Bodies ----------
 
 /** A stream that errors when it carries more or fewer bytes than declared. */
-function exactly(stream: ReadableStream, size: number): ReadableStream {
+export function exactly(stream: ReadableStream, size: number): ReadableStream {
   let seen = 0;
   const counted = stream.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
