@@ -35,7 +35,9 @@
 // in app-runtime.ts makes env.OBJECTS of it). A running facet keeps the
 // class it started with, so a new sandbox id (a deploy, a replaced secret,
 // a plan change) restarts it; while an app script runs, other requests use
-// the script's sandbox (the same app code plus the script).
+// the script's sandbox (the same app code plus the script). KV namespaces
+// and D1 databases run in a small sandbox without the app (app-stores.ts):
+// no code to fetch, and a deploy doesn't restart them.
 //
 // What a facet can do was checked on Cloudflare (prototypes/facet-check):
 // memory, blockConcurrencyWhile, the key-value API next to SQL, RPC methods
@@ -89,6 +91,7 @@ import {
 } from "./app-serve";
 import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
+import { storeSandbox } from "./app-stores";
 import { codeId, nearCode, nearOn, type BuiltCode } from "./app-copies";
 import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
 
@@ -503,9 +506,10 @@ export class AppHost extends DurableObject<Env> {
     this.inFlight++;
     this.begin(s);
     try {
-      const starts = this.startedFrom !== s.loaderId;
+      const before = this.startedFrom;
       const facet = await this.start({ ...s, internal: false }, {});
       const ready = Date.now();
+      const starts = this.startedFrom !== before;
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
       const stopped: CapturedLog[] = [];
@@ -754,27 +758,32 @@ export class AppHost extends DurableObject<Env> {
     return p;
   }
 
-  /** The facet, started from the spec's sandbox (or a Response why not). */
+  /** The facet, started from the spec's sandbox, or its stores' (or a
+   *  Response why not). */
   private async start(spec: HostSpec, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<any> {
     const refused = await this.identity(spec);
     if (refused) return refused;
     if (!this.bindings.LOADER) return new Response("Worker apps aren't available here (no LOADER binding).", { status: 503 });
     const facets = this.host.facets;
     if (!facets) return new Response("App objects need Durable Object facets.", { status: 503 });
+    // A KV namespace or D1 database: without the app's code
+    const store = opts.code || opts.bare || opts.script ? null : storeSandbox(spec);
+    const loaderId = store ? store.id : spec.loaderId;
     let code: SandboxCode;
     try {
-      code = opts.code || (await this.code(spec));
+      code = opts.code || store?.code || (await this.code(spec));
     } catch (e) {
       console.error("app host: no code", spec.app, String(e).slice(0, 200));
       return page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
     }
-    const bindings = sandboxBindings(this.host.exports, !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier }, objectsProps(spec));
-    const worker: AppWorker = this.bindings.LOADER.get(spec.loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }, spec) : withBindings(code, bindings, spec)));
+    const own = sandboxBindings(this.host.exports, !store && !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier }, objectsProps(spec));
+    const bindings = store ? { files: own.files, gateway: null } : own;
+    const worker: AppWorker = this.bindings.LOADER.get(loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }, spec) : withBindings(code, bindings, spec)));
     // A running facet keeps the class (and env) it started with: restart it
     // when the sandbox changed. While a script runs, other requests use its
     // sandbox, so they don't restart the facet under it.
     const busyScript = opts.script ? null : this.scriptRun;
-    const useId = busyScript ? busyScript.id : spec.loaderId;
+    const useId = busyScript ? busyScript.id : loaderId;
     const useWorker = busyScript ? busyScript.worker : worker;
     if (this.startedFrom !== null && this.startedFrom !== useId) {
       try {
