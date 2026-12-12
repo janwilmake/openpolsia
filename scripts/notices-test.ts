@@ -204,7 +204,7 @@ await test("the approved notice: Jan's text word for word per variant; the credi
 
 Your companies on Firmkit are now free, as many as you like.
 
-Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included.
+Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included. Until the end of January no month costs more than the old fee.
 
 From 15 January 2027, Wilmake B.V. runs Firmkit, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
 
@@ -251,7 +251,7 @@ This email is about your contract, so it also goes to you if you turned off our 
   const bv = renderNotice(APPROVED, rec({ plan: "free", planCompanies: 0, moves: false }));
   assert.ok(!("error" in bv) && bv.variant === "firmkit/free/bv");
   if (!("error" in bv)) {
-    assert.match(bv.text, /as many as you like\.\n\nOur fee on your sales is now 10% of each payment, at least €0\.30, Stripe's fees included\.\n\nFrom 1 February 2027:\n/);
+    assert.match(bv.text, /as many as you like\.\n\nOur fee on your sales is now 10% of each payment, at least €0\.30, Stripe's fees included\. Until the end of January no month costs more than the old fee\.\n\nFrom 1 February 2027:\n/);
     assert.doesNotMatch(bv.text, /Wilmake|15 January|sole proprietorship/);
   }
   for (const out of [paid, many, unpaid, free, bv]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
@@ -299,6 +299,12 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.equal(feeFlatFromProblem(prod), null);
   const flatFrom = await feeFlatFrom(prod);
   assert.ok(flat.includes(`for payments made from ${switchName(flatFrom)}.`) && flat.includes(`Before ${switchName(flatFrom)} our fee went by`), "the version names production's date");
+  // The live terms switch at that minute, also when rendered ahead of it (a version published before its date)
+  const live2 = readFileSync(join(ROOT, "public/terms.html"), "utf8");
+  const e2 = { ...env, FEE_TIERS_FROM: prod.FEE_TIERS_FROM, FEE_FLAT_FROM: prod.FEE_FLAT_FROM, BV_FROM: "" };
+  const [pre, post] = await Promise.all([flatFrom * 1000 - 1, flatFrom * 1000].map((t) => renderLegalPage("terms", live2, e2, t)));
+  assert.match(pre, /Last updated: 9 December 2026<[\s\S]*20% of the first €100/);
+  assert.match(post, /Last updated: 12 December 2026<[\s\S]*is 10% of each payment a company takes/);
   const b = bracketMonths(prod, flatFrom);
   assert.equal(b?.until, "2027-01");
   assert.match(flat, new RegExp(`up to the end of ${monthName(b!.until!)}, no calendar month costs more than these brackets`));

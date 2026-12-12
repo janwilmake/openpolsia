@@ -81,7 +81,7 @@ Hi {{first_name}},
 
 Your companies on {{brand}} are now free, as many as you like.
 
-Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included.
+Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included. Until the end of January no month costs more than the old fee.
 {{#if moves}}
 From 15 January 2027, Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
 {{/if}}
