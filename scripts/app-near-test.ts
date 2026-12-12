@@ -5,7 +5,9 @@
 // (Date) is the test's. In workerd: app-near-workerd-test.
 // Run: node scripts/check.mjs app-near
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mock } from "node:test";
+import { build } from "esbuild";
 import { AppEdge, EDGE_LIMITS, type EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { COPY_LIMITS, codeId, nearCode, nearOn, writeCode } from "../src/capabilities/hosting/app-copies";
 import { AppRegion, REGION_LIMITS, TOLD_LATE, regionOf } from "../src/capabilities/hosting/app-region";
@@ -13,10 +15,10 @@ import { saveSecret } from "../src/platform/secrets";
 import { CompanyApps } from "../src/capabilities/hosting/apps";
 import { AppObjects } from "../src/capabilities/hosting/app-host";
 import { Timing } from "../src/capabilities/hosting/app-timing";
-import { biggestStep, VISIT_NUMBERS } from "../src/capabilities/hosting/app-visits";
+import { biggestStep, noteVisit, VISIT_NUMBERS } from "../src/capabilities/hosting/app-visits";
 import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
 // @ts-ignore (a plain script)
-import { lines, queries } from "./speed.mjs";
+import { freshLines, freshQuery, lines, queries, startLines } from "./speed.mjs";
 import { edgeControlOf, fakeCompany, fakeLoader } from "./app-fakes";
 
 let passed = 0;
@@ -843,13 +845,13 @@ await test("a preview's answer says where its time went, a live one never; the s
     assert.equal((await live.visit("api", "/", { headers: { "x-openpolsia-timing": "1" } })).headers.get("server-timing"), null);
     const liveNone = await live.visit("api", "/none");
     assert.deepEqual([liveNone.headers.get("server-timing"), liveNone.headers.has("x-openpolsia-timing")], ["mine;dur=1", false]);
-    // A version on a runtime from before: what the edge knows
+    // A version on a retired runtime runs on the current one: all of it
     t.c.sql.exec("UPDATE app_version SET runtime = 'r31'");
     t.c.apps.recordsChanged();
     await t.settle();
     const old = await t.isolate("NL").visit("api", "/", undefined, token);
     assert.equal(await old.text(), "v");
-    assert.match(parts(old), /^host, record;desc="region", code;desc="\w+", total$/);
+    assert.match(parts(old), /^host, record;desc="region", code;desc="\w+", load, app, /);
     // A wrong token: no app, no header
     const wrong = await nl.visit("api", "/", undefined, "wrongtoken12");
     assert.deepEqual([wrong.status, wrong.headers.get("server-timing")], [404, null]);
@@ -885,7 +887,7 @@ await test("each visit is one data point: numbers, fixed words, the company, the
     const first = await visit("api", "/who?email=x@example.com");
     assert.equal(first.res.headers.get("server-timing"), null);
     assert.deepEqual(first.indexes, ["c1"]);
-    assert.deepEqual(first.blobs.toSpliced(7, 1).toSpliced(4, 1), ["api", "production", "page", "cold", "", RUNTIME_VERSION, "release-1"]);
+    assert.deepEqual(first.blobs.toSpliced(7, 1).toSpliced(4, 1), ["api", "production", "page", "cold", "", RUNTIME_VERSION, "release-1", ""]);
     assert.equal([...t.c.sql.exec("SELECT 1 FROM app_version WHERE id = ?", first.blobs[7])].length, 1);
     assert.equal(first.doubles.length, VISIT_NUMBERS.length);
     assert.ok(first.doubles.every((n) => Number.isInteger(n) && n >= 0));
@@ -904,13 +906,13 @@ await test("each visit is one data point: numbers, fixed words, the company, the
     const site = await visit("web", "/");
     assert.deepEqual([site.blobs[0], site.blobs[2], site.blobs[3]], ["web", "page", ""]);
     assert.equal((await visit("web", "/nothing.png")).blobs[2], "missing");
-    // A runtime from before doesn't get the header
+    // A version on a retired runtime runs on the current one
     t.c.sql.exec("UPDATE app_version SET runtime = 'r31'");
     t.c.apps.recordsChanged();
     await t.settle();
     const old = await t.isolate("NL").visit("api", "/json");
     assert.ok(!(await old.text()).includes("openpolsia"));
-    assert.deepEqual([points[0].blobs[3], points[0].blobs[6]], ["cold", "r31"]);
+    assert.deepEqual([points[0].blobs[3], points[0].blobs[6]], ["cold", RUNTIME_VERSION]);
     // Analytics Engine failing is no visitor's problem
     const quiet = mock.method(console, "error", () => {});
     t.env.APP_VISITS = { writeDataPoint: () => { throw new Error("no"); } };
@@ -918,6 +920,26 @@ await test("each visit is one data point: numbers, fixed words, the company, the
     assert.equal(quiet.mock.callCount(), 1);
     quiet.mock.restore();
   }));
+
+await test("a visit says whether it was the first of its server, whatever came first", async () => {
+  const blob = (fresh?: boolean) => {
+    const points: any[] = [];
+    noteVisit({ APP_VISITS: { writeDataPoint: (p: any) => void points.push(p) } } as any, { companyId: "c1", app: "site", env: "production" } as any, new Timing(() => 0), new Request("https://x.example"), new Response(""), fresh);
+    // Analytics Engine takes 20 of each, and one index
+    assert.ok(points[0].blobs.length <= 20 && points[0].doubles.length <= 20 && points[0].indexes.length === 1);
+    return points[0].blobs[9];
+  };
+  assert.deepEqual([blob(true), blob(false), blob()], ["fresh", "running", ""]);
+  const server = async () => (await build({ stdin: { contents: 'export * from "./src/platform/fresh-server";', resolveDir: process.cwd(), loader: "ts" }, bundle: true, format: "esm", write: false })).outputFiles[0].text;
+  const code = await server();
+  const start = (n: number) => import("data:text/javascript," + encodeURIComponent(code + "\n//" + n));
+  const [a, b] = [await start(1), await start(2)];
+  assert.deepEqual([a.firstHere(), a.firstHere(), b.firstHere(), a.firstHere()], [true, false, true, false]);
+  // Every way in that can start a server asks
+  for (const f of ["src/platform/company-do.ts", ...["app-host", "app-region", "app-cron-runner", "app-import-runner"].map((n) => `src/capabilities/hosting/${n}.ts`)]) assert.match(readFileSync(f, "utf8"), /super\(ctx, env\);\n    firstHere\(\);/, f);
+  assert.equal(readFileSync("src/worker.ts", "utf8").split("firstHere();").length - 1, 3);
+  assert.match(readFileSync("src/capabilities/hosting/app-tail.ts", "utf8"), /async tail\(.*\n    firstHere\(\);/);
+});
 
 await test("the biggest step of a visit, of steps that don't overlap", () => {
   const of = (record: number, header: number[], total: number) => {
@@ -947,6 +969,12 @@ await test("speed.mjs: now next to before, and only names in its questions", () 
   assert.deepEqual(lines([row, { ...row, half: "was", visits: "50", slow: "0" }], steps, () => "all"), [["all", "200", "1.5%", "80/300/1200", "20.0%", "400", "load", "50", "0.0%", "80/300/1200"]]);
   assert.deepEqual(lines([{ ...row, ran: "0", cold: "0" }], [], () => "all")[0].slice(4), ["-", "-", "-", "-", "-", "-"]);
   for (const q of queries({ app: "blob1" }, { hours: 24, env: "preview", app: "a' OR '1" })) assert.ok(q.includes("blob2 = 'preview'") && q.includes("blob1 = 'aOR1'"));
+  const q = freshQuery({ place: "blob6" }, { hours: 24, env: "preview", app: "a' OR '1" });
+  assert.ok(q.includes("blob2 = 'preview'") && q.includes("blob1 = 'aOR1'") && q.includes("INTERVAL '24' HOUR") && !q.includes("'48'") && q.includes("GROUP BY place"));
+  assert.ok(!freshQuery({}, { hours: 24 }).includes("GROUP BY"));
+  const f = { visits: "200", fresh: "10", fresh50: 400.4, fresh90: 900, rest50: 80, rest90: 300 };
+  assert.deepEqual(freshLines([f, { ...f, fresh: "0" }, { ...f, visits: null }], () => "AMS"), [["AMS", "200", "10", "5.0%", "400/900", "80/300"], ["AMS", "200", "0", "0.0%", "-", "80/300"]]);
+  assert.deepEqual(startLines([{ dimensions: { scriptVersion: "0123456789" }, sum: { requests: 100, startupCpuTimeUs: 1_200_000 }, quantiles: { startupCpuTimeUsP99: 404_000, memoryUsageBytesP50: 53_200_000 } }]), [["01234567", "100", "12.0", "404", "53"]]);
   return Promise.resolve();
 });
 

@@ -14,7 +14,7 @@
 // measured inflow needs under a backlog (at most 8, not while few busy
 // objects are free) and shrinks when drained,
 // nothing is lost across a shrink, a send is stored once, dead letters
-// from a shard, no rollback to a runtime before shards while they hold
+// from a shard, a rollback while they hold
 // messages, deleting the app takes every shard, and a queue stored before
 // shards keeps working. The worker code really runs (Node imports the
 // generated modules); the Worker Loader is a fake (scripts/app-fakes.ts).
@@ -22,6 +22,7 @@
 // Run: npm run check:app-queues (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { fakeCompany, deleteForGood } from "./app-fakes";
+import { appTools } from "../src/capabilities/hosting/apps";
 import { appConfigOf, hasQueueHandler, parseQueues } from "../src/capabilities/hosting/app-config";
 import { QUEUE_CLASS, QUEUE_LIMITS } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
@@ -1118,52 +1119,26 @@ await test("shards: a send is stored once: a shard that refuses before the inser
   }
 });
 
-await test("shards: live doesn't go back to a runtime before shards (r19: rollback or promote) while a queue spreads over more objects (or did seconds ago) or any shard past the first holds messages (every one checked); once they're delivered it does", async () => {
+await test("shards: live goes back to a version from before shards (its runtime retired: it runs on the current one) while a shard past the first holds messages, and they are delivered", async () => {
   const t = await deployed();
   try {
     const apps = t.c.apps as any;
-    // Live on r19, then a new version on the current runtime goes live
     assert.equal(apps.promote("demo", "acme").live, true);
     t.c.sql.exec("UPDATE app_version SET runtime = 'r19' WHERE env = 'production'");
     t.c.write("apps/demo/index.js", WORKER + "\n// v2\n");
     assert.equal(((await apps.deploy({ name: "demo" }, "acme")) as any).error, undefined);
     assert.equal(apps.promote("demo", "acme").live, true);
-    assert.equal(await apps.shardsRefusal("demo", "rollback"), null, "no shards: nothing to check");
-    // A live shard with a message
     const a = apps.app("demo");
     const spec = await apps.specFor(a, "production", apps.version(a.production_version), QUEUE_CLASS, "jobs#1");
     await hostStub(t.c.workerEnv, spec, QUEUE_CLASS, "jobs#1").call(spec, "send", [[{ body: "a", type: "text", delay: 0 }]]);
-    const r = await apps.shardsRefusal("demo", "rollback");
-    assert.match(r, /demo wasn't rolled back: that version runs on runtime r19, which delivers only each queue's first object, and these extra objects still hold messages: jobs#1 \(1\)/);
-    // A preview on r19: promote is refused the same way
-    t.c.sql.exec("UPDATE app_version SET runtime = 'r19' WHERE env = 'preview'");
-    assert.match(await apps.shardsRefusal("demo", "promote"), /demo wasn't put live: .*jobs#1 \(1\)/);
-    // Delivered: it goes on
-    t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs#1`)!.sql.exec("DELETE FROM msg");
-    assert.equal(await apps.shardsRefusal("demo", "rollback"), null);
-    // The queue still spreads (its width on the first object), or did seconds ago
-    const spec0 = await apps.specFor(a, "production", apps.version(a.production_version), QUEUE_CLASS, "jobs");
-    await hostStub(t.c.workerEnv, spec0, QUEUE_CLASS, "jobs").call(spec0, "send", [[{ body: "b", type: "text", delay: 0 }]]);
-    const st0 = t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs`)!;
-    st0.sql.exec("CREATE TABLE IF NOT EXISTS qmeta (id INTEGER PRIMARY KEY CHECK (id = 1), width INTEGER NOT NULL, changed_at INTEGER NOT NULL)");
-    st0.sql.exec("INSERT OR REPLACE INTO qmeta (id, width, changed_at) VALUES (1, 2, ?)", Date.now() - 60_000);
-    assert.match(await apps.shardsRefusal("demo", "rollback"), /these queues still spread over more objects: jobs \(2 objects\)/);
-    st0.sql.exec("UPDATE qmeta SET width = 1, changed_at = ?", Date.now() - 1000);
-    assert.match(await apps.shardsRefusal("demo", "rollback"), /jobs \(back to 1 object seconds ago\)/, "a producer may still send to a shard for 10 s");
-    st0.sql.exec("UPDATE qmeta SET changed_at = ?", Date.now() - QUEUE_LIMITS.widthCacheMs - 1);
-    assert.equal(await apps.shardsRefusal("demo", "rollback"), null, "messages on the first object are fine");
-    // Every shard is checked: 101 of them, the last (by name) holds one
-    for (let i = 2; i <= 101; i++) t.c.sql.exec("INSERT INTO app_object (app, env, cls, name, incarnation, bytes, created_at) VALUES ('demo', 'production', ?, ?, ?, 0, ?)", QUEUE_CLASS, `jobs#${i}`, a.created_at, new Date().toISOString());
-    const spec99 = await apps.specFor(a, "production", apps.version(a.production_version), QUEUE_CLASS, "jobs#99");
-    await hostStub(t.c.workerEnv, spec99, QUEUE_CLASS, "jobs#99").call(spec99, "send", [[{ body: "c", type: "text", delay: 0 }]]);
-    assert.match(await apps.shardsRefusal("demo", "rollback"), /hold messages: jobs#99 \(1\)/);
-    t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs#99`)!.sql.exec("DELETE FROM msg");
-    assert.equal(await apps.shardsRefusal("demo", "rollback"), null);
-    assert.equal(apps.rollback("demo", "acme").error, undefined);
-    // Back to a version on r20 or later: never checked
-    t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs#1`)!.sql.exec("INSERT INTO msg (id, body, type, enqueued_at, visible_at, attempts) VALUES ('x', 'a', 'text', 0, 0, 0)");
-    t.c.sql.exec("UPDATE app_version SET runtime = 'r20' WHERE env = 'preview'");
-    assert.equal(await apps.shardsRefusal("demo", "promote"), null);
+    const held = () => t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs#1`)!.sql.exec("SELECT COUNT(*) AS n FROM msg").toArray()[0].n;
+    assert.equal(held(), 1);
+    const tools = appTools(apps, () => "acme") as any;
+    assert.equal((await tools.rollbackApp.execute({ app: "demo" })).error, undefined);
+    later(2100);
+    await t.c.hosts.hosts.get(`c1:demo:production:${QUEUE_CLASS}:jobs#1`).alarm({ retryCount: 0, isRetry: false });
+    await t.c.hosts.settle();
+    assert.equal(held(), 0, "delivered");
   } finally {
     t.cleanup();
   }

@@ -60,6 +60,8 @@ import { disconnectTheirAccounts } from "../capabilities/social/social";
 import { closePhone, phoneConfigured } from "../capabilities/phone/phone";
 import { getStripe } from "../capabilities/payments/stripe";
 import { MICROS, money, walletNumbers } from "../capabilities/payments/wallet";
+import { endPayer, paysFor } from "../capabilities/payments/payer";
+import { PAYER_GRACE_DAYS } from "../capabilities/payments/payer-of";
 import { expiryRule, lotsOf, refundableOf } from "../capabilities/payments/credit-lots";
 
 export const EXPORT_PATH = "/account/export/";
@@ -238,6 +240,8 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
     notices.push("Your plan ends at the end of the period you paid for. No more charges.");
   }
 
+  for (const c of await paysFor(env, userId).catch(() => [])) notices.push(`You pay for ${c.name}: that stops. It runs on its owner's wallet for ${PAYER_GRACE_DAYS} days.`);
+
   const w = await walletNumbers(db, userId).catch(() => ({ balance: 0, reserved: 0, available: 0 }));
   if (w.balance < 0) blockers.push(`Your usage wallet is ${money(-w.balance / MICROS)} below zero: top it up first (ask your AI: topUpLink).`);
   else if (w.balance >= CENT) {
@@ -317,16 +321,19 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       data = { error: "This company's documents, email and cards couldn't be read now: export again later." };
       console.log("account export: company data failed", String(e).slice(0, 120));
     }
+    // Who in the team paid for it, never their card or wallet (payer.ts)
+    const payers = await rows(db, `SELECT u.email, p.accepted_at, p.ended_at, p.end_reason FROM company_payer p LEFT JOIN "user" u ON u.id = p.user_id WHERE p.company_id = ? AND p.owner_id = ? ORDER BY p.accepted_at`, id, userId);
     companies.push({
       company: clean(c),
       identity: await by("company_identity"),
       members: await rows(db, `SELECT u.email, m.role, m.created_at FROM company_member m LEFT JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?`, id),
-      invites: await rows(db, `SELECT email, role, created_at, accepted_at, revoked_at FROM company_invite WHERE company_id = ?`, id),
+      invites: await rows(db, `SELECT email, role, why, task, created_at, accepted_at, revoked_at FROM company_invite WHERE company_id = ?`, id),
       files: await rows(db, `SELECT key, size, updated_at FROM file_object WHERE company_id = ? ORDER BY key`, id),
       usage: await by("company_usage"),
       domains: await by("custom_domain"),
       mailDomains: await by("mail_domain"),
       mailRoutes: await by("mail_route"),
+      mailDays: await by("mail_record_day", "ORDER BY day"),
       domainsBought: await by("domain_registration", "", ["contact", "registrant_email", "agreed_ip", "payment_method_id"]),
       stripe: await by("stripe_account", "", ["created_for_email", "onboarding_for_email", "onboarded_by_email"]),
       stripeRules: await by("stripe_app_rule"),
@@ -336,7 +343,9 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       weeklyReview: await by("weekly_review"),
       businessFit: await by("business_fit"),
       walletCap: await by("wallet_company"),
-      walletMonths: await by("wallet_month"),
+      // (a month someone in the team paid: what it was, not whose account)
+      walletMonths: (await by("wallet_month")).map((m) => (m.user_id === userId ? m : { ...m, user_id: null })),
+      ...(payers.length ? { payers } : {}),
       ads: {
         profile: await by("ad_profile"),
         campaigns: await by("ad_campaign"),
@@ -350,6 +359,12 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
     });
   }
 
+  // Others' companies they accepted to pay for (payer.ts)
+  const paidFor = await rows(
+    db,
+    `SELECT c.name AS company, p.limit_cents, p.accepted_at, p.accepted_text, p.ended_at, p.end_reason FROM company_payer p LEFT JOIN "company" c ON c.id = p.company_id WHERE p.user_id = ? ORDER BY p.accepted_at`,
+    userId
+  );
   return {
     format: "openpolsia-account-export",
     version: 1,
@@ -389,7 +404,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       db,
       `SELECT c.name AS company, m.role, m.created_at FROM company_member m JOIN "company" c ON c.id = m.company_id WHERE m.user_id = ?1 AND c.user_id != ?1`,
       userId
-    )
+    ),
+    ...(paidFor.length ? { paidForOthers: paidFor } : {})
   };
 }
 
@@ -610,10 +626,17 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
       if (detail !== r.detail) await db.prepare(`UPDATE company_audit SET detail = ? WHERE id = ?`).bind(detail, r.id).run();
     }
     await disconnectTheirAccounts(env, t.id, userId).catch(() => 0);
+    // They paid for it: it ends now (booked to their wallet, both told), the
+    // owner's days start (payer.ts)
+    await endPayer(env, t.id, "account", { userId });
     await deleteMember(db, t.id, userId);
     await teamNote(env, t.id, "Someone left the company: they deleted their account.");
   }
   await tryRun(db, `DELETE FROM company_invite WHERE email = ? AND accepted_at IS NULL`, u.email.toLowerCase());
+  // The ones they accepted stay, for who was in the company when, without
+  // the person: no address, nor what they were invited for
+  await tryRun(db, `UPDATE company_invite SET email = '' WHERE accepted_by = ?`, userId);
+  await tryRun(db, `UPDATE company_invite SET why = NULL, task = NULL WHERE accepted_by = ?`, userId);
   await tryRun(db, `DELETE FROM company_transfer WHERE to_user = ?`, userId);
 
   // 5. Own companies, each as deleteCompany does; the phone closed first (its last calls charged)
@@ -667,6 +690,9 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     `DELETE FROM outreach_block WHERE user_id = ?`,
+    // How their companies' email arrived (mail-record.ts), also deleted companies'
+    `DELETE FROM mail_record_day WHERE user_id = ?`,
+    `DELETE FROM mail_record_step WHERE user_id = ?`,
     `DELETE FROM outreach_first WHERE user_id = ?`,
     `DELETE FROM social_oauth_state WHERE user_id = ?`,
     `DELETE FROM social_page_choice WHERE user_id = ?`,
@@ -678,6 +704,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM account_delete_link WHERE user_id = ?`,
     // Where they placed companies (company-tree.ts): their own structure
     `DELETE FROM company_parent WHERE user_id = ?`,
+    // What they paid for others' companies stays with those (payer.ts), not who
+    `UPDATE company_payer SET user_id = '' WHERE user_id = ?`,
     // Notices we sent stay (proof a contractual notice went out), without the
     // address; which terms they accepted (user_terms) stays as it is
     `UPDATE notice_send SET email = 'deleted account' WHERE user_id = ?`

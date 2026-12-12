@@ -1,0 +1,279 @@
+// How well a company's email arrives (src/capabilities/email/mail-record.ts):
+// the counts, the step a company would have, the copy in D1. Real SQLite.
+// Run: node scripts/check.mjs app-mail
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { sqlShim } from "./app-fakes";
+import {
+  MAIL_RECORD, MAIL_RECORD_SQL, STEPS, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, mailRecordOverview, pruneMailRecord,
+  recordDomain, recordEvent, recordRefused, recordSent, recordUnsubscribed, replaySteps, stepLimit, stepsNow, type RecordDay
+} from "../src/capabilities/email/mail-record";
+import { CompanyDO } from "../src/platform/company-do";
+import { forgetPaidAccounts } from "../src/platform/paid-limits";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => void | Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+const assert = (await import("node:assert/strict")).default;
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+const DAY = 86400_000;
+const T0 = Date.parse("2026-03-01T12:00:00Z");
+/** Day 1 is the first */
+const day = (n: number) => new Date(T0 + (n - 1) * DAY).toISOString().slice(0, 10);
+
+/** One day: this many people mailed, all else delivered */
+const d = (n: number, people: number, o: Partial<RecordDay> = {}): RecordDay => {
+  const bounced = o.bounced ?? 0;
+  return { day: day(n), people, week: 1e9, delivered: people - bounced, gmail: 0, counted: people - bounced, bounced, complained: 0, newsletterDelivered: 0, newsletterUnsubscribed: 0, ...o };
+};
+const step = (days: RecordDay[], today: number) => replaySteps(days, day(today)).step;
+
+await test("the plan's table: the day each limit opens, for 40, 100 and 1,000 a day and for the full limit", () => {
+  const opens = (perDay: (limit: number) => number, until: number) => {
+    const days: RecordDay[] = [];
+    const out: Record<number, number> = {};
+    for (let n = 1; n <= until; n++) {
+      const limit = STEPS[step(days, n)].limit;
+      out[limit] ??= n;
+      days.push(d(n, perDay(limit)));
+    }
+    delete out[250];
+    return out;
+  };
+  assert.deepEqual(opens(() => 40, 60), { 500: 8, 1000: 21, 2500: 46 });
+  assert.deepEqual(opens(() => 100, 60), { 500: 4, 1000: 9, 2500: 19, 5000: 44 });
+  assert.deepEqual(opens((l) => Math.min(l, 1000), 30), { 500: 3, 1000: 5, 2500: 7, 5000: 12, 10000: 17, 25000: 27 });
+  assert.deepEqual(opens((l) => l, 30), { 500: 3, 1000: 5, 2500: 7, 5000: 12, 10000: 17, 25000: 22 });
+});
+
+await test("slowed at 8 bounces and 5%, not at 7 or under 5%; the same good addresses again hide nothing", () => {
+  assert.equal(step([d(1, 40, { bounced: 7 })], 1), 1, "7 of 40");
+  assert.equal(step([d(1, 161, { bounced: 8 })], 1), 1, "8 of 161");
+  const s = replaySteps([d(1, 160, { bounced: 8 })], day(1));
+  assert.deepEqual([s.step, s.why, s.slowedAt], [0, "8 of 160 people bounced", day(1)]);
+  // 23 own addresses every day and 8 bad ones over the week: 31 different people
+  const week = [1, 2, 3, 4, 5, 6, 7].map((n) => d(n, n === 7 ? 25 : 24, { bounced: n === 7 ? 2 : 1, week: 23 + n + (n === 7 ? 1 : 0) }));
+  assert.equal(step(week.slice(0, 6), 6), 1);
+  assert.equal(replaySteps(week, day(7)).why, "8 of 31 people bounced");
+  // Bounces of eight days ago no longer count
+  assert.equal(step([d(1, 20, { bounced: 4 }), d(8, 20, { bounced: 4 })], 8), 1);
+  assert.equal(step([d(1, 20, { bounced: 4 }), d(7, 20, { bounced: 4 })], 7), 0);
+});
+
+await test("paused at 20 bounces and 10%, at 5 complaints and 0.5%, or at the second slow-down in 30 days", () => {
+  assert.equal(step([d(1, 201, { bounced: 20 })], 1), 0, "just under 10%: slowed");
+  assert.equal(step([d(1, 200, { bounced: 20 })], 1), -1);
+  assert.equal(step([d(1, 2000, { complained: 1 })], 1), 1, "one complaint never slows");
+  assert.equal(step([d(1, 2001, { complained: 2 })], 1), 1, "under 0.1%");
+  assert.equal(step([d(1, 2000, { complained: 2 })], 1), 0);
+  assert.equal(step([d(1, 1001, { complained: 5 })], 1), 0);
+  assert.equal(step([d(1, 1000, { complained: 5 })], 1), -1);
+  // Gmail tells nothing: the rate is of the others
+  assert.equal(step([d(1, 4000, { complained: 2, gmail: 2000 })], 1), 0);
+  const twice = (second: number) => [d(1, 100, { bounced: 8 }), ...[2, 3, 4].map((n) => d(n, 50)), d(second, 100, { bounced: 8 })];
+  assert.equal(step(twice(20), 20), -1);
+  assert.equal(step(twice(40), 40), 0, "39 days later: slowed again");
+});
+
+await test("back from slowed: 100 delivered over 3 days with under 2% bounces, one step below where it was; nothing opens on too many bounces; 60 quiet days", () => {
+  const up = [d(1, 250), d(2, 250), d(3, 500), d(4, 500)];
+  assert.equal(step(up, 5), 3);
+  const slowed = [...up, d(5, 100, { bounced: 8, week: 100 })];
+  assert.equal(step(slowed, 6), 0);
+  assert.equal(step([...slowed, d(6, 50), d(7, 50)], 8), 0, "two days");
+  assert.equal(step([...slowed, d(6, 30), d(7, 30), d(8, 30)], 9), 0, "90 delivered");
+  assert.equal(step([...slowed, d(6, 50), d(7, 50), d(8, 50)], 9), 2);
+  // 3 bounces of 150 is 2%: the next step waits; 2 bounces never matter
+  assert.equal(step([d(1, 125, { bounced: 3, counted: 125 }), d(2, 25, { counted: 125 })], 3), 1);
+  assert.equal(step([d(1, 50, { bounced: 2, counted: 125 }), d(2, 25, { counted: 125 })], 3), 2);
+  // Replies open nothing
+  assert.equal(step([d(1, 250, { counted: 0 }), d(2, 250, { counted: 0 }), d(3, 250, { counted: 0 })], 4), 1);
+  // Two months without email: 1,000 at most
+  const big = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => d(n, n < 3 ? 250 : n < 5 ? 500 : n < 7 ? 1000 : 2500));
+  assert.equal(step(big, 12), 5);
+  assert.equal(step(big, 11 + 59), 5);
+  assert.equal(step(big, 11 + 60), 3);
+});
+
+await test("the shared address stops at 500, over 1,000 needs DMARC", () => {
+  const at = (n: number) => ({ step: n, since: "", why: "", slowedAt: null, delivered: 0, needed: null });
+  assert.deepEqual(stepLimit(at(3), { ownDomain: false, dmarc: false }), { limit: 500, waitsFor: "own domain" });
+  assert.deepEqual(stepLimit(at(5), { ownDomain: true, dmarc: false }), { limit: 1000, waitsFor: "dmarc" });
+  assert.deepEqual(stepLimit(at(5), { ownDomain: true, dmarc: true }), { limit: 5000 });
+  assert.deepEqual([stepLimit(at(0), { ownDomain: true, dmarc: true }).limit, stepLimit(at(-1), { ownDomain: true, dmarc: true }).limit], [50, 0]);
+  assert.equal(recordDomain("acme", "Acme <hi@acme.example>"), "acme.example");
+  assert.equal(recordDomain("acme", "nonsense"), "");
+});
+
+function company() {
+  const db = new DatabaseSync(":memory:");
+  const sql = sqlShim(db) as any;
+  sql.exec(MAIL_RECORD_SQL);
+  const row = (n: number, domain = "", kind = "app") => ({ ...(db.prepare("SELECT * FROM mail_day WHERE day = ? AND domain = ? AND kind = ?").get(day(n), domain, kind) as any) });
+  return { db, sql, row };
+}
+const at = (n: number, ms = 0) => T0 + (n - 1) * DAY + ms;
+
+await test("counting: people once a day, an event once and on the day of its send, how fast bounces come back, unsubscribes, refusals", () => {
+  const { sql, row } = company();
+  const send = (id: string, to: string, n: number, kind: any = "app") => recordSent(sql, { resendId: id, kind, domain: "", to }, at(n));
+  send("a1", "ann@gmail.com", 1);
+  send("a2", "Ann+1@gmail.com", 1);
+  send("a2", "Ann+1@gmail.com", 1);
+  send("b1", "bob@x.example", 1);
+  send("c1", "carl@x.example", 1);
+  recordEvent(sql, "a1", "delivered", at(1));
+  recordEvent(sql, "a1", "delivered", at(1));
+  recordEvent(sql, "b1", "bounced", at(1, 180_000));
+  recordEvent(sql, "c1", "bounced", at(3));
+  recordEvent(sql, "unknown", "bounced", at(1));
+  recordRefused(sql, "app", "", at(1));
+  const r = row(1);
+  assert.deepEqual([r.sent, r.people, r.delivered, r.gmail, r.bounced, r.bounced_3m, r.bounced_30m, r.refused], [4, 3, 1, 1, 2, 1, 1, 1]);
+  send("n1", "ann@gmail.com", 2, "newsletter");
+  recordUnsubscribed(sql, "newsletter", "ann@gmail.com");
+  recordUnsubscribed(sql, "newsletter", "ann@gmail.com");
+  recordUnsubscribed(sql, "newsletter", "nobody@x.example");
+  assert.equal(row(2, "", "newsletter").unsubscribed, 1);
+  // Counting never stops a send: no tables is only a log line
+  const error = console.error;
+  console.error = () => {};
+  try {
+    recordSent(sqlShim(new DatabaseSync(":memory:")), { resendId: "x", kind: "app", domain: "", to: "a@x.example" });
+  } finally {
+    console.error = error;
+  }
+});
+
+function d1() {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT, slug TEXT); CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT, trial_ends_at TEXT);
+    CREATE TABLE revenue_event (user_id TEXT, kind TEXT, amount_usd REAL); CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY, user_id TEXT, kind TEXT, amount_micros INTEGER, stripe_id TEXT, ref TEXT);
+    INSERT INTO company VALUES ('c1', 'u1', 'acme'), ('c2', 'u2', 'beta')`);
+  db.exec(readFileSync(join(ROOT, "migrations/0124_mail_record.sql"), "utf8"));
+  const stmt = (q: string, args: any[] = []): any => ({
+    bind: (...a: any[]) => stmt(q, a),
+    first: async () => db.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: db.prepare(q).all(...args) }),
+    run: async () => ({ meta: { changes: Number(db.prepare(q).run(...args).changes) } })
+  });
+  return { db, DB: { prepare: (q: string) => stmt(q), batch: async (l: any[]) => Promise.all(l.map((s) => s.run())) } as unknown as D1Database };
+}
+
+await test("the copy: only what changed, at most every 5 minutes; different people over the week; the owner of the day; an hour's wait after a failure; kept after the company is deleted; gone after 90 days", async () => {
+  forgetPaidAccounts();
+  const c = company();
+  const { db, DB } = d1();
+  const dmarc = async () => true;
+  const copy = (n: number, ms = 0) => copyMailRecord({ sql: c.sql, db: DB, companyId: "c1", dmarc }, at(n, ms));
+  const realNow = Date.now;
+  try {
+    Date.now = () => at(3);
+    assert.equal(mailCopyAt(c.sql), null, "nothing counted");
+    for (let n = 1; n <= 3; n++) {
+      for (let i = 0; i < 5; i++) recordSent(c.sql, { resendId: `g${n}-${i}`, kind: "app", domain: "acme.example", to: `own${i}@x.example` }, at(n));
+      recordSent(c.sql, { resendId: `b${n}`, kind: "app", domain: "", to: `bad${n}@x.example` }, at(n));
+      recordEvent(c.sql, `b${n}`, "bounced", at(n));
+    }
+    assert.equal(mailCopyAt(c.sql), 0);
+    assert.equal(await copy(3), true);
+    assert.equal(mailCopyAt(c.sql), null, "all copied");
+    const rows = () => db.prepare("SELECT day, domain, user_id, sent, people, bounced FROM mail_record_day ORDER BY day, domain").all().map((r) => ({ ...(r as any) }));
+    assert.equal(rows().length, 6);
+    assert.deepEqual(rows()[0], { day: day(1), domain: "", user_id: "u1", sent: 1, people: 1, bounced: 1 });
+    const steps = () => db.prepare("SELECT domain, people, step, paid FROM mail_record_step ORDER BY domain").all().map((r) => Object.values(r as any));
+    assert.deepEqual(steps(), [["", 3, 1, 0], ["*", 8, 1, 0], ["acme.example", 5, 1, 0]], "8 different people, not 18");
+    // New counts wait for the 5 minutes; the company has a new owner meanwhile
+    db.exec("UPDATE company SET user_id = 'u2' WHERE id = 'c1'");
+    recordEvent(c.sql, "g1-0", "delivered", at(3));
+    assert.equal(mailCopyAt(c.sql), at(3) + MAIL_RECORD.copyMs);
+    await copy(3, MAIL_RECORD.copyMs);
+    assert.equal(rows()[1].user_id, "u1", "the day stays its owner's");
+    // D1 down: again in an hour, nothing lost
+    recordEvent(c.sql, "g1-1", "delivered", at(3));
+    const error = console.error;
+    console.error = () => {};
+    db.exec("ALTER TABLE mail_record_day RENAME TO away");
+    assert.equal(await copy(3, 2 * MAIL_RECORD.copyMs), false);
+    console.error = error;
+    assert.equal(mailCopyAt(c.sql), at(3) + 2 * MAIL_RECORD.copyMs + MAIL_RECORD.retryMs);
+    db.exec("ALTER TABLE away RENAME TO mail_record_day");
+    assert.equal(await copy(3, 2 * 3600_000), true);
+    assert.equal((db.prepare("SELECT delivered FROM mail_record_day WHERE day = ? AND domain = 'acme.example'").get(day(1)) as any).delivered, 2);
+    // The admin: most bounces first, the rate of different people
+    db.prepare("INSERT INTO mail_record_day (company_id, user_id, day, domain, kind, sent, bounced) VALUES ('c2', 'u2', ?, '', 'app', 50, 9)").run(day(3));
+    const seen = (await mailRecordOverview(DB, at(3))) as any;
+    assert.deepEqual(seen.companies.map((x: any) => [x.slug, x.bounced, x.bouncePercent]), [["beta", 9, 100], ["acme", 3, 37.5]]);
+    assert.deepEqual(seen.bounceSpeed.map((x: any) => ({ ...x })), [{ kind: "app", bounced: 12, within3Minutes: 3, within30Minutes: 3 }]);
+    const one = (await mailRecordOf(c.sql, dmarc, at(3))) as any;
+    assert.equal(one.steps.length, 3);
+    assert.ok(!JSON.stringify(one).includes("x.example"), "no addresses");
+    // Deleted: the company's own tables are empty, D1 keeps the record for 90 days
+    clearMailRecord(c.sql);
+    assert.equal((c.db.prepare("SELECT COUNT(*) AS n FROM mail_sent").get() as any).n, 0);
+    await pruneMailRecord(DB, at(91));
+    assert.equal(rows().length, 7);
+    await pruneMailRecord(DB, at(92));
+    assert.equal(rows()[0].day, day(2));
+    await pruneMailRecord(DB, at(200));
+    assert.equal(rows().length + steps().length, 0);
+    assert.equal((await stepsNow(c.sql, dmarc, at(3))).length, 0);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+await test("the company's object: the first event copies at once, the next waits for the alarm; an eval company never copies and sets no alarm; a deleted company's late event makes no tables", async () => {
+  forgetPaidAccounts();
+  const object = (o: { evalCompany?: boolean; tables?: boolean } = {}) => {
+    const db = new DatabaseSync(":memory:");
+    const sql = sqlShim(db) as any;
+    if (o.tables !== false) sql.exec(MAIL_RECORD_SQL);
+    const { db: main, DB } = d1();
+    const waits: Promise<unknown>[] = [];
+    let alarm: number | null = null;
+    const self: any = Object.assign(Object.create(CompanyDO.prototype), {
+      env: { DB },
+      ctx: { storage: { sql, get: async () => "c1", getAlarm: async () => alarm, setAlarm: async (at: number) => void (alarm = at) }, waitUntil: (p: Promise<unknown>) => void waits.push(p) },
+      mailCopying: false,
+      isEvalCompany: async () => !!o.evalCompany
+    });
+    const settle = async () => {
+      while (waits.length) await waits.shift();
+    };
+    return { db, sql, main, self, settle, alarm: () => alarm, copied: () => Number((main.prepare("SELECT COALESCE(SUM(delivered), 0) AS n FROM mail_record_day").get() as any).n) };
+  };
+  const event = (x: any, id: string) => x.self.companyMailEvent({ resendId: id, what: "delivered", at: Date.now() });
+  let x = object();
+  for (const id of ["r1", "r2"]) recordSent(x.sql, { resendId: id, kind: "reply", domain: "", to: `${id}@x.example` });
+  await event(x, "r1");
+  await x.settle();
+  assert.deepEqual([x.copied(), x.alarm()], [1, null]);
+  await event(x, "r2");
+  await x.settle();
+  assert.equal(x.copied(), 1);
+  assert.ok(x.alarm()! > Date.now() + MAIL_RECORD.copyMs - 60_000 && x.alarm()! <= Date.now() + MAIL_RECORD.copyMs);
+  x = object({ evalCompany: true });
+  recordSent(x.sql, { resendId: "r1", kind: "reply", domain: "", to: "a@x.example" });
+  await event(x, "r1");
+  await x.settle();
+  assert.deepEqual([x.copied(), x.alarm()], [0, null]);
+  x = object({ tables: false });
+  await event(x, "r1");
+  await x.settle();
+  assert.equal(x.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master").get()!.n, 0);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

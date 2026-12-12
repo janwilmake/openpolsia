@@ -1,12 +1,16 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
+import { firstHere } from "./platform/fresh-server";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
+import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
+import { payerOf, payersReady } from "./capabilities/payments/payer-of";
+import { handlePayerPage } from "./capabilities/payments/payer-routes";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
-import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView } from "./platform/pages/account-pages";
+import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -65,6 +69,7 @@ import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
 import { renderPricePage } from "./platform/pages/price-pages";
 import { feeOverRateAlert } from "./capabilities/payments/fee";
+import { missingFees } from "./capabilities/payments/fee-missing";
 import { reconcileUsage } from "./platform/usage-reconcile";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
 import { pruneAudit, recordAudit } from "./platform/audit";
@@ -81,7 +86,7 @@ import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } f
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
-import { REMOVE_BUILDER_PATH, companyWithRole, roleOf } from "./platform/members";
+import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleDeleteUnlockLink, pruneDeleteUnlocks, UNLOCK_LINK_PATH } from "./platform/delete-unlock";
@@ -127,6 +132,7 @@ const landingPage = landingServer(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
+import { pruneMailRecord } from "./capabilities/email/mail-record";
 import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 
@@ -177,7 +183,8 @@ export type { Env } from "./platform/types";
  * (/mcp/approve/, stripe-approval-link.ts); and a wallet raise's confirm
  * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
  * button and form (/connect/, social-connect.ts); and the Subscribe
- * button of the billing page (/billing, mcp-account.ts); and the Keep
+ * button of the billing page (/billing, mcp-account.ts); and the page where
+ * someone in the team accepts to pay (/pay/, payer-routes.ts); and the Keep
  * button of an agent trial's claim link (/claim/, mcp-trial.ts); and the
  * Join and Take over buttons of an invite and a transfer (/invite/,
  * /transfer/, mcp-members.ts); and the Continue with Stripe button of a
@@ -193,7 +200,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -364,6 +371,7 @@ const worker = {
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
   // companies per run.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    firstHere();
     // Ads (ads-kyc.ts): the sanctions lists loaded (their own run: large files), then every founder with ads screened
     if (controller.cron === SANCTIONS_CRON) {
       ctx.waitUntil(loadSanctionLists(env).then(() => screenAll(env)).then((r) => r.hits && console.log("ads sanctions hits", r.hits)).catch((e) => console.log("ads sanctions failed", String(e).slice(0, 120))));
@@ -388,8 +396,10 @@ const worker = {
       // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
-      // Expired bounces off the platform list, old first contacts (outreach.ts)
+      // Expired bounces off the platform's suppression list (outreach.ts)
       ctx.waitUntil(pruneOutreach(env.DB).catch((e) => console.log("outreach prune failed", String(e).slice(0, 120))));
+      // How companies' email arrived, after 90 days (mail-record.ts)
+      ctx.waitUntil(pruneMailRecord(env.DB).catch((e) => console.log("mail record prune failed", String(e).slice(0, 120))));
       // Old Stripe events, deliveries and API log lines (stripe-connect.ts)
       ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
       // Apps' cost checked against Cloudflare's own numbers (usage-reconcile.ts)
@@ -458,6 +468,8 @@ const worker = {
       // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)
       ctx.waitUntil(sendOnboardingReminders(env).then((r) => r.sent && console.log("stripe onboarding reminders sent", r.sent)).catch((e) => console.log("stripe onboarding reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
+      // Who pays for a company: arrangements that ended, cards that fail, the owner's days over (payer.ts)
+      ctx.waitUntil(payerSweep(env).then((r) => (r.ended || r.paused) && console.log("payers ended", r.ended, "paused", r.paused)).catch((e) => console.log("payer sweep failed", String(e).slice(0, 120))));
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
       // ... and payment links on a founder's own account that should be off (stripe-owner.ts)
@@ -489,6 +501,8 @@ const worker = {
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
       ctx.waitUntil(feeOverRateAlert(env).catch((e) => console.log("fee over rate check failed", String(e).slice(0, 120))));
+      // ... or less, or nothing (fee-missing.ts)
+      ctx.waitUntil(missingFees(env).catch((e) => console.log("missing fee check failed", String(e).slice(0, 120))));
       // Phone (phone.ts): numbers' months, today's spend against the caps and wallets, stops lifted, grace ended
       if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
@@ -514,6 +528,7 @@ const worker = {
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const began = Date.now();
+    const fresh = firstHere();
     // --- A request from the catch-all's edge worker (edge-forward.ts): the
     // visitor's own request (host, IP) when its signature is valid now,
     // else 403. Any other request: untouched ---
@@ -586,7 +601,7 @@ const worker = {
     // apps with a database by the company DO (app-edge.ts) ---
     const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname), { request, waitUntil: (p) => ctx.waitUntil(p) });
     if (target instanceof Response) return target;
-    if (target) return appEdge.serve(request, env, ctx, target, began);
+    if (target) return appEdge.serve(request, env, ctx, target, began, fresh);
     // Any other name on openpolsia.app (a.b.openpolsia.app, ...): never
     // OpenPolsia's own pages, which live on openpolsia.com only
     if (onSitesDomain(hostname)) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -781,8 +796,8 @@ const worker = {
     if (url.pathname === UNSUBSCRIBE_PATH && (request.method === "GET" || request.method === "POST")) {
       return handleUnsubscribe(request, env);
     }
-    // --- Opting out of a company's cold outreach: the link in every first
-    // contact (a page with a button; one-click POST; signed, no session;
+    // --- Opting out of a company's email: the link in mail to a sign-up, and
+    // in earlier outreach email (a page with a button; one-click POST; signed, no session;
     // outreach.ts) ---
     if (url.pathname === OUTREACH_OPTOUT_PATH && (request.method === "GET" || request.method === "POST")) {
       return handleOutreachOptOut(request, env);
@@ -874,6 +889,9 @@ const worker = {
     // --- The founder's billing page: on to Stripe's portal, or the free
     // plan with Subscribe (signed in; mcp-account.ts) ---
     if (url.pathname === BILLING_PATH) return handleBillingPage(request, env, url, auth);
+    // ... and who pays for one company: someone in the team accepts it
+    // there, themselves (payer-routes.ts)
+    if (url.pathname.startsWith(PAYER_PATH)) return handlePayerPage(request, env, url, auth);
 
     // --- New terms: the dashboard's OK (terms-versions.ts). Signed in,
     // same-origin (isCrossSiteWrite above), only a version the founder was
@@ -971,7 +989,21 @@ const worker = {
                 .then(() => (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { secretsCard(userId: string): Promise<SecretsCardView> }).secretsCard(session.user.id))
                 .catch(() => null)
             : null;
-        return html(companyPageHTML({ ...page, company, secrets }));
+        // Who pays (payer-of.ts): the owner's Team card; someone in the team who may: the link
+        let team: TeamCardView | null = null;
+        let pay: "may" | "pays" | null = null;
+        if (await payersReady(env).catch(() => false)) {
+          const [who, may] = await Promise.all([payerOf(env, company.id), rightHolders(env.DB, company.id)]);
+          if (company.role === "owner") {
+            // (alone in the team: nothing to choose, unless the days after a payer run)
+            const people = await companyPeople(env.DB, company.id);
+            if (people.length > 1 || who?.grace) team = {
+              people: people.map((p) => ({ id: p.user_id, email: p.email, name: p.name, role: p.role, may: may.has(p.user_id), pays: p.user_id === who?.userId })),
+              grace: who?.grace ? { until: who.grace.endsAt, paused: who.grace.paused } : null
+            };
+          } else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
+        }
+        return html(companyPageHTML({ ...page, company, secrets, team, pay }));
       }
       const [companies, clients] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
@@ -1096,6 +1128,7 @@ const worker = {
   // mail to <slug>@openpolsia.com, if that zone still routes it here, is
   // refused.
   async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
+    firstHere();
     const slug = slugOfCompanyAddress(message.to);
     console.log("incoming email", slug);
     if (!slug) {

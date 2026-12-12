@@ -4,6 +4,8 @@
   "main": "src/worker.ts",
   "compatibility_date": "2024-12-01",
   "compatibility_flags": ["nodejs_compat", "enable_ctx_exports"],
+  "minify": true,
+  "upload_source_maps": true,
   "rules": [
     { "type": "Text", "globs": ["**/*.md"], "fallthrough": true },
     { "type": "Data", "globs": ["**/*.png"], "fallthrough": true }
@@ -89,10 +91,12 @@
         "FEE_TIERS_FROM": "2026-12",
         "FEE_FLAT_FROM": "2026-12-12T11:00:00Z",
         "SHARED_STRIPE": "a9a1bea4-e561-4f4c-a19e-f990279b5774",
+        "LOCAL_METHODS_LIVE": "on",
         "JAN_BUILDS_PER_DAY": "0",
         "USAGE_MARKUP_FROM": "",
         "STORAGE_BILLING_FROM": "",
         "PRICING_V3_BILLING_FROM": "",
+        "TEAM_PAYER": "true",
         "BV_FROM": "",
         "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",

@@ -1,8 +1,12 @@
 import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
-import { budgetAlertText } from "./budget-alert";
+import { companyCap } from "../capabilities/payments/wallet";
+import { budgetAlertText, payerAlertText } from "./budget-alert";
+import { COVERED_SQL, payerOf, payersReady } from "../capabilities/payments/payer-of";
+import { payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
+import { firstHere } from "./fresh-server";
 import { companyTrash } from "../mcp/tools/context";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 
@@ -17,7 +21,8 @@ import {
   clearAnalytics,
   trafficDays
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
+import { MAIL_RECORD_SQL, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
@@ -74,7 +79,7 @@ import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list-door";
-import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
+import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachSuppress, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertAdmins, alertOwner } from "./owner-alert";
 import { writeMeetNotes } from "../capabilities/meet/meet-notes";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
@@ -84,6 +89,11 @@ import { escapeHtml } from "./types";
 const DESTROYED_KEY = "destroyed";
 
 export class CompanyDO extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    firstHere();
+  }
+
   private initialized = false;
   private alarmsChecked = false;
   /** ensureInit runs from the alarm handler (see alarm) */
@@ -192,14 +202,20 @@ export class CompanyDO extends DurableObject<Env> {
       },
       // The wallet (wallet.ts): after a draw, auto-recharge or the
       // wallet-low email, in the background (wallet-stripe.ts)
-      onWalletDraw: (userId) => {
-        this.ctx.waitUntil(walletCheck(this.env, userId).catch((e) => console.error("wallet check failed", String(e).slice(0, 200))));
+      onWalletDraw: (userId, empty) => {
+        this.ctx.waitUntil(
+          walletCheck(this.env, userId)
+            .catch((e) => console.error("wallet check failed", String(e).slice(0, 200)))
+            // Someone else than the owner pays and can't: 7 days on the owner's wallet (payer.ts)
+            .then(() => (empty ? this.payerEmpty(userId) : undefined))
+            .catch((e) => console.error("payer check failed", String(e).slice(0, 200)))
+        );
       },
       // Eval companies send no app email (dry run)
       evalCompany: () => this.isEvalCompany(),
       // Live app email paused for its bounces or complaints (app-mail.ts)
-      onAppMailPaused: (reason) => {
-        this.ctx.waitUntil(this.appMailPausedAlert(reason).catch((e) => console.error("app mail pause alert failed", String(e).slice(0, 200))));
+      onAppMailPaused: (reason, ownerKnows) => {
+        this.ctx.waitUntil(this.appMailPausedAlert(reason, ownerKnows).catch((e) => console.error("app mail pause alert failed", String(e).slice(0, 200))));
       },
       // A newsletter approved: the alarm sends it in batches (newsletter.ts)
       onNewsletterQueued: () => {
@@ -463,6 +479,20 @@ export class CompanyDO extends DurableObject<Env> {
     return { ok: true };
   }
 
+  /** Who pays for the company changed (payer.ts): what was used until now
+   *  stays with who paid, from here on the new payer's. */
+  async appPayerChanged(): Promise<{ ok: true }> {
+    if (!this.hasApps()) return { ok: true };
+    await this.ensureInit();
+    await this.apps.payerChanged();
+    return { ok: true };
+  }
+
+  private async payerEmpty(userId: string): Promise<void> {
+    const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
+    if (await payerWalletEmpty(this.env, companyId, userId)) await this.apps.payerChanged();
+  }
+
   /** The company is being deleted (companies.ts): what its apps used of the
    *  owner's wallet is booked for the last time, and its months close. */
   async appWalletFinal(): Promise<{ ok: true }> {
@@ -504,19 +534,64 @@ export class CompanyDO extends DurableObject<Env> {
   async appMailSend(app: string, env: AppEnv, email: AppEmail, idempotencyKey?: string): Promise<AppMailAnswer> {
     if (!this.hasApps()) return { status: 403, body: { statusCode: 403, name: "restricted_api_key", message: "This company has no apps." } };
     await this.ensureInit();
-    return this.apps.appMailSend(String(app), this.envOf(env), email, typeof idempotencyKey === "string" ? idempotencyKey : undefined);
+    const out = await this.apps.appMailSend(String(app), this.envOf(env), email, typeof idempotencyKey === "string" ? idempotencyKey : undefined);
+    this.copyMailSoon();
+    return out;
   }
 
   async appMailEvent(ev: AppMailEvent): Promise<{ ok: true }> {
     if (!this.hasApps()) return { ok: true };
     await this.ensureInit();
-    return this.apps.appMailEvent({ ...ev, env: this.envOf(ev?.env) });
+    const out = this.apps.appMailEvent({ ...ev, env: this.envOf(ev?.env) });
+    this.copyMailSoon();
+    return out;
+  }
+
+  /** What came back for an email of the company itself (mail-record.ts). */
+  async companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number }): Promise<{ ok: true }> {
+    // (No tables: nothing was counted, or the company is deleted: no ensureInit, which would make them again)
+    if (!this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_sent'").toArray().length) return { ok: true };
+    recordEvent(this.ctx.storage.sql, String(ev.resendId), ev.what === "bounced" || ev.what === "complained" ? ev.what : "delivered", Number(ev.at) || Date.now());
+    this.copyMailSoon();
+    return { ok: true };
+  }
+
+  private mailCopying = false;
+  /** New email counts go to D1 (mail-record.ts): now when the last copy was
+   *  five minutes ago, else by the alarm. */
+  private copyMailSoon(): void {
+    const at = this.mailCopying ? null : mailCopyAt(this.ctx.storage.sql);
+    if (at === null) return;
+    this.mailCopying = true;
+    const work = async () => {
+      if (at <= Date.now() && !(await this.copyMailNow())) return;
+      const next = mailCopyAt(this.ctx.storage.sql);
+      const want = next === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(next, Date.now() + 1000));
+      if (want !== null) await this.ctx.storage.setAlarm(want);
+    };
+    this.ctx.waitUntil(
+      work()
+        .catch((e) => console.error("mail record copy failed", String(e).slice(0, 200)))
+        .finally(() => (this.mailCopying = false))
+    );
+  }
+
+  /** false: this company's counts aren't copied (an eval's, or no D1) */
+  private async copyMailNow(): Promise<boolean> {
+    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+    if (!companyId || !this.env.DB || (await this.isEvalCompany())) return false;
+    await copyMailRecord({ sql: this.ctx.storage.sql, db: this.env.DB, companyId });
+    return true;
   }
 
   async appMailSuppress(address: string, reason: SuppressReason): Promise<{ ok: true }> {
     if (!this.hasApps()) return { ok: true };
     await this.ensureInit();
     const r: SuppressReason[] = ["bounced", "complained", "suppressed", "unsubscribed"];
+    if (reason === "unsubscribed") {
+      recordUnsubscribed(this.ctx.storage.sql, "app", String(address));
+      this.copyMailSoon();
+    }
     return this.apps.appMailSuppress(String(address), r.includes(reason) ? reason : "unsubscribed");
   }
 
@@ -539,6 +614,8 @@ export class CompanyDO extends DurableObject<Env> {
   async listUnsubscribe(email: string): Promise<{ ok: true }> {
     if (!this.hasApps()) return { ok: true };
     await this.ensureInit();
+    recordUnsubscribed(this.ctx.storage.sql, "newsletter", String(email));
+    this.copyMailSoon();
     return this.apps.newsletter.unsubscribe(String(email));
   }
 
@@ -546,7 +623,7 @@ export class CompanyDO extends DurableObject<Env> {
   async appMailStatus(): Promise<Record<string, unknown>> {
     if (!this.hasApps()) return { apps: false };
     await this.ensureInit();
-    return this.apps.mail.status();
+    return { ...(await this.apps.mail.status()), record: await mailRecordOf(this.ctx.storage.sql) };
   }
 
   /** Admin: pause (with a reason) or turn back on the company's live app email. */
@@ -557,14 +634,21 @@ export class CompanyDO extends DurableObject<Env> {
     return { ok: true, paused: this.apps.mail.pause(String(reason || "paused by OpenPolsia.").slice(0, 300)) };
   }
 
+  /** All companies' rates were over and this one caused it (app-mail.ts
+   *  checkBreaker, which tells the owner): paused. */
+  async appMailStop(reason: string): Promise<{ paused: boolean }> {
+    await this.ensureInit();
+    return { paused: this.apps.mail.pause(String(reason).slice(0, 300), Date.now(), true) };
+  }
+
   /** Live app email was paused: a card and an email for the founder, an
-   *  alert for the owner. */
-  private async appMailPausedAlert(reason: string) {
+   *  alert for the owner (unless they know). */
+  private async appMailPausedAlert(reason: string, ownerKnows = false) {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const title = "Your apps' email is paused";
-    const line = `Your apps stopped sending email: ${reason} This protects the delivery of your email and everyone's on OpenPolsia.`;
+    const title = "Your company's email is paused";
+    const line = `Email from your apps, newsletters and email to sign-ups stopped: ${reason} Answers to people who wrote still go. This protects the delivery of your email and everyone's on OpenPolsia.`;
     const next =
       "Check that your forms only email the person who filled them in, with what they asked for (a confirmation, a receipt), and that a bot can't type in other people's addresses. In Claude, ask Open Polsia to show the app email log (appEmailLog). Once it is fixed, write to OpenPolsia and we turn it back on.";
     try {
@@ -572,7 +656,7 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       console.error("app mail card failed", String(e).slice(0, 200));
     }
-    await alertOwner(this.env, `app_mail_paused:${companyId}`, `App email paused: ${slug}`, `<p>Live app email of ${escapeHtml(slug)} (${escapeHtml(companyId)}) is paused: ${escapeHtml(reason)}</p><p>Unpause: POST /admin/api/company/${escapeHtml(companyId)}/app-mail {"paused": false}</p>`).catch(() => false);
+    if (!ownerKnows) await alertOwner(this.env, `app_mail_paused:${companyId}`, `App email paused: ${slug}`, `<p>Live app email of ${escapeHtml(slug)} (${escapeHtml(companyId)}) is paused: ${escapeHtml(reason)}</p><p>Unpause: POST /admin/api/company/${escapeHtml(companyId)}/app-mail {"paused": false}</p>`).catch(() => false);
     const to = (await this.ctx.storage.get("userEmail")) as string;
     if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "app_mail_email"))) return;
     await sendPlatformEmail(
@@ -582,25 +666,20 @@ export class CompanyDO extends DurableObject<Env> {
     );
   }
 
-  // --- Cold outreach (outreach.ts): the Resend webhook, the opt-out page
-  // and the admin API call these ---
+  // --- Who the company may email (outreach.ts): the Resend webhook, the
+  // opt-out page, inbound mail and Stripe call these ---
 
-  /** A bounce, suppression or complaint of one of the company's first
-   *  contacts; the guard may pause its outreach (the founder and the owner
-   *  are told). */
+  /** A bounce, suppression or complaint of one of the company's emails. */
   async outreachEvent(ev: OutreachEvent): Promise<{ ok: true }> {
     await this.ensureInit();
     const type = ev?.type === "complained" || ev?.type === "suppressed" ? ev.type : "bounced";
     const out = outreachEvent(this.ctx.storage.sql, {
       type,
-      kind: ev?.kind === "mail" ? "mail" : "outreach",
-      resendId: String(ev?.resendId || ""),
       to: String(ev?.to || ""),
       ...(ev?.bounceType ? { bounceType: String(ev.bounceType) } : {}),
       ...(ev?.bounceSubType ? { bounceSubType: String(ev.bounceSubType) } : {})
     });
     if (out.block) await this.blockForFounder(out.block.address, out.block.reason);
-    if (out.paused) this.ctx.waitUntil(this.outreachPausedAlert(out.paused).catch((e) => console.error("outreach pause alert failed", String(e).slice(0, 200))));
     return { ok: true };
   }
 
@@ -615,10 +694,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Someone the company knows now: an authenticated forwarded mail, a live
    *  Stripe buyer who paid (inbound-mail.ts, stripe-connect.ts). */
-  async outreachContact(address: string, source: "forward" | "stripe", ref?: string): Promise<{ ok: true }> {
+  async outreachContact(address: string, source: "forward" | "stripe" | "invoice", ref?: string): Promise<{ ok: true }> {
     await this.ensureInit();
     if (source === "stripe") recordStripeContact(this.ctx.storage.sql, String(address), String(ref || ""));
-    else recordContact(this.ctx.storage.sql, String(address), "forward");
+    else recordContact(this.ctx.storage.sql, String(address), source === "invoice" ? "invoice" : "forward");
     return { ok: true };
   }
 
@@ -647,45 +726,6 @@ export class CompanyDO extends DurableObject<Env> {
   private async blockForFounder(address: string, reason: OutreachSuppressReason): Promise<void> {
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
     if (companyId) await blockForFounder(this.env, companyId, address, reason);
-  }
-
-  /** Admin: the company's outreach (paused, today, last 30 days). */
-  async outreachAdminStatus(): Promise<Record<string, unknown>> {
-    await this.ensureInit();
-    return outreachStatus(this.ctx.storage.sql, this.env);
-  }
-
-  /** Admin: pause (with a reason) or turn back on the company's outreach. */
-  async outreachSetPaused(paused: boolean, reason?: string): Promise<Record<string, unknown>> {
-    await this.ensureInit();
-    const sql = this.ctx.storage.sql;
-    if (!paused) return unpauseOutreach(sql);
-    return { ok: true, paused: pauseOutreach(sql, String(reason || "paused by OpenPolsia.").slice(0, 300)) };
-  }
-
-  /** Outreach was paused: a card and an email for the founder, an alert for
-   *  the owner. */
-  private async outreachPausedAlert(reason: string) {
-    const sql = this.ctx.storage.sql;
-    const slug = await this.storedSlug();
-    const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const title = "Your outreach email is paused";
-    const line = `First emails to people who never wrote to the company are paused: ${reason} This protects the delivery of your email and everyone's on OpenPolsia. Replies to people who wrote to you still go.`;
-    const next =
-      "Write only to business contacts whose address you found on their own site or profile, one personal email each, about something that matters to them. Once it is fixed, write to OpenPolsia and we turn it back on.";
-    try {
-      asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
-    } catch (e) {
-      console.error("outreach card failed", String(e).slice(0, 200));
-    }
-    await alertOwner(this.env, `outreach_paused:${companyId}`, `Outreach paused: ${slug}`, `<p>Outreach of ${escapeHtml(slug)} (${escapeHtml(companyId)}) is paused: ${escapeHtml(reason)}</p><p>Unpause: POST /admin/api/company/${escapeHtml(companyId)}/outreach {"paused": false}</p>`).catch(() => false);
-    const to = (await this.ctx.storage.get("userEmail")) as string;
-    if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "outreach_email"))) return;
-    await sendPlatformEmail(
-      this.env.RESEND_API_KEY,
-      { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
-      `outreach-paused-${companyId}-${new Date().toISOString().slice(0, 13)}`
-    );
   }
 
   /** An object's database size. */
@@ -1281,6 +1321,7 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(REPO_TABLE_SQL);
     sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
+    sql.exec(MAIL_RECORD_SQL);
     this.ensureAnalyticsReady();
     // Company secrets (secrets.ts) and the company AI's old bash request
     // log (doc-store.ts; kept, nothing writes it now)
@@ -1309,7 +1350,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "reply_to", "TEXT"],
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
       ["email", "origin", "TEXT"],
-      // An answer to the company's cold outreach: reply | said_no (outreach.ts)
+      // An answer to earlier outreach email: reply | said_no (outreach.ts)
       ["email", "outreach", "TEXT"],
       // What the receiving server said about an inbound email (SPF, DKIM, DMARC)
       ["email", "auth", "TEXT"],
@@ -1375,6 +1416,9 @@ export class CompanyDO extends DurableObject<Env> {
       new Date().toISOString(),
       "Not needed anymore: the AI does this itself now (a deletion can be undone for 7 days)."
     );
+    // First emails to prospects that waited for the founder: they don't go
+    // out any more (outreach.ts); the card says why and keeps its text
+    tellOutreachCards(sql);
     // A reply that was being sent when the object restarted: back to the
     // founder (the email table shows whether it went out)
     sql.exec(
@@ -1471,10 +1515,11 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The alarm's upkeep (usage to D1, retired app databases, logs) once
-   *  a day while the company has apps. Null without apps. */
+   *  a day while the company has apps, or keeps addresses it mailed
+   *  (app-mail.ts prune). Null without. */
   private upkeepAt(): number | null {
     try {
-      return this.apps.hasApps() ? Date.now() + UPKEEP_MS : null;
+      return this.apps.hasApps() || this.apps.mail.keepsAddresses() ? Date.now() + UPKEEP_MS : null;
     } catch {
       return null;
     }
@@ -1522,6 +1567,10 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM email");
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
+      // How its email arrived stays in D1 for 90 days (mail-record.ts): the last counts
+      // first (D1 failing doesn't stop the delete)
+      await this.copyMailNow().catch((e) => console.error("mail record not copied before the delete", String(e).slice(0, 200)));
+      clearMailRecord(sql);
       sql.exec("DELETE FROM company_secret");
       sql.exec("DELETE FROM company_secret_use");
       sql.exec("DELETE FROM company_secret_retired");
@@ -1793,12 +1842,12 @@ export class CompanyDO extends DurableObject<Env> {
         copy?.of || null
       );
       // A copy sent from the mailbox is the team's own mail to someone: no
-      // contact, no answer to the company's outreach
+      // contact, no answer to earlier outreach email
       if (body.origin === "external" && !copy?.sent) {
         try {
           // A person who wrote, as the receiving server proved: known (outreach.ts)
           if (typeof body.contact === "string" && body.contact) recordContact(sql, body.contact, "mail", now);
-          // A reply to the company's cold outreach: tagged; a plain "no"
+          // A reply to earlier outreach email: tagged; a plain "no"
           // blocks that address for the company and the founder
           const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply });
           if (r.block) await this.blockForFounder(r.block.address, r.block.reason);
@@ -1909,7 +1958,24 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const { title, line, next } = budgetAlertText(kind, s);
+    // Someone in the team pays (payer-of.ts): the email goes to them too, each their own text
+    const who = await payerOf(this.env, companyId).catch(() => null);
+    const pays =
+      who?.arrangement
+        ? await this.env.DB.prepare(`SELECT u.email, u.brand, c.name FROM "user" u, "company" c WHERE u.id = ? AND c.id = ?`).bind(who.userId, companyId).first<{ email: string; brand: string | null; name: string }>().catch(() => null)
+        : null;
+    const texts = pays ? payerAlertText(kind, s, { company: pays.name || slug, payer: pays.email, limitUsd: who!.limitCents! / 100, page: payerPageUrl(await companyBrand(this.env.DB, companyId), companyId) }) : null;
+    // (the owner's own limit, without what a payer before them spent: wallet.ts skip)
+    const cap = who && !pays && s.wallet && (await payersReady(this.env).catch(() => false)) ? await companyCap(this.env.DB, companyId).catch(() => s.wallet!.cap) : null;
+    const { title, line, next } = texts?.owner ?? budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } });
+    if (texts && pays && this.env.RESEND_API_KEY && (await reserveDailyCap(this.env.DB, "usage_email"))) {
+      const t = texts.payer;
+      await sendPlatformEmail(
+        this.env.RESEND_API_KEY,
+        { to: pays.email, subject: t.title, text: ["Hi,", "", t.line, "", t.next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
+        `usage-payer-${kind}${s.stop ? "-" + s.stop : ""}-${companyId}-${who!.arrangement}-${s.month}`
+      ).catch((e) => console.error("payer's budget email failed", String(e).slice(0, 120)));
+    }
     try {
       asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
@@ -1974,16 +2040,21 @@ export class CompanyDO extends DurableObject<Env> {
    *  new way to run worker apps) or a grandfathered company whose
    *  subscription ended (never the plan's included amount for free): an
    *  account without a card keeps the free plan's included amount per
-   *  company until the notice's date. */
-  private async allowanceMode(): Promise<boolean> {
+   *  company until the notice's date. `subscribed`: one runs (only what is
+   *  used under it stays free when it ends, wallet.ts keepIncluded). */
+  private async allowanceMode(): Promise<{ allowance: boolean; subscribed: boolean }> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
-    if (!companyId) return false;
+    if (!companyId) return { allowance: false, subscribed: false };
+    // Someone in the team pays, or did until days ago (payer-of.ts): from
+    // the payer's free allowance too, never the plan's included amount
+    const payers = await payersReady(this.env);
     const r = await this.env.DB.prepare(
-      `SELECT ${SUBSCRIBED_SQL("c.user_id")} AS sub, ${AUTO_CHARGE_READY_SQL("c.user_id")} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ready FROM company c WHERE c.id = ?`
+      `SELECT ${SUBSCRIBED_SQL("c.user_id")} AS sub, ${AUTO_CHARGE_READY_SQL("c.user_id")} OR ${COVERED_SQL(payers)} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ready FROM company c WHERE c.id = ?`
     )
       .bind(companyId)
       .first<{ sub: number; ready: number }>();
-    return !!r && r.sub !== 1 && (r.ready === 1 || pricingV3BillingOn(this.env));
+    const subscribed = r?.sub === 1;
+    return { allowance: !!r && !subscribed && (r.ready === 1 || pricingV3BillingOn(this.env)), subscribed };
   }
 
   private async isTrialOrPaid(): Promise<boolean> {
@@ -1992,7 +2063,7 @@ export class CompanyDO extends DurableObject<Env> {
     // Pricing v3 (pricing.ts): a subscription still running, or the owner's
     // saved card with auto-recharge on; a company whose apps could run when
     // v3 started (v3_grandfather, migration 0094) keeps running
-    const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ok FROM company c WHERE c.id = ?`)
+    const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} OR ${COVERED_SQL(await payersReady(this.env))} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ok FROM company c WHERE c.id = ?`)
       .bind(companyId)
       .first<{ ok: number }>();
     return r?.ok === 1;
@@ -2156,6 +2227,12 @@ export class CompanyDO extends DurableObject<Env> {
     // are app log lines, and the usage that waits
     this.flushAnalytics();
     this.apps.writeHeld();
+    // Addresses mailed more than a week ago (app-mail.ts)
+    try {
+      this.apps.mail.prune();
+    } catch (e) {
+      console.error("app mail prune failed", String(e).slice(0, 200));
+    }
     // Old app database copies past their days after the move (apps.ts)
     try {
       this.apps.sweepRetiredFacets();
@@ -2203,6 +2280,8 @@ export class CompanyDO extends DurableObject<Env> {
     }
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
+    // How the company's email arrives, to D1 (mail-record.ts)
+    this.copyMailSoon();
     // Regions that didn't confirm a change (app-region.ts)
     this.apps.near.retry();
     // Objects still to stop after the budget was reached (in batches)

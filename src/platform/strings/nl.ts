@@ -8,6 +8,7 @@ export const nl: Strings = {
     h1: "AI die je bedrijf runt *terwijl je slaapt*",
     sub: "Website, e-mail, betalingen en klanten, vanuit de AI die je al gebruikt.",
     cta: "Aan de slag",
+    story: "Hoe we het bouwden",
     signIn: "Inloggen",
     only: "De enige tool die je nodig hebt.",
     language: "Taal",
@@ -82,6 +83,10 @@ export const nl: Strings = {
     open: "Open {ai}",
     claudeNote: "Werkt het niet? In de chat: *+*, *Connectors*, zet {brand} aan.",
     chatgptNote: "Typ eerst @ in de chat en kies {brand}.",
+    joined: "Je zit in {company}",
+    joinUse: "Gebruik {brand} voor het bedrijf {company}.",
+    joinLook: "Laat me zien wat het is, wat er live staat en waar ik kan beginnen.",
+    joinBy: "{by} schreef dit bericht. Lees het voordat je het verstuurt.",
     dashboard: "Dashboard"
   },
   signIn: {

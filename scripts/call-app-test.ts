@@ -20,7 +20,7 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
-import { AGENT_HEADER, AGENT_PROOF_MS, AGENT_RUNTIME, APP_AUTH_API_HOST, CALL_APP_LIMITS, appSessionSecret, emailUserId, sealForApp, signAgentProof, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
+import { AGENT_HEADER, AGENT_PROOF_MS, APP_AUTH_API_HOST, CALL_APP_LIMITS, appSessionSecret, emailUserId, sealForApp, signAgentProof, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import { AppGateway } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
@@ -151,7 +151,6 @@ const call = (method: string, path: string, o: { email?: string; body?: string; 
 // ---------- The proof ----------
 
 await test("callApp signs the founder in: getUser has their email, the company's email id, via agent; GET and POST without an Origin; preview too", async () => {
-  assert.ok(Number(RUNTIME_VERSION.slice(1)) >= Number(AGENT_RUNTIME.slice(1)), "new deploys get a runtime that takes the proof");
   const got = await call("GET", "/me", { email: " Founder@Acme.example " });
   assert.equal(got.status, 200, JSON.stringify(got));
   assert.deepEqual(JSON.parse(got.body), { user: { id: await emailUserId(SECRET, "c1", FOUNDER), email: FOUNDER, name: "Fay", picture: null, via: "agent", team: "owner" }, method: "GET", body: null });
@@ -244,7 +243,7 @@ await test("allowed(): someone not on the app's team is refused as in a browser;
   assert.deepEqual(JSON.parse(raw.body), { user: null });
 });
 
-await test("callAs refuses: an app without sign-in, an old runtime, a bad path, a large body; a redirect isn't followed", async () => {
+await test("callAs refuses: an app without sign-in, a bad path, a large body; a redirect isn't followed", async () => {
   assert.match((await call("GET", "/", { app: "plain" })).error, /has no sign-in/);
   assert.match((await call("GET", "api")).error, /path starts with "\/"/);
   assert.match((await call("GET", "//evil.example/")).error, /path starts with "\/"/);
@@ -255,9 +254,9 @@ await test("callAs refuses: an app without sign-in, an old runtime, a bad path, 
   const gone = await call("GET", "/gone");
   assert.equal(gone.status, 303);
   assert.equal(gone.location, "https://portal--acme.openpolsia.app/auth/login?next=%2Fgone");
-  // A version on a runtime from before callApp
+  // A version whose runtime (from before callApp) is retired runs on the current one
   c.sql.exec("UPDATE app_version SET runtime = 'r22' WHERE id = (SELECT production_version FROM app WHERE name = 'portal')");
-  assert.match((await call("GET", "/me")).error, /runtime r22, from before callApp: deployApp it again, then promoteApp/);
+  assert.equal((await call("GET", "/me")).status, 200);
   c.sql.exec(`UPDATE app_version SET runtime = '${RUNTIME_VERSION}' WHERE id = (SELECT production_version FROM app WHERE name = 'portal')`);
 });
 

@@ -33,8 +33,7 @@
 // Full-text tables (fts5, kit 1.5): exported by their rows like a table,
 // their shadow tables left out; made here with the same statement (the
 // wrapper's __createOne allows exactly the shadow tables and fts5's own
-// first rows), the rows inserted index them again. Runtime
-// IMPORT_FTS_RUNTIME or later (else the object fails, nothing emptied).
+// first rows), the rows inserted index them again.
 //
 // What the old worker sends is checked before it is written, as another
 // party's input (the exportUrl and the kit's answers can be anyone's):
@@ -193,9 +192,6 @@ const KINDS: Record<string, RegExp> = {
  *  the same statement, which indexes them again (its shadow tables stay
  *  behind there and are made here; workerd refuses writes to them) */
 export const FTS5_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|`[^`]*`|\[[^\]]*\]|[^\s("'`[]+)\s+USING\s+fts5\s*\(/i;
-/** The app runtime from which the import makes full-text tables (and KV
- *  takes a large value in parts: stage, commit) */
-export const IMPORT_FTS_RUNTIME = 27;
 
 export interface ExportSchema {
   tables: { name: string; sql: string; cols: string[]; rowid: boolean; rows: number; bytes: number }[];
@@ -342,8 +338,6 @@ export interface DoImportPort {
   room(target: string, bytes: number): string | null;
   /** The most bytes one object may hold here */
   objectMax: number;
-  /** false: the app's runtime here can't make full-text tables (older than IMPORT_FTS_RUNTIME) */
-  fullText?: boolean;
   state(ref: ObjectRef): { state: ObjectState | null; lastDigest: string | null; lastTarget: string | null };
   /** Saved for the next call; throws when the state is too large */
   save(ref: ObjectRef, s: ObjectState): void;
@@ -488,9 +482,8 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
     const local = async (body: Record<string, unknown>): Promise<{ answer: any } | { error: string; kept?: boolean }> => {
       const r = await port.local(target, body);
       // The rows it wrote (the app's usage), also when it failed, as far as
-      // it answered; runtimes before r32 tell rows and keys only
-      const a = "error" in r ? r : r.answer;
-      port.wrote(Math.max(0, Number(a?.written ?? a?.rows ?? a?.keys) || 0));
+      // it answered
+      port.wrote(Math.max(0, Number(("error" in r ? r : r.answer)?.written) || 0));
       if ("error" in r) return r;
       const why =
         r.bytes === null
@@ -508,8 +501,6 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       if (a.ok !== true) return fail(String(a.error || "the old object refused the export").slice(0, 400));
       const schema = checkSchema(a.schema);
       if ("error" in schema) return fail(schema.error);
-      const fts = schema.tables.find((t) => FTS5_TABLE.test(t.sql));
-      if (fts && port.fullText === false) return fail(`it has a full-text table (${JSON.stringify(fts.name).slice(0, 60)}), which this app's runtime can't make yet: deploy the app again (deployApp), then import.`);
       // Declared sizes only refuse early; the real ones are measured
       const declared = schema.tables.reduce((n, t) => n + t.bytes, 0);
       if (declared > port.objectMax) return fail(`it holds ${mb(declared)} of table data, more than an object may hold here (${mb(port.objectMax)}).`);

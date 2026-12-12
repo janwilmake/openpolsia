@@ -63,6 +63,7 @@
 // to the company DO in batches; for every other request the caller captures
 // them (the edge, the company DO).
 
+import { firstHere } from "../../platform/fresh-server";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import {
@@ -382,6 +383,7 @@ export class AppHost extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    firstHere();
     this.host = ctx as unknown as HostState;
     this.bindings = env;
     const sql = this.host.storage.sql;
@@ -614,8 +616,7 @@ export class AppHost extends DurableObject<Env> {
     }
   }
 
-  /** What the facet hears with each call and alarm (runtime r20 on; older
-   *  runtimes ignore it). */
+  /** What the facet hears with each call and alarm. */
   private hostInfo(): { leasesFree?: number } {
     return this.leasesFree === null ? {} : { leasesFree: this.leasesFree };
   }
@@ -624,7 +625,7 @@ export class AppHost extends DurableObject<Env> {
    *  call or alarm (measured: an object's 1,001st outgoing call, over any
    *  number of calls and alarms, throws "Too many subrequests by single
    *  Worker invocation" until the instance is replaced; a queue stalled
-   *  there every ~900 batches). The runtime (r20 on) marks its answer
+   *  there every ~900 batches). The wrapper marks its answer
    *  spent when its own code saw Cloudflare's error (never from the app's
    *  log lines). Unless it holds WebSockets (keep: hibernating or
    *  ws.accept()ed), the facet restarts once no request, call, alarm or
@@ -1130,8 +1131,8 @@ export class AppObjects extends WorkerEntrypoint<Env, ObjectsProps> {
     const spec = this.target(cls, name);
     return hostStub(this.env, spec, cls, name).call(spec, String(method), Array.isArray(args) ? args : []);
   }
-  /** ... for a preview's request that says where its time went (runtime r33
-   *  on, app-timing.ts): the same call, and the parts of its wait. */
+  /** ... for a preview's request that says where its time went
+   *  (app-timing.ts): the same call, and the parts of its wait. */
   async callTimed(cls: string, name: string, method: string, args: unknown[]): Promise<{ value: unknown; parts: number[] }> {
     const spec = this.target(cls, name);
     const began = Date.now();

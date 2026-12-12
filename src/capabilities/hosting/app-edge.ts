@@ -136,7 +136,7 @@ import { forwardedCountry } from "../domains/edge-forward";
 import { hostStub, withSpec } from "./app-host";
 import { nearOn } from "./app-copies";
 import { NearControl, regionOf, type NearFar } from "./app-region";
-import { Timing, tellsTime } from "./app-timing";
+import { Timing } from "./app-timing";
 import { noteVisit } from "./app-visits";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
@@ -610,7 +610,7 @@ export class AppEdge {
       timing.ran = true;
       // Only in preview: a wrapper that tells its times gives the app a new
       // env per visit, and live apps may keep things by env or env.DB
-      timing.asked = appEnv === "preview" && tellsTime(base);
+      timing.asked = appEnv === "preview";
       if (timing.asked) {
         const headers = new Headers(request.headers);
         headers.set(TIMING_HEADER, "1");
@@ -721,13 +721,13 @@ export class AppEdge {
   }
 
   /** A visit to a company app (worker.ts, after the host was resolved;
-   *  began: when the request came). How long it took is noted
-   *  (app-visits.ts). */
-  async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget, began = this.now()): Promise<Response> {
+   *  began: when the request came; fresh: as the first of this server,
+   *  fresh-server.ts). How long it took is noted (app-visits.ts). */
+  async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget, began = this.now(), fresh?: boolean): Promise<Response> {
     const timing = new Timing(() => this.now(), began);
     timing.step("host");
     const res = await this.answer(request, env, ctx, target, timing);
-    noteVisit(env, target, timing, request, res);
+    noteVisit(env, target, timing, request, res, fresh);
     return res;
   }
 

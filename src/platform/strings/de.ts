@@ -8,6 +8,7 @@ export const de: Strings = {
     h1: "KI, die deine Firma führt, *während du schläfst*",
     sub: "Website, E-Mail, Zahlungen und Kunden, aus der KI, die du schon nutzt.",
     cta: "Loslegen",
+    story: "Wie wir es gebaut haben",
     signIn: "Anmelden",
     only: "Das einzige Tool, das du brauchst.",
     language: "Sprache",
@@ -82,6 +83,10 @@ export const de: Strings = {
     open: "{ai} öffnen",
     claudeNote: "Geht nicht? Im Chat: *+*, *Connectors*, {brand} einschalten.",
     chatgptNote: "Tipp zuerst @ in den Chat und wähl {brand}.",
+    joined: "Du bist bei {company} dabei",
+    joinUse: "Nutze {brand} für die Firma {company}.",
+    joinLook: "Zeig mir, was sie macht, was live ist und womit ich anfangen kann.",
+    joinBy: "{by} hat diese Nachricht geschrieben. Lies sie, bevor du sie sendest.",
     dashboard: "Dashboard"
   },
   signIn: {

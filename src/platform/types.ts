@@ -56,12 +56,9 @@ export interface Env {
   RESEND_DOMAIN_LIMIT?: string;
   /** Own email domains per company (mail-domain.ts; unset: 3) */
   MAIL_DOMAINS_PER_COMPANY?: string;
-  /** First emails to people who never wrote to the company, per company
-   *  and UTC day (outreach.ts; unset: 20, at most 100; "0": outreach off,
-   *  all other mail keeps going) */
-  OUTREACH_DAILY_LIMIT?: string;
-  /** Secret: the HMAC key of the hashed addresses in the outreach lists
-   *  (outreach.ts, migration 0066). Unset: no first-contact email is sent.
+  /** Secret: the HMAC key of the hashed addresses in the suppression lists
+   *  (outreach.ts, migration 0066). Unset: no email to sign-ups, buyers or
+   *  people whose own mail couldn't be verified.
    *  Never rotate it: the lists would read as empty (every hash changes) */
   OUTREACH_HASH_KEY?: string;
   /** Cloudflare Turnstile on sign-up forms (newsletter.ts): one widget for
@@ -103,6 +100,9 @@ export interface Env {
    *  owner's own Stripe account (stripe-owner.ts); a list of company ids:
    *  only those (sharedOn); else off */
   SHARED_STRIPE?: string;
+  /** "on": iDEAL, Bancontact and the like are requested for live accounts
+   *  too (stripe-local-methods.ts); else only in test mode */
+  LOCAL_METHODS_LIVE?: string;
   /** How many new sign-ups a day may choose "Jan builds it for me"
    *  (start-build.ts; Jan: 3); "0" or unset: off, it isn't offered */
   JAN_BUILDS_PER_DAY?: string;
@@ -117,6 +117,9 @@ export interface Env {
   STORAGE_BILLING_FROM?: string;
   /** Pricing v3's billing part (pricing.ts): the combined notice's date */
   PRICING_V3_BILLING_FROM?: string;
+  /** "true": a person in the team may pay for a company (payer-of.ts);
+   *  unset or empty: its owner always does */
+  TEAM_PAYER?: string;
   /** From when (ISO time, UTC) new accounts are Wilmake B.V.'s (entity.ts);
    *  unset or empty: W runs everything */
   BV_FROM?: string;

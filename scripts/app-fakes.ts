@@ -4,6 +4,7 @@
 // facets with their own SQLite database each. They follow the shapes
 // apps.ts uses; they are not workerd: no isolation, no CPU limits, and
 // Node's Request/Response (undici) stand in for the runtime's.
+import { MAIL_RECORD_SQL } from "../src/capabilities/email/mail-record";
 import { DatabaseSync } from "node:sqlite";
 import { serialize } from "node:v8";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
@@ -755,6 +756,7 @@ export function fakeCompany(
   sql.exec(CARD_TABLE_SQL);
   sql.exec(SECRET_TABLE_SQL);
   sql.exec(MAIL_QUOTA_TABLE_SQL);
+  sql.exec(MAIL_RECORD_SQL);
   sql.exec(TRASH_SQL);
   ensureAppTables(sql);
   const { loader, calls, aborted: loaderAborted, cleanup } = fakeLoader();

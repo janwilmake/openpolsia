@@ -106,7 +106,7 @@ export const COMPARES: Compare[] = [
       [SIGNUP, OURS, OWN()],
       ["Address", ["yes", "name@openpolsia.app from day one; your own domain with a card"], ["yes", "On your own domain"]],
       ["Replies", ["yes", "Your AI drafts each one; sent when you approve"], ["part", "Gemini in Gmail helps you write"]],
-      ["Sending", ["part", "20 a day per company from your AI"], ["yes", "2,000 a day per user"]],
+      ["Sending", ["part", "20 a day per company from your AI, 200 once you have paid"], ["yes", "2,000 a day per user"]],
       ["Mail apps", ["no", "Your AI reads it; no IMAP yet"], ["yes", "Gmail on the web and phone"]],
       ["Email from your apps", ["yes", "Confirmations and invites, each logged"], ["part", "Through its SMTP relay, set up by you"]],
       ["Newsletter", ["yes", "To confirmed sign-ups; you approve each send"], ["part", "Mail merge, 1,500 a day"]],

@@ -210,7 +210,7 @@ await test("next: a path on this site only (its query kept); anything else is /d
 await test("next in an emailed link: only the dashboard, the account, an invite or a transfer (no query); anything else (an OAuth consent) is the dashboard", () => {
   const invite = "/invite/opiv_" + "a".repeat(43);
   const transfer = "/transfer/opxf_" + "b".repeat(43);
-  for (const ok of ["/dashboard", "/dashboard/c1", "/dashboard/c1/apps", "/account", invite, transfer]) assert.equal(linkNext(ok, ORIGIN), ok, ok);
+  for (const ok of ["/dashboard", "/dashboard/c1", "/dashboard/c1/apps", "/account", "/pay/c1", invite, transfer]) assert.equal(linkNext(ok, ORIGIN), ok, ok);
   for (const bad of ["/oauth/authorize?client_id=x&state=y", "/dashboard/c1?payments=connected", "/dashboard/a/b/c", "/billing", "/account/export/opex_x", "/account/delete/x", "/claim/x", "/invite/opiv_x", "/connect/x/opsc_y", "/.//evil.example", "//evil.example", "/approve/x"]) {
     assert.equal(linkNext(bad, ORIGIN), "/dashboard", bad);
   }

@@ -488,7 +488,7 @@ export function withBindings(code: SandboxCode, b: SandboxBindings, cpu?: Sandbo
   if (code.uses?.ai && b.platform?.AI) platform.AI = b.platform.AI();
   if (code.uses?.browser && b.platform?.BROWSER) platform.BROWSER = b.platform.BROWSER();
   if (code.uses?.meet && b.platform?.MEET) platform.MEET = b.platform.MEET();
-  // Behind the app's caches (a runtime that has them, r31 on)
+  // Behind the app's caches (a KV or D1 object's own sandbox has none: app-stores.ts)
   if (code.modules[CACHES_MODULE] && b.platform?.CACHE) platform[CACHE_BINDING] = b.platform.CACHE();
   // The assets binding under the name the config gave it (deploy keeps it
   // apart from every other env name)

@@ -207,7 +207,7 @@ export const COVERED: Record<string, string> = {
   booking: "Booking pages, paid bookings, iCal busy times",
   "app-email": "Email from apps: confirmations, receipts",
   newsletter: "Newsletter: double opt-in sign-ups, approved sends",
-  outreach: "Cold outreach email, 20 first contacts a day",
+  outreach: "First emails to prospects: your AI writes them, they go from your own mailbox",
   posting: "Posts on LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord, on approval",
   ai: "AI models, PDFs and screenshots in apps",
   analytics: "Cookie-free analytics per channel, SEO basics",

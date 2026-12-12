@@ -1,18 +1,24 @@
-// Emails to the platform owner (ADMIN_EMAILS) through Resend: the daily
+// Emails to the platform owner (ADMIN_EMAILS, sent by platform-mail.ts): the daily
 // report and alerts (monitor.ts), and alerts from features such as email on
 // own domains (mail-domain.ts). An alert of one kind goes out at most once
 // per interval (alert_log, migration 0010).
 import { adminEmails, type Env } from "./types";
+import { sendPlatformMail } from "./platform-mail";
 
-export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<void> {
+/** True when it went out. */
+export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<boolean> {
   const to = adminEmails(env);
-  if (!to.length || !env.RESEND_API_KEY) return;
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: "OpenPolsia Monitor <monitor@openpolsia.com>", to, subject, html })
+  if (!to.length || !env.RESEND_API_KEY) return false;
+  const from = { email: "monitor@openpolsia.com", name: "OpenPolsia Monitor" };
+  return sendPlatformMail({ from, to, subject, html }, undefined, async () => {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: `${from.name} <${from.email}>`, to, subject, html })
+    });
+    if (!res.ok) console.error("monitor email failed", res.status, (await res.text()).slice(0, 300));
+    return res.ok;
   });
-  if (!res.ok) console.error("monitor email failed", res.status, (await res.text()).slice(0, 300));
 }
 
 /** An alert of `kind`, unless one went out less than `everyMs` ago. The

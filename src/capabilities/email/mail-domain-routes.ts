@@ -14,7 +14,7 @@
 import { noStoreJson as json, type Env, type Company } from "../../platform/types";
 import { companyWithRole } from "../../platform/members";
 import type { createAuth } from "../../platform/auth";
-import { getPlan, passesGate } from "../../platform/plan";
+import { companyPassesGate } from "../../platform/plan";
 import { cloudflareConnectAvailable, usesCloudflare } from "../domains/domain-cloudflare";
 import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, removeMailDomain, setLocalPart } from "./mail-domain";
 
@@ -34,7 +34,7 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
   const action = m[2] || "";
 
   if (action === "" && request.method === "POST") {
-    if (!passesGate(await getPlan(env, company.user_id))) {
+    if (!await companyPassesGate(env, company.id, company.user_id)) {
       return json({ error: "Email on your own domain needs a saved card with auto-recharge on: add one on your billing page (see /pricing)." }, 403);
     }
     const body = await request.json<{ domain?: unknown; localPart?: unknown }>().catch(() => ({}) as { domain?: unknown; localPart?: unknown });

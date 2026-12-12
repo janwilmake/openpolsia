@@ -1,6 +1,6 @@
-// Frozen app runtime r29: wrapperSource and runtimeModuleSource of
-// app-runtime.ts as released (on top of ac0798aa), written by scripts/runtime-freeze.mjs.
-// Never edit this file: app versions pinned to r29 run exactly this code.
+// Frozen app runtime r34: wrapperSource, runtimeModuleSource and
+// cachesModuleSource of app-runtime.ts as released (on top of 964f2cca), written by scripts/runtime-freeze.mjs.
+// Never edit this file: app versions pinned to r34 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
 var IMAGE_TYPES = {
@@ -28,7 +28,9 @@ var BINARY_TYPES = {
 var BINARY_EXTS_LABEL = Object.keys(BINARY_TYPES).map((e) => "." + e).join("/");
 
 // src/capabilities/hosting/app-runtime.ts
-var RUNTIME_VERSION = "r29";
+var RUNTIME_VERSION = "r34";
+var CACHES_MODULE = "__openpolsia_caches.js";
+var CACHE_BINDING = "__CACHE";
 var DB_BYTES_HEADER = "x-openpolsia-db-bytes";
 var IMPORT_MARK_TABLE = "_openpolsia_import";
 var SERVED_MARK_TABLE = "_openpolsia_served";
@@ -39,6 +41,7 @@ var ROWS_REPORT_AT = 5e4;
 var OP_HEADER = "x-openpolsia-op";
 var LOG_HEADER = "x-openpolsia-log";
 var EXC_HEADER = "x-openpolsia-exception";
+var TIMING_HEADER = "x-openpolsia-timing";
 var SIGNUP_HEADER = "x-openpolsia-signup";
 var QUERY_MAX_ROWS = 200;
 var QUERY_MAX_BYTES = 64 * 1024;
@@ -256,9 +259,14 @@ function __columns(sql, table) {
 }
 function __dataBytes(sql, table, cols) {
   if (!cols.length) return 0;
-  const sum = cols.map((c) => "COALESCE(length(CAST(" + __q(c) + " AS BLOB)), 0)").join(" + ");
-  const r = sql.exec("SELECT COALESCE(SUM(" + sum + "), 0) AS b, COUNT(*) AS n FROM " + __q(table)).toArray()[0];
-  return Number(r.b) + Number(r.n) * 16;
+  // A sum per 20 columns: SQLite refuses an expression nested over 100 deep
+  // here, and every + is a level
+  const sums = [];
+  for (let i = 0; i < cols.length; i += 20) sums.push("COALESCE(SUM(" + cols.slice(i, i + 20).map((c) => "COALESCE(length(CAST(" + __q(c) + " AS BLOB)), 0)").join(" + ") + "), 0) AS b" + i);
+  const r = sql.exec("SELECT COUNT(*) AS n, " + sums.join(", ") + " FROM " + __q(table)).toArray()[0];
+  let bytes = Number(r.n) * 16;
+  for (const k in r) if (k !== "n") bytes += Number(r[k]);
+  return bytes;
 }
 function __count(sql, table) {
   return Number(sql.exec("SELECT COUNT(*) AS n FROM " + __q(table)).toArray()[0].n);
@@ -575,6 +583,10 @@ async function __moveOp(ctx, op, request, info) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
   const sql = ctx.storage.sql;
+  // Rows an import's phase wrote, by the database's own count: indexes too,
+  // and, in an error's answer, those it wrote before it failed (the app's
+  // usage, do-import.ts)
+  let written = 0;
   try {
     if (op === "${MOVE_COUNTS_OP}") return json({ ok: true, tables: __tableCounts(sql), kv: await __kvCount(ctx.storage) });
     if (op === "${MOVE_EXPORT_OP}") {
@@ -684,8 +696,8 @@ async function __moveOp(ctx, op, request, info) {
       if (body.phase === "tables") {
         // Each statement makes exactly its own table and writes nothing (a
         // statement that does more is refused, the whole phase rolled back)
-        ctx.storage.transactionSync(() => { for (const t of body.tables || []) __createOne(sql, t.sql, "table", t.name); });
-        return json({ ok: true });
+        ctx.storage.transactionSync(() => { for (const t of body.tables || []) written += __createOne(sql, t.sql, "table", t.name); });
+        return json({ ok: true, written });
       }
       if (body.phase === "rows") {
         let n = 0;
@@ -694,10 +706,10 @@ async function __moveOp(ctx, op, request, info) {
           for (const page of body.rows || []) {
             const cols = (page.rowid ? ["rowid"] : []).concat(page.cols.map(String));
             const q = "INSERT INTO " + __q(page.table) + " (" + cols.map((c) => (c === "rowid" ? c : __q(c))).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
-            for (const row of page.rows) { sql.exec(q, ...row.map(__cellIn)); n++; }
+            for (const row of page.rows) { written += Number(sql.exec(q, ...row.map(__cellIn)).rowsWritten) || 0; n++; }
           }
         });
-        return json({ ok: true, rows: n });
+        return json({ ok: true, rows: n, written });
       }
       if (body.phase === "kv") {
         const entries = body.kv || [];
@@ -705,18 +717,17 @@ async function __moveOp(ctx, op, request, info) {
           const o = {};
           for (const [k, v] of entries.slice(i, i + 128)) o[k] = __decVal(v);
           await ctx.storage.put(o);
+          written += Object.keys(o).length;
         }
-        return json({ ok: true, keys: entries.length });
+        return json({ ok: true, keys: entries.length, written });
       }
       if (body.phase === "finish") {
-        // written: the rows the indexes' CREATEs wrote (the app's usage)
-        let written = 0;
         ctx.storage.transactionSync(() => {
           for (const o of body.others || []) written += __createOne(sql, o.sql, String(o.type), o.name);
           if (Array.isArray(body.seq) && body.seq.length && __exists(sql, "sqlite_sequence")) {
             for (const s of body.seq) {
-              sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name);
-              sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
+              written += Number(sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name).rowsWritten) || 0;
+              written += Number(sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq).rowsWritten) || 0;
             }
           }
         });
@@ -728,7 +739,7 @@ async function __moveOp(ctx, op, request, info) {
   } catch (e) {
     let text = "Error";
     try { text = String((e && e.message) || e); } catch (x) {}
-    return json({ ok: false, error: text.slice(0, 1000) });
+    return json({ ok: false, error: text.slice(0, 1000), ...(written ? { written } : {}) });
   }
 }
 `;
@@ -937,7 +948,7 @@ function __objectsOf(binding) {
       });
     };
     const space = { idFromName: __objectName, idFromString: (s) => String(s), newUniqueId: __uniqueName, get: (id) => stubOf(__objectName(id)), getByName: (n) => stubOf(__objectName(n)) };
-    space.jurisdiction = () => space;
+    space.jurisdiction = (j) => { __noJurisdiction(j); return space; };
     ns[cls] = Object.freeze(space);
   }
   return Object.freeze(ns);
@@ -961,15 +972,24 @@ function __objectName(n) {
   };
   return "n-" + h(1) + h(2);
 }
+/** No region guarantee here (research/eu-storage.md): asking for one fails
+ *  (up to r29 it was ignored). Asking for none is fine, as on Cloudflare. */
+function __noJurisdiction(j) {
+  if (j === undefined || j === null || j === "") return;
+  throw new Error("jurisdiction " + JSON.stringify(String(j).slice(0, 40)) + ": OpenPolsia can't keep Durable Objects in one region yet. Nothing was stored. Remove it only if storage without that guarantee is fine.");
+}
 /** newUniqueId(): a new random name (64 hex characters, like Cloudflare's ids). */
-function __uniqueName() {
+function __uniqueName(o) {
+  __noJurisdiction(o && o.jurisdiction);
   return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 function __envOf(env) {
-  if (!env || typeof env !== "object" || !env.__OBJECTS) return env;
+  if (!env || typeof env !== "object" || !(env.__OBJECTS || env.${CACHE_BINDING})) return env;
   let out = __envs.get(env);
   if (!out) {
     out = Object.assign({}, env);
+    delete out.${CACHE_BINDING};
+    if (!env.__OBJECTS) { __envs.set(env, out); return out; }
     delete out.__OBJECTS;
     out.OBJECTS = __objectsOf(env.__OBJECTS);
     // The wrangler config's Durable Object bindings: env.COUNTER is env.OBJECTS.Counter
@@ -2962,33 +2982,118 @@ var R2_JS = `function __r2Of(files, bucket) {
 var BIND_CTX_JS = `function __bindCtx(request, ctx) {
   try { (globalThis[Symbol.for("openpolsia.ctx")] ||= new WeakMap()).set(request, ctx); } catch (e) {}
 }`;
+var CTX_CACHE_JS = `function __ctxCache(ctx, env) {
+  const b = env && env.${CACHE_BINDING};
+  if (!b || !ctx) return;
+  const purge = async (o) => {
+    if (!o || !(o.purgeEverything || (Array.isArray(o.tags) && o.tags.length) || (Array.isArray(o.pathPrefixes) && o.pathPrefixes.length))) throw new TypeError("Name what to purge: tags, pathPrefixes or purgeEverything: true.");
+    return b.purge();
+  };
+  try { Object.defineProperty(ctx, "cache", { value: Object.freeze({ purge, invalidate: purge }), configurable: true }); } catch (e) {}
+}`;
+function cachesModuleSource() {
+  return `import * as cw from "cloudflare:workers";
+const binding = () => {
+  const b = cw.env && cw.env.${CACHE_BINDING};
+  if (!b) throw new Error("The Cache API isn't available here.");
+  return b;
+};
+const requestOf = (r) => (r instanceof Request ? r : new Request(r));
+class Cache {
+  #name;
+  constructor(name) { this.#name = name; }
+  async match(request, options) {
+    const r = requestOf(request);
+    if (r.method !== "GET" && !(options && options.ignoreMethod)) return undefined;
+    return (await binding().match(this.#name, r.url, [...r.headers])) || undefined;
+  }
+  async put(request, response) {
+    const r = requestOf(request);
+    if (r.method !== "GET") throw new TypeError("Cannot cache response to non-GET request.");
+    if (!(response instanceof Response)) throw new TypeError("cache.put() takes a Response.");
+    if (response.status === 206) throw new TypeError("Cannot cache response to a range request (206 Partial Content).");
+    if (/(^|,)\\s*\\*\\s*(,|$)/.test(response.headers.get("vary") || "")) throw new TypeError("Cannot cache response with 'Vary: *' header.");
+    if (response.bodyUsed) throw new TypeError("Body has already been used. It can only be used once. Use tee() first if you need to read it twice.");
+    await binding().put(this.#name, r.url, [...r.headers], response);
+  }
+  async delete(request, options) {
+    const r = requestOf(request);
+    if (r.method !== "GET" && !(options && options.ignoreMethod)) return false;
+    return binding().delete(this.#name, r.url);
+  }
+}
+const caches = Object.freeze({ default: new Cache(null), open: async (name) => new Cache(String(name)) });
+Object.defineProperty(globalThis, "caches", { value: caches, configurable: true, writable: true, enumerable: true });
+`;
+}
+var TIMING_JS = `function __timed(request, env) {
+  if (!request.headers.has("${TIMING_HEADER}")) return null;
+  const h = new Headers(request.headers);
+  h.delete("${TIMING_HEADER}");
+  const t = { at: Date.now(), n: 0, ms: 0, first: [], request: new Request(request, { headers: h }), env };
+  const b = env && env.__OBJECTS;
+  if (!b) return t;
+  const timed = async (cls, name, method, args) => {
+    const first = t.n++ === 0, at = Date.now();
+    let parts = [];
+    try {
+      const r = await b.callTimed(cls, name, method, args);
+      parts = r.parts;
+      return r.value;
+    } finally {
+      const ms = Date.now() - at;
+      t.ms += ms;
+      if (first) t.first = [ms].concat(parts);
+    }
+  };
+  // The app's own classes: Cloudflare's RPC promise as it is. The app may
+  // chain calls on it, and watching it (then) would keep an error nobody
+  // catches out of the app's log
+  t.env = Object.assign({}, env, { __OBJECTS: {
+    fetch: (r) => b.fetch(r),
+    call: (cls, name, method, args) => ${JSON.stringify([KV_CLASS, D1_CLASS, QUEUE_CLASS])}.includes(cls) ? timed(cls, name, method, args) : b.call(cls, name, method, args)
+  } });
+  return t;
+}
+function __timedEnd(t, res) {
+  if (t) { try { res.headers.set("${TIMING_HEADER}", [t.at, Date.now() - t.at, t.n, t.ms].concat(t.first).join(",")); } catch (e) {} }
+  return res;
+}
+`;
 var PLAIN_MAIN_JS = `const target = user.default;
-${BIND_CTX_JS}
+__CTX_CACHE__
+${TIMING_JS}${BIND_CTX_JS}
 let Main;
 if (typeof target === "function") {
   Main = class extends target {
     // A WorkerEntrypoint is made per request: env.FILES counted per request
-    constructor(ctx, env) { super(ctx, __envFor(env)); }
+    constructor(ctx, env) { __ctxCache(ctx, env); super(ctx, __envFor(env)); }
     async fetch(request) {
       __bindCtx(request, this.ctx);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
+      // (its env was made before the request: no calls in the numbers)
+      const t = __timed(request, null);
+      if (t) request = t.request;
       let res;
       try { res = await super.fetch(request); } catch (e) { return __crash(e); }
-      return __withLogs(res);
+      return __timedEnd(t, __withLogs(res));
     }
   };
 } else {
   Main = {
     async fetch(request, env, ctx) {
-      const e = __envFor(env);
-      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props }) : null);
+      const t = __timed(request, env);
+      if (t) request = t.request;
+      const e = __envFor(t ? t.env : env);
+      __ctxCache(ctx, env);
+      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props, cache: ctx && ctx.cache }) : null);
       let res;
       try {
         if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");
         __bindCtx(request, ctx);
         res = await target.fetch(request, e, ctx);
       } catch (err) { return __crash(err); }
-      return __withLogs(res);
+      return __timedEnd(t, __withLogs(res));
     }
   };
 }
@@ -3008,7 +3113,8 @@ function wrapperSource(o) {
   for (const [name, p] of Object.entries(queues.producers || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && !d1.includes(name) && !(name in r2)) producers[name] = p;
   const own = (c) => c === KV_CLASS ? "__KVStore" : c === D1_CLASS ? "__D1Store" : c === QUEUE_CLASS ? "__QueueStore" : `user.${c}`;
   const usesDO = classes.includes(KV_CLASS) || classes.includes(D1_CLASS) || classes.includes(QUEUE_CLASS);
-  return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
+  return `${o.caches ? `import ${JSON.stringify("./" + CACHES_MODULE)};
+` : ""}import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 import { DurableObject as __DO } from "cloudflare:workers";
 ${classes.includes(KV_CLASS) ? `${KV_STORE_JS}
@@ -3061,7 +3167,7 @@ async function readOnlyQuery(ctx, request) {
   return json({ columns, rows, truncated });
 }
 ${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes)).replace("__ALIAS_LIST__", () => JSON.stringify(aliases)).replace("__KV_NAMES__", () => JSON.stringify(kv)).replace("__D1_NAMES__", () => JSON.stringify(d1)).replace("__R2_BUCKETS__", () => JSON.stringify(r2)).replace("__QUEUE_PRODUCERS__", () => JSON.stringify(producers))}
-${o.appClass ? "" : PLAIN_MAIN_JS}
+${o.appClass ? "" : PLAIN_MAIN_JS.replace("__CTX_CACHE__", () => o.cache ? CTX_CACHE_JS : "const __ctxCache = () => {};")}
 ${classes.map((c) => `export const ${c} = __wrapObject(${own(c)}, ${JSON.stringify(c)});`).join("\n")}
 `;
 }
@@ -3528,6 +3634,7 @@ export async function phoneRequest(request, env) {
 `;
 export {
   RUNTIME_VERSION,
+  cachesModuleSource,
   runtimeModuleSource,
   wrapperSource
 };

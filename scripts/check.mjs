@@ -40,7 +40,7 @@ const TESTS = {
   "app-runtimes": ["app-runtimes-test"], // app runtimes (runtimes/index.ts): the frozen files, each one's sandbox as recorded (runtimes/sandboxes.json), a version pinned to its runtime, deploys, upgradeRuntime, insecure runtimes, the basic app suite on every kept runtime
   "app-rows": ["app-rows-test", "held-writes-test"], // rows a visit writes in the company's object, counted by workerd
   "app-logs": ["app-logs-test"],
-  "app-mail": ["app-mail-test", "outreach-test"], // outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
+  "app-mail": ["app-mail-test", "outreach-test", "mail-record-test"], // mail-record-test: how well each company's email arrives, its copy in D1, the steps; outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
   outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
   "app-ai-api": ["app-ai-api-test"], // streaming, tools and the openai, @anthropic-ai/sdk and ai-sdk libraries on apps' AI (app-ai-api.ts): the libraries unchanged, the providers' streams played; metering when a visitor leaves or a stream breaks; the budget's holds
@@ -58,7 +58,7 @@ const TESTS = {
   "dns-move": ["dns-move-test"], // Use Firmkit DNS: the zone made, the public records copied, the nameservers, activation by the cron, takeover only with the TXT proof (Cloudflare and DNS-over-HTTPS mocked)
   files: ["files-test"],
   funnel: ["paywall-test"], // free -> trial -> paid: the paywall helper and each tool's marker, the funnel queries and backfill, sign-ups on static sites
-  "mail-domain": ["mail-domain-test"],
+  "mail-domain": ["mail-domain-test", "platform-mail-test"], // platform-mail-test: our own mail through Cloudflare, Resend as the fallback
   meetings: ["meetings-test"], // the add-meetings skill's app template, deployed and run
   meet: ["meet-test"], // calls in apps: env.MEET (a proxy to RealtimeKit, faked), its webhooks, metering, files, notes, delivery to apps
   mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
@@ -97,6 +97,7 @@ const TESTS = {
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite
   "sign-in": ["sign-in-test"], // sign-in (sign-in.ts, auth.ts): the page (Google, Microsoft, an emailed link), founder pages to it and back (the next allow-list), Microsoft (state, PKCE, nonce, verified email, linking), the emailed link (hashed, 15 minutes, once, any browser, the old session ended), the rate limits, same-origin only, admin Google-only; the real worker, D1 on SQLite
   "company-tree": ["company-tree-test"], // a company under another, per person (company-tree.ts): set, clear, move, the depth limit, loops, others' companies, per person, lost access, a handover; updateCompany and createCompany parent, listCompanies under; the company page's Under form (same origin); /dashboard's tree; the real worker, D1 on SQLite
+  payer: ["payer-test"], // someone in the team pays for a company (payer.ts): the right, accepting, the switch in a month, the owner's 7 days, failures, leaks; the real worker and CompanyDO
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
   blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo
@@ -133,6 +134,9 @@ try {
       platform: "node",
       outfile: out,
       logLevel: "error",
+      // Minified as it is deployed (wrangler.json), names kept as wrangler does
+      minify: true,
+      keepNames: true,
       external: ["stripe", "miniflare", "esbuild"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
@@ -148,7 +152,7 @@ try {
           setup(b) {
             b.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "cloudflare:workers", namespace: "stub" }));
             b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-              contents: "export class WorkerEntrypoint {}\nexport class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\n",
+              contents: "export class WorkerEntrypoint {}\nexport class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\nexport const env = (globalThis.__workersEnv ??= {});\n",
               loader: "js"
             }));
           }

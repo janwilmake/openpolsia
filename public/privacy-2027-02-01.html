@@ -122,7 +122,7 @@
       <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture; from Microsoft sign-in: your name, email address and whether Microsoft verified it. We don't keep their access tokens and don't use their APIs. Your sign-in sessions, with how you signed in (Google, Microsoft or an emailed link) and the IP address and browser they started from; we delete them a week after they expire. The country you signed up from, from your connection.</li>
       <li><strong>Connected AI apps.</strong> Which apps you connected (their name), and when each was made and last used.</li>
       <li><strong>Your companies.</strong> Names, documents, apps with their code and data, files, Git repos, secrets (never shown back), domains, and the company's email: what it sends and receives, with the contents.</li>
-      <li><strong>Teams.</strong> Who is in each company and their role, and the email address of each person invited (kept with the invite). Everyone in a company sees its data and each other's name and email.</li>
+      <li><strong>Teams.</strong> Who is in each company and their role, and the email address of each person invited (kept with the invite). Everyone in a company sees its data and each other's name and email. Who agreed to pay for a company, when, and their limit for it; its owner sees that they pay, never their card or wallet.</li>
       <li><strong>Payments.</strong> Your Stripe customer and subscription ids, your wallet's top-ups, usage and statements. Per company its Stripe account ids, and per payment the amount, currency, refunds, our fee and the description, to count the fee. Card details go to Stripe, never to us.</li>
       <li><strong>Phone.</strong> For companies that turn phone on: their numbers, calls and texts (with recordings and transcriptions where the company uses them), and the business and representative details a country's numbers require.</li>
       <li><strong>Domains bought here.</strong> The registrant's name, organization, email address, phone number and postal address you give when you buy a domain, with the purchase and renewal records. When you choose your client as the registrant, these are your client's details, and we also keep their email address on the domain, to recognize them when you hand the company over.</li>
@@ -243,11 +243,12 @@
     <h3>8. How long we keep it</h3>
     <ul>
       <li>Your account: until you delete it (Delete account on your dashboard) or ask us to.</li>
-      <li>Company data: until you delete it. Deleted apps, files, repos and documents stay in the trash for at least 7 days. Deleting a company deletes its data at once.</li>
+      <li>Company data: until you delete it. Deleted apps, files, repos and documents stay in the trash for at least 7 days. Deleting a company deletes its data at once, except the counts below.</li>
       <li>Sign-in sessions: deleted a week after they expire.</li>
       <li>Tool-call log: 30 days. Visitor totals: 90 days. App logs: 7 days.</li>
       <li>Speed of each visit to a company's app (the app, the time it took, Cloudflare's location; nothing about the visitor): 3 months, also after a company is deleted.</li>
-      <li>Hashed email addresses that bounced: 12 months. That were marked as spam or refused: until the owner asks us to remove it. That asked a founder's company not to email them: as long as that founder's account. A first email's hash: 31 days.</li>
+      <li>How well a company's email arrives (per company, domain and day: how many were sent, arrived, bounced, were marked as spam or unsubscribed; no addresses): 90 days, also after a company is deleted.</li>
+      <li>Hashed email addresses that bounced: 12 months. That were marked as spam or refused: until the owner asks us to remove it. That asked a founder's company not to email them: as long as that founder's account.</li>
       <li>Sign-ins to companies' apps: nothing about the customer; a sign-in's random id until it expires (2 minutes; 15 for an email link), and the day's counts.</li>
       <li>Notices about your contract, and which terms you accepted: as long as your account exists.</li>
       <li>Billing records: as long as Dutch tax law requires (7 years).</li>

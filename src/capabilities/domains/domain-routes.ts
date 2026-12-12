@@ -29,7 +29,7 @@ import { noStoreJson as json, type Env, type Company } from "../../platform/type
 import { companyWithRole } from "../../platform/members";
 import { type createAuth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
-import { getPlan, passesGate } from "../../platform/plan";
+import { companyPassesGate } from "../../platform/plan";
 import {
   addBareDomain,
   cleanAppName,
@@ -273,7 +273,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
   if (p === "/api/domains/cloudflare/mail-start" && request.method === "GET") {
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, url.searchParams.get("company") || "", session.user.id, "admin");
     if (!company) return back();
-    if (!available || !passesGate(await getPlan(env, company.user_id))) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
+    if (!available || !(await companyPassesGate(env, company.id, company.user_id))) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
     const row = await getMailDomain(env.DB, company.id, url.searchParams.get("domain"));
     if (!row || row.status === "failed" || !row.resend_domain_id) return Response.redirect(mailPageUrl(url.origin, company.id, "expired"), 302);
     if (!(await usesCloudflare(row.domain))) return Response.redirect(mailPageUrl(url.origin, company.id, "not_cloudflare"), 302);
@@ -282,7 +282,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
   if (p === "/api/domains/cloudflare/mail-claim" && request.method === "GET") {
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, url.searchParams.get("company") || "", session.user.id, "admin");
     if (!company) return back();
-    if (!available || !passesGate(await getPlan(env, company.user_id))) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
+    if (!available || !(await companyPassesGate(env, company.id, company.user_id))) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
     const d = await cleanMailDomain(url.searchParams.get("domain"));
     const lp = cleanLocalPart(url.searchParams.get("local"));
     if ("error" in d || "error" in lp) return Response.redirect(mailPageUrl(url.origin, company.id, "claim_failed"), 302);
@@ -331,7 +331,6 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
   const [production, preview] = await Promise.all([getAppDomain(env.DB, company.id, app, "production"), getAppDomain(env.DB, company.id, app, "preview")]);
   // Only apps that exist (the website always has its page), or a domain left
   if (!info && app !== MAIN_APP && !production && !preview) return dashboard;
-  const plan = await getPlan(env, company.user_id);
   const statuses = (await storedDomainStatuses(env.DB, company.id)).filter((s) => s.app === app);
   // "*" of the company's domains (the zones of this app's addresses first)
   const wildcards = await Promise.all((await companyWildcards(env.DB, company.id)).map((w) => wildcardStatus(env, w)));
@@ -354,7 +353,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
       companyId: company.id,
       slug: company.slug,
       address: companyAddress(company.slug, await companyBrand(env.DB, company.id)),
-      eligible: passesGate(plan),
+      eligible: await companyPassesGate(env, company.id, company.user_id),
       cloudflare: cloudflareConnectAvailable(env),
       // Suggested: the domain of the website's own address
       suggest: production?.zone || null,

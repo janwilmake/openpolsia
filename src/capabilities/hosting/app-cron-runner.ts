@@ -24,13 +24,13 @@
 // stripped), and it would count as one of the app's Durable Objects.
 //
 // The run's deadline (job.timeoutMs, CRON_LIMITS.timeoutMs: 15 minutes) is
-// kept by the runner itself, whatever runtime the app's version runs on: a
+// kept by the runner itself, whatever the app's code and wrapper do: a
 // little after the deadline (CRON_RUNNER.stopGraceMs) it aborts the call
 // into the sandbox (its waitUntil work is inside that call) and records the
 // run as stopped; a class App's call can't be aborted by RPC, so the report
-// says late and the company DO stops App "main"'s facet. A runtime from r19
-// on also stops the run inside the wrapper at the deadline (SCHEDULED_JS),
-// with its logs; older runtimes ignore job.timeoutMs. An alarm handler may
+// says late and the company DO stops App "main"'s facet. Before that the
+// wrapper stops the run itself at the deadline (SCHEDULED_JS), with its
+// logs. An alarm handler may
 // run 15 minutes on Cloudflare, so the deadline ends
 // CRON_RUNNER.alarmMarginMs before the alarm's own end: the result is
 // always recorded.
@@ -45,6 +45,7 @@
 // early: the app was deleted or turned off, the company deleted, the plan
 // paused.
 
+import { firstHere } from "../../platform/fresh-server";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { hostStub, hostOp } from "./app-host";
@@ -182,6 +183,7 @@ export class AppCronRunner extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    firstHere();
     this.st = ctx as unknown as RunnerState;
     this.bindings = env;
     this.st.storage.sql.exec(LEASE_SQL);

@@ -143,6 +143,16 @@ export interface FeeOverRate {
   currency: string;
   last: string;
 }
+/** SQL: the fee due on a stripe_charge s of "company" c (paymentFee): the
+ *  rate rounded up, at least the currency's minimum, at most the payment */
+export function feeDueSql(): string {
+  const min = `(CASE lower(s.currency) ${Object.entries(FEE_MIN)
+    .map(([c, n]) => `WHEN '${c.replace(/[^a-z]/g, "")}' THEN ${Math.floor(n)}`)
+    .join(" ")} ELSE 0 END)`;
+  // Integers throughout (a bound number may arrive as REAL): the rate as a literal, the division cast
+  return `MIN(s.captured, MAX(CAST((s.captured * COALESCE(c.fee_bps, ${Math.floor(FEE_BPS)}) + 9999) / 10000 AS INTEGER), ${min}))`;
+}
+
 /** Payments from the flat fee's start where Stripe took more than the
  *  company's rate: Stripe's Platform pricing rule (or a deal's rule for
  *  that account) isn't set as it should be. For /admin/metrics. In the
@@ -150,12 +160,7 @@ export interface FeeOverRate {
  *  month's fee; after them nothing does by itself. */
 export async function feeOverRate(db: D1Database, flatFrom: number, sinceMs = 0): Promise<FeeOverRate[]> {
   if (!Number.isFinite(flatFrom)) return [];
-  // paymentFee in SQL: the rate rounded up, at least the currency's minimum, at most the payment
-  const min = `(CASE lower(s.currency) ${Object.entries(FEE_MIN)
-    .map(([c, n]) => `WHEN '${c.replace(/[^a-z]/g, "")}' THEN ${Math.floor(n)}`)
-    .join(" ")} ELSE 0 END)`;
-  // Integers throughout (a bound number may arrive as REAL): the rate as a literal, the division cast
-  const due = `MIN(s.captured, MAX(CAST((s.captured * COALESCE(c.fee_bps, ${Math.floor(FEE_BPS)}) + 9999) / 10000 AS INTEGER), ${min}))`;
+  const due = feeDueSql();
   const { results } = await db
     .prepare(
       `SELECT s.company_id, s.mode, s.currency, COUNT(*) AS payments, SUM(s.fee - ${due}) AS over, MAX(s.created_at) AS last

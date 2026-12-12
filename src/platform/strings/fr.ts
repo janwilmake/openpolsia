@@ -8,6 +8,7 @@ export const fr: Strings = {
     h1: "L'IA qui gère votre entreprise *pendant que vous dormez*",
     sub: "Site web, e-mail, paiements et clients, depuis l'IA que vous utilisez déjà.",
     cta: "Commencer",
+    story: "Comment nous l'avons construit",
     signIn: "Se connecter",
     only: "Le seul outil qu'il vous faut.",
     language: "Langue",
@@ -82,6 +83,10 @@ export const fr: Strings = {
     open: "Ouvrir {ai}",
     claudeNote: "Ça ne marche pas ? Dans le chat : *+*, *Connectors*, activez {brand}.",
     chatgptNote: "Tapez d'abord @ dans le chat et choisissez {brand}.",
+    joined: "Vous avez rejoint {company}",
+    joinUse: "Utilise {brand} pour l'entreprise {company}.",
+    joinLook: "Montre-moi ce qu'elle fait, ce qui est en ligne et par où je peux commencer.",
+    joinBy: "{by} a écrit ce message. Lisez-le avant de l'envoyer.",
     dashboard: "Tableau de bord"
   },
   signIn: {

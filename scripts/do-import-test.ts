@@ -926,7 +926,7 @@ await test("review 6: before the object here is emptied, its state says so (the 
   assert.equal(r.cursor, "0.run123456", "a cursor to go on from");
 });
 
-await test("usage: an import counts the rows the database says it wrote, also of a phase that failed or was removed again for its size; a runtime before r32 tells rows and keys", async () => {
+await test("usage: an import counts the rows the database says it wrote, also of a phase that failed or was removed again for its size", async () => {
   const run = async (answers: Record<string, any>, bytes = 1) => {
     const wrote: number[] = [];
     const port: any = {
@@ -953,7 +953,6 @@ await test("usage: an import counts the rows the database says it wrote, also of
   assert.deepEqual(await run({ tables: { written: 3 }, rows: { rows: 2, written: 4 }, kv: { keys: 1, written: 1 }, finish: { written: 3 } }), [[3, 4, 1, 3, 3], 0]);
   assert.deepEqual(await run({ rows: { error: "UNIQUE", written: 200 } }), [[200], 1], "failed");
   assert.deepEqual(await run({ rows: { rows: 2, written: 4 } }, 5000), [[4], 1], "too large: removed again");
-  assert.deepEqual(await run({ rows: { rows: 2 }, kv: { keys: 1 } }), [[2, 1], 0], "an older runtime");
 });
 
 await test("usage: the rows a failed phase wrote reach the app's usage", async () => {

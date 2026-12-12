@@ -17,7 +17,7 @@ All free to list. Many sell a faster or featured slot: never needed. Read each p
 - **Newsletter, content**: the founder's networks, a guest post or swap with a newsletter of the same audience, the subreddit or forum of the topic, LinkedIn for B2B topics.
 - **Local services**: Google Business Profile, Apple Business Connect and Bing Places (free; Google verifies the address by postcard or video), the neighbourhood Facebook groups and Nextdoor, the directory customers in that country use (ask the founder which one).
 - **Physical products**: Instagram and TikTok (the founder's account, video of the product in use), Pinterest, the subreddit of the hobby, local markets and shops.
-- **B2B services, consulting**: a personal LinkedIn post (it reaches more than a company page), personal email to 20 people in the network (with the founder's yes, at most 20 a day), the Slack or Discord communities of the buyer's field (their promotion channel only).
+- **B2B services, consulting**: a personal LinkedIn post (it reaches more than a company page), personal email to 20 people in the network, from the founder's own mailbox, the Slack or Discord communities of the buyer's field (their promotion channel only).
 
 Pick 3 to 5 that fit; more is noise. Save the list with dates in the "Growth log".
 
@@ -29,7 +29,7 @@ Pick 3 to 5 that fit; more is noise. Save the list with dates in the "Growth log
 - Legal pages live and linked in the footer (legal.md).
 - Title, description and a share image (og:title, og:description, og:image) on the home page, so links show a card.
 - A thank-you page after sign-up or payment, with one next step (share it, reply to the email).
-- The posts: one per network, written for it (no copy-paste between networks), each from `shareLinks`. A launch email to the sign-ups (`queryAppDb` for the list): at most 20 emails a day per company, so send to the warmest first, starting a few days before.
+- The posts: one per network, written for it (no copy-paste between networks), each from `shareLinks`. A launch email to the sign-ups: a newsletter to those who confirmed (grow skill, "Launch to your list"). `sendMail` reaches at most 20 sign-ups a day, so for a short list, the warmest first, starting a few days before.
 - The day: a weekday the founder has free to answer comments all day.
 
 **The day**

@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
-import { RUNTIME_VERSION, D1_CLASS, KV_CLASS, QUEUE_CLASS } from "../src/capabilities/hosting/app-runtime";
+import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
 import { RUNTIMES, runtimeOrder } from "../src/capabilities/hosting/runtimes/index";
 
 /** The app, as version VERSION */
@@ -53,6 +53,10 @@ export { AppHost, AppObjects };
 export class AppGateway extends WorkerEntrypoint { fetch() { return new Response("no", { status: 403 }); } }
 
 const classes = [D1_CLASS, KV_CLASS, QUEUE_CLASS, "Room"];
+/** runtime "other": the current build under another id, as a next runtime
+ *  next to the one before */
+const REG = RUNTIMES.builds;
+REG.other = REG[RUNTIMES.current];
 /** runtime "app": one the platform doesn't know, so every object runs in the
  *  app's own sandbox, as before app-stores.ts */
 const buildOf = (runtime) => RUNTIMES.builds[runtime] || RUNTIMES.builds[RUNTIMES.current];
@@ -180,16 +184,14 @@ try {
     await handled("v4" + NOW, "m2 by v4");
   });
 
-  await test("on every older runtime with these classes, on the current again and back in the app's own sandbox: the data is there and can be written", async () => {
-    const older = runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => r !== RUNTIME_VERSION && /class __D1Store/.test(RUNTIMES.builds[r].wrapperSource({ soft: 1, hard: 2, classes: [D1_CLASS, KV_CLASS, QUEUE_CLASS], appClass: true })));
-    assert.ok(older.length > 2, older.join());
+  await test("on every other runtime with these classes, on the current again and back in the app's own sandbox: the data is there and can be written", async () => {
+    const others = [...runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => r !== RUNTIME_VERSION), "other"];
     const said = ["one", "two"];
-    for (const at of [...older.map((r) => "@" + r), NOW, "@app", NOW]) {
+    for (const at of [...others.map((r) => "@" + r), NOW, "@app", NOW]) {
       const say = "on" + said.length;
       said.push(say);
       const r = await visit("v5" + at, { say });
-      // (older runtimes don't say it)
-      if (!older.includes(at.slice(1))) assert.equal(r.started, true, at);
+      assert.equal(r.started, true, at);
       assert.deepEqual(r.notes, said.map((x, i) => note(i + 1, x)), at);
       assert.equal(r.keys.filter((k: string) => k.startsWith("big ")).length, said.length, at);
       assert.equal(r.handled, "m2 by v4");

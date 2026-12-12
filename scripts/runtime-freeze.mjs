@@ -1,6 +1,6 @@
 // Freezes the app runtime that app-runtime.ts builds now (RUNTIME_VERSION):
 //   npm run runtime:freeze              writes src/capabilities/hosting/runtimes/<id>.js
-//   npm run runtime:freeze -- --retire r17   removes a runtime no version uses any more
+//   npm run runtime:freeze -- --retire r34 [r35 ...]   removes runtimes: their versions run on the current one
 // The frozen file is app-runtime.ts's wrapperSource, runtimeModuleSource and
 // cachesModuleSource bundled on their own (esbuild, not minified); app versions pinned to that
 // runtime run exactly it. A frozen runtime is never written again: change
@@ -41,16 +41,23 @@ ${ids.map((id) => `  ${id}: "${hashes[id]}"`).join(",\n")}
 
 const args = process.argv.slice(2);
 if (args[0] === "--retire") {
-  const id = args[1];
+  const ids = args.slice(1);
   const current = readFileSync(join(hosting, "app-runtime.ts"), "utf8").match(/export const RUNTIME_VERSION = "(r\d+)"/)?.[1];
-  const baseline = index.match(/export const BASELINE_RUNTIME = "(r\d+)"/)?.[1];
-  if (!id || !hashes[id]) throw new Error(`${id || "(none)"} isn't a frozen runtime`);
-  if (id === current || id === baseline) throw new Error(`${id} is the current or the baseline runtime: it can't be retired`);
-  rmSync(join(dir, `${id}.js`), { force: true });
-  rmSync(join(dir, `${id}.d.ts`), { force: true });
-  delete hashes[id];
+  for (const id of ids.length ? ids : ["(none)"]) {
+    if (!hashes[id]) throw new Error(`${id} isn't a frozen runtime`);
+    if (id === current) throw new Error(`${id} is the current runtime: it can't be retired`);
+  }
+  const sandboxesPath = join(dir, "sandboxes.json");
+  const sandboxes = JSON.parse(readFileSync(sandboxesPath, "utf8"));
+  for (const id of ids) {
+    rmSync(join(dir, `${id}.js`), { force: true });
+    rmSync(join(dir, `${id}.d.ts`), { force: true });
+    delete hashes[id];
+    delete sandboxes[id];
+  }
   writeBlock();
-  console.log(`Retired ${id}. Check first that no version uses it: scripts/opadmin.sh runtimes`);
+  writeFileSync(sandboxesPath, JSON.stringify(sandboxes, null, 2) + "\n");
+  console.log(`Retired ${ids.join(", ")}. Before it merges, no app's live or preview version may still be on one: scripts/opadmin.sh runtime-upgrade`);
   process.exit(0);
 }
 

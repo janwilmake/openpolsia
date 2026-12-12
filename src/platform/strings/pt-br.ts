@@ -8,6 +8,7 @@ export const ptBr: Strings = {
     h1: "IA que toca sua empresa *enquanto você dorme*",
     sub: "Site, e-mail, pagamentos e clientes, direto da IA que você já usa.",
     cta: "Começar",
+    story: "Como construímos",
     signIn: "Entrar",
     only: "A única ferramenta de que você precisa.",
     language: "Idioma",
@@ -82,6 +83,10 @@ export const ptBr: Strings = {
     open: "Abrir {ai}",
     claudeNote: "Não funciona? No chat: *+*, *Connectors*, ative {brand}.",
     chatgptNote: "Primeiro digite @ no chat e escolha {brand}.",
+    joined: "Você entrou em {company}",
+    joinUse: "Use {brand} para a empresa {company}.",
+    joinLook: "Mostre o que ela é, o que está no ar e por onde posso começar.",
+    joinBy: "{by} escreveu esta mensagem. Leia antes de enviar.",
     dashboard: "Painel"
   },
   signIn: {

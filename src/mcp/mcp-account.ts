@@ -46,6 +46,9 @@
 // time); on the free plan a page with the plan and a Subscribe button (a
 // same-origin POST: Checkout, one company). Signed out: Google sign-in,
 // then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
+import { payersOn } from "../capabilities/payments/payer-of";
+import { paidByOthers, paysFor } from "../capabilities/payments/payer";
+import { withBilling } from "./mcp-members";
 import { type Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { reserveDailyLimit } from "../platform/caps";
@@ -77,6 +80,7 @@ import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
+import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
@@ -377,10 +381,11 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
 
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
- *  leaves the billing tool itself out for it, mcp-chatgpt.ts). */
-export const accountTools = (chatgpt = false): McpToolDef[] =>
+ *  leaves the billing tool itself out for it, mcp-chatgpt.ts). payers: the
+ *  owner may let someone in the team pay (payer-of.ts payersOn). */
+export const accountTools = (chatgpt = false, payers = false): McpToolDef[] =>
   ACCOUNT_TOOLS.map((t) =>
-    chatgpt && t.name === MEMBERS_TOOL.name ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : { ...t }
+    t.name !== MEMBERS_TOOL.name ? { ...t } : chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t }
   );
 
 /** Stripe for billing, replaced in the checks (no network there). */
@@ -471,7 +476,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const userId = state.grant.user_id;
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
-  const argSchema = ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as ArgsSchema;
+  const argSchema = accountTools(!!state.chatgpt, payersOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
   if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
   // An eval run's grant stays on its eval company: a company made here
   // wouldn't be an eval company (its mail would really go out), and a
@@ -550,7 +555,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!stays) state.company = c;
       return answer({
         company: companyView(c),
-        ...(c.role !== "owner" ? { role: c.role, roleNote: ROLE_NOTE[c.role] } : {}),
+        ...(c.role !== "owner" ? { role: c.role, roleNote: ROLE_NOTE[c.role], ...(await invitedFor(db, c.id, userId)) } : {}),
         workingOn: state.sessionHash
           ? `From now on this session works on "${c.name}"; other chats keep their company.${forConnection ? ` Calls without company from chats on this connection without a session work on it too.` : ""}`
           : stays
@@ -860,14 +865,16 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   // history as a file. Another's company, or none: not found, as one
   // that doesn't exist.
   let companies: FinCompany[] | undefined;
+  // Who else pays for one of theirs, and others' they pay for (payer.ts)
+  const [paidBy, paidFor] = await Promise.all([paidByOthers(env, user.id), paysFor(env, user.id)]).catch(() => [new Map<string, string>(), [] as FinCompany[]] as const);
   if (request.method === "GET") {
     const key = url.searchParams.get("company");
     const csv = url.searchParams.get("csv") === "1";
-    companies = await ownedCompanies(db, user.id);
+    companies = (await ownedCompanies(db, user.id)).map((c) => (paidBy.has(c.id) ? { ...c, paidBy: paidBy.get(c.id) } : c));
     const company = ownedCompany(companies, key);
     if (key && !company) return billingPage("Billing", "You don't own a company by that name.", 404);
     if (csv) {
-      const fin = await financesOf(db, user.id, { companies, company, payments: 5000, months: 24 });
+      const fin = await financesOf(db, user.id, { companies, company, payments: 5000, months: 24, paidFor: [...paidFor] });
       const name = `billing-${company ? company.slug : "all"}-${new Date().toISOString().slice(0, 10)}.csv`.replace(/[^a-z0-9.-]/gi, "-");
       return new Response(financesCsv(fin), {
         headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${name}"`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" }
@@ -968,7 +975,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     planState(db, user.id, null).catch(() => null),
     monthlyOf(db, user.id),
     expiringView(db, user.id, env),
-    financesOf(db, user.id, { companies })
+    financesOf(db, user.id, { companies, paidFor: [...paidFor] })
   ]);
   const ask = Number(url.searchParams.get("monthly"));
   const msg = url.searchParams.get("monthly");

@@ -37,13 +37,6 @@ export const DAILY_CAPS = {
   /** Emails to founders whose apps' email was paused (app-mail.ts; once
    *  per pause) */
   app_mail_email: 500,
-  /** Emails to founders whose outreach was paused (outreach.ts; once per
-   *  pause) */
-  outreach_email: 500,
-  /** First-contact emails of all companies (outreach.ts; also
-   *  OUTREACH_DAILY_LIMIT per company and OUTREACH_LIMITS.userDaily per
-   *  founder) */
-  outreach: 2000,
   /** Emails asking an outside address to confirm it takes forwarded mail
    *  (mail-routes.ts; also FORWARD_CONFIRMS_PER_DAY per company) */
   mail_forward_confirm: 500,
@@ -74,7 +67,7 @@ export const DAILY_CAPS = {
    *  also TRIALS_PER_IP and TRIALS_PER_ASN). Reaching it alerts the owner */
   agent_trial: 300,
   /** Notices to every account (notices.ts: terms, prices, who runs the
-   *  service; an admin call per batch, one a second). A day takes about
+   *  service; an admin call per batch). A day takes about
    *  this many accounts; the rest goes the next day */
   notice_email: 3000,
   /** Sign-in emails from the sign-in page, all addresses (sign-in.ts: a

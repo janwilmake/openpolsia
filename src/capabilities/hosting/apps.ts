@@ -110,14 +110,16 @@
 import { isDbTrouble } from "../../platform/db-retry";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
+import { payerOf, payersReady } from "../payments/payer-of";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
 import { z } from "zod/v4";
-import type { Env } from "../../platform/types";
+import { escapeHtml, type Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
+import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
@@ -191,7 +193,7 @@ import {
   IMPORT_LIMITS,
   type KvEntry
 } from "./app-import";
-import { DO_IMPORT_LIMITS, IMPORT_FTS_RUNTIME, checkNames, exportBaseError, exportRequest, idsOfNames, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, withNames, type DoImportPort, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
+import { DO_IMPORT_LIMITS, checkNames, exportBaseError, exportRequest, idsOfNames, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, withNames, type DoImportPort, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
 import {
   IMPORT_JOB_LIMITS,
   JobPause,
@@ -312,7 +314,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./app-runtime";
-import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
+import { RUNTIMES, runtimeFor, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
@@ -361,7 +363,7 @@ import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
+import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -400,6 +402,12 @@ const KEEP_PRODUCTION_VERSIONS = 10;
  *  (fetchCounter): passed by at most about 1,000 per isolate, plus what
  *  leaves while D1 answers. */
 export const APP_DAILY_FETCHES = { free: 200, paid: 5_000_000 } as const;
+/** A paid company past this many on one day: the operator gets an alert. */
+export const APP_FETCHES_ALERT = 1_000_000;
+/** Calls to the email API per paid company per day, refused ones too, next
+ *  to their place among the outgoing fetches: each reaches the company DO
+ *  and D1, which isn't metered. Free: the 200 above hold them. */
+export const APP_DAILY_MAIL_CALLS = 100_000;
 /** This isolate's count of paid companies' outgoing fetches. */
 export const fetchCounter = new DailyCounter();
 
@@ -446,11 +454,6 @@ const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
  *  open end of the budget's overshoot; this bounds it. */
 const BUSY_OBJECTS_MAX = 200;
 const BUSY_LEASE_MS = 5_000;
-/** The first runtime that knows a queue's shards ("jobs#1", ...): an older
- *  one delivers only the queue's first object, so a shard's messages would
- *  wait 4 days and go. Live doesn't go back to an older runtime while
- *  shards hold messages (CompanyApps.shardsRefusal). */
-const QUEUE_SHARDS_RUNTIME = "r20";
 /** Objects stopped at once when the budget is reached, and per invocation
  *  (the rest goes on from the alarm). */
 const STOP_BATCH = 50;
@@ -700,7 +703,10 @@ export async function servedHere(db: D1Database, host: string): Promise<boolean>
   const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), SERVED_HERE.waitMs)));
   const answer = await Promise.race([asked, late]);
   clearTimeout(timer);
-  return answer ?? keep(known?.live ?? false, SERVED_HERE.retryMs);
+  if (answer !== null) return answer;
+  // What another request heard meanwhile stays
+  const now = servedHosts.get(h);
+  return now && now !== known ? now.live : keep(known?.live ?? false, SERVED_HERE.retryMs);
 }
 
 /** Request headers Cloudflare's edge sets or overwrites on a request from
@@ -767,7 +773,8 @@ export function ownHostRequest(request: Request, hops: number, max: number): Req
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
   /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
    *  null, or why not. Paid: nothing waits for D1, and the app's log says it
-   *  once at 80% and once at the limit. */
+   *  once at 80% and once at the limit. The operator hears of a flood
+   *  (APP_FETCHES_ALERT), once a day: one batch passes it. */
   private async takeFetch(props: GatewayProps): Promise<string | null> {
     const companyId = props.companyId;
     if (!companyId) return "no company.";
@@ -785,6 +792,14 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
               : passed(limit * 0.8)
                 ? `The company's apps sent 80% of today's ${most} outgoing requests: at the limit they get a 429 until midnight UTC. Is something looping?`
                 : null;
+            if (passed(APP_FETCHES_ALERT))
+              await alertOwner(
+                this.env,
+                `app_fetch_flood:${companyId}`,
+                `Outgoing requests: a company passed ${APP_FETCHES_ALERT.toLocaleString("en-US")} today`,
+                `<p>Company ${escapeHtml(companyId)} (last from its app ${escapeHtml(String(props.app || "?"))}): ${total.toLocaleString("en-US")} outgoing requests today (UTC). At ${most} they are refused until midnight UTC.</p>`,
+                0
+              );
             const sink = companySink(this.env);
             if (!text || !props.app || !sink(companyId)) return;
             const env: AppEnv = props.env === "production" ? "production" : "preview";
@@ -830,7 +845,9 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log("email");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
       // Every call counts as one of the company's outgoing requests, refused or not
-      const full = await this.takeFetch(props);
+      let full = await this.takeFetch(props);
+      if (!full && props.tier === "paid" && !fetchCounter.take(this.env.DB, `app_mail_call:${props.companyId}`, APP_DAILY_MAIL_CALLS, (p) => this.ctx?.waitUntil?.(p)))
+        full = `the daily limit of ${APP_DAILY_MAIL_CALLS.toLocaleString("en-US")} calls to the email API is reached.`;
       if (full) return Response.json({ statusCode: 429, name: "daily_quota_exceeded", message: full[0].toUpperCase() + full.slice(1) }, { status: 429 });
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
@@ -1657,8 +1674,9 @@ export interface AppsHostOptions {
    *  includedForPrice); without it the current plan's */
   planIncluded?: () => Promise<number>;
   /** Pricing v3 (pricing.ts) and the owner has no running subscription:
-   *  the included amount is drawn from the account's free allowance */
-  allowanceMode?: () => Promise<boolean>;
+   *  the included amount is drawn from the account's free allowance.
+   *  subscribed: one runs */
+  allowanceMode?: () => Promise<{ allowance: boolean; subscribed: boolean }>;
   /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
    *  apps never go live (liveLocked) */
   agentTrial?: () => Promise<boolean>;
@@ -1697,7 +1715,7 @@ export interface AppsHostOptions {
   evalCompany?: () => Promise<boolean>;
   /** The company's live app email was paused (app-mail.ts): tell the
    *  founder (card, email) and the owner */
-  onAppMailPaused?: (reason: string) => void;
+  onAppMailPaused?: (reason: string, ownerKnows?: boolean) => void;
   /** A newsletter was approved (newsletter.ts): the alarm sends it */
   onNewsletterQueued?: () => void;
   /** A bulk import started or resumed: the alarm runs its steps (import-jobs.ts) */
@@ -1926,9 +1944,11 @@ export class CompanyApps {
       v3: () => pricingV3BillingOn(this.o.env as { PRICING_V3_BILLING_FROM?: string }),
       paused: async () => {
         const env = this.o.env as Env;
-        const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(await o.companyId()).first<{ user_id: string }>();
-        return !!owner && !!(await billingState(env, owner.user_id))?.paused;
+        // Who pays (payer-of.ts): normally the owner
+        const who = await payerOf(env, await o.companyId());
+        return !!who && (!!who.grace?.paused || !!(await billingState(env, who.userId))?.paused);
       },
+      payers: () => payersReady(this.o.env as Env),
       afterDraw: (userId, empty) => this.o.onWalletDraw?.(userId, empty)
     });
     this.mail = new CompanyAppMail({
@@ -1945,7 +1965,7 @@ export class CompanyApps {
       },
       log: (app, env, level, text) => void this.recordLogs(app, env, [{ at: Date.now(), level, text, status: null }]),
       bill: (app, n) => this.usage.add(app, { emails: n }),
-      onPaused: (reason) => this.o.onAppMailPaused?.(reason),
+      onPaused: (reason, ownerKnows) => this.o.onAppMailPaused?.(reason, ownerKnows),
       waitUntil: (p) => this.o.state?.waitUntil?.(p)
     });
     this.newsletter = new CompanyList({
@@ -2065,15 +2085,34 @@ export class CompanyApps {
     // D1 while it matters (from 80% of the included amount), and a new hold
     // as the cost nears the limit (wallet.ts)
     const walletOn = tier === "paid";
-    let status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+    // Someone else pays from here on, or no longer (wallet.ts settle)
+    const included = () => this.usage.status(tier, now, raise, enforce).included;
+    const costOf = (m: string, inc: number) => this.usage.costOf(m, enforce, now, inc);
+    const settle = () => this.wallet.settle(month, now, included(), costOf);
+    if (this.wallet.payerDue(now)) await settle();
+    // A plan that ended in the month: what was used under it stays free
+    // (not on a guess: only what D1 really said about the account; nor for a
+    // budget an admin set: lowering that stops the apps)
+    const adminSet = !this.usage.allowanceMode && this.usage.capSetting() !== null;
+    if (!adminSet && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), costOf);
+    const look = () => this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
+    let status = look();
     // Pricing v3: the account's free allowance first, in small draws
     if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
-      status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+      status = look();
     }
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
-      status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
-      if (this.wallet.wants(status, now) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      status = look();
+      if (this.wallet.wants(status, now)) {
+        let drew = await this.wallet.draw(status, now);
+        // Who pays changed unseen: first settled, then their draw
+        if (!drew && this.wallet.payerDue(now) && (await settle())) {
+          status = look();
+          drew = this.wallet.wants(status, now) && (await this.wallet.draw(status, now));
+        }
+        if (drew) status = look();
+      }
     }
     const unsure = this.unsureBudget(tier, status, now);
     const ceiling = unsure && this.pastUndecided(tier, status, now);
@@ -2090,6 +2129,7 @@ export class CompanyApps {
       // Storage that the budget can't pay to the month's end doesn't grow
       await this.guardStorage(tier, status, now, raise);
     }
+    if (walletOn && this.wallet.othersPay()) status = { ...status, othersPay: true };
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -2173,7 +2213,7 @@ export class CompanyApps {
       // Synchronous from here to the hold
       const no = refused();
       if (no) return no;
-      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null);
+      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
       const cost = st.cost + this.heldCost(st, most);
       if (cost <= st.cap) {
         this.usage.addHold(id, name, neurons, now);
@@ -2220,6 +2260,17 @@ export class CompanyApps {
   async walletChanged(): Promise<UsageStatus> {
     await this.wallet.refresh(monthOf(Date.now()), true);
     return this.usageStatus(true);
+  }
+
+  /** Who pays for the company changed (payer.ts): the card gate and the
+   *  free allowance are read again, the month goes on in the new payer's
+   *  name (wallet.ts settle), and the budget is decided again. */
+  async payerChanged(): Promise<UsageStatus> {
+    if (this.paidCache) this.paidCache.at = 0;
+    this.modeFact.at = 0;
+    this.planFact.at = 0;
+    this.wallet.askPayer();
+    return this.walletChanged();
   }
 
   /** The company is being deleted: every open month's wallet use booked
@@ -2368,8 +2419,8 @@ export class CompanyApps {
       // draws from the account's free allowance until it is used up
       const included = this.usage.allowanceMode && !this.usage.allowanceEmpty(st.month) ? Math.max(st.included, FREE_ALLOWANCE_USD) : st.included;
       // Past the included amount: the wallet's numbers as D1 has them
-      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included) await this.wallet.refresh(st.month, false, now);
-      const headroom = included + room() - st.cost - ahead;
+      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included + (st.free ?? 0)) await this.wallet.refresh(st.month, false, now);
+      const headroom = included + (st.free ?? 0) + room() - st.cost - ahead;
       this.headroom = { month: st.month, usd: headroom };
       const before = this.storageFull(now);
       const full = headroom < 0;
@@ -2540,6 +2591,7 @@ export class CompanyApps {
       // The company's own database (documents, trash, email, versions,
       // logs, analytics...) is storage too: billed like the apps' (app "")
       this.noteCompanyStorage();
+      this.wallet.askPayer();
       const st = await this.usageStatus(true);
       const now = Date.now();
       // Not decided (D1 failed): nothing of it goes to D1, again in a minute
@@ -2929,12 +2981,15 @@ export class CompanyApps {
       month: s.month,
       cost: usd(s.cost),
       ...(s.markup > 0 ? { markup: usd(s.markup) } : {}),
-      budget: usd(s.cap),
+      // (someone else in the team pays: their limit and what their wallet granted are theirs)
+      ...(s.othersPay ? {} : { budget: usd(s.cap) }),
       included: usd(s.included),
-      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) } } : {}),
-      used: `${Math.round(s.ratio * 100)}%`,
+      // (under a plan that ended this month, or before who pays changed)
+      ...(s.free ? { notCharged: usd(s.free) } : {}),
+      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), ...(s.othersPay ? {} : { cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) }) } } : {}),
+      ...(s.othersPay ? {} : { used: `${Math.round(s.ratio * 100)}%` }),
       reached: s.reached,
-      ...(s.stop ? { stoppedBy: STOP_WORDS[s.stop] } : {}),
+      ...(s.stop ? { stoppedBy: s.othersPay ? "what its payer covers is used: they know, and can fix it (members says who)" : STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
       apps: s.apps.slice(0, 20).map((a) => ({ app: usageAppLabel(a.app), cost: usd(a.usd) })),
       ...(companyDb ? { companyDatabase: `${(companyDb / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB, not billed yet` } : {}),
@@ -2948,7 +3003,7 @@ export class CompanyApps {
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         `Once a day OpenPolsia compares its count of the apps' Durable Objects with Cloudflare's own numbers for the complete days; ${cloudEnforced(this.o.env) ? "the cost is the higher of the two" : "the cost stays OpenPolsia's count"}. ` +
         (s.wallet
-          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all of the founder's companies together` : `${usd(s.included)} a month is included`}; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
+          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (members says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
           : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (wallet).`).trim(),
     };
@@ -3102,11 +3157,23 @@ export class CompanyApps {
   }
 
   private modeFact: AccountFact = { at: 0, known: false, busy: null };
-  /** Pricing v3 without a subscription (allowanceMode). */
+  /** Pricing v3 without a subscription (allowanceMode), and whether one runs:
+   *  one answer, kept as one ("plan": it runs). */
   private refreshAllowanceMode(): Promise<void> {
     const read = this.o.allowanceMode;
     if (!read) return Promise.resolve();
-    return this.refreshFact(this.modeFact, "allowance", async () => ((await read()) ? "1" : "0"), (v) => (this.usage.allowanceMode = v === "1"));
+    return this.refreshFact(
+      this.modeFact,
+      "allowance",
+      async () => {
+        const r = await read();
+        return r.subscribed ? "plan" : r.allowance ? "1" : "0";
+      },
+      (v) => {
+        this.usage.allowanceMode = v === "1";
+        this.usage.subscribed = v === "plan";
+      }
+    );
   }
 
   /** One fact about the owner's account, read from D1 at most every
@@ -3151,10 +3218,12 @@ export class CompanyApps {
   private async drawAllowanceFor(st: UsageStatus, month: string, now: number): Promise<boolean> {
     const db = this.o.env.DB as D1Database | undefined;
     if (!db || this.usage.allowanceEmpty(month)) return false;
-    if (!(st.cost > 0) || st.cost < st.included - ALLOWANCE.lowWater / 1e6) return false;
+    // (what nobody is charged for asks no allowance)
+    const covered = st.included + (st.free ?? 0);
+    if (!(st.cost > 0) || st.cost < covered - ALLOWANCE.lowWater / 1e6) return false;
     try {
-      const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - st.included) * 1e6) + ALLOWANCE.chunk);
-      const drew = await drawAllowance(db, await this.o.companyId(), month, want, now);
+      const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - covered) * 1e6) + ALLOWANCE.chunk);
+      const drew = await drawAllowance(db, await this.o.companyId(), month, want, now, await payersReady(this.o.env as Env));
       this.allowanceBroken = false;
       if (drew > 0) {
         this.usage.addAllowance(month, drew / 1e6);
@@ -3949,74 +4018,6 @@ export class CompanyApps {
     return [...this.sql.exec("SELECT * FROM app_version WHERE app = ? AND env = 'production' AND created_at < ? ORDER BY created_at DESC LIMIT 1", name, cur.created_at)][0] as VersionRow | undefined;
   }
 
-  /** Before promote (the preview) or rollback (the previous live version)
-   *  puts a version on a runtime older than QUEUE_SHARDS_RUNTIME live: that
-   *  runtime never delivers a queue's shards past the first (jobs#1, ...),
-   *  so their messages would go after 4 days. Refused while any live queue
-   *  spreads over more than one object (its width, qmeta on its first
-   *  object, is above 1 or changed within the producers' widthCacheMs: a
-   *  send may still land on a shard checked as empty), or while any of its
-   *  shards holds messages (every one is checked). The refusal, or null.
-   *  promoteApp and rollbackApp ask it first; deploys always get the
-   *  current runtime. */
-  async shardsRefusal(name: string, action: "promote" | "rollback"): Promise<string | null> {
-    const a = this.app(name);
-    const live = a ? this.version(a.production_version) : null;
-    if (!a || !live) return null;
-    const target = action === "promote" ? this.version(a.preview_version) : this.previousLive(name, live);
-    if (!target) return null;
-    const rt = this.runtimeOf(target).id;
-    if (rt === QUEUE_SHARDS_RUNTIME || runtimeOrder([rt, QUEUE_SHARDS_RUNTIME])[0] !== rt) return null;
-    const objects = ([...this.sql.exec(
-      "SELECT name FROM app_object WHERE app = ? AND env = 'production' AND cls = ? AND incarnation = ? ORDER BY name",
-      a.name,
-      QUEUE_CLASS,
-      a.created_at
-    )] as { name: string }[]).map((r) => r.name);
-    if (!objects.length) return null;
-    const not = `${name} wasn't ${action === "promote" ? "put live" : "rolled back"}: that version runs on runtime ${rt}, which delivers only each queue's first object`;
-    // One read-only query on a queue object: its rows, or [] without the table
-    const ask = async (object: string, sql: string): Promise<Record<string, unknown>[]> => {
-      const req = new Request("https://openpolsia.internal/__openpolsia/query", {
-        method: "POST",
-        headers: { [OP_HEADER]: "query", "Content-Type": "application/json" },
-        body: JSON.stringify({ sql, maxRows: 1, maxBytes: 1000 })
-      });
-      const res = await this.runWorker(a, "production", live, req, undefined, undefined, undefined, { cls: QUEUE_CLASS, name: object });
-      const data = (await res.json().catch(() => null)) as { rows?: Record<string, unknown>[]; error?: string } | null;
-      if (data?.error && /no such table/i.test(data.error)) return [];
-      if (!data || data.error || !Array.isArray(data.rows)) throw new Error(data?.error || `answered ${res.status}`);
-      return data.rows;
-    };
-    const spread: string[] = [];
-    const held: string[] = [];
-    for (const object of objects) {
-      const shard = object.includes("#");
-      try {
-        if (!shard) {
-          const r = (await ask(object, "SELECT width, changed_at FROM qmeta WHERE id = 1"))[0];
-          const width = Number(r?.width) || 1;
-          if (width > 1) spread.push(`${object} (${width} objects)`);
-          else if (r && Date.now() - Number(r.changed_at) < QUEUE_LIMITS.widthCacheMs) spread.push(`${object} (back to 1 object seconds ago)`);
-        } else {
-          const n = Number((await ask(object, "SELECT COUNT(*) AS n FROM msg"))[0]?.n) || 0;
-          if (n > 0) held.push(`${object} (${n})`);
-        }
-      } catch (e) {
-        return `${not}, and the queue object ${object} couldn't be checked (${String((e as Error)?.message || e).slice(0, 150)}). Try again in a minute.`;
-      }
-    }
-    const list = (xs: string[]) => (xs.length > 20 ? `${xs.slice(0, 20).join(", ")} and ${xs.length - 20} more` : xs.join(", "));
-    const parts: string[] = [];
-    if (spread.length) parts.push(`these queues still spread over more objects: ${list(spread)} (a queue goes back to one 3 minutes after its backlog is gone, one halving at a time)`);
-    if (held.length) parts.push(`these extra objects still hold messages: ${list(held)}`);
-    if (!parts.length) return null;
-    return (
-      `${not}, and ${parts.join("; ")}. Their messages would wait and be deleted after 4 days. ` +
-      `Wait until they're delivered (queryAppDb className "${QUEUE_CLASS}": SELECT width FROM qmeta on the queue's object, SELECT COUNT(*) FROM msg on "<queue>#1", ...), or deploy the version again instead (deployApp gives it the current runtime), then promoteApp.`
-    );
-  }
-
   /** deleteApp: the app goes to the trash (trash.ts), no card. It stops
    *  serving at once (no row in app: visitors, crons and the edge find
    *  nothing; running code is stopped); everything it has stays until
@@ -4479,22 +4480,24 @@ export class CompanyApps {
   }
 
   /** The runtime a version runs on: the one it was deployed with, or the
-   *  current one when that is insecure or no longer kept. */
+   *  current one when that is insecure, retired or unknown. */
   private runtimeOf(v: Pick<VersionRow, "runtime">) {
     return runtimeFor(this.runtimes, v.runtime);
   }
 
   private runtimesSettled = false;
 
-  /** Versions on an insecure or no longer kept runtime are moved to the
+  /** Versions on an insecure, retired or unknown runtime are moved to the
    *  current one in the table (they run on it already: runtimeOf), with a
-   *  log line per runtime. Once per instance (record), and for the admin's
-   *  count. Returns the versions per runtime, and how many moved. */
+   *  log line: one for all retired runtimes (expected), one per insecure or
+   *  unknown one. Once per instance (record), and for the admin's count.
+   *  Returns the versions per runtime, and how many moved. */
   async settleRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> {
     const companyId = await this.o.companyId();
     const reg = this.runtimes;
     const runtimes: Record<string, number> = {};
     const moved: Record<string, number> = {};
+    const retired: string[] = [];
     for (const r of [...this.sql.exec("SELECT runtime, COUNT(*) AS n FROM app_version GROUP BY runtime")] as { runtime: string | null; n: number }[]) {
       const rt = runtimeFor(reg, r.runtime);
       const n = Number(r.n) || 0;
@@ -4504,8 +4507,10 @@ export class CompanyApps {
       else this.sql.exec("UPDATE app_version SET runtime = ? WHERE runtime = ?", rt.id, r.runtime);
       moved[rt.from!] = (moved[rt.from!] || 0) + n;
       if (rt.moved === "insecure") console.warn(`apps: runtime ${rt.from} is insecure (${reg.insecure[rt.from!]}): ${n} versions of company ${companyId} moved to ${rt.id}`);
-      else console.error(`apps: runtime ${rt.from} isn't kept any more: ${n} versions of company ${companyId} moved to ${rt.id}`);
+      else if (rt.moved === "retired") retired.push(`${n} on ${rt.from}`);
+      else console.error(`apps: runtime ${rt.from} isn't known here: ${n} versions of company ${companyId} moved to ${rt.id}`);
     }
+    if (retired.length) console.log(`apps: company ${companyId}: versions on retired runtimes moved to ${reg.current}: ${retired.join(", ")}`);
     this.runtimesSettled = true;
     return { runtimes, moved };
   }
@@ -4740,13 +4745,13 @@ export class CompanyApps {
     if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
       modules[RUNTIME_MODULE] = { js: runtime.runtimeModuleSource(servableFiles(files)) };
     }
-    // Cloudflare's Cache API (the runtime has it from r31)
-    if (runtime.cachesModuleSource) modules[CACHES_MODULE] = { js: runtime.cachesModuleSource() };
+    // Cloudflare's Cache API
+    modules[CACHES_MODULE] = { js: runtime.cachesModuleSource() };
     // Every worker app runs behind a wrapper (log capture for all; for its
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[tier];
-    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues, caches: !!runtime.cachesModuleSource, cache: !!config?.cache }) };
+    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues, caches: true, cache: !!config?.cache }) };
     if (script) modules[script.path] = { js: script.source };
     // The assets binding (env.ASSETS or its own name; app-assets.ts)
     const assets = config?.assets?.binding
@@ -7454,7 +7459,6 @@ export class CompanyApps {
         | undefined;
     return {
       objectMax: APP_OBJECT_LIMITS[tier].soft,
-      fullText: (Number(this.runtimeOf(v).id.replace(/^\D+/, "")) || 0) >= IMPORT_FTS_RUNTIME,
       remote: (body) => exportRequest(base, token, { binding, ...body }, path),
       local: async (target, body) => {
         if (!validObjectName(target)) return { error: `${JSON.stringify(target).slice(0, 80)} can't be an object's name here.` };
@@ -8066,28 +8070,23 @@ export class CompanyApps {
         let gapMs = 0;
         if (params.source === "move-kit") {
           const t = await kit();
-          // A large value (kit 1.5) a part at a time (the namespace's object
-          // takes parts from runtime IMPORT_FTS_RUNTIME on), else whole
-          const parts = (Number(this.runtimeOf(v).id.replace(/^\D+/, "")) || 0) >= IMPORT_FTS_RUNTIME;
+          // A large value (kit 1.5) a part at a time
           const stub = () => hostStub(this.o.env, spec, KV_CLASS, r.binding);
           const writeLarge = async (key: string, body: ReadableStream<Uint8Array>, expiration: number | null, metadata: string | null): Promise<number> => {
             const upload = crypto.randomUUID().replace(/-/g, "");
-            let whole: Uint8Array[] = [];
             let staged = false;
-            let size: number;
             try {
-              size = await stageKvValue({
+              return await stageKvValue({
                 body: guardedBody(body),
                 chunk: KV_LIMITS.chunk,
                 perCall: IMPORT_LIMITS.kitKvPartsPerCall,
                 max: KV_LIMITS.valueBytes,
                 stage: async (n, list) => {
-                  staged = parts;
-                  if (parts) await stub().call(spec, "stage", [upload, n, list]);
-                  else whole.push(...list);
+                  staged = true;
+                  await stub().call(spec, "stage", [upload, n, list]);
                 },
                 commit: async () => {
-                  if (parts) await stub().call(spec, "commit", [upload, key, expiration, metadata]);
+                  await stub().call(spec, "commit", [upload, key, expiration, metadata]);
                 }
               });
             } catch (e) {
@@ -8097,17 +8096,6 @@ export class CompanyApps {
               if (staged) await stub().call(spec, "stage", [upload, 0, []]).catch(() => {});
               throw e;
             }
-            if (!parts) {
-              const all = new Uint8Array(size);
-              let at = 0;
-              for (const p of whole) {
-                all.set(p, at);
-                at += p.byteLength;
-              }
-              whole = [];
-              await write([[key, all, expiration, metadata]]);
-            }
-            return size;
           };
           page = (cursor, after) => importKvFromKit({ base: t.base, token: t.token, binding: r.binding, cursor, after, write, writeLarge });
         } else {
@@ -8773,10 +8761,6 @@ export class CompanyApps {
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: env === "production" ? `${a.name} isn't live yet: callApp env "preview", or promoteApp first.` : `${a.name} has no preview: deployApp first.` };
     if (!this.authOn(v)) return { error: `${a.name} has no sign-in ("auth": true in its ${this.settingsName(v)}), so it can't know who calls. testApp and testAppWrite reach its preview; queryAppDb reads its data.` };
-    const runtime = this.runtimeOf(v).id;
-    if (runtime !== AGENT_RUNTIME && runtimeOrder([runtime, AGENT_RUNTIME])[0] === runtime) {
-      return { error: `This version of ${a.name} (${env}) runs on runtime ${runtime}, from before callApp: deployApp it again${env === "production" ? ", then promoteApp" : ""}, and call again.` };
-    }
     const path = String(input.path || "/");
     if (path.length > CALL_APP_LIMITS.pathChars) return { error: `The path is over ${CALL_APP_LIMITS.pathChars} characters: send the data in the body.` };
     if (!path.startsWith("/") || path.startsWith("//") || /[\s\\\u0000-\u001f\u007f]/.test(path)) return { error: 'path starts with "/", e.g. "/api/leads/7", without spaces.' };
@@ -8865,7 +8849,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (needs the founder's saved card with a monthly top-up or auto-recharge: without one, whoami autoCharge says how; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: always, its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) and limits.cpu_ms (CPU time per request: 1,000 ms by default, up to 5,000 for paying companies; memory stays 128 MB) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
-        "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
+        "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address, only to people who signed up, bought or wrote: never cold email. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key of the founder's) and the openai, @anthropic-ai/sdk and ai-sdk libraries with streaming and tools (env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
         "The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
@@ -8918,8 +8902,6 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
-        const shards = await apps.shardsRefusal(name, "promote");
-        if (shards) return { error: shards };
         // The owner's account secrets read now: promote checks the version's secrets
         await apps.accountSecrets();
         const out = apps.promote(name, slug(), seen);
@@ -8936,8 +8918,6 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
-        const shards = await apps.shardsRefusal(name, "rollback");
-        if (shards) return { error: shards };
         const out = apps.rollback(name, slug());
         if (!out.error) changed();
         return out;
