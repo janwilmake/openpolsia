@@ -468,6 +468,7 @@ export function hostControlOf(apps: CompanyApps) {
   const copy = <T>(x: T): T => (x === undefined || x === null ? x : JSON.parse(JSON.stringify(x)));
   return {
     appHostCode: async (app: string, env: any, versionId: string) => copy(await apps.edgeCode(app, env, versionId)),
+    appNearCode: async (app: string, env: any, versionId: string) => copy(await apps.nearCode(app, env, versionId)),
     appHostSpec: async (app: string, env: any, cls: string, name: string, incarnation: string) => copy(await apps.hostSpec(app, env, cls, name, incarnation)),
     appObjectRegister: async (app: string, env: any, cls: string, name: string, incarnation: string, internal?: boolean) => copy(await apps.registerObject(app, env, cls, name, incarnation, internal)),
     appObjectSize: async (app: string, env: any, cls: string, name: string, bytes: number) => apps.noteObjectSize(app, env, cls, name, bytes),
@@ -685,6 +686,14 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
           get DB() {
             return o.workerEnv.DB;
           },
+          // Copies of code (app-copies.ts), when a test has them
+          get APP_NEAR() {
+            return o.workerEnv.APP_NEAR;
+          },
+          get APP_COPIES() {
+            return o.workerEnv.APP_COPIES;
+          },
+          BETTER_AUTH_SECRET: o.workerEnv.BETTER_AUTH_SECRET,
           APP_HOST: ns,
           COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
         };
