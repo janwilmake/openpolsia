@@ -16,8 +16,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { build } from "esbuild";
 import { fakeCompany } from "./app-fakes";
-import { RUNTIME_VERSION, WRAPPER_MODULE, RUNTIME_MODULE, KV_CLASS, QUEUE_CLASS, CACHES_MODULE, wrapperSource, runtimeModuleSource, cachesModuleSource, type WrapperOptions } from "../src/capabilities/hosting/app-runtime";
+// @ts-ignore (plain JavaScript)
+import { FILE_CASES, OPTION_CASES, notFrozen } from "./runtime-frozen.mjs";
+import { RUNTIME_VERSION, WRAPPER_MODULE, RUNTIME_MODULE, KV_CLASS, QUEUE_CLASS, wrapperSource, runtimeModuleSource, cachesModuleSource, type WrapperOptions } from "../src/capabilities/hosting/app-runtime";
 import { BASELINE_RUNTIME, FROZEN, FROZEN_SHA256, RUNTIMES, runtimeFor, runtimeOrder, type RuntimeBuild, type RuntimeRegistry } from "../src/capabilities/hosting/runtimes/index";
 
 let passed = 0;
@@ -52,38 +55,38 @@ await test("every frozen runtime is its file as frozen (SHA-256), names itself, 
   assert.ok(!RUNTIMES.insecure[RUNTIMES.current], "the current runtime isn't insecure");
 });
 
-/** wrapperSource options that reach every branch of the wrapper */
-const OPTION_CASES: WrapperOptions[] = [
-  { soft: 1, hard: 2, classes: [], appClass: false },
-  { soft: 100_000, hard: 300_000, classes: ["App"], appClass: true },
-  { soft: 100_000, hard: 300_000, classes: ["App", "Room"], appClass: true, scriptPath: "scripts/s.js", entry: "__openpolsia/index.js" },
-  { soft: 5, hard: 6, classes: ["Counter", "default", "Main", "bad-name"], appClass: false, aliases: { COUNTER: "Counter", OBJECTS: "Counter", X: "Missing" } },
-  { soft: 5, hard: 6, classes: ["Counter", KV_CLASS], appClass: false, kv: ["CACHE", "FILES", "COUNTER"], aliases: { COUNTER: "Counter" } },
-  { soft: 5, hard: 6, classes: [], appClass: false, r2: { FILES: "my-bucket", MEDIA: "media", BAD: "No_Caps" } },
-  {
-    soft: 5,
-    hard: 6,
-    classes: [QUEUE_CLASS, KV_CLASS],
-    appClass: false,
-    kv: ["LOG"],
-    queues: { producers: { JOBS: { queue: "jobs", delay: 30 }, LOG: { queue: "x" } }, consumers: { jobs: { batchSize: 3, timeout: 2, retries: 2, dlq: "jobs-dlq" } } }
-  }
-];
-OPTION_CASES.push({ soft: 5, hard: 6, classes: [], appClass: false, caches: true, cache: true }, { soft: 5, hard: 6, classes: ["App"], appClass: true, caches: true });
-const FILE_CASES: Record<string, string>[] = [{}, { "index.html": "<h1>Hi \"there\" ${x} `y`</h1>", "style.css": "a{}", "data/x.json": '{"a":1}' }];
-
 await test("RUNTIME_VERSION is frozen, and app-runtime.ts builds exactly its frozen file (else: bump RUNTIME_VERSION and npm run runtime:freeze)", () => {
-  const frozen = FROZEN[RUNTIME_VERSION];
-  assert.ok(frozen, `${RUNTIME_VERSION} isn't frozen yet: run npm run runtime:freeze and commit runtimes/${RUNTIME_VERSION}.js`);
-  for (const o of OPTION_CASES) {
-    assert.equal(
-      wrapperSource(o),
-      frozen.wrapperSource(o),
-      `app-runtime.ts changed what ends up in the sandbox, but RUNTIME_VERSION is still ${RUNTIME_VERSION}, which is released. Bump RUNTIME_VERSION and run npm run runtime:freeze (${JSON.stringify(o)})`
-    );
+  const source = { RUNTIME_VERSION, wrapperSource, runtimeModuleSource, cachesModuleSource };
+  assert.equal(notFrozen(source, FROZEN), null);
+  // And it says so when not (a production build stops on it)
+  assert.match(notFrozen({ ...source, RUNTIME_VERSION: "r999" }, FROZEN), /r999 isn't frozen yet/);
+  assert.match(notFrozen(source, { ...FROZEN, r999: FROZEN[RUNTIME_VERSION] }), /the newest frozen runtime is r999/);
+  for (const part of ["wrapperSource", "runtimeModuleSource", "cachesModuleSource"] as const) assert.match(notFrozen({ ...source, [part]: (x: any) => (source[part] as any)(x) + " " }, FROZEN), /Bump RUNTIME_VERSION/);
+});
+
+await test("the cases it is compared on have every piece of the sandbox's code (the *_JS strings of app-runtime.ts)", async () => {
+  const hosting = join(process.cwd(), "src/capabilities/hosting");
+  const names: string[] = [];
+  const contents = readFileSync(join(hosting, "app-runtime.ts"), "utf8").replace(/^((?:export )?const (\w+_JS) = (?:String\.raw)?`)/gm, (_, start, name) => (names.push(name), `${start}/*piece ${name}*/`));
+  assert.ok(names.length >= 15, String(names));
+  const out = await build({ stdin: { contents, resolveDir: hosting, loader: "ts" }, bundle: true, format: "esm", platform: "node", write: false });
+  const m = await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].contents).toString("base64"));
+  const all = [...OPTION_CASES.map((o: WrapperOptions) => m.wrapperSource(o)), ...FILE_CASES.map((f) => m.runtimeModuleSource(f))].join("\n");
+  assert.deepEqual(names.filter((n) => !all.includes(`/*piece ${n}*/`)), []);
+});
+
+await test("the production build: the same runtimes, built byte for byte the same, without app-runtime.ts", async () => {
+  const out = await build({ entryPoints: ["src/capabilities/hosting/runtimes/index.ts"], define: JSON.parse(readFileSync("wrangler.json", "utf8")).env.prod.define, bundle: true, format: "esm", platform: "node", minify: true, write: false, metafile: true });
+  assert.deepEqual(Object.keys(out.metafile.inputs).filter((f) => f.endsWith("/app-runtime.ts") && Object.values(out.metafile.outputs)[0].inputs[f]), []);
+  const prod = (await import("data:text/javascript;base64," + Buffer.from(out.outputFiles[0].contents).toString("base64"))).RUNTIMES as RuntimeRegistry;
+  assert.deepEqual([prod.current, prod.baseline, Object.keys(prod.builds), prod.insecure], [RUNTIMES.current, RUNTIMES.baseline, Object.keys(RUNTIMES.builds), RUNTIMES.insecure]);
+  for (const [id, b] of Object.entries(prod.builds)) {
+    const file = await import("data:text/javascript;base64," + readFileSync(join(DIR, `${id}.js`)).toString("base64"));
+    assert.equal(createHash("sha256").update(readFileSync(join(DIR, `${id}.js`))).digest("hex"), FROZEN_SHA256[id]);
+    for (const o of OPTION_CASES) assert.equal(b.wrapperSource(o), file.wrapperSource(o), id);
+    for (const f of FILE_CASES) assert.equal(b.runtimeModuleSource(f), file.runtimeModuleSource(f), id);
+    assert.equal(b.cachesModuleSource(), file.cachesModuleSource(), id);
   }
-  for (const f of FILE_CASES) assert.equal(runtimeModuleSource(f), frozen.runtimeModuleSource(f), `app-runtime.ts changed the helper module (${RUNTIME_MODULE}) but RUNTIME_VERSION is still ${RUNTIME_VERSION}: bump it and run npm run runtime:freeze`);
-  assert.equal(cachesModuleSource(), frozen.cachesModuleSource(), `app-runtime.ts changed the app's caches (${CACHES_MODULE}) but RUNTIME_VERSION is still ${RUNTIME_VERSION}: bump it and run npm run runtime:freeze`);
 });
 
 await test("runtimeFor: its own runtime; NULL is the baseline; an insecure, retired or unknown one runs on the current, saying why", () => {

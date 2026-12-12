@@ -55,6 +55,12 @@ execFileSync(process.execPath, [WRANGLER, "deploy", "--env", "prod", "--dry-run"
   writeFileSync(join(DIR, "one/wrangler.json"), JSON.stringify({ ...c, main: "entry.js", minify: undefined, no_bundle: true, find_additional_modules: true, base_dir: ".", rules: [{ type: "Text", globs: ["**/*.html"], fallthrough: true }, ...c.rules] }));
   localConfig(join(DIR, "one"));
 }
+// Both builds have the frozen runtimes, and not the source of the current one
+const frozen = readdirSync(join(ROOT, "src/capabilities/hosting/runtimes")).filter((f) => /^r\d+\.js$/.test(f)).length;
+for (const dir of ["two", "one"]) {
+  const code = readdirSync(join(DIR, dir)).filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(DIR, dir, f), "utf8")).join("\n");
+  assert.equal(code.split("let __pendingChars = 0").length - 1, frozen, `${dir}: the app runtimes in the build`);
+}
 
 // ---------- A server ----------
 

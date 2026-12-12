@@ -50,7 +50,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { hostStub, hostOp } from "./app-host";
 import { appLimits, plainStop, runCpu, type SandboxCpu, sandboxBindings, withBindings, runCaptured, type AppEnv, type CapturedLog, type HostSpec, type ObjectsProps, type SandboxCode, type SandboxExports, type Tier } from "./app-serve";
-import { OP_HEADER, SCHEDULED_OP } from "./app-runtime";
+import { OP_HEADER, SCHEDULED_OP } from "./runtime-api";
 
 declare module "../../platform/types" {
   interface Env {
