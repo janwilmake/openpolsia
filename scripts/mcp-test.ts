@@ -2028,6 +2028,22 @@ await test("bash over MCP: it changes the files; the call log and the activity h
     assert.doesNotMatch(JSON.stringify(logged), /Jane|John|sed|cat/);
     const audit = q(`SELECT detail, ok FROM company_audit WHERE action = 'bashWrite' ORDER BY rowid`);
     assert.deepEqual(audit, [{ detail: '{"files":1,"changed":["people/list.md"]}', ok: 1 }, { detail: '{"files":0}', ok: 0 }], "reading isn't in the activity");
+    // A new file's name can come out of a file: told, not logged
+    const seen = Number(q("SELECT MAX(rowid) AS n FROM mcp_call")[0].n);
+    for (const [title, content] of [["leads.csv", "x a Jane\nx b Roe\n"], ["long.md", "Jane Roe ".repeat(400)]]) companies.c1.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", title, title, content, new Date().toISOString());
+    const awk = `awk '{ if ($2) print $0 > $3 }' leads.csv`;
+    assert.match((await look(awk)).error, /this command would make (Jane|Roe), make/);
+    assert.match((await run(`echo x > "$(head -c 3000 long.md)"`)).error, /^Nothing was saved: can't save Jane Roe .*longer than/);
+    assert.match((await run(`echo x > "apps/$(head -c 4 long.md)/preview/a.bin"; printf '\\377\\000' > "apps/$(head -c 4 long.md)/preview/a.bin"`)).error, /there is no app Jane/);
+    assert.deepEqual((await run(awk)).created, ["Jane", "Roe"]);
+    const calls = q(`SELECT tool, args, error FROM mcp_call WHERE rowid > ${seen} ORDER BY rowid`);
+    assert.deepEqual(calls.map((r) => [r.tool, r.args, r.error]), [
+      ["bash", '{"files":0}', "Nothing was changed: bash only looks, and this command would"],
+      ["bashWrite", '{"files":0}', "Nothing was saved: can't save"],
+      ["bashWrite", '{"files":0}', "Nothing was saved: can't save"],
+      ["bashWrite", '{"files":2,"created":{"other":2}}', null]
+    ]);
+    assert.doesNotMatch(JSON.stringify([calls, q(`SELECT * FROM company_audit WHERE action = 'bashWrite'`)]), /Jane|Roe/);
     // No tools here, and their calls are logged all the same: without what they hold
     for (const name of ["Bash", "run_bash", "shell", "Edit_File"]) await callTool(build.access_token, name, { command: "rm 'Jane Doe'", oldText: "Jane Doe" });
     const unknown = q(`SELECT args, error, ok FROM mcp_call WHERE tool IN ('Bash', 'run_bash', 'shell', 'Edit_File') ORDER BY rowid`);
@@ -2036,6 +2052,7 @@ await test("bash over MCP: it changes the files; the call log and the activity h
   } finally {
     delete doEnvExtra.LOADER;
     main.exec("DROP TABLE company_audit");
+    main.exec("DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'"); // the calls a minute, for the tests after this one
   }
 });
 

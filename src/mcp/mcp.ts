@@ -349,8 +349,9 @@ export function errorSummary(answer: McpCallAnswer, tool = "", thrown?: string):
       else if (e && typeof e === "object" && typeof e.message === "string") msg = e.message;
     } catch {}
   }
-  // A limit's message can quote the script
-  if (isBash(tool)) msg = msg.replace(/(the command was stopped)[^]*/, "$1");
+  // A limit's message can quote the script, and the name of a file that a
+  // command makes can be text out of another file
+  if (isBash(tool)) msg = msg.replace(/(the command was stopped|this command would|the command couldn't read|can't save)[^]*/, "$1");
   if (thrown) msg += ` (thrown: ${thrown})`;
   return redactError(msg, !!listFor(MASKED_ARGS, tool));
 }

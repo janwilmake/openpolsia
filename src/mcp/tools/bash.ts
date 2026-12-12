@@ -24,7 +24,7 @@ import { STILL_RUNNING, oneAtATime } from "../../capabilities/shell/queue";
 import { COMMAND_MS, SHELL_LIMITS, ShellStopped, runInShell } from "../../capabilities/shell/run-shell";
 import { agentMark, savePlan } from "../../capabilities/shell/save";
 import { ROOT, type ShellOutcome } from "../../capabilities/shell/shell-types";
-import { wrapDocument } from "../../platform/cards";
+import { nameWithoutMarkers, wrapDocument } from "../../platform/cards";
 import { MAX_READ_FILES, MAX_READ_FILE_BYTES, MAX_TREE_FILES, companyTree, readLog, treeReader, usedSources, type Tree } from "../../capabilities/shell/tree";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { MCP_DOC_SOURCE, MEET_DOC_SOURCE, type NotSaved } from "../../platform/doc-store";
@@ -54,12 +54,21 @@ function printed(s: string, head: number, tail: number, from: string | null): { 
   return from ? wrapDocument(`files with text from outside (${from})`, text) : { text };
 }
 
+/** An answer with its file names as they may be shown (what was printed is
+ *  done in printed()) */
+function plainNames<T>(v: T): T {
+  if (typeof v === "string") return nameWithoutMarkers(v) as T;
+  if (Array.isArray(v)) return v.map(plainNames) as T;
+  if (!v || typeof v !== "object") return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "stdout" || k === "stderr" ? x : plainNames(x)])) as T;
+}
+
 const listed = <T>(all: T[]): (T | string)[] => (all.length > MAX_LISTED ? [...all.slice(0, MAX_LISTED), `and ${all.length - MAX_LISTED} more`] : all);
 
 /** The command's change in one line: for the trash, and no text of the command */
 export function changeLine(r: Planned["report"]): string {
   const all = [...r.deleted.map((p) => `deleted ${p}`), ...r.moved.map((m) => `moved ${m.from} to ${m.to}`), ...r.changed.map((p) => `changed ${p}`), ...r.created.map((p) => `created ${p}`)];
-  if (all.length === 1) return `bash ${oneLine(all[0], 240)}`;
+  if (all.length === 1) return `bash ${oneLine(nameWithoutMarkers(all[0]), 240)}`;
   const n = [
     [r.deleted.length, "deleted"],
     [r.moved.length, "moved"],
@@ -81,11 +90,11 @@ export function bashTools(ctx: ToolContext) {
       description,
       inputSchema: z.object({ command: z.string().describe(`The command or script, e.g. "${example}"`) }),
       execute: async ({ command }) => {
-        if (ctx.mcp?.build) return { error: "Not with this connection: it works with listFiles, readFile and writeFile." };
+        if (ctx.mcp?.build) return { error: "Not with this connection: it works with listFiles, readFile, writeFile and editFile." };
         if (!command.trim()) return { error: "Give a command." };
         if (command.length > MAX_COMMAND) return { error: `A command can be at most ${MAX_COMMAND / 1000} KB: save long text with writeFile.` };
         const done = await oneAtATime(ctx.companyId, () => run(ctx, command, save));
-        return done ?? { error: STILL_RUNNING };
+        return done ? plainNames(done) : { error: STILL_RUNNING };
       }
     });
   return {
@@ -174,7 +183,9 @@ async function run(ctx: ToolContext, command: string, save: boolean): Promise<Re
     return "error" in r ? r.error : r.bytes;
   });
   const { plan, report, deletes, versions, bytes } = planned;
-  if (planned.refused.length) return nothing(`${planned.refused[0].path}: ${planned.refused[0].reason}.`, planned.refused);
+  // "can't save": the log ends there (mcp.ts errorSummary), before the name
+  const cantSave = ({ path, reason }: NotSaved) => `${path === "(all)" ? "" : `can't save ${path}: `}${reason}.`;
+  if (planned.refused.length) return nothing(cantSave(planned.refused[0]), planned.refused);
   const changes = report.created.length + report.changed.length + report.moved.length + report.deleted.length;
   if (!changes) return answer;
 
@@ -210,7 +221,7 @@ async function run(ctx: ToolContext, command: string, save: boolean): Promise<Re
   const saved = await savePlan(ctx, plan, { name: changeLine(report), by: ctx.mcp ? "mcp" : "ai", mark: agentMark(ctx) });
   if ("conflicts" in saved) {
     await giveBack();
-    return nothing(`${saved.conflicts[0].path}: ${saved.conflicts[0].reason}. Run it again on the files as they are now.`, saved.conflicts);
+    return nothing(`${cantSave(saved.conflicts[0])} Run it again on the files as they are now.`, saved.conflicts);
   }
   if ("error" in saved) {
     await giveBack();
@@ -233,8 +244,12 @@ async function run(ctx: ToolContext, command: string, save: boolean): Promise<Re
   };
 }
 
+/** The kinds of files a log names; any other ending can be part of a name */
+const KINDS = new Set("md txt csv json html htm css js mjs ts tsx jsx xml svg png jpg jpeg webp gif pdf docx xlsx pptx zip sql yml yaml toml sh".split(" "));
+
 /** A bash call for the logs (mcp_call, the company's activity): how many
- *  files it changed and which, from its answer. Never the command or what it
+ *  files it changed, and which of those that were there. Of new ones only the
+ *  kinds: their names can be text out of a file. Never the command or what it
  *  printed: they can hold a customer's details or a key. */
 export function bashSummary(answer: unknown): { files: number; [k: string]: unknown } {
   const a = (answer && typeof answer === "object" ? answer : {}) as Record<string, unknown>;
@@ -246,7 +261,15 @@ export function bashSummary(answer: unknown): { files: number; [k: string]: unkn
     const more = /^and (\d+) more$/.exec(String(list.at(-1)));
     const n = more ? list.length - 1 + Number(more[1]) : list.length;
     files += n;
-    out[k] = list.slice(0, 3).map((x) => (typeof x === "string" ? x : `${x.from} to ${x.to}`)).concat(n > 3 ? [`${n} in all`] : []);
+    if (k === "created") {
+      const kinds: Record<string, number> = {};
+      for (const x of more ? list.slice(0, -1) : list) {
+        const end = /\.([a-z]+)$/i.exec(String(x))?.[1].toLowerCase() ?? "";
+        const kind = KINDS.has(end) ? end : "other";
+        kinds[kind] = (kinds[kind] ?? 0) + 1;
+      }
+      out[k] = { ...(more ? { all: n } : {}), ...kinds };
+    } else out[k] = list.slice(0, 3).map((x) => (typeof x === "string" ? x : x.from)).concat(n > 3 ? [`${n} in all`] : []);
   }
   return { files, ...out };
 }
