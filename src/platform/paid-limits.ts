@@ -5,14 +5,11 @@
 // (an app's limits.cpu_ms, app-serve.ts APP_CPU_MAX_MS). Limits on something shared
 // are ten times higher instead (paidCeiling): repo commits and clone links
 // (the platform-wide DAILY_CAPS), domain connects, subdomain assigns and
-// DNS changes (Cloudflare's API, custom hostnames). MCP's per-minute burst
+// DNS changes (Cloudflare's API, custom hostnames), the company's own email
+// (sendMail and replies: 200 a day, mail.ts). MCP's per-minute burst
 // limits are ten times higher too. Free accounts keep the limits as they
 // are; their refusals say that paying lifts or raises them (payLifts; never
 // to ChatGPT).
-// Outreach from a paying company's own verified email domain (Jan, 9 Dec
-// 2026; outreach.ts): its first contacts warm up from 20 a day to 200
-// (warmupLimit), the founder's outreach cap is paidCeiling, and its
-// follow-ups have no daily limit (a free company's count in its limits).
 // Never lifted, for anyone: deletes (3 apps a day per connection; a
 // one-time unlock link lifts them for 30 minutes, delete-unlock.ts), other email,
 // phone and SMS, ads, live Stripe, domain purchases, the platform-wide
@@ -49,17 +46,17 @@ export const PAID_CEILING = 10;
 export const paidCeiling = (limit: number, paid: boolean): number => (paid ? limit * PAID_CEILING : limit);
 
 /** The one line a free account's refusal ends with (`raises`: a limit
- *  with a paid ceiling); the billing page's link when the caller's site is
+ *  with a paid ceiling, or how many times higher it gets); the billing page's link when the caller's site is
  *  known. None for ChatGPT, which sees no plan, upgrade or pay text
  *  (mcp-chatgpt.ts). */
-export const payLifts = (origin?: string | null, chatgpt = false, raises = false): string => {
+export const payLifts = (origin?: string | null, chatgpt = false, raises: boolean | number = false): string => {
   if (chatgpt) return "";
-  const does = raises ? `raises this limit ${PAID_CEILING}×` : "lifts this limit";
+  const does = raises ? `raises this limit ${raises === true ? PAID_CEILING : raises}×` : "lifts this limit";
   return origin ? ` Paying ${does} (a wallet top-up, topUpLink, or the billing page: ${billingUrl(origin)}).` : ` Paying (a wallet top-up or the plan) ${does}.`;
 };
 /** Any payLifts line, for a refusal made where the client isn't known:
  *  withoutPayLines takes them out of a ChatGPT connection's answer (mcp.ts) */
-const PAY_LINE = / Paying (?:\(a wallet top-up or the plan\) )?(?:lifts this limit|raises this limit \d+×)(?: \(a wallet top-up, topUpLink, or the billing page: [^)\s"\\]*\))?\./g;
+const PAY_LINE = / Paying (?:\(a wallet top-up or the plan\) )?(?:lifts this limit|raises this limit \d+(?:\.\d+)?×)(?: \(a wallet top-up, topUpLink, or the billing page: [^)\s"\\]*\))?\./g;
 export function withoutPayLines<T>(answer: T): T {
   const text = JSON.stringify(answer);
   return text.includes(" Paying ") ? (JSON.parse(text.replace(PAY_LINE, "")) as T) : answer;

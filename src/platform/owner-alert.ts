@@ -5,11 +5,12 @@
 import { adminEmails, type Env } from "./types";
 import { sendPlatformMail } from "./platform-mail";
 
-export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<void> {
+/** True when it went out. */
+export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<boolean> {
   const to = adminEmails(env);
-  if (!to.length || !env.RESEND_API_KEY) return;
+  if (!to.length || !env.RESEND_API_KEY) return false;
   const from = { email: "monitor@openpolsia.com", name: "OpenPolsia Monitor" };
-  await sendPlatformMail({ from, to, subject, html }, undefined, async () => {
+  return sendPlatformMail({ from, to, subject, html }, undefined, async () => {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },

@@ -772,12 +772,14 @@ export class CompanyWallet {
   private failedAt = 0;
   constructor(private d: CompanyWalletDeps) {}
 
+  // "skip:<month>": what the company used that nobody is charged for
+  // (micro-dollars): under a plan that ended in the month (keepIncluded),
+  // or what an old payer's hold didn't cover. It widens the budget and is
+  // never booked.
+  //
   // --- Another payer than the owner (payer-of.ts). "payer": who pays as
-  // this company last knew, only once it wasn't (only) the owner.
-  // "skip:<month>": what the company used that nobody is charged for since
-  // the payer changed (micro-dollars): use the old payer's hold didn't
-  // cover. It widens the budget and is never booked, so a new payer pays
-  // only what is used after they took over.
+  // this company last knew, only once it wasn't (only) the owner. A new
+  // payer pays only what is used after they took over.
 
   /** When who pays was last asked; a draw found it changed */
   private payerAt = 0;
@@ -811,19 +813,26 @@ export class CompanyWallet {
     return this.d.usage.walletValue("payer_other") === "1";
   }
 
-  /** The month's included amount changed (a plan ended) in a company that
-   *  had another payer: what was used under it stays free. Skip follows, so
-   *  that what was billed until now stays what it was. Before any draw.
-   *  `draws`: it is the free allowance, whose own growth is no change. */
-  keepIncluded(month: string, included: number, draws: boolean, costOf: (month: string, included: number) => number) {
+  /** A subscription ended, was paused or moved to a lower price in the
+   *  month: what was used under it stays free ("nothing more is charged",
+   *  public/pricing.html). Skip grows, so that what was billed until now
+   *  stays what it was; while one runs (again) it shrinks. Before any draw.
+   *  Only for an amount noted under a subscription: without one (a card
+   *  added or taken off, auto-recharge) nothing was promised.
+   *  "billed:<month>": the most that was billed before a subscription began,
+   *  so its end doesn't give that back as credit for later use. */
+  keepIncluded(month: string, included: number, costOf: (month: string, included: number) => number) {
     const u = this.d.usage;
     const noted = Number(u.walletValue(`included:${month}`) || NaN);
+    const fell = included < noted && u.walletValue(`included_plan:${month}`) === "1";
+    const rose = included > noted && u.subscribed;
+    if (!fell && !rose) return;
     const skip = this.skip(month);
-    const fell = included < noted;
-    if (u.walletValue("payer") === "" || !(fell || (included > noted && skip > 0 && !draws))) return;
     const over = (inc: number) => microsOf(Math.max(0, costOf(month, inc) - inc));
-    const next = Math.max(0, over(included) - Math.max(0, over(noted) - skip));
-    u.setWalletValue(`skip:${month}`, String(fell ? next : Math.min(skip, next)));
+    const billed = Math.max(Number(u.walletValue(`billed:${month}`)) || 0, over(noted) - skip);
+    const next = Math.max(0, over(included) - billed);
+    if (fell || next < skip) u.setWalletValue(`skip:${month}`, String(next));
+    if (rose && billed > 0) u.setWalletValue(`billed:${month}`, String(billed));
     this.noteIncluded(month, included);
   }
 
@@ -904,19 +913,24 @@ export class CompanyWallet {
     const u = this.d.usage;
     const held = u.walletValue("held_month") === month ? usdOf(Number(u.walletValue("held"))) : 0;
     const cap = u.walletValue("cap");
-    const skip = this.skipUsd(month);
     return {
-      held: held + skip,
-      cap: (cap === "" ? WALLET.capDefault : Number(cap) / 100) + skip,
+      held,
+      cap: cap === "" ? WALLET.capDefault : Number(cap) / 100,
       allowed,
       frozen: u.walletValue("frozen") === "1",
       empty: now - (Number(u.walletValue("empty_at")) || 0) < WALLET.retryMs
     };
   }
 
-  /** The included amount the budget used for a month (booking uses it). */
+  /** The included amount the budget used for a month (booking uses it), and
+   *  whether a subscription gave it (the same amount a moment after it
+   *  ended, before everything about the account is read again: still). */
   noteIncluded(month: string, included: number) {
-    if (this.d.usage.walletValue(`included:${month}`) !== String(included)) this.d.usage.setWalletValue(`included:${month}`, String(included));
+    const u = this.d.usage;
+    const same = u.walletValue(`included:${month}`) === String(included);
+    const plan = u.subscribed || (same && u.walletValue(`included_plan:${month}`) === "1") ? "1" : "";
+    if (!same) u.setWalletValue(`included:${month}`, String(included));
+    if (u.walletValue(`included_plan:${month}`) !== plan) u.setWalletValue(`included_plan:${month}`, plan || null);
   }
 
   private store(month: string, s: { held?: number; capCents?: number; available?: number }) {
@@ -1058,7 +1072,7 @@ export class CompanyWallet {
         if (final || (ended && now >= end + WALLET.closeDays * 86400_000)) {
           await closeMonth(db, companyId, month);
           u.setWalletValue(`included:${month}`, null);
-          if (this.skip(month)) u.setWalletValue(`skip:${month}`, null);
+          for (const k of ["skip", "included_plan", "billed"]) if (u.walletValue(`${k}:${month}`) !== "") u.setWalletValue(`${k}:${month}`, null);
         } else {
           // A cap lowered since the draw: the hold above it goes back now
           // that what was used is booked

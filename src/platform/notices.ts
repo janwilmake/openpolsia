@@ -42,8 +42,8 @@
 // - the stored text's hash must match `confirm` (from the dry run);
 // - not while the shared circuit breaker is tripped (app-mail.ts) or the
 //   notice is paused; within the platform's daily cap (caps.ts
-//   notice_email); one send a second, in the same slot as app email
-//   (sendSlot), so sign-in and alert mail keep the rest of Resend's rate;
+//   notice_email); one after the other, each in a slot of app email's 6 a
+//   second (sendSlot), so sign-in and alert mail keep the rest of Resend's rate;
 // - one notice_send row per notice and user is claimed before the send
 //   (the primary key): a second call or a retry never sends it again.
 //   Resend's Idempotency-Key notice:<id>:<user> covers a crash between the

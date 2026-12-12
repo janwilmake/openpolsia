@@ -29,6 +29,8 @@ export interface PayerPageView {
   /** Paying: what they paid for this company, per month (USD), newest first */
   months: { month: string; usd: number }[];
   joined?: boolean;
+  /** Joined by an invite: the steps for their own AI (start-flow.ts) */
+  steps?: string | null;
   done?: string;
   problem?: string;
   graceDays: number;
@@ -50,9 +52,10 @@ ${kv("Not yours", "domains, phone numbers, ads")}
 ${v.paying ? "" : usage}
 <p class="note">${escapeHtml(v.freeShared)}</p></section>`;
   const msgs = `${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${v.problem ? `<p class="msg warn">${escapeHtml(v.problem)}</p>` : ""}`;
+  const steps = v.steps ? `<p class="note"><a href="${escapeHtml(v.steps)}">Work on ${name} with your own AI</a></p>` : "";
   let body: string;
   if (v.paying) {
-    body = `<div class="head"><h1>You pay for ${name}</h1><p class="muted">${escapeHtml(v.email)}</p></div>${msgs}
+    body = `<div class="head"><h1>You pay for ${name}</h1><p class="muted">${escapeHtml(v.email)}</p></div>${msgs}${steps}
 <section class="card">${usage}</section>
 <div class="grid"><section class="card"><h3>Your limit</h3>
 <form method="post" action="${action}">${op("limit")}<div class="row">${limit}<span class="muted">a month</span><button type="submit" class="sec">Save</button></div></form>
@@ -72,7 +75,7 @@ ${v.saved ? `<form method="post" action="${action}">${op("auto")}<div class="row
     const accept = `<section class="card feat"><h2>Your monthly limit</h2>
 <form method="post" action="${action}">${op("accept")}<input type="hidden" name="right" value="${escapeHtml(v.rightId)}"><div class="row">${limit}<span class="muted">a month, at most</span><button type="submit" class="pri">I'll pay for ${name}</button></div></form>
 <p class="note">From now on, with your card (${escapeHtml(v.card || "")}). Not what it used before. Stop any time.</p></section>`;
-    body = `<div class="head"><h1>Pay for ${name}?</h1><p class="muted">${escapeHtml(v.email)}</p></div>${v.joined ? `<p class="msg">You're in ${name}.</p>` : ""}${msgs}${what}${v.card ? accept : card}`;
+    body = `<div class="head"><h1>Pay for ${name}?</h1><p class="muted">${escapeHtml(v.email)}</p></div>${v.joined ? `<p class="msg">You're in ${name}.</p>` : ""}${msgs}${steps}${what}${v.card ? accept : card}`;
   }
   return shell(`${v.name}: who pays`, `<style>details.card{margin-top:16px}summary{cursor:pointer;font-size:14px;color:var(--muted)}details form{margin-top:12px}.kv b{font-size:14px}.kv span{white-space:nowrap;margin-right:12px}section.card+.grid{margin-top:16px}.can{margin-left:4px}</style>${v.waiting && !v.card ? `<meta http-equiv="refresh" content="4">` : ""}${body}`, brand, "", v.email);
 }

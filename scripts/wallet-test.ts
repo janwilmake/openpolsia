@@ -404,7 +404,7 @@ await test("CompanyApps: the same for the account's free allowance: a draw that 
   const { c, fail, told, admins, again } = await drawsFail(0.01);
   const realNow = Date.now;
   try {
-    (c.apps as any).o.allowanceMode = async () => true;
+    (c.apps as any).o.allowanceMode = async () => ({ allowance: true, subscribed: false });
     fail.when = /allowance_month/;
     fail.with = CONSTRAINT;
     const a = again();

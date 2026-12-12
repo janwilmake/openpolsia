@@ -327,7 +327,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       company: clean(c),
       identity: await by("company_identity"),
       members: await rows(db, `SELECT u.email, m.role, m.created_at FROM company_member m LEFT JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?`, id),
-      invites: await rows(db, `SELECT email, role, created_at, accepted_at, revoked_at FROM company_invite WHERE company_id = ?`, id),
+      invites: await rows(db, `SELECT email, role, why, task, created_at, accepted_at, revoked_at FROM company_invite WHERE company_id = ?`, id),
       files: await rows(db, `SELECT key, size, updated_at FROM file_object WHERE company_id = ? ORDER BY key`, id),
       usage: await by("company_usage"),
       domains: await by("custom_domain"),
@@ -632,6 +632,10 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     await teamNote(env, t.id, "Someone left the company: they deleted their account.");
   }
   await tryRun(db, `DELETE FROM company_invite WHERE email = ? AND accepted_at IS NULL`, u.email.toLowerCase());
+  // The ones they accepted stay, for who was in the company when, without
+  // the person: no address, nor what they were invited for
+  await tryRun(db, `UPDATE company_invite SET email = '' WHERE accepted_by = ?`, userId);
+  await tryRun(db, `UPDATE company_invite SET why = NULL, task = NULL WHERE accepted_by = ?`, userId);
   await tryRun(db, `DELETE FROM company_transfer WHERE to_user = ?`, userId);
 
   // 5. Own companies, each as deleteCompany does; the phone closed first (its last calls charged)

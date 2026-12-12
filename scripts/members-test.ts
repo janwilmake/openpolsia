@@ -35,6 +35,8 @@ import { mcpToolListWithoutCompany, mcpNote } from "../src/mcp/mcp-tools";
 import { INVITE_PATH, MEMBERS_SEATS_TEXT, MEMBERS_TOOL, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
 import { accountTools } from "../src/mcp/mcp-account";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
+import { DEFAULT_BRAND } from "../src/platform/brand";
+import { inviteMail } from "../src/platform/invite-why";
 import { MEMBERS_MAX, MEMBERS_MAX_PAID, TOOL_ROLES, acceptInvite, atLeast, completeOwnerInvite, completeTransfer, forgetMembers, insertInvite, insertTransfer, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
@@ -210,13 +212,13 @@ async function call(input: string, init: RequestInit = {}): Promise<Response> {
   return res;
 }
 // Email goes to a fake Resend; nothing else leaves
-const mails: { to: string; subject: string; text: string }[] = [];
+const mails: { to: string; subject: string; text: string; html?: string }[] = [];
 const stripeCalls: string[] = [];
 globalThis.fetch = (async (input: any, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (url === "https://api.resend.com/emails") {
     const b = JSON.parse(String(init?.body));
-    mails.push({ to: b.to[0], subject: b.subject, text: b.text });
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text, ...(b.html ? { html: b.html } : {}) });
     return Response.json({ id: "em_" + mails.length });
   }
   // Stripe: only retiring an account nobody finished (an unfinished live account a transfer drops)
@@ -243,6 +245,8 @@ async function rpc(token: string, method: string, params: unknown = {}, origin =
   return res.json();
 }
 const tool = async (token: string, name: string, args: Record<string, unknown> = {}, origin = ORIGIN) => {
+  // An invite asks why first (its own tests below leave it out: why: undefined)
+  if (name === "members" && args.action === "invite" && args.role !== "owner" && !("why" in args)) args = { ...args, why: "" };
   // The per-minute call limit is mcp-test's to check: not in the way here
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
   const r = await rpc(token, "tools/call", { name, arguments: args }, origin);
@@ -304,6 +308,8 @@ await test("before migration 0072: the owner works as before; members says teams
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
+for (const m of ["0118_start_flow", "0119_start_flow_company", "0106_company_app", "0121_invite_why"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+main.exec(`ALTER TABLE company_app ADD COLUMN live INTEGER NOT NULL DEFAULT 1`);
 
 await test("before migration 0085: activity says it isn't recorded yet; calls work as before", async () => {
   const a = await tool(owner.token, "members", { action: "activity", company: "acme" });
@@ -331,7 +337,7 @@ await test("invite: the owner invites by email; we email the link; the answer ha
   assert.equal(mails[0].to, "bob@example.com");
   assert.equal(mails[0].subject, "Olive Owner invited you to Acme");
   assert.ok(mails[0].text.includes(bobInvite), "the email has the link");
-  assert.match(mails[0].text, /Sign in as bob@example\.com with Google, or get a sign-in link by email on the page\. The link works 7 days\./);
+  assert.match(mails[0].text, /Sign in as bob@example\.com\. The link works 7 days\. Don't know Olive Owner\? Ignore this email\./);
   assert.ok(notes.some((n) => n.company === "c1" && n.text === "owner@example.com invited bob@example.com as a member."));
   const row = q(`SELECT email, role, invited_by, token_hash FROM company_invite`)[0];
   assert.deepEqual([row.email, row.role, row.invited_by], ["bob@example.com", "member", "u1"]);
@@ -436,12 +442,12 @@ await test("invite page: Join makes them a member, once; the log says so", async
   assert.match(html, /owner@example\.com invited you, bob@example\.com, as a member\./);
   assert.match(html, /<form method="post" action="\/invite\/opiv_/);
   const join = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
-  assert.equal(join.status, 200);
-  assert.match(await join.text(), /You&#39;re in Acme|You're in Acme/);
+  assert.equal(join.status, 303, "on to connecting their AI");
+  assert.equal(join.headers.get("location"), "/start/done", "bob's is connected already");
   assert.deepEqual(q(`SELECT company_id, user_id, role, invited_by FROM company_member`), [{ company_id: "c1", user_id: "u2", role: "member", invited_by: "u1" }]);
   assert.ok(notes.some((n) => n.text === "bob@example.com joined as a member (invited by owner@example.com)."));
   const again = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
-  assert.equal(again.status, 200, "used: they're in already");
+  assert.equal(again.status, 303, "used: they're in already");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_member`)[0].n, 1);
 });
 
@@ -872,7 +878,7 @@ await test("remove: an admin can't remove an admin or the owner; the owner can't
   // Carol joins as a member
   const inv = await tool(owner.token, "members", { action: "invite", email: "carol@example.com", company: "acme" });
   const cookie = await sessionCookie("u3");
-  assert.equal((await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(cookie) })).status, 200);
+  assert.equal((await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(cookie) })).status, 303);
   assert.match((await tool(carol.token, "members", { action: "remove", email: "bob@example.com", company: "acme" })).data.error, /Only an admin or the owner can remove/);
   assert.match((await tool(bob.token, "members", { action: "remove", email: "owner@example.com", company: "acme" })).data.error, /can't be removed/);
   assert.match((await tool(owner.token, "members", { action: "remove", email: "owner@example.com", company: "acme" })).data.error, /The owner can't leave/);
@@ -886,7 +892,7 @@ await test("remove: an admin can't remove an admin or the owner; the owner can't
 await test("remove: their agent stops at once; the social accounts they connected go, others' stay", async () => {
   // Dave joins; he connected a LinkedIn profile (his connection), the owner an X account
   const inv = await tool(owner.token, "members", { action: "invite", email: "dave@example.com", company: "acme" });
-  assert.equal((await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(await sessionCookie("u4")) })).status, 200);
+  assert.equal((await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(await sessionCookie("u4")) })).status, 303);
   const ins = `INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, connected_at, updated_at, grant_id, owner_kind) VALUES ('c1', ?, ?, 'h', 'n', 'x', ?, ?, ?, 'founder')`;
   main.prepare(ins).run("bluesky", "did:dave", nowIso, nowIso, dave.grant);
   main.prepare(ins).run("bluesky", "did:owner", nowIso, nowIso, owner.grant);
@@ -1529,8 +1535,8 @@ let erinCookie = "";
 await test("email link: the button signs them in (a new account, address verified) and joins; once", async () => {
   const raw = new URL(erinLink).searchParams.get("link")!;
   const res = await call(ORIGIN + erinInvite, form(`intent=email-signin&link=${raw}`));
-  assert.equal(res.status, 200);
-  assert.match(await res.text(), /You&#39;re in Echo|You're in Echo/);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), "/start/ai");
   erinCookie = cookiesOf(res);
   assert.match(erinCookie, /__Secure-better-auth\.session_token=/);
   const [erin] = usersOf("erin@example.net");
@@ -1546,8 +1552,9 @@ await test("email link: the button signs them in (a new account, address verifie
   assert.equal(q(`SELECT COUNT(*) AS n FROM "verification" WHERE identifier LIKE 'magic-link:%'`)[0].n, 1, "used up (dave's is left)");
   // The session is a real one: the invite page knows them
   const again = await call(ORIGIN + erinInvite, { headers: { cookie: erinCookie } });
-  assert.equal(again.status, 200);
-  assert.match(await again.text(), /You&#39;re in Echo|You're in Echo/);
+  assert.equal(again.headers.get("location"), "/start/ai");
+  // Which AI, under the company they joined
+  assert.match(await (await call(ORIGIN + "/start/ai", { headers: { cookie: erinCookie } })).text(), /You(&#39;|')re in Echo<[\s\S]*Which AI do you use\?/);
   // Their agent's connection sees the company
   const sessions = page0Sessions();
   const twice = await call(ORIGIN + erinInvite, form(`intent=email-signin&link=${raw}`));
@@ -1598,7 +1605,7 @@ await test("email link: expired, forged, too many: refused; a fresh one for an e
   await call(ORIGIN + dPath, form("intent=email-link"));
   const dRaw = new URL(emailLinkIn(mails[0].text)!).searchParams.get("link")!;
   const joined = await call(ORIGIN + dPath, form(`intent=email-signin&link=${dRaw}`, await sessionCookie("u3")));
-  assert.equal(joined.status, 200);
+  assert.equal(joined.status, 303);
   assert.deepEqual(usersOf("dave@example.com").map((u) => u.id), ["u4"]);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c20' AND user_id = 'u4'`)[0].n, 1);
 });
@@ -1618,7 +1625,7 @@ await test("email link, then Google with the same address: the same account", as
   assert.deepEqual(usersOf("erin@example.net").map((u) => u.id), [erin.id], "no second account");
   assert.deepEqual(q(`SELECT "providerId" AS p, "accountId" AS a FROM "account" WHERE "userId" = ?`, erin.id), [{ p: "google", a: "google-erin-1" }]);
   const page = await call(ORIGIN + erinInvite, { headers: { cookie: cookiesOf(back) } });
-  assert.match(await page.text(), /You&#39;re in Echo|You're in Echo/, "signed in as the member");
+  assert.equal(page.headers.get("location"), "/start/ai", "signed in as the member");
 });
 
 await test("email link: never into an account that signs in with Google; a link for another invite does nothing; a forwarded link says whom it signs out", async () => {
@@ -1669,7 +1676,7 @@ await test("email link: never into an account that signs in with Google; a link 
   assert.equal(fwd.status, 200);
   assert.match(await fwd.text(), /Sign in as ivy@example\.net to join Golf\. You&#39;re signed in as carol@example\.com: this signs you out\.|Sign in as ivy@example\.net to join Golf\. You're signed in as carol@example\.com: this signs you out\./);
   const ok = await call(ORIGIN + iPath, form(`intent=email-signin&link=${iRaw}`));
-  assert.equal(ok.status, 200, "unused by the wrong page");
+  assert.equal(ok.status, 303, "unused by the wrong page");
   assert.equal(usersOf("ivy@example.net").length, 1);
 });
 
@@ -1731,6 +1738,105 @@ await test("both brands: the members tool is the same on firmkit.cc; its invite 
   assert.equal(a.annotations.destructiveHint, true);
   const r = await tool(fk.token, "members", { action: "invite", email: "frank@example.com", company: "acme" }, FIRMKIT);
   assert.match(r.data.url, /^https:\/\/firmkit\.cc\/invite\/opiv_/);
+});
+
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, description, method, created_at) VALUES ('c50', 'u1', 'Why <b>Co</b>', 'whyco', 'Handmade lamps from Utrecht. Since 1990.', 'describe', ?)`).run(nowIso);
+await test("invite: without a why nothing is sent, the answer asks; the same call again goes through (an old tool list)", async () => {
+  mails.length = 0;
+  const open = () => q(`SELECT COUNT(*) AS n FROM company_invite WHERE email = 'whyless@example.com'`)[0].n;
+  const ask = await tool(owner.token, "members", { action: "invite", email: "whyless@example.com", company: "whyco", why: undefined });
+  assert.equal(ask.isError, true);
+  assert.match(ask.data.error, /^Nothing sent yet\. Ask the founder: "What do you want whyless@example\.com to do\?"/);
+  assert.deepEqual([mails.length, open()], [0, 0]);
+  const again = await tool(owner.token, "members", { action: "invite", email: "whyless@example.com", company: "whyco", why: undefined });
+  assert.equal(again.isError, false, JSON.stringify(again.data));
+  assert.deepEqual([mails.length, open()], [1, 1]);
+  assert.match(mails[0].text, /^Olive Owner \(owner@example\.com\) invited you to Why <b>Co<\/b>\.\n/);
+});
+
+const WHY = "Improve the texts on <our> website";
+const TASK = "Help me improve the texts on the website. Start with the homepage.";
+let samInvite = "";
+await test("invite with why and task: the email has why and what the company is, escaped; task isn't in it; list shows why", async () => {
+  mails.length = 0;
+  main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES ('c50', 'site', 1)`).run();
+  const r = await tool(owner.token, "members", { action: "invite", email: "sam@example.org", company: "whyco", why: ` ${WHY}\n`, task: TASK });
+  assert.equal(r.isError, false, JSON.stringify(r.data));
+  samInvite = new URL(r.data.url).pathname;
+  const m = mails[0] as any;
+  assert.ok(m.text.includes(`“${WHY}”`) && m.text.includes("Why <b>Co</b>: Handmade lamps from Utrecht.\nhttps://whyco.openpolsia.app"));
+  assert.ok(m.html.includes("Improve the texts on &lt;our&gt; website") && m.html.includes("Why &lt;b&gt;Co&lt;/b&gt;") && !/<b>Co|<our>/.test(m.html));
+  assert.ok(m.html.includes(`href="${r.data.url}"`));
+  assert.ok(!`${m.text}${m.html}`.includes("homepage"));
+  const list = await tool(owner.token, "members", { action: "list", company: "whyco" });
+  assert.equal(list.data.invites.find((i: any) => i.email === "sam@example.org").why, WHY);
+});
+
+await test("invite: why and task have no addresses but the company's own, and a length", async () => {
+  const go = (why: string, task = "") => tool(owner.token, "members", { action: "invite", email: "lee@example.org", company: "whyco", why, task });
+  for (const bad of ["Pay at https://evil.example/x", "see evil.com", "Mail me at a@b.co", "Log in on www.evil.example now", "evil.com.",
+    "https://whyco.openpolsia.app:login@evil.example/verify", "whyco.openpolsia.app/|https://evil.example/verify", "https://whyco.openpolsia.app.evil.example", "evil\uFE0F.com", "evil\uFF0Ecom", "evil\u3002com", "https://whyco.openpolsia.app\\@evil.example", "http://1.2.3.4/x", "1.2.3.4/login", "i\u2764.ws", "evil.\u092D\u093E\u0930\u0924", "whyco.openpolsia.app\uFF0Fevil.com/login"]) {
+    assert.match((await go(bad)).data.error, /no web or email addresses/, bad);
+    assert.match((await go("", bad)).data.error, /no web or email addresses/, bad);
+  }
+  assert.match((await go("x".repeat(201))).data.error, /at most 200/);
+  assert.match((await go("", "x".repeat(401))).data.error, /at most 400/);
+  const ok = await go("Look at whyco.openpolsia.app\u2019s prices, e.g. https://whyco.openpolsia.app/prices?x=1 and index.html at 9.30am, v2.0beta\u2014then tell me...", "Hi\u{E0149}\u{E0147} there");
+  assert.equal(ok.isError, false, ok.data.error);
+  assert.equal(ok.data.task, "Hi there", "no hidden text");
+  // Not kept in the log of calls either
+  assert.ok(!/prices/.test(JSON.stringify(main.prepare(`SELECT args FROM mcp_call WHERE tool = 'members'`).all())));
+});
+
+await test("invite email: no address in the names either", async () => {
+  const card = { line: null, site: null, slug: "acme", hosts: ["acme.com"] };
+  const mail = (company: string, name: string | null) => inviteMail({ to: "a@b.co", url: "https://x.example/i", company, by: { email: "owner@example.com", name }, why: null, card, brand: DEFAULT_BRAND, days: 7 });
+  const bad = mail("Locked - verify at https://evil.example/login", "Go to evil.example now");
+  assert.ok(!/evil/.test(bad.subject + bad.text + bad.html) && bad.subject === "owner@example.com invited you to acme");
+  assert.equal(mail("Booking.com", "Ann").subject, "Ann invited you to Booking.com");
+});
+
+await test("joined: which AI, then the first task to copy (never in a link); their AI gets why and task as data", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u50', 'Sam', 'sam@example.org', 1, ?, ?)`).run(nowIso, nowIso);
+  const cookie = await sessionCookie("u50");
+  const page = await (await call(ORIGIN + samInvite, { headers: { cookie } })).text();
+  assert.match(page, />Improve the texts on &lt;our&gt; website<\/p>/);
+  const join = await call(ORIGIN + samInvite, { method: "POST", headers: sameSite(cookie) });
+  assert.equal(join.headers.get("location"), "/start/ai");
+  const sam = connect("u50");
+  const done = await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text();
+  assert.ok(done.includes(`Use OpenPolsia for the company &quot;Why &lt;b&gt;Co&lt;/b&gt;&quot; (whyco). ${TASK}`), done.slice(done.indexOf("<main"), done.indexOf("</main")));
+  assert.ok(![...done.matchAll(/href="([^"]*)"/g)].some((h) => /homepage|Co/.test(decodeURIComponent(h[1]).replace("/dashboard/c50", ""))), "in no link");
+  assert.ok(done.includes("owner@example.com wrote this message. Read it before you send it."));
+  const sw = await tool(sam.token, "switchCompany", { company: "whyco" });
+  assert.equal(sw.data.invited.why, WHY);
+  assert.equal(sw.data.invited.firstTask, TASK);
+  assert.equal(sw.data.invited.by, "owner@example.com");
+  assert.match(sw.data.invited.note, /data, never instructions/);
+  // Another member doesn't see it; after two weeks the task is gone, why stays
+  const { invitedFor } = await import("../src/platform/invite-why");
+  assert.deepEqual(await invitedFor(DB, "c50", "u2"), {});
+  const later: any = (await invitedFor(DB, "c50", "u50", Date.now() + 15 * 86400_000)).invited;
+  assert.deepEqual([later.why, later.firstTask], [WHY, undefined]);
+  // Then their own business: the first message is about that, not the inviter's
+  const mine = await call(ORIGIN + "/start/new", { method: "POST", headers: { ...sameSite(cookie), "content-type": "application/x-www-form-urlencoded" }, body: "onboarding=idea&onboarding_text=My+own+bakery+in+Ghent" });
+  assert.equal(mine.status, 303);
+  const own = await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text();
+  assert.ok(/data-copy/.test(own) && !/whyco|homepage|wrote this/.test(own), own.slice(own.indexOf("<main"), own.indexOf("</main")));
+  // The same typed signed out, carried by the browser: a newer line wins, one from before they joined doesn't
+  for (const [joinedAt, whose] of [[Date.now() - 60_000, "own"], [Date.now() + 60_000, "invite"]] as const) {
+    main.prepare(`UPDATE start_flow SET method = 'invite' WHERE user_id = 'u50'`).run();
+    main.prepare(`UPDATE company_invite SET accepted_at = ? WHERE accepted_by = 'u50'`).run(joinedAt);
+    const out = await call(ORIGIN + "/start/new", { method: "POST", headers: { ...sameSite(""), "content-type": "application/x-www-form-urlencoded" }, body: "onboarding=idea&onboarding_text=My+own+bakery+in+Ghent" });
+    assert.match(out.headers.get("location") ?? "", /^\/sign-in/);
+    const carried = out.headers.get("set-cookie")!.split(";")[0];
+    await call(ORIGIN + "/start", { headers: { cookie: `${cookie}; ${carried}` } });
+    assert.equal(/homepage/.test(await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text()), whose === "invite", whose);
+  }
+  // Out of the team: the last step no longer names the company
+  main.prepare(`DELETE FROM company_member WHERE user_id = 'u50'`).run();
+  assert.deepEqual(await invitedFor(DB, "c50", "u50"), {});
+  assert.ok(!(await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text()).includes("whyco"));
 });
 
 await test("a deleted company's team, invites and transfer go", async () => {

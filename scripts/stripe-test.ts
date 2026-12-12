@@ -76,6 +76,7 @@ import { askApproval, liveModeText, monthText, pastMonthText, stripeReadTool, st
 import { bracketFee, bracketMonths, bracketNote, checkedMonth, checkedMonthOver, inBrackets, markFeeMonthDue, tierView, monthOf, monthRange, previousMonth, settledMonth, withFeeDates } from "../src/capabilities/payments/fee-tiers";
 import { FEE_BPS, FEE_TEXT, feeFlatFrom, feeFlatFromProblem, feeOverRate, companyFeeBps, feeText, validFeeBps, paymentFee, feeMinOf } from "../src/capabilities/payments/fee";
 import { monthTarget, planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/capabilities/payments/stripe-fee-rebates";
+import { requestLocalMethods, forgetLocalMethodReads, localMethodsNote, LOCAL_METHODS } from "../src/capabilities/payments/stripe-local-methods";
 import { webhookWarningsHTML } from "../src/platform/pages/admin-metrics";
 import { forgetPaidAccounts, isPaidCompany } from "../src/platform/paid-limits";
 
@@ -137,6 +138,7 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0073_client_name.sql"), "utf8"));
 // (0044 adds a column to the secret links of 0041)
 d1db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0123_stripe_local_method.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
 const DB = fakeD1(d1db);
@@ -241,6 +243,13 @@ function fakeStripe(c: StripeCall): Response {
       if (c.body.get("settings[payments][statement_descriptor]")) a.settings = { ...a.settings, payments: { statement_descriptor: c.body.get("settings[payments][statement_descriptor]") } };
     }
     return Response.json(a);
+  }
+  // Capabilities: what each asks of the account, and whether it is requested
+  if (seg[0] === "accounts" && seg[2] === "capabilities" && seg[3]) {
+    const cap = accounts.get(seg[1])?._caps?.[seg[3]];
+    if (!cap || (c.method === "POST" && cap.refuse)) return Response.json({ error: { type: "invalid_request_error", message: "No such capability" } }, { status: 400 });
+    if (c.method === "POST") cap.requested = c.body.get("requested") === "true";
+    return Response.json({ id: seg[3], object: "capability", account: seg[1], requested: !!cap.requested, status: cap.requested ? "active" : "unrequested", requirements: { currently_due: cap.due || (cap.requested && cap.dueAfter) || [], past_due: [], eventually_due: cap.needs || [] } });
   }
   if (c.method === "POST" && c.path === "/v1/account_links") return Response.json({ object: "account_link", url: `https://connect.stripe.com/setup/e/${c.body.get("account")}/x` });
   if (c.path === "/v1/webhook_endpoints") {
@@ -4911,6 +4920,304 @@ await test("the monthly check: a refund through the API that is held for lack of
     assert.equal(feeOf(b).amount_refunded, 0);
   } finally {
     env.FEE_TIERS_FROM = saved;
+  }
+});
+
+// --- iDEAL, Bancontact and the like (stripe-local-methods.ts), and payments that settle later ---
+
+const capPosts = (id: string) => calls.filter((c) => c.method === "POST" && c.path.startsWith(`/v1/accounts/${id}/capabilities/`));
+const localAccount = (id: string, mode: string, over: Record<string, any> = {}, caps: Record<string, any> = {}) => {
+  const a = {
+    id, object: "account", _mode: mode, country: "NL", charges_enabled: true, payouts_enabled: true, details_submitted: true,
+    requirements: { currently_due: [] }, metadata: {}, capabilities: { card_payments: "active", transfers: "active" },
+    _caps: { card_payments: { requested: true, needs: ["individual.verification.document"] }, ...Object.fromEntries(LOCAL_METHODS.map((m) => [m, {}])), ...caps },
+    ...over
+  };
+  accounts.set(id, a);
+  return a;
+};
+const askedFor = (id: string) => capPosts(id).map((c) => c.path.split("/").pop());
+
+await test("local methods: in live only once LOCAL_METHODS_LIVE is on", async () => {
+  const a = localAccount("acct_lmoff", "live");
+  const n = calls.length;
+  for (const v of [undefined, "", "off"]) assert.deepEqual(await requestLocalMethods({ ...env, LOCAL_METHODS_LIVE: v } as any, "live", a.id, pubOf(a)), []);
+  assert.equal(calls.length, n, "nothing is even read");
+  assert.equal((await requestLocalMethods(env, "test", localAccount("acct_lmtest", "test").id)).length, 5, "test mode: on");
+  env.LOCAL_METHODS_LIVE = "on"; // for the tests below
+});
+
+await test("local methods: requested once an account in Europe takes cards, only those that ask nothing more than cards do; at most once a day", async () => {
+  forgetLocalMethodReads();
+  const a = localAccount("acct_lm1", "live", {}, {
+    ideal_payments: { needs: ["individual.verification.document"] }, // cards ask for it too
+    eps_payments: { needs: ["company.tax_id"] }, // only for this one: not requested
+    p24_payments: { refuse: true } // Stripe refuses: the others go on
+  });
+  assert.deepEqual(await requestLocalMethods(env, "live", a.id), ["ideal_payments", "bancontact_payments", "blik_payments"]);
+  assert.deepEqual(askedFor(a.id), ["ideal_payments", "bancontact_payments", "p24_payments", "blik_payments"]);
+  assert.ok(!capPosts(a.id).some((c) => /sepa|klarna/.test(c.path)));
+  assert.deepEqual(await localMethodsNote(DB, a.id), ["EPS not on (cards are): Stripe still needs: the tax or company registration number.", "Przelewy24 not on (cards are): Stripe refused it."]);
+  // Again the same day, here and in another isolate: nothing is requested
+  const n = calls.length;
+  await requestLocalMethods(env, "live", a.id);
+  assert.equal(calls.length, n);
+  forgetLocalMethodReads();
+  await requestLocalMethods(env, "live", a.id);
+  assert.equal(capPosts(a.id).length, 4);
+  // Not verified yet, or not in Europe: nothing
+  for (const over of [{ charges_enabled: false }, { country: "US" }]) {
+    const b = localAccount(`acct_lm_${Object.keys(over)[0]}`, "live", over);
+    assert.deepEqual(await requestLocalMethods(env, "live", b.id), []);
+    assert.equal(capPosts(b.id).length, 0);
+  }
+  // Stripe did it by itself: only the account is read
+  const own = localAccount("acct_lm2", "live", { capabilities: Object.fromEntries(["card_payments", ...LOCAL_METHODS].map((m) => [m, "active"])) });
+  const before = calls.length;
+  assert.deepEqual(await requestLocalMethods(env, "live", own.id), []);
+  assert.equal(calls.length, before + 1);
+  // Stripe doesn't know the account: never throws
+  assert.deepEqual(await requestLocalMethods(env, "live", "acct_gone"), []);
+});
+
+const nextDay = (id: string) => {
+  d1db.prepare("DELETE FROM daily_cap WHERE kind = ?").run(`local_methods:${id}`);
+  forgetLocalMethodReads();
+};
+await test("local methods: one that needs something sooner than cards do isn't requested; one whose request adds something is taken back and not tried again", async () => {
+  forgetLocalMethodReads();
+  const a = localAccount("acct_lm3", "live", {}, {
+    card_payments: { requested: true, needs: ["individual.id_number"] },
+    ideal_payments: { due: ["individual.id_number"], needs: ["individual.id_number"] }, // cards: only later
+    bancontact_payments: { dueAfter: ["interv_x.website.form"] }
+  });
+  assert.deepEqual(await requestLocalMethods(env, "live", a.id), ["eps_payments", "p24_payments", "blik_payments"]);
+  assert.ok(!a._caps.ideal_payments.requested);
+  assert.equal(a._caps.bancontact_payments.requested, false);
+  assert.deepEqual(await localMethodsNote(DB, a.id), ["Bancontact not on (cards are): Stripe still needs: a few other details.", "iDEAL not on (cards are): Stripe still needs: ID number."]);
+  const bancontact = () => capPosts(a.id).filter((c) => c.path.endsWith("/bancontact_payments")).length;
+  assert.equal(bancontact(), 2, "requested, taken back");
+  // Another day: cards need it now too, so iDEAL goes on; Bancontact isn't tried again
+  a._caps.card_payments.due = ["individual.id_number"];
+  nextDay(a.id);
+  assert.deepEqual(await requestLocalMethods(env, "live", a.id), ["ideal_payments"]);
+  assert.equal(bancontact(), 2);
+});
+
+await test("local methods: three triggers at once request each once; one switched off by hand stays off", async () => {
+  forgetLocalMethodReads();
+  const a = localAccount("acct_lm4", "live");
+  await Promise.all([requestLocalMethods(env, "live", a.id, pubOf(a)), requestLocalMethods(env, "live", a.id, pubOf(a)), requestLocalMethods(env, "live", a.id)]);
+  assert.equal(capPosts(a.id).length, 5);
+  a._caps.ideal_payments.requested = false;
+  nextDay(a.id);
+  await requestLocalMethods(env, "live", a.id);
+  assert.equal(a._caps.ideal_payments.requested, false);
+});
+
+await test("local methods: a request that couldn't be taken back is tried again the next day, and stripeStatus says so; without the table nothing is requested", async () => {
+  forgetLocalMethodReads();
+  const a = localAccount("acct_lm5", "live", {}, { ideal_payments: { dueAfter: ["company.tax_id"] } });
+  const state = () => (d1db.prepare("SELECT state FROM stripe_local_method WHERE account_id = 'acct_lm5' AND method = 'ideal_payments'").get() as any).state;
+  const real = globalThis.fetch;
+  const error = console.error;
+  console.error = () => {};
+  globalThis.fetch = (async (u: any, i: any) =>
+    String(u?.url || u).includes("acct_lm5/capabilities/ideal_payments") && String(i?.body || "").includes("false") ? Response.json({ error: { message: "no" } }, { status: 500 }) : real(u, i)) as any;
+  try {
+    await requestLocalMethods(env, "live", a.id);
+  } finally {
+    globalThis.fetch = real;
+    console.error = error;
+  }
+  assert.equal(state(), "take_back");
+  assert.deepEqual(await localMethodsNote(DB, a.id), ["iDEAL not on (cards are): Stripe still needs: the tax or company registration number. We asked for it and couldn't take that back yet: tried again each day."]);
+  (a.capabilities as any).ideal_payments = "inactive";
+  nextDay(a.id);
+  await requestLocalMethods(env, "live", a.id, pubOf(a));
+  assert.equal(a._caps.ideal_payments.requested, false);
+  assert.equal(state(), "taken_back");
+
+  const b = localAccount("acct_lm6", "live");
+  d1db.exec("ALTER TABLE stripe_local_method RENAME TO x_slm");
+  console.error = () => {};
+  try {
+    assert.deepEqual(await requestLocalMethods(env, "live", b.id, pubOf(b)), []);
+    assert.deepEqual(await localMethodsNote(DB, b.id), []);
+  } finally {
+    console.error = error;
+    d1db.exec("ALTER TABLE x_slm RENAME TO stripe_local_method");
+  }
+  assert.equal(capPosts(b.id).length, 0);
+});
+
+await test("local methods: from account.updated, and when the company next makes a checkout, also when Stripe refuses them", async () => {
+  forgetLocalMethodReads();
+  const id = "acct_lmhook";
+  d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('lm1', 'u1', 'Local', 'local', '2026-01-01')").run();
+  d1db.prepare("INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('lm1', 'test', ?, 0, '2026-12-01', '2026-12-01')").run(id);
+  const a = localAccount(id, "test", { charges_enabled: false });
+  await sendEvent("test", { id: "evt_lm_0", type: "account.updated", account: id, livemode: false, data: { object: pubOf(a) } });
+  assert.equal(capPosts(id).length, 0, "cards first");
+  a.charges_enabled = true;
+  await sendEvent("test", { id: "evt_lm_1", type: "account.updated", account: id, livemode: false, data: { object: pubOf(a) } });
+  assert.deepEqual(askedFor(id), LOCAL_METHODS);
+
+  // An account from before: at its next checkout, which never waits for it
+  const old = "acct_lmold";
+  d1db.prepare("UPDATE stripe_account SET account_id = ? WHERE company_id = 'lm1'").run(old);
+  localAccount(old, "test", {}, { ideal_payments: { refuse: true } });
+  const key = newApiKey("test");
+  await registerKey(DB, { id: "lmkey", key, companyId: "lm1", mode: "test", holder: "ai" });
+  const call = (method: string, path: string, body?: string) =>
+    handleStripeApi(new Request(`https://${STRIPE_API_HOST}${path}`, { method, headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }), env, { via: "app", companyId: "lm1", waitUntil });
+  await call("GET", "/v1/checkout/sessions");
+  await settle();
+  assert.equal(capPosts(old).length, 0, "reading isn't selling");
+  assert.equal((await call("POST", "/v1/checkout/sessions", "mode=payment")).status, 200);
+  await settle();
+  assert.deepEqual(LOCAL_METHODS.filter((m) => accounts.get(old)._caps[m].requested), LOCAL_METHODS.slice(1), "iDEAL refused, the others requested");
+});
+
+await test("a payment that settles later counts from when it went through, one that fails never; a refund the bank sends back counts as a sale again", async () => {
+  const row = (id: string) => d1db.prepare("SELECT captured, refunded FROM stripe_charge WHERE charge_id = ?").get(id) as any;
+  const late = { id: "py_late", object: "charge", amount: 5000, amount_captured: 5000, amount_refunded: 0, currency: "eur", captured: true, paid: false, status: "pending", created: NOW_S };
+  for (const status of ["pending", "failed"]) {
+    assert.equal((await feeEv(`evt_late_${status}`, "charge.updated", { ...late, status })).status, 200);
+    assert.equal(row("py_late"), undefined);
+  }
+  await feeEv("evt_late_ok", "charge.succeeded", { ...late, status: "succeeded", paid: true });
+  assert.deepEqual({ ...row("py_late") }, { captured: 5000, refunded: 0 });
+
+  const ch = feeCharge("py_back", 1000, 100);
+  await feeEv("evt_back_1", "charge.succeeded", ch);
+  const keep = dashRefund(ch, 200);
+  const back = dashRefund(ch, 300, NOW_S + 1);
+  await feeEv("evt_back_2", "charge.refunded", ch);
+  assert.deepEqual({ ...row("py_back") }, { captured: 1000, refunded: 500 });
+  const stale = JSON.parse(JSON.stringify(ch));
+  fails(ch, back);
+  const error = console.error;
+  console.error = () => {};
+  try {
+    for (const i of [3, 4]) assert.equal((await feeEv(`evt_back_${i}`, "refund.failed", back)).status, 200);
+    // Its charge.refunded again, or only now: the refund doesn't come back
+    for (const i of [2, 5]) await feeEv(`evt_back_${i}`, "charge.refunded", stale);
+  } finally {
+    console.error = error;
+  }
+  assert.deepEqual({ ...row("py_back") }, { captured: 1000, refunded: 200 });
+  assert.equal(keep.status, "succeeded");
+});
+
+await test("a live refund that failed: the founder hears the customer got nothing", async () => {
+  const live = acctOf("c1", "live");
+  const n = emails.length;
+  listedCharges.push({ account: live, mode: "live", charge: { id: "py_rf", object: "charge", amount: 2000, amount_captured: 2000, amount_refunded: 0, currency: "eur" } });
+  const event = { id: "evt_rf_1", type: "refund.failed", account: live, livemode: true, data: { object: { id: "re_rf", object: "refund", charge: "py_rf", amount: 2000, currency: "eur", status: "failed" } } };
+  const error = console.error;
+  console.error = () => {};
+  try {
+    for (let i = 0; i < 2; i++) await sendEvent("live", event);
+  } finally {
+    console.error = error;
+  }
+  const sent = emails.slice(n);
+  assert.equal(sent.length, 1, "once");
+  assert.equal(sent[0].subject, "A refund of €20.00 at Acme Shop failed");
+  assert.match(sent[0].text, /The customer didn't get their refund of €20\.00: their bank didn't take it\..*Refund them another way/);
+  console.error = () => {};
+  try {
+    for (const [i, failure_reason] of ["insufficient_funds", "charge_for_pending_refund_disputed"].entries())
+      await sendEvent("live", { ...event, id: `evt_rf_why${i}`, data: { object: { ...event.data.object, failure_reason } } });
+  } finally {
+    console.error = error;
+  }
+  assert.match(emails.at(-2).text, /your Stripe balance was too low\. Add money to your Stripe balance, then refund again/);
+  assert.match(emails.at(-1).text, /Don't refund it again/);
+});
+
+await test("a payment Stripe took no fee on, or too little: shown as it is, not estimated, and the owner hears of each once, at most 3 emails a day", async () => {
+  const { missingFees } = await import("../src/capabilities/payments/fee-missing");
+  const now = Date.now();
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString();
+  const menv = { ...env, FEE_FLAT_FROM: ago(24 * 60), FEE_TIERS_FROM: "2020-01", ADMIN_EMAILS: "owner@example.com" } as any;
+  d1db.exec("CREATE TABLE IF NOT EXISTS alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL); DELETE FROM stripe_charge;");
+  d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('mf1', 'u1', 'Fees', 'fees', '2026-01-01')").run();
+  d1db.prepare("INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('mf1', 'live', 'acct_mf1', 1, '2026-12-01', '2026-12-01')").run();
+  const pay = (id: string, fee: number | null, min = 90, mode = "live") =>
+    d1db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, created_at, updated_at) VALUES (?, 'mf1', ?, 'eur', 5000, 0, ?, ?, ?)").run(id, mode, fee, ago(min), ago(min));
+  const feeOfRow = (id: string) => (d1db.prepare("SELECT fee FROM stripe_charge WHERE charge_id = ?").get(id) as any).fee;
+  // At Stripe: no fee on the first, 10% on the second (its event never said so)
+  Object.assign(feeCharge("py_mf_none", 5000, 0), { _account: "acct_mf1", application_fee: null, application_fee_amount: null });
+  Object.assign(feeCharge("py_mf_ok", 5000, 500, "live"), { _account: "acct_mf1" });
+  pay("py_mf_none", null);
+  pay("py_mf_ok", null);
+  pay("py_mf_new", null, 10); // Stripe may still be making the fee
+  pay("ch_mf_low", 100);
+  pay("ch_mf_old", 0, 25 * 60); // before the flat fee
+  pay("ch_mf_test", 0, 90, "test");
+  const n = emails.length;
+  const error = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(await missingFees({ ...menv, FEE_FLAT_FROM: "" }, now), 0);
+    assert.equal(await missingFees(menv, now), 2);
+    assert.deepEqual([feeOfRow("py_mf_none"), feeOfRow("py_mf_ok"), feeOfRow("py_mf_new")], [0, 500, null]);
+    assert.match(emails.at(-1).html, /py_mf_none · €50\.00 · fee €0\.00, not €5\.00.*ch_mf_low · €50\.00 · fee €1\.00, not €5\.00/s);
+    assert.equal(await missingFees(menv, now), 0, "each payment once");
+    for (let i = 0; i < 4; i++) {
+      pay(`ch_mf_more${i}`, 0);
+      await missingFees(menv, now);
+    }
+    assert.equal(emails.length - n, 3, "3 a day; the rest wait");
+    d1db.exec("DELETE FROM stripe_charge WHERE charge_id != 'py_mf_none'");
+    const line = (await paymentsSummary(menv, "mf1")).revenue.live[0];
+    assert.deepEqual([line.fee, line.feeEstimated, line.net], [0, false, 5000]);
+  } finally {
+    console.error = error;
+  }
+});
+
+await test("missing fees: a fee in another currency is no alert; a payment just paid waits; an email that failed is sent later; a 0% deal and payments of over 14 days ago are left alone", async () => {
+  const { missingFees } = await import("../src/capabilities/payments/fee-missing");
+  const now = Date.now();
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString();
+  const menv = { ...env, FEE_FLAT_FROM: ago(30 * 24 * 60), FEE_TIERS_FROM: "2020-01", ADMIN_EMAILS: "owner@example.com" } as any;
+  const rate = (bps: number | null) => d1db.prepare("UPDATE company SET fee_bps = ? WHERE id = 'mf1'").run(bps);
+  const only = (id: string, o: { cur?: string; fee?: number; min?: number; upd?: number } = {}) => {
+    d1db.exec("DELETE FROM stripe_charge; DELETE FROM daily_cap WHERE kind = 'fee_short_alert'");
+    const min = o.min ?? 90;
+    d1db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, created_at, updated_at) VALUES (?, 'mf1', 'live', ?, 10000, 0, ?, ?, ?)").run(id, o.cur || "eur", o.fee ?? null, ago(min), ago(o.upd ?? min));
+  };
+  const fee = () => (d1db.prepare("SELECT fee FROM stripe_charge").get() as any).fee;
+  const real = globalThis.fetch;
+  const error = console.error;
+  console.error = () => {};
+  try {
+    Object.assign(feeCharge("py_mg_pln", 10000, 230, "live", "pln", "eur"), { _account: "acct_mf1", application_fee_amount: null });
+    only("py_mg_pln", { cur: "pln" });
+    assert.deepEqual([await missingFees(menv, now), fee()], [0, null]);
+    Object.assign(feeCharge("py_mg_late", 10000, 0, "live"), { _account: "acct_mf1", application_fee: null, application_fee_amount: null });
+    only("py_mg_late", { min: 3 * 24 * 60, upd: 0 });
+    assert.deepEqual([await missingFees(menv, now), fee()], [0, null]);
+    // The email fails, then goes out, then nothing
+    only("ch_mg_mail", { fee: 0 });
+    globalThis.fetch = (async (u: any, i: any) => (String(u?.url || u).includes("resend.com") ? new Response("no", { status: 500 }) : real(u, i))) as any;
+    assert.equal(await missingFees(menv, now), 0);
+    globalThis.fetch = real;
+    assert.deepEqual([await missingFees(menv, now), await missingFees(menv, now)], [1, 0]);
+    only("ch_mg_free", { fee: 0 });
+    rate(0);
+    assert.equal(await missingFees(menv, now), 0);
+    // A 5% deal that ended: its payments from then
+    only("ch_mg_deal", { fee: 500, min: 20 * 24 * 60 });
+    rate(null);
+    assert.equal(await missingFees(menv, now), 0);
+  } finally {
+    globalThis.fetch = real;
+    console.error = error;
+    rate(null);
   }
 });
 

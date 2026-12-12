@@ -57,8 +57,9 @@ import { moneyText as money } from "./stripe-connect";
 import type { CompanyApps } from "../hosting/apps";
 import type { CompanyStripe } from "./stripe-apps";
 import { DEFAULT_BRAND, companyBrand, linkSite } from "../../platform/brand";
+import { localMethodsNote, localMethodsOn } from "./stripe-local-methods";
 import { isSharing, sharingBlocker } from "./stripe-sharing";
-import { makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, runSharedRequest, sellerError, sharedOn, sharedRequest, sharedView, supportPhoneOf } from "./stripe-owner";
+import { makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, ownerAccountFor, runSharedRequest, sellerError, sharedOn, sharedRequest, sharedView, supportPhoneOf } from "./stripe-owner";
 import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
@@ -806,6 +807,12 @@ export function stripeTools(c: StripeToolsContext) {
         const client = clientOf(await getAccount(env.DB, c.companyId, "live").catch(() => null));
         // Through the founder's own account (stripe-owner.ts)
         const shared = await sharedView(env, c.sql, c.companyId);
+        // iDEAL and the like that aren't on, and why (stripe-local-methods.ts)
+        const offMethods: string[] = [];
+        for (const mode of STRIPE_MODES) {
+          const id = (await getAccount(env.DB, c.companyId, mode))?.account_id || (mode === "live" && shared?.sharing ? (await ownerAccountFor(env.DB, c.companyId))?.account_id : null);
+          if (id && localMethodsOn(env, mode)) offMethods.push(...(await localMethodsNote(env.DB, id)).map((l) => `${mode}: ${l}`));
+        }
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
           liveMode: shared?.text && !s.live.chargesEnabled ? shared.text : liveModeText(s),
@@ -818,6 +825,7 @@ export function stripeTools(c: StripeToolsContext) {
               }
             : {}),
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
+          ...(offMethods.length ? { localPaymentMethods: offMethods } : {}),
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
           feeNote: flat

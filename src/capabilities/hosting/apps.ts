@@ -1679,8 +1679,9 @@ export interface AppsHostOptions {
    *  includedForPrice); without it the current plan's */
   planIncluded?: () => Promise<number>;
   /** Pricing v3 (pricing.ts) and the owner has no running subscription:
-   *  the included amount is drawn from the account's free allowance */
-  allowanceMode?: () => Promise<boolean>;
+   *  the included amount is drawn from the account's free allowance.
+   *  subscribed: one runs */
+  allowanceMode?: () => Promise<{ allowance: boolean; subscribed: boolean }>;
   /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
    *  apps never go live (liveLocked) */
   agentTrial?: () => Promise<boolean>;
@@ -1719,7 +1720,7 @@ export interface AppsHostOptions {
   evalCompany?: () => Promise<boolean>;
   /** The company's live app email was paused (app-mail.ts): tell the
    *  founder (card, email) and the owner */
-  onAppMailPaused?: (reason: string) => void;
+  onAppMailPaused?: (reason: string, ownerKnows?: boolean) => void;
   /** A newsletter was approved (newsletter.ts): the alarm sends it */
   onNewsletterQueued?: () => void;
   /** A bulk import started or resumed: the alarm runs its steps (import-jobs.ts) */
@@ -1969,7 +1970,7 @@ export class CompanyApps {
       },
       log: (app, env, level, text) => void this.recordLogs(app, env, [{ at: Date.now(), level, text, status: null }]),
       bill: (app, n) => this.usage.add(app, { emails: n }),
-      onPaused: (reason) => this.o.onAppMailPaused?.(reason),
+      onPaused: (reason, ownerKnows) => this.o.onAppMailPaused?.(reason, ownerKnows),
       waitUntil: (p) => this.o.state?.waitUntil?.(p)
     });
     this.newsletter = new CompanyList({
@@ -2094,23 +2095,28 @@ export class CompanyApps {
     const costOf = (m: string, inc: number) => this.usage.costOf(m, enforce, now, inc);
     const settle = () => this.wallet.settle(month, now, included(), costOf);
     if (this.wallet.payerDue(now)) await settle();
-    if (walletOn && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), this.usage.allowanceMode, costOf);
-    let status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+    // A plan that ended in the month: what was used under it stays free
+    // (not on a guess: only what D1 really said about the account; nor for a
+    // budget an admin set: lowering that stops the apps)
+    const adminSet = !this.usage.allowanceMode && this.usage.capSetting() !== null;
+    if (!adminSet && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), costOf);
+    const look = () => this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
+    let status = look();
     // Pricing v3: the account's free allowance first, in small draws
     if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
-      status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+      status = look();
     }
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
-      status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      status = look();
       if (this.wallet.wants(status, now)) {
         let drew = await this.wallet.draw(status, now);
         // Who pays changed unseen: first settled, then their draw
         if (!drew && this.wallet.payerDue(now) && (await settle())) {
-          status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+          status = look();
           drew = this.wallet.wants(status, now) && (await this.wallet.draw(status, now));
         }
-        if (drew) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+        if (drew) status = look();
       }
     }
     const unsure = this.unsureBudget(tier, status, now);
@@ -2212,7 +2218,7 @@ export class CompanyApps {
       // Synchronous from here to the hold
       const no = refused();
       if (no) return no;
-      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null);
+      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
       const cost = st.cost + this.heldCost(st, most);
       if (cost <= st.cap) {
         this.usage.addHold(id, name, neurons, now);
@@ -2418,8 +2424,8 @@ export class CompanyApps {
       // draws from the account's free allowance until it is used up
       const included = this.usage.allowanceMode && !this.usage.allowanceEmpty(st.month) ? Math.max(st.included, FREE_ALLOWANCE_USD) : st.included;
       // Past the included amount: the wallet's numbers as D1 has them
-      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included) await this.wallet.refresh(st.month, false, now);
-      const headroom = included + room() - st.cost - ahead;
+      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included + (st.free ?? 0)) await this.wallet.refresh(st.month, false, now);
+      const headroom = included + (st.free ?? 0) + room() - st.cost - ahead;
       this.headroom = { month: st.month, usd: headroom };
       const before = this.storageFull(now);
       const full = headroom < 0;
@@ -2983,6 +2989,8 @@ export class CompanyApps {
       // (someone else in the team pays: their limit and what their wallet granted are theirs)
       ...(s.othersPay ? {} : { budget: usd(s.cap) }),
       included: usd(s.included),
+      // (under a plan that ended this month, or before who pays changed)
+      ...(s.free ? { notCharged: usd(s.free) } : {}),
       ...(s.wallet ? { wallet: { used: usd(s.wallet.used), ...(s.othersPay ? {} : { cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) }) } } : {}),
       ...(s.othersPay ? {} : { used: `${Math.round(s.ratio * 100)}%` }),
       reached: s.reached,
@@ -3154,11 +3162,23 @@ export class CompanyApps {
   }
 
   private modeFact: AccountFact = { at: 0, known: false, busy: null };
-  /** Pricing v3 without a subscription (allowanceMode). */
+  /** Pricing v3 without a subscription (allowanceMode), and whether one runs:
+   *  one answer, kept as one ("plan": it runs). */
   private refreshAllowanceMode(): Promise<void> {
     const read = this.o.allowanceMode;
     if (!read) return Promise.resolve();
-    return this.refreshFact(this.modeFact, "allowance", async () => ((await read()) ? "1" : "0"), (v) => (this.usage.allowanceMode = v === "1"));
+    return this.refreshFact(
+      this.modeFact,
+      "allowance",
+      async () => {
+        const r = await read();
+        return r.subscribed ? "plan" : r.allowance ? "1" : "0";
+      },
+      (v) => {
+        this.usage.allowanceMode = v === "1";
+        this.usage.subscribed = v === "plan";
+      }
+    );
   }
 
   /** One fact about the owner's account, read from D1 at most every
@@ -3203,8 +3223,8 @@ export class CompanyApps {
   private async drawAllowanceFor(st: UsageStatus, month: string, now: number): Promise<boolean> {
     const db = this.o.env.DB as D1Database | undefined;
     if (!db || this.usage.allowanceEmpty(month)) return false;
-    // (what nobody is charged for since the payer changed asks no allowance)
-    const covered = st.included + this.wallet.skipUsd(month);
+    // (what nobody is charged for asks no allowance)
+    const covered = st.included + (st.free ?? 0);
     if (!(st.cost > 0) || st.cost < covered - ALLOWANCE.lowWater / 1e6) return false;
     try {
       const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - covered) * 1e6) + ALLOWANCE.chunk);
@@ -8919,7 +8939,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (needs the founder's saved card with a monthly top-up or auto-recharge: without one, whoami autoCharge says how; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: always, its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) and limits.cpu_ms (CPU time per request: 1,000 ms by default, up to 5,000 for paying companies; memory stays 128 MB) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
-        "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
+        "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address, only to people who signed up, bought or wrote: never cold email. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key of the founder's) and the openai, @anthropic-ai/sdk and ai-sdk libraries with streaming and tools (env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
         "The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +

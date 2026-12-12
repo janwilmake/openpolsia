@@ -7,6 +7,8 @@ import { FREE_ALLOWANCE_USD } from "./pricing";
 import { usageAppLabel, usd, type UsageStatus } from "./usage";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+/** Used under a plan that ended this month (or before who pays changed) */
+const notCharged = (s: UsageStatus) => (s.free && s.free >= 0.005 ? ` ${usd(s.free)} of it isn't charged.` : "");
 const PAUSED_PAGE = 'visitors see a "paused for this month" page';
 
 /** The same when someone in the team pays (payer-of.ts): the payer's email,
@@ -14,7 +16,7 @@ const PAUSED_PAGE = 'visitors see a "paused for this month" page';
  *  what the company used, nothing of the payer's wallet. */
 export function payerAlertText(kind: "warn" | "reached", s: UsageStatus, o: { company: string; payer: string; limitUsd: number; page: string }): { payer: { title: string; line: string; next: string }; owner: { title: string; line: string; next: string } } {
   const top = s.apps[0] ? ` Most of it: ${usageAppLabel(s.apps[0].app)} (${usd(s.apps[0].usd)}).` : "";
-  const cost = `${o.company}'s apps cost ${usd(s.cost)} so far this month${s.allowance ? "" : `, ${usd(s.included)} of it included`}.${top}`;
+  const cost = `${o.company}'s apps cost ${usd(s.cost)} so far this month${s.allowance ? "" : `, ${usd(s.included)} of it included`}.${notCharged(s)}${top}`;
   const limit = `${usd(o.limitUsd)} a month`;
   const free = { title: `${o.company}: this month's free usage is used up`, line: cost };
   if (kind === "warn") {
@@ -86,7 +88,7 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
   }[s.stop || "included"];
   return {
     title: s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : s.stop === "unchecked" ? "Your apps are paused: a fault on our side" : "Your apps are paused: this month's budget is used",
-    line: `Your apps cost ${usd(s.cost)} this month. Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.`,
+    line: `Your apps cost ${usd(s.cost)} this month.${notCharged(s)} Used up: ${why}.${cloud}${top} They don't run until then: ${PAUSED_PAGE}, scheduled jobs wait. Your website's pages and files stay online.`,
     next
   };
 }

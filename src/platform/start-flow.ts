@@ -47,6 +47,7 @@ import { signInRedirect } from "./sign-in";
 import { withFirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { notEvalUser } from "./evals";
+import { whyOfMember } from "./invite-why";
 import { CLIENTS, type ClientGuide } from "./pages/clients";
 import { START_DRAFT, type StartStep, type StartUser } from "./start-hooks";
 import { DEFAULT_LANG, browserLang, chosenLang, isLang, landingLangOf, langOf, langSwitch, type Lang } from "./strings";
@@ -138,6 +139,9 @@ async function noteFlow(db: D1Database, userId: string, o: { method?: string; ai
     .run()
     .catch((e) => console.error("start flow not stored", String(e).slice(0, 120)));
 }
+
+/** start_flow.method of someone who came by an invite */
+export const INVITED = "invite";
 
 export const guideOf = (ref: string | null | undefined): ClientGuide | null => CLIENTS.find((c) => c.ref === ref) ?? null;
 
@@ -297,10 +301,12 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (carried && noCompany) {
     if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
     await saveOnboarding(env.DB, user.id, carried);
-    await noteFlow(env.DB, user.id, { method: carried.method, lang, brand });
+    // A line left in this browser from before they accepted an invite doesn't undo it
+    const joined = flow?.method === INVITED && flow.company_id ? ((await whyOfMember(env.DB, flow.company_id, user.id))?.joinedAt ?? 0) : 0;
+    await noteFlow(env.DB, user.id, { method: Date.parse(carried.at) < joined ? undefined : carried.method, lang, brand });
     const made = await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => void console.error("start draft failed", String(e).slice(0, 120)));
     // Theirs now: /start goes on with it
-    if (made) await noteFlow(env.DB, user.id, { companyId: made, lang, brand });
+    if (made) await noteFlow(env.DB, user.id, { method: carried.method, companyId: made, lang, brand });
     return see(step === "new" || step === "grow" ? START_PATH : p, drop);
   }
   // They have one already: this answer's is made now. A line left in this
@@ -348,6 +354,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (step === "new" || step === "grow") return ask(answer ?? cookie?.answer ?? null);
   if (!answered) return see(START_PATH, drop);
 
+  if (step !== "done") view.joined = await joinedName(env.DB, user.id, flow);
   const panel = async (s: StartStep) => (await START_DRAFT?.panel(env, user.id, { lang, brand, nonce, step: s }).catch(() => null)) ?? null;
   if (step === "ai") {
     const draft = await panel("ai");
@@ -367,7 +374,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const message = (await START_DRAFT?.firstMessage(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const plan = (await START_DRAFT?.plan?.(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const grow = (answer?.method ?? flow?.method) === "existing";
-  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html, company: noCompany || message ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
+  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html, company: message ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
 }
 
 /** The answer in a form of /start/new or /start/grow. */
@@ -454,15 +461,51 @@ async function ownCompanyNamed(db: D1Database, userId: string, text: string): Pr
 /** The last answer's company, while it is still theirs */
 async function companyOf(db: D1Database, userId: string, flow: StartFlow | null): Promise<StartCompany | null> {
   if (!flow?.company_id) return null;
+  const invited = flow.method === INVITED;
   const c = await db.prepare(`SELECT id, name, slug, created_at FROM "company" WHERE id = ? AND user_id = ?`).bind(flow.company_id, userId).first<{ id: string; name: string; slug: string; created_at: string }>();
+  if (!c) {
+    // One they joined, while they are in it, until they answer for their own
+    if (!invited) return null;
+    const t = await db
+      .prepare(`SELECT c.id, c.name, c.slug FROM "company" c JOIN company_member m ON m.company_id = c.id AND m.user_id = ?2 WHERE c.id = ?1`)
+      .bind(flow.company_id, userId)
+      .first<{ id: string; name: string; slug: string }>()
+      .catch(() => null);
+    return t && { ...t, made: false, how: "join", ...(await whyOfMember(db, t.id, userId).then((w) => ({ task: w?.task ?? null, by: w?.by ?? null }))) };
+  }
   // Grow: one they had, unless it was made just now
-  const grow = flow.method === "existing";
-  return c && { id: c.id, name: c.name, slug: c.slug, made: !grow || Date.now() - Date.parse(c.created_at) < CARRIED_MS, how: grow ? "grow" : flow.method === "surprise" ? "surprise" : "idea" };
+  // (or one they joined and own by now)
+  const grow = flow.method === "existing" || invited;
+  return { id: c.id, name: c.name, slug: c.slug, made: !grow || (!invited && Date.now() - Date.parse(c.created_at) < CARRIED_MS), how: grow ? "grow" : flow.method === "surprise" ? "surprise" : "idea" };
+}
+
+/** Someone joined a company by an invite (mcp-members.ts): the same steps
+ *  from here, which AI, connect it, then the first message for that
+ *  company. Where they go on: the last step when an AI is connected. */
+export async function startForMember(env: Env, request: Request, userId: string, companyId: string, brand: Brand): Promise<string> {
+  const lang = chosenLang(request) ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
+  await noteFlow(env.DB, userId, { method: INVITED, companyId, lang, brand });
+  return stepsFor(env.DB, userId);
+}
+
+const stepsFor = async (db: D1Database, userId: string) => ((await liveGrants(db, userId).catch(() => [])).length ? "/start/done" : "/start/ai");
+
+/** The same steps later, from the pay page of the company they were invited to */
+export async function memberSteps(db: D1Database, userId: string, companyId: string): Promise<string | null> {
+  const flow = await startFlowOf(db, userId);
+  return flow?.method === INVITED && flow.company_id === companyId ? stepsFor(db, userId) : null;
 }
 
 /** In someone else's company (members.ts) */
 async function inATeam(db: D1Database, userId: string): Promise<boolean> {
   return !!(await db.prepare(`SELECT 1 AS x FROM company_member WHERE user_id = ? LIMIT 1`).bind(userId).first().catch(() => null));
+}
+
+/** The company someone just joined, for the line above the choice of the AI */
+async function joinedName(db: D1Database, userId: string, flow: StartFlow | null): Promise<string | null> {
+  if (flow?.method !== INVITED) return null;
+  const c = await companyOf(db, userId, flow);
+  return c?.how === "join" ? c.name : null;
 }
 
 /** What the install page asks and says, for the signed-in user only. */
@@ -530,7 +573,7 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
   // New accounts: made within the hour before they reached /start
   for (const r of await all<{ day: string; lang: string }>(
     `SELECT substr(f.started_at, 1, 10) AS day, f.lang FROM start_flow f JOIN "user" u ON u.id = f.user_id
-      WHERE f.started_at >= ?1 AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
+      WHERE f.started_at >= ?1 AND COALESCE(f.method, '') <> '${INVITED}' AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
     since
   )) {
     add(r.day, "signedUp");

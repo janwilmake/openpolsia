@@ -80,6 +80,7 @@ import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
+import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
@@ -554,7 +555,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!stays) state.company = c;
       return answer({
         company: companyView(c),
-        ...(c.role !== "owner" ? { role: c.role, roleNote: ROLE_NOTE[c.role] } : {}),
+        ...(c.role !== "owner" ? { role: c.role, roleNote: ROLE_NOTE[c.role], ...(await invitedFor(db, c.id, userId)) } : {}),
         workingOn: state.sessionHash
           ? `From now on this session works on "${c.name}"; other chats keep their company.${forConnection ? ` Calls without company from chats on this connection without a session work on it too.` : ""}`
           : stays

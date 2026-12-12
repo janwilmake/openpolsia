@@ -160,7 +160,7 @@ await test("what Stripe needs: plain words, never a field name", () => {
   assert.equal(dueInWords([]), null);
   assert.equal(labelOf("individual.ssn_last_4"), "ID number");
   assert.equal(labelOf("person_1AbC.verification.document"), "a photo of your ID");
-  assert.equal(labelOf("company.tax_id"), "the company's details");
+  assert.equal(labelOf("company.tax_id"), "the tax or company registration number");
   assert.equal(labelOf("something.new"), "a few other details");
   assert.equal(dueInWords(["external_account"]), "Stripe still needs: a bank account for payouts.");
 });
