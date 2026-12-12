@@ -66,7 +66,7 @@ export function routinesButton(b: RoutinesButton, brand: Brand): string {
 }
 
 /** Where "Copied" is said, under the page's head (its own line, hidden until then) */
-export const ROUTINES_LINE = `<p class="notice" id="copied" role="status" hidden></p>`;
+export const ROUTINES_LINE = `<div class="notice copied" id="copied" role="status" hidden></div>`;
 
 export const ROUTINES_CSS = `
 .acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
