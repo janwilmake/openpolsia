@@ -444,7 +444,7 @@ await test("the AI's checkDomain doesn't ask for a record change either", async 
   zoneOf("bakery-one.com", [cname("www.bakery-one.com")]);
   connected("www.bakery-one.com", { cf: ["active", "pending_validation"] });
   const out = JSON.stringify(await checkDomainForAi(env.DB, "c1", "site", "production", env));
-  assert.match(out, /The record for www\.bakery-one\.com is right/);
+  assert.match(out, /The record of www\.bakery-one\.com is in place.*Nothing to do/);
   assert.doesNotMatch(out, /orange/);
   assert.doesNotMatch(JSON.stringify(await checkDomainForAi(env.DB, "c1")), /orange/);
 });

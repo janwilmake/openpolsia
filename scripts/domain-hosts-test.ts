@@ -411,6 +411,54 @@ await test("setupDomain: www.x next to an app's x (the bare domain's own row sta
   assert.deepEqual(aliases(), [{ hostname: "alias-co.com", primary_hostname: "www.alias-co.com" }]);
 });
 
+await test("setupDomain env preview: exactly the subdomain typed shows the preview, and nothing else is set up; the bare domain, www and an address of a live version are refused; another company's hostname too; the old preview: true stays", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const rows = () => q(db, `SELECT hostname, company_id, app_name, env FROM custom_domain ORDER BY hostname`).map((r) => `${r.hostname} ${r.company_id} ${r.app_name} ${r.env}`);
+  const defaults = { www: true, bare: true, preview: false, wildcard: false, email: false };
+  const r: any = await setupDomain(env, "c1", "site", "https://Test.Alias-Co.com/", defaults, { env: "preview" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual([r.zone, r.errors, r.dns], ["alias-co.com", [], []]);
+  assert.deepEqual(rows(), ["test.alias-co.com c1 site preview"], "only that address");
+  // Everything ticked: still only the preview
+  assert.equal((await setupDomain(env, "c1", "shop", "a.b.alias-co.com", { www: true, bare: true, preview: true, wildcard: true, email: true }, { env: "preview" })).ok, true);
+  for (const t of ["domain_alias", "domain_wildcard", "mail_domain"]) assert.equal(q(db, `SELECT * FROM ${t}`).length, 0, t);
+  assert.deepEqual(rows(), ["a.b.alias-co.com c1 shop preview", "test.alias-co.com c1 site preview"]);
+  // Again: the same, no second one
+  assert.equal((await setupDomain(env, "c1", "site", "test.alias-co.com", defaults, { env: "preview" })).ok, true);
+  assert.equal(rows().length, 2);
+  for (const h of ["alias-co.com", "www.alias-co.com", "nodns.co.uk", "www.nodns.co.uk"]) {
+    const no: any = await setupDomain(env, "c1", "site", h, defaults, { env: "preview" });
+    assert.equal(no.ok, false, h);
+    assert.match(no.error, /Give a subdomain for the preview, e\.g\. test\.(alias-co\.com|nodns\.co\.uk)\./);
+  }
+  // An address of a live version isn't moved to a preview
+  assert.equal((await connect(env, "c1", "shop.alias-co.com", { app: "shop", env: "production" })).ok, true);
+  for (const app of ["shop", "site"]) {
+    const live: any = await setupDomain(env, "c1", app, "shop.alias-co.com", defaults, { env: "preview" });
+    assert.equal(live.ok, false);
+    assert.match(live.error, /shop\.alias-co\.com serves the live version of the app shop.*removeDomain shop\.alias-co\.com/);
+  }
+  // Another company's
+  assert.equal((await connect(env, "c2", "their.side-co.com", { app: "site", env: "production" })).ok, true);
+  const taken: any = await setupDomain(env, "c1", "site", "their.side-co.com", defaults, { env: "preview" });
+  assert.equal(taken.ok, false);
+  assert.match(taken.error, /already connected to another company/);
+  assert.ok(rows().includes("their.side-co.com c2 site production"));
+  // The daily limit: as before, an error of its own
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'domain_connect:c1', 1000000) ON CONFLICT(day, kind) DO UPDATE SET n = 1000000`).run(new Date().toISOString().slice(0, 10));
+  assert.match(((await setupDomain(env, "c1", "site", "test2.alias-co.com", defaults, { env: "preview" })) as any).limited, /times today/);
+  // preview: true without env: the names we pick, next to the live address
+  assert.equal((await setupDomain(env, "c3", "site", "twin-co.com", { www: true, bare: true, preview: true })).ok, true);
+  assert.equal((await setupDomain(env, "c3", "shop", "shop.twin-co.com", { www: true, bare: true, preview: true })).ok, true);
+  assert.deepEqual(rows().filter((x) => / c3 /.test(x)), [
+    "preview-shop.twin-co.com c3 shop preview",
+    "preview.twin-co.com c3 site preview",
+    "shop.twin-co.com c3 shop production",
+    "www.twin-co.com c3 site production"
+  ]);
+});
+
 // The move tool's half in the company DOs: only what the domain kind asks
 const LIVE = { production: true, preview: true, off: false };
 const moveDOs = (apps: Record<string, Record<string, typeof LIVE>>) =>

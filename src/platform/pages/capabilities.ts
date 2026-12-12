@@ -211,6 +211,7 @@ export const CAPABILITIES: Capability[] = [
       ["Connect it", "Connect with Cloudflare does it for you; elsewhere you get one short table of records, www and the bare domain together.", ["domainSteps", "setupDomain"]],
       ["Check it", "What DNS shows now and exactly what to change, in plain words.", ["checkDomain"]],
       ["Apps on subdomains", "shop.yourdomain.com for an app, with no step for you once * is set up.", ["assignDomain"]],
+      ["Preview on a subdomain", "test.yourdomain.com shows the version that isn't live yet.", ["setupDomain"]],
       ["Email from it", "Send and receive on the same domain.", ["setupMailDomain"]]
     ],
     asks: [
