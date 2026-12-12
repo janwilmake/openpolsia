@@ -11,7 +11,7 @@
 // Signs in as wrangler does (wrangler login), or with CLOUDFLARE_API_TOKEN
 // (Account Analytics: Read). Reads only.
 import { execFileSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { basename } from "node:path";
 
 const DATASET = "openpolsia_app_visits";
 const ACCOUNT = process.env.CLOUDFLARE_ACCOUNT_ID || "080fd9e0587416d2fa30ed1f527e2323";
@@ -70,4 +70,5 @@ async function main() {
   await show("release", { release: "blob9" }, (r) => r.release.slice(0, 8) || "unknown", (a, b) => (a.since < b.since ? 1 : -1));
   await show("app", { company: "index1", app: "blob1", env: "blob2" }, (r) => `${r.company.slice(0, 8)} ${r.app}${r.env === "preview" ? " (preview)" : ""}`);
 }
-if (import.meta.url === pathToFileURL(process.argv[1] || "").href) await main();
+// (not when a check imports it: that one is a bundle of another name)
+if (basename(process.argv[1] || "") === "speed.mjs") await main();
