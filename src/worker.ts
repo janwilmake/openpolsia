@@ -38,6 +38,7 @@ import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-rou
 import { checkRenewalPrices, domainSalesTick, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
+import { REACH_PATH, reachAnswer } from "./capabilities/domains/domain-reach";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
 import { catchallTarget, catchallTick } from "./capabilities/domains/domain-catchall";
 import { dnsMoveTick } from "./capabilities/domains/domain-dns-move";
@@ -75,6 +76,7 @@ import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/
 import { pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
+import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
@@ -115,10 +117,12 @@ import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
-import { landingHTML } from "./platform/pages/landing";
+import { landingServer } from "./platform/pages/landing";
+import { landingLangOf, langOf, langSwitch } from "./platform/strings";
+import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
-/** The landing page with its shared parts (pages/landing.ts), once */
-const LANDING_HTML = landingHTML(mcpPageHTML);
+/** The landing page with its shared parts, per language (pages/landing.ts) */
+const landingPage = landingServer(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
@@ -178,14 +182,15 @@ export type { Env } from "./platform/types";
  * and the Delete button of an account's deletion link (/account/,
  * account-routes.ts); and the menu's Sign out (/sign-out, account-nav.ts);
  * and the sign-in page's buttons and email form and its emailed link's
- * button (/sign-in, /sign-in/link, sign-in.ts);
+ * button (/sign-in, /sign-in/link, sign-in.ts); and the start flow's
+ * forms (/start, start-flow.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -571,6 +576,12 @@ const worker = {
       return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300" } });
     }
 
+    // --- "Does this hostname reach us?" (domain-reach.ts), before any redirect ---
+    if (url.pathname.startsWith(REACH_PATH)) {
+      const answer = await reachAnswer(request, env, hostname);
+      if (answer) return answer;
+    }
+
     // --- Company websites and apps (subdomain, app hosts, custom domains):
     // static apps and worker apps without a database are answered here,
     // apps with a database by the company DO (app-edge.ts) ---
@@ -654,6 +665,11 @@ const worker = {
     // link's page (sign-in.ts; its POSTs same-origin only, above) ---
     const signInRes = await handleSignIn(request, env, ctx, url, auth);
     if (signInRes) return signInRes;
+
+    // --- "Get started": what to do, sign in, which AI, connected
+    // (start-flow.ts; its POSTs same-origin only, above) ---
+    const startRes = await handleStart(request, env, ctx, url, auth);
+    if (startRes) return startRes;
 
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)
@@ -948,7 +964,14 @@ const worker = {
             : null;
         return html(companyPageHTML({ ...page, company, secrets }));
       }
-      return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id, page.brand.siteDomain) }));
+      const [companies, clients] = await Promise.all([
+        accountOverview(env.DB, session.user.id, page.brand.siteDomain),
+        connectedClients(env.DB, session.user.id).catch((e) => {
+          console.error("connected clients not read", String(e).slice(0, 120));
+          return null;
+        })
+      ]);
+      return html(dashboardHTML({ ...page, companies, ...(clients ? { routines: { clients, lang: langOf(request), phone: isPhone(request) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same
@@ -956,7 +979,9 @@ const worker = {
     // nobody out ---
     if (url.pathname === SIGN_OUT_PATH) {
       if (request.method !== "POST") return Response.redirect(url.origin + "/dashboard", 302);
-      return signOutResponse(auth, request, url.origin + "/");
+      const out = await signOutResponse(auth, request, url.origin + "/");
+      for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);
+      return out;
     }
 
     // --- The account page (pages/account-pages.ts): Export my data and
@@ -1008,10 +1033,18 @@ const worker = {
       }));
     }
 
-    // --- Static pages ("/" is the page that says how to add OpenPolsia to
-    // Claude, also at /mcp for browsers: mcp.ts) ---
+    // --- Static pages ("/" is the landing page, also at /mcp for browsers:
+    // mcp.ts) ---
+    // The landing page: English at /, each language at its own address
+    // (strings/index.ts). A first visit remembers where it came from.
+    if (landingLangOf(url.pathname)) {
+      const lang = landingLang(request, url);
+      const switched = langSwitch(request, url);
+      if (switched) return switched;
+      countLanding(request, env, ctx, url, lang);
+      return withFirstTouch(request, url, landingPage(request, url, lang));
+    }
     const staticPages: Record<string, string> = {
-      "/": LANDING_HTML,
       // From a scheduled version's date, its text (terms-versions.ts)
       "/terms": legalPageAt("terms"),
       "/privacy": legalPageAt("privacy"),

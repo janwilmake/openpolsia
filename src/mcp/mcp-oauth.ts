@@ -946,14 +946,14 @@ const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
   hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
 
 /** The consent page. A user with no company yet also gets "Your first
- *  company" (onboarding.ts) in the same form: what they typed (after an
- *  error), else their stored choice. */
+ *  company" (onboarding.ts) in the same form, with what they typed (after
+ *  an error); not when they already said it (/start, or an earlier
+ *  connection): the stored choice stays as it is. */
 async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200, typed?: OnboardingInput): Promise<Response> {
   const ts = String(Date.now());
   let onboarding: OnboardingInput | null | undefined;
   if (await hasNoCompany(env.DB, userId)) {
-    const stored = typed ? null : await pendingOnboarding(env.DB, userId);
-    onboarding = typed ?? (stored ? { method: stored.method, text: stored.text ?? stored.link ?? "" } : null);
+    onboarding = typed ?? ((await pendingOnboarding(env.DB, userId)) ? undefined : null);
   }
   const back = new URL(r.redirect_uri);
   const web = back.protocol === "https:" && !isLoopback(back.hostname);

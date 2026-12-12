@@ -387,7 +387,7 @@ export async function saveFromCloudflare(env: Env, row: CustomDomainRow, h: CfCu
 export async function renewalFallback(env: Env, row: ReachRow & Pick<CustomDomainRow, "active_at" | "move">, h: CfCustomHostname): Promise<CfCustomHostname | null> {
   if (!row.active_at || row.move === MOVE_WAITING || h.ssl?.method !== "txt") return null;
   if (h.ssl?.status !== "pending_validation") return null;
-  if (!(await reachesUsNow(env, row))) return null;
+  if ((await reachesUsNow(env, row)) !== true) return null;
   const r = await patchCustomHostname(env, h.id, "http");
   if (!r.ok) return null;
   console.log("certificate renewal switched to http validation");
@@ -409,6 +409,7 @@ const movedAsked = new Map<string, number>();
 export async function movedBack(env: Env, row: ReachRow, h: CfCustomHostname): Promise<CfCustomHostname | null> {
   if (h.status !== "moved") return null;
   if (Date.now() - (movedAsked.get(row.hostname) || 0) < MOVED_RECHECK_MS) return null;
+  // "maybe" (behind Cloudflare's proxy): Cloudflare itself knows, so it is asked
   if (!(await reachesUsNow(env, row))) return null;
   movedAsked.set(row.hostname, Date.now());
   if (movedAsked.size > 2000) movedAsked.clear();
