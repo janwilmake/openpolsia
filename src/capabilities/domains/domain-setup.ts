@@ -77,7 +77,7 @@ import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
 import { createMailDomain, getMailDomain } from "../email/mail-domain";
 import { alertIfMovedLapse } from "./domain-dns-move";
-import { makeOwnRecord, ownDns, ownDnsStatus, ownDnsText, type OwnDns } from "./domain-own-dns";
+import { liveHere, makeOwnRecord, ownDns, ownDnsStatus, ownDnsText, type OwnDns } from "./domain-own-dns";
 import { catchallTarget } from "./domain-catchall";
 
 export const MAIN_APP = "site";
@@ -372,16 +372,18 @@ async function pointPreview(env: Env, row: DomainRow): Promise<OwnDns | null> {
   return makeOwnRecord(env, now);
 }
 
-/** An address that isn't live, in a zone that is the company's here: what is
- *  left to do, for the AI. null: its DNS is elsewhere. */
-export async function dnsHere(env: Env, row: DomainRow, s: DomainStatus): Promise<{ status: string; steps: string } | null> {
-  const d = await ownDns(env, row);
-  if (!d) return null;
-  const alias = await getAlias(env.DB, row.hostname);
-  const bare = alias && !isLive(alias) ? await ownDns(env, { hostname: alias.hostname, company_id: row.company_id }) : null;
-  const names = [row.hostname, ...(alias ? [alias.hostname] : [])].map(txtName);
-  const proof = s.guide.table.filter((r) => r.type === "TXT" && !!r.fqdn && names.includes(r.fqdn)).map((r) => ({ fqdn: r.fqdn!, value: r.value }));
-  return { status: ownDnsStatus(d), steps: ownDnsText(d, row, { bare, proof, move: s.move }) };
+/** A preview's address that isn't live, in a zone that is the company's
+ *  here: what is left to do, for the AI. null: its DNS is elsewhere, or it
+ *  is a live version's (liveHereNote). */
+export async function previewHere(env: Env, row: DomainRow): Promise<{ status: string; steps: string } | null> {
+  const d = envOf(row) === "preview" ? await ownDns(env, row) : null;
+  return d && { status: ownDnsStatus(d), steps: ownDnsText(d, row) };
+}
+
+/** The line on top of a live version's steps when its DNS is here, else "". */
+export async function liveHereNote(env: Env, row: DomainRow): Promise<string> {
+  const d = envOf(row) === "production" ? await ownDns(env, row) : null;
+  return d && d.state !== "failed" ? liveHere(d.zone) : "";
 }
 
 /** The preview address next to a subdomain address: shop.example.com gets
@@ -1099,8 +1101,8 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     };
   }
   // Its DNS is here (bought or moved here): no step at a provider
-  const here = !s.live && platform ? await dnsHere(platform, r, s) : null;
-  if (here) {
+  const preview = !s.live && platform ? await previewHere(platform, r) : null;
+  if (preview) {
     return {
       connected: true,
       app: s.app,
@@ -1108,13 +1110,14 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       hostname: s.hostname,
       dnsHere: true,
       stage: s.stage,
-      status: here.status,
-      summary: here.steps,
+      status: preview.status,
+      summary: preview.steps,
       ...(otherAddresses ? { otherAddresses } : {}),
       subdomains,
       note: "The domain's DNS is here: never send the founder to a provider for it.",
     };
   }
+  const here = !s.live && platform ? await liveHereNote(platform, r) : "";
   return {
     connected: true,
     app: s.app,
@@ -1126,11 +1129,13 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     summary: s.live ? liveLine : diagnosis.summary,
     diagnosis: s.live ? undefined : diagnosisText(diagnosis),
     bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text } : undefined,
-    steps: s.live ? undefined : guideText(s.guide),
+    steps: s.live ? undefined : here + guideText(s.guide),
     releaseAt: s.releaseAt || undefined,
     ...(otherAddresses ? { otherAddresses } : {}),
     subdomains,
-    note: "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
+    note: here
+      ? "Explain in plain words. The domain's DNS is here: the records go in with the domains tool, never at a provider; domainSteps gives the same steps."
+      : "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
   };
 }
 

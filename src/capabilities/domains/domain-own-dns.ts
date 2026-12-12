@@ -8,9 +8,9 @@
 // (a CNAME next to them would take their answers).
 //
 // A live version's address: never made by us, as adding or changing it can
-// take a working site down for minutes (its certificate comes first,
-// domain-move.ts). ownDnsText names the domains tool's calls instead, in
-// the right order.
+// take a working site down for minutes. Its steps stay the usual ones
+// (domain-guide.ts, domain-move.ts) with LIVE_HERE on top: the records go
+// in with the domains tool.
 //
 // Read only for the company that owns the zone, while the zone is in use
 // (active: its nameservers are ours) and still in the account.
@@ -20,11 +20,8 @@ import type { Env } from "../../platform/types";
 import { edgeAccount, edgeCall, edgeZone, getCatchall, zoneOwner, type DnsRec } from "./domain-catchall";
 import { CNAME_TARGET } from "./domain-guide";
 import type { CustomDomainRow } from "./domains";
-import type { MoveView } from "./domain-move";
 
 const clean = (s: unknown) => String(s ?? "").trim().toLowerCase().replace(/\.$/, "");
-/** An address that isn't live this long after it was connected isn't "usually minutes" anymore */
-const SETTLE_MS = 48 * 3600_000;
 
 /** The record of a hostname in our zone of its domain.
  *  made: just now; there: it was already; catchall: none of its own, its
@@ -98,49 +95,20 @@ export async function makeOwnRecord(env: Env, row: Row): Promise<OwnDns | null> 
 export const addRecordCall = (zone: string, type: string, name: string, content: string) =>
   `domains {action: "addRecord", domain: "${zone}", type: "${type}", name: "${name}", content: "${content}"}`;
 
-/** Point a name to us: add its record, or change what is there. */
-function pointCall(d: OwnDns): string {
-  if (d.state !== "taken") return addRecordCall(d.zone, "CNAME", d.hostname, CNAME_TARGET);
-  const more = (d.at || []).length > 1 ? " (delete the other records at that name first: deleteRecord)" : "";
-  return `domains {action: "dns", domain: "${d.zone}"} gives the id of the record at ${d.hostname}, then domains {action: "updateRecord", domain: "${d.zone}", id, type: "CNAME", content: "${CNAME_TARGET}"}${more}`;
-}
+/** On top of a live version's steps when the DNS is here: where its records go in. */
+export const liveHere = (zone: string) =>
+  `${zone}'s DNS is here, not at a provider: put the records below in with the domains tool (the owner's): action "dns" lists them with their ids, addRecord adds one, updateRecord changes one. Change only the A, AAAA or CNAME record at a name; leave MX and TXT records alone (email). After each change run domainSteps. What the steps say about signing in somewhere doesn't apply.\n\n`;
 
-/** What is left to do for an address whose DNS is here, for the AI. `bare`:
- *  its bare domain, when that isn't live; `proof`: our ownership records, while needed; `move`: it
- *  still serves a site elsewhere (domain-move.ts). */
-export function ownDnsText(
-  d: OwnDns,
-  row: Pick<CustomDomainRow, "cf_id" | "verified_at" | "verification" | "created_at">,
-  more: { bare?: OwnDns | null; proof?: { fqdn: string; value: string }[]; move?: MoveView | null } = {}
-): string {
-  const here = `${d.zone}'s DNS is here, so no provider is needed (the domains tool is the owner's).`;
-  const { bare, move, proof = [] } = more;
-  if (d.state === "failed") return `We couldn't read or make the record of ${d.hostname}${d.why ? ` (${d.why})` : ""}. Run domainSteps again in a minute. ${here}`;
-  // Before its Cloudflare hostname exists a record would only show an error
-  if (!row.verified_at && proof.length) return `${d.hostname} was connected to another company before: first prove it's yours. Run ${proof.map((r) => addRecordCall(d.zone, "TXT", r.fqdn, r.value)).join(" and ")}, then domainSteps. ${here}`;
-  if (!row.cf_id) return `${d.hostname} isn't set up at Cloudflare yet${lastError(row)}. Run domainSteps again in a few minutes; add no record before that.`;
-  // What still points elsewhere (nothing: the move is as good as done)
-  const points = (move?.changes || []).map((c) => [d, bare].find((x) => x && x.hostname === c.fqdn)).filter((x): x is OwnDns => !!x && (x.state === "taken" || x.state === "missing"));
-  if (move && points.length && d.state !== "catchall") {
-    const first = move.records.filter((r) => r.seen !== true && r.fqdn).map((r) => addRecordCall(d.zone, r.type, r.fqdn!, r.value.replace(/\.$/, "")));
-    return [
-      `${d.hostname} still shows another site. Move it without downtime, with the founder's yes. ${here}`,
-      move.step === "records"
-        ? `1. ${first.length ? `Run ${first.join(" and ")}.` : move.records.length ? "The certificate's records are in place." : "Cloudflare is preparing the certificate's records: domainSteps shows them in a minute."} Then wait until domainSteps says the certificate is ready.`
-        : "1. The certificate is ready.",
-      `2. ${move.step === "records" ? "Only then switch" : "Switch now"}: ${points.map(pointCall).join("; ")}.`
-    ].join("\n");
-  }
-  const bareLine = bare && bare.state === "missing" ? ` The bare domain ${bare.hostname} (it goes on to ${d.hostname}) needs one too: ${pointCall(bare)}.` : bare && bare.state === "taken" ? ` The bare domain ${bare.hostname} points elsewhere (${(bare.at || []).join(", ")}); with the founder's yes: ${pointCall(bare)}.` : "";
+/** What is left to do for a preview's address whose DNS is here, for the AI. */
+export function ownDnsText(d: OwnDns, row: Pick<CustomDomainRow, "cf_id" | "verification">): string {
+  const again = `setupDomain {domain: "${d.hostname}", env: "preview"}, with its app,`;
+  if (d.state === "failed") return `We couldn't read or make the record of ${d.hostname}${d.why ? ` (${d.why})` : ""}. Run ${again} again in a minute.`;
+  if (d.state === "taken") return `${d.hostname} has other DNS records (${(d.at || []).join(", ")}), so we left it alone. Use another subdomain. Or, when the founder no longer needs what runs there, remove those records (domains, deleteRecord) and run ${again} again.`;
+  if (!row.cf_id) return `${d.hostname} isn't set up at Cloudflare yet${lastError(row)}. Run ${again} again in a few minutes.`;
   if (d.state === "catchall") return `${d.hostname} works through the catch-all *.${d.zone}. Nothing to do.`;
-  if (d.state === "made" || d.state === "there") {
-    const how = `The record of ${d.hostname} is in place. ${d.zone}'s DNS is here.`;
-    const late = Date.now() - Date.parse(row.created_at) > SETTLE_MS;
-    const error = lastError(row);
-    return `${how} ${late ? `It still isn't live after ${SETTLE_MS / 3600_000} hours${error}: that's on our side, email support@firmkit.cc with the address.` : `Its certificate is being made, usually within minutes${error ? `; Cloudflare says${error}` : ""}.${bareLine ? "" : " Nothing to do."}`}${bareLine}`;
-  }
-  if (d.state === "taken") return `${d.hostname} has other DNS records: ${(d.at || []).join(", ")}. ${here} Only when the founder no longer needs what they do: ${pointCall(d)}. Or use another subdomain.${bareLine}`;
-  return `${d.hostname} needs one record: ${pointCall(d)}.${bareLine} ${here}`;
+  if (d.state === "missing") return `${d.hostname} has no record yet. Run ${again} again: it makes the record.`;
+  const error = lastError(row);
+  return `The record of ${d.hostname} is in place (${d.zone}'s DNS is here). Its certificate is being made, usually within minutes. Nothing to do.${error ? ` Cloudflare's last word${error}: if it stays like this, email support@firmkit.cc.` : ""}`;
 }
 
 function lastError(row: Pick<CustomDomainRow, "verification">): string {

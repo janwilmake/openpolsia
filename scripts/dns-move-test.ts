@@ -665,7 +665,7 @@ await test("setupDomain env preview in a zone that is here makes that one record
   await dnsMoveTick(env);
   const steps = await acme.domainSteps.execute({ domain: "early.example.com", share: false });
   assert.equal(steps.addresses[0].dnsHere, true);
-  assert.match(steps.addresses[0].steps, /needs one record: domains \{action: "addRecord", domain: "example\.com", type: "CNAME", name: "early\.example\.com", content: "fallback\.openpolsia\.com"\}/);
+  assert.match(steps.addresses[0].steps, /early\.example\.com has no record yet\. Run setupDomain \{domain: "early\.example\.com", env: "preview"\}/);
   assert.doesNotMatch(steps.note, /provider; you can't/);
   assert.ok(!recs("example.com").some((r) => / early\.example\.com /.test(r)));
   // Another company had the name before: the zone here is the proof
@@ -693,7 +693,7 @@ await test("a preview never takes a name with other records (also MX, TXT), and 
   rec("MX", "mail.bought.com", "mxa.mailgun.org", { priority: 10 });
   rec("TXT", "mail.bought.com", "v=spf1 -all");
   const mail = await t.setupDomain.execute({ ...setupArgs, domain: "mail.bought.com", env: "preview" });
-  assert.match(mail.addresses[0].steps, /mail\.bought\.com has other DNS records: MX mxa\.mailgun\.org, TXT v=spf1 -all/);
+  assert.match(mail.addresses[0].steps, /mail\.bought\.com has other DNS records \(MX mxa\.mailgun\.org, TXT v=spf1 -all\), so we left it alone/);
   assert.equal(recs("bought.com").length, 2);
   rec("A", "*.bought.com", "192.0.2.50");
   a("old.bought.com", "192.0.2.50");
@@ -726,30 +726,36 @@ await test("Cloudflare refuses the hostname: no record is made, so nobody else c
   try {
     const out = await t.setupDomain.execute({ ...setupArgs, domain: "test.bought.com", env: "preview" });
     assert.deepEqual(recs("bought.com"), []);
-    assert.match(out.addresses[0].steps, /isn't set up at Cloudflare yet \(.*internal.*\).*add no record before that/);
+    assert.match(out.addresses[0].steps, /isn't set up at Cloudflare yet \(.*internal.*\).*again in a few minutes/);
   } finally {
     saasDown = false;
   }
 });
 
-await test("a live version in a zone that is here: we make no record; a site elsewhere moves in two steps, with the domains tool's calls; a name without records: the one call, its bare domain too", async () => {
-  const { t } = boughtHereDb();
+await test("a live version in a zone that is here: we make no record; the usual steps (proof, move, bare domain), with where the records go in on top; MX and TXT stay", async () => {
+  const { db, t } = boughtHereDb();
+  // The bare domain was another company's before: its proof is in the steps
+  db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('bought.com', 'c1', ?)`).run(new Date().toISOString());
+  const free = await t.setupDomain.execute({ ...setupArgs, domain: "bought.com" });
+  assert.deepEqual(recs("bought.com"), []);
+  const w = free.addresses.find((x: any) => x.hostname === "www.bought.com");
+  assert.equal(w.dnsHere, true);
+  assert.equal(w.connectWithCloudflare, undefined);
+  assert.match(w.steps, /^bought\.com's DNS is here, not at a provider: put the records below in with the domains tool[\s\S]*leave MX and TXT records alone/);
+  assert.match(w.steps, /TXT \| [^\n]*_openpolsia[^\n]*/, "the bare domain's proof");
+  assert.doesNotMatch(free.note, /at the domain's provider/);
+  // A site elsewhere: the two steps of a move
+  const m = boughtHereDb();
   rec("A", "www.bought.com", "192.0.2.50");
   a("www.bought.com", "192.0.2.50");
-  const out = await t.setupDomain.execute({ ...setupArgs, bare: false, domain: "www.bought.com" });
+  const out = await m.t.setupDomain.execute({ ...setupArgs, bare: false, domain: "www.bought.com" });
   assert.deepEqual(recs("bought.com"), ["A www.bought.com 192.0.2.50"]);
-  const s = out.addresses.find((x: any) => x.hostname === "www.bought.com").steps;
-  assert.match(s, /Move it without downtime[\s\S]*\n1\. [\s\S]*certificate[\s\S]*\n2\. Only then switch: .*updateRecord.*fallback\.openpolsia\.com/);
-  assert.doesNotMatch(s, /deleteRecord|setupDomain/);
-  const n = boughtHereDb();
-  const free = await n.t.setupDomain.execute({ ...setupArgs, domain: "bought.com" });
-  assert.deepEqual(recs("bought.com"), []);
-  const w = free.addresses.find((x: any) => x.hostname === "www.bought.com").steps;
-  assert.match(w, /www\.bought\.com needs one record: .*name: "www\.bought\.com"/);
-  assert.match(w, /The bare domain bought\.com .*name: "bought\.com"/);
-  // "*": the calls, not a provider
-  const star = await n.t.setupDomain.execute({ ...setupArgs, www: false, bare: false, wildcard: true, domain: "bought.com" });
+  assert.match(out.addresses.find((x: any) => x.hostname === "www.bought.com").steps, /domains tool[\s\S]*Move www\.bought\.com without downtime/);
+  // "*" alone: the calls, not a provider
+  const s = boughtHereDb();
+  const star = await s.t.setupDomain.execute({ ...setupArgs, www: false, bare: false, wildcard: true, domain: "bought.com" });
   assert.match(star.wildcard[0].records.join(" "), /domains \{action: "addRecord", domain: "bought\.com"/);
+  assert.doesNotMatch(star.note, /you can't/);
 });
 
 await test("a live version under the catch-all of its domain: no record is made, also the second time", async () => {
@@ -761,7 +767,6 @@ await test("a live version under the catch-all of its domain: no record is made,
   for (const k of [1, 2]) {
     const out = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "shop.bought.com" });
     assert.deepEqual(recs("bought.com"), before, `call ${k}`);
-    assert.match(out.addresses.find((x: any) => x.hostname === "shop.bought.com").steps, /works through the catch-all \*\.bought\.com/);
   }
   const p = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "test.bought.com", env: "preview" });
   assert.match(p.notice, /went to the live version of site \(the catch-all/);
