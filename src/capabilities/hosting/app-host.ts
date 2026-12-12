@@ -87,7 +87,7 @@ import {
   type SandboxCode,
   type SandboxExports
 } from "./app-serve";
-import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS } from "./app-runtime";
+import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS, KV_CLASS, D1_CLASS } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
 import { codeId, nearCode, nearOn, type BuiltCode } from "./app-copies";
 import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
@@ -365,6 +365,8 @@ export class AppHost extends DurableObject<Env> {
    *  only while enough are free) */
   private leaseUntil = 0;
   private leasesFree: number | null = null;
+  /** The company DO's last answer about a place was no */
+  private leaseRefused = false;
   /** How long a refused alarm waits */
   private leaseRetryMs = 60_000;
   private leasing: Promise<string | null> | null = null;
@@ -958,17 +960,34 @@ export class AppHost extends DurableObject<Env> {
   /** A place among the company's busy objects (the company DO counts them,
    *  outside the sandbox): kept a few seconds and renewed while this object
    *  is used. The refusal's text, or null. When the company DO can't be
-   *  asked, the object goes on (the budget still counts it). */
+   *  asked, the object goes on (the budget still counts it).
+   *  Only who has to waits for the company DO (it can be far or busy): not
+   *  a renewal while the place is still held, and not an object the app's
+   *  config names (boundedObject). Those go on and ask meanwhile; after a
+   *  no, calls wait for its answer again until it is yes. An alarm without
+   *  a place always waits. */
   private lease(spec: HostSpec, alarm = false): Promise<string | null> {
-    if (Date.now() < this.leaseUntil - HOST_LIMITS.leaseRenewMs) return Promise.resolve(null);
+    const left = this.leaseUntil - Date.now();
+    if (left > HOST_LIMITS.leaseRenewMs) return Promise.resolve(null);
+    if (left > 0 || (!alarm && !this.leaseRefused && boundedObject(spec))) {
+      // (not as an alarm: a no here takes no turn)
+      this.waitUntil(this.askLease(spec, false));
+      return Promise.resolve(null);
+    }
+    return this.askLease(spec, alarm);
+  }
+  private askLease(spec: HostSpec, alarm: boolean): Promise<string | null> {
     if (!this.leasing) {
       this.leasing = this.control(spec.companyId)
         .appObjectLease(spec.app, spec.env, spec.cls, spec.name, alarm)
         .then((r) => {
           if ("error" in r) {
             this.leaseRetryMs = Math.max(60_000, Number(r.retryMs) || 0);
+            this.leaseRefused = true;
+            this.leaseUntil = 0;
             return r.error;
           }
+          this.leaseRefused = false;
           this.leaseUntil = Date.now() + r.ms;
           this.leasesFree = typeof r.free === "number" ? r.free : null;
           return null;
@@ -1049,6 +1068,15 @@ export class AppHost extends DurableObject<Env> {
       })()
     );
   }
+}
+
+/** An object there is one of per environment because the app's config names
+ *  it (a KV namespace, a D1 database) or its class is App: at most 41 per
+ *  environment. Other classes have as many objects as the app names, and
+ *  app code can name any of them, also of the KV and D1 classes. */
+function boundedObject(spec: HostSpec): boolean {
+  if (spec.cls === MAIN_CLASS) return spec.name === MAIN_OBJECT;
+  return (spec.cls === KV_CLASS || spec.cls === D1_CLASS) && !!spec.stores?.includes(spec.name);
 }
 
 /** The lines the wrapper sent with a call or an alarm, tagged. */
