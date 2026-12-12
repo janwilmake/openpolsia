@@ -1257,7 +1257,7 @@ await test("emails that don't go out are sent later, once", async () => {
 await test("someone new: invited to pay by the owner's AI, joins, adds a card, accepts; without dead ends", async () => {
   const w = await fresh();
   await w.card("olive", 50, "visa OWNERCARD");
-  const r = await w.tool("olive", "members", { action: "invite", email: "nora@new.example", billing: true, company: "acme" });
+  const r = await w.tool("olive", "members", { action: "invite", email: "nora@new.example", billing: true, company: "acme", why: "Look after the shop's site" });
   assert.equal(r.isError, false, r.text);
   const path = new URL(r.data.url).pathname;
   assert.match((await w.get("nora", path)).html, /You may pay for it: you decide that on the next page/);
@@ -1267,14 +1267,24 @@ await test("someone new: invited to pay by the owner's AI, joins, adds a card, a
   const page = await w.get("nora", join1.location);
   assert.match(page.html, /You're in Acme/);
   assert.match(page.html, /1\. Your card/);
+  // And the steps for their own AI aren't lost on the way
+  assert.match(page.html, /<a href="\/start\/ai">Work on Acme with your own AI<\/a>/);
   assert.match((await w.post("nora", "/pay/c1", { op: "card", amount: "10" })).location, /checkout\.stripe/);
   await w.card("nora", 10, "visa NORACARD");
   assert.equal((await w.accept("nora", "15")).location, "/pay/c1?done=on");
   assert.equal((await w.payer()).userId, "nora");
+  assert.match((await w.get("nora", "/pay/c1?done=on")).html, /<a href="\/start\/ai">/);
+  // A database hiccup while joining: the right and the way on stay
+  const h = await fresh();
+  const i = await h.tool("olive", "members", { action: "invite", email: "nora@new.example", billing: true, company: "acme", why: "" });
+  h.fail.when = /mcp_grant/;
+  const j2 = await h.post("nora", new URL(i.data.url).pathname, {}).finally(() => (h.fail.when = null));
+  assert.equal(j2.location, "/pay/c1?joined=1", j2.html.slice(0, 300));
+  assert.ok(h.rightOf("nora"));
   // An invite without it: in the team, no right
   const x = await fresh();
   assert.equal((await x.tool("olive", "members", { action: "invite", role: "owner", email: "nora@new.example", billing: true, company: "acme" })).isError, true);
-  const y = await x.tool("olive", "members", { action: "invite", email: "nora@new.example", company: "acme" });
+  const y = await x.tool("olive", "members", { action: "invite", email: "nora@new.example", company: "acme", why: "" });
   const j = await x.post("nora", new URL(y.data.url).pathname, {});
   assert.ok(!j.location.startsWith("/pay/"));
   assert.equal(x.rightOf("nora"), null);

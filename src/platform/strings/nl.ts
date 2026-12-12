@@ -83,6 +83,10 @@ export const nl: Strings = {
     open: "Open {ai}",
     claudeNote: "Werkt het niet? In de chat: *+*, *Connectors*, zet {brand} aan.",
     chatgptNote: "Typ eerst @ in de chat en kies {brand}.",
+    joined: "Je zit in {company}",
+    joinUse: "Gebruik {brand} voor het bedrijf {company}.",
+    joinLook: "Laat me zien wat het is, wat er live staat en waar ik kan beginnen.",
+    joinBy: "{by} schreef dit bericht. Lees het voordat je het verstuurt.",
     dashboard: "Dashboard"
   },
   signIn: {

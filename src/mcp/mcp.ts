@@ -256,6 +256,8 @@ const MASKED_ARGS: Record<string, string[]> = {
   // The company's details: a person's name, contact and address (company-identity.ts)
   // parent: the caller's own structure (company-tree.ts), not for the activity
   updateCompany: ["identity", "postalAddress", "parent"],
+  // Why someone is invited: about a person (invite-why.ts)
+  members: ["why", "task"],
   // Phone paperwork: the business's and its representative's details (phone-compliance.ts)
   phoneCompliance: ["fields"]
 };

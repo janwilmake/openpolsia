@@ -268,6 +268,8 @@ export function teamPageHTML(v: {
   lang?: string;
   title: string;
   line: string;
+  /** Someone's own words, under the line */
+  quote?: string;
   points?: string[];
   box?: string;
   button?: { label: string; action: string; intent?: string; fields?: Record<string, string>; also?: { label: string; intent: string } | { label: string; intent: string }[] };
@@ -279,6 +281,7 @@ export function teamPageHTML(v: {
     v.title,
     `<h1>${escapeHtml(v.title)}</h1>
 <p class="muted">${escapeHtml(v.line)}</p>
+${v.quote ? `<p style="margin:18px 0;padding:2px 0 2px 14px;border-left:3px solid #2f5d46;font-size:18px;overflow-wrap:anywhere">${escapeHtml(v.quote)}</p>` : ""}
 ${v.points?.length ? `<ul class="gone">${v.points.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>` : ""}
 ${v.box ? `<div class="box">${escapeHtml(v.box)}</div>` : ""}
 ${

@@ -12,6 +12,7 @@ import { brandOfHost } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
 import { recordAudit } from "../../platform/audit";
 import { signInRedirect } from "../../platform/sign-in";
+import { memberSteps } from "../../platform/start-flow";
 import { ownerGate } from "../../platform/pricing";
 import type { Env } from "../../platform/types";
 import { BILLING_PAGE_HEADERS, billingMessageHTML } from "./pages/billing";
@@ -173,6 +174,7 @@ export async function handlePayerPage(request: Request, env: Env, url: URL, auth
       waiting: !ready && url.searchParams.get("wallet") === "topped-up",
       months,
       joined: url.searchParams.get("joined") === "1",
+      steps: await memberSteps(db, user.id, companyId).catch(() => null),
       done: DONE[url.searchParams.get("done") || ""],
       problem: available < 0 && !mine ? `Your wallet is ${money(-usdOf(available))} below zero: add more than that first.` : PROBLEMS[url.searchParams.get("problem") || ""],
       graceDays: PAYER_GRACE_DAYS

@@ -134,7 +134,7 @@ export const START_BUILD: StartDraftHooks = {
       const took = (await noted(env.DB, CHOSE, userId)) && !(await noted(env.DB, MISSED, userId));
       // Their company of Jan's is there, or still being made (start-flow.ts notes its id after)
       const made = `SELECT 1 AS x FROM "company" c JOIN company_audit a ON a.company_id = c.id AND a.action = '${START}' WHERE c.user_id = ?1`;
-      const deleted = `SELECT 1 AS x FROM start_flow WHERE user_id = ?1 AND company_id IS NOT NULL AND NOT EXISTS (${made})`;
+      const deleted = `SELECT 1 AS x FROM start_flow WHERE user_id = ?1 AND company_id IS NOT NULL AND COALESCE(method, '') <> 'invite' AND NOT EXISTS (${made})`;
       if (took && !(await env.DB.prepare(deleted).bind(userId).first())) return null;
       only = took || !(await hasNoCompany(env.DB, userId)) || !(await isNew(env.DB, userId));
     }
