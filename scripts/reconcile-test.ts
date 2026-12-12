@@ -380,7 +380,7 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     assert.equal((out as any).status.cap, 100);
     assert.equal((out as any).status.capMax, 500);
     // The AI hears it, and that nobody changes it from the chat
-    assert.match(String((await c.apps.usageReport()).note), /The plan includes \$100 a month; above it the founder's prepaid wallet pays, up to \$50\.00 a month for this company \(the founder sets it\)\.$/);
+    assert.match(String((await c.apps.usageReport()).note), / \$100 a month is included; above it the founder's prepaid wallet pays, up to \$50\.00 a month for this company \(the founder sets it\)\.$/);
     // Never told by a run (no usage to reconcile): the raise holds as long
     // as D1 has a recent successful run, and lapses when it hasn't
     db.exec("DELETE FROM usage_reconcile_run WHERE id = 'new'");
@@ -394,7 +394,7 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     const s = await c.apps.usageStatus(true);
     assert.equal(s.cap, 10);
     assert.equal(s.capMax, 10);
-    assert.match(String((await c.apps.usageReport()).note), /The plan includes \$10\.00 a month; above it the founder's prepaid wallet pays.*Wallet spending is paused/);
+    assert.match(String((await c.apps.usageReport()).note), /\$10\.00 a month is included; above it the founder's prepaid wallet pays.*Wallet spending is paused/);
   } finally {
     c.cleanup();
   }
@@ -601,7 +601,11 @@ await test("run: no stop on Cloudflare's numbers while RECONCILE_ENFORCE is off;
     assert.ok(off.cloudCost! > 3);
     assert.deepEqual(t.told, []);
     assert.equal((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, undefined);
+    // appUsage says which of the two counts
+    const note = async () => String((await atTime(NOW, () => t.c.apps.usageReport())).note);
+    assert.match(await note(), /the cost stays OpenPolsia's count\. /);
     t.c.workerEnv.RECONCILE_ENFORCE = "true";
+    assert.match(await note(), /the cost is the higher of the two\. /);
     const s = await atTime(NOW, () => t.c.apps.usageStatus(true));
     assert.equal(s.reached, true, `$${s.cost.toFixed(2)} by Cloudflare's numbers, of $2`);
     assert.ok(t.told.includes("reached"), "the owner hears of it");

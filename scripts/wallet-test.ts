@@ -14,6 +14,7 @@
 // made with the real stripe package); Node's SQLite stands in for D1 (with
 // transactional batches, as D1's) and the company DO.
 // Run: npm run check:wallet (scripts/check.mjs bundles it).
+import { isDbTrouble } from "../src/platform/db-retry";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { fakeCompany, sqlShim } from "./app-fakes";
 import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, monthOf, dayOf, nextMonthStart } from "../src/platform/usage";
-import { ScopedFiles } from "../src/capabilities/files/files";
+import { ScopedFiles, forgetBlocked } from "../src/capabilities/files/files";
 import {
   WALLET,
   adjustWallet,
@@ -246,6 +247,238 @@ await test("spend: booked once (a repeat and two at once book it once), never mo
 
 // ---------- The company DO (apps.ts) ----------
 
+/** A paying company of $10 included with credit, whose draws fail with `fail.with`. */
+async function drawsFail(creditUsd: number) {
+  const { db, d1 } = freshDb();
+  db.exec("CREATE TABLE allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY (user_id, month))");
+  const c = fakeCompany({ companyId: "c1" });
+  const fail = { with: "", when: /./ };
+  const told: string[] = [];
+  const admins: string[] = [];
+  c.workerEnv.DB = new Proxy(d1 as any, {
+    get: (t, p) => {
+      if (p === "prepare") return (sql: string) => { if (fail.with && fail.when.test(sql)) throw new Error(fail.with); return t.prepare(sql); };
+      return t[p];
+    }
+  });
+  c.workerEnv.RECONCILE_OK = "true";
+  reconciledNow(db);
+  await credit(d1, creditUsd);
+  const o = (c.apps as any).o;
+  o.onBudget = (kind: string, s: any) => told.push(`${kind}:${s.stop ?? ""}`);
+  o.onUnchecked = (s: any, trouble: boolean) => admins.push(`${s.stop}:${trouble ? "d1" : "draw"}`);
+  c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+  assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+  assert.equal((await c.apps.usageStatus(true)).reached, false);
+  /** The company's DO restarted (nothing in memory) */
+  const again = () => new (c.apps.constructor as any)(o) as typeof c.apps;
+  return { db, d1, c, fail, told, admins, again };
+}
+const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.";
+const CONSTRAINT = "D1_ERROR: CHECK constraint failed: held_micros >= 0: SQLITE_CONSTRAINT";
+
+await test("CompanyApps: a draw that fails for another reason than D1's trouble (a constraint, a missing column, a bug) stops the apps at once; the owner and the admins are told once; usage still goes to D1; the first draw that works starts them again", async () => {
+  const realNow = Date.now;
+  for (const error of [CONSTRAINT, "D1_ERROR: no such column: pool: SQLITE_ERROR", "TypeError: Cannot read properties of undefined (reading 'held')"]) {
+    const { db, c, fail, told, admins, again } = await drawsFail(100);
+    try {
+      fail.with = error;
+      fail.when = /wallet_month/;
+      let apps = c.apps;
+      let highest = 0;
+      // 12 hours, $50 an hour while the apps run
+      for (let m = 0; m <= 12 * 60; m += 10) {
+        Date.now = () => realNow() + m * 60_000;
+        if (m % 120 === 0) apps = again();
+        const s = await apps.usageStatus(true);
+        if (s.cost >= 10) assert.deepEqual([s.reached, s.stop, s.unsure], [true, "unchecked", undefined], `${error} after ${m} min`);
+        if (!s.reached) apps.usage.add("shop", { rows_written: 8.4e6 }, Date.now());
+        highest = Math.max(highest, s.cost);
+      }
+      assert.ok(highest < 18, `stopped at ${highest}`);
+      assert.deepEqual([...told].sort(), ["reached:unchecked", "warn:"]);
+      assert.deepEqual(admins, ["unchecked:draw"]);
+      fail.when = /INTO wallet_month|UPDATE wallet_month/;
+      await apps.mirrorUsageNow(true);
+      const row = (m: string) => (q(db, `SELECT amount FROM company_usage WHERE company_id = 'c1' AND app = '' AND metric = '${m}'`)[0] as any)?.amount;
+      assert.ok(row("counted_usd") > 10, "the usage reaches D1");
+      assert.equal(row("budget_stopped"), 1);
+      fail.with = "";
+      Date.now = () => realNow() + 13 * 3600_000;
+      const s = await again().usageStatus(true);
+      assert.deepEqual([s.reached, s.stop], [false, null], "fixed: the wallet pays");
+      assert.ok(s.wallet!.held > 0);
+    } finally {
+      Date.now = realNow;
+      c.cleanup();
+    }
+  }
+});
+
+await test("CompanyApps: D1 in trouble leaves the budget undecided for an hour at most, also across restarts; then the apps stop, the admins (not the owner) hear it once, and D1 back starts them again", async () => {
+  const { c, fail, told, admins, again } = await drawsFail(100);
+  const realNow = Date.now;
+  const at = (min: number) => (Date.now = () => realNow() + min * 60_000);
+  try {
+    c.apps.usage.add("shop", { rows_written: 10.5e6 });
+    fail.with = OVERLOADED;
+    let s = await c.apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure], [false, true]);
+    for (const m of [10, 30, 59]) {
+      at(m);
+      s = await again().usageStatus(true);
+      assert.deepEqual([s.reached, s.unsure], [false, true], `${m} min`);
+    }
+    assert.deepEqual([told, admins], [[], []]);
+    at(61);
+    const apps = again();
+    s = await apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.stop, s.unsure], [true, "unchecked", undefined]);
+    assert.ok((await apps.record("shop", "production")).budget, "its worker apps stop");
+    at(75);
+    s = await again().usageStatus(true);
+    assert.equal(s.stop, "unchecked", "still");
+    assert.deepEqual([told, admins], [[], ["unchecked:d1"]]);
+    fail.with = "";
+    at(77);
+    s = await again().usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure, s.wallet!.held], [false, undefined, 2.5]);
+    // The next trouble gets its own hour
+    c.apps.usage.add("shop", { rows_written: 2e6 }, Date.now());
+    fail.with = OVERLOADED;
+    at(90);
+    assert.equal((await again().usageStatus(true)).reached, false);
+  } finally {
+    Date.now = realNow;
+    c.cleanup();
+  }
+});
+
+await test("CompanyApps: ... and at most $10 past the budget, however short; not while the budget itself is unknown; a company already stopped isn't reported", async () => {
+  const { c, fail, told, admins, again } = await drawsFail(100);
+  try {
+    fail.with = OVERLOADED;
+    c.apps.usage.add("shop", { rows_written: 19.9e6 });
+    assert.equal((await c.apps.usageStatus(true)).reached, false, "$9.90 over");
+    c.apps.usage.add("shop", { rows_written: 0.2e6 });
+    let s = await c.apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.stop], [true, "unchecked"], "$10.10 over");
+    assert.deepEqual([told, admins], [[], ["unchecked:d1"]]);
+  } finally {
+    c.cleanup();
+  }
+  const u = await drawsFail(100);
+  const realNow = Date.now;
+  try {
+    // What its plan includes was never read: $25 may be far within it ($50)
+    (u.c.apps as any).o.planIncluded = async () => { throw new Error(OVERLOADED); };
+    u.fail.with = OVERLOADED;
+    u.c.apps.usage.add("shop", { rows_written: 25e6 });
+    const b = u.again();
+    let s = await b.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure], [false, true]);
+    Date.now = () => realNow() + 61 * 60_000;
+    s = await b.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure], [true, true], "an hour holds here too; nothing is booked on a guess");
+  } finally {
+    Date.now = realNow;
+    u.c.cleanup();
+  }
+  const e = await drawsFail(1);
+  try {
+    e.c.apps.usage.add("shop", { rows_written: 12e6 });
+    assert.equal((await e.c.apps.usageStatus(true)).stop, "empty");
+    e.fail.with = OVERLOADED;
+    Date.now = () => realNow() + 3 * 3600_000;
+    const s = await e.again().usageStatus(true);
+    assert.equal(s.reached, true);
+    assert.deepEqual(e.admins, []);
+    assert.deepEqual(e.told.filter((t) => t.startsWith("reached")), ["reached:empty"]);
+  } finally {
+    Date.now = realNow;
+    e.c.cleanup();
+  }
+});
+
+await test("CompanyApps: the same for the account's free allowance: a draw that fails for another reason stops at once, D1's trouble leaves it open with the same ceiling", async () => {
+  const { c, fail, told, admins, again } = await drawsFail(0.01);
+  const realNow = Date.now;
+  try {
+    (c.apps as any).o.allowanceMode = async () => true;
+    fail.when = /allowance_month/;
+    fail.with = CONSTRAINT;
+    const a = again();
+    a.usage.add("shop", { rows_written: 0.5e6 });
+    let s = await a.usageStatus(true);
+    assert.deepEqual([s.reached, s.stop, s.unsure], [true, "unchecked", undefined]);
+    assert.deepEqual([told, admins], [["reached:unchecked"], ["unchecked:draw"]]);
+    fail.with = "";
+    s = await a.usageStatus(true);
+    assert.deepEqual([s.reached, s.stop], [false, null], "fixed: the free $2 pays");
+    a.usage.add("shop", { rows_written: 1.2e6 });
+    fail.with = OVERLOADED;
+    fail.when = /./;
+    const b = again();
+    while (!(s = await b.usageStatus(true)).unsure) b.usage.add("shop", { rows_written: 0.5e6 });
+    assert.equal(s.reached, false);
+    Date.now = () => realNow() + 61 * 60_000;
+    await again().usageStatus(true);
+    assert.equal((await again().usageStatus(true)).stop, "unchecked");
+  } finally {
+    Date.now = realNow;
+    c.cleanup();
+  }
+});
+
+await test("isDbTrouble: Cloudflare's messages for a database in trouble, never a query's own error", () => {
+  for (const m of [OVERLOADED, "D1_ERROR: D1 DB is overloaded. Too many requests queued.", "D1 DB reset because its code was updated.", "Network connection lost.", "D1_ERROR: Currently processing a long-running import.", "Internal error in D1 DB storage caused object to be reset.", "Cannot resolve D1 DB due to transient issue on remote node.", "D1_ERROR: internal error; reference = abc"]) assert.equal(isDbTrouble(new Error(m)), true, m);
+  for (const m of [CONSTRAINT, "D1_ERROR: no such table: wallet_month: SQLITE_ERROR", "D1_ERROR: near \"FRM\": syntax error: SQLITE_ERROR", "D1_ERROR: Exceeded maximum DB size", "x is not a function"]) assert.equal(isDbTrouble(new Error(m)), false, m);
+});
+
+await test("CompanyApps: a draw that can't reach D1 isn't an empty wallet: no stop, no mail, asked again after a minute; a real empty stop stays while D1 fails", async () => {
+  const { db, d1 } = freshDb();
+  const c = fakeCompany({ companyId: "c1" });
+  const realNow = Date.now;
+  let down = false;
+  try {
+    c.workerEnv.DB = new Proxy(d1 as any, {
+      get: (t, p) => (p === "prepare" ? (sql: string) => { if (down) throw new Error("D1_ERROR: D1 DB is overloaded."); return t.prepare(sql); } : t[p])
+    });
+    c.workerEnv.RECONCILE_OK = "true";
+    reconciledNow(db);
+    await credit(d1, 2);
+    const told: string[] = [];
+    (c.apps as any).o.onBudget = (kind: string, s: any) => told.push(`${kind}:${s.stop ?? ""}`);
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    assert.equal((await c.apps.usageStatus(true)).reached, false);
+    c.apps.usage.add("shop", { rows_written: 10.5e6 }); // $10.50 of $10
+    down = true;
+    let s = await c.apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure], [false, true], JSON.stringify(s.wallet));
+    s = await c.apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure], [false, true], "also while it waits to ask again");
+    assert.match(String(await c.apps.aiHold("shop", "production", "h1", 1000)), /AI isn't on|couldn't be checked/);
+    assert.deepEqual(told, []);
+    down = false;
+    Date.now = () => realNow() + 61_000;
+    s = await c.apps.usageStatus(true);
+    assert.deepEqual([s.reached, s.unsure, s.wallet!.held], [false, undefined, 2], "D1 back: the wallet pays");
+    assert.deepEqual(told, ["warn:"]);
+    c.apps.usage.add("shop", { rows_written: 3e6 }); // $13.50: past the wallet's $2
+    s = await c.apps.usageStatus(true);
+    assert.equal(s.stop, "empty");
+    down = true;
+    Date.now = () => realNow() + 200_000;
+    s = await c.apps.usageStatus(true);
+    assert.equal(s.reached, true, "a stop isn't lifted by a failed read");
+    assert.deepEqual(told, ["warn:", "reached:empty"]);
+  } finally {
+    Date.now = realNow;
+    c.cleanup();
+  }
+});
+
 await test("CompanyApps: at $10 the wallet holds more as it is used; empty, the apps stop; a top-up lifts it at once; the cap stops it again; paused without reconciliation; booked once a day", async () => {
   const { db, d1 } = freshDb();
   const c = fakeCompany({ companyId: "c1" });
@@ -371,6 +604,7 @@ await test("storage end to end: over the budget the stop is in D1 at once, files
     assert.equal(flags(db).budget_stopped, 1, "written at once");
     await c.apps.mirrorUsageNow(true);
     assert.equal(flags(db).budget_stopped, 1);
+    forgetBlocked(); // (a put trusts "may grow" 10 seconds)
     await assert.rejects(files.put("new.bin", new Uint8Array(10)), (e: any) => e.status === 507 && /monthly budget is used.*Nothing is deleted/.test(e.message));
     assert.ok(r2.objects.has("c1/files/keep.bin"), "nothing deleted");
     assert.equal(await files.delete("keep.bin"), true, "deleting works");
@@ -391,6 +625,7 @@ await test("storage end to end: over the budget the stop is in D1 at once, files
     assert.equal(c.apps.storageFull(), true);
     assert.equal(flags(db).storage_full, 1, "written at once");
     assert.equal((await c.apps.record("shop", "production")).full, true, "the apps' objects are full");
+    forgetBlocked(); // (a put trusts "may grow" 10 seconds)
     await assert.rejects(files.put("more.bin", new Uint8Array(10)), (e: any) => e.status === 507 && /storage can't grow this month/.test(e.message));
     assert.match(String((await c.apps.usageReport()).storage), /Full for this month/);
     // A top-up and a higher cap: the wallet can pay it, writes are allowed again

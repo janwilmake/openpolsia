@@ -12,6 +12,7 @@ import {
   APP_LOG_LIMITS,
   APP_LOG_TABLE_SQL,
   AppLogBuffer,
+  clearAppLogs,
   parseLogHeader,
   maskObviousSecrets,
   logPath,
@@ -54,8 +55,8 @@ function logDb() {
   };
   return { sql: counted, writes: () => writes };
 }
-const count = (sql: any, app: string, env: string) => Number(sql.exec("SELECT COUNT(*) AS n FROM app_log WHERE app = ? AND env = ?", app, env).toArray()[0].n);
-const bytes = (sql: any, app: string, env: string) => Number(sql.exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM app_log WHERE app = ? AND env = ?", app, env).toArray()[0].n);
+const count = (sql: any, app: string, env: string) => Number(sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM app_log_chunk WHERE app = ? AND env = ?", app, env).toArray()[0].n);
+const bytes = (sql: any, app: string, env: string) => Number(sql.exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM app_log_chunk WHERE app = ? AND env = ?", app, env).toArray()[0].n);
 
 const PLAIN_APP = `export default {
   async fetch(request, env) {
@@ -208,7 +209,7 @@ await test("ring buffer: at most 1,000 lines per app environment, others untouch
   assert.equal(count(sql, "a", "preview"), 1);
   const newest = readAppLogs(sql as any, { app: "a", env: "production", limit: 1 })[0];
   assert.equal(newest.text, "line 1499", "the newest lines stay");
-  const oldest = sql.exec("SELECT text FROM app_log WHERE app = 'a' AND env = 'production' ORDER BY id ASC LIMIT 1").toArray()[0].text;
+  const oldest = JSON.parse(sql.exec("SELECT lines FROM app_log_chunk WHERE app = 'a' AND env = 'production' ORDER BY id ASC LIMIT 1").toArray()[0].lines)[0][3];
   assert.equal(oldest, "line 500");
   // More lines later (a new buffer, as after a restart): still bounded
   const b2 = new AppLogBuffer();
@@ -232,12 +233,48 @@ await test("ring buffer: written in batches, old lines expire", () => {
   const { sql, writes } = logDb();
   const b = new AppLogBuffer();
   const now = Date.now();
-  sql.exec("INSERT INTO app_log (app, env, at, level, text, bytes) VALUES ('a', 'production', ?, 'log', 'ancient', 10)", now - 8 * 86400_000);
+  b.add({ app: "a", env: "production", at: now - 8 * 86400_000, level: "log", text: "ancient" });
+  b.flush(sql as any, now - 8 * 86400_000);
   const before = writes();
   for (let i = 0; i < 50; i++) b.add({ app: "a", env: "production", at: now, level: "log", text: "x" });
   assert.equal(writes(), before, "nothing is written before the flush");
   b.flush(sql as any, now);
   assert.equal(count(sql, "a", "production"), 50, "the 8-day-old line is gone");
+  assert.ok(writes() - before <= 4, "one row however many lines (and the day's cleanup)");
+  // More lines go into the same row; another day's get their own (it expires whole)
+  b.add({ app: "a", env: "production", at: now, level: "log", text: "y" });
+  b.flush(sql as any, now);
+  const chunks = () => sql.exec("SELECT COUNT(*) AS n FROM app_log_chunk").toArray()[0].n;
+  assert.equal(chunks(), 1);
+  b.add({ app: "a", env: "production", at: now + 86400_000, level: "log", text: "tomorrow" });
+  b.flush(sql as any, now + 86400_000);
+  assert.equal(chunks(), 2);
+  assert.deepEqual(readAppLogs(sql as any, { app: "a", env: "production", limit: 3 }).map((r) => r.text), ["tomorrow", "y", "x"]);
+});
+
+await test("lines from before the chunks (a row each in app_log): read after the new ones, cleared with them, gone with their table once past retention", () => {
+  const now = Date.now();
+  const old = () => {
+    const { sql } = logDb();
+    sql.exec("CREATE TABLE app_log (id INTEGER PRIMARY KEY, app TEXT NOT NULL, env TEXT NOT NULL, at INTEGER NOT NULL, level TEXT NOT NULL, status INTEGER, text TEXT NOT NULL, bytes INTEGER NOT NULL)");
+    for (const [level, status, text] of [["request", 502, "GET /old 502 1ms"], ["log", null, "old hello"]]) sql.exec("INSERT INTO app_log (app, env, at, level, status, text, bytes) VALUES ('a', 'production', ?, ?, ?, ?, 10)", now - 2 * 86400_000, level, status, text);
+    const b = new AppLogBuffer();
+    b.add({ app: "a", env: "production", at: now, level: "log", text: "new hello" });
+    b.flush(sql as any, now);
+    return { sql, b };
+  };
+  const { sql, b } = old();
+  const read = (q = {}) => readAppLogs(sql as any, { app: "a", env: "production", ...q }).map((r) => r.text);
+  assert.deepEqual(read(), ["new hello", "old hello", "GET /old 502 1ms"]);
+  assert.deepEqual(read({ level: "error" }), ["GET /old 502 1ms"]);
+  assert.deepEqual(read({ search: "hello", limit: 1 }), ["new hello"]);
+  assert.deepEqual(read({ since: now - 3600_000 }), ["new hello"]);
+  b.flush(sql as any, now + 6 * 86400_000);
+  assert.equal(sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'app_log'").toArray()[0].n, 0);
+  assert.deepEqual(read(), ["new hello"]);
+  const cleared = old();
+  clearAppLogs(cleared.sql as any, "a");
+  assert.deepEqual(readAppLogs(cleared.sql as any, { app: "a", env: "production" }), []);
 });
 
 await test("readAppLogs: newest first, error level, since, search, limit", () => {
@@ -414,7 +451,7 @@ await test("secrets in console lines are masked before they are kept", async () 
   try {
     await c.apps.serve("booking", "preview", req("/secret"));
     c.apps.flushLogs();
-    const all = c.sql.exec("SELECT text FROM app_log").toArray().map((r: any) => r.text).join("\n");
+    const all = c.sql.exec("SELECT lines FROM app_log_chunk").toArray().map((r: any) => r.lines).join("\n");
     assert.ok(!all.includes("abcdefghijklmnop123") && !all.includes("sk_live_ABCDEFGHIJKLMNOP"), all);
     assert.match(all, /Authorization: \[masked\]/);
   } finally {
@@ -436,7 +473,7 @@ await test("the company's own secret values (env.NAME) are masked in logs, also 
     await c.apps.serve("booking", "preview", req("/"));
     await c.apps.serve("booking", "preview", req("/x"));
     c.apps.flushLogs();
-    const all = c.sql.exec("SELECT text FROM app_log").toArray().map((r: any) => r.text).join("\n");
+    const all = c.sql.exec("SELECT lines FROM app_log_chunk").toArray().map((r: any) => r.lines).join("\n");
     assert.ok(!all.includes("plainlookingvalue9876"), all);
     assert.match(all, /key is \[secret SHOP_KEY\]/);
     assert.match(all, /Error: bad \[secret SHOP_KEY\]/);

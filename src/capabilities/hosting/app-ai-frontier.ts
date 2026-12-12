@@ -17,7 +17,8 @@
 // https://developers.cloudflare.com/ai-gateway/usage/rest-api/
 //
 // Apps send the same shape as Workers AI's text models ({ messages or
-// prompt, max_tokens, temperature, top_p }); text only for now. Claude's
+// prompt, max_tokens, temperature, top_p }). A call with stream, tools or
+// images goes through app-ai-api.ts (the REST API only). Claude's
 // and OpenAI's current models take only their default temperature and
 // top_p (any other value is a 400), so those are refused up front with our
 // words; Gemini takes them. Every model here thinks before it answers and
@@ -35,6 +36,7 @@
 // from it. Cached input is billed at the full input price (an upper bound).
 
 import { NEURON_USD, estimateTokens } from "./app-ai";
+import type { TokenUse } from "./app-ai-wire";
 
 /** Unified Billing's fee: 5% on every credit purchase
  *  (https://developers.cloudflare.com/ai-gateway/features/unified-billing/). */
@@ -49,6 +51,11 @@ export interface FrontierModel {
   longFrom?: number;
   longInUsdPerM?: number;
   longOutUsdPerM?: number;
+  /** A prompt's cached tokens, as a part of the input price: read, written
+   *  (5 minutes; OpenAI's 30), written for an hour. Without: 1 */
+  cache?: { read: number; write?: number; writeLong?: number };
+  /** Reads images */
+  images: true;
   use: string;
 }
 
@@ -58,12 +65,12 @@ export interface FrontierModel {
  *  - https://developers.openai.com/api/docs/pricing ("short" is <= 272K tokens)
  *  - https://aistudio.google.com/docs/pricing (gemini-3.1-pro-preview there) */
 export const FRONTIER_MODELS: Record<string, FrontierModel> = {
-  "anthropic/claude-sonnet-5.5": { provider: "anthropic", inUsdPerM: 2, outUsdPerM: 10, use: "Claude: writing, reasoning, tool use" },
-  "anthropic/claude-haiku-5.5": { provider: "anthropic", inUsdPerM: 0.1, outUsdPerM: 0.5, longFrom: 100_000, longInUsdPerM: 0.5, longOutUsdPerM: 2.5, use: "Claude, fast and cheap: classify, extract, short answers" },
-  "openai/gpt-5.5": { provider: "openai", inUsdPerM: 5, outUsdPerM: 30, longFrom: 272_000, longInUsdPerM: 10, longOutUsdPerM: 45, use: "OpenAI's flagship" },
-  "openai/gpt-6-luna": { provider: "openai", inUsdPerM: 0.1, outUsdPerM: 0.5, longFrom: 272_000, longInUsdPerM: 0.2, longOutUsdPerM: 0.75, use: "OpenAI, fast and cheap" },
-  "google/gemini-3.1-pro": { provider: "google", inUsdPerM: 2, outUsdPerM: 12, longFrom: 200_000, longInUsdPerM: 4, longOutUsdPerM: 18, use: "Gemini: long documents, reasoning" },
-  "google/gemini-3.5-flash-lite": { provider: "google", inUsdPerM: 0.3, outUsdPerM: 2.5, use: "Gemini, fast and cheap" }
+  "anthropic/claude-sonnet-5.5": { provider: "anthropic", inUsdPerM: 2, outUsdPerM: 10, cache: { read: 0.05, write: 1.25, writeLong: 2 }, images: true, use: "Claude: writing, reasoning, tool use" },
+  "anthropic/claude-haiku-5.5": { provider: "anthropic", inUsdPerM: 0.1, outUsdPerM: 0.5, longFrom: 100_000, longInUsdPerM: 0.5, longOutUsdPerM: 2.5, cache: { read: 0.1, write: 1.25, writeLong: 2 }, images: true, use: "Claude, fast and cheap: classify, extract, short answers" },
+  "openai/gpt-5.5": { provider: "openai", inUsdPerM: 5, outUsdPerM: 30, longFrom: 272_000, longInUsdPerM: 10, longOutUsdPerM: 45, cache: { read: 0.1 }, images: true, use: "OpenAI's flagship" },
+  "openai/gpt-6-luna": { provider: "openai", inUsdPerM: 0.1, outUsdPerM: 0.5, longFrom: 272_000, longInUsdPerM: 0.2, longOutUsdPerM: 0.75, cache: { read: 0.1, write: 1.25 }, images: true, use: "OpenAI, fast and cheap" },
+  "google/gemini-3.1-pro": { provider: "google", inUsdPerM: 2, outUsdPerM: 12, longFrom: 200_000, longInUsdPerM: 4, longOutUsdPerM: 18, cache: { read: 0.1 }, images: true, use: "Gemini: long documents, reasoning" },
+  "google/gemini-3.5-flash-lite": { provider: "google", inUsdPerM: 0.3, outUsdPerM: 2.5, cache: { read: 0.1 }, images: true, use: "Gemini, fast and cheap" }
 };
 
 /** Where the gateway is (from the worker's env), or undefined: off. */
@@ -104,11 +111,24 @@ export function frontierNeurons(model: string, inTokens: number, outTokens: numb
   return frontierUsd(model, inTokens, outTokens) / NEURON_USD;
 }
 
+/** A call by its token counts, cached ones at their own price, in neurons. */
+export function frontierUseNeurons(model: string, u: TokenUse): number {
+  const c = frontierModel(model)?.cache;
+  const prompt = u.input + u.cacheRead + u.cacheWrite + u.cacheWriteLong;
+  const priced = u.input + u.cacheRead * (c?.read ?? 1) + u.cacheWrite * (c?.write ?? 1) + u.cacheWriteLong * (c?.writeLong ?? 1);
+  // The long price goes by the whole prompt
+  const perToken = prompt > 0 ? (frontierNeurons(model, prompt, 0) / prompt) : 0;
+  return priced * perToken + (frontierNeurons(model, prompt, u.output) - frontierNeurons(model, prompt, 0));
+}
+
 export const FRONTIER_DEFAULT_MAX_TOKENS = 1024;
 /** The least max_tokens sent: room for the thinking before the answer
  *  (a lower max_tokens from the app is raised to this) */
 export const FRONTIER_MIN_MAX_TOKENS = 1024;
-export const FRONTIER_MAX_TOKENS = 4096;
+export const FRONTIER_MAX_TOKENS = 16_384;
+/** The input of one call to these models (images not counted): an agent's
+ *  conversation, about 130,000 tokens */
+export const FRONTIER_MAX_INPUT_CHARS = 400_000;
 /** Providers whose current models refuse a non-default temperature or top_p */
 const NO_SAMPLING: Partial<Record<FrontierModel["provider"], string>> = { anthropic: "Claude", openai: "OpenAI" };
 const FRONTIER_KEYS = new Set(["messages", "prompt", "max_tokens", "temperature", "top_p"]);
@@ -127,7 +147,6 @@ export function checkFrontierInputs(model: string, inputs: unknown, maxChars: nu
   if (!m) return { error: `The model "${String(model).slice(0, 80)}" isn't available.` };
   if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) return { error: "The second argument of env.AI.run is an object, e.g. { messages: [...] }." };
   const raw = inputs as Record<string, unknown>;
-  if (raw.stream) return { error: "Streaming isn't available: leave out stream and read the whole answer." };
   const extra = Object.keys(raw).filter((k) => !FRONTIER_KEYS.has(k));
   if (extra.length) return { error: `Not available: ${extra.slice(0, 3).join(", ")}. This model takes messages (or prompt), max_tokens, temperature and top_p.` };
   let size: number;
@@ -269,13 +288,30 @@ export async function runFrontier(
   return { out: res, logId: null };
 }
 
+/** A gateway call in either format, its answer unread (app-ai-api.ts). */
+export function openFrontier(cfg: FrontierConfig, doFetch: typeof fetch, path: "chat/completions" | "messages", body: object, metadata: { companyId: string; app: string }, signal: AbortSignal): Promise<Response> {
+  return doFetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId!)}/ai/v1/${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${cfg.token}`,
+      "content-type": "application/json",
+      ...(path === "messages" ? { "anthropic-version": "2023-06-01" } : {}),
+      "cf-aig-gateway-id": cfg.gatewayId,
+      "cf-aig-metadata": JSON.stringify(metadata),
+      ...NO_BODIES
+    },
+    body: JSON.stringify(body),
+    signal
+  });
+}
+
 /** Keep AI Gateway's log to metadata, tokens and cost: no prompts or answers
  *  stored (https://developers.cloudflare.com/ai-gateway/observability/logging/). */
 const NO_BODIES = { "cf-aig-collect-log-payload": "false" };
 
 async function readGatewayAnswer(res: Response): Promise<{ out: unknown; logId: string | null }> {
   const text = await res.text();
-  if (!res.ok) throw new Error(`${res.status}: ${text.replace(/\s+/g, " ").slice(0, 200)}`);
+  if (!res.ok) throw new Error(`${res.status}: the gateway refused the call`);
   let out: unknown;
   try {
     out = JSON.parse(text);
@@ -311,11 +347,11 @@ export async function reconcileFrontier(
   cfg: FrontierConfig,
   ai: GatewayBinding | undefined,
   doFetch: typeof fetch,
-  call: { model: string; companyId: string; app: string; logId: string | null; inTokens: number; outTokens: number },
+  call: { model: string; companyId: string; app: string; logId: string | null; inTokens: number; outTokens: number; oursUsd?: number },
   wait: (ms: number) => Promise<void>
 ): Promise<void> {
   if (!call.logId) return;
-  const ours = frontierUsd(call.model, call.inTokens, call.outTokens, false);
+  const ours = call.oursUsd ?? frontierUsd(call.model, call.inTokens, call.outTokens, false);
   let theirs: number | null = null;
   let noAccess = false;
   // The log entry can take a few seconds to have its cost; a token that

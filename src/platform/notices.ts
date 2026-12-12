@@ -27,7 +27,8 @@
 //   {{plan_companies}} {{plan_monthly_old}} {{plan_companies_new}} {{plan_monthly_new}}
 //   {{credit_usd}} (pricing v3's credit when the plan ends: only for paid)
 //   {{#if paid_one}} ... {{/if}}  {{#unless free}} ... {{/unless}}
-//   flags: free, paid, paid_one, paid_many, unpaid, firmkit, openpolsia
+//   flags: free, paid, paid_one, paid_many, unpaid, firmkit, openpolsia,
+//   moves (the account is W's and moves to the BV: entity.ts)
 // A variant is the brand and the plan: free; paid_one or paid_many (an
 // active subscription: it paid for its period, so it gets pricing v3's
 // credit, v3-subscribers.ts); unpaid (a live subscription whose period
@@ -59,6 +60,7 @@ import { EARLY_BUILDER_MONTHS } from "./pricing";
 import { brandMail, brandOf, type Brand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
+import { BV_ALL_FROM, bvFrom, bvSignsUp, day, madeUnderW } from "./entity";
 import { notEvalUser } from "./evals";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml, noStoreJson as json, type Env } from "./types";
@@ -96,7 +98,7 @@ export const NOTICE_STOP = { bounces: 5, bounceRate: 0.02, complaints: 2, compla
 const LIVE_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
 
 export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new", "credit_usd"] as const;
-export const FLAGS = ["free", "paid", "paid_one", "paid_many", "unpaid", "firmkit", "openpolsia"] as const;
+export const FLAGS = ["free", "paid", "paid_one", "paid_many", "unpaid", "firmkit", "openpolsia", "moves"] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
 type Flag = (typeof FLAGS)[number];
 export type PlanGroup = "free" | "paid_one" | "paid_many" | "unpaid";
@@ -113,6 +115,8 @@ export interface Recipient {
   planCompanies: number;
   /** Their price per company a month in cents (plan_unit_cents; null: the old $50) */
   planUnitCents: number | null;
+  /** Made under W (entity.ts madeUnderW): the notice tells them their contract moves */
+  moves: boolean;
 }
 
 export interface NoticeRow {
@@ -170,9 +174,10 @@ export function valuesFor(r: Recipient): { values: Record<Placeholder, string>; 
     paid_many: r.plan === "paid_many",
     unpaid: r.plan === "unpaid",
     firmkit: r.brand.id === "firmkit",
-    openpolsia: r.brand.id === "openpolsia"
+    openpolsia: r.brand.id === "openpolsia",
+    moves: r.moves
   };
-  return { values, flags, variant: `${r.brand.id}/${r.plan}` };
+  return { values, flags, variant: `${r.brand.id}/${r.plan}${r.moves ? "" : "/bv"}` };
 }
 
 /** The blocks chosen; placeholders left in. Errors: an unknown flag, a
@@ -271,12 +276,27 @@ export function renderNotice(n: Pick<Draft, "subject" | "body">, r: Recipient): 
   return { subject, text, html: fill(mail.html, true), variant, unfilled: unfilled(`${subject}\n${text}`) };
 }
 
-/** What a send must confirm: the text as stored, and the pages of its
- *  terms version as published (a version can be published again in place
- *  until a send is claimed, terms-versions.ts: that needs a new dry run). */
-export async function noticeHash(db: D1Database, n: Draft): Promise<string> {
-  const v = n.terms_version ? await getVersion(db, n.terms_version) : null;
-  return (await sha256Hex(JSON.stringify([n.subject, n.body, n.reply_to || "", n.terms_version || "", v?.terms_hash || "", v?.privacy_hash || ""]))).slice(0, 16);
+/** What a send must confirm: the text as stored, the pages of its terms
+ *  version as published (a version can be published again in place until a
+ *  send is claimed, terms-versions.ts: that needs a new dry run), and the
+ *  dates of the move to the BV, which decide who gets the line on it. */
+export async function noticeHash(env: Pick<Env, "DB" | "BV_FROM">, n: Draft): Promise<string> {
+  const v = n.terms_version ? await getVersion(env.DB, n.terms_version) : null;
+  return (await sha256Hex(JSON.stringify([n.subject, n.body, n.reply_to || "", n.terms_version || "", v?.terms_hash || "", v?.privacy_hash || "", env.BV_FROM || "", BV_ALL_FROM]))).slice(0, 16);
+}
+
+const MOVES_BLOCK = /\{\{#if moves\}\}([\s\S]*?)\{\{\/if\}\}/g;
+
+/** Why a text can't tell people about the BV, or null. Until every account
+ *  has moved, the BV's name belongs in the moves block (only accounts that
+ *  move get it), with the code's date: that block is what the send checks. */
+export function moveProblem(n: Pick<Draft, "subject" | "body">, now = Date.now()): string | null {
+  const blocks = [...n.body.matchAll(MOVES_BLOCK)].map((m) => m[1]);
+  const date = day(Date.parse(BV_ALL_FROM));
+  if (blocks.length && !blocks.some((b) => b.includes(date))) return `The {{#if moves}} block must name the date accounts move: ${date} (entity.ts BV_ALL_FROM)`;
+  if (now < Date.parse(BV_ALL_FROM) && /Wilmake\s+B\.?\s?V\b/i.test(`${n.subject}\n${n.body.replace(MOVES_BLOCK, "")}`))
+    return `Until ${date} name Wilmake B.V. only inside {{#if moves}} ... {{/if}}, with that date: accounts that don't move don't get it, and the send checks the 30 days`;
+  return null;
 }
 
 // ---------- Recipients ----------
@@ -290,11 +310,11 @@ export interface Excluded {
  *  and trial users aren't counted). Suppressed ones are listed apart: the
  *  send logs them as skipped. */
 export async function noticeRecipients(
-  env: Pick<Env, "DB" | "OUTREACH_HASH_KEY">
+  env: Pick<Env, "DB" | "OUTREACH_HASH_KEY" | "BV_FROM">
 ): Promise<{ recipients: Recipient[]; suppressed: Recipient[]; excluded: Excluded; suppressionChecked: boolean }> {
   const rows = ((
     await env.DB.prepare(
-      `SELECT u.id, u.email, u.name, u.brand,
+      `SELECT u.id, u.email, u.name, u.brand, u."createdAt" AS created_at,
               (SELECT COUNT(*) FROM "company" c WHERE c.user_id = u.id AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)) AS companies,
               b.subscription_status, b.subscribed_company_count, b.plan_unit_cents
          FROM "user" u LEFT JOIN user_billing b ON b.user_id = u.id
@@ -340,7 +360,8 @@ export async function noticeRecipients(
       companies: Number(u.companies) || 0,
       plan: !live ? "free" : status !== "active" ? "unpaid" : n >= 2 ? "paid_many" : "paid_one",
       planCompanies: n,
-      planUnitCents: u.plan_unit_cents === null || u.plan_unit_cents === undefined ? null : Number(u.plan_unit_cents)
+      planUnitCents: u.plan_unit_cents === null || u.plan_unit_cents === undefined ? null : Number(u.plan_unit_cents),
+      moves: madeUnderW(env, String(u.created_at || ""))
     };
     const hash = listed.size ? await addressHash(env.OUTREACH_HASH_KEY, email) : null;
     if (hash && listed.has(hash)) {
@@ -372,11 +393,14 @@ async function draftFrom(db: D1Database, b: Record<string, any>): Promise<Draft 
 
 /** Create a notice or change its draft. Once anything was sent (or
  *  claimed) for it, its text is fixed: make a new notice. */
-export async function saveNotice(db: D1Database, b: Record<string, any>, by: string, now = Date.now()): Promise<{ notice: NoticeRow; hash: string } | { error: string; status: number }> {
+export async function saveNotice(env: Pick<Env, "DB" | "BV_FROM">, b: Record<string, any>, by: string, now = Date.now()): Promise<{ notice: NoticeRow; hash: string } | { error: string; status: number }> {
+  const db = env.DB;
   const id = typeof b.id === "string" ? b.id.trim() : "";
   if (!NOTICE_ID.test(id)) return { error: "id: lowercase letters, digits and -, 3 to 60 (e.g. terms-2027-02)", status: 400 };
   const d = await draftFrom(db, b);
   if ("error" in d) return { error: d.error, status: 400 };
+  const move = moveProblem(d, now);
+  if (move) return { error: move, status: 400 };
   const started = await db.prepare(`SELECT 1 AS x FROM notice_send WHERE notice_id = ? LIMIT 1`).bind(id).first();
   if (started) return { error: "This notice has sends: its text can't change. Make a new notice.", status: 409 };
   const iso = new Date(now).toISOString();
@@ -389,14 +413,14 @@ export async function saveNotice(db: D1Database, b: Record<string, any>, by: str
     .bind(id, d.subject, d.body, d.reply_to, d.terms_version, iso, by, iso)
     .run();
   const notice = (await getNotice(db, id))!;
-  return { notice, hash: await noticeHash(db, notice) };
+  return { notice, hash: await noticeHash(env, notice) };
 }
 
 /** The dry run: who would get it (counts per brand and variant, and the
  *  list when asked), what is already done, and one rendered email per
  *  variant. Nothing is written. */
 export async function dryRun(
-  env: Pick<Env, "DB" | "OUTREACH_HASH_KEY">,
+  env: Pick<Env, "DB" | "OUTREACH_HASH_KEY" | "BV_FROM">,
   n: Draft & { id?: string },
   opts: { list?: boolean; sampleUser?: string } = {}
 ): Promise<Record<string, unknown>> {
@@ -422,19 +446,21 @@ export async function dryRun(
     for (const u of out.unfilled) unfilledAll.add(u);
     if (!samples[out.variant] || r.userId === opts.sampleUser) samples[out.variant] = { ...out, forUser: r.userId };
   }
+  const move = moveProblem(n);
   const status: Record<string, number> = {};
   for (const s of done.values()) status[s] = (status[s] || 0) + 1;
   const pending = recipients.filter((r) => !done.has(r.userId)).length;
   return {
     dryRun: true,
     ...(n.id ? { id: n.id } : {}),
-    hash: await noticeHash(env.DB, n),
+    hash: await noticeHash(env, n),
     recipients: recipients.length,
     perBrand,
     perVariant,
     ...(suppressionChecked ? {} : { warning: "The platform's suppression list couldn't be checked (unreadable, or OUTREACH_HASH_KEY missing): the send refuses until it can" }),
     excluded: { ...excluded, note: "invalid: no valid address or a .invalid one; suppressed: on the platform's bounce/complaint list (logged as skipped). Eval and trial users are never counted." },
     ...(n.id ? { pending, log: status } : {}),
+    ...(move ? { refused: move } : {}),
     ...(Object.keys(errors).length ? { errors } : {}),
     ...(unfilledAll.size ? { unfilled: [...unfilledAll] } : {}),
     samples,
@@ -485,8 +511,8 @@ export async function sendNotice(
   if (!n) return { status: 404, body: { error: "No such notice" } };
   if (!env.RESEND_API_KEY) return { status: 400, body: { error: "RESEND_API_KEY isn't set" } };
   if (n.status === "paused") return { status: 409, body: { error: `Paused: ${n.pause_reason || "by the admin"}. Resume first.` } };
-  const hash = await noticeHash(env.DB, n);
-  if (opts.confirm !== hash) return { status: 409, body: { error: "confirm: the hash from this notice's dry run (the text or its terms version changed, or none was given)", hash } };
+  const hash = await noticeHash(env, n);
+  if (opts.confirm !== hash) return { status: 409, body: { error: "confirm: the hash from this notice's dry run (the text or its terms version changed, or a date of the move, or none was given)", hash } };
   if (await breakerTripped(env.DB)) return { status: 409, body: { error: "The email circuit breaker is tripped (GET /admin/api/app-mail): nothing goes out until it is reset" } };
   const reason = stopReason(n);
   if (reason) {
@@ -545,6 +571,16 @@ export async function sendNotice(
     if (row.status === "claimed") return fresh(row) && t - Date.parse(row.updated_at) > NOTICE_LIMITS.staleClaimMs;
     return false;
   };
+  const move = moveProblem(n, t);
+  if (move) return { status: 400, body: { error: move } };
+  // The line on the move to the BV (entity.ts): only once the sale is signed
+  // (BV_FROM), and to an account that moves at least 30 days ahead (terms §16)
+  if (n.body.includes("{{#if moves}}")) {
+    if (bvFrom(env) === null) return { status: 409, body: { error: "BV_FROM isn't set: the sale to the BV isn't signed, so nobody can be told they move to it" } };
+    if (!bvSignsUp(env, t)) return { status: 409, body: { error: `Wait until BV_FROM (${env.BV_FROM}): until then W sells, and the text says the BV does` } };
+    const left = Math.floor((Date.parse(BV_ALL_FROM) - t) / 86400_000);
+    if (left < 30 && recipients.some((r) => r.moves && due(r))) return { status: 409, body: { error: `Only ${left} days until ${BV_ALL_FROM}: accounts that move get 30 (terms §16). Set a later BV_ALL_FROM, in the notice and the pages too` } };
+  }
   /** Not sent and not tried again by itself: a person checks Resend's log
    *  (then retryUsers). Until none are left the notice isn't done. */
   const stuck = (r: Recipient) => {
@@ -745,7 +781,7 @@ export async function handleNoticesAdmin(request: Request, env: Env, url: URL, a
     });
   }
   if (path === "/admin/api/notices" && method === "POST") {
-    const out = await saveNotice(env.DB, await body(), actorLabel);
+    const out = await saveNotice(env, await body(), actorLabel);
     return "error" in out ? json({ error: out.error }, out.status) : json(out);
   }
   if (path === "/admin/api/notices/preview" && method === "POST") {

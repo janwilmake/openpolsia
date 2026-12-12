@@ -59,13 +59,17 @@ token() {
   sed -n 1p "$TOKEN_FILE"
 }
 
+# The token's header, for curl's -H @file: as an argument any process on this
+# machine could read it (ps)
+auth() { printf 'Authorization: Bearer %s\n' "$1"; }
+
 # api METHOD PATH [JSON]: bearer token, JSON body, no Origin
 api() {
   local method="$1" path="$2" body="${3:-}"
   if [ "$method" = GET ]; then
-    curl -sS -H "Authorization: Bearer $(token)" "$BASE$path"
+    curl -sS -H @<(auth "$(token)") "$BASE$path"
   else
-    curl -sS -X "$method" -H "Authorization: Bearer $(token)" -H 'Content-Type: application/json' -d "${body:-$EMPTY}" "$BASE$path"
+    curl -sS -X "$method" -H @<(auth "$(token)") -H 'Content-Type: application/json' -d "${body:-$EMPTY}" "$BASE$path"
   fi
 }
 
@@ -90,17 +94,17 @@ case "${1:-}" in
     echo "Timed out" >&2; exit 1 ;;
   logout)
     [ -f "$TOKEN_FILE" ] || { echo "Not logged in"; exit 0; }
-    if curl -sf -o /dev/null -X DELETE -H "Authorization: Bearer $(sed -n 1p "$TOKEN_FILE")" -H 'Content-Type: application/json' -d '{}' "$BASE/admin/api/token"; then
+    if curl -sf -o /dev/null -X DELETE -H @<(auth "$(sed -n 1p "$TOKEN_FILE")") -H 'Content-Type: application/json' -d '{}' "$BASE/admin/api/token"; then
       rm -f "$TOKEN_FILE"; echo "Logged out (token revoked)"
     else
       echo "Revoke failed; the token is kept in $TOKEN_FILE so you can try again" >&2; exit 1
     fi ;;
   get)
-    curl -s -H "Authorization: Bearer $(token)" "$BASE$2" ;;
+    curl -s -H @<(auth "$(token)") "$BASE$2" ;;
   post)
-    curl -s -X POST -H "Authorization: Bearer $(token)" -H 'Content-Type: application/json' -d "${3:-$EMPTY}" "$BASE$2" ;;
+    curl -s -X POST -H @<(auth "$(token)") -H 'Content-Type: application/json' -d "${3:-$EMPTY}" "$BASE$2" ;;
   delete)
-    curl -s -X DELETE -H "Authorization: Bearer $(token)" -H 'Content-Type: application/json' -d "${3:-$EMPTY}" "$BASE$2" ;;
+    curl -s -X DELETE -H @<(auth "$(token)") -H 'Content-Type: application/json' -d "${3:-$EMPTY}" "$BASE$2" ;;
   logs)
     [ $# -ge 3 ] || { echo "Usage: $0 logs <company> <app> [production|preview] [--limit <n>] [--json]" >&2; exit 1; }
     company="$2"; app="$3"; shift 3

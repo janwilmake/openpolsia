@@ -59,6 +59,7 @@
 import type { Env } from "../../platform/types";
 import { reserveDailyLimit, reserveDailyAmount } from "../../platform/caps";
 import { readCapped } from "../../platform/net-guard";
+import { OneAtATime } from "../../platform/one-at-a-time";
 import {
   STRIPE_API_HOST,
   STRIPE_API_VERSION,
@@ -847,19 +848,21 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
 
 /** OpenPolsia's own Stripe account id per mode (for links into its
  *  dashboard), read once per isolate. */
-const platformAccountIds = new Map<StripeMode, Promise<string | null>>();
-function platformAccountId(secret: string, mode: StripeMode): Promise<string | null> {
-  let p = platformAccountIds.get(mode);
-  if (!p) {
-    p = fetch("https://api.stripe.com/v1/account", { headers: { authorization: `Bearer ${secret}`, "stripe-version": STRIPE_API_VERSION } })
-      .then(async (r) => (r.ok ? String(((await r.json()) as any).id || "") || null : null))
-      .catch(() => null);
-    platformAccountIds.set(mode, p);
-    p.then((id) => {
-      if (!id) platformAccountIds.delete(mode);
-    });
-  }
-  return p;
+const platformAccountIds = new Map<StripeMode, string>();
+const readingAccountId = new OneAtATime<string | null>();
+async function platformAccountId(secret: string, mode: StripeMode): Promise<string | null> {
+  const known = platformAccountIds.get(mode);
+  if (known) return known;
+  return readingAccountId.get(mode, async () => {
+    try {
+      const r = await fetch("https://api.stripe.com/v1/account", { headers: { authorization: `Bearer ${secret}`, "stripe-version": STRIPE_API_VERSION } });
+      const id = r.ok ? String(((await r.json()) as any).id || "") : "";
+      if (id) platformAccountIds.set(mode, id);
+      return id || null;
+    } catch {
+      return null;
+    }
+  });
 }
 
 /** Stripe's answer without links into OpenPolsia's own Stripe dashboard:

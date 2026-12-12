@@ -256,7 +256,7 @@ export async function walletCheck(env: WalletEnv, userId: string, now = Date.now
     userId,
     `Your usage wallet is low: ${money(left)} left`,
     [
-      `Your OpenPolsia wallet has ${money(left)} available. It pays what your apps use above the usage each company's plan includes.`,
+      `Your OpenPolsia wallet has ${money(left)} available. It pays what your apps use above the included amount.`,
       "When it is empty, apps that need it pause (visitors see a \"paused for this month\" page) until you add credit or the month ends. Your websites' pages and files stay online.",
       "In Claude, ask OpenPolsia for a top-up link (topUpLink), or to turn on auto-recharge (autoRecharge)."
     ],

@@ -87,9 +87,10 @@ export function novaLines(out: any): SpokenLine[] {
   return lines;
 }
 
-/** Write out a recording. open gives its audio from the start, each time it
+/** Write out a recording: the lines, and the model that wrote them (its
+ *  price: meet-events.ts meterTranscript). open gives its audio from the start, each time it
  *  is called; mp3: it can be cut in parts (else Nova-3 takes it whole). */
-export async function transcribeAudio(ai: MeetAi, open: () => Promise<ReadableStream<Uint8Array>>, o: { contentType: string; mp3: boolean; language?: string }): Promise<SpokenLine[]> {
+export async function transcribeAudio(ai: MeetAi, open: () => Promise<ReadableStream<Uint8Array>>, o: { contentType: string; mp3: boolean; language?: string }): Promise<{ model: typeof NOVA | typeof WHISPER; lines: SpokenLine[] }> {
   let language = String(o.language || "").toLowerCase().split(/[-_]/)[0];
   if (!language && o.mp3) {
     for await (const first of parts(await open(), DETECT_BYTES)) {
@@ -101,7 +102,7 @@ export async function transcribeAudio(ai: MeetAi, open: () => Promise<ReadableSt
   if (!o.mp3 || !language || NOVA_LANGUAGES.includes(language)) {
     const out = await ai.run(NOVA, { audio: { body: await open(), contentType: o.contentType }, language: "multi", diarize: true, smart_format: true });
     if (!out?.results?.channels) throw new TranscribeError("The speech model gave no transcript.");
-    return novaLines(out);
+    return { model: NOVA, lines: novaLines(out) };
   }
   const lines: SpokenLine[] = [];
   let offset = 0;
@@ -113,7 +114,7 @@ export async function transcribeAudio(ai: MeetAi, open: () => Promise<ReadableSt
     }
     offset += Number(r?.transcription_info?.duration) || 0;
   }
-  return lines;
+  return { model: WHISPER, lines };
 }
 
 const cell = (s: string) => `"${s.replace(/"/g, '""')}"`;

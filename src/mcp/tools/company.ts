@@ -1,5 +1,6 @@
 // The company: whoami, listTasks, listSecrets, deleteSecret, moveSecret,
 // getAnalytics, checkDomain, assignDomain, updateCompany and sendMessage.
+import { isSharing } from "../../capabilities/payments/stripe-sharing";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import {
@@ -32,6 +33,7 @@ import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
 import { billingUrl } from "../mcp-chatgpt";
+import { connectionApp } from "../mcp-clients";
 import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
@@ -139,15 +141,15 @@ export function companyInfoTools(ctx: ToolContext) {
             ? buyAsAgent(ctx, name, years ?? 1)
             : name
               ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt })
-              : checkDomainForAi(ctx.db, ctx.companyId, app, env)
+              : checkDomainForAi(ctx.db, ctx.companyId, app, env, ctx.env)
     }),
 
     assignDomain: tool({
       description:
-        'Put an app (not the website) on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (domainSteps says whether it is). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. An app can have several addresses (e.g. example.com and api.example.com): a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect); its first address stays its main one (links; its openpolsia.app address redirects there once it is secured, within minutes). Without "*" on that domain it says so: then ask the founder whether to add it (setupDomain wildcard, then the records they add at the provider). ' +
+        'Put an app (not the website) on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. The website: setupDomain instead (env preview for its preview on a subdomain). Works only under a domain where "*" is set up (domainSteps says whether it is). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. An app can have several addresses (e.g. example.com and api.example.com): a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect); its first address stays its main one (links; its openpolsia.app address redirects there once it is secured, within minutes). Without "*" on that domain it says so: then ask the founder whether to add it (setupDomain wildcard, then the records they add at the provider). ' +
         'Catch-all: hostname "*.example.com" sends EVERY subdomain of a domain bought or moved here (anything.example.com, one level deep only: not a.b.example.com, not www, not example.com itself) to this app\'s live version, at once; an address given to an app of its own still goes there. The app reads which subdomain was asked from request.url or the Host header. Only on the founder\'s word; again with another app switches it; removeDomain "*.example.com" stops it.',
       inputSchema: z.object({
-        app: z.string().describe('App name ("site" is the website)'),
+        app: z.string().describe('App name; "site" (the website) only for the catch-all'),
         hostname: z.string().describe("The full address, e.g. shop.example.com; *.example.com for the catch-all"),
         env: z.enum(["production", "preview"]).default("production").describe("production (the live app, default) or its preview address"),
         replace: z.boolean().default(false).describe("Make this the app's main address instead of one assignDomain gave it before (that one is removed): only after the founder said yes")
@@ -494,7 +496,7 @@ export function whoamiTool(ctx: ToolContext) {
         forms = recentTotals(ctx.sql, MAIN_APP, 30).forms;
       } catch {}
       const timeZone = knownTimeZone(ctx.sql);
-      const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled, ...(previewOnly ? { previewOnly: true as const } : {}) };
+      const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled || (await isSharing(ctx.db, ctx.companyId)), ...(previewOnly ? { previewOnly: true as const } : {}) };
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       const notOwner = !!ctx.mcp?.role && ctx.mcp.role !== "owner";
       const ownerId = ctx.mcp?.ownerId || ctx.mcp?.userId;
@@ -564,7 +566,8 @@ export function whoamiTool(ctx: ToolContext) {
               reached: usage.reached
             }
           : null,
-        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
+        // app: what the connection proved to be (mcp-clients.ts), for the setup-routines skill
+        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), app: await connectionApp(ctx.db, ctx.mcp?.grantId), access: "full" },
         workingOn: ctx.mcp?.companyArg
           ? `This call works on "${ctx.companyName}" (its company argument).`
           : ctx.mcp?.inSession === false

@@ -1799,7 +1799,7 @@ await test("stripeBranding: test mode changes at once; live waits for the founde
   assert.equal(uploads[uploads.length - 1].account, liveAcct);
 });
 
-await test("stripeBranding: the support phone, email, page and website are set, shown and cleared; a phone copied from another company goes", async () => {
+await test("stripeBranding: the support phone, email, page and website are set and shown; a phone copied from another company is replaced, never cleared", async () => {
   const live = acctOf("c1", "live");
   // Stripe's reuse of the founder's details copied the other company's
   accounts.get(live).business_profile = { ...accounts.get(live).business_profile, support_phone: "+31600000000", support_email: "help@other.example" };
@@ -1809,15 +1809,15 @@ await test("stripeBranding: the support phone, email, page and website are set, 
   assert.equal(seen.shown.live.supportPhone, "+31600000000");
   assert.equal(seen.shown.live.businessName, "Acme Shop");
   assert.equal(posts(), n, "only read");
-  for (const [bad, why] of [[{ supportPhone: "0612345678" }, /supportPhone/], [{ supportEmail: "nobody" }, /supportEmail/], [{ supportUrl: "javascript:alert(1)" }, /supportUrl/], [{ website: "example" }, /website/], [{ website: "" }, /not cleared/]] as const) {
+  for (const [bad, why] of [[{ supportPhone: "0612345678" }, /supportPhone/], [{ supportEmail: "nobody" }, /supportEmail/], [{ supportUrl: "javascript:alert(1)" }, /supportUrl/], [{ website: "example" }, /website/], [{ website: "" }, /not cleared/], [{ supportPhone: "" }, /cannot be unset/]] as const) {
     assert.match(String((await run(tools().stripeBranding, bad)).error), why);
   }
   assert.equal(posts(), n, "nothing sent for a wrong value");
   // The founder's agent: at once, also live, with what Stripe has then
-  const out = await run(tools({ founderDriving: true }).stripeBranding, { supportPhone: "", supportEmail: "help@acme.example", supportUrl: "https://acme.example/help", website: "https://acme.example" });
+  const out = await run(tools({ founderDriving: true }).stripeBranding, { supportPhone: "+31 20 123 4567", supportEmail: "help@acme.example", supportUrl: "https://acme.example/help", website: "https://acme.example" });
   assert.deepEqual(out.results, { test: "updated", live: "updated" });
-  assert.deepEqual([out.shown.live.supportPhone, out.shown.live.supportEmail, out.shown.live.supportUrl, out.shown.live.website], [null, "help@acme.example", "https://acme.example/help", "https://acme.example"]);
-  assert.equal(lastCall().body.get("business_profile[support_phone]"), "");
+  assert.deepEqual([out.shown.live.supportPhone, out.shown.live.supportEmail, out.shown.live.supportUrl, out.shown.live.website], ["+31 20 123 4567", "help@acme.example", "https://acme.example/help", "https://acme.example"]);
+  assert.equal(lastCall().body.get("business_profile[support_phone]"), "+31 20 123 4567");
   assert.equal(lastCall().body.has("business_profile[name]"), false, "nothing else is touched");
   // Waiting for a card: clearing survives the card
   await run(tools().stripeBranding, { supportEmail: "" });
@@ -3257,6 +3257,155 @@ await test("Stripe fails: 500 (also unreachable) and the fee goes back when the 
   }
 });
 
+// A refund Stripe holds because the account's balance is too low (heldForBalance)
+const heldRefund = (ch: any, amount: number, created = NOW_S) => Object.assign(dashRefund(ch, amount, created), { status: "pending", pending_reason: "insufficient_funds" });
+const goesThrough = (r: any) => Object.assign(r, { status: "succeeded", pending_reason: null });
+const fails = (ch: any, r: any, status = "failed") => (Object.assign(r, { status, pending_reason: null }), (ch.amount_refunded -= r.amount));
+
+await test("a first sale refunded in full, held by Stripe as our fee is what the balance lacks: the fee goes back while it waits, once, also when every event comes again, late or out of order", async () => {
+  for (const [i, order] of [["refund.created", "charge.refunded"], ["charge.refunded", "refund.created"]].entries()) {
+    const ch = feeCharge(`ch_held${i}`, 100, 20);
+    const r = heldRefund(ch, 100);
+    const ev = (type: string, k: string, o: any = type === "charge.refunded" ? ch : r) => feeEv(`evt_held${i}_${k}`, type, o);
+    const asMade = { ...r };
+    assert.equal((await ev(order[0], "a")).status, 200);
+    assert.deepEqual(ourReturns(ch), [20], "the balance has the 100 now");
+    await ev(order[1], "b");
+    await ev(order[0], "a");
+    goesThrough(r);
+    feeIdem.clear();
+    await ev("refund.updated", "c");
+    await ev("charge.refund.updated", "d");
+    await ev("refund.created", "late", asMade);
+    assert.deepEqual(ourReturns(ch), [20]);
+  }
+  // Two handlers at the same moment
+  const ch = feeCharge("ch_held_par", 100, 20);
+  const r = heldRefund(ch, 100);
+  await Promise.all([feeEv("evt_hp_a", "refund.created", r), feeEv("evt_hp_b", "charge.refunded", ch), feeEv("evt_hp_c", "refund.updated", r)]);
+  assert.deepEqual(ourReturns(ch), [20]);
+});
+
+await test("any other pending refund waits, as before: on its way (iDEAL, SEPA), no reason given, the buyer's details asked; one through the API gets its fee from Stripe, held or not", async () => {
+  for (const [i, more] of [{ status: "pending", pending_reason: "processing" }, { status: "pending", pending_reason: "charge_pending" }, { status: "pending" }, { status: "requires_action", pending_reason: "insufficient_funds" }].entries()) {
+    const ch = feeCharge(`ch_wait${i}`, 100, 20);
+    const r = Object.assign(dashRefund(ch, 100), more);
+    const n = feePosts().length;
+    await feeEv(`evt_wait${i}_a`, "refund.created", r);
+    await feeEv(`evt_wait${i}_b`, "charge.refunded", ch);
+    assert.equal(feePosts().length, n, JSON.stringify(more));
+    goesThrough(r);
+    await feeEv(`evt_wait${i}_c`, "refund.updated", r);
+    assert.deepEqual(ourReturns(ch), [20]);
+  }
+  const ch = feeCharge("ch_wait_api", 100, 20);
+  const r = Object.assign(makeRefund(ch, 100, { byStripe: true, stripeLate: true }), { status: "pending", pending_reason: "insufficient_funds" });
+  const n = feePosts().length;
+  await feeEv("evt_wait_api", "refund.created", r);
+  await feeEv("evt_wait_api2", "charge.refunded", ch);
+  assert.equal(feePosts().length, n);
+});
+
+await test("a held refund that then fails or is canceled: its fee is kept for /admin/metrics and the next refund gets only what is left; partial and several refunds; with a lost dispute; never more than the fee", async () => {
+  const error = console.error;
+  console.error = () => {};
+  try {
+    for (const status of ["failed", "canceled"]) {
+      const ch = feeCharge(`ch_hf_${status}`, 1000, 200);
+      const r = heldRefund(ch, 500);
+      await feeEv(`evt_hf_${status}_1`, "refund.created", r);
+      assert.deepEqual(ourReturns(ch), [100]);
+      fails(ch, r, status);
+      await feeEv(`evt_hf_${status}_2`, "refund.updated", r);
+      assert.deepEqual((d1db.prepare("SELECT * FROM stripe_fee_return_problem WHERE refund_id = ?").all(r.id) as any[]).map((x) => [x.returned, x.status]), [[100, status]]);
+      // Its first event again: nothing
+      await feeEv(`evt_hf_${status}_1`, "refund.created", { ...r, status: "pending", pending_reason: "insufficient_funds" });
+      assert.deepEqual(ourReturns(ch), [100]);
+      // The founder refunds the same part again: it has its fee already; then the rest
+      await feeEv(`evt_hf_${status}_3`, "refund.created", heldRefund(ch, 500, NOW_S + 1));
+      assert.deepEqual(ourReturns(ch), [100]);
+      await feeEv(`evt_hf_${status}_4`, "refund.created", dashRefund(ch, 500, NOW_S + 2));
+      assert.deepEqual(ourReturns(ch), [100, 100]);
+    }
+    // Several, the first one still held when the second goes through
+    const ch = feeCharge("ch_hs", 1000, 200);
+    const a = heldRefund(ch, 333, NOW_S);
+    await feeEv("evt_hs_1", "refund.created", a);
+    const b = dashRefund(ch, 333, NOW_S + 1);
+    await feeEv("evt_hs_2", "refund.created", b);
+    goesThrough(a);
+    await feeEv("evt_hs_3", "refund.updated", a);
+    await feeEv("evt_hs_4", "refund.created", heldRefund(ch, 334, NOW_S + 2));
+    assert.equal(ourReturns(ch).length, 3);
+    assert.equal(feeOf(ch).amount_refunded, 200);
+    // Disputed while it was held: Stripe fails the refund, the dispute is lost; the fee went back once
+    const cd = feeCharge("ch_hd", 1000, 200);
+    const rd = heldRefund(cd, 1000);
+    await feeEv("evt_hd_1", "refund.created", rd);
+    fails(cd, rd);
+    const d = makeDispute(cd, 1000, "lost", NOW_S + 5);
+    await feeEv("evt_hd_2", "refund.updated", rd);
+    await feeEv("evt_hd_3", "charge.dispute.closed", d);
+    assert.equal(feeOf(cd).amount_refunded, 200);
+    assert.deepEqual(ourReturns(cd), [200]);
+  } finally {
+    console.error = error;
+    d1db.exec("DELETE FROM stripe_fee_return_problem");
+  }
+});
+
+await test("held, pending, failed and API refunds in any order with their events repeated and shuffled: the fee returned is never more than taken, and exactly the refunds' share when none failed", async () => {
+  const error = console.error;
+  console.error = () => {};
+  let seed = 4711;
+  const rnd = (n: number) => ((seed = (seed * 48271) % 2147483647), seed % n);
+  try {
+    for (let w = 0; w < 120; w++) {
+      const amount = 50 + rnd(3000);
+      const fee = Math.ceil(amount * 0.2);
+      const ch = feeCharge(`ch_hr${w}`, amount, fee);
+      const seen: any[] = [];
+      const open: any[] = [];
+      let failed = false;
+      let k = 0;
+      const ev = async (o: any, type = "refund.updated") => (seen.push([type, { ...o }]), feeEv(`evt_hr${w}_${++k}`, type, o));
+      for (let step = 0; step < 8; step++) {
+        const left = amount - ch.amount_refunded;
+        if (left > 0 && rnd(3)) {
+          const part = rnd(3) ? 1 + rnd(left) : left;
+          const how = rnd(4);
+          const r = how === 0 ? makeRefund(ch, part, { byStripe: true, created: NOW_S + step }) : how === 1 ? dashRefund(ch, part, NOW_S + step) : heldRefund(ch, part, NOW_S + step);
+          if (how === 3) r.pending_reason = "processing";
+          if (how > 1) open.push(r);
+          await ev(r, "refund.created");
+        } else if (open.length) {
+          const r = open.splice(rnd(open.length), 1)[0];
+          if (rnd(5)) goesThrough(r);
+          else (failed = true), fails(ch, r);
+          await ev(r);
+        }
+        if (seen.length && rnd(2)) await feeEv(`evt_hr${w}_${++k}`, ...(seen[rnd(seen.length)] as [string, any]));
+        if (!rnd(3)) feeIdem.clear();
+        assert.ok(feeOf(ch).amount_refunded <= fee, `world ${w}: ${feeOf(ch).amount_refunded} of ${fee}`);
+      }
+      for (const r of open) await ev(goesThrough(r));
+      await feeEv(`evt_hr${w}_end`, "charge.refunded", ch);
+      const got = feeOf(ch).amount_refunded;
+      const share = feeShare(fee, amount, ch.amount_refunded);
+      assert.ok(got <= fee && got >= share - 8, `world ${w}`);
+      // (Stripe rounds each API refund's share by itself: a unit each)
+      if (!failed) assert.ok(Math.abs(got - share) <= feeRefunds.filter((r: any) => r.charge === ch.id && r.metadata.openpolsia_fee).length, `world ${w}: ${got}, share ${share}`);
+      for (const id of new Set(feeOf(ch)._refunds.map((x: any) => x.metadata?.openpolsia_refund).filter(Boolean))) {
+        const r = feeRefunds.find((x: any) => x.id === id);
+        assert.ok(feeOf(ch)._refunds.filter((x: any) => x.metadata?.openpolsia_refund === id).reduce((n: number, x: any) => n + x.amount, 0) <= Math.ceil((fee * r.amount) / amount) + 1, "no refund gets more than its part");
+      }
+    }
+  } finally {
+    console.error = error;
+    d1db.exec("DELETE FROM stripe_fee_return_problem");
+  }
+});
+
 await test("a refund that fails after its fee went back is kept for /admin/metrics (never taken back by itself)", async () => {
   const consoleError = console.error;
   console.error = () => {};
@@ -3272,6 +3421,11 @@ await test("a refund that fails after its fee went back is kept for /admin/metri
     const viaApi = makeRefund(ch, 200, { byStripe: true });
     viaApi.status = "canceled";
     await feeEv("evt_fail3", "refund.updated", viaApi);
+    // Only refund.failed comes
+    const lone = dashRefund(feeCharge("ch_fail3", 1000, 200), 500);
+    await feeEv("evt_fail5", "refund.created", lone);
+    lone.status = "failed";
+    await feeEv("evt_fail6", "refund.failed", lone);
     // A failed refund whose fee never went back: nothing to say
     const quiet = dashRefund(feeCharge("ch_fail2", 1000, 200), 100);
     quiet.status = "failed";
@@ -3281,7 +3435,8 @@ await test("a refund that fails after its fee went back is kept for /admin/metri
       rows.map((x) => ({ ...x })),
       [
         { refund_id: r.id, mode: "test", charge_id: "ch_fail1", returned: 100, by_stripe: 0, status: "failed" },
-        { refund_id: viaApi.id, mode: "test", charge_id: "ch_fail1", returned: null, by_stripe: 1, status: "canceled" }
+        { refund_id: viaApi.id, mode: "test", charge_id: "ch_fail1", returned: null, by_stripe: 1, status: "canceled" },
+        { refund_id: lone.id, mode: "test", charge_id: "ch_fail3", returned: 100, by_stripe: 0, status: "failed" }
       ].sort((x, y) => (x.refund_id < y.refund_id ? -1 : 1))
     );
     const { feeReturnProblems } = await import("../src/capabilities/payments/stripe-connect");
@@ -4688,5 +4843,76 @@ await test("the downloads recipe, end to end in a preview: the waiver box, Check
 });
 
 cleanup();
+await test("a payment of a month that is over, refunded in full and held for lack of balance: the month's check gives its fee back while it waits, once; another pending refund still counts as revenue; failed later: nothing is taken back", async () => {
+  const M = [1, 2, 3, 4, 5, 6].reduce((m) => previousMonth(m), M6); // no other test's month
+  const saved = env.FEE_TIERS_FROM;
+  env.FEE_TIERS_FROM = M;
+  try {
+    const key = { companyId: "c9", mode: "live" as const, month: M };
+    const check = (h: number) => checkMonth(env, key, { nowMs: JOB_NOW + h * 3600_000, budget: { calls: 100 }, fullAllotment: true });
+    const a = tierCharge(2_00, { month: M }); // Stripe took €0.40, as the brackets say
+    const b = tierCharge(1_00, { month: M });
+    assert.equal((await check(0)).result!.revenueEur, 3_00);
+    assert.equal(keptOf(a, b), 60);
+    const rb = Object.assign(dashRefund(b, 1_00), { status: "pending", pending_reason: "processing" });
+    const ra = heldRefund(a, 2_00);
+    const marks = monthRow("live", M).marks;
+    assert.equal((await feeEv("evt_hm_1", "charge.refunded", a, "live")).status, 200);
+    assert.ok(monthRow("live", M).marks > marks, "marked for the check");
+    assert.equal(ourReturns(a).length, 0, "not by the webhook");
+    const first = await check(1);
+    assert.equal(first.outcome, "pending");
+    assert.equal(first.result!.revenueEur, 1_00, "the held one is no revenue, the other still is");
+    assert.equal(keptOf(a, b), 20);
+    await check(2);
+    goesThrough(ra);
+    await check(3);
+    assert.equal(keptOf(a, b), 20, "once");
+    // It fails after all: kept for /admin/metrics (how much was for it isn't known there), also when only refund.failed comes
+    const problems = () => (d1db.prepare("SELECT refund_id, charge_id, mode, returned, by_stripe, status FROM stripe_fee_return_problem").all() as any[]).map((x) => ({ ...x }));
+    d1db.exec("DELETE FROM stripe_fee_return_problem");
+    fails(a, ra);
+    const error = console.error;
+    console.error = () => {};
+    try {
+      assert.equal((await feeEv("evt_hm_2", "refund.failed", ra, "live")).status, 200);
+      // One whose payment the check gave nothing back of: no row
+      assert.equal((await feeEv("evt_hm_3", "refund.failed", { ...rb, status: "failed" }, "live")).status, 200);
+    } finally {
+      console.error = error;
+    }
+    assert.deepEqual(problems(), [{ refund_id: ra.id, charge_id: a.id, mode: "live", returned: null, by_stripe: 0, status: "failed" }]);
+    const { feeReturnProblems } = await import("../src/capabilities/payments/stripe-connect");
+    const html = feeReturnWarningsHTML(await feeReturnProblems(DB));
+    assert.ok(html.includes("maybe returned by the monthly check") && !html.includes("€0.00"));
+    d1db.exec("DELETE FROM stripe_fee_return_problem");
+    await check(4);
+    assert.equal(keptOf(a, b), 20, "nothing taken back");
+    goesThrough(rb);
+    await check(5);
+    assert.equal(keptOf(a, b), 20, "€2 of revenue left, €0.40 due: what was given for the failed one counts, nothing more goes back");
+  } finally {
+    env.FEE_TIERS_FROM = saved;
+  }
+});
+
+await test("the monthly check: a refund through the API that is held for lack of balance still counts as revenue, and its fee is Stripe's to return", async () => {
+  const M = [1, 2, 3, 4, 5, 6, 7].reduce((m) => previousMonth(m), M6); // no other test's month
+  const saved = env.FEE_TIERS_FROM;
+  env.FEE_TIERS_FROM = M;
+  try {
+    const a = tierCharge(1_000_00, { month: M }); // Stripe took €200
+    const b = tierCharge(100_00, { month: M }); // Stripe took €20
+    Object.assign(makeRefund(b, 100_00, { byStripe: true, stripeLate: true }), { status: "pending", pending_reason: "insufficient_funds" });
+    const r = await checkMonth(env, { companyId: "c9", mode: "live", month: M }, { nowMs: JOB_NOW, budget: { calls: 100 }, fullAllotment: true });
+    assert.equal(r.outcome, "pending");
+    assert.deepEqual([r.result!.revenueEur, r.result!.keptEur], [1_100_00, 200_00]);
+    assert.equal(keptOf(a), bracketFee(1_100_00), "not a cent for the held refund");
+    assert.equal(feeOf(b).amount_refunded, 0);
+  } finally {
+    env.FEE_TIERS_FROM = saved;
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -123,6 +123,22 @@ export function sqlShim(db: DatabaseSync) {
   };
 }
 
+// Workers have it; Node only in node:timers/promises
+(globalThis as any).scheduler ??= { wait: (ms: number) => new Promise<void>((r) => (ms > 0 ? setTimeout(r, ms) : setImmediate(r))) };
+
+/** transactionSync as workerd has it: all or nothing. */
+function savepoint<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("SAVEPOINT sync");
+  try {
+    const out = fn();
+    db.exec("RELEASE sync");
+    return out;
+  } catch (e) {
+    db.exec("ROLLBACK TO sync; RELEASE sync");
+    throw e;
+  }
+}
+
 /** A Durable Object storage (facet or company DO) on its own database. */
 export function fakeStorage() {
   const db = new DatabaseSync(":memory:");
@@ -141,21 +157,7 @@ export function fakeStorage() {
   const storage = {
     sql,
     db,
-    transactionSync<T>(fn: () => T): T {
-      const sp = `sp${++depth}`;
-      db.exec(`SAVEPOINT ${sp}`);
-      try {
-        const out = fn();
-        db.exec(`RELEASE ${sp}`);
-        return out;
-      } catch (e) {
-        db.exec(`ROLLBACK TO ${sp}`);
-        db.exec(`RELEASE ${sp}`);
-        throw e;
-      } finally {
-        depth--;
-      }
-    },
+    transactionSync: <T>(fn: () => T): T => savepoint(db, fn),
     async transaction<T>(fn: () => Promise<T>): Promise<T> {
       const sp = `sp${++depth}`;
       db.exec(`SAVEPOINT ${sp}`);
@@ -601,6 +603,9 @@ export function fakeCronRunners(o: { loader: any; hostsNs: any; exports: any; ap
       get FILES() {
         return o.workerEnv.FILES;
       },
+      get APP_CPU_RATE() {
+        return o.workerEnv.APP_CPU_RATE;
+      },
       APP_HOST: o.hostsNs,
       COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
     };
@@ -776,7 +781,7 @@ export function fakeCompany(
   // The company DO as env.OBJECTS (AppObjects) reaches it: usage reports
   workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => hostControlOf(apps) };
   const legacy = fakeFacets();
-  const state = { facets: legacy.facets, exports: hosts.exports, waitUntil: () => {} } as any;
+  const state = { facets: legacy.facets, exports: hosts.exports, waitUntil: () => {}, storage: { transactionSync: <T>(fn: () => T) => savepoint(db, fn) } } as any;
   const apps: CompanyApps = new CompanyApps({
     sql,
     state,

@@ -12,6 +12,7 @@
 // per page. /sitemap.xml and /robots.txt of the brand sites list these
 // (sitemapXml, robotsTxt); founders' apps have their own (app-seo.ts).
 
+import { LANG_CODES, landingPath } from "../strings";
 import { CAPABILITIES, NETWORK_STATUS, type Capability } from "./capabilities";
 import { CLIENTS, USES, type ClientGuide, type Support } from "./clients";
 import {
@@ -441,7 +442,7 @@ export const GUIDE_PAGES: Record<string, string> = {
 
 /** Every page of the brand sites for search engines: the static pages in
  *  public/, the guides and the blog */
-export const SITE_PATHS: string[] = ["/", "/pricing", "/docs", "/docs/google-workspace-mail", "/docs/microsoft-365-mail", "/terms", "/privacy", "/security", "/dpa", ...Object.keys(GUIDE_PAGES), ...BLOG_PATHS];
+export const SITE_PATHS: string[] = [...LANG_CODES.map(landingPath), "/pricing", "/docs", "/docs/google-workspace-mail", "/docs/microsoft-365-mail", "/terms", "/privacy", "/security", "/dpa", ...Object.keys(GUIDE_PAGES), ...BLOG_PATHS];
 
 /** Where security reports go (security.txt, public/security.html): the
  *  support address the terms name for abuse reports, then the owner's.
@@ -471,5 +472,5 @@ export function sitemapXml(origin: string): string {
 /** /robots.txt of a brand's site: everything but the signed-in and API
  *  paths, and where the sitemap is */
 export function robotsTxt(origin: string): string {
-  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect/\n\nSitemap: ${origin}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect/\nDisallow: /start\n\nSitemap: ${origin}/sitemap.xml\n`;
 }

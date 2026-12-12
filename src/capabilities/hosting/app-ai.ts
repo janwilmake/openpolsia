@@ -4,7 +4,7 @@
 // app-serve.ts) with props { companyId, app, env, tier } that the app can't
 // see or change. The same call as Cloudflare's own binding:
 //
-//   const out = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
+//   const out = await env.AI.run("@cf/mistralai/mistral-small-3.1-24b-instruct", {
 //     messages: [{ role: "system", content: "..." }, { role: "user", content: question }],
 //     max_tokens: 400
 //   });                                   // { response, usage }
@@ -23,8 +23,10 @@
 // images), embeddings, stt (speech to text) and tts (text read aloud; off
 // until AI_TTS is "1": the EU AI Act may require marking synthetic audio).
 // Audio calls: at most AI_AUDIO_CONCURRENCY at once per company.
-// Only the models of AI_MODELS, only the inputs each kind lists. No
-// streaming (each answer is metered whole), no LoRA or raw prompts.
+// Only the models of AI_MODELS, only the inputs each kind lists; no LoRA
+// or raw prompts. Text models stream (stream: true: server-sent events, as
+// Workers AI sends them) and take tools; the same models also answer the
+// openai, @anthropic-ai/sdk and ai-sdk libraries: app-ai-api.ts.
 // Frontier models (Claude, GPT, Gemini through AI Gateway) are in
 // app-ai-frontier.ts, off until AI_GATEWAY_ID is set.
 //
@@ -52,7 +54,9 @@
 // the most it can cost is taken from the company's daily AI allowance
 // (AI_DAILY_NEURONS, D1 daily_cap); after it, what it didn't use is given
 // back, or what it used beyond that is added (with no limit: the next call
-// sees it).
+// sees it). A text model's call is also held at its most in the company's
+// monthly budget (CompanyApps.aiHold), so many calls at once, or one long
+// stream, can't run past it.
 //
 // Vectorize (an index per app for "chat with your documents") isn't here
 // yet: an app keeps its embeddings in its own SQLite database (class App)
@@ -65,6 +69,7 @@ import type { AppEnv, Tier } from "./app-serve";
 import { addDailyAmount, capDay, reserveDailyAmount, releaseDailyAmount } from "../../platform/caps";
 import { usageBuffer, companySink } from "../../platform/usage";
 import {
+  FRONTIER_MAX_INPUT_CHARS,
   FRONTIER_MIN_MAX_TOKENS,
   FRONTIER_MODELS,
   UNIFIED_BILLING_FEE,
@@ -78,6 +83,7 @@ import {
   type FrontierConfig,
   type GatewayBinding
 } from "./app-ai-frontier";
+import { isWireCall, runWireInputs } from "./app-ai-api";
 
 /** USD per neuron (Workers AI: $0.011 per 1,000 neurons). */
 export const NEURON_USD = 0.011 / 1000;
@@ -128,16 +134,17 @@ const AURA_ES = ["sirio", "nestor", "carina", "celeste", "alvaro", "diana", "aqu
  *  - @cf/google/gemma-3-12b-it: deprecated by Cloudflare on 30 May 2026
  *    (gemma-4-26b-a4b-it replaces it).
  *  - @cf/myshell-ai/melotts: deprecated on 20 Nov 2026.
+ *  - @cf/meta/llama-3.1-8b-instruct-fp8 (the default until then): switched
+ *    off on 20 Nov 2026 (error 5028); calls to it run on REPLACED_MODELS.
  *  - @cf/meta/llama-3.2-11b-vision-instruct and the image input of
  *    llama-4-scout: Meta's licences don't grant the multimodal Llama models
  *    to companies with their principal place of business in the EU.
  *  - Image, video and music generation (TODO.md: a later step). */
 export const AI_MODELS: Record<string, AiModel> = {
-  "@cf/meta/llama-3.1-8b-instruct-fp8": { kind: "text", inPerM: 13778, outPerM: 26128, use: "the default: chat, summaries, drafts, extraction" },
   "@cf/meta/llama-3.2-3b-instruct": { kind: "text", inPerM: 4625, outPerM: 30475, use: "small and fast: classify, tag, short answers" },
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { kind: "text", inPerM: 26668, outPerM: 204805, use: "large; its output costs most" },
   "@cf/openai/gpt-oss-120b": { kind: "text", inPerM: 31818, outPerM: 68182, reasoning: true, use: "the strongest: reasoning, long instructions, careful answers (thinks first)" },
-  "@cf/mistralai/mistral-small-3.1-24b-instruct": { kind: "vision", inPerM: 31876, outPerM: 50488, use: "better writing, long documents; reads images" },
+  "@cf/mistralai/mistral-small-3.1-24b-instruct": { kind: "vision", inPerM: 31876, outPerM: 50488, use: "the default: chat, summaries, drafts, extraction, long documents; reads images" },
   "@cf/google/gemma-4-26b-a4b-it": { kind: "vision", inPerM: 9091, outPerM: 27273, reasoning: true, use: "many languages; reads images (photos, screenshots, receipts); cheap (thinks first)" },
   "@cf/baai/bge-small-en-v1.5": { kind: "embeddings", inPerM: 1841, dimensions: 384, use: "English search, smallest vectors" },
   "@cf/baai/bge-base-en-v1.5": { kind: "embeddings", inPerM: 6058, dimensions: 768, use: "English search" },
@@ -148,6 +155,10 @@ export const AI_MODELS: Record<string, AiModel> = {
   "@cf/deepgram/aura-2-en": { kind: "tts", perKChars: 2727.27, speakers: AURA_EN, use: "reads English text aloud (MP3)" },
   "@cf/deepgram/aura-2-es": { kind: "tts", perKChars: 2727.27, speakers: AURA_ES, use: "reads Spanish text aloud (MP3)" }
 };
+
+/** Models Cloudflare switched off, and what runs in their place (at its
+ *  own price), so apps written for them keep working. */
+export const REPLACED_MODELS: Record<string, string> = { "@cf/meta/llama-3.1-8b-instruct-fp8": "@cf/mistralai/mistral-small-3.1-24b-instruct" };
 
 /** Neurons per company and UTC day, all its apps and environments together
  *  (free: 10,000, Cloudflare's own free daily amount, about $0.11; paid:
@@ -169,6 +180,8 @@ export const AI_MAX_TEXTS = 100;
 export const AI_MAX_IMAGES = 4;
 export const AI_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 export const AI_IMAGE_TOKENS = 3200;
+/** Tokens a model's own instructions add to a prompt with tools, at most */
+export const AI_TOOL_PROMPT_TOKENS = 500;
 /** Audio per call: 5 MB (about 5 minutes of MP3 at 128 kbit/s, much more of
  *  a voice note); longer recordings go in parts. Whisper takes base64, so a
  *  call holds the bytes, their base64 and the request's JSON at once:
@@ -199,7 +212,7 @@ export function estimateTokens(text: string): number {
   return Math.ceil(new TextEncoder().encode(text).length / BYTES_PER_TOKEN);
 }
 
-const TEXT_KEYS = new Set(["messages", "prompt", "max_tokens", "temperature", "top_p", "top_k", "seed", "repetition_penalty", "frequency_penalty", "presence_penalty", "response_format", "tools"]);
+const TEXT_KEYS = new Set(["messages", "prompt", "max_tokens", "temperature", "top_p", "top_k", "seed", "repetition_penalty", "frequency_penalty", "presence_penalty", "response_format", "tools", "tool_choice", "parallel_tool_calls", "stop", "stream"]);
 const EMBEDDING_KEYS = new Set(["text", "pooling"]);
 const WHISPER_KEYS: Record<string, "string" | "boolean" | "number"> = {
   task: "string",
@@ -244,8 +257,17 @@ const TTS_CONTAINERS = new Set(["none", "wav", "ogg"]);
 const ROLES = new Set(["system", "user", "assistant", "tool"]);
 const IMAGE_DATA_URL = /^data:image\/(jpeg|jpg|png|webp|gif);base64,/i;
 
-/** Why the app can't make this call (our words), thrown to the app. */
-export class AiError extends Error {}
+/** Why the app can't make this call (our words), thrown to the app; the
+ *  status and code are for the HTTP formats (app-ai-api.ts). */
+export class AiError extends Error {
+  constructor(
+    message: string,
+    readonly status = 400,
+    readonly code = "invalid_request"
+  ) {
+    super(message);
+  }
+}
 
 /** What a call uses: tokens (text, vision, embeddings), audio minutes
  *  (stt) or characters (tts). */
@@ -300,8 +322,9 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
-/** Read a stream, a Blob or a Response into bytes, at most `cap` (null: too big). */
-async function readAll(v: unknown, cap: number): Promise<Uint8Array | null> {
+/** Read a stream, a Blob or a Response into bytes, at most `cap` (null: too
+ *  big). stop: what was read is let go, the rest isn't read. */
+export async function readAll(v: unknown, cap: number, stop?: AbortSignal): Promise<Uint8Array | null> {
   if (v && typeof (v as Blob).arrayBuffer === "function" && typeof (v as ReadableStream).getReader !== "function") {
     const size = Number((v as Blob).size);
     if (Number.isFinite(size) && size > cap) return null;
@@ -311,6 +334,10 @@ async function readAll(v: unknown, cap: number): Promise<Uint8Array | null> {
   const reader = (v as ReadableStream<Uint8Array>).getReader();
   const parts: Uint8Array[] = [];
   let n = 0;
+  stop?.addEventListener("abort", () => {
+    parts.length = 0;
+    reader.cancel().catch(() => {});
+  });
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -322,6 +349,7 @@ async function readAll(v: unknown, cap: number): Promise<Uint8Array | null> {
     }
     parts.push(chunk);
   }
+  if (stop?.aborted) throw new AiError("The audio wasn't read.");
   const out = new Uint8Array(n);
   let at = 0;
   for (const p of parts) {
@@ -338,15 +366,15 @@ function isStreamLike(v: unknown): boolean {
 /** Audio given as a stream or a Blob, read into bytes (at most
  *  AI_MAX_AUDIO_BYTES) so checkAiInputs can see its size. Other inputs
  *  pass as they are. */
-export async function readAudioInputs(model: string, inputs: unknown): Promise<unknown> {
+export async function readAudioInputs(model: string, inputs: unknown, stop?: AbortSignal): Promise<unknown> {
   if (aiModel(model)?.kind !== "stt" || !inputs || typeof inputs !== "object") return inputs;
   const raw = { ...(inputs as Record<string, unknown>) };
   const tooBig = () => {
     throw new AiError(`The audio is over ${AI_MAX_AUDIO_BYTES / 1024 / 1024} MB: send it in parts.`);
   };
-  if (isStreamLike(raw.audio)) raw.audio = (await readAll(raw.audio, AI_MAX_AUDIO_BYTES)) ?? tooBig();
+  if (isStreamLike(raw.audio)) raw.audio = (await readAll(raw.audio, AI_MAX_AUDIO_BYTES, stop)) ?? tooBig();
   else if (raw.audio && typeof raw.audio === "object" && isStreamLike((raw.audio as any).body)) {
-    raw.audio = { ...(raw.audio as object), body: (await readAll((raw.audio as any).body, AI_MAX_AUDIO_BYTES)) ?? tooBig() };
+    raw.audio = { ...(raw.audio as object), body: (await readAll((raw.audio as any).body, AI_MAX_AUDIO_BYTES, stop)) ?? tooBig() };
   }
   return raw;
 }
@@ -428,7 +456,7 @@ export function checkAiInputs(model: string, inputs: unknown, opts: AiOptions = 
   }
   if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) return { error: "The second argument of env.AI.run is an object, e.g. { messages: [...] }, { text: [...] } or { audio }." };
   const raw = inputs as Record<string, unknown>;
-  if (raw.stream) return { error: "Streaming isn't available: leave out stream and read the whole answer." };
+  if (raw.stream && m.kind !== "text" && m.kind !== "vision") return { error: "Only text models stream: leave out stream." };
   if (m.kind === "stt") return checkStt(m, raw);
   let size: number;
   try {
@@ -464,7 +492,7 @@ function withoutImages(raw: Record<string, unknown>): Record<string, unknown> {
 
 function checkText(m: AiTextModel, raw: Record<string, unknown>): CheckedCall | { error: string } {
   const extra = Object.keys(raw).filter((k) => !TEXT_KEYS.has(k));
-  if (extra.length) return { error: `Not available: ${extra.slice(0, 3).join(", ")}. A text model takes messages (or prompt), max_tokens, temperature, top_p, top_k, seed, the penalties, response_format and tools.` };
+  if (extra.length) return { error: `Not available: ${extra.slice(0, 3).join(", ")}. A text model takes messages (or prompt), max_tokens, temperature, top_p, top_k, seed, the penalties, stop, response_format, tools, tool_choice, parallel_tool_calls and stream.` };
   const hasMessages = raw.messages !== undefined;
   if (hasMessages === (raw.prompt !== undefined)) return { error: "Give messages (a list of { role, content }) or prompt (a string), one of them." };
   let images = 0;
@@ -499,8 +527,12 @@ function checkText(m: AiTextModel, raw: Record<string, unknown>): CheckedCall | 
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > AI_MAX_TOKENS) return { error: `max_tokens must be a whole number from 1 to ${AI_MAX_TOKENS}.` };
     maxOut = n;
   }
-  const inTokens = estimateTokens(JSON.stringify(images ? withoutImages(raw) : raw)) + images * AI_IMAGE_TOKENS;
-  return { inputs: { ...raw, max_tokens: maxOut }, most: { inTokens, outTokens: maxOut } };
+  const inTokens = estimateTokens(JSON.stringify(images ? withoutImages(raw) : raw)) + images * AI_IMAGE_TOKENS + (raw.tools ? AI_TOOL_PROMPT_TOKENS : 0);
+  // An assistant's message that only calls tools has content null: most
+  // models here refuse that, and take ""
+  const messages = hasMessages ? { messages: (raw.messages as any[]).map((x) => (x.content == null ? { ...x, content: "" } : x)) } : {};
+  const { stream, ...rest } = raw;
+  return { inputs: { ...rest, ...messages, ...(stream ? { stream: true } : {}), max_tokens: maxOut }, most: { inTokens, outTokens: maxOut } };
 }
 
 function checkStt(m: AiSttModel, raw: Record<string, unknown>): CheckedCall | { error: string } {
@@ -702,6 +734,10 @@ export interface AiDeps {
   db: D1Database;
   /** Neurons used, for the monthly budget */
   meter(neurons: number): void;
+  /** A text model's call in the company's budget before it runs: its most
+   *  held there (CompanyApps.aiHold), so calls at once can't pass the
+   *  budget together, then settled on what it used. Without it: meter */
+  budget?: AiBudget;
   /** The clock (tests) */
   now?: () => number;
   /** Read aloud (AI_TTS) */
@@ -716,19 +752,81 @@ export interface AiDeps {
   wait?: (ms: number) => Promise<void>;
 }
 
+export interface AiBudget {
+  /** null: held; else why not (our words) */
+  hold(id: string, neurons: number): Promise<string | null>;
+  settle(id: string, neurons: number): Promise<void>;
+}
+
+/** What a running call holds of the company's day and budget. */
+export interface AiReservation {
+  /** It used this */
+  settle(neurons: number): Promise<void>;
+  /** It didn't run */
+  release(): Promise<void>;
+}
+
+/** Reserve the most a call can use, or throw why not. */
+export async function reserveAi(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, most: number, text: boolean): Promise<AiReservation> {
+  const limit = AI_DAILY_NEURONS[caller.tier === "paid" ? "paid" : "free"];
+  const key = `app_ai:${caller.companyId}`;
+  // The day of the reservation: a call across midnight settles on it
+  const day = capDay(deps.now?.());
+  const reserved = Math.ceil(most);
+  if (reserved > limit) throw new AiError(`This call could use ${reserved.toLocaleString("en-US")} neurons, more than the daily ${limit.toLocaleString("en-US")}: send less (shorter text or audio, fewer images) or a lower max_tokens.`);
+  if (!(await reserveDailyAmount(deps.db, key, reserved, limit, day))) {
+    throw new AiError(`The company's daily AI limit (${limit.toLocaleString("en-US")} neurons, about $${(limit * NEURON_USD).toFixed(2)}) is reached. It resets at 00:00 UTC.`, 429, "daily_limit");
+  }
+  const budget = text ? deps.budget : undefined;
+  const id = crypto.randomUUID();
+  if (budget) {
+    let no: string | null;
+    try {
+      no = await budget.hold(id, reserved);
+    } catch (e) {
+      console.error(JSON.stringify({ app_ai_hold_failed: String(e).slice(0, 200), company: caller.companyId, app: caller.app }));
+      // It may be held after all: settled on nothing
+      await budget.settle(id, 0).catch(() => {});
+      await releaseDailyAmount(deps.db, key, reserved, day);
+      throw new AiError("AI isn't available right now. Try again in a moment.", 503, "unavailable");
+    }
+    if (no) {
+      await releaseDailyAmount(deps.db, key, reserved, day);
+      throw new AiError(no, 402, "budget");
+    }
+  }
+  return {
+    // The day's count on what was used: the rest back, or (the model's own
+    // count over the estimate) the difference added, past the limit if need
+    // be, so the day's count never runs behind what was used
+    settle: async (neurons) => {
+      // The budget first: it is the money
+      if (budget) await budget.settle(id, neurons);
+      else deps.meter(neurons);
+      const diff = Math.ceil(neurons) - reserved;
+      if (diff < 0) await releaseDailyAmount(deps.db, key, -diff, day);
+      else if (diff > 0) await addDailyAmount(deps.db, key, diff, day);
+    },
+    release: async () => {
+      if (budget) await budget.settle(id, 0);
+      await releaseDailyAmount(deps.db, key, reserved, day);
+    }
+  };
+}
+
 /** One call, ready to run: the most it can cost (neurons), how to run it,
  *  and what it then cost. */
 interface AiCall {
   most: number;
-  run(): Promise<unknown>;
+  run(stop?: AbortSignal): Promise<unknown>;
   settle(out: unknown): Promise<{ out: unknown; neurons: number; after?: () => Promise<void> }>;
 }
 
-async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: string }, model: string, inputs: unknown): Promise<AiCall> {
+async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: string }, model: string, inputs: unknown, stop?: AbortSignal): Promise<AiCall> {
   const fm = deps.frontier ? frontierModel(model) : undefined;
   if (fm && deps.frontier) {
     const cfg = deps.frontier;
-    const checked = checkFrontierInputs(model, inputs, AI_MAX_INPUT_CHARS);
+    const checked = checkFrontierInputs(model, inputs, FRONTIER_MAX_INPUT_CHARS);
     if ("error" in checked) throw new AiError(checked.error);
     const doFetch = deps.fetch || fetch;
     let logId: string | null = null;
@@ -753,22 +851,70 @@ async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: stri
       }
     };
   }
-  const checked = checkAiInputs(model, await readAudioInputs(model, inputs), { tts: deps.tts });
+  const checked = checkAiInputs(model, await readAudioInputs(model, inputs, stop), { tts: deps.tts });
   if ("error" in checked) throw new AiError(checked.error);
   return {
     most: neuronsFor(model, checked.most),
-    run: () => {
+    run: (stop) => {
       // Deepgram takes the audio as a stream (Cloudflare's own example: a fetch's body)
       const a = checked.inputs.audio as { body?: unknown; contentType?: string } | undefined;
       const body = a && a.body instanceof Uint8Array ? { ...checked.inputs, audio: { body: new Response(a.body as unknown as BodyInit).body, contentType: a.contentType } } : checked.inputs;
-      return deps.ai!.run(model, body);
+      return stop ? deps.ai!.run(model, body, { signal: stop }) : deps.ai!.run(model, body);
     },
     settle: async (raw) => ({ out: await shapeOutput(model, raw), neurons: neuronsFor(model, usedAmount(model, checked.most, raw)) })
   };
 }
 
-/** Audio calls running now, per company (this isolate). */
-const audioInFlight = new Map<string, number>();
+/** The model gets this long for a recording, and a slow upload this long:
+ *  then it is stopped. */
+const AI_AUDIO_MS = 3 * 60_000;
+const AI_AUDIO_UPLOAD_MS = 15 * 60_000;
+/** Recordings a company uploads at once (each in memory, up to 5 MB) */
+const AI_AUDIO_UPLOADS = 8;
+interface AudioPlace {
+  until: number;
+}
+/** Audio at work now in this isolate, per company: model calls (its id) and
+ *  uploads (its id and ":up"). A place ends with its work, and by itself
+ *  just after that would have been stopped: one whose visitor left may never
+ *  say it ended (no finally either). */
+const audioPlaces = new Map<string, AudioPlace[]>();
+const audioNow = (key: string) => (audioPlaces.get(key) || []).filter((x) => Date.now() < x.until);
+
+/** `work` in one of `most` places of `key`, or an error when they are taken. */
+async function inAudioPlace<T>(key: string, most: number, full: string, work: (place: AudioPlace) => Promise<T>): Promise<T> {
+  const now = audioNow(key);
+  if (now.length >= most) throw new AiError(full);
+  // (audioStep sets its end; what comes before and after the step is short)
+  const place: AudioPlace = { until: Date.now() + AI_AUDIO_MS };
+  audioPlaces.set(key, [...now, place]);
+  try {
+    return await work(place);
+  } finally {
+    const left = (audioPlaces.get(key) || []).filter((x) => x !== place);
+    if (left.length) audioPlaces.set(key, left);
+    else audioPlaces.delete(key);
+  }
+}
+
+/** The long part of it, stopped after `ms`; the place lasts as long, from now. */
+async function audioStep<T>(place: AudioPlace, ms: number, what: string, step: (stop: AbortSignal) => Promise<T>): Promise<T> {
+  place.until = Date.now() + ms + 1_000;
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new AiError(`${what} took over ${ms / 60_000} minutes and was stopped: send a shorter recording, or send it in parts.`, 504, "timeout"));
+      stop.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([step(stop.signal), late]);
+  } finally {
+    clearTimeout(timer);
+    place.until = Date.now() + AI_AUDIO_MS;
+  }
+}
 
 /** What the app is told when the model or the gateway fails: the status or
  *  error code only (the details go to our logs). */
@@ -781,66 +927,61 @@ export function failureText(message: string): string {
  *  run on Workers AI (or a frontier model on AI Gateway) and metered.
  *  Throws AiError with our words. */
 export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown): Promise<unknown> {
-  if (!deps.ai && !(deps.frontier?.accountId && frontierModel(model))) throw new AiError("AI isn't available right now.");
-  // At most AI_AUDIO_CONCURRENCY audio calls at once per company, taken
-  // before the audio is read into memory
+  if (Object.prototype.hasOwnProperty.call(REPLACED_MODELS, model)) model = REPLACED_MODELS[model];
+  if (!deps.ai && !(deps.frontier?.accountId && frontierModel(model))) throw new AiError("AI isn't available right now.", 503, "unavailable");
+  // Streams, and a frontier model's tools and images (app-ai-api.ts)
+  if (isWireCall(deps, model, inputs)) return runWireInputs(deps, caller, model, inputs as Record<string, unknown>);
   const audio = AI_MODELS[model]?.kind === "stt" && Object.prototype.hasOwnProperty.call(AI_MODELS, model);
-  if (audio) {
-    const n = audioInFlight.get(caller.companyId) || 0;
-    if (n >= AI_AUDIO_CONCURRENCY) throw new AiError(`At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`);
-    audioInFlight.set(caller.companyId, n + 1);
-  }
-  try {
-    return await runChecked(deps, caller, model, inputs);
-  } finally {
-    if (audio) {
-      const n = (audioInFlight.get(caller.companyId) || 1) - 1;
-      if (n > 0) audioInFlight.set(caller.companyId, n);
-      else audioInFlight.delete(caller.companyId);
-    }
-  }
+  if (!audio) return runChecked(deps, caller, await prepareCall(deps, caller, model, inputs), model);
+  // At most AI_AUDIO_CONCURRENCY model calls at once per company. A slow
+  // upload takes none of them, but isn't begun while they are all taken
+  const full = `At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`;
+  if (audioNow(caller.companyId).length >= AI_AUDIO_CONCURRENCY) throw new AiError(full);
+  const call = await inAudioPlace(caller.companyId + ":up", AI_AUDIO_UPLOADS, `At most ${AI_AUDIO_UPLOADS} recordings are uploaded at once per company: wait for one to finish.`, (place) =>
+    audioStep(place, AI_AUDIO_UPLOAD_MS, "Uploading the audio", (stop) => prepareCall(deps, caller, model, inputs, stop))
+  );
+  return inAudioPlace(caller.companyId, AI_AUDIO_CONCURRENCY, full, (place) => runChecked(deps, caller, call, model, place));
 }
 
-async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown): Promise<unknown> {
-  const call = await prepareCall(deps, caller, model, inputs);
-  const limit = AI_DAILY_NEURONS[caller.tier === "paid" ? "paid" : "free"];
-  const key = `app_ai:${caller.companyId}`;
-  // The day of the reservation: a call across midnight settles on it
-  const day = capDay(deps.now?.());
-  const reserved = Math.ceil(call.most);
-  if (reserved > limit) throw new AiError(`This call could use ${reserved.toLocaleString("en-US")} neurons, more than the daily ${limit.toLocaleString("en-US")}: send less (shorter text or audio, fewer images) or a lower max_tokens.`);
-  if (!(await reserveDailyAmount(deps.db, key, reserved, limit, day))) {
-    throw new AiError(`The company's daily AI limit (${limit.toLocaleString("en-US")} neurons, about $${(limit * NEURON_USD).toFixed(2)}) is reached. It resets at 00:00 UTC.`);
-  }
+async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, call: AiCall, model: string, place?: AudioPlace): Promise<unknown> {
+  const held = await reserveAi(deps, caller, call.most, isTextModel(model));
   let raw: unknown;
   try {
-    raw = await call.run();
+    raw = await (place ? audioStep(place, AI_AUDIO_MS, "The transcription", (stop) => call.run(stop)) : call.run());
   } catch (e) {
-    await releaseDailyAmount(deps.db, key, reserved, day);
-    const msg = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 300);
-    console.error(JSON.stringify({ app_ai_failed: msg, model, company: caller.companyId, app: caller.app }));
-    throw new AiError(failureText(msg));
+    await held.release();
+    if (e instanceof AiError && e.code === "timeout") throw e;
+    const msg = String((e as Error)?.message || e);
+    logAiFailure(caller, model, msg);
+    throw new AiError(failureText(msg), 502, "model_failed");
   }
   let settled: Awaited<ReturnType<AiCall["settle"]>>;
   try {
     settled = await call.settle(raw);
   } catch (e) {
     // It ran: what it was reserved at is what it cost
-    deps.meter(reserved);
-    throw e instanceof AiError ? e : new AiError("AI: the answer couldn't be read.");
+    await held.settle(call.most);
+    throw e instanceof AiError ? e : new AiError("AI: the answer couldn't be read.", 502, "model_failed");
   }
-  // Settle the day's count on what was used: the rest back, or (the
-  // model's own count over the estimate) the difference added, past the
-  // limit if need be, so the day's count never runs behind what was used
-  const diff = Math.ceil(settled.neurons) - reserved;
-  if (diff < 0) await releaseDailyAmount(deps.db, key, -diff, day);
-  else if (diff > 0) await addDailyAmount(deps.db, key, diff, day);
-  deps.meter(settled.neurons);
+  await held.settle(settled.neurons);
   if (settled.after) {
     const p = settled.after().catch((e) => console.error("ai gateway reconcile failed", String(e).slice(0, 200)));
     if (deps.waitUntil) deps.waitUntil(p);
   }
   return settled.out;
+}
+
+/** A model that answers with text: it takes a place in the budget before it
+ *  runs (AiDeps.budget). */
+export function isTextModel(model: string): boolean {
+  const kind = aiModel(model)?.kind;
+  return kind === "text" || kind === "vision" || !!frontierModel(model);
+}
+
+/** A failed call in our logs: its code only. A provider's message can
+ *  quote the prompt, so it is never logged. */
+export function logAiFailure(caller: { companyId: string; app?: string }, model: string, message: string) {
+  console.error(JSON.stringify({ app_ai_failed: /^\s*(\d{3,5})\b/.exec(message)?.[1] || "no code", model, company: caller.companyId, app: caller.app }));
 }
 
 export interface AppAIProps {
@@ -850,29 +991,67 @@ export interface AppAIProps {
   tier: Tier;
 }
 
-export class AppAI extends WorkerEntrypoint<Env, AppAIProps> {
-  private deps(): { deps: AiDeps; p: AppAIProps } {
-    const p = (this.ctx.props || {}) as AppAIProps;
-    if (!p.companyId || !p.app) throw new AiError("AI isn't available for this app.");
-    return {
-      p,
-      deps: {
-        ai: this.env.AI as unknown as AiDeps["ai"],
-        db: this.env.DB,
-        meter: (n) => usageBuffer.add(companySink(this.env), p.companyId, p.app, "ai_neurons", n, (x) => this.ctx.waitUntil?.(x)),
-        tts: ttsEnabled(this.env),
-        frontier: frontierConfig(this.env),
-        waitUntil: (x) => this.ctx.waitUntil?.(x)
+/** The company DO's part of a text model's call (company-do.ts). */
+interface AiHolds {
+  appAiHold(app: string, env: AppEnv, id: string, neurons: number): Promise<string | null>;
+  appAiSettle(id: string, neurons: number): Promise<void>;
+}
+
+/** What a call of one app environment needs (env.AI and app-ai-api.ts). */
+export function aiDeps(env: Env, p: AppAIProps, waitUntil: (p: Promise<unknown>) => void): AiDeps {
+  const company = () => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(p.companyId)) as unknown as AiHolds;
+  const meter = (n: number) => usageBuffer.add(companySink(env), p.companyId, p.app, "ai_neurons", n, waitUntil);
+  // Calls this company couldn't hold: while a deploy rolls out, its object
+  // may still run the version before holds. Metered after, as then
+  const unheld = new Set<string>();
+  return {
+    ai: env.AI as unknown as AiDeps["ai"],
+    db: env.DB,
+    meter,
+    budget: {
+      hold: async (id, n) => {
+        try {
+          return await company().appAiHold(p.app, p.env, id, n);
+        } catch (e) {
+          if (!/does not implement the method/i.test(String(e))) throw e;
+          unheld.add(id);
+          return null;
+        }
+      },
+      settle: async (id, n) => {
+        if (unheld.delete(id)) return void (n > 0 && meter(n));
+        for (let i = 0; ; i++) {
+          try {
+            return await company().appAiSettle(id, n);
+          } catch (e) {
+            // Not settled: the company counts it at its most once it is
+            // too old (CompanyUsage.expireHolds)
+            if (i >= 3) return console.error(JSON.stringify({ app_ai_not_settled: String(e).slice(0, 200), company: p.companyId, app: p.app, neurons: n }));
+            await new Promise((r) => setTimeout(r, 250 * 2 ** i));
+          }
+        }
       }
-    };
-  }
+    },
+    tts: ttsEnabled(env),
+    frontier: frontierConfig(env),
+    waitUntil
+  };
+}
+
+export class AppAI extends WorkerEntrypoint<Env, AppAIProps> {
   async run(model: string, inputs: unknown): Promise<unknown> {
-    const { deps, p } = this.deps();
+    const p = (this.ctx.props || {}) as AppAIProps;
+    const wait = (x: Promise<unknown>) => this.ctx.waitUntil?.(x);
     try {
-      return await runAppAi(deps, p, String(model), inputs);
+      if (!p.companyId || !p.app) throw new AiError("AI isn't available for this app.");
+      const call = runAppAi(aiDeps(this.env, p, wait), p, String(model), inputs);
+      // A visitor who leaves ends the app's request: the call is still
+      // counted
+      wait(call.catch(() => {}));
+      return await call;
     } catch (e) {
       if (e instanceof AiError) throw new Error(e.message);
-      console.error("app ai failed", String((e as Error)?.stack || e).slice(0, 300));
+      console.error("app ai failed", String((e as Error)?.name || "Error"));
       throw new Error("AI: something went wrong. Try again.");
     }
   }

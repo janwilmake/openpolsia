@@ -49,6 +49,7 @@ import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
+import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedChargesOf, sharedEventCompany, tellOwner, warnHalfway } from "./stripe-owner";
 import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersFrom, monthOf, tierView, type TierView } from "./fee-tiers";
 import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
 
@@ -371,6 +372,8 @@ async function createAccount(env: Env, mode: StripeMode, companyId: string, para
   }
   if (!acct) acct = await findAccountAtStripe(env, mode, companyId, 5, forTag);
   if (!acct?.id || typeof acct.id !== "string") throw new Error("Stripe didn't return an account.");
+  // Never the founder's own account for a company
+  if (mode === "live" && (await ownerAccountById(env.DB, acct.id))) throw new Error("Stripe answered with the founder's own account.");
   const now = new Date().toISOString();
   await env.DB.prepare(
     "INSERT INTO stripe_account (company_id, mode, account_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(company_id, mode) DO NOTHING"
@@ -572,6 +575,8 @@ export async function ensureLiveAccount(
     const country = String(input.country || "").toUpperCase();
     if (!/^[A-Z]{2}$/.test(country)) return { error: "Choose the country of your business first.", status: 400 };
     const c = await companyInfo(env.DB, companyId);
+    // The account it had became the founder's own (stripe-owner.ts): another key, or Stripe answers with that one
+    const replaces = input.replaces || (await env.DB.prepare(`SELECT account_id FROM stripe_owner_account WHERE first_company_id = ?`).bind(companyId).first<{ account_id: string }>().catch(() => null))?.account_id;
     const acct = await createAccount(
       env,
       "live",
@@ -596,7 +601,7 @@ export async function ensureLiveAccount(
       },
       // A client's account, and one replacing an account (rejected at
       // Stripe), each get their own key: Stripe never answers with another
-      `openpolsia-account-${companyId}-live-${country}${forTag ? `-for-${forTag}` : ""}${input.replaces ? `-after-${input.replaces}` : ""}`,
+      `openpolsia-account-${companyId}-live-${country}${forTag ? `-for-${forTag}` : ""}${replaces ? `-after-${replaces}` : ""}`,
       forTag
     );
     // Made for a client: recorded, so it is never reused for anyone else
@@ -994,42 +999,63 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   if (!!event.livemode !== (mode === "live")) return Response.json({ error: "Wrong mode" }, { status: 400 });
   // Connect events carry the connected account; others aren't ours here
   if (typeof event.account !== "string") return Response.json({ received: true });
-  const acct = await env.DB.prepare("SELECT company_id, requirements_due FROM stripe_account WHERE account_id = ? AND mode = ?")
+  let acct = await env.DB.prepare("SELECT company_id, requirements_due FROM stripe_account WHERE account_id = ? AND mode = ?")
     .bind(event.account, mode)
     .first<{ company_id: string; requirements_due: string | null }>();
+  // Money on a founder's own account (stripe-owner.ts) that is no company's
+  // here: the founder hears, nobody else. Else the company the payment is
+  // tagged with. Handed over or deleted since: the amounts and OpenPolsia's
+  // fee on a refund go on, the rest of the event is the founder's alone
+  let former: "former" | "gone" | null = null;
+  let soldRef: string | null = null;
+  const owner = !acct && mode === "live" ? await ownerAccountById(env.DB, event.account) : null;
+  if (owner) {
+    try {
+      if (event.type === "account.updated" && event.data?.object?.id === event.account) await saveOwnerAccountStatus(env.DB, event.account, event.data.object);
+      const of = await sharedEventCompany(env, event.account, event);
+      if (of) acct = { company_id: of.company_id, requirements_due: null };
+      if (of && event.type === "charge.succeeded") soldRef = of.ref;
+      if (of && of.whose !== "theirs") former = of.whose;
+      if (!of || former) waitUntil(tellOwner(env, owner, event).catch((e) => console.log("stripe owner not told", String(e).slice(0, 200))));
+    } catch (e) {
+      console.error("stripe event on a founder's account not placed", event.id, String((e as Error)?.message || e).slice(0, 200));
+      return Response.json({ error: "Try again" }, { status: 500 });
+    }
+  }
   // Another product's account on the same Stripe account, or a company that is gone
   if (!acct) return Response.json({ received: true });
+  const company = acct;
   if (event.type === "account.updated" && event.data?.object?.id === event.account) {
     await saveAccountStatus(env.DB, event.account, event.data.object);
     // A test account: what came up later is filled with test values too
     if (mode === "test") {
       waitUntil(
-        onTestAccountUpdated(env, acct.company_id, event.data.object, acct.requirements_due).catch((e) => console.log("stripe test requirements failed", String(e).slice(0, 200)))
+        onTestAccountUpdated(env, company.company_id, event.data.object, company.requirements_due).catch((e) => console.log("stripe test requirements failed", String(e).slice(0, 200)))
       );
     }
   }
   // Revenue (idempotent: amounts only go up to what Stripe says), also for
   // an event seen before; when it fails Stripe sends the event again
   try {
-    await addRevenue(env.DB, acct.company_id, mode, event);
+    if (former !== "gone") await addRevenue(env.DB, company.company_id, mode, event);
     // A payment of a checked month that is over changed (a refund, a late
     // capture): the month's fee is checked again (stripe-fee-rebates.ts)
     const o = event.data?.object;
     const brackets = FEE_MONTH_EVENTS.includes(event.type) || FEE_MONTH_REFUND_EVENTS.includes(event.type) ? await feeBrackets(env) : null;
     if (FEE_MONTH_EVENTS.includes(event.type) && o?.object === "charge") {
       const month = checkedMonthOver(brackets, Number(o.created));
-      if (month) await markFeeMonthDue(env.DB, acct.company_id, mode, month);
+      if (month) await markFeeMonthDue(env.DB, company.company_id, mode, month);
     }
     // A refund that changed (went through, failed, was canceled), or a lost
     // dispute (it counts like a refund): its charge's month, read from
     // Stripe (only while the monthly check is on)
     if (FEE_MONTH_REFUND_EVENTS.includes(event.type) && (o?.object === "refund" || isLostDispute(o)) && typeof o.charge === "string" && /^(ch|py)_[A-Za-z0-9_]+$/.test(o.charge) && brackets) {
       const ch = await platformCall(env, mode, "GET", `/v1/charges/${o.charge}`, undefined, { account: event.account }).catch((e) => {
-        console.error(`stripe fee month: charge not read (${mode})`, acct.company_id, String((e as Error)?.message || e).slice(0, 200));
+        console.error(`stripe fee month: charge not read (${mode})`, company.company_id, String((e as Error)?.message || e).slice(0, 200));
         return null;
       });
       const month = ch ? checkedMonthOver(brackets, Number(ch.created)) : null;
-      if (month) await markFeeMonthDue(env.DB, acct.company_id, mode, month);
+      if (month) await markFeeMonthDue(env.DB, company.company_id, mode, month);
     }
   } catch (e) {
     console.log("stripe revenue not counted", String(e).slice(0, 200));
@@ -1042,46 +1068,59 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   let disputeFeeBack = false;
   if (event.type === "charge.dispute.closed" && isLostDispute(event.data?.object)) {
     try {
-      disputeFeeBack = await onLostDispute(env, mode, acct.company_id, event.account, event);
+      disputeFeeBack = await onLostDispute(env, mode, company.company_id, event.account, event);
     } catch (e) {
-      console.error(`stripe fee on a lost dispute not returned (${mode})`, acct.company_id, String((e as Error)?.message || e).slice(0, 200));
+      console.error(`stripe fee on a lost dispute not returned (${mode})`, company.company_id, String((e as Error)?.message || e).slice(0, 200));
       if (isTransientStripeError(e)) return Response.json({ error: "Try again" }, { status: 500 });
     }
   }
-  const stored = await env.DB.prepare(
-    "INSERT INTO stripe_event (id, company_id, mode, type, payload, received_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+  const stored = former ? null : await env.DB.prepare(
+    "INSERT INTO stripe_event (id, company_id, mode, type, payload, fanned_out, received_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
   )
-    .bind(event.id, acct.company_id, mode, event.type.slice(0, 100), payload, new Date().toISOString())
+    .bind(event.id, company.company_id, mode, event.type.slice(0, 100), payload, owner ? 1 : 0, new Date().toISOString())
     .run();
   // Seen before (Stripe sends again when an answer was lost): done already
-  if (stored.meta?.changes) {
-    waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
+  if (stored?.meta?.changes) {
+    // (The warning first: a link that sold out may end the sharing it is kept on)
+    if (soldRef) {
+      const ref = soldRef;
+      waitUntil(
+        warnHalfway(env, company.company_id)
+          .catch((e) => console.log("stripe halfway email failed", String(e).slice(0, 200)))
+          .then(() => closeSoldOut(env, company.company_id, ref))
+          .catch((e) => console.log("stripe sold-out link not switched off", String(e).slice(0, 200)))
+      );
+    }
+    // (Apps take nothing from the founder's own account: its events are stored as sent)
+    if (!owner) waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
     // Live refunds and disputes: the founder hears about every one
     if (mode === "live" && PAYMENT_ALERT_EVENTS.includes(event.type)) {
-      waitUntil(emailFounderAboutPayment(env, acct.company_id, event, { disputeFeeBack }).catch((e) => console.log("stripe payment email failed", String(e).slice(0, 200))));
+      waitUntil(emailFounderAboutPayment(env, company.company_id, event, { disputeFeeBack }).catch((e) => console.log("stripe payment email failed", String(e).slice(0, 200))));
     }
     // A live buyer or customer: someone the company knows, so its email to
     // them (a receipt, an invoice link) isn't cold outreach (outreach.ts).
     // Live only, and only money really paid (stripeCustomer); a full refund
     // or a dispute of that payment takes it back (stripeLostRefs)
     const customer = mode === "live" ? stripeCustomer(event) : null;
-    if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, acct.company_id).outreachContact(customer.email, "stripe", customer.ref)).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
+    if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, company.company_id).outreachContact(customer.email, "stripe", customer.ref)).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
     const lost = mode === "live" ? stripeLostRefs(event) : [];
-    if (lost.length) waitUntil(Promise.resolve().then(() => outreachDoor(env, acct.company_id).outreachForgetPayments(lost)).catch((e) => console.log("stripe contact not forgotten", String(e).slice(0, 120))));
+    if (lost.length) waitUntil(Promise.resolve().then(() => outreachDoor(env, company.company_id).outreachForgetPayments(lost)).catch((e) => console.log("stripe contact not forgotten", String(e).slice(0, 120))));
     // ... and the founder's Claude routine for it, when one is set
     const routine = mode === "live" ? paymentRoutineEvent(event) : null;
-    if (routine) waitUntil(routineEvent(env, acct.company_id, routine.event, routine.info));
+    if (routine) waitUntil(routineEvent(env, company.company_id, routine.event, routine.info));
   }
   // A refund: OpenPolsia's fee on it goes back (also for an event seen
   // before: what went back is read from Stripe first). When Stripe or the
   // network fails, Stripe sends the event again; a refusal or a bug here is
   // logged (sending it again for days wouldn't help)
   try {
-    await onRefundEvent(env, mode, acct.company_id, event.account, event);
+    await onRefundEvent(env, mode, company.company_id, event.account, event);
   } catch (e) {
-    console.error(`stripe fee on a refund not returned (${mode})`, acct.company_id, String((e as Error)?.message || e).slice(0, 200));
+    console.error(`stripe fee on a refund not returned (${mode})`, company.company_id, String((e as Error)?.message || e).slice(0, 200));
     if (isTransientStripeError(e)) return Response.json({ error: "Try again" }, { status: 500 });
   }
+  // A deleted company stays deleted: what the fee's return wrote goes
+  if (former === "gone") await env.DB.prepare("DELETE FROM stripe_charge WHERE company_id = ?").bind(company.company_id).run();
   return Response.json({ received: true });
 }
 
@@ -1179,7 +1218,10 @@ function chargeAmounts(o: any): { captured: number; refunded: number; fee: numbe
 //   total never more than the fee's share of what was refunded, less what
 //   was refunded of it already. The refunds are read before the fee, so a
 //   refund made in between only makes this return less now (the next event
-//   returns the rest), never twice.
+//   returns the rest), never twice. One Stripe holds for lack of balance
+//   gets it while it waits (heldForBalance); if it then fails, Stripe can't
+//   take a returned fee back: it is kept for /admin/metrics
+//   (flagFailedRefund), and a later refund of the payment gets that less.
 // - A lost dispute (charge.dispute.closed with status lost) counts like a
 //   refund of its amount, in the order of when it was opened: Stripe keeps
 //   the fee on a dispute, so its slice goes back here the same way
@@ -1199,9 +1241,16 @@ function chargeAmounts(o: any): { captured: number; refunded: number; fee: numbe
 /** The marker on refunds made through the API with refund_application_fee
  *  (metadata[openpolsia_fee]): Stripe returns their fee. */
 export const FEE_BY_STRIPE = "stripe";
+/** A refund Stripe holds because the account's balance is too low (a first
+ *  sale refunded in full: our fee is what is missing). It counts like one
+ *  that went through, so the fee goes back now and helps pay it; else each
+ *  would wait for the other. Not one made through the API with
+ *  refund_application_fee: Stripe returns that fee. Any other pending refund
+ *  (an iDEAL or SEPA one on its way) waits until it succeeded, as before. */
+export const heldForBalance = (r: any): boolean => r?.status === "pending" && r.pending_reason === "insufficient_funds" && r.metadata?.openpolsia_fee !== FEE_BY_STRIPE;
 /** Connect events that may mean a refund whose fee isn't returned yet (or,
  *  failed or canceled, one whose fee went back for nothing). */
-export const FEE_RETURN_EVENTS = ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated"];
+export const FEE_RETURN_EVENTS = ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated", "refund.failed"];
 
 let disputeStartCache: number | null = null;
 /** From when (unix seconds) lost disputes get the fee back: the
@@ -1426,7 +1475,7 @@ async function readFeeState(env: Env, mode: StripeMode, companyId: string, accou
   // amount_refunded but not in this list (less goes back now, never twice)
   const refundList = refunded ? await platformCall(env, mode, "GET", "/v1/refunds", { charge: ch.id, limit: 100 }, { account }) : null;
   const refunds: PlanRefund[] = (Array.isArray(refundList?.data) ? refundList.data : [])
-    .filter((r: any) => r && typeof r.id === "string" && r.status === "succeeded" && Number.isInteger(r.amount) && r.amount > 0)
+    .filter((r: any) => r && typeof r.id === "string" && (r.status === "succeeded" || heldForBalance(r)) && Number.isInteger(r.amount) && r.amount > 0)
     .map((r: any) => ({ id: r.id as string, amount: r.amount as number, created: Number(r.created) || 0, byStripe: r.metadata?.openpolsia_fee === FEE_BY_STRIPE }));
   // Lost disputes count like refunds (on this account, for this charge,
   // lost from the start); open and won ones change nothing
@@ -1456,12 +1505,14 @@ async function readFeeState(env: Env, mode: StripeMode, companyId: string, accou
   const feeAccount = typeof fee?.account === "string" ? fee.account : fee?.account?.id;
   const feeCharge = typeof fee?.charge === "string" ? fee.charge : fee?.charge?.id;
   if ((feeAccount && feeAccount !== account) || (feeCharge && feeCharge !== ch.id) || !Number.isInteger(fee?.amount)) return null;
-  return { ch, feeId, fee, refunds, returned: await returnedHere(env, mode, feeId), disputes };
+  return { ch, feeId, fee, refunds, returned: (await returnedHere(env, mode, feeId)).per, disputes };
 }
 
-/** What went back here per refund or lost dispute: the fee's refunds with our metadata. */
-async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<Record<string, number>> {
+/** What went back here per refund or lost dispute: the fee's refunds with our
+ *  metadata. `rebate`: the monthly check gave some of it back too (not per refund). */
+async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<{ per: Record<string, number>; rebate: boolean }> {
   const out: Record<string, number> = {};
+  let rebate = false;
   let after: string | undefined;
   for (let page = 0; page < 5; page++) {
     const list = await platformCall(env, mode, "GET", `/v1/application_fees/${feeId}/refunds`, { limit: 100, ...(after ? { starting_after: after } : {}) });
@@ -1469,11 +1520,12 @@ async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<
     for (const fr of data) {
       const r = fr?.metadata?.openpolsia_refund || fr?.metadata?.openpolsia_dispute;
       if (typeof r === "string" && Number.isInteger(fr.amount)) out[r] = (out[r] || 0) + fr.amount;
+      if (fr?.metadata?.openpolsia_rebate) rebate = true;
     }
     if (!list?.has_more || !data.length) break;
     after = data[data.length - 1].id;
   }
-  return out;
+  return { per: out, rebate };
 }
 
 /** Return OpenPolsia's fee on a charge's refunds (see the top of this
@@ -1560,7 +1612,8 @@ export async function returnRefundedFees(
 
 /** A refund that failed or was canceled after its fee went back (by us,
  *  or by Stripe for one made through the API): kept for /admin/metrics,
- *  never taken back by itself. */
+ *  never taken back by itself. When the monthly check gave it back (a month
+ *  that is over), how much was for this refund isn't known: returned null. */
 async function flagFailedRefund(env: Env, mode: StripeMode, companyId: string, account: string, refund: any): Promise<void> {
   const byStripe = refund.metadata?.openpolsia_fee === FEE_BY_STRIPE;
   let returned: number | null = null;
@@ -1570,8 +1623,9 @@ async function flagFailedRefund(env: Env, mode: StripeMode, companyId: string, a
     const ch = await platformCall(env, mode, "GET", `/v1/charges/${refund.charge}`, undefined, { account });
     const feeId = feeIdOf(ch);
     if (!feeId) return;
-    returned = (await returnedHere(env, mode, feeId))[refund.id] || 0;
-    if (!returned) return;
+    const back = await returnedHere(env, mode, feeId);
+    returned = back.per[refund.id] || null;
+    if (!returned && !back.rebate) return;
   }
   console.error(`stripe fee returned for a refund that ${refund.status === "canceled" ? "was canceled" : "failed"} (${mode})`, companyId, refund.id);
   await env.DB.prepare(
@@ -1605,7 +1659,7 @@ async function onRefundEvent(env: Env, mode: StripeMode, companyId: string, acco
   }
   let charge: any = null;
   if (o?.object === "charge") charge = o;
-  else if (o?.object === "refund" && o.status === "succeeded" && typeof o.charge === "string") charge = o.charge;
+  else if (o?.object === "refund" && (o.status === "succeeded" || heldForBalance(o)) && typeof o.charge === "string") charge = o.charge;
   if (!charge) return;
   await returnRefundedFees(env, mode, companyId, account, charge, { since: await feeReturnsFrom(env), apply: true });
 }
@@ -1863,7 +1917,9 @@ export async function syncRecentCharges(
       if (!platformKey(env, mode)) return;
       try {
         const acct = await getAccount(env.DB, companyId, mode);
-        if (!acct) return;
+        // ... and its own payments on the founder's account (stripe-owner.ts)
+        const sources = [...(acct ? [{ account: acct.account_id, its: null }] : []), ...(mode === "live" ? await sharedChargesOf(env.DB, companyId, Date.now() / 1000 + 1) : [])];
+        if (!sources.length) return;
         // Events arrive: nothing to do (a stored problem means the endpoint
         // was gone or disabled and making it again failed: they may not)
         if (opts.onlyWithoutWebhook && !(await webhookMayMissEvents(env, mode))) return;
@@ -1871,54 +1927,58 @@ export async function syncRecentCharges(
         const last = chargesReadAt.get(key) || 0;
         if (Date.now() - last < (opts.minAgeMs ?? 60_000)) return;
         chargesReadAt.set(key, Date.now());
-        const list = platformCall(env, mode, "GET", "/v1/charges", { limit: RECENT_CHARGES }, { account: acct.account_id });
-        list.catch(() => {}); // a late failure after the timeout is no unhandled rejection
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const res = await (opts.timeoutMs
-          ? Promise.race([list, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${opts.timeoutMs} ms`)), opts.timeoutMs)))])
-          : list
-        ).finally(() => clearTimeout(timer));
-        const charges = (Array.isArray(res?.data) ? res.data : []).filter(
-          (ch: any) =>
-            ch &&
-            ch.object === "charge" &&
-            typeof ch.id === "string" &&
-            // Only payments that went through, of this mode
-            (ch.paid === true || ch.status === "succeeded") &&
-            !(typeof ch.livemode === "boolean" && ch.livemode !== (mode === "live"))
-        );
-        // Only new or changed charges are written (the AI may ask often)
-        type Known = { charge_id: string; captured: number; refunded: number; fee: number | null; fee_refunded: number };
-        const known = new Map<string, Known>();
-        if (charges.length) {
-          const { results } = await env.DB.prepare(
-            `SELECT charge_id, captured, refunded, fee, fee_refunded FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`
-          )
-            .bind(companyId, ...charges.map((ch: any) => ch.id))
-            .all<Known>();
-          for (const r of results || []) known.set(r.charge_id, r);
-        }
-        const since = await feeReturnsFrom(env);
-        const brackets = await feeBrackets(env);
-        for (const ch of charges) {
-          const now = chargeAmounts(ch);
-          const was = known.get(ch.id);
-          // A refund no event told about, or one whose fee is still owed (a
-          // return that failed before): the fee goes back too. One unit of
-          // rounding (Stripe's own share on API refunds) isn't owed
-          // (A payment of a bracket month that is over owes nothing here:
-          // the refund marks its month for the monthly check)
-          const owed =
-            now.refunded > 0 &&
-            chargeHasFee(ch) &&
-            (now.refunded > (was?.refunded || 0) ||
-              (Number(ch.created) >= since && !settledMonth(brackets, Number(ch.created)) && was?.fee != null && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
-          const unchanged = was && was.captured >= now.captured && was.refunded >= now.refunded && (now.fee === null || was.fee === now.fee);
-          if (!unchanged) await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
-          if (owed) {
-            await returnRefundedFees(env, mode, companyId, acct.account_id, ch, { since, apply: true }).catch((e) =>
-              console.error(`stripe fee on a refund not returned (${mode})`, companyId, String((e as Error)?.message || e).slice(0, 200))
-            );
+        for (const { account, its } of sources) {
+          const list = platformCall(env, mode, "GET", "/v1/charges", { limit: its ? 100 : RECENT_CHARGES }, { account });
+          list.catch(() => {}); // a late failure after the timeout is no unhandled rejection
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const res = await (opts.timeoutMs
+            ? Promise.race([list, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${opts.timeoutMs} ms`)), opts.timeoutMs)))])
+            : list
+          ).finally(() => clearTimeout(timer));
+          const charges = (Array.isArray(res?.data) ? res.data : []).filter(
+            (ch: any) =>
+              ch &&
+              ch.object === "charge" &&
+              (!its || its(ch)) &&
+              typeof ch.id === "string" &&
+              // Only payments that went through, of this mode
+              (ch.paid === true || ch.status === "succeeded") &&
+              !(typeof ch.livemode === "boolean" && ch.livemode !== (mode === "live"))
+          );
+          // Only new or changed charges are written (the AI may ask often)
+          type Known = { charge_id: string; captured: number; refunded: number; fee: number | null; fee_refunded: number };
+          const known = new Map<string, Known>();
+          if (charges.length) {
+            const { results } = await env.DB.prepare(
+              `SELECT charge_id, captured, refunded, fee, fee_refunded FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`
+            )
+              .bind(companyId, ...charges.map((ch: any) => ch.id))
+              .all<Known>();
+            for (const r of results || []) known.set(r.charge_id, r);
+          }
+          const since = await feeReturnsFrom(env);
+          const brackets = await feeBrackets(env);
+          for (const ch of charges) {
+            if (its) await sharedEventCompany(env, account, { data: { object: ch } });
+            const now = chargeAmounts(ch);
+            const was = known.get(ch.id);
+            // A refund no event told about, or one whose fee is still owed (a
+            // return that failed before): the fee goes back too. One unit of
+            // rounding (Stripe's own share on API refunds) isn't owed
+            // (A payment of a bracket month that is over owes nothing here:
+            // the refund marks its month for the monthly check)
+            const owed =
+              now.refunded > 0 &&
+              chargeHasFee(ch) &&
+              (now.refunded > (was?.refunded || 0) ||
+                (Number(ch.created) >= since && !settledMonth(brackets, Number(ch.created)) && was?.fee != null && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
+            const unchanged = was && was.captured >= now.captured && was.refunded >= now.refunded && (now.fee === null || was.fee === now.fee);
+            if (!unchanged) await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
+            if (owed) {
+              await returnRefundedFees(env, mode, companyId, account, ch, { since, apply: true }).catch((e) =>
+                console.error(`stripe fee on a refund not returned (${mode})`, companyId, String((e as Error)?.message || e).slice(0, 200))
+              );
+            }
           }
         }
         checked.push(mode);
@@ -2347,6 +2407,8 @@ export async function pruneStripeData(env: Env, now = Date.now()): Promise<void>
  *  payments, payouts and Express dashboard are the founder's); without its
  *  row, its events are ignored. */
 export async function removeCompanyStripe(env: Env, companyId: string): Promise<void> {
+  // Its links on the founder's own account stop first (what Stripe doesn't answer, the cron does)
+  await removeCompanySharing(env, companyId).catch((e) => console.error("stripe shared links on company delete failed", String((e as Error)?.message || e).slice(0, 200)));
   await revokeKeys(env.DB, companyId);
   const test = await getAccount(env.DB, companyId, "test");
   if (test) {

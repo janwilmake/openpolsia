@@ -44,6 +44,7 @@
 //   (app-browser.ts), Browser Rendering's own measure of each render
 //   (X-Browser-Ms-Used).
 // - meet_minutes, meet_recording_minutes, meet_transcript_minutes,
+//   meet_transcribed_minutes, meet_transcribed_other_minutes,
 //   meet_caption_minutes: calls in apps (env.MEET, meet-events.ts), from
 //   RealtimeKit's signed webhooks: each person's minutes when they leave,
 //   a recording's minutes when it is uploaded.
@@ -69,6 +70,7 @@
 // Cloudflare's numbers in place of ours for the days Cloudflare has
 // complete; until then Cloudflare's numbers are only recorded and shown.
 
+import { companyFileBytes } from "./file-total";
 import type { Tier } from "../capabilities/hosting/app-serve";
 import { pricingV3BillingStart } from "./pricing";
 
@@ -92,6 +94,8 @@ export const USAGE_METRICS = {
   meet_minutes: "Call minutes (per person)",
   meet_recording_minutes: "Call recording minutes",
   meet_transcript_minutes: "Call transcription (minutes per person)",
+  meet_transcribed_minutes: "Call transcription (recorded minutes)",
+  meet_transcribed_other_minutes: "Call transcription, other languages (recorded minutes)",
   meet_caption_minutes: "Live captions in calls (minutes per person)"
 } as const;
 export type UsageMetric = keyof typeof USAGE_METRICS;
@@ -162,15 +166,21 @@ export const MEET_MARKUP_BPS = 1000;
 /** RealtimeKit's list prices per minute (USD), before the mark-up
  *  (https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/):
  *  a participant minute $0.002 (audio and video); a recording minute
- *  $0.010; transcription $0.001 per recorded minute and person, as when
- *  RealtimeKit did it (ours, meet-transcribe.ts, costs us $0.0052 per
- *  recorded minute in Nova-3's languages, however many people: a price that
- *  follows it needs a price notice first); live captions
- *  run Nova-3 over WebSocket ($0.0092 per audio minute): $0.01. */
-export const MEET_LIST_PRICES = { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_caption_minutes: 0.01 } as const;
+ *  $0.010; live captions run Nova-3 over WebSocket ($0.0092 per audio
+ *  minute): $0.01. Transcription is ours (meet-transcribe.ts):
+ *  - meet_transcript_minutes, recordings that started before the notice's
+ *    date (pricing.ts pricingV3BillingStart): $0.001 per recorded minute
+ *    and person, what RealtimeKit charged for it;
+ *  - from that date on, what the model that wrote it costs us per recorded
+ *    minute, however many people: meet_transcribed_minutes $0.0052
+ *    (Nova-3), meet_transcribed_other_minutes $0.00051 (Whisper, for the
+ *    languages Nova-3 doesn't know)
+ *    (https://developers.cloudflare.com/workers-ai/platform/pricing/). */
+export const MEET_LIST_PRICES = { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_transcribed_minutes: 0.0052, meet_transcribed_other_minutes: 0.00051, meet_caption_minutes: 0.01 } as const;
 
-/** A call price with the mark-up (USD per unit), exact to the micro-dollar. */
-const meetPrice = (usd: number): number => Math.round((usd * 1e6 * (10_000 + MEET_MARKUP_BPS)) / 10_000) / 1e6;
+/** A call price with the mark-up (USD per unit), in hundredths of a cent:
+ *  what we charge is what the pages and the notice say. */
+const meetPrice = (usd: number): number => Math.round(usd * (10_000 + MEET_MARKUP_BPS)) / 10_000;
 
 /** A meet_* price as text, like "$0.0022" (deployApp, appUsage). */
 export const meetPriceText = (m: keyof typeof MEET_LIST_PRICES): string => `$${USAGE_PRICES[m]}`;
@@ -210,6 +220,8 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   meet_minutes: meetPrice(MEET_LIST_PRICES.meet_minutes),
   meet_recording_minutes: meetPrice(MEET_LIST_PRICES.meet_recording_minutes),
   meet_transcript_minutes: meetPrice(MEET_LIST_PRICES.meet_transcript_minutes),
+  meet_transcribed_minutes: meetPrice(MEET_LIST_PRICES.meet_transcribed_minutes),
+  meet_transcribed_other_minutes: meetPrice(MEET_LIST_PRICES.meet_transcribed_other_minutes),
   meet_caption_minutes: meetPrice(MEET_LIST_PRICES.meet_caption_minutes)
 };
 
@@ -308,14 +320,16 @@ export interface WalletLimit {
   /** The available credit went below zero (a refund, a dispute): no more
    *  wallet spending, also of what is held, until a top-up */
   frozen: boolean;
-  /** The last try to draw found no money (or couldn't reach D1) */
+  /** The last try to draw found no money (a try that couldn't reach D1
+   *  says nothing: CompanyWallet.unsure) */
   empty: boolean;
 }
 
 /** Why the apps stopped: the included amount with no wallet behind it (the
  *  free plan), wallet spending paused (reconciliation doesn't run), the
- *  wallet empty, or the company's wallet cap reached. */
-export type BudgetStop = "included" | "paused" | "empty" | "cap";
+ *  wallet empty, the company's wallet cap reached, or the wallet couldn't
+ *  be charged: our fault, the admins are told (apps.ts usageStatus). */
+export type BudgetStop = "included" | "paused" | "empty" | "cap" | "unchecked";
 
 /** The metrics Cloudflare measures per AppHost (usage-reconcile.ts): its
  *  numbers replace ours for the days it has complete. */
@@ -437,6 +451,13 @@ export interface UsageStatus {
   reached: boolean;
   /** Why it is reached (null while it isn't) */
   stop: BudgetStop | null;
+  /** D1 couldn't be asked, so nothing was decided: "reached" is what it
+   *  was before (or the ceiling on that, stop "unchecked"), no warning
+   *  (apps.ts usageStatus) */
+  unsure?: true;
+  /** The included amount is this company's part of the account's free
+   *  allowance (allowanceMode), not an amount of its own */
+  allowance?: true;
   /** The wallet's part (paid companies; null on the free plan): used this
    *  month, what it adds now (limit: held, at most the cap), the company's
    *  cap, and whether more can be drawn */
@@ -455,7 +476,13 @@ CREATE TABLE IF NOT EXISTS usage_storage (kind TEXT NOT NULL, app TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS usage_setting (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage_alert (month TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (month, kind));
 CREATE TABLE IF NOT EXISTS usage_day (day TEXT PRIMARY KEY, m TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric));`;
+CREATE TABLE IF NOT EXISTS usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric));
+CREATE TABLE IF NOT EXISTS usage_hold (id TEXT PRIMARY KEY, app TEXT NOT NULL, neurons REAL NOT NULL, at INTEGER NOT NULL);`;
+
+/** An AI call still held after this never reported back (its worker died):
+ *  it counts as its most. Above the longest stream (app-ai-wire.ts
+ *  STREAM_LIMITS.totalMs, 15 minutes). */
+export const AI_HOLD_MS = 20 * 60_000;
 
 /** Report ids are remembered this long (a retried report is counted once). */
 const REPORT_KEEP_MS = 86400_000;
@@ -477,6 +504,35 @@ export interface CloudAnswer {
   status: { cost: number; ourCost: number; cloudCost: number | null; cap: number; reached: boolean };
 }
 
+/** Ids of reports that may come again (sendReport's tries end well before)
+ *  are kept this long at least, and twice that at most: in two groups, the
+ *  older one goes when the newer is this old, or full. Full is at 800
+ *  reports a second; twice that many ids are 1.7 MB at most in their one
+ *  row (SQLite in a Durable Object takes 2 MB). */
+const SENT_KEEP_MS = 30_000;
+export const SENT_IDS_MAX = 25_000;
+const SENT_ID = /^[\w-]{1,32}$/;
+
+/** Stored data's amounts are written at most this often (integrate) */
+const STORAGE_WRITE_MS = 3600_000;
+
+/** Amounts not written yet, per month, app and metric, and per day. */
+class Held {
+  readonly months = new Map<string, { month: string; app: string; metric: UsageMetric; v: number }>();
+  readonly days = new Map<string, UsageAmounts>();
+  add(at: number, app: string, metric: UsageMetric, v: number) {
+    const month = monthOf(at);
+    const key = `${month}|${app}|${metric}`;
+    const h = this.months.get(key);
+    if (h) h.v += v;
+    else this.months.set(key, { month, app, metric, v });
+    const day = dayOf(at);
+    const d = this.days.get(day) || {};
+    d[metric] = (d[metric] || 0) + v;
+    this.days.set(day, d);
+  }
+}
+
 /** One company's usage in its DO's SQLite. */
 export class CompanyUsage {
   private ready = false;
@@ -490,7 +546,8 @@ export class CompanyUsage {
    *  the included amount is what this company drew of the account's free
    *  allowance this month (allowanceDrawn), not the plan's. Set by CompanyApps. */
   allowanceMode = false;
-  constructor(private sql: any) {}
+  /** atomic: its writes all or nothing (the DO's transactionSync) */
+  constructor(private sql: any, private atomic: (write: () => void) => void = (write) => write()) {}
 
   /** What this company drew of the account's allowance in `month` (USD). */
   allowanceDrawn(month: string): number {
@@ -535,6 +592,37 @@ export class CompanyUsage {
       this.sql.exec("DELETE FROM usage_setting WHERE k IN ('cap_usd', 'cap_forced')");
       this.setSetting("cap_v2", "1");
     }
+  }
+
+  // AI calls running now (CompanyApps.aiHold): each held at the most it
+  // can cost, then counted at what it used
+
+  addHold(id: string, app: string, neurons: number, now = Date.now()) {
+    this.ensure();
+    this.sql.exec("INSERT OR IGNORE INTO usage_hold (id, app, neurons, at) VALUES (?, ?, ?, ?)", id, app, neurons, now);
+  }
+
+  /** What the calls running now may still cost (USD, without mark-up). */
+  heldUsd(): number {
+    this.ensure();
+    return (Number(([...this.sql.exec("SELECT SUM(neurons) AS n FROM usage_hold")][0] as { n: number | null }).n) || 0) * USAGE_PRICES.ai_neurons;
+  }
+
+  /** A call is over: counted once, however often it is told. Synchronous,
+   *  so the hold goes and its use comes in one write. */
+  settleHold(id: string, neurons: number, now = Date.now()): boolean {
+    this.ensure();
+    const r = [...this.sql.exec("DELETE FROM usage_hold WHERE id = ? RETURNING app", id)][0] as { app: string } | undefined;
+    if (r && neurons > 0) this.add(r.app, { ai_neurons: neurons }, now);
+    return !!r;
+  }
+
+  /** Calls that never reported back, counted at their most. */
+  expireHolds(now = Date.now()): number {
+    this.ensure();
+    const old = [...this.sql.exec("SELECT id, neurons, at FROM usage_hold WHERE at < ?", now - AI_HOLD_MS)] as { id: string; neurons: number; at: number }[];
+    for (const h of old) this.settleHold(h.id, Number(h.neurons), Number(h.at));
+    return old.length;
   }
 
   /** A report with this id was counted already. */
@@ -593,6 +681,85 @@ export class CompanyUsage {
     this.addDay(dayOf(now), day);
   }
 
+  /** Amounts of reports that wait in memory (writeHeld writes them
+   *  together, write-pace.ts), and of stored data up to the last look
+   *  (integrate): counted by every read here, as if they were written. */
+  private held = new Held();
+  private accrued = new Map<string, Held>();
+  /** What the held amounts cost (USD, list prices) */
+  heldCost = 0;
+
+  /** As add, but in memory until writeHeld. */
+  hold(app: string, m: UsageAmounts, now = Date.now()) {
+    for (const k of METRIC_NAMES) {
+      const v = Number(m[k]) || 0;
+      if (v > 0) this.held.add(now, app, k, v);
+    }
+    this.heldCost += usageCost(m).total;
+  }
+
+  /** Reports counted a short while ago (sendReport may send one again):
+   *  their ids, read once per instance */
+  private sent: { old: Set<string>; now: Set<string>; since: number } | null = null;
+  private sentChanged = false;
+  private sentIds() {
+    return (this.sent ??= { old: new Set(this.setting("sent_reports").split(" ").filter(Boolean)), now: new Set(), since: Date.now() });
+  }
+  wasSent(id: unknown): boolean {
+    return typeof id === "string" && (this.sentIds().now.has(id) || this.sentIds().old.has(id));
+  }
+  /** Remember it: in the same synchronous step as its amounts (hold), and
+   *  written with them, so a restart forgets both or neither. */
+  noteSent(id: unknown, now = Date.now()) {
+    if (typeof id !== "string" || !SENT_ID.test(id)) return;
+    const s = this.sentIds();
+    if (s.now.size >= SENT_IDS_MAX || now - s.since >= SENT_KEEP_MS || now < s.since) this.sent = { old: s.now, now: new Set(), since: now };
+    this.sentIds().now.add(id);
+    this.sentChanged = true;
+  }
+
+  /** Amounts wait to be written. */
+  get waits(): boolean {
+    return this.held.months.size > 0;
+  }
+
+  /** Write what hold kept: a row per app and metric, the day's, and the
+   *  ids of their reports. All of it or, when a write fails (it throws),
+   *  nothing: then it all still waits. */
+  writeHeld() {
+    if (!this.waits && !this.sentChanged) return;
+    this.allOrNothing(() => {
+      for (const h of this.held.months.values()) this.addMonth(h.month, h.app, h.metric, h.v);
+      for (const [day, m] of this.held.days) this.addDay(day, m);
+      if (this.sentChanged) this.setSetting("sent_reports", [...this.sentIds().old, ...this.sentIds().now].join(" "));
+    });
+    this.dropHeld();
+  }
+  dropHeld() {
+    this.held = new Held();
+    this.heldCost = 0;
+    this.sentChanged = false;
+  }
+
+  /** An AppHost's report: its amounts and its id, all or nothing. */
+  addOnce(id: string, amounts: { app: string; m: UsageAmounts; when: number }[]) {
+    this.allOrNothing(() => {
+      for (const u of amounts) this.add(u.app, u.m, u.when);
+      this.markSeen(id);
+    });
+  }
+
+  private allOrNothing(write: () => void) {
+    this.ensure();
+    try {
+      this.atomic(write);
+    } catch (e) {
+      // noteDaySince's row may be undone too
+      this.daySince = "";
+      throw e;
+    }
+  }
+
   private addMonth(month: string, app: string, metric: UsageMetric, v: number) {
     this.sql.exec(
       "INSERT INTO usage_month (month, app, metric, amount) VALUES (?, ?, ?, ?) ON CONFLICT(month, app, metric) DO UPDATE SET amount = amount + excluded.amount",
@@ -606,13 +773,20 @@ export class CompanyUsage {
   /** Amounts into the company's day (usage_day: the day's metrics as JSON). */
   private addDay(day: string, m: UsageAmounts) {
     if (!Object.keys(m).length) return;
-    const have = this.dayRow(day);
+    const have = this.storedDay(day);
     for (const [k, v] of Object.entries(m)) have[k as UsageMetric] = (have[k as UsageMetric] || 0) + Number(v);
     this.sql.exec("INSERT INTO usage_day (day, m) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET m = excluded.m", day, JSON.stringify(have));
     this.noteDaySince(day);
   }
 
+  /** A day's amounts, with what isn't written yet. */
   private dayRow(day: string): UsageAmounts {
+    const out = this.storedDay(day);
+    for (const h of [this.held, ...this.accrued.values()]) for (const [k, v] of Object.entries(h.days.get(day) || {})) out[k as UsageMetric] = (out[k as UsageMetric] || 0) + Number(v);
+    return out;
+  }
+
+  private storedDay(day: string): UsageAmounts {
     const row = [...this.sql.exec("SELECT m FROM usage_day WHERE day = ?", day)][0] as { m: string } | undefined;
     if (!row) return {};
     try {
@@ -663,6 +837,16 @@ export class CompanyUsage {
       this.ensure();
       this.sql.exec("DELETE FROM usage_setting WHERE k = ?", "wallet:" + k);
     } else this.setSetting("wallet:" + k, v);
+  }
+
+  /** What D1 last said about the owner's account ("tier", "included",
+   *  "allowance"; apps.ts), kept so a failed read after a restart goes on
+   *  with it. "" when never read. */
+  knownValue(k: string): string {
+    return this.setting("known:" + k);
+  }
+  noteKnown(k: string, v: string) {
+    if (this.knownValue(k) !== v) this.setSetting("known:" + k, v);
   }
 
   /** The last successful reconciliation this company DO read from D1
@@ -794,7 +978,10 @@ export class CompanyUsage {
   }
 
   /** Storage up to now: each size times the time it was held, split at
-   *  day starts (byte-ms per month and day). */
+   *  day starts (byte-ms per month and day). Looked at every second while
+   *  apps are visited, so only written when the size changes (noteStorage)
+   *  or after STORAGE_WRITE_MS: until then in memory, worked out again from
+   *  the row's time at every look, so a restart loses nothing. */
   integrate(now = Date.now(), kind?: string, app?: string) {
     this.ensure();
     const rows = (kind ? [...this.sql.exec("SELECT * FROM usage_storage WHERE kind = ? AND app = ?", kind, app)] : [...this.sql.exec("SELECT * FROM usage_storage")]) as {
@@ -805,25 +992,41 @@ export class CompanyUsage {
     }[];
     for (const r of rows) {
       let from = Number(r.at);
+      const key = `${r.kind}|${r.app}`;
+      this.accrued.delete(key);
       if (!(now > from)) continue;
+      const write = !!kind || now - from >= STORAGE_WRITE_MS;
+      const waits = new Held();
       const metric: UsageMetric = r.kind === "r2" ? "r2_byte_ms" : "storage_byte_ms";
       while (from < now) {
         const until = Math.min(now, nextDayStart(from));
         const v = Number(r.bytes) * (until - from);
-        if (v > 0) {
+        if (v > 0 && !write) waits.add(from, r.app, metric, v);
+        else if (v > 0) {
           this.addMonth(monthOf(from), r.app, metric, v);
           this.addDay(dayOf(from), { [metric]: v });
         }
         from = until;
       }
-      this.sql.exec("UPDATE usage_storage SET at = ? WHERE kind = ? AND app = ?", now, r.kind, r.app);
+      if (write) this.sql.exec("UPDATE usage_storage SET at = ? WHERE kind = ? AND app = ?", now, r.kind, r.app);
+      else if (waits.months.size) this.accrued.set(key, waits);
     }
   }
 
   /** Every amount of a month. */
   rows(month: string): { app: string; metric: UsageMetric; amount: number }[] {
     this.ensure();
-    return ([...this.sql.exec("SELECT app, metric, amount FROM usage_month WHERE month = ?", month)] as any[]).filter((r) => r.metric in USAGE_METRICS);
+    const rows = ([...this.sql.exec("SELECT app, metric, amount FROM usage_month WHERE month = ?", month)] as any[]).filter((r) => r.metric in USAGE_METRICS);
+    // With what isn't written yet
+    for (const held of [this.held, ...this.accrued.values()]) {
+      for (const h of held.months.values()) {
+        if (h.month !== month) continue;
+        const row = rows.find((r) => r.app === h.app && r.metric === h.metric);
+        if (row) row.amount += h.v;
+        else rows.push({ app: h.app, metric: h.metric, amount: h.v });
+      }
+    }
+    return rows;
   }
 
   /** The budget the owner set (USD), or null. */
@@ -960,6 +1163,7 @@ export class CompanyUsage {
       cloudThrough: cloud ? cloud.through : null,
       cap,
       included,
+      ...(this.allowanceMode ? { allowance: true as const } : {}),
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise, this.paidIncluded),
       ratio,
@@ -1012,14 +1216,13 @@ export interface UsageSink {
     hits: never[];
     usage: { app: string; env: "production"; m: Record<string, number> }[];
     files?: number;
-    id: string;
+    retryId?: string;
   }): Promise<{ budget?: string } | unknown>;
 }
 
 /** Metrics counted in a worker isolate (the fetch gateway, env.FILES),
- *  sent to each company's DO as a report (with an id) after flushMs, or at
- *  flushAt items: the budget hears of them within seconds. A failed send
- *  is dropped, never sent twice. */
+ *  sent to each company's DO as a report after flushMs, or at flushAt
+ *  items: the budget hears of them within seconds. */
 export class UsageBuffer {
   private amounts = new Map<string, Map<string, Record<string, number>>>();
   /** Changes of the size of a company's files (bytes, + or -) since the
@@ -1028,7 +1231,7 @@ export class UsageBuffer {
   private files = new Map<string, number>();
   private items = 0;
   private timer: Promise<void> | null = null;
-  constructor(private o: { flushMs?: number; flushAt?: number } = {}) {}
+  constructor(private o: { flushMs?: number; flushAt?: number; retryMs?: readonly number[] } = {}) {}
 
   add(sink: (companyId: string) => UsageSink | null, companyId: string, app: string, metric: UsageMetric, n: number, waitUntil?: (p: Promise<unknown>) => void) {
     if (!companyId || !(n > 0)) return;
@@ -1072,18 +1275,17 @@ export class UsageBuffer {
     await Promise.all(
       all.map(async ([companyId, byApp]) => {
         try {
-          const to = sink(companyId);
-          if (!to) return;
+          if (!sink(companyId)) return;
           const delta = files.get(companyId);
-          await to.appEdgeReport({
+          const report = {
             requests: 0,
             logs: [],
             errors: [],
             hits: [],
-            usage: [...byApp.entries()].map(([app, m]) => ({ app, env: "production", m })),
-            ...(delta ? { files: delta } : {}),
-            id: crypto.randomUUID()
-          });
+            usage: [...byApp.entries()].map(([app, m]) => ({ app, env: "production" as const, m })),
+            ...(delta ? { files: delta } : {})
+          };
+          await sendReport(() => sink(companyId)!, report, this.o.retryMs);
         } catch (e) {
           console.error("usage: report lost", companyId, String(e).slice(0, 200));
         }
@@ -1091,6 +1293,28 @@ export class UsageBuffer {
     );
   }
 }
+
+/** Waits before another try of a report that failed */
+export const RETRY_MS: readonly number[] = [1_000, 5_000];
+
+/** A report to the company DO: tried again when it failed (the object
+ *  restarted, the network), with an id, so one that did arrive isn't
+ *  counted twice (CompanyUsage.wasSent); `to` gives a new stub each time
+ *  (one that threw may stay broken). Not when the object is overloaded: more
+ *  calls make that worse. Throws after the last try. */
+export async function sendReport<R extends object, A>(to: () => { appEdgeReport(report: R & { retryId?: string }): Promise<A> }, report: R, waits: readonly number[] = RETRY_MS): Promise<A> {
+  const r = { ...report, retryId: reportId() };
+  for (let i = 0; ; i++) {
+    try {
+      return await to().appEdgeReport(r);
+    } catch (e) {
+      if (i >= waits.length || (e as { overloaded?: boolean })?.overloaded || /Durable Object is overloaded/i.test(String(e))) throw e;
+      await new Promise((done) => setTimeout(done, waits[i]));
+    }
+  }
+}
+/** 16 hex digits: short, as many are kept at once (SENT_IDS_MAX) */
+export const reportId = () => crypto.randomUUID().replace(/-/g, "").slice(-16);
 
 /** UsageBuffer's way to a company's DO from a worker or a DO. */
 export function companySink(env: { COMPANY_DO?: DurableObjectNamespace }): (companyId: string) => UsageSink | null {
@@ -1103,7 +1327,7 @@ export const usageBuffer = new UsageBuffer();
 /**
  * The company DO's numbers to D1 (company_usage), written as they are (a
  * repeat writes the same value), and the size of the company's files
- * (file_object) from D1. This month, and the last one in the first two
+ * (file-total.ts) from D1. This month, and the last one in the first two
  * days of a month (its last minutes). cost_usd is OpenPolsia's count,
  * cloud_usd the month with Cloudflare's numbers for its complete days (once
  * reconciliation has any), cap_usd the included amount; `extra` this
@@ -1119,12 +1343,8 @@ export async function mirrorUsage(
   raise = false,
   extra: Record<string, number> = {}
 ): Promise<void> {
-  const files = await db
-    .prepare("SELECT COALESCE(SUM(size), 0) AS n FROM file_object WHERE company_id = ?")
-    .bind(companyId)
-    .first<{ n: number }>()
-    .catch(() => null);
-  if (files) usage.noteStorage("r2", "", Number(files.n) || 0, now);
+  const files = await companyFileBytes(db, companyId).catch(() => null);
+  if (files !== null) usage.noteStorage("r2", "", files, now);
   usage.integrate(now);
   const months = [monthOf(now)];
   if (now - monthStart(now) < 2 * 86400_000) months.push(monthOf(monthStart(now) - 1));

@@ -74,10 +74,16 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r30";
+export const RUNTIME_VERSION = "r31";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
+/** The session cookie of our sign-in ("auth": AUTH_HELPER_JS, the same name) */
+export const APP_SESSION_COOKIE = "__Host-op_session";
+/** The app's `caches` (cachesModuleSource), loaded before the app's code */
+export const CACHES_MODULE = "__openpolsia_caches.js";
+/** The env name of the binding behind it (AppCache, app-cache.ts) */
+export const CACHE_BINDING = "__CACHE";
 export const DB_BYTES_HEADER = "x-openpolsia-db-bytes";
 /** An imported object's mark (do-import.ts): the import's run, and whether
  *  the app (its requests or a script) changed rows since (then a new import
@@ -1220,10 +1226,12 @@ function __uniqueName(o) {
   return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 function __envOf(env) {
-  if (!env || typeof env !== "object" || !env.__OBJECTS) return env;
+  if (!env || typeof env !== "object" || !(env.__OBJECTS || env.${CACHE_BINDING})) return env;
   let out = __envs.get(env);
   if (!out) {
     out = Object.assign({}, env);
+    delete out.${CACHE_BINDING};
+    if (!env.__OBJECTS) { __envs.set(env, out); return out; }
     delete out.__OBJECTS;
     out.OBJECTS = __objectsOf(env.__OBJECTS);
     // The wrangler config's Durable Object bindings: env.COUNTER is env.OBJECTS.Counter
@@ -3428,16 +3436,72 @@ const BIND_CTX_JS = `function __bindCtx(request, ctx) {
   try { (globalThis[Symbol.for("openpolsia.ctx")] ||= new WeakMap()).set(request, ctx); } catch (e) {}
 }`;
 
+/** ctx.cache of a worker with cache.enabled in its wrangler config
+ *  (app-front.ts), Cloudflare's purge() and invalidate(). Either empties
+ *  everything cached of this app environment, whatever tags or prefixes it
+ *  names (why: CompanyApps.purgeCache). */
+const CTX_CACHE_JS = `function __ctxCache(ctx, env) {
+  const b = env && env.${CACHE_BINDING};
+  if (!b || !ctx) return;
+  const purge = async (o) => {
+    if (!o || !(o.purgeEverything || (Array.isArray(o.tags) && o.tags.length) || (Array.isArray(o.pathPrefixes) && o.pathPrefixes.length))) throw new TypeError("Name what to purge: tags, pathPrefixes or purgeEverything: true.");
+    return b.purge();
+  };
+  try { Object.defineProperty(ctx, "cache", { value: Object.freeze({ purge, invalidate: purge }), configurable: true }); } catch (e) {}
+}`;
+
+/** The app's global `caches` (Cloudflare's Cache API), which the Worker
+ *  Loader doesn't give: match, put and delete go to the platform's cache
+ *  through AppCache (app-cache.ts), which keeps each app environment apart.
+ *  A module of its own, imported before the app's code, so a
+ *  `const cache = caches.default` at the top of a file gets it too. */
+export function cachesModuleSource(): string {
+  return `import * as cw from "cloudflare:workers";
+const binding = () => {
+  const b = cw.env && cw.env.${CACHE_BINDING};
+  if (!b) throw new Error("The Cache API isn't available here.");
+  return b;
+};
+const requestOf = (r) => (r instanceof Request ? r : new Request(r));
+class Cache {
+  #name;
+  constructor(name) { this.#name = name; }
+  async match(request, options) {
+    const r = requestOf(request);
+    if (r.method !== "GET" && !(options && options.ignoreMethod)) return undefined;
+    return (await binding().match(this.#name, r.url, [...r.headers])) || undefined;
+  }
+  async put(request, response) {
+    const r = requestOf(request);
+    if (r.method !== "GET") throw new TypeError("Cannot cache response to non-GET request.");
+    if (!(response instanceof Response)) throw new TypeError("cache.put() takes a Response.");
+    if (response.status === 206) throw new TypeError("Cannot cache response to a range request (206 Partial Content).");
+    if (/(^|,)\\s*\\*\\s*(,|$)/.test(response.headers.get("vary") || "")) throw new TypeError("Cannot cache response with 'Vary: *' header.");
+    if (response.bodyUsed) throw new TypeError("Body has already been used. It can only be used once. Use tee() first if you need to read it twice.");
+    await binding().put(this.#name, r.url, [...r.headers], response);
+  }
+  async delete(request, options) {
+    const r = requestOf(request);
+    if (r.method !== "GET" && !(options && options.ignoreMethod)) return false;
+    return binding().delete(this.#name, r.url);
+  }
+}
+const caches = Object.freeze({ default: new Cache(null), open: async (name) => new Cache(String(name)) });
+Object.defineProperty(globalThis, "caches", { value: caches, configurable: true, writable: true, enumerable: true });
+`;
+}
+
 /** The default export of a worker without class App (export default {
  *  fetch }, or a WorkerEntrypoint class): the same fetch, with its console
  *  lines and exceptions captured, and env.OBJECTS. */
 const PLAIN_MAIN_JS = `const target = user.default;
+__CTX_CACHE__
 ${BIND_CTX_JS}
 let Main;
 if (typeof target === "function") {
   Main = class extends target {
     // A WorkerEntrypoint is made per request: env.FILES counted per request
-    constructor(ctx, env) { super(ctx, __envFor(env)); }
+    constructor(ctx, env) { __ctxCache(ctx, env); super(ctx, __envFor(env)); }
     async fetch(request) {
       __bindCtx(request, this.ctx);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
@@ -3450,7 +3514,8 @@ if (typeof target === "function") {
   Main = {
     async fetch(request, env, ctx) {
       const e = __envFor(env);
-      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props }) : null);
+      __ctxCache(ctx, env);
+      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props, cache: ctx && ctx.cache }) : null);
       let res;
       try {
         if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");
@@ -3576,6 +3641,10 @@ export type WrapperOptions = {
   d1?: string[];
   r2?: Record<string, string>;
   queues?: AppConfig["queues"];
+  /** CACHES_MODULE is among the modules (r31) */
+  caches?: boolean;
+  /** cache.enabled: ctx.cache (r31) */
+  cache?: boolean;
 };
 
 export function wrapperSource(o: WrapperOptions): string {
@@ -3596,7 +3665,7 @@ export function wrapperSource(o: WrapperOptions): string {
   for (const [name, p] of Object.entries(queues.producers || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && !d1.includes(name) && !(name in r2)) producers[name] = p;
   const own = (c: string) => (c === KV_CLASS ? "__KVStore" : c === D1_CLASS ? "__D1Store" : c === QUEUE_CLASS ? "__QueueStore" : `user.${c}`);
   const usesDO = classes.includes(KV_CLASS) || classes.includes(D1_CLASS) || classes.includes(QUEUE_CLASS);
-  return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
+  return `${o.caches ? `import ${JSON.stringify("./" + CACHES_MODULE)};\n` : ""}import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 import { DurableObject as __DO } from "cloudflare:workers";
 ${classes.includes(KV_CLASS) ? `${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}
@@ -3651,7 +3720,7 @@ ${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes))
   .replace("__D1_NAMES__", () => JSON.stringify(d1))
   .replace("__R2_BUCKETS__", () => JSON.stringify(r2))
   .replace("__QUEUE_PRODUCERS__", () => JSON.stringify(producers))}
-${o.appClass ? "" : PLAIN_MAIN_JS}
+${o.appClass ? "" : PLAIN_MAIN_JS.replace("__CTX_CACHE__", () => (o.cache ? CTX_CACHE_JS : "const __ctxCache = () => {};"))}
 ${classes.map((c) => `export const ${c} = __wrapObject(${own(c)}, ${JSON.stringify(c)});`).join("\n")}
 `;
 }

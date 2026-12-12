@@ -47,6 +47,7 @@
 // Clients identify themselves by dynamic client registration (RFC 7591) or
 // a client ID metadata document (an https client_id fetched only for
 // /oauth/authorize and /oauth/consent, stored once a code is issued).
+import { retryRead } from "../platform/db-retry";
 import type { Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
@@ -55,7 +56,7 @@ import { PLATFORM_DOMAIN } from "../platform/hosts";
 import { brandOfHost, brandSiteHost } from "../platform/brand";
 import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { ipLimitKey } from "../capabilities/git/repos-host";
-import { alertOwner } from "../platform/owner-alert";
+import { alertAdmins, alertOwner } from "../platform/owner-alert";
 import { escapeHtml } from "../platform/types";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
@@ -545,10 +546,13 @@ export interface Grant {
 /** A grant that may be used now: not revoked, of the one access level (an
  *  old preset is revoked here). null otherwise. */
 export async function liveGrant(db: D1Database, grantId: string): Promise<Grant | null> {
-  const g = await db
-    .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, ref, revoked_at FROM mcp_grant WHERE id = ?`)
-    .bind(grantId)
-    .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null }>();
+  const g = await retryRead(() =>
+    db
+      .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, ref, revoked_at FROM mcp_grant WHERE id = ?`)
+      .bind(grantId)
+      .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null }>(),
+    "mcp_grant:" + grantId
+  );
   if (!g || g.revoked_at) return null;
   if (g.preset !== MCP_SCOPE) {
     await revokeGrant(db, g.id);
@@ -627,10 +631,14 @@ const activeGrantCount = async (db: D1Database, userId: string) =>
  *  /mcp endpoint's check, on every request). */
 export async function grantForAccessToken(db: D1Database, token: string, resource: string): Promise<{ grant: Grant } | { error: string }> {
   if (!token || token.length > 200) return { error: "Invalid token" };
-  const t = await db
-    .prepare(`SELECT grant_id, expires_at, resource FROM mcp_token WHERE token_hash = ? AND kind = 'access'`)
-    .bind(await hashOf(token))
-    .first<{ grant_id: string; expires_at: number; resource: string }>();
+  const hash = await hashOf(token);
+  const t = await retryRead(() =>
+    db
+      .prepare(`SELECT grant_id, expires_at, resource FROM mcp_token WHERE token_hash = ? AND kind = 'access'`)
+      .bind(hash)
+      .first<{ grant_id: string; expires_at: number; resource: string }>(),
+    "mcp_token:" + hash
+  );
   if (!t) return { error: "Invalid token" };
   if (Number(t.expires_at) <= Date.now()) return { error: "The access token expired" };
   if (t.resource !== resource) return { error: "The token is for another resource" };
@@ -724,18 +732,83 @@ export const EVAL_TOKEN_TTL_MS = 3 * 3600_000;
  *  deleting the eval company revokes it too (revokeEvalGrants). */
 export async function issueEvalToken(db: D1Database, userId: string, companyId: string, issuer: string): Promise<string> {
   await revokeEvalGrants(db, companyId, userId);
+  return issueBoundToken(db, { userId, companyId, issuer, clientId: EVAL_CLIENT_ID, name: "Eval runner", prefix: "opev_", ttlMs: EVAL_TOKEN_TTL_MS });
+}
+
+/** A grant on one company, with one access token and no refresh */
+async function issueBoundToken(db: D1Database, o: { userId: string; companyId: string; issuer: string; clientId: string; name: string; prefix: string; ttlMs: number }): Promise<string> {
   const grantId = crypto.randomUUID();
-  const token = randomToken("opev_");
+  const token = randomToken(o.prefix);
   const now = Date.now();
   await db.batch([
     db
       .prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`)
-      .bind(grantId, userId, companyId, MCP_SCOPE, EVAL_CLIENT_ID, "Eval runner", new Date(now).toISOString()),
+      .bind(grantId, o.userId, o.companyId, MCP_SCOPE, o.clientId, o.name, new Date(now).toISOString()),
     db
       .prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`)
-      .bind(await hashOf(token), grantId, EVAL_CLIENT_ID, resourceOf(issuer), now + EVAL_TOKEN_TTL_MS, now)
+      .bind(await hashOf(token), grantId, o.clientId, resourceOf(o.issuer), now + o.ttlMs, now)
   ]);
   return token;
+}
+
+/** The connection Jan's Claude builds one company with (start-build.ts):
+ *  bound to it like an eval run's, always as a member (grantCompany,
+ *  mcp-account.ts), with BUILD_TOOLS only. It ends with Ready, Remove Jan, a
+ *  handover, the company, or after this long */
+export const BUILD_CLIENT_ID = "jan-builds";
+export const BUILD_TOKEN_TTL_MS = 3 * 86400_000;
+export const isBuildGrant = (grant: { client_id: string }) => grant.client_id === BUILD_CLIENT_ID;
+/** What it may call: a website and its preview. An allowlist, as an agent
+ *  trial's (trial-rules.ts): anything else, also a tool added later, is
+ *  refused. The company DO takes no code from it either, written or deployed
+ *  (McpCaller.build: code could read the company's secrets). Arguments:
+ *  buildRefuses */
+export const BUILD_TOOLS: readonly string[] = ["listCompanies", "whoami", "readSkill", "listFiles", "readFile", "writeFile", "listApps", "deployApp", "testApp", "testAppWrite", "screenshotPage"];
+/** The documents it works with, by path: the website's, the brand's and
+ *  research, and the ones in no folder ("Business Profile"); no call notes
+ *  (meetings/) or app files, and no ids */
+const BUILD_FOLDER = /^(apps\/site|brand|research)(\/(?!(production|preview)(\/|$))[^/]+)*\/?$/;
+/** A path with a "." or ".." part, also written as %2e or with backslashes */
+const hasDots = (v: unknown) => /(^|\/)\.{1,2}(\/|$)/.test(String(v ?? "").replace(/%2e/gi, ".").replace(/%2f|%5c|\\/gi, "/").split("?")[0]);
+const isBuildDocument = (v: unknown) => typeof v === "string" && (BUILD_FOLDER.test(v) || /^(?![0-9a-f]{8}-[0-9a-f]{4}-)[^/]+$/i.test(v));
+export function buildRefuses(grant: { client_id: string }, name: string, args: Record<string, unknown> = {}): boolean {
+  if (!isBuildGrant(grant)) return false;
+  if (!BUILD_TOOLS.includes(name)) return true;
+  if ([args.folder, args.title, args.id, args.path].some(hasDots)) return true;
+  // Another site's page could carry what Claude read away in its address
+  if (args.url !== undefined) return true;
+  // (a missing argument: the tool's own error)
+  if (name === "deployApp" && (args.goLive || !["apps/site", "apps/site/"].includes(String(args.folder ?? "apps/site")))) return true;
+  if (name === "readFile") return args.id !== undefined && !isBuildDocument(args.id);
+  if (name === "writeFile") return args.id !== undefined || (args.title !== undefined && !isBuildDocument(args.title));
+  if (name === "listFiles") return !!args.folder && !BUILD_FOLDER.test(String(args.folder));
+  return args.app !== undefined && args.app !== "site";
+}
+/** Works only on grant.company_id, which never changes */
+export const isBoundGrant = (grant: { client_id: string }) => isEvalGrant(grant) || isBuildGrant(grant);
+
+/** The caller checks that this user is in the company. One at a time */
+export async function issueBuildToken(db: D1Database, userId: string, companyId: string, issuer: string): Promise<string> {
+  await revokeBuildGrants(db, companyId);
+  return issueBoundToken(db, { userId, companyId, issuer, clientId: BUILD_CLIENT_ID, name: "Jan's Claude", prefix: "opjb_", ttlMs: BUILD_TOKEN_TTL_MS });
+}
+export async function revokeBuildGrants(db: D1Database, companyId: string): Promise<void> {
+  // (after a handover forgetMcpCompany marked it lost)
+  const { results } = await db.prepare(`SELECT id FROM mcp_grant WHERE client_id = ? AND company_id IN (?, ?) AND revoked_at IS NULL`).bind(BUILD_CLIENT_ID, companyId, LOST_COMPANY + companyId).all<{ id: string }>();
+  for (const g of results ?? []) await revokeGrant(db, g.id);
+}
+
+/** Jan was removed from a company ("Remove Jan", the members tool, a
+ *  handover): the connection ends. The apps' previews have no sign-in, only
+ *  an address Jan knows: they get new ones. What fails is tried once more,
+ *  then an admin hears it */
+export async function endBuilderAccess(env: Pick<Env, "DB" | "COMPANY_DO" | "ADMIN_EMAILS" | "RESEND_API_KEY">, companyId: string): Promise<void> {
+  const stub = () => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { renewPreviewAddresses(): Promise<number> };
+  const twice = (p: () => Promise<unknown>) => p().catch(p).then(() => true, (e) => (console.error("builder access not ended", companyId, String(e).slice(0, 120)), false));
+  const failed = [];
+  if (!(await twice(() => revokeBuildGrants(env.DB, companyId)))) failed.push("ending the connection of Jan's Claude (it no longer reaches the company)");
+  if (!(await twice(() => stub().renewPreviewAddresses()))) failed.push("new preview addresses: Jan still knows the old ones (CompanyDO renewPreviewAddresses)");
+  if (failed.length) await alertAdmins(env, `Remove Jan: not finished for company ${companyId}`, `<p>Jan is out of company <code>${companyId}</code>, but this failed twice:</p><ul>${failed.map((f) => `<li>${f}</li>`).join("")}</ul>`);
 }
 
 /** The eval grants that work on this company, and with `userId` also that
@@ -946,14 +1019,14 @@ const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
   hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
 
 /** The consent page. A user with no company yet also gets "Your first
- *  company" (onboarding.ts) in the same form: what they typed (after an
- *  error), else their stored choice. */
+ *  company" (onboarding.ts) in the same form, with what they typed (after
+ *  an error); not when they already said it (/start, or an earlier
+ *  connection): the stored choice stays as it is. */
 async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200, typed?: OnboardingInput): Promise<Response> {
   const ts = String(Date.now());
   let onboarding: OnboardingInput | null | undefined;
   if (await hasNoCompany(env.DB, userId)) {
-    const stored = typed ? null : await pendingOnboarding(env.DB, userId);
-    onboarding = typed ?? (stored ? { method: stored.method, text: stored.text ?? stored.link ?? "" } : null);
+    onboarding = typed ?? ((await pendingOnboarding(env.DB, userId)) ? undefined : null);
   }
   const back = new URL(r.redirect_uri);
   const web = back.protocol === "https:" && !isLoopback(back.hostname);

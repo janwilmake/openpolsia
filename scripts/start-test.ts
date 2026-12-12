@@ -1,0 +1,967 @@
+// Checks for the landing page and the start flow (src/platform/start-flow.ts,
+// pages/landing.ts, pages/start-pages.ts, strings/): node scripts/check.mjs
+// start. The real worker (src/worker.ts) with D1 on Node's SQLite; Resend
+// and Google's token endpoint faked.
+// Covered: the landing page's one button and its tags, on both brands; the
+// questions before sign-in, the answer in a cookie only (cleaned, cut,
+// escaped, never in an address), carried through Google and an emailed
+// link, and lost in another browser; saved for a first company, and for
+// someone who has one already the next company made at once (once, within
+// createCompany's limit) or the one of theirs they named; which AI, its install steps and links, on a phone too; waiting
+// for the connection (the signed-in user's own only), the first message;
+// back to the step where someone stopped; the languages: which one, their
+// addresses and tags, crawlers, the menu, sign-in and its email; the draft hook's place; same-origin POSTs; the page's headers
+// and script; the counts (bots out) and the numbers; every language has
+// the same keys; it runs without its tables. The dashboard's "Set up
+// routines": which app a connection is, its link, its message.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { BUILT_TOOLS, readStartCookie, startFunnel } from "../src/platform/start-flow";
+import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
+import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
+import { startFunnelSection } from "../src/platform/pages/admin-metrics";
+import { pendingOnboarding } from "../src/platform/onboarding";
+import { createCompanyRecord } from "../src/platform/companies";
+import { placeOf } from "../src/platform/company-place";
+import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type Lang } from "../src/platform/strings";
+import { en } from "../src/platform/strings/en";
+import { brandOfHost } from "../src/platform/brand";
+import { linkNext } from "../src/platform/sign-in";
+import { appOf, connectedClients, connectionApp, nameClient } from "../src/mcp/mcp-clients";
+import { routinesButton, routinesMessage } from "../src/platform/pages/routines-button";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite (as in members-test.ts) ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+function d1(db: DatabaseSync): D1Database {
+  const meta = () => ({ changes: Number((db.prepare("SELECT changes() AS n").get() as any).n), last_row_id: 0 });
+  const stmt = (q: string, args: any[] = []): any => ({
+    bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+    first: async (col?: string) => {
+      const r = (db.prepare(q).all(...args) as any[])[0];
+      if (!r) return null;
+      return col ? r[col] : { ...r };
+    },
+    all: async () => ({ results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: meta() }),
+    run: async () => {
+      const r = db.prepare(q).run(...args);
+      return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    },
+    _exec: () => {
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(q) && !/\bRETURNING\b/i.test(q)) {
+        const r = db.prepare(q).run(...args);
+        return { results: [], meta: { changes: Number(r.changes), last_row_id: 0 } };
+      }
+      return { results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), meta: meta() };
+    }
+  });
+  return {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (q: string) => db.exec(q)
+  } as unknown as D1Database;
+}
+
+
+const main = new DatabaseSync(":memory:");
+main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, last_used_at TEXT)`);
+for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0038_mcp", "0050_mcp_grant_ref", "0051_onboarding"]) {
+  main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+}
+main.exec(`CREATE TABLE company_member (company_id TEXT, user_id TEXT, role TEXT, created_at TEXT)`);
+main.exec(`CREATE TABLE funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', company_id TEXT, first_at TEXT NOT NULL, last_at TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, kind, feature))`);
+const MIGRATION = readFileSync(join(ROOT, "migrations/0118_start_flow.sql"), "utf8");
+main.exec(MIGRATION);
+main.exec(readFileSync(join(ROOT, "migrations/0119_start_flow_company.sql"), "utf8"));
+main.exec(`CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL)`);
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+
+const SECRET = "test-better-auth-secret-0123456789abcdef";
+const ORIGIN = "https://openpolsia.com";
+const FIRMKIT = "https://firmkit.ai";
+const inits: any[] = [];
+/** Every get() of a company's object: whose, and with which options */
+const gets: { id: string; opts: unknown }[] = [];
+const env: any = {
+  DB,
+  COMPANY_DO: { idFromName: (id: string) => id, get: (id: string, opts?: unknown) => (gets.push({ id, opts }), { fetch: async (r: Request) => (inits.push(await r.json()), new Response("ok")) }) },
+  BETTER_AUTH_URL: ORIGIN,
+  BETTER_AUTH_SECRET: SECRET,
+  GOOGLE_CLIENT_ID: "google-client",
+  GOOGLE_CLIENT_SECRET: "google-secret",
+  RESEND_API_KEY: "re_test",
+  ADMIN_EMAILS: "admin@example.com",
+  SIGNIN_RATE: { limit: async () => ({ success: true }) }
+};
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+const mails: { to: string; subject: string; text: string }[] = [];
+let googleIdToken = "";
+globalThis.fetch = (async (input: any, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url === "https://api.resend.com/emails") {
+    const b = JSON.parse(String(init?.body));
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text });
+    return Response.json({ id: "em_" + mails.length });
+  }
+  if (url === "https://oauth2.googleapis.com/token" && googleIdToken) return Response.json({ access_token: "ya29.test", id_token: googleIdToken, token_type: "Bearer", expires_in: 3600, scope: "openid email profile" });
+  throw new Error("no network in checks: " + url);
+}) as typeof fetch;
+
+const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1";
+const logs: string[] = [];
+for (const k of ["log", "error"] as const) {
+  const real = console[k];
+  console[k] = (...a: unknown[]) => {
+    if (!/^(ok  |FAIL)/.test(String(a[0]))) logs.push(a.map(String).join(" "));
+    real(...a);
+  };
+}
+
+/** A browser: its cookies, its user agent, its address (sign-in emails are
+ *  limited per address), what it was redirected to */
+let browsers = 0;
+class Browser {
+  ip = `203.0.113.${++browsers}`;
+  jar = new Map<string, string>();
+  seen: string[] = [];
+  constructor(
+    public ua = CHROME,
+    public origin = ORIGIN,
+    public asks = ""
+  ) {}
+  async req(path: string, init: RequestInit & { headers?: Record<string, string> } = {}): Promise<Response> {
+    const url = new URL(path, this.origin);
+    const headers: Record<string, string> = { "user-agent": this.ua, accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": this.ip, ...(this.asks ? { "accept-language": this.asks } : {}), ...init.headers };
+    if (this.jar.size) headers.cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    this.seen.push(url.pathname + url.search);
+    const res = await worker.fetch(new Request(url, { redirect: "manual", ...init, headers }), env, ctx);
+    await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+    for (const c of res.headers.getSetCookie()) {
+      const [pair] = c.split(";");
+      const i = pair.indexOf("=");
+      if (/Max-Age=0/i.test(c)) this.jar.delete(pair.slice(0, i));
+      else this.jar.set(pair.slice(0, i), pair.slice(i + 1));
+    }
+    return res;
+  }
+  get = (path: string) => this.req(path);
+  post = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}) =>
+    this.req(path, { method: "POST", body: new URLSearchParams(fields).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin", ...headers } });
+  /** Redirects on our own site followed: where it ends, and the page */
+  async go(path: string): Promise<{ path: string; html: string; res: Response }> {
+    for (let i = 0; i < 8; i++) {
+      const res = await this.get(path);
+      const to = res.headers.get("location");
+      if (!to) return { path, html: await res.text(), res };
+      const u = new URL(to, this.origin);
+      assert.equal(u.origin, this.origin);
+      path = u.pathname + u.search;
+    }
+    throw new Error("too many redirects: " + this.seen.slice(-9).join(" > "));
+  }
+  async followed(res: Response) {
+    const u = new URL(res.headers.get("location")!, this.origin);
+    return this.go(u.pathname + u.search);
+  }
+}
+const tokenIn = (text: string) => text.match(/token=([A-Za-z0-9]+)/)![1];
+/** Sign in with an emailed link asked for on the sign-in page */
+async function emailLink(b: Browser, email: string, next = "/start"): Promise<string> {
+  const res = await b.post("/sign-in", { via: "email", email, next });
+  assert.equal(res.status, 200);
+  const mail = mails.at(-1)!;
+  assert.equal(mail.to, email);
+  return mail.text.match(/https:\/\/\S+\/sign-in\/link\S+/)![0];
+}
+async function openLink(b: Browser, link: string) {
+  const u = new URL(link);
+  return b.followed(await b.post("/sign-in/link", { token: u.searchParams.get("token")!, next: u.searchParams.get("next")! }));
+}
+async function signIn(b: Browser, email: string) {
+  return openLink(b, await emailLink(b, email));
+}
+const userId = (email: string) => q(`SELECT id FROM "user" WHERE email = ?`, email)[0]?.id as string;
+const onboardingOf = (email: string) => JSON.parse(q(`SELECT onboarding FROM "user" WHERE email = ?`, email)[0].onboarding || "null");
+const flowOf = (email: string) => q(`SELECT * FROM start_flow WHERE user_id = ?`, userId(email))[0];
+let grants = 0;
+function grant(email: string, client: string, at = new Date().toISOString()) {
+  const id = "g" + ++grants;
+  const cols = q(`PRAGMA table_info(mcp_grant)`).filter((c) => c.notnull && !["id", "user_id", "client_id", "client_name", "created_at"].includes(c.name)).map((c) => c.name as string);
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, client_id, client_name, created_at${cols.map((c) => ", " + c).join("")}) VALUES (?, ?, ?, ?, ?${cols.map(() => ", ''").join("")})`).run(id, userId(email), "client-" + client, client, at);
+  return id;
+}
+const count = (step: string, detail = "") => Number(q(`SELECT COALESCE(SUM(n), 0) AS n FROM start_count WHERE step = ? AND detail = ?`, step, detail)[0].n);
+
+// ---------- The landing page ----------
+
+await test("landing: one promise, one button to /start, Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
+  const html = await (await new Browser().get("/")).text();
+  assert.equal((html.match(/class="cta"/g) || []).length, 1);
+  assert.ok(html.includes('<a class="cta" href="/start">Get started</a>'));
+  assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
+  assert.ok(html.includes('<a href="/dashboard">Sign in</a>'));
+  assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />') && html.includes('property="og:title"'));
+  // The same line under the headline, in the description and when shared
+  const line = "Website, email, payments and customers, from the AI you already use.";
+  assert.ok(html.includes(`<p class="sub">${line}</p>`) && html.includes(`<meta name="description" content="${line}" />`) && html.includes(`<meta property="og:description" content="${line}" />`));
+  assert.doesNotMatch(html, /\{\{|\{brand\}|<script[^>]+src=|<!--lp:/);
+  const fk = await (await new Browser(CHROME, FIRMKIT).get("/")).text();
+  assert.doesNotMatch(fk, /\{\{|\{brand\}/);
+  assert.doesNotMatch(fk.replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  assert.ok(fk.includes('<link rel="canonical" href="https://firmkit.ai/" />'));
+});
+
+// ---------- Before sign-in ----------
+
+await test("/start: the choices, one at a time; a line or Surprise me; noindex, no-store, a strict CSP", async () => {
+  const b = new Browser();
+  const one = await b.get("/start");
+  assert.equal(one.status, 200);
+  assert.equal(one.headers.get("cache-control"), "no-store");
+  assert.equal(one.headers.get("x-frame-options"), "DENY");
+  assert.match(one.headers.get("content-security-policy")!, /default-src 'none'.*frame-ancestors 'none'/);
+  const html = await one.text();
+  assert.match(html, /noindex/);
+  assert.ok(html.includes('href="/start/new"') && html.includes('href="/start/grow"'));
+  const neu = await (await b.get("/start/new")).text();
+  assert.equal((neu.match(/<input /g) || []).length, 1);
+  assert.ok(neu.includes('value="idea"') && neu.includes('value="surprise"'));
+  assert.equal((await b.get("/start/nothing")).status, 404);
+  // Steps after sign-in: the sign-in page first, back to the step
+  for (const p of ["/start/ai", "/start/connect/claude", "/start/done"]) assert.equal(new URL((await b.get(p)).headers.get("location")!).search, "?next=" + encodeURIComponent(p));
+});
+
+await test("the answer: cleaned, cut, escaped, in a cookie only; empty and too long say so; not from another site", async () => {
+  const b = new Browser();
+  const line = `<img src=x onerror=alert(1)> "dog"\n treats \u0000in Gent`;
+  const res = await b.post("/start/new", { onboarding: "idea", onboarding_text: line });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), "/sign-in?next=/start");
+  const set = res.headers.getSetCookie().find((c) => c.startsWith("__Host-op_start="))!;
+  assert.match(set, /; Path=\/; Max-Age=604800; HttpOnly; SameSite=Lax; Secure$/);
+  const again = await (await b.get("/start/new")).text();
+  assert.ok(again.includes("&lt;img src=x onerror=alert(1)&gt; &quot;dog&quot; treats in Gent") && !again.includes("<img"));
+  // "Get started" again: the first step, not the sign-in page
+  assert.equal((await b.go("/start")).path, "/start");
+  const empty = await b.post("/start/grow", { onboarding: "existing", onboarding_text: "  " });
+  assert.equal(empty.status, 400);
+  assert.ok((await empty.text()).includes(en.start.empty));
+  const long = await b.post("/start/new", { onboarding: "idea", onboarding_text: "x".repeat(501) });
+  assert.equal(long.status, 400);
+  // The longest line fits a cookie
+  const most = new Browser();
+  assert.equal((await most.post("/start/new", { onboarding: "idea", onboarding_text: "犬".repeat(500) })).status, 303);
+  assert.ok((await (await most.get("/start/new")).text()).includes("犬".repeat(500)), "read back whole");
+  assert.ok(most.jar.get("__Host-op_start")!.length < 3800);
+  for (const h of [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }]) assert.equal((await b.post("/start/new", { onboarding: "surprise" }, h)).status, 403);
+  // A cookie made by hand is read as ours or not at all
+  for (const bad of ["%%%", Buffer.from('{"method":"hack","text":"x"}').toString("base64url"), "x".repeat(5000)]) {
+    const c = new Browser();
+    c.jar.set("__Host-op_start", bad);
+    assert.equal((await c.get("/start")).status, 200);
+  }
+});
+
+// ---------- Sign-in and after ----------
+
+await test("an emailed link in the same browser: the answer is saved, the cookie ends, on to which AI; the line in no address and no log", async () => {
+  const b = new Browser();
+  await b.get("/start");
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Zebrafish lessons in Gent" });
+  const link = await emailLink(b, "ann@example.com");
+  assert.ok(link.endsWith("&next=%2Fstart"), link);
+  const end = await openLink(b, link);
+  assert.equal(end.path, "/start/ai");
+  assert.deepEqual({ ...onboardingOf("ann@example.com"), at: 0 }, { method: "idea", text: "Zebrafish lessons in Gent", at: 0 });
+  assert.ok(!b.jar.has("__Host-op_start"), "the cookie ended");
+  assert.equal(flowOf("ann@example.com").method, "idea");
+  assert.ok(!JSON.stringify(flowOf("ann@example.com")).includes("Zebrafish"));
+  for (const x of [...b.seen, ...logs, ...mails.map((m) => m.text)]) assert.ok(!/zebrafish/i.test(decodeURIComponent(x)), x);
+  for (const ai of ["claude", "chatgpt", "claude-code", "cursor"]) assert.ok(end.html.includes(`name="ai" value="${ai}"`), ai);
+  assert.ok(end.html.includes('href="/start/ai?more=1"'));
+});
+
+await test("Google: the answer is kept over its redirects", async () => {
+  const b = new Browser();
+  await b.post("/start/grow", { onboarding: "existing", onboarding_text: "bakery.example.com, bread" });
+  assert.ok((await b.go("/sign-in?next=/start")).html.includes('<a href="/start/grow">Back</a>'), "back to the line they gave");
+  const out = await b.post("/sign-in", { via: "google", next: "/start" });
+  const to = new URL(out.headers.get("location")!);
+  assert.equal(to.host, "accounts.google.com");
+  assert.ok(!to.href.includes("bakery"));
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  googleIdToken = `${b64({ alg: "RS256" })}.${b64({ iss: "https://accounts.google.com", aud: "google-client", sub: "g-gus", email: "gus@example.com", email_verified: true, name: "Gus", iat: now, exp: now + 3600, nonce: to.searchParams.get("nonce") ?? undefined })}.sig`;
+  const back = await b.get(`/api/auth/callback/google?code=c1&state=${encodeURIComponent(to.searchParams.get("state")!)}`);
+  const end = await b.followed(back);
+  assert.equal(end.path, "/start/ai");
+  assert.equal(onboardingOf("gus@example.com").text, "bakery.example.com, bread");
+});
+
+await test("an emailed link in another browser: the questions again, nothing of someone else's", async () => {
+  const a = new Browser();
+  await a.post("/start/new", { onboarding: "idea", onboarding_text: "Planted by someone else" });
+  const other = new Browser(IPHONE);
+  const end = await openLink(other, await emailLink(a, "bea@example.com"));
+  assert.equal(end.path, "/start");
+  assert.ok(end.html.includes(en.start.choose));
+  assert.equal(onboardingOf("bea@example.com"), null);
+  // Answered there, signed in: saved at once
+  assert.equal((await other.followed(await other.post("/start/new", { onboarding: "surprise", onboarding_text: "not a link" }))).path, "/start/ai");
+  assert.equal(onboardingOf("bea@example.com").method, "surprise");
+});
+
+await test("a shared computer: signing out, or signing in as someone else, ends an answer left in the browser", async () => {
+  const left = async (email: string) => {
+    const b = new Browser();
+    await b.post("/start/new", { onboarding: "idea", onboarding_text: "The first person's idea" });
+    // Signed in another way than the start flow: the answer still waits
+    assert.equal((await openLink(b, await emailLink(b, email, "/account"))).path, "/account");
+    assert.ok(b.jar.has("__Host-op_start"));
+    return b;
+  };
+  const b = await left("first1@example.com");
+  await b.post("/sign-out", {});
+  assert.ok(!b.jar.has("__Host-op_start"));
+  assert.equal((await signIn(b, "second1@example.com")).path, "/start");
+  assert.equal(onboardingOf("second1@example.com"), null);
+  // The emailed link replaces the session without a sign-out
+  const c = await left("first2@example.com");
+  assert.equal((await signIn(c, "second2@example.com")).path, "/start");
+  assert.equal(onboardingOf("second2@example.com"), null);
+  // Not signed out, the same person: their answer goes with them
+  const d = await left("first3@example.com");
+  assert.equal((await d.go("/start")).path, "/start/ai");
+  assert.equal(onboardingOf("first3@example.com").text, "The first person's idea");
+});
+
+await test("they have a company: the answer makes the next one, once; then connect, or the message to send; grow takes the one they named", async () => {
+  const made = () => q(`SELECT * FROM company WHERE user_id = ? AND id != 'c1' ORDER BY rowid`, userId("olive@example.com"));
+  const b = new Browser();
+  await signIn(b, "olive@example.com");
+  main.prepare(`DELETE FROM start_flow WHERE user_id = ?`).run(userId("olive@example.com"));
+  main.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', ?, 'Olive & Oil', 'olive-oil-1a2b', '2026-01-01T00:00:00.000Z')`).run(userId("olive@example.com"));
+  main.prepare(`INSERT INTO custom_domain VALUES ('shop.olive.example', 'c1')`).run();
+  // "Get started": the question, not the dashboard; nothing made by looking
+  for (const p of ["/start", "/start/new", "/start/grow"]) assert.equal((await b.go(p)).path, p);
+  assert.equal(made().length, 0);
+  // Answered signed out, then signed in: made, and on to the AI
+  const c = new Browser();
+  await c.post("/start/new", { onboarding: "idea", onboarding_text: 'Kayak "trips" <b>' });
+  assert.equal((await signIn(c, "olive@example.com")).path, "/start/ai");
+  assert.ok(!c.jar.has("__Host-op_start"));
+  assert.equal(made().length, 1);
+  const kayak = made()[0];
+  assert.deepEqual([kayak.name, kayak.method, kayak.source_input], ['Kayak "trips" <b>', "describe", 'Kayak "trips" <b>']);
+  assert.equal(inits.at(-1).companyId, kayak.id);
+  assert.equal(onboardingOf("olive@example.com"), null, "not kept for a first company");
+  // The same line again (a double click, back and submit): the same company
+  await Promise.all([1, 2].map(() => b.post("/start/new", { onboarding: "idea", onboarding_text: 'Kayak "trips" <b>' })));
+  assert.equal(made().length, 1);
+  // An AI connected: the success page names it and says what to send, never in a link
+  grant("olive@example.com", "Claude");
+  const done = await c.go("/start/done");
+  assert.ok(done.html.includes(en.done.ready) && done.html.includes(`Use OpenPolsia to build my company &quot;Kayak &quot;trips&quot; &lt;b&gt;&quot; (${kayak.slug})`));
+  assert.ok(!done.html.includes("<b>\"") && !/claude\.ai\/new\?q=[^"]*Kayak/.test(done.html));
+  assert.ok(done.html.includes(`href="/dashboard/${kayak.id}"`));
+  // Surprise me: straight to that page, two companies for two asks
+  const s1 = await b.followed(await b.post("/start/new", { onboarding: "surprise" }));
+  assert.equal(s1.path, "/start/done");
+  assert.equal(made().length, 2);
+  assert.ok(s1.html.includes(`to surprise me`) && s1.html.includes(made()[1].slug));
+  // Grow one of theirs, by name or domain: no new one
+  for (const text of ["my shop Olive & Oil, more orders", "https://shop.olive.example/nl please"]) {
+    const g = await b.followed(await b.post("/start/grow", { onboarding: "existing", onboarding_text: text }));
+    assert.equal(g.path, "/start/done");
+    assert.ok(g.html.includes("Use OpenPolsia to grow my company &quot;Olive &amp; Oil&quot; (olive-oil-1a2b).") && !g.html.includes(en.done.ready), text);
+  }
+  assert.equal(made().length, 2);
+  // Not theirs to take: a word of a name in a longer line, a name we gave; www. is the same site
+  const olive = userId("olive@example.com");
+  const named = async (text: string) => {
+    await b.post("/start/grow", { onboarding: "existing", onboarding_text: text });
+    const id = flowOf("olive@example.com").company_id;
+    const own = ["s1", "s2", "s3"].includes(id);
+    if (!own) main.prepare(`DELETE FROM company WHERE id = ?`).run(id);
+    return own ? id : "new";
+  };
+  const add = main.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z')`);
+  for (const [id, name, slug] of [["s1", "Shop", "shop-77aa"], ["s2", "My Business", "my-business-88bb"], ["s3", "Rosa", "rosa"]]) add.run(id, olive, name, slug);
+  main.prepare(`INSERT INTO custom_domain VALUES ('www.rosaflowers.example', 's3')`).run();
+  for (const [text, want] of [
+    ["a coffee shop in Utrecht", "new"],
+    ["my business is a bakery in Ghent", "new"],
+    ["Shop", "s1"],
+    ["shop, more orders", "s1"],
+    ["rosaflowers.example", "s3"],
+    ["https://www.rosaflowers.example/en?x=1", "s3"],
+    ["https://shop-77aa.openpolsia.app", "s1"],
+    ["grow shop-77aa", "s1"]
+  ]) assert.equal(await named(text), want, text);
+  main.prepare(`DELETE FROM company WHERE id IN ('s1', 's2', 's3')`).run();
+  main.prepare(`DELETE FROM daily_cap`).run();
+  // Deleted, then the same line again that day: a company of its own, never the old id
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Tea" });
+  const tea = flowOf("olive@example.com").company_id;
+  main.prepare(`DELETE FROM company WHERE id = ?`).run(tea);
+  const now0 = Date.now;
+  Date.now = () => now0() + 61_000;
+  const RealDate = Date;
+  globalThis.Date = class extends RealDate { constructor(...a: any[]) { super(...(a.length ? a : [RealDate.now()]) as [number]); } } as any;
+  try {
+    await b.post("/start/new", { onboarding: "idea", onboarding_text: "Tea" });
+  } finally {
+    globalThis.Date = RealDate;
+    Date.now = now0;
+  }
+  const tea2 = flowOf("olive@example.com").company_id;
+  assert.notEqual(tea2, tea);
+  main.prepare(`DELETE FROM company WHERE id = ?`).run(tea2);
+  // Its Durable Object can't be set up: an error, and no half-made company
+  const get = env.COMPANY_DO.get;
+  env.COMPANY_DO.get = () => ({ fetch: async () => new Response("no", { status: 500 }) });
+  const broken = await b.post("/start/new", { onboarding: "idea", onboarding_text: "Soup" }).then((r) => r.status, () => 500);
+  env.COMPANY_DO.get = get;
+  assert.equal(broken, 500);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company WHERE source_input = 'Soup'`)[0].n, 0);
+  // Someone else's company named: never taken, a new one of their own
+  main.prepare(`INSERT INTO company (id, user_id, name, slug) VALUES ('cx', 'someone', 'Bigcorp', 'bigcorp-9z')`).run();
+  await b.post("/start/grow", { onboarding: "existing", onboarding_text: "Bigcorp" });
+  assert.equal(made().length, 3);
+  assert.deepEqual([made()[2].method, made()[2].name], ["existing", "Bigcorp"]);
+  // An old line in this browser makes nothing by itself: asked, filled in
+  const key = "__Host-op_start";
+  const was = new Browser();
+  await was.post("/start/new", { onboarding: "idea", onboarding_text: "Old idea" });
+  assert.ok(was.jar.get(key));
+  const real = Date.now;
+  Date.now = () => real() + 2 * 3600_000;
+  try {
+    for (const [k, v] of b.jar) if (k !== key) was.jar.set(k, v);
+    assert.equal((await was.go("/start")).path, "/start");
+    assert.ok((await was.go("/start/new")).html.includes("Old idea"));
+  } finally {
+    Date.now = real;
+  }
+  assert.equal(made().length, 3);
+  // createCompany's limit
+  main.prepare(`UPDATE daily_cap SET n = 10 WHERE kind = ?`).run(`mcp_new_company:${userId("olive@example.com")}`);
+  const over = await b.post("/start/new", { onboarding: "idea", onboarding_text: "One too many" });
+  assert.equal(over.status, 429);
+  assert.ok((await over.text()).includes(en.start.many));
+  assert.equal(made().length, 3);
+  // In someone else's company only, no AI connected: the dashboard's "Set up
+  // routines" leads to the choice, with no question first
+  const t = new Browser();
+  await signIn(t, "tom@example.com");
+  main.prepare(`DELETE FROM start_flow WHERE user_id = ?`).run(userId("tom@example.com"));
+  main.prepare(`INSERT INTO company_member VALUES ('c1', ?, 'member', '')`).run(userId("tom@example.com"));
+  assert.equal((await t.go("/start/ai")).path, "/start/ai");
+  assert.equal((await t.followed(await t.post("/start/ai", { ai: "claude" }))).path, "/start/connect/claude");
+  main.prepare(`DELETE FROM company_member WHERE company_id = 'c1'`).run();
+});
+
+// ---------- The dashboard's "Set up routines" (pages/routines-button.ts, mcp/mcp-clients.ts) ----------
+
+const CLAUDE = { client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "Claude", redirect_uris: '["https://claude.ai/api/mcp/auth_callback"]' };
+const CODE = { client_id: "https://claude.ai/oauth/claude-code-client-metadata", client_name: "Claude Code", redirect_uris: '["http://localhost/callback","http://127.0.0.1/callback"]' };
+const GPT = { client_id: "https://chatgpt.com/oauth/client.json", client_name: "ChatGPT", redirect_uris: '["https://chatgpt.com/connector_platform_oauth_redirect"]' };
+const CURSOR = { client_id: "dcr-1", client_name: "Cursor", redirect_uris: '["http://localhost:8787/callback","https://www.cursor.com/agents/mcp/oauth/callback"]' };
+
+await test("which app a connection is: by its own document or callbacks, never by its name", () => {
+  assert.deepEqual([CLAUDE, CODE, GPT, CURSOR].map((c) => appOf(c)?.ref), ["claude", "claude-code", "chatgpt", "cursor"]);
+  // Registered here, with Claude's own callback only
+  assert.equal(appOf({ ...CLAUDE, client_id: "dcr-2" })?.ref, "claude");
+  const no = (redirect_uris: string | null, client_name = "Claude", client_id = "dcr-3") => {
+    const c = { client_id, client_name, redirect_uris };
+    assert.equal(appOf(c), null, String(redirect_uris));
+    return nameClient(c);
+  };
+  // A known name without proof: only where it connects from
+  assert.deepEqual(no('["https://evil.example/cb"]'), { ref: null, name: "evil.example", host: "" });
+  assert.deepEqual(no('["https://evil.example/cb"]', "My ChatGPT (official)").name, "evil.example");
+  assert.deepEqual(no('["http://localhost:4000/cb"]').name, "localhost");
+  // One address of its own next to Claude's, or a lookalike, proves nothing
+  no('["https://claude.ai/api/mcp/auth_callback","https://evil.example/cb"]');
+  no('["https://claude.ai.evil.example/api/mcp/auth_callback"]');
+  no('["https://claude.ai/api/mcp/auth_callback/x"]');
+  no('["https://www.cursor.com/agents/mcp/oauth/callback","evil://cb"]', "Cursor");
+  no('["http://localhost:8787/callback"]', "Cursor");
+  no('["https://evil.example/cb"]', "Claude", "https://evil.example/oauth/mcp-oauth-client-metadata");
+  no("not json");
+  // No client row (a trial, a token made by hand): its own name
+  assert.deepEqual(no(null, "Our agent"), { ref: null, name: "Our agent", host: "" });
+  assert.deepEqual(no('["https://other.example/cb"]', "Other app"), { ref: null, name: "Other app", host: "other.example" });
+});
+
+await test("connected clients: the user's own live ones, the last used first, each once", async () => {
+  const b = new Browser();
+  await signIn(b, "rita@example.com");
+  const put = (c: typeof CLAUDE) => main.prepare(`INSERT OR REPLACE INTO mcp_client (client_id, client_name, redirect_uris, kind, created_at) VALUES (?, ?, ?, 'dcr', '')`).run(c.client_id, c.client_name, c.redirect_uris);
+  const add = (c: typeof CLAUDE, used: string, revoked: string | null = null) => {
+    put(c);
+    main.prepare(`UPDATE mcp_grant SET client_id = ?, last_used_at = ?, revoked_at = ? WHERE id = ?`).run(c.client_id, used, revoked, grant("rita@example.com", c.client_name));
+  };
+  assert.deepEqual(await connectedClients(DB, userId("rita@example.com")), []);
+  add(CLAUDE, "2026-12-01");
+  add(CLAUDE, "2026-12-03");
+  add(CURSOR, "2026-12-02");
+  add(GPT, "2026-12-09", "2026-12-10");
+  assert.deepEqual((await connectedClients(DB, userId("rita@example.com"))).map((c) => c.name), ["Claude", "Cursor"]);
+  assert.deepEqual([await connectionApp(DB, q(`SELECT id FROM mcp_grant WHERE client_id = ?`, CURSOR.client_id)[0].id), await connectionApp(DB, "none"), await connectionApp(DB, undefined)], ["Cursor", "unknown", "unknown"]);
+});
+
+await test("/dashboard: Set up routines for the signed-in founder, in their language, on the brand they're on; on a phone Cursor is copied", async () => {
+  // What the list of companies reads besides them (overview.ts), empty
+  main.exec(`CREATE TABLE company_repo (company_id TEXT, name TEXT, app TEXT); CREATE TABLE company_app (company_id TEXT, name TEXT, live INTEGER)`);
+  main.prepare(`INSERT INTO company (id, user_id, name) VALUES ('c9', ?, 'Rita')`).run(userId("rita@example.com"));
+  const b = new Browser();
+  await signIn(b, "rita@example.com", "/dashboard");
+  const page = async (h: Record<string, string> = {}) => (await b.req("/dashboard", { headers: h })).text();
+  const en = await page();
+  assert.ok(en.includes('<details class="rt">') && en.includes("<span>Claude</span>") && en.includes("https://cursor.com/link/prompt?text="), en.slice(en.indexOf('class="head"'), en.indexOf('class="head"') + 900));
+  assert.ok((await page({ "accept-language": "nl" })).includes(encodeURIComponent("Stel mijn OpenPolsia-routines in om mijn bedrijf op te bouwen.")));
+  assert.ok(!(await page({ "user-agent": IPHONE })).includes("cursor.com"));
+  main.prepare(`UPDATE mcp_grant SET revoked_at = 'x' WHERE user_id = ?`).run(userId("rita@example.com"));
+  assert.ok((await page()).includes('href="/start/ai">Set up routines</a>'));
+  main.prepare(`DELETE FROM company WHERE id = 'c9'`).run();
+});
+
+await test("Set up routines: one app opens with the message in it, several a menu, none the choice of an AI; both brands, every language", () => {
+  const brand = (o: string) => brandOfHost(new URL(o).hostname);
+  const html = (list: (typeof CLAUDE)[], o: { companies?: number; lang?: Lang; phone?: boolean; on?: string } = {}) =>
+    routinesButton({ clients: list.map(nameClient), companies: o.companies ?? 3, lang: o.lang ?? "en", phone: o.phone ?? false }, brand(o.on ?? FIRMKIT));
+  const many = "Set up my Firmkit routines to build my business, for all my businesses.";
+  assert.equal(routinesMessage(brand(FIRMKIT), "en", 2), many);
+  assert.equal(routinesMessage(brand(ORIGIN), "en", 1), "Set up my OpenPolsia routines to build my business.");
+  for (const lang of LANG_CODES) {
+    const [one, all] = [1, 2].map((n) => routinesMessage(brand(FIRMKIT), lang, n));
+    assert.ok(one.includes("Firmkit") && all.startsWith(one.slice(0, -1)) && all.length > one.length && !/[{}]|OpenPolsia/.test(one + all), lang);
+  }
+  assert.equal(html([]), '<a class="cta sec" href="/start/ai">Set up routines</a>');
+  const href = (h: string) => h.match(/href="([^"]*)"/)?.[1].replace(/&amp;/g, "&");
+  const param = (h: string, k: string) => new URL(href(h)!).searchParams.get(k);
+  const claude = html([CLAUDE]);
+  assert.ok(claude.startsWith('<a class="cta sec" href="https://claude.ai/new?q=') && claude.includes('>Set up routines<span class="in"> in Claude</span></a>') && !claude.includes("data-copy"));
+  assert.equal(param(claude, "q"), many);
+  assert.equal(param(html([CURSOR]), "text"), many);
+  // ChatGPT: never ?q=, which sends at once; copied too
+  const gpt = html([GPT]);
+  assert.equal(param(gpt, "prompt"), many);
+  assert.ok(!gpt.includes("q=") && gpt.includes(`data-copy="${many}"`));
+  assert.ok(html([CODE]).includes('href="claude-cli://open?q=') && html([CODE]).includes("data-copy"));
+  // On a phone there is no terminal and no Cursor: copied, nothing opened
+  for (const c of [CODE, CURSOR]) assert.ok(html([c], { phone: true }).startsWith("<button") && !html([c], { phone: true }).includes("href"));
+  // An unproven client: its name as text, no link of any kind
+  const evil = { client_id: "x", client_name: `Bot"><img src=x onerror=alert(1)>`, redirect_uris: '["https://evil.example/cb"]' };
+  const fake = { client_id: "y", client_name: "Claude", redirect_uris: '["https://fake.example/cb"]' };
+  assert.ok(!/href|<img/.test(html([evil])) && !html([fake]).includes("claude.ai"));
+  const menu = html([CLAUDE, evil, fake], { on: ORIGIN });
+  assert.ok(menu.startsWith('<details class="rt">') && menu.includes("<span>Claude</span></a>") && menu.includes("<small>evil.example</small>") && menu.includes("<span>fake.example</span>") && !menu.includes("<img"));
+  assert.equal((menu.match(/Claude/g) ?? []).length, 1);
+  assert.ok(menu.includes("OpenPolsia") && !menu.includes("Firmkit"));
+});
+
+// ---------- Which AI, its steps, connected ----------
+
+await test("install steps: each AI's own link or command with this flow's address; unknown ones back to the choice", async () => {
+  const b = new Browser();
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Kites" });
+  await signIn(b, "kit@example.com");
+  const pick = async (ai: string) => b.followed(await b.post("/start/ai", { ai }));
+  const claude = await pick("claude");
+  assert.equal(claude.path, "/start/connect/claude");
+  assert.ok(claude.html.includes("https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dstart"));
+  const gpt = await pick("chatgpt");
+  assert.ok(gpt.html.includes('href="https://chatgpt.com/plugins"') && gpt.html.includes("Business, Enterprise or Edu") && gpt.html.includes("https://openpolsia.com/mcp?ref=start"));
+  const cc = await pick("claude-code");
+  assert.ok(cc.html.includes("claude mcp add --transport http --scope user OpenPolsia &quot;https://openpolsia.com/mcp?ref=start&quot;\nclaude mcp login OpenPolsia"));
+  const cursor = await pick("cursor");
+  const link = new URL(cursor.html.match(/href="(cursor:[^"]+)"/)![1].replaceAll("&amp;", "&"));
+  assert.deepEqual(JSON.parse(atob(link.searchParams.get("config")!)), { url: "https://openpolsia.com/mcp?ref=start" });
+  assert.equal((await pick("nope")).path, "/start/ai");
+  assert.equal((await b.go("/start/connect/nope")).path, "/start/ai");
+  const more = await (await b.get("/start/ai?more=1")).text();
+  const rest = [...more.matchAll(/name="ai" value="([a-z-]+)"/g)].map((m) => m[1]);
+  assert.ok(rest.length > 10 && !rest.includes("claude"));
+  for (const ai of rest) {
+    const p = await pick(ai);
+    assert.equal(p.path, `/start/connect/${ai}`);
+    // (Gemini CLI installs an extension, which holds the address itself)
+    if (ai !== "gemini") assert.match(p.html, /ref(=|%3D)start/, ai);
+    const other = p.html.match(/.{60}ref(=|%3D)(?!start)[a-z].{20}/)?.[0];
+    assert.equal(other, undefined, ai);
+  }
+  // Firmkit: its own address, also inside Cursor's encoded link
+  const f = new Browser(CHROME, FIRMKIT);
+  await f.post("/start/new", { onboarding: "surprise" });
+  await signIn(f, "fay@example.com");
+  for (const ai of ["claude", "chatgpt", "claude-code", "cursor", ...rest]) {
+    const p = await f.followed(await f.post("/start/ai", { ai }));
+    assert.doesNotMatch(p.html, /open ?polsia/i, ai);
+    const config = p.html.match(/config=([^"&]+)/)?.[1];
+    if (config) assert.ok(atob(decodeURIComponent(config)).includes("https://firmkit.ai/mcp?ref=start"));
+  }
+});
+
+await test("on a phone: Claude works there, ChatGPT and the desktop apps say to open it on a computer", async () => {
+  const b = new Browser(IPHONE);
+  await b.post("/start/new", { onboarding: "surprise" });
+  const picker = await signIn(b, "phil@example.com");
+  assert.ok(picker.html.includes(en.ai.computer));
+  const claude = await b.followed(await b.post("/start/ai", { ai: "claude" }));
+  assert.ok(claude.html.includes("claude.ai/customize/connectors") && claude.html.includes("phone&#39;s browser") || claude.html.includes("phone's browser"));
+  const gpt = await b.followed(await b.post("/start/ai", { ai: "chatgpt" }));
+  assert.ok(gpt.html.includes("<code>openpolsia.com/start</code>") && !gpt.html.includes("chatgpt.com/plugins"));
+});
+
+await test("connected: only your own connection counts, by that AI or made after the choice; revoked doesn't; then the first message", async () => {
+  const b = new Browser();
+  const status = async (ai: string, who = b) => (await who.get("/api/start/status?ai=" + ai)).json() as Promise<{ connected: boolean }>;
+  assert.equal((await new Browser().get("/api/start/status?ai=claude")).status, 401);
+  assert.equal((await new Browser().post("/api/start/install", {})).status, 401);
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Kayaks" });
+  await signIn(b, "may@example.com");
+  await b.post("/start/ai", { ai: "claude" });
+  assert.deepEqual(await status("claude"), { connected: false });
+  grant("ann@example.com", "Claude");
+  assert.deepEqual(await status("claude"), { connected: false }, "another user's");
+  const g = grant("may@example.com", "Claude");
+  assert.deepEqual(await status("claude"), { connected: true });
+  const done = await b.go("/start");
+  assert.equal(done.path, "/start/done");
+  assert.ok(done.html.includes("Use OpenPolsia to start my company.") && done.html.includes("https://claude.ai/new?q=Use%20OpenPolsia%20to%20start%20my%20company."));
+  assert.ok(!done.html.includes("Kayaks"));
+  // Another AI: waits for its own connection
+  await b.post("/start/ai", { ai: "cursor" });
+  assert.deepEqual(await status("cursor"), { connected: false }, "an older connection by another AI");
+  assert.equal((await b.go("/start")).path, "/start/connect/cursor");
+  await new Promise((r) => setTimeout(r, 5));
+  grant("may@example.com", "Some other name");
+  assert.deepEqual(await status("cursor"), { connected: true }, "made since, whatever it calls itself");
+  main.prepare(`UPDATE mcp_grant SET revoked_at = 'x' WHERE user_id = ?`).run(userId("may@example.com"));
+  assert.equal((await b.go("/start")).path, "/start/connect/cursor", "revoked");
+  assert.ok(g);
+});
+
+await test("stopped halfway: /start goes on at the step, on another device too; with a draft company until an AI is connected", async () => {
+  const a = new Browser();
+  await a.post("/start/grow", { onboarding: "existing", onboarding_text: "Shop" });
+  await signIn(a, "sam@example.com");
+  const other = new Browser();
+  const link = await emailLink(other, "sam@example.com");
+  assert.equal((await openLink(other, link)).path, "/start/ai");
+  await a.post("/start/ai", { ai: "chatgpt" });
+  assert.equal((await other.go("/start")).path, "/start/connect/chatgpt");
+  for (const [p, to] of [["/start/connect/chatgpt", "/start/connect/chatgpt"], ["/start/ai", "/start/ai"], ["/start", "/start/connect/chatgpt"]]) assert.equal(linkNext(p, ORIGIN), p, to);
+  assert.equal(linkNext("/start/connect/../../oauth", ORIGIN), "/dashboard");
+  main.prepare(`INSERT INTO company (id, user_id, name) VALUES ('c2', ?, 'Draft')`).run(userId("sam@example.com"));
+  assert.equal((await other.go("/start")).path, "/start/connect/chatgpt", "a company, no AI yet");
+  assert.equal((await other.go("/start/new")).path, "/start/new", "another one can be asked for");
+  grant("sam@example.com", "ChatGPT");
+  assert.equal((await other.go("/start")).path, "/start", "done here: \"Get started\" is another one");
+  assert.equal((await other.go("/start/connect/chatgpt")).path, "/start/done");
+  assert.ok((await other.go("/start/done")).html.includes("Use OpenPolsia to grow my company."));
+});
+
+// ---------- Languages ----------
+
+await test("which language: the saved choice, the browser's, English", () => {
+  const asks: [string, Lang | null][] = [["nl-NL,nl;q=0.9,en;q=0.8", "nl"], ["pt-PT", "pt-br"], ["pt-BR,en;q=0.5", "pt-br"], ["ja,de;q=0.5,fr;q=0.7", "fr"], ["en-GB,nl;q=0.9", "en"], ["ja", null], ["*", null], ["nl;q=0", null], ["constructor", null], ["", null]];
+  for (const [header, want] of asks) assert.equal(browserLang(header), want, header);
+  assert.equal(browserLang(null), null);
+});
+
+await test("landing: an address per language with canonical and hreflang; the root follows people, stays English for crawlers, never redirects", async () => {
+  for (const lang of LANG_CODES) {
+    const res = await new Browser().get(landingPath(lang));
+    const html = await res.text();
+    assert.equal(res.status, 200, lang);
+    assert.ok(html.includes(`<html lang="${langTag(lang)}">`) && html.includes(`<link rel="canonical" href="${ORIGIN}${landingPath(lang)}" />`), lang);
+    for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `${lang} > ${l}`);
+    assert.ok(html.includes(`hreflang="x-default" href="${ORIGIN}/" />`));
+    assert.equal((html.match(/class="cta"/g) || []).length, 1);
+    // The line names no AI: not every plan of each can connect
+    const { sub, description } = LANGS[lang].landing;
+    assert.equal(sub, description, lang);
+    assert.doesNotMatch(sub, /claude|chatgpt/i, lang);
+    assert.equal(html.split(sub).length - 1, 3, lang);
+    assert.ok(html.includes(`<a class="cta" href="/start">${LANGS[lang].landing.cta}</a>`), lang);
+    assert.doesNotMatch(html, /\{\{|\{brand\}/);
+    assert.match(res.headers.get("cache-control")!, /private/);
+    assert.match(res.headers.get("vary")!, /Accept-Language.*Cookie/);
+  }
+  const nl = await new Browser(CHROME, FIRMKIT, "nl-NL,nl;q=0.9").get("/");
+  assert.equal(nl.status, 200);
+  const html = await nl.text();
+  assert.ok(html.includes(LANGS.nl.landing.cta) && html.includes('canonical" href="https://firmkit.ai/nl"'));
+  assert.doesNotMatch(html.replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  const bot = await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", ORIGIN, "nl").get("/");
+  assert.equal(bot.status, 200);
+  assert.ok((await bot.text()).includes('<html lang="en">'));
+  assert.equal((await new Browser().get("/xx")).status, 404);
+});
+
+await test("the menu: the choice saved, the same page again; a Dutch browser can have English; nothing else accepted", async () => {
+  const b = new Browser(CHROME, ORIGIN, "nl");
+  assert.ok((await b.go("/")).html.includes('href="/?lang=en"'));
+  assert.ok((await b.go("/?lang=en")).html.includes('<html lang="en">'));
+  assert.equal(b.jar.get("op_lang"), "en");
+  assert.ok((await b.go("/start")).html.includes(en.start.choose));
+  // A language's own page is a choice too
+  await b.get("/pt-br");
+  assert.ok((await b.go("/start")).html.includes(LANGS["pt-br"].start.choose));
+  const res = await b.get("/start/ai?more=1&lang=de");
+  assert.equal(res.headers.get("location"), "/start/ai?more=1");
+  assert.equal(b.jar.get("op_lang"), "de");
+  assert.match(res.headers.getSetCookie()[0], /^op_lang=de; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Lax; Secure$/);
+  const bad = await b.get("/start?lang=%22%3Ex");
+  assert.equal(bad.headers.get("location"), "/start");
+  assert.equal(bad.headers.getSetCookie().length, 0);
+  assert.equal(b.jar.get("op_lang"), "de");
+  const page = await b.go("/sign-in?next=/start&lang=fr");
+  assert.equal(page.path, "/sign-in?next=%2Fstart");
+  assert.ok(page.html.includes(LANGS.fr.signIn.google));
+});
+
+await test("in Dutch, start to end: every page, sign-in and its email; kept for another device; the consent page stays English", async () => {
+  const b = new Browser(CHROME, ORIGIN, "nl");
+  const nl = LANGS.nl;
+  const shown = (html: string, ...texts: string[]) => {
+    const plain = html.replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+    assert.ok(html.includes('<html lang="nl">'));
+    for (const t of texts) assert.ok(plain.includes(t), t);
+  };
+  shown((await b.go("/start")).html, nl.start.choose, nl.start.chooseGrow);
+  const empty = await b.post("/start/grow", { onboarding: "existing", onboarding_text: "" });
+  shown(await empty.text(), nl.start.empty);
+  const page = await b.followed(await b.post("/start/grow", { onboarding: "existing", onboarding_text: "Bakkerij in Gent" }));
+  shown(page.html, nl.signIn.google, nl.signIn.send, nl.signIn.or, nl.signIn.terms);
+  shown(await (await b.post("/sign-in", { via: "email", email: "nope", next: "/start" })).text(), nl.signIn.badEmail);
+  const link = await emailLink(b, "bakker@example.com");
+  const mail = mails.at(-1)!;
+  assert.equal(mail.subject, "Inloggen bij OpenPolsia");
+  assert.ok(mail.text.includes("Log in als bakker@example.com:") && mail.text.includes(nl.mail.ignore) && !/\{\w+\}/.test(mail.text));
+  shown((await b.go(new URL(link).pathname + new URL(link).search)).html, nl.signIn.confirmTitle, "Als bakker@example.com.");
+  const ai = await openLink(b, link);
+  shown(ai.html, nl.ai.title, nl.ai.chatgpt);
+  for (const ref of ["claude", "chatgpt", "claude-code", "cursor", "zed"]) shown((await b.followed(await b.post("/start/ai", { ai: ref }))).html, nl.connect.waiting, ref === "zed" ? nl.connect.english : nl.connect.another);
+  assert.equal(flowOf("bakker@example.com").lang, "nl");
+  // Another device with an English browser: the language they had here
+  const other = new Browser(IPHONE, ORIGIN, "en-US");
+  shown((await signIn(other, "bakker@example.com")).html, nl.connect.waiting);
+  // ... until they choose another one
+  assert.ok((await other.go("/start?lang=en")).html.includes(en.connect.waiting));
+  assert.equal(flowOf("bakker@example.com").lang, "en");
+  grant("bakker@example.com", "Zed");
+  assert.ok((await b.go("/start")).html.includes("Zed is connected"), "their last choice goes with them");
+  shown((await b.go("/start?lang=nl")).html, "Zed is verbonden", "Gebruik OpenPolsia om mijn bedrijf te laten groeien.");
+  const consent = await b.get("/oauth/authorize");
+  assert.ok(!(await consent.text()).includes('lang="nl"'));
+});
+
+// ---------- Pages, strings, numbers ----------
+
+await test("the first week's plan: next to the draft or alone, at most five steps, escaped, each with its message; the sign-in page's line", () => {
+  const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, agree: "", path: "/start/done" };
+  const o = { guide: null, name: "Claude", grow: false, message: null };
+  const plan = { title: "Your first week", steps: Array.from({ length: 7 }, (_, i) => ({ title: `<b>Step ${i}</b>`, message: `Do "${i}"` })) };
+  const none = donePageHTML(v, o);
+  assert.ok(!none.includes('class="plan"') && !none.includes('class="pair"'));
+  const alone = donePageHTML(v, { ...o, plan });
+  assert.equal((alone.match(/<li>/g) || []).length, 5);
+  assert.ok(alone.includes("&lt;b&gt;Step 0&lt;/b&gt;") && alone.includes("Do &quot;4&quot;") && !alone.includes("<b>Step"));
+  assert.equal((alone.match(/data-copy>/g) || []).length, 6);
+  assert.ok(donePageHTML(v, { ...o, plan, draft: "<i>draft</i>" }).includes('<div class="pair"><div><i>draft</i></div><section class="plan">'));
+  const at = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, path: "/sign-in?next=%2Fstart" };
+  const page = { action: "/sign-in", next: "/start", microsoft: false };
+  assert.ok(signInStepHTML(at, { ...page, note: "We email you." }).includes('<p class="agree">We email you.</p>') && !signInStepHTML(at, page).includes("undefined"));
+  // Both are optional for the hooks
+  const hooks: StartDraftHooks | null = START_DRAFT;
+  assert.ok(hooks === null || typeof hooks.panel === "function");
+});
+
+await test("who builds it: two buttons with what the first means, escaped, none chosen, Enter chooses nothing; without the hook the page's own button", async () => {
+  const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, agree: "", path: "/start/new" };
+  const offer = { yes: "Jan <builds> it", note: "He joins as a member", no: "My own AI" };
+  for (const page of [newPageHTML, growPageHTML]) {
+    const on = page({ ...v, offer }, "");
+    assert.ok(on.includes('name="build" value="1">Jan &lt;builds&gt; it<') && on.includes("He joins as a member") && on.includes('name="build" value="0">My own AI<'));
+    assert.ok(!/checked|type="checkbox"|type="radio"|value="idea"|value="existing"/.test(on));
+    assert.match(on, /<form[\s\S]*?<button disabled hidden><\/button>\s*<button/, "the form's default button is off");
+    const off = page(v, "");
+    assert.ok(!off.includes('name="build"') && !off.includes("disabled") && /value="(idea|existing)"/.test(off));
+    assert.ok(page({ ...v, gone: "Full <today>" }, "").includes("Full &lt;today&gt;"));
+  }
+  // Carried in the cookie next to the answer
+  const b = new Browser();
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Tiles" });
+  const url = new URL(ORIGIN + "/start");
+  const read = (value: string) => readStartCookie(new Request(url, { headers: { cookie: "__Host-op_start=" + value } }), url);
+  const own = read(b.jar.get("__Host-op_start")!)!;
+  assert.deepEqual([own.answer?.text, own.build], ["Tiles", false]);
+  const made = (o: object) => Buffer.from(JSON.stringify({ ...own.answer, ...o })).toString("base64url");
+  assert.equal(read(made({ build: true }))!.build, true);
+  assert.equal(read(made({ build: "yes" }))!.build, undefined);
+});
+
+await test("the pages' scripts parse and carry the page's nonce; no inline handlers", async () => {
+  const b = new Browser();
+  await b.post("/start/new", { onboarding: "surprise" });
+  await signIn(b, "sid@example.com");
+  const r = await b.followed(await b.post("/start/ai", { ai: "claude" }));
+  const nonce = r.res.headers.get("content-security-policy")!.match(/'nonce-([^']+)'/)![1];
+  const scripts = [...r.html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  assert.equal(scripts[0][1], ` nonce="${nonce}"`);
+  new Function(scripts[0][2]);
+  assert.doesNotMatch(r.html, / on[a-z]+="| style="(?!--)/);
+});
+
+await test("strings: every language has English's keys and {names}, nothing empty, no HTML", () => {
+  const flat = (o: object, p = ""): [string, string][] => Object.entries(o).flatMap(([k, v]) => (typeof v === "string" ? [[p + k, v] as [string, string]] : flat(v, p + k + ".")));
+  const want = flat(en);
+  for (const [lang, s] of Object.entries(LANGS)) {
+    const have = new Map(flat(s));
+    assert.deepEqual([...have.keys()].sort(), want.map(([k]) => k).sort(), lang);
+    for (const [k, v] of want) {
+      const t = have.get(k)!;
+      assert.ok(t.trim() && !/[<>]/.test(t) && (t.match(/\*/g) || []).length % 2 === 0, `${lang} ${k}`);
+      const names = (x: string) => [...x.matchAll(/\{\w+\}/g)].map((m) => m[0]).sort();
+      assert.deepEqual(names(t), names(v), `${lang} ${k}`);
+      // Buttons and menus inside the AI apps: as the app names them
+      const bold = (x: string) => [...x.matchAll(/\*([^*]+)\*/g)].map((m) => m[1]).sort();
+      if (/^(connect|done)\./.test(k)) assert.deepEqual(bold(t), bold(v), `${lang} ${k}`);
+    }
+  }
+  assert.equal(rich("Click *+* in {ai}", { ai: "<b>" }), "Click <strong>+</strong> in &lt;b&gt;");
+  assert.equal(fill("{a} {b}", { a: "1" }), "1 {b}");
+});
+
+await test("counted: people's steps, not bots, prefetches or our own links; the numbers per day and per AI", async () => {
+  main.exec("DELETE FROM start_count; DELETE FROM start_flow; DELETE FROM funnel_event; DELETE FROM mcp_grant");
+  const p = new Browser();
+  await p.get("/");
+  await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)").get("/");
+  await new Browser("curl/8.0").get("/start");
+  await new Browser().req("/", { headers: { "sec-purpose": "prefetch" } });
+  await new Browser().req("/", { headers: { "sec-fetch-mode": "" } });
+  await p.req("/", { headers: { referer: ORIGIN + "/pricing" } });
+  await p.get("/start");
+  await p.get("/start");
+  await p.get("/start/new");
+  await p.post("/start/new", { onboarding: "idea", onboarding_text: "Tea" });
+  await p.post("/start/new", { onboarding: "idea", onboarding_text: "Green tea" });
+  await signIn(p, "tea@example.com");
+  await p.post("/start/ai", { ai: "chatgpt" });
+  await p.post("/start/ai", { ai: "claude" });
+  await p.req("/api/start/install", { method: "POST", body: "claude", headers: { "sec-fetch-site": "same-origin" } });
+  await p.req("/api/start/install", { method: "POST", body: "evil", headers: { "sec-fetch-site": "same-origin" } });
+  await new Promise((r) => setTimeout(r, 5));
+  const g = grant("tea@example.com", "Claude");
+  const cols = q(`PRAGMA table_info(mcp_call)`).map((c) => c.name);
+  assert.ok(cols.includes("grant_id"));
+  main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, ok, ms) VALUES (?, '', ?, 'Claude', 'whoami', 1, 5)`).run(new Date().toISOString(), g);
+  assert.deepEqual([count("seen"), count("start"), count("choice", "idea"), count("signin", "email")], [1, 1, 1, 1]);
+  const r = await startFunnel(DB, 30);
+  assert.deepEqual(r.total, { seen: 1, start: 1, choice: 1, signin: 1, signedUp: 1, ai: 1, install: 1, connected: 1, firstCall: 1, built: 0 });
+  assert.equal(r.perDay.length, 1);
+  assert.deepEqual(r.langs, [{ lang: "en", seen: 1, signedUp: 1 }]);
+  assert.deepEqual(r.byAi, [
+    { ai: "Claude", chosen: 1, install: 1, connected: 1, firstCall: 1, built: 0 },
+    { ai: "ChatGPT", chosen: 1, install: 0, connected: 0, firstCall: 0, built: 0 }
+  ]);
+  assert.ok(!JSON.stringify(r).includes("tea@") && !JSON.stringify(q("SELECT * FROM start_count")).includes("203.0.113"));
+  // Asked, then built: one that failed doesn't count
+  const call = main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, ok, ms) VALUES (?, '', ?, 'Claude', ?, ?, 5)`);
+  call.run(new Date().toISOString(), g, "deployApp", 0);
+  assert.equal((await startFunnel(DB, 30)).total.built, 0);
+  call.run(new Date().toISOString(), g, "deployApp", 1);
+  call.run(new Date().toISOString(), g, "createCompany", 1);
+  const built = await startFunnel(DB, 30);
+  assert.deepEqual([built.total.firstCall, built.total.built, built.byAi[0].built], [1, 1, 1]);
+  assert.deepEqual(BUILT_TOOLS.filter((t) => !TOOL_META[t] || TOOL_META[t].annotations.readOnlyHint), []);
+  assert.ok(startFunnelSection(r).includes("<td>Claude</td><td>1</td>") && startFunnelSection(null).includes("0118"));
+});
+
+await test("a new company's object is asked for first with a hint near its founder; no country, no hint", async () => {
+  const b = new Browser();
+  await signIn(b, "near@example.com");
+  const user = { id: userId("near@example.com"), email: "near@example.com" };
+  const country = (c: string | null) => main.prepare(`UPDATE "user" SET country = ? WHERE id = ?`).run(c, user.id);
+  for (const [c, hint] of [["NL", "weur"], ["DE", "weur"], ["PL", "eeur"], ["ZA", "afr"], ["AE", "me"], ["US", null], ["CA", null], ["IN", null], ["AU", null], ["BR", null], ["ZZ", null], [null, null]] as const) {
+    country(c);
+    gets.length = 0;
+    const made = await createCompanyRecord(env, user, "describe", "Kites", undefined);
+    assert.deepEqual(gets, [{ id: made.id, opts: hint ? { locationHint: hint } : undefined }], String(c));
+  }
+  // Through /start, as a founder who has a company already
+  country("NL");
+  gets.length = 0;
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Kites for children" });
+  const id = flowOf("near@example.com").company_id;
+  assert.deepEqual(gets.filter((g) => g.id === id)[0], { id, opts: { locationHint: "weur" } });
+  // The country can't be read: made as before, without a hint
+  gets.length = 0;
+  const noUsers = { ...env, DB: { ...DB, prepare: (sql: string) => { if (/^SELECT country/.test(sql)) throw new Error("D1 down"); return DB.prepare(sql); } } };
+  const made = await createCompanyRecord(noUsers, user, "describe", "Kites", undefined);
+  assert.deepEqual(gets, [{ id: made.id, opts: undefined }]);
+});
+
+await test("countries are in one place only; only company-place.ts gives a hint, and every new company row goes through it", () => {
+  const codes = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].flatMap((x) => [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((y) => x + y));
+  const list = [...readFileSync(join(ROOT, "src/platform/company-place.ts"), "utf8").matchAll(/: "([A-Z]{2}(?: [A-Z]{2})*)"/g)].flatMap((m) => m[1].split(" "));
+  assert.equal(new Set(list).size, list.length, "no country twice");
+  assert.deepEqual(codes.filter((c) => placeOf(c)).sort(), [...list].sort());
+  const src = readdirSync(join(ROOT, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts")).map((f) => ({ f, s: readFileSync(join(ROOT, "src", f), "utf8") }));
+  assert.deepEqual(src.filter(({ s }) => /COMPANY_DO[!?]?\.get\([^\n]*locationHint/.test(s)).map(({ f }) => f), ["platform/company-place.ts"]);
+  const inserts = src.filter(({ s }) => /INSERT INTO "company"/.test(s));
+  assert.deepEqual(inserts.map(({ f }) => f).sort(), ["platform/admin.ts", "platform/companies.ts"]);
+  for (const { f, s } of inserts) assert.match(s.slice(s.indexOf('INSERT INTO "company"')).match(/newCompanyObject\(|COMPANY_DO\.get\(/)![0], /newCompanyObject/, f);
+});
+
+await test("without its tables (the migration not applied yet) the flow still runs", async () => {
+  main.exec("DROP TABLE start_flow; DROP TABLE start_count");
+  const b = new Browser();
+  assert.equal((await b.get("/")).status, 200);
+  assert.equal((await b.get("/start")).status, 200);
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Rafts" });
+  assert.equal((await signIn(b, "raf@example.com")).path, "/start/ai");
+  assert.equal((await b.followed(await b.post("/start/ai", { ai: "claude" }))).path, "/start/connect/claude");
+  assert.equal((await pendingOnboarding(DB, userId("raf@example.com")))?.text, "Rafts");
+  main.exec(MIGRATION);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

@@ -16,6 +16,7 @@ import { escapeHtml } from "../../platform/types";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 import { ONBOARDING_TEXT_MAX, type OnboardingInput } from "../../platform/onboarding";
 import { MARK } from "../../platform/pages/site-kit";
+import { LANG_MENU_CSS, fill, langHref, langMenu, langTag, stringsOf, type Lang } from "../../platform/strings";
 
 const STYLE = `
   :root { --bg: #fff; --fg: #111; --muted: #666; --line: #ddd; --warn: #fff6e0; --warn-line: #f0c36d; }
@@ -24,7 +25,7 @@ const STYLE = `
   body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
   main { max-width: 480px; margin: 0 auto; padding: 40px 16px; }
   h1 { font-family: Georgia, "Times New Roman", serif; font-size: 24px; margin: 0 0 4px; word-break: break-word; }
-  .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; word-break: break-all; }
+  .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; overflow-wrap: anywhere; }
   .can { font-size: 14px; margin: 0 0 20px; }
   .can ul { margin: 8px 0 10px; padding-left: 18px; }
   .can li { margin: 3px 0; }
@@ -59,9 +60,9 @@ const STYLE = `
   .stack button { width: 100%; padding: 10px 16px; }
   .stack input { font: inherit; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }`;
 
-function page(title: string, body: string): string {
+function page(title: string, body: string, lang = "en"): string {
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
@@ -263,6 +264,8 @@ export function claimPageHTML(v: { companyName: string; email: string; action: s
  *  points, a warning, and a button that posts to the same address (with
  *  hidden fields; also: a second button in the same form). */
 export function teamPageHTML(v: {
+  /** The html lang of its texts; none: English */
+  lang?: string;
   title: string;
   line: string;
   points?: string[];
@@ -286,7 +289,8 @@ ${
         .map((a) => `<button type="submit"${intent(a.intent)}>${escapeHtml(a.label)}</button>`)
         .join("")}</div></form>`
     : ""
-}`
+}`,
+    v.lang
   );
 }
 
@@ -338,11 +342,11 @@ details[open] summary{display:none}
 @media (max-width:420px){.card{padding:26px 18px 18px}.mail{flex-direction:column}.mail input{flex:none;width:100%}.mail button{width:100%}}`;
 
 /** Google's "G" (its sign-in branding guide), as drawn there */
-const GOOGLE_G =
+export const GOOGLE_G =
   '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 
 /** Microsoft's four squares (its sign-in branding guide) */
-const MICROSOFT_LOGO =
+export const MICROSOFT_LOGO =
   '<svg viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#F25022"/><rect x="11" y="1" width="9" height="9" fill="#7FBA00"/><rect x="1" y="11" width="9" height="9" fill="#00A4EF"/><rect x="11" y="11" width="9" height="9" fill="#FFB900"/></svg>';
 
 const LOCK =
@@ -351,34 +355,37 @@ const LOCK =
 /** The sign-in page (/sign-in, sign-in.ts): Google, Microsoft (when on),
  *  or an emailed link. Two same-origin forms (worker.ts isCrossSiteWrite),
  *  each carrying where to go after (next, already checked). No script.
- *  brand: the host's (brand.ts), for the name at the top. */
-export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand }): string {
+ *  brand: the host's (brand.ts), for the name at the top. As a step of
+ *  "Get started" it looks like the other steps: signInStepHTML (start-pages.ts). */
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; lang: Lang}): string {
   const brand = v.brand || DEFAULT_BRAND;
+  const s = stringsOf(v.lang).signIn;
+  const t = (k: keyof typeof s) => escapeHtml(s[k]);
   const next = `<input type="hidden" name="next" value="${escapeHtml(v.next)}">`;
   const action = escapeHtml(v.action);
   // The email form open when it has something to say (a typed address back)
   const open = v.email !== undefined ? " open" : "";
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><title>Sign in · ${escapeHtml(brand.name)}</title>
+<html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><title>${t("title")} · ${escapeHtml(brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${SIGN_IN_STYLE}</style></head><body><main>
+<style>${SIGN_IN_STYLE}${LANG_MENU_CSS}.lang{position:absolute;top:18px;right:22px}</style></head><body>${langMenu(v.lang, (l) => langHref(`${v.action}?next=${encodeURIComponent(v.next)}${v.signedInAs ? "&switch=1" : ""}`, l))}<main>
 <a class="brand" href="/">${MARK}<span>${escapeHtml(brand.name)}</span></a>
 <div class="card">
-<h1>Sign in</h1>
-${v.signedInAs ? `<p class="who">You're signed in as ${escapeHtml(v.signedInAs)}.</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
-<form method="post" action="${action}">${next}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>Sign in with Google</span></button>${
-    v.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>Sign in with Microsoft</span></button>` : ""
+<h1>${t("title")}</h1>
+${v.signedInAs ? `<p class="who">${escapeHtml(fill(s.signedInAs, { email: v.signedInAs }))}</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
+<form method="post" action="${action}">${next}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${t("google")}</span></button>${
+    v.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>${t("microsoft")}</span></button>` : ""
   }</div></form>
-<div class="or">or</div>
-<details${open}><summary>Sign in with email instead</summary>
-<form method="post" action="${action}">${next}<div class="mail"><input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="Email" value="${escapeHtml(
+<div class="or">${t("or")}</div>
+<details${open}><summary>${t("email")}</summary>
+<form method="post" action="${action}">${next}<div class="mail"><input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${t("emailLabel")}" value="${escapeHtml(
     v.email ?? ""
-  )}"><button type="submit" name="via" value="email">Email me a link</button></div></form>
+  )}"><button type="submit" name="via" value="email">${t("send")}</button></div></form>
 </details>
 </div>
-<p class="trust">${LOCK}<span>No password. We never see one.</span></p>
-<p class="foot"><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
+<p class="trust">${LOCK}<span>${t("trust")}</span></p>
+<p class="foot"><a href="/terms">${t("terms")}</a> · <a href="/privacy">${t("privacy")}</a></p>
 </main></body></html>`;
 }
 
@@ -413,6 +420,35 @@ export function liveApprovalPageHTML(v: LiveApprovalView, action: string): strin
 <ul class="gone">${v.what.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
 <div class="box">Confirm sends it to Stripe once.</div>
 <form method="post" action="${escapeHtml(action)}">
+<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
+</form>`
+  );
+}
+
+/** One verified account for all the founder's companies (stripe-owner.ts). */
+export function ownerAccountPageHTML(v: { companyName: string; seller: string; phone: string }, action: string): string {
+  return page(
+    "One Stripe account for your companies",
+    `<h1>Use this Stripe account for all your companies?</h1>
+<p class="muted">The verified account of ${escapeHtml(v.companyName)}, with no sales yet.</p>
+<ul class="gone"><li>Customers buy from <strong>${escapeHtml(v.seller)}</strong>, by payment link.</li>${v.phone ? `<li>Support phone they see: ${escapeHtml(v.phone)}</li>` : ""}<li>Only for companies nobody else is in. You confirm each one.</li><li>${escapeHtml(v.companyName)} has no account of its own afterwards.</li><li>Stripe sees them as one seller: a problem with one can pause payments for all.</li></ul>
+<form method="post" action="${escapeHtml(action)}">
+<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
+</form>`
+  );
+}
+
+/** A payment link on the founder's own account. confirm: the company's
+ *  first one, where they say it is theirs (stripe-owner.ts confirmText; the
+ *  server checks the box). */
+export function sharedLinkPageHTML(v: { companyName: string; what: string[]; makes: boolean; confirm: string | null }, action: string): string {
+  return page(
+    v.makes ? "Make a payment link" : "Switch a payment link off",
+    `<h1>${v.makes ? "Make this payment link" : "Switch this payment link off"}?</h1>
+<p class="muted">For ${escapeHtml(v.companyName)}, on your own Stripe account.${v.makes ? " Real money." : ""}</p>
+<ul class="gone">${v.what.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
+<form method="post" action="${escapeHtml(action)}">
+${v.confirm ? `<div class="box"><label><input type="checkbox" name="mine" value="yes"> ${escapeHtml(v.confirm)}</label><br>Nobody can join it while it sells this way.</div>` : ""}
 <div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
 </form>`
   );

@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
+import { analyticsSummary, applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { runMoveStep } from "../src/platform/move-steps";
 import { saveSecret } from "../src/platform/secrets";
 import { CompanyTrash } from "../src/platform/trash";
@@ -277,6 +278,8 @@ async function notesApp(w: ReturnType<typeof world>, name = "notes") {
   assert.equal(before.file, "file a");
   for (const s of STATIC_SIGNUP_SQL) c1.sql.exec(s);
   c1.sql.exec("INSERT INTO static_signup (app, env, email, created_at) VALUES (?, 'production', 'x@example.com', ?)", name, new Date().toISOString());
+  ensureAnalytics(c1.sql);
+  applyHits(c1.sql, [{ app: name, env: "production", path: "/list", status: 200, agent: "human", view: true, at: Date.now() }]);
   return before;
 }
 
@@ -315,6 +318,8 @@ await test("an app moves with everything: versions, documents, its object's rows
     assert.ok([...c2.sql.exec("SELECT 1 FROM company_secret WHERE name = 'API_KEY'")].length);
     assert.equal(([...c2.sql.exec("SELECT COUNT(*) AS n FROM static_signup WHERE app = 'notes'")][0] as any).n, 1);
     assert.ok([...c2.sql.exec("SELECT 1 FROM document WHERE title = 'apps/notes/index.js'")].length, "its folder's documents");
+    const numbers = analyticsSummary(c2.sql, "notes", "production", 7);
+    assert.deepEqual([numbers.totals.views, numbers.pages], [1, [{ key: "/list", n: 1 }]], "its visits, with their pages");
     const row = [...c2.sql.exec("SELECT disabled_at, disabled_by FROM app WHERE name = 'notes'")][0] as any;
     assert.deepEqual({ ...row }, { disabled_at: null, disabled_by: null }, "turned on there");
     assert.ok(w.r2.objects.has("c2/apps/notes/production/f/a.txt"), [...w.r2.objects.keys()].join(", "));
@@ -407,6 +412,7 @@ await test("a failure on the way: the target's copy is deleted again (app, docum
     assert.ok(!c2.apps.list("beta").some((a: any) => a.name === "notes"));
     assert.equal([...c2.sql.exec("SELECT 1 FROM app WHERE name = 'notes'")].length, 0);
     assert.equal([...c2.sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/notes/%'")].length, 0, "its documents there go");
+    for (const t of ["an_day", "an_dims"]) assert.equal([...c2.sql.exec(`SELECT 1 FROM ${t} WHERE app = 'notes'`)].length, 0, `its numbers there go (${t})`);
     assert.equal([...c2.sql.exec("SELECT 1 FROM company_secret WHERE name = 'API_KEY'")].length, 0, "the secret it added there goes");
     assert.ok(![...w.r2.objects.keys()].some((k) => k.startsWith("c2/apps/notes/")), "its files there are deleted");
     assert.ok(w.r2.objects.has("c1/apps/notes/production/f/a.txt"), "the source's stay");

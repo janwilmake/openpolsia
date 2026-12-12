@@ -34,7 +34,8 @@
 // bare domain that redirects to it (domain_alias); a bare domain connected as
 // an address of its own serves the app itself.
 
-import type { Env } from "../../platform/types";
+import { getDomain } from "tldts";
+import { escapeHtml, type Env } from "../../platform/types";
 import { b64url } from "../../platform/encode";
 import {
   type CustomDomainRow,
@@ -64,15 +65,20 @@ import {
   PRIMARY_ORDER,
 } from "./domains";
 import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns, seenRecords, servesElsewhere, startMove, storedVerification, type MoveView } from "./domain-move";
-import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
-import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
-import { reserveDailyCap } from "../../platform/caps";
+import { behindProxy, buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, reachesUs, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
+import { dnsReach, dnsSnapshot, findZone, hasTxt } from "./domain-dns";
+import { cfActive, ownRecord, reachesUsNow, redirectsTo, throughProxy } from "./domain-reach";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { alertAdmins } from "../../platform/owner-alert";
+import { isPrivateIp } from "../../platform/net-guard";
 import { sendPlatformEmail, undeliverable } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
 import { createMailDomain, getMailDomain } from "../email/mail-domain";
 import { alertIfMovedLapse } from "./domain-dns-move";
+import { liveHereText, makeOwnRecord, ownDns, ownDnsStatus, ownDnsText, type OwnDns } from "./domain-own-dns";
+import { catchallTarget, zoneOwner } from "./domain-catchall";
 
 export const MAIN_APP = "site";
 export type DomainEnv = "production" | "preview";
@@ -271,20 +277,25 @@ export interface Ticks {
  *  part was set up, and a daily limit (429) is why (the first such
  *  message): the AI's tool answers it as an error, not a note. The address
  *  is added next to the ones the app has; `primary`: it becomes the app's
- *  main address (the first one is main anyway). */
+ *  main address (the first one is main anyway). `env: "preview"`: the
+ *  hostname typed is the address of the app's preview, exactly, and nothing
+ *  else is set up (the ticks don't count); never the bare domain or www, and
+ *  never an address that serves a live version. In a zone that is here its
+ *  record is made too (domain-own-dns.ts). `notice`: what was at that name. */
 export async function setupDomain(
   env: Env,
   companyId: string,
   app: string,
   input: unknown,
   ticks: Ticks,
-  opts: { primary?: boolean } = {}
-): Promise<{ ok: true; zone: string; errors: string[]; limited?: string } | { ok: false; error: string; status: number }> {
+  opts: { primary?: boolean; env?: DomainEnv } = {}
+): Promise<{ ok: true; zone: string; errors: string[]; limited?: string; notice?: string } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
   const c = await canonicalHostname(n.hostname);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
   const zone = c.zone;
+  if (opts.env === "preview") return setupPreview(env, companyId, app, n.hostname, zone, !!opts.primary);
   if (!ticks.bare && !ticks.www && !ticks.preview && !ticks.email && !ticks.wildcard) return { ok: false, error: "Tick what you want to use.", status: 400 };
   const errors: string[] = [];
   let tried = 0;
@@ -312,6 +323,71 @@ export async function setupDomain(
     if (!mine || mine.status === "failed") note(await createMailDomain(env, companyId, { domain: zone }));
   }
   return { ok: true, zone, errors, ...(limit !== null && tried > 0 && failed === tried ? { limited: limit } : {}) };
+}
+
+/** The app's preview on exactly the address typed (setupDomain env "preview"). */
+async function setupPreview(env: Env, companyId: string, app: string, hostname: string, zone: string, primary: boolean): ReturnType<typeof setupDomain> {
+  // DNS decides the zone; the domain as registered counts too (DNS may not answer)
+  const bare = [...new Set([zone, getDomain(hostname, { allowPrivateDomains: true }) || zone])];
+  if (bare.some((z) => hostname === z || hostname === "www." + z)) {
+    return { ok: false, error: `${hostname} is for the live version. Give a subdomain for the preview, e.g. test.${hostname.replace(/^www\./, "")}.`, status: 400 };
+  }
+  const had = await getRow(env.DB, hostname);
+  if (had && had.company_id === companyId && envOf(had) === "production") {
+    const what = had.app_name === MAIN_APP || !had.app_name ? "your website" : `the app ${had.app_name}`;
+    return { ok: false, error: `${hostname} serves the live version of ${what}. To show a preview there, remove it first (removeDomain ${hostname}), on the founder's word: the live version stops there.`, status: 409 };
+  }
+  const r = await connectAppDomain(env, companyId, app, "preview", hostname, { primary });
+  if (!r.ok) return r.status === 429 ? { ok: true, zone, errors: [r.error], limited: r.error } : r;
+  if (!r.row) return { ok: true, zone, errors: [] };
+  // "*" sent it to a site elsewhere (a move, domain-move.ts) or to an app here
+  const all = had ? null : await catchallTarget(env.DB, hostname).catch(() => null);
+  const elsewhere = !had && !all && r.row.move === MOVE_WAITING;
+  const d = await pointPreview(env, r.row);
+  const here = all && all.companyId === companyId;
+  return {
+    ok: true,
+    zone,
+    errors: d?.state === "failed" && d.why ? [`Cloudflare refused the record of ${hostname}: ${d.why.slice(0, 200)}`] : [],
+    ...(here
+      ? { notice: `Until now ${hostname} went to the live version of ${all.app} (the catch-all *.${zone}); from now on it shows the preview of ${app}.` }
+      : elsewhere && d?.state === "made"
+        ? { notice: `Until now ${hostname} showed another site, through a "*" record in ${zone}'s DNS; from now on it shows the preview of ${app}. removeDomain and then deleting its record undo it.` }
+        : {}),
+  };
+}
+
+/** A preview's address just connected, in a zone that is the company's here
+ *  and in use: the zone proves the ownership (as Connect with Cloudflare
+ *  does), then the Cloudflare hostname, and only then the record. Nothing is
+ *  proven or made when the zone couldn't be read. null: its DNS is elsewhere. */
+async function pointPreview(env: Env, row: DomainRow): Promise<OwnDns | null> {
+  const d = await ownDns(env, row);
+  if (!d || d.state === "failed" || d.state === "taken") return d;
+  const at = new Date().toISOString();
+  await env.DB.prepare(`UPDATE custom_domain SET verified_at = COALESCE(verified_at, ?1), setup_method = COALESCE(setup_method, 'cloudflare') WHERE hostname = ?2 AND company_id = ?3`).bind(at, row.hostname, row.company_id).run();
+  let now = await getRow(env.DB, row.hostname);
+  if (now && !now.cf_id) now = (await refreshDomain(env, now, true)) as DomainRow | null;
+  if (!now?.cf_id || d.state !== "missing") return d;
+  return makeOwnRecord(env, now);
+}
+
+/** A preview's address that isn't live, in a zone that is the company's
+ *  here: what is left to do, for the AI. null: its DNS is elsewhere, or it
+ *  is a live version's (liveHere). */
+export async function previewHere(env: Env, row: DomainRow): Promise<{ status: string; steps: string } | null> {
+  const d = envOf(row) === "preview" ? await ownDns(env, row) : null;
+  return d && { status: ownDnsStatus(d), steps: ownDnsText(d, row) };
+}
+
+/** A live version's address when its DNS is here: its status when nothing is
+ *  left to do, and its steps (the usual ones, with where the records go in on
+ *  top). null: its DNS is elsewhere, or couldn't be read. */
+export async function liveHere(env: Env, row: DomainRow, usual: string): Promise<{ status?: string; steps: string } | null> {
+  const d = envOf(row) === "production" ? await ownDns(env, row) : null;
+  if (!d || d.state === "failed") return null;
+  const { text, done } = liveHereText(d);
+  return done ? { status: ownDnsStatus(d), steps: text } : { steps: text + usual };
 }
 
 /** The preview address next to a subdomain address: shop.example.com gets
@@ -420,9 +496,10 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
     alias = { ...alias, verified_at: now };
   }
   if (!alias.cf_id) {
-    // Wait for the founder's record (nothing at Cloudflare until then); a
+    // Wait for the founder's record (nothing at Cloudflare until then; behind
+    // Cloudflare's proxy it can't answer before it is made, so "maybe" will do); a
     // move without downtime is made now (its records come first)
-    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await pointsToUs(alias.hostname))) {
+    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await reachesUsNow(env, alias))) {
       await touch();
       return getAliasByHostname(env.DB, alias.hostname);
     }
@@ -448,7 +525,7 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   }
   let h = r.result;
   // A move: switched once its record reaches us
-  const switched = alias.move === MOVE_WAITING && (await pointsToUs(alias.hostname));
+  const switched = alias.move === MOVE_WAITING && (await reachesUsNow(env, alias)) === true;
   if (switched) {
     await env.DB.prepare(`UPDATE domain_alias SET move = ? WHERE hostname = ? AND move = ?`).bind(MOVE_DONE, alias.hostname, MOVE_WAITING).run();
     alias = { ...alias, move: MOVE_DONE };
@@ -599,13 +676,25 @@ export interface Extras {
   wildcard: string | null;
 }
 
+/** Whether an app's preview address shows its records with the website's:
+ *  only the name we pick. One the founder typed (setupDomain env "preview")
+ *  can be in use, and the website's steps say to delete what is there; with
+ *  the DNS here, its record is ours to make. */
+export async function previewWithMain(db: D1Database, prod: DomainRow, pv: DomainRow): Promise<boolean> {
+  const zone = prod.zone;
+  if (!zone || pv.zone !== zone) return false;
+  if (pv.hostname !== "preview." + zone && (prod.hostname === zone || pv.hostname !== previewOf(prod.hostname, zone))) return false;
+  const owner = await zoneOwner(db, zone).catch(() => null);
+  return owner?.companyId !== prod.company_id;
+}
+
 export async function extrasFor(db: D1Database, row: DomainRow): Promise<Extras> {
   const none: Extras = { records: [], preview: null, wildcard: null };
   if (envOf(row) !== "production" || !row.zone || isActiveDomain(row)) return none;
   const p = PROVIDERS[(row.provider as ProviderKey) || "other"] || PROVIDERS.other;
   const out: Extras = { records: [], preview: null, wildcard: null };
   const pv = await getAppDomain(db, row.company_id, row.app_name, "preview");
-  if (pv && pv.zone === row.zone && !isActiveDomain(pv)) {
+  if (pv && !isActiveDomain(pv) && (await previewWithMain(db, row, pv))) {
     out.preview = pv.hostname;
     out.records.push({ type: "CNAME", name: nameField(pv.hostname, row.zone, p), value: targetValue(p), fqdn: pv.hostname });
     if (!pv.verified_at) out.records.push({ type: "TXT", name: nameField(txtName(pv.hostname), row.zone, p), value: txtValue(pv.token), fqdn: txtName(pv.hostname) });
@@ -624,13 +713,13 @@ export async function extrasFor(db: D1Database, row: DomainRow): Promise<Extras>
 async function inMainTable(db: D1Database, row: DomainRow): Promise<boolean> {
   if (envOf(row) !== "preview" || isActiveDomain(row)) return false;
   const prod = await getAppDomain(db, row.company_id, row.app_name, "production");
-  return !!prod && !!prod.zone && prod.zone === row.zone && !isActiveDomain(prod);
+  return !!prod && !isActiveDomain(prod) && (await previewWithMain(db, prod, row));
 }
 
 /** Check DNS now (unless checked in the last 20 s, or `force`) and store the
- *  diagnosis, zone and provider on the row. Needs only D1 (the AI's
- *  checkDomain tool uses it too). */
-export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRow | null, force = false): Promise<{ row: DomainRow; diagnosis: Diagnosis }> {
+ *  diagnosis, zone and provider on the row. A name behind Cloudflare's
+ *  proxy is looked up further (throughProxy). */
+export async function diagnoseRow(env: Env, row: DomainRow, alias: AliasRow | null, force = false): Promise<{ row: DomainRow; diagnosis: Diagnosis }> {
   const cached = storedDiagnosis(row);
   if (!force && cached && row.dns_checked_at && Date.now() - Date.parse(row.dns_checked_at) < DNS_CHECK_MIN_MS) {
     return { row, diagnosis: cached };
@@ -644,6 +733,13 @@ export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRo
   });
   // A zone that isn't found (yet) keeps the provider we knew
   const provider: ProviderKey = snap.zoneFound ? snap.provider : ((row.provider as ProviderKey) || "other");
+  const h = snap.host;
+  const behind = behindProxy(h, snap, provider) ? await throughProxy(env, row) : null;
+  // Not behind it, and not us either: it may still send visitors to the company
+  const elsewhere = !behind && (h.cname || h.a.length || h.aaaa.length) && !reachesUs(h, snap.ours) && ![...h.a, ...h.aaaa].some(isPrivateIp);
+  const redirect = behind ? behind.to : elsewhere ? await redirectsTo(env, row) : null;
+  const proxied = behind?.proxied || null;
+  const apexProxied = alias && behindProxy(snap.apex, snap, provider) ? (await throughProxy(env, alias)).proxied : null;
   const diagnosis = diagnose({
     hostname: row.hostname,
     snap,
@@ -652,6 +748,9 @@ export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRo
     sslStatus: row.ssl_status,
     cfErrors: cfErrors(row.verification),
     apexHostname: alias?.hostname || null,
+    proxied,
+    apexProxied,
+    redirectsTo: redirect,
   });
   // The bare domain's own Cloudflare stage
   if (diagnosis.apex && alias) diagnosis.apex.ok = diagnosis.apex.ok && isLive(alias);
@@ -669,7 +768,7 @@ export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRo
   }
   const now = new Date().toISOString();
   const zone = snap.zoneFound ? snap.zone : row.zone || snap.zone;
-  await db
+  await env.DB
     .prepare(`UPDATE custom_domain SET zone = ?, provider = ?, diagnosis = ?, dns_checked_at = ? WHERE hostname = ?`)
     .bind(zone, provider, JSON.stringify(diagnosis), now, row.hostname)
     .run();
@@ -736,14 +835,15 @@ export async function domainStatus(env: Env, row: DomainRow, opts: { refresh?: b
   const live = isLive(r);
   let diagnosis: Diagnosis | null = storedDiagnosis(r);
   if (!live || (alias && !isLive(alias)) || !r.zone) {
-    const d = await diagnoseRow(env.DB, r, alias, !!opts.forceDns);
+    const d = await diagnoseRow(env, r, alias, !!opts.forceDns);
     r = d.row;
     diagnosis = d.diagnosis;
   }
   // A move: switched once the record reaches us (looked at on every check,
   // so the page sees it within seconds), Cloudflare asked to check at once
   if (opts.refresh && (r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
-    const reaches = r.move === MOVE_WAITING ? await pointsToUs(r.hostname) : undefined;
+    // Behind Cloudflare's proxy: the diagnosis just asked
+    const reaches = r.move !== MOVE_WAITING ? undefined : diagnosis?.proxied ? diagnosis.proxied === "us" : (await reachesUsNow(env, r)) === true;
     const moved = (await advanceMove(env, r, { reaches, seen: diagnosis?.moveSeen })) as DomainRow;
     if (moved.move !== r.move || moved.status !== r.status || moved.ssl_status !== r.ssl_status) {
       r = { ...moved, diagnosis: r.diagnosis, dns_checked_at: r.dns_checked_at };
@@ -809,7 +909,8 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
   // The same rule as the redirect (app-address.ts): the card and the
   // openpolsia.app address agree on whether this is the app's address
   const live = isActiveDomain(r);
-  const move = live ? null : moveView(r, alias, diagnosis?.moveSeen);
+  const sendsTo = (!live && diagnosis?.redirectsTo) || null;
+  const move = live || sendsTo ? null : moveView(r, alias, diagnosis?.moveSeen);
   const stage: Stage = live ? "live" : !move && r.verified_at && (r.status === "active" || diagnosis?.recordOk) ? "ssl" : "record";
   const guide = guideFor(r, alias, extras?.records || []);
   if (move) {
@@ -823,11 +924,13 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
   const bare = bareOf(r);
   // A move's address still points elsewhere on purpose: no problem line for that
   const problem = live || move ? null : problemLine(diagnosis);
-  const badge: DomainBadge = live
+  // Its record couldn't be read just now (our side): nothing to ask for
+  const checking = !move && diagnosis?.proxied === "unknown";
+  const badge: DomainBadge = live || sendsTo
     ? "live"
     : move
       ? move.step === "records" && move.records.length > 0 && move.records.every((x) => x.seen) ? "setting_up" : "action"
-      : stage === "ssl" || (!problem && (r.setup_method === "cloudflare" || r.setup_method === "wildcard"))
+      : checking || stage === "ssl" || (!problem && (r.setup_method === "cloudflare" || r.setup_method === "wildcard"))
         ? "setting_up"
         : "action";
   return {
@@ -841,7 +944,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
     provider: { key: guide.provider.key, name: guide.provider.name },
     live,
     stage,
-    stageLabel: move ? MOVE_LABELS[move.step] : STAGE_LABELS[stage],
+    stageLabel: sendsTo ? `Sends visitors to ${sendsTo}: that works.` : move ? MOVE_LABELS[move.step] : checking ? "Checking the record. Nothing to do." : STAGE_LABELS[stage],
     verified: !!r.verified_at,
     status: r.verified_at ? r.status || "pending" : "unverified",
     sslStatus: r.ssl_status || "initializing",
@@ -858,7 +961,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
     },
     checkedAt: r.dns_checked_at || null,
     createdAt: r.created_at,
-    releaseAt: r.expiry_warned_at && !r.active_at ? new Date(Date.parse(r.expiry_warned_at) + RELEASE_GRACE_MS).toISOString() : null,
+    releaseAt: r.expiry_warned_at && !r.active_at && !sendsTo && (!diagnosis?.proxied || diagnosis.proxied === "unclear") ? new Date(Date.parse(r.expiry_warned_at) + RELEASE_GRACE_MS).toISOString() : null,
     extra: extras && (extras.preview || extras.wildcard || extras.email) ? { preview: extras.preview, wildcard: extras.wildcard, email: !!extras.email } : undefined,
   };
 }
@@ -905,7 +1008,7 @@ export async function shareView(env: Env, row: DomainRow, checkDns: boolean): Pr
   let diagnosis = storedDiagnosis(row);
   let r = row;
   if (checkDns && !isLive(row)) {
-    const d = await diagnoseRow(env.DB, row, alias);
+    const d = await diagnoseRow(env, row, alias);
     r = d.row;
     diagnosis = d.diagnosis;
   }
@@ -947,9 +1050,8 @@ export function boughtSettling(hostname: string, connectedAt: string, wasLive = 
 /** The company's registration of the row's domain when we made its
  *  records: the domain and its www, bought and connected here
  *  (domain-sales.ts connectBought), with when it was connected; else null.
- *  Other addresses on a bought domain (preview., another app's) have no
- *  record of ours: their steps stay (the founder adds it on the domain
- *  page, addRecord). */
+ *  Other addresses on a bought domain (preview., another app's): see
+ *  domain-own-dns.ts. */
 export async function boughtHere(db: D1Database, companyId: string, row: { hostname: string; zone?: string | null }): Promise<{ domain: string; at: string } | null> {
   const zone = (row.zone || "").toLowerCase();
   const h = row.hostname.toLowerCase();
@@ -967,7 +1069,7 @@ const FRESHLY_BOUGHT_SQL = `EXISTS (SELECT 1 FROM domain_registration g WHERE g.
 
 /** Same diagnosis as the dashboard, for the AI (uses the stored Cloudflare
  *  status and checks DNS now). */
-export async function checkDomainForAi(db: D1Database, companyId: string, app?: string | null, env?: string | null) {
+export async function checkDomainForAi(db: D1Database, companyId: string, app?: string | null, env?: string | null, platform?: Env) {
   const appName = cleanAppName(app ?? MAIN_APP);
   if (!appName) return { error: `app "${String(app).slice(0, 80)}" isn't an app's name (listApps). A domain to buy or check goes in name.` };
   const domainEnv = cleanEnv(env);
@@ -980,11 +1082,11 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       app: appName,
       env: domainEnv,
       subdomains,
-      note: "No own domain is connected for this app. setupDomain connects one; the founder then adds the records it gives at their domain provider.",
+      note: "No own domain is connected for this app. setupDomain connects one; the founder then adds the records it gives at their domain provider (none when the domain's DNS is here).",
     };
   }
   const alias = await getAlias(db, row.hostname);
-  const { row: r, diagnosis } = await diagnoseRow(db, row, alias, true);
+  const { row: r, diagnosis } = await diagnoseRow(platform || ({ DB: db } as Env), row, alias, true);
   const s = statusOf(r, alias, diagnosis);
   const bought = await boughtHere(db, companyId, row);
   // Its other addresses (each serves the app too; checkDomain shows the main one)
@@ -1014,6 +1116,24 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       note: "Bought here: we manage its DNS. Never ask the founder to change DNS records for it.",
     };
   }
+  // Its DNS is here (bought or moved here): no step at a provider
+  const preview = !s.live && platform ? await previewHere(platform, r) : null;
+  if (preview) {
+    return {
+      connected: true,
+      app: s.app,
+      env: s.env,
+      hostname: s.hostname,
+      dnsHere: true,
+      stage: s.stage,
+      status: preview.status,
+      summary: preview.steps,
+      ...(otherAddresses ? { otherAddresses } : {}),
+      subdomains,
+      note: "The domain's DNS is here: never send the founder to a provider for it.",
+    };
+  }
+  const here = !s.live && platform ? await liveHere(platform, r, guideText(s.guide)) : null;
   return {
     connected: true,
     app: s.app,
@@ -1021,15 +1141,17 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     hostname: s.hostname,
     provider: s.provider.name,
     stage: s.stage,
-    status: s.live ? "live" : s.stageLabel,
-    summary: s.live ? liveLine : diagnosis.summary,
-    diagnosis: s.live ? undefined : diagnosisText(diagnosis),
+    status: s.live ? "live" : here?.status || s.stageLabel,
+    summary: s.live ? liveLine : here?.status ? here.steps : diagnosis.summary,
+    diagnosis: s.live || here?.status ? undefined : diagnosisText(diagnosis),
     bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text } : undefined,
-    steps: s.live ? undefined : guideText(s.guide),
+    steps: s.live ? undefined : here ? here.steps : guideText(s.guide),
     releaseAt: s.releaseAt || undefined,
     ...(otherAddresses ? { otherAddresses } : {}),
     subdomains,
-    note: "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
+    note: here
+      ? "Explain in plain words. The domain's DNS is here: the records go in with the domains tool, never at a provider; domainSteps gives the same steps."
+      : "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
   };
 }
 
@@ -1379,10 +1501,13 @@ export async function checkPendingDomains(env: Env): Promise<void> {
 
   // Bare domains that never went live within 7 days of being added (the
   // founder never pointed them): stop (the page then offers "Use it too")
-  const { results: stale } = await env.DB.prepare(`SELECT * FROM domain_alias WHERE active_at IS NULL AND created_at < ? LIMIT 20`)
+  const { results: stale } = await env.DB.prepare(`SELECT * FROM domain_alias WHERE active_at IS NULL AND created_at < ? ORDER BY updated_at LIMIT 20`)
     .bind(new Date(now - BARE_GIVE_UP_MS).toISOString())
     .all<AliasRow>();
-  for (const a of stale) await releaseAlias(env, a, true).catch((e) => console.log("stale bare domain release failed", String(e).slice(0, 120)));
+  for (const a of stale) {
+    if (await notToDrop(env, a).catch(() => true)) continue;
+    await releaseAlias(env, a, true).catch((e) => console.log("stale bare domain release failed", String(e).slice(0, 120)));
+  }
 
   // Bare domains that aren't live yet (as for www above). Each check
   // moves updated_at: the queue turns.
@@ -1397,6 +1522,18 @@ export async function checkPendingDomains(env: Env): Promise<void> {
     const primary = await getRow(env.DB, a.primary_hostname);
     if (primary) await refreshAlias(env, a, primary, true).catch(() => null);
   }
+}
+
+/** A bare domain never live in time that isn't dropped: its record in our own
+ *  zone points to us (ours to finish), or it is behind Cloudflare's proxy
+ *  and it reaches us. When we can't tell: while Cloudflare has it active,
+ *  else twice the usual time (its hostname is made and checked meanwhile). */
+async function notToDrop(env: Env, row: AliasRow): Promise<boolean> {
+  const own = await ownRecord(env, row);
+  if (own && own.toUs !== false) return true;
+  if ((await dnsReach(row.hostname)) !== "proxy") return false;
+  const { proxied } = await throughProxy(env, row);
+  return proxied === "unclear" ? cfActive(row) || Date.now() - Date.parse(row.created_at) < 2 * BARE_GIVE_UP_MS : !!proxied;
 }
 
 /** Live domains are read again at Cloudflare once older than this. A row's
@@ -1446,6 +1583,8 @@ export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<nu
         if (await emailLapsed(env, row, null)) emailed++;
         continue;
       }
+      // Its record in our own zone: a proxied one goes to DNS only
+      await ownRecord(env, fresh).catch((e) => console.log("own record check failed", String(e).slice(0, 120)));
       if (isServable(fresh)) {
         if (fresh.lapsed_at || fresh.lapse_emailed_at) {
           await env.DB.prepare(`UPDATE custom_domain SET lapsed_at = NULL, lapse_emailed_at = NULL WHERE hostname = ?`).bind(fresh.hostname).run();
@@ -1459,6 +1598,8 @@ export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<nu
         continue;
       }
       if (fresh.lapse_emailed_at || now - Date.parse(fresh.lapsed_at) < LAPSE_EMAIL_AFTER_MS) continue;
+      // It sends visitors to another live address of the company: it works
+      if (await redirectsTo(env, fresh)) continue;
       const claimed = await env.DB.prepare(`UPDATE custom_domain SET lapse_emailed_at = ? WHERE hostname = ? AND lapse_emailed_at IS NULL RETURNING hostname`)
         .bind(at, fresh.hostname)
         .first();
@@ -1491,6 +1632,7 @@ export async function recheckLiveAliases(env: Env, now = Date.now()): Promise<vo
       const primary = await getRow(env.DB, a.primary_hostname);
       if (!primary) continue;
       const fresh = await refreshAlias(env, a, primary, true);
+      if (fresh) await ownRecord(env, fresh).catch((e) => console.log("own record check failed", String(e).slice(0, 120)));
       // Not served (as aliasRedirect sees it): pending while Cloudflare checks again still serves
       if (fresh && !isServable(fresh)) await alertIfMovedLapse(env, fresh.hostname, `${fresh.status}/${fresh.ssl_status}`);
     } catch (e) {
@@ -1543,7 +1685,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
   if (!fresh) return;
   if (isLive(fresh)) return fresh;
   const alias = await getAlias(env.DB, fresh.hostname);
-  const { row: r0, diagnosis } = await diagnoseRow(env.DB, fresh, alias, true);
+  const { row: r0, diagnosis } = await diagnoseRow(env, fresh, alias, true);
   let r = r0;
   // A move: switched (its record reaches us), or step 1's records seen
   if ((r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
@@ -1552,6 +1694,39 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
     if (isLive(r)) return r;
   }
   const age = now - Date.parse(r.created_at);
+  // An earlier warning doesn't count anymore once the address works or is held:
+  // one later check that sees it differently must warn again, not release at once
+  const forgetWarning = async () => {
+    if (r.expiry_warned_at) await env.DB.prepare(`UPDATE custom_domain SET expiry_warned_at = NULL WHERE hostname = ?`).bind(r.hostname).run();
+  };
+  // It sends visitors to another live address of the company: it works for
+  // them, so nothing to write about, and nothing to gain from a release
+  if (diagnosis.redirectsTo) {
+    await forgetWarning();
+    return;
+  }
+  // Behind Cloudflare's proxy and it reaches us, or we couldn't look: no
+  // email says it doesn't work, and it is never released for that. Still
+  // not live after a week: the admins look, once a week. The same for a record
+  // in our own zone that leads to us without the proxy (we may have turned it
+  // off just now, and the certificate is on its way): the founder can't do
+  // anything. It gave no usable answer (unclear): only while Cloudflare has
+  // it active. Else it doesn't work, whoever added it: no "one step left"
+  // email, but the warning and the release as for any other.
+  const unclear = diagnosis.proxied === "unclear";
+  const held = unclear ? cfActive(r) : diagnosis.proxied || (age > STUCK_AFTER_MS && diagnosis.recordOk && (await ownRecord(env, r))?.toUs ? "us" : null);
+  if (held) {
+    await forgetWarning();
+    if (age > WARN_AFTER_MS && Math.floor(age / DAY) % 7 === 0 && (await reserveDailyLimit(env.DB, `proxied-stuck:${r.hostname}`, 1))) {
+      const at = `${storedVerification(r.verification).cf_status || r.status}/${r.ssl_status}`;
+      await alertAdmins(
+        env,
+        `${r.hostname} isn't live after 7 days${diagnosis.proxied ? ", behind Cloudflare's proxy" : ""}`,
+        `<p>${escapeHtml(r.hostname)} (company ${escapeHtml(r.company_id)}): ${held === "us" ? "it reaches us" : "we can't tell whether it reaches us (no answer, or another Worker in its zone answers it)"}; its custom hostname is ${escapeHtml(at)}. The founder isn't emailed and it isn't released.</p>`
+      );
+    }
+    return;
+  }
   const why = diagnosisText(diagnosis);
   const dash = dashboardUrl(env, r);
 
@@ -1616,7 +1791,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
   }
 
   // 48 hours: what's wrong, once
-  if (age > STUCK_AFTER_MS && !r.stuck_emailed_at) {
+  if (age > STUCK_AFTER_MS && !r.stuck_emailed_at && !unclear) {
     const share = await shareUrl(env, r);
     await emailOnce(env, r, "stuck_emailed_at", `${r.hostname}: one step left`, (name, company) =>
       [

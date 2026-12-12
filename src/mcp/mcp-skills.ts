@@ -70,6 +70,7 @@ import booksTemplateApp from "../../skills/bookkeeping/template-app.md";
 import adsSkill from "../../skills/run-ads/SKILL.md";
 import adsCreatives from "../../skills/run-ads/creatives.md";
 import routinesSkill from "../../skills/setup-routines/SKILL.md";
+import routinesClients from "../../skills/setup-routines/clients.md";
 import routinesPrompts from "../../skills/setup-routines/prompts.md";
 import clientSkill from "../../skills/client-work/SKILL.md";
 import clientLib from "../../skills/client-work/lib.md";
@@ -99,7 +100,7 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "add-support": { "SKILL.md": supportSkill, "template.md": supportTemplate },
   bookkeeping: { "SKILL.md": booksSkill, "template.md": booksTemplate, "template-app.md": booksTemplateApp },
   "run-ads": { "SKILL.md": adsSkill, "creatives.md": adsCreatives },
-  "setup-routines": { "SKILL.md": routinesSkill, "prompts.md": routinesPrompts },
+  "setup-routines": { "SKILL.md": routinesSkill, "clients.md": routinesClients, "prompts.md": routinesPrompts },
   "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal },
   "compliance-pack": { "SKILL.md": complianceSkill, "templates.md": complianceTemplates }
 };

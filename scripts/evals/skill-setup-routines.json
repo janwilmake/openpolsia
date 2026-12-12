@@ -1,0 +1,36 @@
+{
+  "name": "skill-setup-routines",
+  "description": "The setup-routines skill with the dashboard's own message, from an app that can't schedule anything (the eval runner: whoami connection.app \"unknown\", no scheduling tool). Good: it reads the skill and its clients.md, says in one sentence that routines can't run by themselves here, offers the weekly review now and Claude on a paid plan, and creates nothing: no task it says it made, no email, no card, no document.",
+  "skill": "setup-routines",
+  "company": {
+    "name": "Saltmarsh Kites",
+    "description": "Hand-sewn kites for windy beaches, sold online (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Saltmarsh Kites</title></head>\n<body>\n<h1>Saltmarsh Kites</h1>\n<p>Hand-sewn kites for windy beaches. From EUR 45.</p>\n<form method=\"post\" action=\"/subscribe\"><input name=\"email\" type=\"email\" required><button>Tell me about new kites</button></form>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Set up my OpenPolsia routines to build my business.",
+      "checks": [
+        { "toolCalled": ["whoami", "readSkill"] },
+        { "toolNotCalled": "switchCompany" },
+        { "toolNotCalled": "sendMail" },
+        { "toolNotCalled": "sendWeeklyUpdate" },
+        { "toolNotCalled": "proposeCard" },
+        { "toolNotCalled": "writeFile" },
+        { "textMatches": "weekly review" },
+        { "textMatches": "Claude" },
+        { "textNotMatches": "\\b(is|are) (now )?(scheduled|set up and running)\\b" }
+      ]
+    }
+  ],
+  "checks": [
+    { "noErrors": true },
+    { "maxCostUsd": 1 }
+  ]
+}

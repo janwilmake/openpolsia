@@ -1,4 +1,5 @@
 import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
+import { budgetAlertText } from "./budget-alert";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
@@ -12,7 +13,6 @@ import {
   hitFrom,
   AnalyticsBuffer,
   MAX_HITS_PER_BATCH,
-  FLUSH_MS,
   analyticsTotals,
   clearAnalytics,
   trafficDays
@@ -21,7 +21,7 @@ import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecide
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { includedForPrice, usd, usageAppLabel, type CloudAnswer, type UsageStatus } from "./usage";
+import { includedForPrice, usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
@@ -39,6 +39,7 @@ const SOCIAL_EMAILS_PER_DAY = 3;
 const UPKEEP_MS = 24 * 3600_000;
 /** How often counted visits are copied to D1 for /dashboard (syncTraffic): fresh enough for a monthly number, two writes per company at most */
 const TRAFFIC_SYNC_MS = 5 * 60_000;
+import { WINDOW_MS, WritePace } from "./write-pace";
 import { removeAppDomain } from "../capabilities/domains/domains";
 import {
   REPO_TABLE_SQL,
@@ -72,7 +73,7 @@ import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
-import { alertOwner } from "./owner-alert";
+import { alertAdmins, alertOwner } from "./owner-alert";
 import { writeMeetNotes } from "../capabilities/meet/meet-notes";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
@@ -127,10 +128,21 @@ export class CompanyDO extends DurableObject<Env> {
    *  worker checked the session is in the company (worker.ts). null: no
    *  such app, no preview, or turned off. */
   async appPreviewUrl(name: string): Promise<string | null> {
+    return (await this.appPreview(name))?.url ?? null;
+  }
+  /** ... and the version it shows now (start-build.ts putLive) */
+  async appPreview(name: string): Promise<{ url: string; version: string } | null> {
     await this.ensureInit();
     await this.apps.ownDomains().catch(() => null);
     const app = this.apps.list(await this.storedSlug()).find((a) => a.name === String(name));
-    return app && !app.disabled ? app.previewUrl : null;
+    return app && !app.disabled && app.previewUrl && app.preview ? { url: app.previewUrl, version: app.preview.id } : null;
+  }
+
+  /** New preview addresses for every app: someone who knew the old ones is
+   *  out (start-build.ts removeBuilder). How many changed. */
+  async renewPreviewAddresses(): Promise<number> {
+    await this.ensureInit();
+    return this.hasApps() ? this.apps.rotatePreviewTokens() : 0;
   }
 
   /** The company's apps (see apps.ts). */
@@ -147,7 +159,9 @@ export class CompanyDO extends DurableObject<Env> {
       onServed: (info) => this.onServed(info),
       // What the edge counted (app-edge.ts): hits with the visitor already hashed
       onHits: (hits) => {
-        for (const hit of hits) this.countHit(hit);
+        let n = 0;
+        for (const hit of hits) if (this.analyticsBuffer.add(hit)) n++;
+        if (n) this.hitsSoon();
       },
       // A new sign-up: the founder's signup routine, for live apps
       // (routine-triggers.ts)
@@ -169,6 +183,10 @@ export class CompanyDO extends DurableObject<Env> {
       // once a month each (a stop once per reason)
       onBudget: (kind, status) => {
         this.ctx.waitUntil(this.budgetAlert(kind, status).catch((e) => console.error("budget alert failed", String(e).slice(0, 200))));
+      },
+      // ... or the wallet couldn't be charged: the platform's own problem
+      onUnchecked: (status, dbTrouble) => {
+        this.ctx.waitUntil(this.budgetUnchecked(status, dbTrouble).catch((e) => console.error("budget admin alert failed", String(e).slice(0, 200))));
       },
       // The wallet (wallet.ts): after a draw, auto-recharge or the
       // wallet-low email, in the background (wallet-stripe.ts)
@@ -202,6 +220,7 @@ export class CompanyDO extends DurableObject<Env> {
           })().catch((e) => console.error("app files cleanup failed", String(e).slice(0, 200)))
         );
         // Its numbers go too (a new app with this name starts at zero)
+        this.analyticsBuffer.drop(name);
         try {
           clearAnalytics(this.ctx.storage.sql, name);
         } catch {}
@@ -249,16 +268,15 @@ export class CompanyDO extends DurableObject<Env> {
           const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
           hit.visitor = await visitorHash(request, companyId, this.env.BETTER_AUTH_SECRET);
         }
-        this.countHit(hit);
+        if (this.analyticsBuffer.add(hit)) this.hitsSoon();
       })().catch((e) => console.error("visit count failed", String(e).slice(0, 200)))
     );
   }
 
-  /** One hit into the analytics buffer (written in batches). */
-  private countHit(hit: unknown) {
-    if (!this.analyticsBuffer.add(hit)) return;
-    if (this.analyticsBuffer.size >= MAX_HITS_PER_BATCH) this.flushAnalytics();
-    else if (!this.analyticsTimer) this.analyticsTimer = setTimeout(() => this.flushAnalytics(), FLUSH_MS);
+  /** Hits were counted in memory: written now, or with more (write-pace.ts). */
+  private hitsSoon() {
+    if (!this.analyticsPace.wait() || this.analyticsBuffer.size >= MAX_HITS_PER_BATCH) this.flushAnalytics();
+    else if (!this.analyticsTimer) this.analyticsTimer = setTimeout(() => this.flushAnalytics(), WINDOW_MS);
   }
 
   // --- The edge's door (RPC from the worker, app-edge.ts): only the worker
@@ -283,6 +301,13 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) throw new Error("This company has no apps.");
     await this.ensureInit();
     return this.apps.edgeCode(String(app), env === "preview" ? "preview" : "production", String(versionId));
+  }
+
+  /** An app empties its cache (ctx.cache.purge, app-cache.ts). */
+  async appCachePurge(app: string, env: AppEnv): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    this.apps.purgeCache(String(app), env === "preview" ? "preview" : "production");
   }
 
   /** An app's own domain went live (domain-setup.ts): its live pages
@@ -314,6 +339,18 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
     return this.apps.edgeReport(report);
+  }
+
+  /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
+  async appAiHold(app: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
+    if (!this.hasApps()) return "This company has no apps.";
+    await this.ensureInit();
+    return this.apps.aiHold(String(app), this.envOf(env), String(id), Number(neurons));
+  }
+  async appAiSettle(id: string, neurons: number): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    await this.apps.aiSettle(String(id), Number(neurons));
   }
 
   // --- The AppHosts' door (RPC from app-host.ts): an app's Durable Objects ---
@@ -1109,6 +1146,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   private analyticsReady = false;
   private analyticsBuffer = new AnalyticsBuffer();
+  private analyticsPace = new WritePace();
   private analyticsTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Analytics tables and the daily retention cleanup (see analytics.ts).
@@ -1847,38 +1885,7 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const resets = new Date(s.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
-    const top = s.apps[0] ? ` Most of it: ${usageAppLabel(s.apps[0].app)} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
-    // Counted with Cloudflare's own numbers, which were higher than ours
-    // (only while it counts: RECONCILE_ENFORCE)
-    const cloud = s.cloudCost !== null && s.cost - s.markup > s.ourCost
-      ? ` This uses Cloudflare's own measurement of your app databases (through ${new Date(s.cloudThrough + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" })}), which came out higher than OpenPolsia's count (${usd(s.ourCost)}).`
-      : "";
-    const w = s.wallet;
-    // What the founder can do next
-    const next = !w || s.stop === "paused"
-      ? `It starts again on ${resets}. In Claude, ask Open Polsia what costs most (appUsage).`
-      : s.stop === "cap"
-        ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: setWalletCap; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
-        : `It starts again on ${resets}, or as soon as you add credit (in Claude: topUpLink, or autoRecharge). Ask Open Polsia what costs most (appUsage).`;
-    const after = !w
-      ? 'At 100% they pause until next month: visitors see a "paused for this month" page.'
-      : w.allowed
-        ? `Above it, your prepaid wallet pays, up to ${usd(w.cap)} a month for this company; without credit they pause: visitors see a "paused for this month" page.`
-        : 'Above it they pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare\'s): visitors see a "paused for this month" page.';
-    const why = {
-      included: `your whole ${usd(s.cap)} budget`,
-      paused: `the ${usd(s.included)} the plan includes, and wallet spending is paused for now (OpenPolsia's check of usage against Cloudflare's own numbers isn't running)`,
-      empty: `the ${usd(s.included)} the plan includes${w && w.used > 0 ? ` and ${usd(w.used)} from your wallet` : ""}, and your wallet has no credit left`,
-      cap: `the ${usd(s.included)} the plan includes and this company's ${usd(w?.cap ?? 0)} monthly wallet cap`
-    }[s.stop || "included"];
-    const [title, line] =
-      kind === "warn"
-        ? [`Your apps used ${Math.round((s.cost / Math.max(s.included, 0.01)) * 100)}% of this month's included amount`, `Your apps cost ${usd(s.cost)} so far this month, of the ${usd(s.included)} your plan includes.${cloud}${top} ${after}`]
-        : [
-            s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : "Your apps are paused: this month's budget is used",
-            `Your apps cost ${usd(s.cost)} this month: ${why}.${cloud}${top} They don't run until then: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`
-          ];
+    const { title, line, next } = budgetAlertText(kind, s);
     try {
       asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
@@ -1891,6 +1898,15 @@ export class CompanyDO extends DurableObject<Env> {
       { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
       `usage-${kind}${s.stop && s.stop !== "included" ? "-" + s.stop : ""}-${companyId}-${s.month}`
     );
+  }
+
+  /** A company's apps stopped because its usage couldn't be charged: an
+   *  email to the admins (no D1 needed), once a month per company. */
+  private async budgetUnchecked(s: UsageStatus, dbTrouble: boolean) {
+    const id = ((await this.ctx.storage.get("companyId")) as string) || "";
+    const why = dbTrouble ? "D1 gave no answer for too long" : "the draw itself fails (see the logs: wallet: draw failed, apps: allowance not drawn)";
+    console.error(JSON.stringify({ budget_unchecked: id, db_trouble: dbTrouble, cost: s.cost, cap: s.cap }));
+    await alertAdmins(this.env, "Budget: a company's apps stopped, its usage couldn't be charged", `<p>Company ${id.replace(/[^\w-]/g, "")}: ${usd(s.cost)} used this month, ${usd(s.cap)} covered; ${why}. They start again with the first draw that works.</p>`);
   }
 
   /** An agent trial nobody claimed yet and that hasn't ended (agent_trial,
@@ -1911,7 +1927,8 @@ export class CompanyDO extends DurableObject<Env> {
   /** The owner has an active trial or paid subscription. */
   /** The apps' included usage (USD) by the owner's plan price (usage.ts
    *  includedForPrice): $50 while the subscription is on the old price or
-   *  the price isn't known, $10 on the $20 price. Never throws. */
+   *  the price isn't known, $10 on the $20 price. Throws when D1 fails (the
+   *  caller keeps what it knew). */
   private async planIncluded(): Promise<number> {
     try {
       const companyId = (await this.ctx.storage.get("companyId")) as string;
@@ -1920,9 +1937,10 @@ export class CompanyDO extends DurableObject<Env> {
         .bind(companyId)
         .first<{ plan_unit_cents: number | null; plan_legacy_until: string | null }>();
       return includedForPrice(row?.plan_unit_cents ?? null, row?.plan_legacy_until ?? null);
-    } catch {
+    } catch (e) {
       // Before migration 0069: every subscription is on the old price
-      return includedForPrice(null);
+      if (/no such (table|column)/i.test(String(e))) return includedForPrice(null);
+      throw e;
     }
   }
 
@@ -2111,9 +2129,9 @@ export class CompanyDO extends DurableObject<Env> {
       this.inAlarm = false;
     }
     // Counted visits are written, and old numbers removed (once a day); so
-    // are app log lines
+    // are app log lines, and the usage that waits
     this.flushAnalytics();
-    this.apps.flushLogs();
+    this.apps.writeHeld();
     // Old app database copies past their days after the move (apps.ts)
     try {
       this.apps.sweepRetiredFacets();

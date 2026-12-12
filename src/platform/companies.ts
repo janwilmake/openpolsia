@@ -6,6 +6,8 @@ import { forgetMeet } from "../capabilities/meet/meet-events";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { forgetMembers } from "./members";
 import { forgetAudit } from "./audit";
+import { reserveDailyLimit } from "./caps";
+import { dailyLimit, isPaidAccount } from "./paid-limits";
 import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
@@ -16,6 +18,7 @@ import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
 import { removeCompanyStripe } from "../capabilities/payments/stripe-connect";
 import { clearIdentity } from "./company-identity";
+import { newCompanyObject, placeForFounder } from "./company-place";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import type { Company, Env } from "./types";
 import type { BrandId } from "./brand";
@@ -24,6 +27,15 @@ export interface NewCompanyUser {
   id: string;
   email?: string | null;
   name?: string | null;
+}
+
+/** New companies a day per account that never paid (paid-limits.ts) */
+export const NEW_COMPANIES_PER_DAY = 10;
+
+/** One more company today? Counts it: createCompany's, a claimed trial's and
+ *  /start's are one limit. */
+export async function mayMakeCompany(db: D1Database, userId: string): Promise<boolean> {
+  return reserveDailyLimit(db, `mcp_new_company:${userId}`, dailyLimit(NEW_COMPANIES_PER_DAY, await isPaidAccount(db, userId)));
 }
 
 /** The first name of a new company, from how it was started. */
@@ -68,6 +80,10 @@ export async function createCompanyRecord(
   // see slugs.ts)
   const slug = opts.plainSlug ? plainCompanySlug(id) : newCompanySlug(name, id);
 
+  // Near the founder (company-place.ts). Read before the row is there: after
+  // it, nothing waits between the row and the object's first get()
+  const place = await placeForFounder(env.DB, user.id);
+
   // Active (pricing v3: no slots, plan.ts). Its brand is the founder's
   // (the host they signed up on, brand.ts), or the one asked (createCompany
   // over firmkit.ai): a Firmkit company gets its addresses on firmkit.cloud.
@@ -78,21 +94,31 @@ export async function createCompanyRecord(
     .bind(user.id, id, name, slug, sourceInput || null, method, now, brand ?? null)
     .run();
 
-  // Initialize the Durable Object
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id));
-  await stub.fetch(
-    new Request("https://do/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        companyId: id,
-        companyName: name,
-        companySlug: slug,
-        userEmail: user.email || undefined,
-        userName: user.name || undefined
-      })
-    })
-  );
+  // Initialize the Durable Object. Without it the company has no name, slug
+  // or owner's address inside: tried twice, else the row goes again
+  const stub = newCompanyObject(env, id, place);
+  const init = () =>
+    stub
+      .fetch(
+        new Request("https://do/init", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            companyId: id,
+            companyName: name,
+            companySlug: slug,
+            userEmail: user.email || undefined,
+            userName: user.name || undefined
+          })
+        })
+      )
+      .then((r) => (r.ok ? "" : `status ${r.status}`))
+      .catch((e) => String(e).slice(0, 120) || "failed");
+  const failed = (await init()) && (await init());
+  if (failed) {
+    await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(id, user.id).run();
+    throw new Error("company not set up: " + failed);
+  }
   return { id, name, slug, active: 1 };
 }
 

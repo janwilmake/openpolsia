@@ -30,6 +30,12 @@
 //   the queue, a Durable Object of the app per queue (app-runtime.ts
 //   QUEUE_STORE_JS), which delivers batches to the app's own queue handler
 //   (research/queues.md). Producer and consumer are in the same app.
+// - cache {enabled, cross_version_cache}: Cloudflare's Workers Cache in front
+//   of the app (app-front.ts). The same key in openpolsia.json.
+//
+// - limits {cpu_ms}: CPU time per request (app-serve.ts APP_LIMITS,
+//   APP_CPU_MAX_MS). More than the default only for companies that have
+//   paid (apps.ts cpuOf). The same key in openpolsia.json.
 //
 // "jurisdiction" on a D1 database or R2 bucket is refused (NO_JURISDICTION):
 // nothing here is pinned to a region yet (research/eu-storage.md).
@@ -44,6 +50,7 @@ import { parseJsonc } from "./app-build";
 import type { AssetsSetting, NotFoundHandling } from "./app-assets";
 import { wranglerCrons, type CronSpec } from "./app-crons";
 import { QUEUE_LIMITS } from "./app-runtime";
+import { APP_CPU_MAX_MS, APP_LIMITS } from "./app-serve";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
@@ -72,6 +79,15 @@ export interface AppConfig {
   /** Queues: producers (env name -> queue) and consumers (queue -> settings);
    *  one Durable Object of class QUEUE_CLASS per queue */
   queues?: QueuesConfig;
+  /** cache.enabled: the cache in front of the app (app-front.ts);
+   *  crossVersion: cross_version_cache, a deploy keeps what is cached */
+  cache?: { crossVersion?: true };
+  /** limits.cpu_ms: CPU time per request, at most APP_CPU_MAX_MS */
+  cpuMs?: number;
+  /** Deployed with "ai" since its libraries' keys exist (app-ai-api.ts): it
+   *  gets them. A version from before doesn't, until it is deployed again:
+   *  code that uses OpenAI when it finds a key would change by itself */
+  aiKeys?: true;
 }
 
 /** A queue producer binding: the queue, and its delivery_delay (seconds) */
@@ -232,6 +248,28 @@ export function parseAssets(raw: unknown, file: string): AssetsSetting | { error
     out.binding = raw.binding;
   }
   return out;
+}
+
+/** "cache" of a wrangler config or openpolsia.json: undefined when off. */
+export function parseCache(raw: unknown, file: string): { value?: AppConfig["cache"] } | { error: string } {
+  const bad = (v: unknown) => v !== undefined && typeof v !== "boolean";
+  if (!isPlainObject(raw) || bad(raw.enabled) || bad(raw.cross_version_cache)) return { error: `"cache" in ${file} is a table like "cache": {"enabled": true} (and "cross_version_cache": true to keep what is cached over a deploy).` };
+  if (!raw.enabled) return {};
+  return { value: raw.cross_version_cache ? { crossVersion: true } : {} };
+}
+
+/** "limits" of a wrangler config or openpolsia.json: its cpu_ms (undefined
+ *  when not set). subrequests is the platform's own (APP_LIMITS). A value
+ *  that can't be used is left out, and said: it never stops a deploy. So is
+ *  one under the default: it counted for nothing before, and an app that
+ *  runs fine could start to fail. */
+export function parseLimits(raw: unknown, file: string): { value?: number; notes: string[] } {
+  const ms = isPlainObject(raw) ? raw.cpu_ms : null;
+  if (ms === undefined) return { notes: [] };
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1) return { notes: [`"limits" in ${file} isn't used: it is a table like "limits": {"cpu_ms": 5000} (milliseconds of CPU time per request, up to ${APP_CPU_MAX_MS}).`] };
+  if (ms < APP_LIMITS.cpuMs) return { notes: [`limits.cpu_ms in ${file} is ${ms}: that isn't used, under ${APP_LIMITS.cpuMs} (what every app has) it can't be set here.`] };
+  if (ms > APP_CPU_MAX_MS) return { value: APP_CPU_MAX_MS, notes: [`limits.cpu_ms in ${file} is ${ms}: ${APP_CPU_MAX_MS} is the most here, so that is used.`] };
+  return { value: ms, notes: [] };
 }
 
 /** Durable Object bindings: wrangler's [{name, class_name}] or
@@ -486,6 +524,16 @@ export function appConfigOf(
       if ("error" in o) return o;
       if (Object.keys(o.value).length) config.objects = o.value;
     }
+    if (d.cache !== undefined) {
+      const c = parseCache(d.cache, w.file);
+      if ("error" in c) return c;
+      if (c.value) config.cache = c.value;
+    }
+    if (d.limits !== undefined) {
+      const l = parseLimits(d.limits, w.file);
+      if (l.value) config.cpuMs = l.value;
+      notes.push(...l.notes);
+    }
     if (d.vars !== undefined) {
       const v = parseVars(d.vars, w.file);
       if ("error" in v) return v;
@@ -536,6 +584,17 @@ export function appConfigOf(
       const o = parseObjects(settings.objects, sf, false);
       if ("error" in o) return o;
       config.objects = { ...config.objects, ...o.value };
+    }
+    if (settings.cache !== undefined) {
+      const c = parseCache(settings.cache, sf);
+      if ("error" in c) return c;
+      if (c.value) config.cache = c.value;
+      else delete config.cache;
+    }
+    if (settings.limits !== undefined) {
+      const l = parseLimits(settings.limits, sf);
+      if (l.value) config.cpuMs = l.value;
+      notes.push(...l.notes);
     }
     if (settings.vars !== undefined) {
       const v = parseVars(settings.vars, sf);

@@ -22,6 +22,8 @@ import {
   CPU_CHARGE_MAX_MS,
   mirrorUsage,
   monthOf,
+  reportId,
+  sendReport,
   usageBuffer,
   usageCost,
   usd,
@@ -37,6 +39,8 @@ import { cpuOfTraces } from "../src/capabilities/hosting/app-tail";
 import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/capabilities/hosting/apps";
 import { FILE_DAILY_OPS } from "../src/capabilities/files/files";
 import { FILE_OPS_PER_REQUEST } from "../src/capabilities/hosting/app-runtime";
+import { REPORTS, WINDOW_MS, WritePace } from "../src/platform/write-pace";
+import { budgetAlertText } from "../src/platform/budget-alert";
 import { fakeCompany, sqlShim } from "./app-fakes";
 
 let passed = 0;
@@ -215,17 +219,19 @@ await test("the budget page: 503 with Retry-After, says until when, no cache", a
 
 // ---------- D1 ----------
 
-await test("UsageBuffer: fetches and file operations go to the company DO as one report per company within seconds (an id each); a failed send is dropped, never sent twice", async () => {
+await test("UsageBuffer: fetches and file operations go to the company DO as one report per company within seconds; a failed send is tried again with the same id, then dropped", async () => {
   const sent: any[] = [];
-  let down = false;
+  const tried: string[] = [];
+  let down = 0;
   const sink = (companyId: string) => ({
     appEdgeReport: async (r: any) => {
-      if (down) throw new Error("DO unreachable");
+      tried.push(r.retryId);
+      if (down-- > 0) throw new Error("DO unreachable");
       sent.push({ companyId, ...JSON.parse(JSON.stringify(r)) });
       return {};
     }
   });
-  const b = new UsageBuffer({ flushMs: 5, flushAt: 1000 });
+  const b = new UsageBuffer({ flushMs: 5, flushAt: 1000, retryMs: [1, 1] });
   const waits: Promise<unknown>[] = [];
   for (let i = 0; i < 3; i++) b.add(sink, "c1", "shop", "fetches", 1, (p) => waits.push(p));
   b.add(sink, "c1", "shop", "r2_class_b", 2, (p) => waits.push(p));
@@ -235,19 +241,150 @@ await test("UsageBuffer: fetches and file operations go to the company DO as one
   assert.equal(sent.length, 2, "one report per company");
   const c1 = sent.find((r) => r.companyId === "c1");
   assert.deepEqual(c1.usage, [{ app: "shop", env: "production", m: { fetches: 3, r2_class_b: 2 } }]);
-  assert.match(c1.id, /^[0-9a-f-]{36}$/);
-  down = true;
+  assert.match(c1.retryId, /^[0-9a-f]{16}$/);
+  tried.length = 0;
+  down = 2;
   b.add(sink, "c1", "shop", "fetches", 5);
   await b.flush(sink);
-  down = false;
+  assert.deepEqual([sent.length, tried.length, new Set(tried).size], [3, 3, 1], "the third try arrives, with the id of the first");
+  assert.equal(sent.at(-1).usage[0].m.fetches, 5);
+  down = 3;
+  b.add(sink, "c1", "shop", "fetches", 5);
   await b.flush(sink);
-  assert.equal(sent.length, 2, "dropped, not sent again");
+  down = 0;
+  await b.flush(sink);
+  assert.equal(sent.length, 3, "dropped after three");
+  // Not again when the object is overloaded (the flag, or workerd's text)
+  for (const e of [Object.assign(new Error("busy"), { overloaded: true }), new Error("Durable Object is overloaded. Too many requests queued.")]) {
+    let calls = 0;
+    const to = () => ({
+      appEdgeReport: async () => {
+        calls++;
+        throw e;
+      }
+    });
+    await assert.rejects(sendReport(to, {}, [1, 1]), e);
+    assert.equal(calls, 1);
+  }
+  // A database that is (asked while the report was handled) is another matter
+  let d1 = 0;
+  await sendReport(() => ({ appEdgeReport: async () => (d1++ ? {} : Promise.reject(new Error("D1_ERROR: D1 DB is overloaded."))) }), {}, [1]);
+  assert.equal(d1, 2);
   // At flushAt items it goes at once
   const quick = new UsageBuffer({ flushMs: 60_000, flushAt: 3 });
   const w2: Promise<unknown>[] = [];
   for (let i = 0; i < 3; i++) quick.add(sink, "c1", "shop", "r2_class_a", 1, (p) => w2.push(p));
   await Promise.all(w2);
   assert.equal(sent.at(-1).usage[0].m.r2_class_a, 3);
+});
+
+await test("WritePace: the first reports of a quiet company are written at once; a busy one's wait, also at the start of the next window; quiet again, at once", () => {
+  const p = new WritePace();
+  const t0 = 1e12;
+  for (let i = 0; i < REPORTS; i++) assert.equal(p.wait(t0 + i), false);
+  assert.equal(p.wait(t0 + 10), true);
+  assert.equal(p.wait(t0 + WINDOW_MS), true, "still busy");
+  assert.equal(p.wait(t0 + 2 * WINDOW_MS), false, "one report in the last window: quiet");
+  const slow = new WritePace();
+  for (let i = 0; i < 50; i++) assert.equal(slow.wait(t0 + i * 10_000), false, "one every 10 s never waits");
+});
+
+await test("a busy company's usage waits in memory: it counts for the budget, the report and the days at once, and is written once, with its reports' ids; a restart loses only what waited; an AppHost's report is written before it is answered", async () => {
+  const c = fakeCompany();
+  try {
+    const month = monthOf(Date.now());
+    const day = new Date().toISOString().slice(0, 10);
+    const stored = () => Number((c.db.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM usage_month WHERE metric = 'fetches'").get() as any).n);
+    const counted = (u: CompanyUsage) => u.rows(month).filter((r) => r.metric === "fetches").reduce((n, r) => n + r.amount, 0);
+    const report = (retryId: string, fetches = 1) => ({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { fetches } }], retryId }) as any;
+    for (let i = 0; i < REPORTS; i++) await c.apps.edgeReport(report(`q${i}`));
+    assert.equal(stored(), REPORTS, "quiet: written at once");
+    for (let i = 0; i < 10; i++) await c.apps.edgeReport(report(`b${i}`));
+    assert.equal(stored(), REPORTS, "busy: waits");
+    assert.equal(counted(c.apps.usage), REPORTS + 10);
+    assert.equal(c.apps.usage.dayRow(day).fetches, REPORTS + 10);
+    // A report tried again, its first try written or still waiting
+    await c.apps.edgeReport(report("q0"));
+    await c.apps.edgeReport(report("b0"));
+    assert.equal(counted(c.apps.usage), REPORTS + 10, "counted once");
+    // An AppHost sends its report until it is heard: never only in memory
+    await c.apps.edgeReport({ ...report(""), retryId: undefined, id: "host-1", usage: [{ app: "", env: "production", m: { fetches: 100 } }] });
+    assert.ok(stored() >= REPORTS + 100);
+    c.apps.writeHeld();
+    c.apps.writeHeld();
+    assert.equal(stored(), REPORTS + 110, "written once");
+    // Restart: what was written stays, with the ids; what waited is gone
+    for (let i = 0; i < 3; i++) await c.apps.edgeReport(report(`l${i}`));
+    const again = new (c.apps.constructor as any)((c.apps as any).o) as typeof c.apps;
+    assert.equal(counted(again.usage), REPORTS + 110);
+    await again.edgeReport(report("b9"));
+    assert.equal(counted(again.usage), REPORTS + 110, "its id was kept");
+    await again.edgeReport(report("l0"));
+    assert.equal(counted(again.usage), REPORTS + 111, "lost before, so this try counts");
+    (c.apps as any).usage.dropHeld();
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a deleted company: what waited is dropped, and nothing makes its tables again", async () => {
+  const c = fakeCompany();
+  try {
+    for (let i = 0; i < REPORTS + 3; i++) await c.apps.edgeReport({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { fetches: 1 } }], retryId: `d${i}` } as any);
+    c.apps.destroyAll();
+    for (const t of c.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as any[]) c.db.exec(`DROP TABLE "${t.name}"`);
+    c.apps.writeHeld();
+    assert.deepEqual(c.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'usage_%'").all(), []);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("usage that waits stops the apps at the budget like written usage; a cent of it is written at once", async () => {
+  const c = fakeCompany();
+  try {
+    c.apps.usage.setCap(2);
+    const rows = (n: number) => ({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { rows_written: n } }], retryId: reportId() }) as any;
+    for (let i = 0; i <= REPORTS; i++) await c.apps.edgeReport(rows(1));
+    const stored = () => Number((c.db.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM usage_month WHERE metric = 'rows_written'").get() as any).n);
+    const was = stored();
+    await c.apps.edgeReport(rows(100));
+    assert.equal(stored(), was, "a little waits");
+    await c.apps.edgeReport(rows(20_000));
+    assert.equal(stored(), was + 1 + 20_100, "more than a cent doesn't");
+    const a = await c.apps.edgeReport(rows(2.5e6));
+    assert.ok(a.budget, "the answer stops the edge");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("stored data's amounts: the same as before at every look, written when the size changes or after an hour, and worked out again after a restart", async () => {
+  const db = new DatabaseSync(":memory:");
+  let writes = 0;
+  const inner = sqlShim(db) as any;
+  const sql = { ...inner, exec: (q: string, ...b: unknown[]) => (/^\s*(INSERT|UPDATE|DELETE)/i.test(q) && writes++, inner.exec(q, ...b)) };
+  const t0 = Date.UTC(2026, 11, 12, 23, 30); // the hour goes over midnight
+  const of = (u: CompanyUsage) => u.rows("2026-12").filter((r) => r.metric === "storage_byte_ms").reduce((n, r) => n + r.amount, 0);
+  const u = new CompanyUsage(sql);
+  u.noteStorage("sqlite", "shop", 1000, t0);
+  writes = 0;
+  for (let s = 1; s < 3600; s += 60) {
+    u.integrate(t0 + s * 1000);
+    near(of(u), 1000 * s * 1000, `${s} s`);
+  }
+  assert.equal(writes, 0, "looked at every minute for an hour");
+  near(Number(u.dayRow("2026-12-12").storage_byte_ms), 1000 * 1800_000, "the day before midnight");
+  near(Number(u.dayRow("2026-12-13").storage_byte_ms), 1000 * (3541 - 1800) * 1000, "the day after");
+  const again = new CompanyUsage(sql);
+  again.integrate(t0 + 3550_000);
+  near(of(again), 1000 * 3550_000, "after a restart");
+  again.integrate(t0 + 3600_000);
+  assert.ok(writes > 0, "an hour: written");
+  near(of(again), 1000 * 3600_000, "and not twice");
+  again.noteStorage("sqlite", "shop", 5000, t0 + 3660_000);
+  again.integrate(t0 + 3670_000);
+  near(of(again), 1000 * 3660_000 + 5000 * 10_000, "another size from its moment on");
 });
 
 await test("file operations: the overshoot is bounded (100 per request or object-second in the wrapper, the daily file limits, reaching the budget within seconds)", () => {
@@ -351,6 +488,157 @@ await test("the included amount follows the plan's price: $50 while the subscrip
       c.cleanup();
     }
   }
+});
+
+/** A company whose D1 reads about its account fail while `down`; `again()`: its company DO restarted. */
+function accountCompany(included = 50) {
+  const c = fakeCompany({ planIncluded: included });
+  const d = { down: false, told: [] as string[], reads: 0 };
+  const o = (c.apps as any).o;
+  const fails = <T>(v: T) => async () => {
+    d.reads++;
+    if (d.down) throw new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.");
+    return v;
+  };
+  o.isPaid = fails(true);
+  o.planIncluded = fails(included);
+  o.allowanceMode = fails(false);
+  o.onBudget = (kind: string, s: any) => d.told.push(`${kind} of $${s.included}`);
+  const again = () => new (c.apps.constructor as any)(o) as typeof c.apps;
+  return { c, d, again };
+}
+
+await test("a failed read of the owner's account never lowers the budget, mails or stops: the last answer stays, also after a restart; asked again soon", async () => {
+  const { c, d, again } = accountCompany();
+  const realNow = Date.now;
+  try {
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    c.apps.usage.add("shop", { rows_written: 1.79e6 }); // $1.79: over the free $1, far within $50
+    assert.equal((await c.apps.usageStatus(true)).cap, 50);
+    d.down = true;
+    // The DO restarts while D1 fails (a card said "of the $1.00", and the apps stopped)
+    const b = again();
+    const s = await b.usageStatus(true);
+    assert.deepEqual([s.included, s.cap, s.reached, s.warn], [50, 50, false, false]);
+    assert.equal(await b.tier(), "paid");
+    const rec = await b.record("shop", "production");
+    assert.ok(rec.version?.loaderId && !rec.budget, "its apps run on");
+    // The same instance, its answer gone stale while D1 fails: kept, and asked again after 30 seconds, not 5 minutes
+    Date.now = () => realNow() + 6 * 60_000;
+    assert.equal(await b.tier(), "paid");
+    const before = d.reads;
+    await b.tier();
+    assert.equal(d.reads, before, "not asked on every request");
+    d.down = false;
+    (c.apps as any).o.isPaid = async () => (d.reads++, false);
+    Date.now = () => realNow() + 6 * 60_000 + 31_000;
+    assert.equal(await b.tier(), "free", "a real no counts as soon as D1 says it");
+    assert.deepEqual(d.told, []);
+    assert.equal(b.usage.stopState().stops, 0);
+  } finally {
+    Date.now = realNow;
+    c.cleanup();
+  }
+});
+
+await test("an account D1 never answered about: nothing is decided (no mail, no stop, no flags), worker apps answer an error instead of the paywall; then as D1 says", async () => {
+  const { c, d, again } = accountCompany();
+  try {
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    c.sql.exec("DELETE FROM usage_setting WHERE k LIKE 'known:%' OR k LIKE 'wallet:%'");
+    c.apps.usage.add("shop", { rows_written: 60e6 }); // $60: over any plan
+    d.down = true;
+    const b = again();
+    const s = await b.usageStatus(true);
+    assert.deepEqual([s.unsure, s.reached, s.warn, s.stop], [true, false, false, null]);
+    assert.deepEqual(d.told, []);
+    assert.equal(b.usage.storageValue("storage_full"), "");
+    await assert.rejects(() => b.record("shop", "production"), /couldn't be read/);
+    // A company from before "tier" was kept: its wallet noted an included amount this month, so it was paid
+    b.usage.setWalletValue(`included:${monthOf(Date.now())}`, "50");
+    assert.equal(await again().tier(), "paid");
+    // D1 back: the real stop
+    d.down = false;
+    const real = await again().usageStatus(true);
+    assert.deepEqual([real.unsure, real.reached, real.included], [undefined, true, 50]);
+    assert.deepEqual(d.told, ["warn of $50", "reached of $50"]);
+    // ... which a failing D1 doesn't lift either
+    d.down = true;
+    c.sql.exec("DELETE FROM usage_setting WHERE k LIKE 'known:%' OR k LIKE 'wallet:%'");
+    assert.equal((await again().usageStatus(true)).reached, true);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("the mirror to D1: not again because the company's DO restarted; after a failure in a minute, not five", async () => {
+  const { c, again } = accountCompany();
+  const realNow = Date.now;
+  const o = (c.apps as any).o;
+  let reads = 0;
+  let fails = false;
+  const stmt: any = { bind: () => stmt, first: async () => (reads++, { bytes: 3e9 }), all: async () => ({ results: [] }), run: async () => ({}) };
+  o.env = { ...o.env, DB: { prepare: () => stmt, batch: async () => { if (fails) throw new Error("D1 DB is overloaded"); return []; } } };
+  try {
+    await again().mirrorUsageNow();
+    assert.ok(reads > 0);
+    const first = reads;
+    await again().mirrorUsageNow();
+    assert.equal(reads, first, "a new instance, the same 5 minutes");
+    fails = true;
+    Date.now = () => realNow() + 5 * 60_000 + 1000;
+    await again().mirrorUsageNow();
+    const second = reads;
+    assert.ok(second > first);
+    Date.now = () => realNow() + 6 * 60_000 + 2000;
+    await again().mirrorUsageNow();
+    assert.ok(reads > second, "a minute after the failure");
+  } finally {
+    Date.now = realNow;
+    c.cleanup();
+  }
+});
+
+await test("two budget checks at once on a new instance wait for the same read: no mail about the default amount", async () => {
+  const { c, d, again } = accountCompany();
+  try {
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    c.apps.usage.add("shop", { rows_written: 8.16e6 }); // 82% of the default $10, 16% of its $50
+    (c.apps as any).o.planIncluded = () => new Promise((r) => setTimeout(() => r(50), 20));
+    const b = again();
+    const both = await Promise.all([b.usageStatus(true), b.usageStatus(true)]);
+    assert.deepEqual(both.map((s) => [s.included, s.warn]), [[50, false], [50, false]]);
+    assert.deepEqual(d.told, []);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("the budget's email: no \"plan\"; the account's free $2 for all companies, else the included amount", () => {
+  const u = usage();
+  const now = at("2026-12-10T10:00:00Z");
+  u.add("shop", { rows_written: 1.79e6 }, now);
+  const texts = [budgetAlertText("warn", u.status("free", now)), budgetAlertText("reached", u.status("free", now))];
+  assert.equal(texts[0].title, "Your apps used 179% of this month's included amount");
+  assert.match(texts[0].line, /^Your apps cost \$1\.79 so far this month, of the \$1\.00 included\./);
+  assert.match(texts[1].line, /^Your apps cost \$1\.79 this month\. Used up: the \$1\.00 included\./);
+  u.allowanceMode = true;
+  u.addAllowance("2026-12", 0.4);
+  u.noteAllowanceEmpty("2026-12");
+  const w = { held: 0, cap: 50, allowed: true, frozen: false, empty: true };
+  texts.push(budgetAlertText("warn", u.status("paid", now, true, false, w)), budgetAlertText("reached", u.status("paid", now, true, false, w)));
+  assert.equal(texts[2].title, "This month's free usage is used up");
+  assert.match(texts[2].line, /your account's \$2\.00 of free usage a month \(all your companies together\) is used up\./);
+  assert.match(texts[3].line, /Used up: your account's \$2\.00 of free usage a month \(all your companies together\), and your wallet has no credit left\./);
+  const ours = budgetAlertText("reached", { ...u.status("paid", now, true, false, w), stop: "unchecked" });
+  assert.equal(ours.title, "Your apps are paused: a fault on our side");
+  assert.match(ours.line, /and your wallet couldn't be charged: a fault on our side\./);
+  assert.match(ours.next, /^You don't have to do anything/);
+  texts.push(ours);
+  for (const t of texts) assert.doesNotMatch(Object.values(t).join(" "), /\bplan\b|undefined|NaN/i);
 });
 
 await test("limits by plan: paid companies have no daily visit cap, 100,000 fetches a day, 1 s CPU and 1,000 fetches per request, 10 MB per app; free ones keep theirs", async () => {

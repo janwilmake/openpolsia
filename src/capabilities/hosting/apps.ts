@@ -107,6 +107,7 @@
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
+import { isDbTrouble } from "../../platform/db-retry";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -117,6 +118,8 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { reserveDailyLimit } from "../../platform/caps";
+import { WINDOW_MS, WritePace } from "../../platform/write-pace";
+import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
 import {
   CompanyUsage,
@@ -156,6 +159,7 @@ import {
 import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
+import { aiKeyEnv, handleAppAiApi, isAppAiRequest } from "./app-ai-api";
 import { BROWSER_DAILY } from "./app-browser";
 import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
@@ -217,6 +221,11 @@ import {
   MAIN_APP,
   APP_COMPAT_DATE,
   APP_LIMITS,
+  appLimits,
+  cpuPart,
+  plainStop,
+  runCpu,
+  type SandboxCpu,
   APP_DAILY_REQUESTS,
   page,
   notFound,
@@ -278,6 +287,7 @@ import {
   QUEUE_LIMITS,
   WRAPPER_MODULE,
   RUNTIME_MODULE,
+  CACHES_MODULE,
   OP_HEADER,
   DB_BYTES_HEADER,
   MOVE_IMPORT_OP,
@@ -392,15 +402,32 @@ const RECONCILED_CHECK_MS = 10 * 60_000;
 const RECONCILED_RETRY_MS = 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
+/** Usage that waits to be written (writeHeld) is written once it costs this
+ *  much: what a restart can lose of a busy company's */
+const HELD_USD = 0.01;
+/** The line of a run stopped at a limit (stoppedText), and how long it
+ *  isn't repeated (recordLogs) */
+const STOPPED_LINE = /^Stopped by the (CPU|memory) limit: /;
+const STOP_LINE_GAP_MS = 10_000;
+/** What D1 says about the owner's account (paid, the included amount, the
+ *  allowance): read again after this, or this long after a read failed. */
+const ACCOUNT_CHECK_MS = 5 * 60_000;
+const ACCOUNT_RETRY_MS = 30_000;
+interface AccountFact {
+  at: number;
+  known: boolean;
+  busy: Promise<void> | null;
+}
 /** Why the company's storage can't grow this month (apps.ts guardStorage). */
 const STORAGE_FULL_TEXT =
   "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete data first. Nothing is deleted.";
 /** Why the apps stopped (usage.ts BudgetStop), in words for the AI. */
 const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
-  included: "the plan's included amount is used",
+  included: "the included amount is used",
   paused: "the included amount is used, and wallet spending is paused (OpenPolsia's check against Cloudflare's numbers isn't running)",
   empty: "the included amount is used and the founder's wallet is empty",
-  cap: "the included amount and this company's monthly wallet cap are used"
+  cap: "the included amount and this company's monthly wallet cap are used",
+  unchecked: "the included amount is used and the founder's wallet couldn't be charged: a fault of the platform, its team was told"
 };
 /** Objects of a company busy at once (a request, call or alarm in the
  *  last few seconds), counted here outside the sandbox: past it, a new
@@ -553,7 +580,9 @@ async function unclaimedTrial(db: D1Database, companyId: string, now = Date.now(
     if (!row) return "none";
     // Past its end but not deleted yet (the hourly expiry): nothing served
     return Date.parse(row.expires_at) > now ? "open" : "expired";
-  } catch {
+  } catch (e) {
+    // Not "none" when D1 fails: an unclaimed trial's website would go live
+    if (!/no such table/i.test(String(e))) throw e;
     return "none";
   }
 }
@@ -787,6 +816,20 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       }
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
+    // AI through OpenAI's and Anthropic's own addresses with our placeholder
+    // key, answered here for this app (app-ai-api.ts); any other key is a
+    // normal fetch below. Not an outgoing request: it has its own limits
+    if (isAppAiRequest(request)) {
+      if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      const res = await handleAppAiApi(
+        request,
+        this.env,
+        { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview", tier: props.tier === "paid" ? "paid" : "free" },
+        (p) => this.ctx?.waitUntil?.(p)
+      );
+      log(`ai:${res.status}`);
+      return res;
+    }
     // A sign-up form's newsletter consent (handleSignup, app-runtime.ts):
     // Turnstile checked here, the double opt-in in the company DO
     // (newsletter.ts). Its own limits; not an outgoing request
@@ -977,6 +1020,9 @@ export function ensureAppTables(sql: any) {
     ["app", "last_error_env", "TEXT"],
     ["app", "preview_token", "TEXT"],
     ["app", "disabled_at", "TEXT"],
+    // Moved on by each purge of the app's cache (purgeCache)
+    ["app", "cache_gen_preview", "INTEGER NOT NULL DEFAULT 0"],
+    ["app", "cache_gen_production", "INTEGER NOT NULL DEFAULT 0"],
     ["app", "disabled_reason", "TEXT"],
     // Who turned it off: "founder" (setAppEnabled over MCP), else OpenPolsia
     ["app", "disabled_by", "TEXT"],
@@ -1203,6 +1249,8 @@ interface AppRow {
   db_bytes_preview: number;
   db_bytes_production: number;
   facet_key: string | null;
+  cache_gen_preview?: number;
+  cache_gen_production?: number;
   auth_epoch_preview?: number;
   auth_epoch_production?: number;
 }
@@ -1300,9 +1348,9 @@ export function parseAppSettings(
     return { error: `${file} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
-  // "assets", "objects", "vars", "kv", "d1" and "redirect" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "redirect"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1" and "redirect" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv", "d1", "cache", "limits" and "redirect" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits" and "redirect" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -1488,7 +1536,7 @@ function importAnswer(app: string, env: AppEnv, binding: string, r: { imported: 
 }
 
 /** deployApp's note on what a config (app-config.ts) set up. */
-function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
+function configNote(c: AppConfig, notes: string[], cpuWaits: boolean): Record<string, unknown> {
   const a = c.assets;
   const env = [
     ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
@@ -1507,8 +1555,9 @@ function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
     ? `${a.dir ? a.dir + "/" : "The app folder's files"}${a.dir ? " is served" : " are served"} before the code${a.first === true ? " (run_worker_first: the code goes first)" : Array.isArray(a.first) ? ` (the code first for ${a.first.join(", ")})` : ""}${a.notFound === "single-page-application" ? "; page loads of other paths get index.html" : a.notFound === "404-page" ? "; missing pages get the nearest 404.html" : ""}`
     : null;
   const redirect = c.redirect ? `Every request goes on to ${c.redirect} (301, path and query kept). Put the old domain on this app: setupDomain.` : null;
-  if (!assets && !env.length && !consumers.length && !notes.length && !redirect) return {};
-  return { config: { ...(redirect ? { redirect } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
+  const cpu = c.cpuMs ? `Up to ${c.cpuMs.toLocaleString("en-US")} ms of CPU time per request (limits.cpu_ms)${cpuWaits ? `, but ${APP_LIMITS.cpuMs.toLocaleString("en-US")} for now: more isn't on for this company yet.${payLifts()}` : "."}` : null;
+  if (!assets && !env.length && !consumers.length && !notes.length && !redirect && !cpu) return {};
+  return { config: { ...(redirect ? { redirect } : {}), ...(cpu ? { cpu } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
 }
 
 /** deployApp's note on a built app (app-build.ts): the entry, TypeScript,
@@ -1618,6 +1667,10 @@ export interface AppsHostOptions {
    *  ("warn"), the first time this month, or reached, the first time this
    *  month for each reason (status.stop): tell the owner (email, card). */
   onBudget?: (kind: "warn" | "reached", status: UsageStatus) => void;
+  /** The apps stopped because the allowance or the wallet couldn't be
+   *  charged (stop "unchecked"), the first time this month: tell the admins.
+   *  dbTrouble: D1 gave no answer for too long; else a draw that fails. */
+  onUnchecked?: (status: UsageStatus, dbTrouble: boolean) => void;
   /** The wallet (wallet.ts): after a draw, the owner's side (auto-recharge,
    *  the wallet-low email), in the background */
   onWalletDraw?: (userId: string, empty: boolean) => void;
@@ -1763,7 +1816,8 @@ const EDGE_LOG_LEVELS = new Set(["debug", "log", "info", "warn", "error", "excep
 const OWN_DOMAINS_MS = 60_000;
 
 export class CompanyApps {
-  private paidCache: { value: boolean; at: number } | null = null;
+  /** known: false while D1 never answered (then value is false) */
+  private paidCache: { value: boolean; at: number; known?: boolean } | null = null;
   /** The company's active own domains (app-address.ts), read from D1 at
    *  most every OWN_DOMAINS_MS; what list(), the prompt and the tool
    *  results name as an app's address */
@@ -1785,7 +1839,11 @@ export class CompanyApps {
   private scriptBusy = new Map<string, string>();
   /** App log lines waiting to be written (see app-logs.ts) */
   private logBuffer = new AppLogBuffer();
-  private logTimer: ReturnType<typeof setTimeout> | null = null;
+  /** What visits brought and isn't written yet (write-pace.ts): the lines
+   *  in logBuffer, this many visits for the daily limit, and usage.hold's */
+  private pace = new WritePace();
+  private heldRequests = 0;
+  private heldTimer: ReturnType<typeof setTimeout> | null = null;
   /** When a cron's failure was last made the app's error (app:env:name) */
   private cronErrorAt = new Map<string, number>();
   /** Cron runs handed to their runners, by run id: resolved with the
@@ -1825,7 +1883,7 @@ export class CompanyApps {
     const port = this.movePort();
     this.moveOut = new MoveOut(port);
     this.moveIn = new MoveIn(port);
-    this.usage = new CompanyUsage(o.sql);
+    this.usage = new CompanyUsage(o.sql, (fn) => (o.state.storage?.transactionSync ? o.state.storage.transactionSync(fn) : fn()));
     // Usage above the included amount at cost + 10% from USAGE_MARKUP_FROM on
     this.usage.markupFrom = usageMarkupStart(o.env);
     this.wallet = new CompanyWallet({
@@ -1949,7 +2007,12 @@ export class CompanyApps {
    *  `fresh`. When the budget is reached (or lifted: a new month, a higher
    *  budget) the records change, so the edge stops (or starts) running app
    *  code within seconds; the first warning and the first stop of a month
-   *  go to the owner (onBudget), and the stop closes the objects' sockets. */
+   *  go to the owner (onBudget), and the stop closes the objects' sockets.
+   *  Only what D1 really said counts: while a read it depends on failed
+   *  (`unsure`), nothing is stopped, lifted, mailed or written. That has a
+   *  ceiling (pastUndecided): then the apps stop after all, and the admins
+   *  hear it. A draw that failed for any other reason than D1's trouble
+   *  isn't undecided: no money was granted, the apps stop at once. */
   async usageStatus(fresh: boolean | "report" = false): Promise<UsageStatus> {
     const tier = await this.tier();
     const now = Date.now();
@@ -1958,11 +2021,10 @@ export class CompanyApps {
     // companies send many)
     const maxAge = fresh === true ? -1 : fresh === "report" ? 1000 : USAGE_STATUS_MS;
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
+    this.usage.expireHolds(now);
     this.usage.markupFrom = usageMarkupStart(this.o.env);
     this.seedStorage(now);
-    await this.refreshReconciled(fresh === true);
-    await this.refreshPlanIncluded(tier);
-    await this.refreshAllowanceMode();
+    await Promise.all([this.refreshReconciled(fresh === true), this.refreshPlanIncluded(tier), this.refreshAllowanceMode()]);
     const raise = this.raiseAllowed(tier);
     const enforce = cloudEnforced(this.o.env);
     const month = monthOf(now);
@@ -1978,11 +2040,23 @@ export class CompanyApps {
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
       status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
-      if (this.wallet.wants(status) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      if (this.wallet.wants(status, now) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
     }
-    if (walletOn) this.wallet.noteIncluded(month, status.included);
-    // Storage that the budget can't pay to the month's end doesn't grow
-    await this.guardStorage(tier, status, now, raise);
+    const unsure = this.unsureBudget(tier, status, now);
+    const ceiling = unsure && this.pastUndecided(tier, status, now);
+    if (ceiling) {
+      status = { ...status, warn: false, reached: true, stop: "unchecked", ...(this.accountUnknown(tier) ? { unsure: true as const } : {}) };
+    } else if (unsure) {
+      const s = this.usage.stopState();
+      const reached = s.reached && s.month === month;
+      status = { ...status, warn: false, reached, stop: reached ? (status.stop ?? "included") : null, unsure: true };
+    } else {
+      if (this.usage.storageValue("undecided")) this.usage.setStorageValue("undecided", "");
+      if ((status.stop === "empty" && this.wallet.broken()) || (status.stop && status.stop !== "cap" && this.allowanceBroken)) status = { ...status, stop: "unchecked" };
+      if (walletOn) this.wallet.noteIncluded(month, status.included);
+      // Storage that the budget can't pay to the month's end doesn't grow
+      await this.guardStorage(tier, status, now, raise);
+    }
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -1992,12 +2066,105 @@ export class CompanyApps {
       // stop once per reason: the included amount, wallet paused, empty,
       // cap)
       if (this.usage.noteReached(status.month, status.reached)) this.stopObjects(true);
+      if (status.stop === "unchecked" && this.usage.claimAlert(status.month, "unchecked:admins")) this.o.onUnchecked?.(status, ceiling);
       if (status.warn && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
-      if (status.reached && this.usage.claimAlert(status.month, status.stop === "included" || !status.stop ? "reached" : `reached:${status.stop}`)) this.o.onBudget?.("reached", status);
+      if (status.reached && !unsure && this.usage.claimAlert(status.month, status.stop === "included" || !status.stop ? "reached" : `reached:${status.stop}`)) this.o.onBudget?.("reached", status);
     } catch (e) {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
     }
     return status;
+  }
+
+  /** The owner's account was never read: not what it includes, nor
+   *  whether it is paid. */
+  private accountUnknown(tier: Tier): boolean {
+    return this.paidCache?.known === false || (tier === "paid" && !!this.o.planIncluded && !this.planFact.known) || (!!this.o.allowanceMode && !this.modeFact.known);
+  }
+
+  /** Whether the budget can't be decided now: the owner's account was never
+   *  read, or D1 had trouble when the allowance or the wallet was asked for
+   *  more. What is used meanwhile counts: the first draw that works covers
+   *  it. */
+  private unsureBudget(tier: Tier, st: UsageStatus, now: number): boolean {
+    if (this.accountUnknown(tier)) return true;
+    if (!st.reached) return false;
+    const allowanceFailed = this.usage.allowanceMode && now - this.allowanceFailedAt < WALLET.retryMs;
+    const reconcileUnknown = st.stop === "paused" && this.reconciled.failed && !this.reconciled.at;
+    return allowanceFailed || reconcileUnknown || (!!st.wallet?.allowed && !st.wallet.frozen && !st.wallet.empty && this.wallet.unsure(now));
+  }
+
+  /** Undecided over its budget for too long (WALLET.undecidedMs), or too far
+   *  over it (undecidedUsd; not while the budget itself may be a wrong
+   *  default). Counted from the first time, also across restarts, until
+   *  something is decided. Apps that were stopped already stay so. */
+  private pastUndecided(tier: Tier, st: UsageStatus, now: number): boolean {
+    const [month, at] = this.usage.storageValue("undecided").split("|");
+    let since = month === st.month ? Number(at) : 0;
+    if (!since) {
+      const s = this.usage.stopState();
+      if (!st.reached || (s.reached && s.month === st.month)) return false;
+      since = now;
+      this.usage.setStorageValue("undecided", `${st.month}|${now}`);
+    }
+    return st.reached && (now - since >= WALLET.undecidedMs || (!this.accountUnknown(tier) && st.cost - st.cap >= WALLET.undecidedUsd));
+  }
+
+  /** The mark-up on what calls running now may still cost, at most. */
+  private heldCost(st: UsageStatus, extra: number): number {
+    const pending = this.usage.heldUsd() + extra;
+    const marked = st.wallet && monthMarkedUp(st.month, this.usage.markupFrom);
+    return pending + (marked ? (Math.min(pending, Math.max(0, st.cost + pending - st.included)) * USAGE_MARKUP_BPS) / 10_000 : 0);
+  }
+
+  /** An app's AI call (app-ai.ts) before it runs: the most it can cost is
+   *  held in the monthly budget next to every other call running now, or
+   *  why not. Checked and held in one synchronous step, so calls at once
+   *  can't pass the budget together. The app must be there, on, and ask
+   *  for "ai": its key is worth nothing after a move, a handover or a turn
+   *  off. */
+  async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
+    if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
+    const most = neurons * USAGE_PRICES.ai_neurons;
+    const refused = (): string | null => {
+      const a = validAppName(name) ? this.app(name) : undefined;
+      const v = a && !a.disabled_at ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
+      return !v ? "AI isn't available: this app is turned off or no longer here." : !this.usesOf(v).ai ? 'AI isn\'t on for this app: add "ai": true to its openpolsia.json and deploy.' : null;
+    };
+    this.usage.expireHolds();
+    await this.usageStatus();
+    for (let tries = 0; ; tries++) {
+      const tier = await this.tier();
+      const now = Date.now();
+      const month = monthOf(now);
+      const raise = this.raiseAllowed(tier);
+      // Synchronous from here to the hold
+      const no = refused();
+      if (no) return no;
+      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null);
+      const cost = st.cost + this.heldCost(st, most);
+      if (cost <= st.cap) {
+        this.usage.addHold(id, name, neurons, now);
+        return null;
+      }
+      // Not yet: more of the account's allowance, then of its wallet
+      const asked = { ...st, cost };
+      const more = tries < 3 && ((this.usage.allowanceMode && (await this.drawAllowanceFor(asked, month, now))) || (!!st.wallet?.drawable && raise && (await this.wallet.draw(asked, now))));
+      if (!more) {
+        if (this.unsureBudget(tier, { ...st, cost: st.cap, reached: true }, now)) return "The company's monthly budget couldn't be checked just now: try again in a minute.";
+        const left = Math.max(0, st.cap - st.cost - this.heldCost(st, 0));
+        return `The company's monthly budget can't cover this call: it could cost up to $${most.toFixed(most < 0.01 ? 4 : 2)}, and $${left.toFixed(left < 0.01 ? 4 : 2)} is left${this.usage.heldUsd() > 0 ? " next to the calls running now" : ""}. Send less or a lower max_tokens, or the founder tops up the wallet or raises its cap on the billing page.`;
+      }
+    }
+  }
+
+  /** That call is over: what it used (0: it didn't run) takes the hold's
+   *  place. Told twice, it counts once. */
+  async aiSettle(id: string, neurons: number): Promise<void> {
+    if (!this.usage.settleHold(id, Number.isFinite(neurons) ? neurons : 0)) return;
+    if (neurons > 0) {
+      await this.usageStatus("report");
+      this.mirrorLater();
+    }
   }
 
   /** The monthly budget is set from the admin API only (CompanyDO
@@ -2041,7 +2208,7 @@ export class CompanyApps {
   /** When the last successful reconciliation finished, from D1 (the run
    *  record: so a company the run never had to tell keeps a raised budget),
    *  read at most every RECONCILED_CHECK_MS. */
-  private reconciled: { at: number; checked: number } = { at: 0, checked: 0 };
+  private reconciled: { at: number; checked: number; failed?: boolean } = { at: 0, checked: 0 };
   private async refreshReconciled(force = false) {
     if (this.o.env.RECONCILE_OK !== "true") return;
     if (!force && Date.now() - this.reconciled.checked < RECONCILED_CHECK_MS) return;
@@ -2049,7 +2216,7 @@ export class CompanyApps {
     if (at === null) {
       // D1 couldn't be asked: keep what was known (also across a restart:
       // usage_setting), ask again in a minute
-      this.reconciled = { at: this.reconciled.at || this.usage.seenReconciled(), checked: Date.now() - RECONCILED_CHECK_MS + RECONCILED_RETRY_MS };
+      this.reconciled = { at: this.reconciled.at || this.usage.seenReconciled(), checked: Date.now() - RECONCILED_CHECK_MS + RECONCILED_RETRY_MS, failed: true };
       return;
     }
     if (at !== this.usage.seenReconciled()) this.usage.noteSeenReconciled(at);
@@ -2333,8 +2500,8 @@ export class CompanyApps {
   async mirrorUsageNow(force = false): Promise<void> {
     const db = this.o.env.DB as D1Database | undefined;
     if (!db || typeof (db as any).batch !== "function") return;
-    if (!force && Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
-    this.mirroredAt = Date.now();
+    if (!force && !this.mirrorDue()) return;
+    this.noteMirrored(Date.now());
     try {
       const tier = await this.tier();
       // The company's own database (documents, trash, email, versions,
@@ -2342,6 +2509,11 @@ export class CompanyApps {
       this.noteCompanyStorage();
       const st = await this.usageStatus(true);
       const now = Date.now();
+      // Not decided (D1 failed): nothing of it goes to D1, again in a minute
+      if (st.unsure) {
+        this.noteMirrored(now - USAGE_MIRROR_MS + 60_000);
+        return;
+      }
       await mirrorUsage(db, await this.o.companyId(), this.usage, tier, now, this.raiseAllowed(tier), {
         counted_usd: st.cost,
         // Our 10% above the included amount (builder-share.ts reads it)
@@ -2355,11 +2527,24 @@ export class CompanyApps {
       await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), st.included);
     } catch (e) {
       console.error("apps: usage not mirrored", String(e).slice(0, 200));
+      this.noteMirrored(Date.now() - USAGE_MIRROR_MS + 60_000);
     }
   }
 
+  /** Kept in the DO's storage too: it is often evicted between two visits,
+   *  and each new instance mirrored again. */
+  private noteMirrored(at: number) {
+    this.mirroredAt = at;
+    this.usage.setStorageValue("mirrored_at", String(at));
+  }
+
+  private mirrorDue(): boolean {
+    this.mirroredAt ||= Number(this.usage.storageValue("mirrored_at")) || 0;
+    return Date.now() - this.mirroredAt >= USAGE_MIRROR_MS;
+  }
+
   private mirrorLater(force = false) {
-    if (!force && Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
+    if (!force && !this.mirrorDue()) return;
     const p = this.mirrorUsageNow(force);
     try {
       this.o.state.waitUntil?.(p);
@@ -2582,28 +2767,89 @@ export class CompanyApps {
   }
 
   /** Keep log lines of one app environment (masked), and hand them to
-   *  `capture` too. Written in batches (flushLogs). Never throws. */
-  private async recordLogs(app: string, env: AppEnv, lines: CapturedLog[], capture?: CapturedLog[]) {
-    if (!lines.length) return;
+   *  `capture` too. Written now, or with the rest (writeHeld; `later`: the
+   *  caller does that). Says whether one was a stop the log has already
+   *  (stopSaid). Never throws. */
+  private async recordLogs(app: string, env: AppEnv, lines: CapturedLog[], capture?: CapturedLog[], later = false): Promise<boolean> {
+    let said = false;
+    if (!lines.length) return said;
     try {
       const mask = await this.logMask();
       for (const l of lines) {
+        const stop = STOPPED_LINE.exec(l.text);
+        const again = !!stop && this.stopSaid(`${app}:${env}:${stop[1]}`, l.at);
+        said ||= again;
         const line: AppLogLine = { app, env, at: l.at, level: l.level, text: mask(l.text), status: l.status ?? null };
-        this.logBuffer.add(line);
+        if (!again) this.logBuffer.add(line);
         capture?.push({ at: line.at, level: line.level, text: line.text, status: line.status });
       }
-      if (this.logBuffer.size >= APP_LOG_LIMITS.flushLines) this.flushLogs();
-      else if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLogs(), APP_LOG_LIMITS.flushMs);
+      if (!later) this.writeSoon(this.pace.wait());
     } catch (e) {
       console.error("apps: log lines not kept", String(e).slice(0, 200));
     }
+    return said;
   }
 
-  /** Write the buffered log lines (timer, full buffer, alarm, before
-   *  reading). Never throws: a failed write loses those lines. */
+  /** A run stopped at a limit is told twice: by the visit that failed and
+   *  by its trace (app-tail.ts), in either order. One line per app
+   *  environment and limit in STOP_LINE_GAP_MS; each visit keeps its request line. */
+  private stopLines = new Map<string, number>();
+  private stopSaid(key: string, at: number): boolean {
+    if (Math.abs(at - (this.stopLines.get(key) ?? -Infinity)) < STOP_LINE_GAP_MS) return true;
+    this.stopLines.set(key, at);
+    return false;
+  }
+
+  /** What waits is written now, or (`wait`, WritePace) within WINDOW_MS:
+   *  usage sooner once it is worth HELD_USD, lines once there are many. */
+  private writeSoon(wait: boolean) {
+    if (!wait || this.usage.heldCost >= HELD_USD) return this.writeHeld();
+    if (this.logBuffer.size >= APP_LOG_LIMITS.flushLines) this.flushLogs();
+    this.armHeld();
+  }
+  /** The timer for what waits. None when nothing does: it keeps this
+   *  object awake (billed). */
+  private armHeld() {
+    if (this.deleted) return;
+    if (!this.heldTimer && (this.logBuffer.size || this.heldRequests || this.usage.waits)) this.heldTimer = setTimeout(() => this.writeHeld(), WINDOW_MS);
+  }
+
+  /** Write all that waits (its timer, the alarm). Never throws: counts and
+   *  usage whose write failed still wait, for the next try. */
+  writeHeld() {
+    if (this.heldTimer) clearTimeout(this.heldTimer);
+    this.heldTimer = null;
+    if (this.deleted) return this.dropWaiting();
+    this.flushLogs();
+    try {
+      this.usage.writeHeld();
+    } catch (e) {
+      console.error("apps: usage not written", String(e).slice(0, 200));
+    }
+    try {
+      this.writeRequests();
+    } catch (e) {
+      console.error("apps: visits not written", String(e).slice(0, 200));
+    }
+    this.armHeld();
+  }
+  private dropWaiting() {
+    this.logBuffer = new AppLogBuffer();
+    this.heldRequests = 0;
+    this.usage.dropHeld();
+  }
+  private writeRequests() {
+    if (this.heldRequests) addDailyCount(this.sql, "app_request", this.heldRequests);
+    this.heldRequests = 0;
+  }
+  /** Today's visits (the daily limit), with the ones not written yet. */
+  private requestsToday(): number {
+    return dailyCount(this.sql, "app_request") + this.heldRequests;
+  }
+
+  /** Write the buffered log lines (writeHeld, before reading). Never
+   *  throws: a failed write loses those lines. */
   flushLogs() {
-    if (this.logTimer) clearTimeout(this.logTimer);
-    this.logTimer = null;
     try {
       this.logBuffer.flush(this.sql, Date.now(), (app) => !!this.app(app));
     } catch (e) {
@@ -2637,6 +2883,8 @@ export class CompanyApps {
       meet_minutes: `${meetPriceText("meet_minutes")} per minute per person`,
       meet_recording_minutes: `${meetPriceText("meet_recording_minutes")} per recorded minute`,
       meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per recorded minute per person`,
+      meet_transcribed_minutes: `${meetPriceText("meet_transcribed_minutes")} per recorded minute`,
+      meet_transcribed_other_minutes: `${meetPriceText("meet_transcribed_other_minutes")} per recorded minute`,
       meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
     };
     // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms
@@ -2661,15 +2909,15 @@ export class CompanyApps {
       uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
       ...(s.cloudCost !== null ? { costByCloudflare: usd(s.cloudCost), costByOpenPolsia: usd(s.ourCost), cloudflareThrough: s.cloudThrough } : {}),
       note:
-        "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
+        "Cloudflare's list prices for what OpenPolsia counted. CPU of app code is Cloudflare's own measure; Durable Objects (class App too) are billed for the time they are busy instead. " +
         "Storage (apps' databases, the company's documents and data, files) is billed per MB and day it is held" +
         (tier === "paid" ? "; there is no fixed storage limit with a card, only the budget. " : ". ") +
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
-        "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
+        `Once a day OpenPolsia compares its count of the apps' Durable Objects with Cloudflare's own numbers for the complete days; ${cloudEnforced(this.o.env) ? "the cost is the higher of the two" : "the cost stays OpenPolsia's count"}. ` +
         (s.wallet
-          ? `The plan includes ${usd(s.included)} a month; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
+          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all of the founder's companies together` : `${usd(s.included)} a month is included`}; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
-          : `The budget is ${usd(s.cap)} a month, the plan's: neither the founder nor you can change it.`).trim(),
+          : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (wallet).`).trim(),
     };
   }
 
@@ -2820,18 +3068,50 @@ export class CompanyApps {
     return appAddress(name, slug, env, token, this.ownCache?.value, this.sitesDomain());
   }
 
-  private allowanceModeAt = 0;
-  /** Pricing v3 without a subscription (allowanceMode), read at most every 5 minutes. */
-  private async refreshAllowanceMode(): Promise<void> {
-    if (!this.o.allowanceMode || Date.now() - this.allowanceModeAt < 5 * 60_000) return;
-    this.allowanceModeAt = Date.now();
+  private modeFact: AccountFact = { at: 0, known: false, busy: null };
+  /** Pricing v3 without a subscription (allowanceMode). */
+  private refreshAllowanceMode(): Promise<void> {
+    const read = this.o.allowanceMode;
+    if (!read) return Promise.resolve();
+    return this.refreshFact(this.modeFact, "allowance", async () => ((await read()) ? "1" : "0"), (v) => (this.usage.allowanceMode = v === "1"));
+  }
+
+  /** One fact about the owner's account, read from D1 at most every
+   *  ACCOUNT_CHECK_MS. Callers at once wait for the same read (none goes on
+   *  with a default meanwhile); a failed read keeps what was last known,
+   *  also from before a restart (usage_setting), and is tried again after
+   *  ACCOUNT_RETRY_MS. `known` stays false until there is an answer. */
+  private async refreshFact(f: AccountFact, key: string, read: () => Promise<string>, set: (v: string) => void): Promise<void> {
+    if (f.busy) return f.busy;
+    if (Date.now() - f.at < ACCOUNT_CHECK_MS) return;
+    f.busy = (async () => {
+      try {
+        const v = await read();
+        set(v);
+        this.usage.noteKnown(key, v);
+        f.known = true;
+        f.at = Date.now();
+      } catch (e) {
+        console.error(`apps: ${key} not read`, String(e).slice(0, 200));
+        const was = f.known ? "" : this.usage.knownValue(key);
+        if (was) {
+          set(was);
+          f.known = true;
+        }
+        f.at = Date.now() - ACCOUNT_CHECK_MS + ACCOUNT_RETRY_MS;
+      }
+    })();
     try {
-      this.usage.allowanceMode = await this.o.allowanceMode();
-    } catch (e) {
-      console.error("apps: allowance mode not read", String(e).slice(0, 200));
+      await f.busy;
+    } finally {
+      f.busy = null;
     }
   }
 
+  /** When D1 last had trouble with such a draw; and whether the last one
+   *  failed for another reason (no money granted, not undecided) */
+  private allowanceFailedAt = 0;
+  private allowanceBroken = false;
   /** Draw from the account's allowance (wallet.ts drawAllowance) when this
    *  month's cost nears what the company drew: true when it drew. Once the
    *  allowance is used up, no more tries this month. */
@@ -2842,6 +3122,7 @@ export class CompanyApps {
     try {
       const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - st.included) * 1e6) + ALLOWANCE.chunk);
       const drew = await drawAllowance(db, await this.o.companyId(), month, want, now);
+      this.allowanceBroken = false;
       if (drew > 0) {
         this.usage.addAllowance(month, drew / 1e6);
         return true;
@@ -2849,42 +3130,58 @@ export class CompanyApps {
       this.usage.noteAllowanceEmpty(month);
     } catch (e) {
       console.error("apps: allowance not drawn", String(e).slice(0, 200));
+      if (isDbTrouble(e)) this.allowanceFailedAt = now;
+      else this.allowanceBroken = true;
     }
     return false;
   }
 
-  private planIncludedAt = 0;
+  private planFact: AccountFact = { at: 0, known: false, busy: null };
   /** A paid company's included usage by its plan's price (usage.ts
    *  includedForPrice: $50 while still on the old price), read with the
-   *  budget at most every 5 minutes (not with the tier: requests that only
-   *  need the tier never wait on it). */
-  private async refreshPlanIncluded(tier: Tier): Promise<void> {
-    if (tier !== "paid" || !this.o.planIncluded || Date.now() - this.planIncludedAt < 5 * 60_000) return;
-    this.planIncludedAt = Date.now();
-    try {
-      this.usage.paidIncluded = await this.o.planIncluded();
-    } catch (e) {
-      console.error("apps: plan's included usage not read", String(e).slice(0, 200));
-    }
+   *  budget (not with the tier: requests that only need the tier never wait
+   *  on it). */
+  private refreshPlanIncluded(tier: Tier): Promise<void> {
+    const read = this.o.planIncluded;
+    if (tier !== "paid" || !read) return Promise.resolve();
+    return this.refreshFact(this.planFact, "included", async () => String(await read()), (v) => (this.usage.paidIncluded = Number(v)));
   }
 
-  /** Trial or paid (isTrialOrPaid), cached for 5 minutes. */
+  private paidRead: Promise<void> | null = null;
+  /** Trial or paid (isTrialOrPaid), cached for 5 minutes. A read that
+   *  failed isn't a no: the last answer stays (also the one from before a
+   *  restart), and it is asked again soon. Without any answer yet: free, so
+   *  nothing runs for an account that may not have paid, but the budget
+   *  decides nothing on it (unsureBudget). */
   async tier(): Promise<Tier> {
-    if (!this.paidCache || Date.now() - this.paidCache.at > 5 * 60_000) {
-      let value = false;
-      try {
-        value = await this.o.isPaid();
-      } catch (e) {
-        console.error("apps: subscription check failed", String(e).slice(0, 200));
-      }
-      const was = this.paidCache?.value;
-      this.paidCache = { value, at: Date.now() };
+    if (!this.paidCache || Date.now() - this.paidCache.at > ACCOUNT_CHECK_MS) {
+      this.paidRead ??= this.readPaid().finally(() => (this.paidRead = null));
+      await this.paidRead;
+    }
+    return this.paidCache?.value ? "paid" : "free";
+  }
+
+  private async readPaid(): Promise<void> {
+    const was = this.paidCache?.value;
+    try {
+      const value = await this.o.isPaid();
+      this.paidCache = { value, at: Date.now(), known: true };
+      this.usage.noteKnown("tier", value ? "paid" : "free");
       // Seen on a trial or subscription: crons paused for the plan resume
       // (app-crons.ts), and the DO schedules them again
       // (also on a new instance: a pause from before it ends here, once)
       if (value && was !== true && this.resumeCrons()) this.o.onCronsChanged?.();
+    } catch (e) {
+      console.error("apps: subscription check failed", String(e).slice(0, 200));
+      const kept = this.paidCache && this.paidCache.known !== false ? (was ? "paid" : "free") : this.usage.knownValue("tier") || this.paidThisMonth();
+      this.paidCache = { value: kept === "paid", at: Date.now() - ACCOUNT_CHECK_MS + ACCOUNT_RETRY_MS, known: kept !== "" };
     }
-    return this.paidCache.value ? "paid" : "free";
+  }
+
+  /** Before "tier" was kept here: only a paid company's budget notes an
+   *  included amount (wallet.noteIncluded), so one for this month means paid. */
+  private paidThisMonth(): "paid" | "" {
+    return this.usage.walletValue(`included:${monthOf(Date.now())}`) !== "" ? "paid" : "";
   }
 
   /** Founder-only cards still waiting about this app (a restore point, a
@@ -2983,7 +3280,7 @@ export class CompanyApps {
     }
   }
 
-  async deploy(input: { name: string; folder?: string; goLive?: boolean }, slug: string): Promise<Record<string, unknown>> {
+  async deploy(input: { name: string; folder?: string; goLive?: boolean; /** No code (Jan's build, mcp-oauth.ts): it could read the company's secrets */ filesOnly?: boolean }, slug: string): Promise<Record<string, unknown>> {
     const name = String(input.name || "").trim();
     if (!validAppName(name)) {
       return { error: "Invalid name: use 2-30 lowercase letters, digits and single hyphens (no '--', not starting or ending with '-'), e.g. \"booking\"." };
@@ -3099,6 +3396,7 @@ export class CompanyApps {
     if ("error" in cfg) return { error: `${prefix}${cfg.error}` };
     const config = cfg.config;
     const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") || config.assets || config.redirect ? "static" : null;
+    if (kind === "worker" && input.filesOnly) return { error: `Not with this connection: ${prefix} has code (${entry}), and it deploys files only. Use index.html; a form that posts to /signup saves sign-ups.` };
     if (kind === "worker" && config.redirect) return { error: `${prefix}${settingsName} has "redirect", which sends every request elsewhere: an app with code never runs it. Remove "redirect", or the code (a redirect needs only ${settingsName}).` };
     if (!kind) {
       return {
@@ -3116,6 +3414,7 @@ export class CompanyApps {
       delete config.d1;
       delete config.r2;
       delete config.crons;
+      delete config.cpuMs;
       if (config.assets) {
         delete config.assets.binding;
         delete config.assets.first;
@@ -3275,6 +3574,10 @@ export class CompanyApps {
       if (callsJurisdiction(serverCode)) {
         configNotes.push(`The code calls jurisdiction() on Durable Objects: OpenPolsia can't keep data in one region yet, so a call that asks for one (like jurisdiction("eu")) throws. Tell the founder; remove the call only if they accept storage without that guarantee.`);
       }
+      // The other way to call purge on Cloudflare; a sandbox's can't be set
+      if (config.cache && files.some((f) => /import\s*\{[^}]*\bcache\b[^}]*\}\s*from\s*["']cloudflare:workers["']/.test(f.content))) {
+        configNotes.push(`The code imports cache from "cloudflare:workers", which doesn't work here: use ctx.cache.purge() instead.`);
+      }
       // The company's live crons with this app's (Cloudflare: 1,000 per
       // account): this app's own live ones are replaced on promote
       if (appCrons.length) {
@@ -3305,6 +3608,7 @@ export class CompanyApps {
     const current = existing ? this.version(existing.preview_version) : undefined;
     const token = existing?.preview_token || newPreviewToken();
     const previewUrl = this.address(name, slug, "preview", token);
+    if (kind === "worker" && appUses.ai) config.aiKeys = true;
     const configJson = Object.keys(config).length ? JSON.stringify(config) : null;
     // (a preview on an older runtime is deployed again: deploys get the current one)
     if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson && this.runtimeOf(current).id === this.runtimes.current) {
@@ -3391,12 +3695,14 @@ export class CompanyApps {
             }
           };
     }
+    const deployedVersion = this.version(id);
+    await this.knowPays(deployedVersion);
     const out: Record<string, unknown> = {
       name,
       kind,
       database: hasAppClass,
       ...(built ? { build: buildNote(entry!, built) } : {}),
-      ...configNote(config, configNotes),
+      ...configNote(config, configNotes, !!deployedVersion && !!this.cpuOf(deployedVersion).cpuWaits),
       ...scriptsNote(scripts),
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
@@ -3405,12 +3711,12 @@ export class CompanyApps {
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
       ...(appUses.ai
-        ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models, and Claude, GPT and Gemini for text (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        ? { ai: `env.AI.run(model, inputs): text (stream: true, tools), embeddings, speech-to-text and vision models, and Claude, GPT and Gemini (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
         : {}),
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
         : {}),
-      ...(appMeet ? { meet: meetDeployNote(appMeet) } : {}),
+      ...(appMeet ? { meet: meetDeployNote(appMeet, pricingV3BillingOn(this.o.env as { PRICING_V3_BILLING_FROM?: string })) } : {}),
       ...(appCrons.length
         ? { crons: appCrons.map((c) => ({ name: c.name, schedule: c.cron || c.schedule })), cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),
@@ -3465,13 +3771,14 @@ export class CompanyApps {
 
   /** Put the current preview live, right away (the AI decides; it asks the
    *  founder first for big changes). */
-  promote(name: string, slug: string): Record<string, unknown> {
+  promote(name: string, slug: string, seen?: string): Record<string, unknown> {
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
     if (a.disabled_at) return { error: `${offLine(a)}, so it can't go live.` };
     const v = this.version(a.preview_version);
     if (!v) return { error: "This app has no preview. Deploy it first with deployApp." };
+    if (seen !== undefined && v.id !== seen) return { error: "The preview changed since you opened it. Look at it again." };
     const liveUrl = this.address(name, slug, "production");
     const live = this.version(a.production_version);
     if (live && (live.source_version || live.id) === v.id) return { live: true, alreadyLive: true, liveUrl };
@@ -3921,7 +4228,6 @@ export class CompanyApps {
     // Its logs go too (buffered lines first, so none are written afterwards)
     this.flushLogs();
     clearAppLogs(this.sql, name);
-    this.logBuffer.reset();
   }
 
   /** The facet key for a new app: its own name (stored as NULL), unless an
@@ -4000,6 +4306,10 @@ export class CompanyApps {
     }
   }
 
+  /** The company was deleted (destroyAll) while this instance lives on: a
+   *  report it was still handling is dropped, its tables are gone. */
+  private deleted = false;
+
   /** Company deleted: drop every app database and all app data. */
   destroyAll() {
     this.recordsChanged();
@@ -4008,10 +4318,10 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_file");
     this.sql.exec("DELETE FROM app_version");
     this.sql.exec("DELETE FROM app");
-    // Lines still in memory are dropped, not written
-    if (this.logTimer) clearTimeout(this.logTimer);
-    this.logTimer = null;
-    this.logBuffer = new AppLogBuffer();
+    // What still waits in memory is dropped, not written
+    if (this.heldTimer) clearTimeout(this.heldTimer);
+    this.heldTimer = null;
+    this.dropWaiting();
     clearAppLogs(this.sql);
     this.sql.exec("DELETE FROM app_script_run");
     this.sql.exec("DELETE FROM app_cron");
@@ -4025,6 +4335,8 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_db_move");
     this.mail.destroy();
     this.newsletter.destroy();
+    // Last: if anything above throws, the company lives on and still counts
+    this.deleted = true;
   }
 
   // ----- Serving (app-serve.ts) -----
@@ -4291,8 +4603,51 @@ export class CompanyApps {
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
+    // Its CPU limit, when it isn't the default (cpuOf)
+    const cpuMs = this.cpuOf(v).cpuMs;
+    const cpuTag = cpuMs ? `:cpu${cpuMs}` : "";
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${cpuTag}${script ? `:script:${script.hash}` : ""}`;
+  }
+
+  /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
+   *  (before a restart too: usage.ts known values), and when it asks again */
+  private paysFact: { pays: boolean; until: number } | null = null;
+  private paysRead: Promise<void> | null = null;
+  private pays(): boolean {
+    return this.paysFact ? this.paysFact.pays : this.usage.knownValue("pays") === "1";
+  }
+  /** Before anything that names a sandbox or its limits (cpuOf): read only
+   *  for a version that asks for more CPU than the default, at most once a
+   *  minute. A read that failed or is slow isn't a no: the last answer stays
+   *  (another limit is another sandbox, and a running class App would lose
+   *  its WebSockets), asked again after ACCOUNT_RETRY_MS. Never read yet:
+   *  not paid. */
+  private async knowPays(v: VersionRow | undefined): Promise<void> {
+    if (!v || !((this.configOf(v)?.cpuMs || 0) > APP_LIMITS.cpuMs)) return;
+    if (this.paysFact && Date.now() < this.paysFact.until) return;
+    await (this.paysRead ??= this.readPays().finally(() => (this.paysRead = null)));
+  }
+  private async readPays(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ACCOUNT_SECRETS_READ_MS)));
+    const read = this.o.companyId().then((id) => knownPaidCompany(this.o.env.DB, id));
+    const now = await Promise.race([read, late]).catch(() => null);
+    clearTimeout(timer);
+    const was = this.pays();
+    this.paysFact = { pays: now ?? was, until: Date.now() + (now === null ? ACCOUNT_RETRY_MS : PAID_TTL_MS) };
+    if (now === null) return;
+    this.usage.noteKnown("pays", now ? "1" : "0");
+    if (now !== was) this.recordsChanged();
+  }
+
+  /** The CPU limit a version runs with (limits.cpu_ms of its wrangler
+   *  config): more than the default only for a company that has paid, like
+   *  other limits paying lifts. */
+  private cpuOf(v: VersionRow): SandboxCpu {
+    const asked = this.configOf(v)?.cpuMs;
+    if (!asked || asked <= APP_LIMITS.cpuMs) return {};
+    return this.pays() ? { cpuMs: asked } : { cpuWaits: true };
   }
 
   private shapes = new Map<string, string>();
@@ -4347,11 +4702,13 @@ export class CompanyApps {
     if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
       modules[RUNTIME_MODULE] = { js: runtime.runtimeModuleSource(servableFiles(files)) };
     }
+    // Cloudflare's Cache API (the runtime has it from r31)
+    if (runtime.cachesModuleSource) modules[CACHES_MODULE] = { js: runtime.cachesModuleSource() };
     // Every worker app runs behind a wrapper (log capture for all; for its
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[tier];
-    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues }) };
+    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues, caches: !!runtime.cachesModuleSource, cache: !!config?.cache }) };
     if (script) modules[script.path] = { js: script.source };
     // The assets binding (env.ASSETS or its own name; app-assets.ts)
     const assets = config?.assets?.binding
@@ -4393,9 +4750,14 @@ export class CompanyApps {
     const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, await this.phoneKey()) : {};
     // vars (app-config.ts) first: a secret or a key of the same name wins
     // (deployApp refuses such a clash)
+    const config = this.configOf(v);
+    const vars = config?.vars || {};
+    // AI in the libraries' own formats: the placeholder only AppGateway
+    // takes (app-ai-api.ts), unless the app names its own
+    const aiEnv = uses.ai && config?.aiKeys ? aiKeyEnv([...Object.keys(vars), ...this.secretsOf(v)]) : {};
     return {
       ...code,
-      env: { ...(this.configOf(v)?.vars || {}), ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
+      env: { ...aiEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
       ...(uses.ai || uses.browser || uses.meet ? { uses } : {})
     };
   }
@@ -4431,15 +4793,22 @@ export class CompanyApps {
    *  each request it serves itself. */
   async record(name: string, env: AppEnv): Promise<AppRecord> {
     // The phone key and the owner's account secrets the sandbox id names
-    // (read from D1 at most once a minute)
-    await this.phoneKey().catch(() => null);
-    await this.accountSecrets().catch(() => null);
+    // (read from D1 at most once a minute), the plan and the budget: asked
+    // at once, not one after another. This object can be an ocean away from
+    // D1, and a visitor may be waiting
+    const asks = validAppName(name) ? this.app(name) : undefined;
+    const [tier] = await Promise.all([
+      this.tier(),
+      this.phoneKey().catch(() => null),
+      this.accountSecrets().catch(() => null),
+      asks && this.knowPays(this.version(env === "preview" ? asks.preview_version : asks.production_version)),
+      this.usageStatus().catch(() => null), // (kept: read again below)
+    ]);
     if (!this.runtimesSettled) await this.settleRuntimes().catch((e) => console.error("apps: runtimes not settled", String(e).slice(0, 200)));
-    const tier = await this.tier();
     const companyId = await this.o.companyId();
     let used = 0;
     try {
-      used = dailyCount(this.sql, "app_request");
+      used = this.requestsToday();
     } catch {
       // No counts table (it comes with the company DO): nothing counted
     }
@@ -4461,6 +4830,9 @@ export class CompanyApps {
     // Synchronous from here to the stamp: one consistent view of the app
     const a = validAppName(name) ? this.app(name) : undefined;
     const full = this.objectsFull(tier);
+    // Whether its code may run was never read (D1 failed): no "needs a card"
+    // page for a company that may well have one; the edge answers 503
+    if (a && this.paidCache?.known === false && this.version(env === "preview" ? a.preview_version : a.production_version)?.kind === "worker") throw new Error("the owner's account couldn't be read");
     const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}), ...(budget ? { budget } : {}) };
     let rec: Omit<AppRecord, "stamp">;
     if (!a) rec = { ...base, found: false, disabled: false, previewToken: null, version: null };
@@ -4486,8 +4858,11 @@ export class CompanyApps {
           files: meta.files,
           serverModules: meta.serverModules,
           ...(this.configOf(v)?.assets ? { assets: this.configOf(v)!.assets } : {}),
+          // cache.enabled: answered by the cache in front (app-front.ts)
+          ...(this.configOf(v)?.cache ? { cache: { gen: Number(env === "preview" ? a.cache_gen_preview : a.cache_gen_production) || 0, ...(this.configOf(v)!.cache!.crossVersion ? { crossVersion: true as const } : {}) } } : {}),
           ...(this.configOf(v)?.redirect ? { redirect: this.configOf(v)!.redirect } : {}),
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
+          ...(runs ? this.cpuOf(v) : {}),
           ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes } } : {})
         };
       }
@@ -4518,6 +4893,19 @@ export class CompanyApps {
   async edgeRecord(name: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }> {
     const rec = await this.record(name, env);
     return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp } : rec;
+  }
+
+  /** ctx.cache.purge() and invalidate() of an app with cache.enabled
+   *  (app-front.ts): its next visits use new keys, so all that is cached of
+   *  this app environment is gone, whatever tags or paths were named.
+   *  Cloudflare's own purge isn't used: it works on the entrypoint, which
+   *  every company's apps share, and allows 5 calls a minute for our whole
+   *  account. The edge sees it with its next record (about 2 seconds). */
+  purgeCache(name: string, env: AppEnv): void {
+    if (!validAppName(name) || !this.app(name)) return;
+    const col = env === "preview" ? "cache_gen_preview" : "cache_gen_production";
+    this.sql.exec(`UPDATE app SET ${col} = ${col} + 1 WHERE name = ?`, name);
+    this.recordsChanged();
   }
 
   /** A worker version's sandbox for the edge's Worker Loader, on a cold
@@ -4649,6 +5037,7 @@ export class CompanyApps {
     const companyId = await this.o.companyId();
     const tier = await this.tier();
     await this.accountSecrets().catch(() => null);
+    await this.knowPays(v);
     return {
       ...this.hostRef(a, env, companyId),
       cls,
@@ -4656,6 +5045,7 @@ export class CompanyApps {
       versionId: v.id,
       loaderId: this.sandboxId(companyId, a.name, env, v, tier, script),
       tier,
+      ...this.cpuOf(v),
       classes: this.metaOf(v).classes,
       mode: this.objectsFull(tier) ? "full" : ""
     };
@@ -4909,31 +5299,43 @@ export class CompanyApps {
    *  today's limit is used up now. */
   async edgeReport(r: EdgeReport): Promise<ReportAnswer> {
     const tier = await this.tier();
+    if (this.deleted) return { overLimit: false };
     // A report sent again (its sender didn't hear back) is counted once
-    if (this.usage.isSeen(r?.id)) {
+    if (this.usage.isSeen(r?.id) || this.usage.wasSent(r?.retryId)) {
       const st = await this.usageStatus();
-      return { overLimit: dailyCount(this.sql, "app_request") >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
+      return { overLimit: this.requestsToday() >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
     }
-    const metered = Array.isArray(r?.usage) ? r.usage.slice(0, 200) : [];
-    let extra = 0;
-    for (const u of metered) {
-      const app = typeof u?.app === "string" && validAppName(u.app) ? u.app : "";
-      const m = cleanAmounts(u?.m);
+    const wait = this.pace.wait();
+    const now = Date.now();
+    const metered = (Array.isArray(r?.usage) ? r.usage.slice(0, 200) : []).map((u) => {
       // Dated by when it happened (an AppHost may hold a little a moment)
-      const now = Date.now();
       const at = Number(u?.at);
-      this.usage.add(app, m, Number.isFinite(at) && at < now && at > now - 3600_000 ? at : now);
-      extra += usageCost(m).total;
-    }
-    // The files grew or shrank (files.ts, through usageBuffer.addFiles)
-    const filesDelta = Number(r?.files);
-    if (Number.isFinite(filesDelta) && filesDelta !== 0) this.noteFilesDelta(Math.max(-1e15, Math.min(1e15, filesDelta)));
+      return { app: typeof u?.app === "string" && validAppName(u.app) ? u.app : "", m: cleanAmounts(u?.m), when: Number.isFinite(at) && at < now && at > now - 3600_000 ? at : now };
+    });
+    const extra = metered.reduce((n, u) => n + usageCost(u.m).total, 0);
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
-    const n = k ? addDailyCount(this.sql, "app_request", k) : dailyCount(this.sql, "app_request");
-    // Its id is kept in the same synchronous step as its counts (written
-    // together): a resend after this is dropped, one before this counts
-    this.usage.markSeen(r?.id);
+    const filesDelta = Number(r?.files);
+    const grew = Number.isFinite(filesDelta) && filesDelta !== 0;
+    // Its id and its counts in one synchronous step: a report sent again
+    // after it is dropped, one that failed before it counts. With an id of
+    // its own (AppHosts: it comes until its sender heard of it) written now,
+    // or it throws; else in memory, where nothing can fail, and from there
+    // until a write worked (writeHeld)
+    if (r?.id) this.usage.addOnce(r.id, metered);
+    else {
+      this.usage.noteSent(r?.retryId);
+      for (const u of metered) this.usage.hold(u.app, u.m, u.when);
+    }
+    this.heldRequests += k;
+    // The files grew or shrank (files.ts, through usageBuffer.addFiles):
+    // their size is written at once, so its id too
+    if (grew) this.noteFilesDelta(Math.max(-1e15, Math.min(1e15, filesDelta)));
+    // Here, not after the rest of the report: that may throw
+    if (!wait || grew) this.writeHeld();
+    else this.armHeld();
+    const n = this.requestsToday();
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
+    const said = new Set<string>();
     for (const g of (Array.isArray(r?.logs) ? r.logs : []).slice(0, 100)) {
       const env = envOf(g?.env);
       if (!env || typeof g.app !== "string" || !validAppName(g.app) || !Array.isArray(g.lines)) continue;
@@ -4943,11 +5345,14 @@ export class CompanyApps {
         const status = Number(l.status);
         lines.push({ at: Number(l.at) || Date.now(), level: l.level, text: capLine(l.text), status: Number.isInteger(status) ? status : null });
       }
-      await this.recordLogs(g.app, env, lines);
+      if (await this.recordLogs(g.app, env, lines, undefined, true)) said.add(`${g.app}:${env}`);
     }
+    this.writeSoon(wait);
     for (const e of (Array.isArray(r?.errors) ? r.errors : []).slice(-5)) {
       const env = envOf(e?.env);
       if (!env || typeof e.app !== "string" || !this.app(e.app)) continue;
+      // A trace's stop, one line: the visit that failed said more (its stack)
+      if (said.has(`${e.app}:${env}`) && /^Stopped by the .*$/.test(String(e.message))) continue;
       // The app's own text: it may hold a secret from its env
       await this.recordError(e.app, env, (await this.masker())(String(e.message || "Error")).slice(0, 1000));
     }
@@ -4967,7 +5372,7 @@ export class CompanyApps {
     // ... or may need a new hold from the wallet (within WALLET.lowWater of the limit)
     const crosses =
       !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
-    const st = await this.usageStatus(crosses ? true : metered.length > 0 || (Number.isFinite(filesDelta) && filesDelta !== 0) ? "report" : false);
+    const st = await this.usageStatus(crosses ? true : metered.length > 0 || grew ? "report" : false);
     this.mirrorLater();
     return { overLimit: n >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
   }
@@ -4992,6 +5397,7 @@ export class CompanyApps {
     const gate = visitGate(rec, { url: new URL(rawUrl), method: request.method, via, token: request.headers.get("x-app-preview-token") });
     if ("response" in gate) return gate.response;
     const daily = APP_DAILY_REQUESTS[rec.tier];
+    this.writeRequests();
     if (gate.counted && Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily)) return tooManyVisits();
     const appRequest = visitorRequest(request, rawUrl);
     const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
@@ -5420,6 +5826,7 @@ export class CompanyApps {
     const companyId = await this.o.companyId();
     const tier = await this.tier();
     await this.accountSecrets().catch(() => null);
+    await this.knowPays(v);
     // Payments: its key is made on first use (stripe-apps.ts; a failure
     // leaves the key out and is tried again a minute later)
     const payments = this.stripeOf(v);
@@ -5429,18 +5836,25 @@ export class CompanyApps {
     if (target) res = await this.runOnHost(a, env, v, request, target, script);
     else {
       const id = this.sandboxId(companyId, name, env, v, tier, script);
+      const cpu = this.cpuOf(v);
       const worker = loader.get(id, async () => {
         const code = await this.sandboxCode(name, env, v, companyId, script);
         const classes = this.metaOf(v).classes;
-        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, classes } : undefined;
-        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script });
+        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, ...cpu, classes } : undefined;
+        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script, cpu });
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
         // of the script's transaction and couldn't be undone. (A secret
         // named FILES isn't passed either, as for apps.)
-        return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings);
+        return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }, cpu), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings, cpu);
       });
-      res = await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
+      const run = await runCpu(this.o.env, companyId, cpu);
+      res = await worker
+        .getEntrypoint(null, { limits: appLimits(run) })
+        .fetch(request)
+        .catch((e) => {
+          throw plainStop(e, run);
+        });
     }
     if (res.headers.get(SIGNUP_HEADER)) {
       this.invalidateSignups(name);
@@ -6541,6 +6955,7 @@ export class CompanyApps {
     await this.accountSecrets().catch(() => null);
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(a.name, env, payments);
+    await this.knowPays(v);
     if (v.has_app_class) return { host: await this.specFor(a, env, v, MAIN_CLASS, MAIN_OBJECT) };
     const loaderId = this.sandboxId(companyId, a.name, env, v, tier);
     const classes = this.metaOf(v).classes;
@@ -6549,7 +6964,8 @@ export class CompanyApps {
         versionId: v.id,
         loaderId,
         tier,
-        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, classes } } : {})
+        ...this.cpuOf(v),
+        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, ...this.cpuOf(v), classes } } : {})
       }
     };
   }
@@ -8315,8 +8731,9 @@ class CallTimeout extends Error {}
 // ---------- Tools for the AI operator ----------
 
 /** `who`: the run that uses the tools (the chat, or a task), recorded with
- *  app script runs. */
-export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined) {
+ *  app script runs. filesOnly: deployApp takes no code (Jan's build). seen:
+ *  promoteApp only puts this preview version live (start-build.ts putLive) */
+export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined, filesOnly?: boolean, seen?: string) {
   const changed = () => onDataChange?.("app");
   return {
     deployApp: tool({
@@ -8324,9 +8741,9 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<app>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (needs the founder's saved card with a monthly top-up or auto-recharge: without one, whoami autoCharge says how; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: always, its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
-        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) and limits.cpu_ms (CPU time per request: 1,000 ms by default, up to 5,000 for paying companies; memory stays 128 MB) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
-        "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
+        "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key of the founder's) and the openai, @anthropic-ai/sdk and ai-sdk libraries with streaming and tools (env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
         "The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
         "test with testApp (testAppWrite for forms and APIs), then promoteApp. goLive: true puts it live right away (for small fixes, or after the founder agreed).",
@@ -8336,7 +8753,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         goLive: z.boolean().optional().describe("Also put this version live at once (default false)")
       }),
       execute: async ({ app: name, folder, goLive }) => {
-        const out = await apps.deploy({ name, folder, goLive }, slug());
+        const out = await apps.deploy({ name, folder, goLive, filesOnly }, slug());
         if (!out.error) changed();
         return out;
       }
@@ -8382,7 +8799,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         if (shards) return { error: shards };
         // The owner's account secrets read now: promote checks the version's secrets
         await apps.accountSecrets();
-        const out = apps.promote(name, slug());
+        const out = apps.promote(name, slug(), seen);
         if (!out.error) changed();
         return out;
       }
@@ -8496,7 +8913,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     appUsage: tool({
       description:
         "What the company's apps cost on Cloudflare this month (calendar month, UTC) against the monthly budget: the total, the budget, each app, and each kind of use (visits, CPU, Durable Object requests and busy time, database rows read and written, storage, outgoing fetches, files) with its amount and price. " +
-        "At 100% no app code runs until the month ends (the budget is the plan's; nobody can raise it here): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
+        "At 100% no app code runs until the month ends (no tool raises the budget; the founder's wallet pays above the included amount): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
       inputSchema: z.object({}),
       execute: async () => apps.usageReport()
     }),
