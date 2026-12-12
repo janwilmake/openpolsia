@@ -334,7 +334,7 @@ export interface DoImportPort {
   remote(body: Record<string, unknown>): Promise<any>;
   /** One MOVE_IMPORT_OP phase on the object named `target` here: its JSON,
    *  with the database's size after it (null: not told) */
-  local(target: string, body: Record<string, unknown>): Promise<{ answer: any; bytes: number | null } | { error: string; kept?: boolean }>;
+  local(target: string, body: Record<string, unknown>): Promise<{ answer: any; bytes: number | null } | { error: string; kept?: boolean; written?: number }>;
   /** The object is in: its alarm set, its facet restarted */
   done(target: string, alarm: number | null): Promise<string | null>;
   /** Why the object here can't hold this many bytes (the company's total
@@ -350,7 +350,7 @@ export interface DoImportPort {
   /** The object here was never served before (no record of it): what its
    *  constructor makes on this import's first request goes unasked */
   fresh?(target: string): boolean;
-  /** Rows and keys written (the app's usage) */
+  /** Rows and keys written, by the database's own count (the app's usage) */
   wrote(n: number): void;
   now?: () => number;
 }
@@ -487,6 +487,10 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
      *  them, the object is emptied again and fails */
     const local = async (body: Record<string, unknown>): Promise<{ answer: any } | { error: string; kept?: boolean }> => {
       const r = await port.local(target, body);
+      // The rows it wrote (the app's usage), also when it failed, as far as
+      // it answered; runtimes before r32 tell rows and keys only
+      const a = "error" in r ? r : r.answer;
+      port.wrote(Math.max(0, Number(a?.written ?? a?.rows ?? a?.keys) || 0));
       if ("error" in r) return r;
       const why =
         r.bytes === null
@@ -552,13 +556,11 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
         if ("error" in r) return fail(r.error);
         const n = Number(r.answer?.rows) || 0;
         s.rows = (s.rows || 0) + n;
-        port.wrote(n);
       }
       if (kv.length) {
         const r = await local({ phase: "kv", kv });
         if ("error" in r) return fail(r.error);
         s.keys = (s.keys || 0) + kv.length;
-        port.wrote(kv.length);
       }
       s.ec = a.cursor ?? null;
       save();
@@ -578,8 +580,6 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
         const f = await local({ phase: "finish", others: [one], seq: [] });
         // Made by a call whose answer got lost (this step runs again after a restart)
         if ("error" in f && !/already exists/i.test(f.error)) return fail(f.error);
-        // The rows the index's CREATE wrote (an index over every row)
-        if (!("error" in f)) port.wrote(Math.max(0, Number(f.answer?.written) || 0));
         s.od = (s.od ?? 0) + 1;
         save();
       }

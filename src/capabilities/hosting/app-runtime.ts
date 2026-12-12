@@ -74,7 +74,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r31";
+export const RUNTIME_VERSION = "r32";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -799,6 +799,10 @@ async function __moveOp(ctx, op, request, info) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
   const sql = ctx.storage.sql;
+  // Rows an import's phase wrote, by the database's own count: indexes too,
+  // and, in an error's answer, those it wrote before it failed (the app's
+  // usage, do-import.ts)
+  let written = 0;
   try {
     if (op === "${MOVE_COUNTS_OP}") return json({ ok: true, tables: __tableCounts(sql), kv: await __kvCount(ctx.storage) });
     if (op === "${MOVE_EXPORT_OP}") {
@@ -908,8 +912,8 @@ async function __moveOp(ctx, op, request, info) {
       if (body.phase === "tables") {
         // Each statement makes exactly its own table and writes nothing (a
         // statement that does more is refused, the whole phase rolled back)
-        ctx.storage.transactionSync(() => { for (const t of body.tables || []) __createOne(sql, t.sql, "table", t.name); });
-        return json({ ok: true });
+        ctx.storage.transactionSync(() => { for (const t of body.tables || []) written += __createOne(sql, t.sql, "table", t.name); });
+        return json({ ok: true, written });
       }
       if (body.phase === "rows") {
         let n = 0;
@@ -918,10 +922,10 @@ async function __moveOp(ctx, op, request, info) {
           for (const page of body.rows || []) {
             const cols = (page.rowid ? ["rowid"] : []).concat(page.cols.map(String));
             const q = "INSERT INTO " + __q(page.table) + " (" + cols.map((c) => (c === "rowid" ? c : __q(c))).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
-            for (const row of page.rows) { sql.exec(q, ...row.map(__cellIn)); n++; }
+            for (const row of page.rows) { written += Number(sql.exec(q, ...row.map(__cellIn)).rowsWritten) || 0; n++; }
           }
         });
-        return json({ ok: true, rows: n });
+        return json({ ok: true, rows: n, written });
       }
       if (body.phase === "kv") {
         const entries = body.kv || [];
@@ -929,18 +933,17 @@ async function __moveOp(ctx, op, request, info) {
           const o = {};
           for (const [k, v] of entries.slice(i, i + 128)) o[k] = __decVal(v);
           await ctx.storage.put(o);
+          written += Object.keys(o).length;
         }
-        return json({ ok: true, keys: entries.length });
+        return json({ ok: true, keys: entries.length, written });
       }
       if (body.phase === "finish") {
-        // written: the rows the indexes' CREATEs wrote (the app's usage)
-        let written = 0;
         ctx.storage.transactionSync(() => {
           for (const o of body.others || []) written += __createOne(sql, o.sql, String(o.type), o.name);
           if (Array.isArray(body.seq) && body.seq.length && __exists(sql, "sqlite_sequence")) {
             for (const s of body.seq) {
-              sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name);
-              sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
+              written += Number(sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name).rowsWritten) || 0;
+              written += Number(sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq).rowsWritten) || 0;
             }
           }
         });
@@ -952,7 +955,7 @@ async function __moveOp(ctx, op, request, info) {
   } catch (e) {
     let text = "Error";
     try { text = String((e && e.message) || e); } catch (x) {}
-    return json({ ok: false, error: text.slice(0, 1000) });
+    return json({ ok: false, error: text.slice(0, 1000), ...(written ? { written } : {}) });
   }
 }
 `;
