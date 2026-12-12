@@ -89,6 +89,7 @@ import {
 } from "./app-serve";
 import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
+import { codeId, nearCode, nearOn, type BuiltCode } from "./app-copies";
 import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
 
 declare module "../../platform/types" {
@@ -163,6 +164,7 @@ function modeOf(spec: HostSpec): "" | "full" | "ro" {
 /** The company DO's RPC methods an AppHost uses (company-do.ts). */
 export interface HostControl {
   appHostCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
+  appNearCode(app: string, env: AppEnv, versionId: string): Promise<BuiltCode>;
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
@@ -710,15 +712,17 @@ export class AppHost extends DurableObject<Env> {
     return null;
   }
 
-  /** The sandbox's code: kept, or from the company DO (one fetch per id at
-   *  a time). */
+  /** The sandbox's code: kept, or its copy (app-copies.ts), or from the
+   *  company DO (one fetch per id at a time). */
   private async code(spec: HostSpec): Promise<SandboxCode> {
     const hit = this.codes.get(spec.loaderId);
     if (hit) return hit;
     let p = this.codeLoading.get(spec.loaderId);
     if (!p) {
-      p = this.control(spec.companyId)
-        .appHostCode(spec.app, spec.env, spec.versionId)
+      const control = this.control(spec.companyId);
+      const { companyId, app, env, versionId } = spec;
+      const id = nearOn(this.bindings, companyId) ? codeId(spec) : null;
+      p = (id ? nearCode(this.bindings, { companyId, app, env, id }, () => control.appNearCode(app, env, versionId), (q) => this.waitUntil(q)) : control.appHostCode(app, env, versionId))
         .then((c) => {
           this.codes.set(spec.loaderId, c);
           while (this.codes.size > HOST_LIMITS.codes) this.codes.delete(this.codes.keys().next().value!);

@@ -380,6 +380,9 @@ const text = (v: unknown, isError: boolean): McpCallAnswer => {
 /** tools/call: validate the arguments with the tool's schema and run it. A
  *  tool's { error } answer, a thrown error and bad arguments come back as
  *  isError (the agent can correct itself). */
+/** Tools that change what an app's visitors get (app-region.ts). */
+const TOLD_TOOLS = new Set(["deployApp", "promoteApp", "rollbackApp", "setAppEnabled", "deleteApp", "deleteSecret", "moveSecret", "updateCompany"]);
+
 export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown): Promise<McpCallAnswer> {
   const tools = companyTools(ctx);
   if (!Object.prototype.hasOwnProperty.call(tools, name)) return { unknownTool: true };
@@ -411,6 +414,9 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
       if (await deletesUnlocked(ctx.db, ctx.mcp.grantId, ctx.companyId)) return mcpRunTool({ ...ctx, deletesUnlocked: true }, name, args);
       (out as Record<string, unknown>).unlock = await unlockAnswer(ctx.db, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, origin: ctx.mcp.origin });
     }
+    // Seen by every visitor when this answers, or the answer says so
+    const late = !failed && TOLD_TOOLS.has(name) ? await ctx.apps?.near.told() : null;
+    if (late && out && typeof out === "object") (out as Record<string, unknown>).visitors = late;
     const what = mcpWriteNote(name, input ?? {}, out, failed);
     if (what) mcpNote(ctx, what);
     // An image for the chat (screenshotPage): the rest as text first, then

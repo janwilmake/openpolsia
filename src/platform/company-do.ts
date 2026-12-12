@@ -24,6 +24,8 @@ import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { includedForPrice, usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
+import type { BuiltCode } from "../capabilities/hosting/app-copies";
+import type { NearRecord } from "../capabilities/hosting/app-region";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
 import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
 import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
@@ -301,6 +303,29 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) throw new Error("This company has no apps.");
     await this.ensureInit();
     return this.apps.edgeCode(String(app), env === "preview" ? "preview" : "production", String(versionId));
+  }
+
+  // --- ... and from near the visitor (APP_NEAR: app-region.ts, app-copies.ts) ---
+
+  /** The record for a region's object, which is told of its changes. */
+  async appNearRecord(app: string, env: AppEnv, known: string | undefined, region: string): Promise<NearRecord | { unchanged: true; stamp: string; built?: number }> {
+    if (!this.hasApps()) return missingRecord(String(app), this.envOf(env));
+    await this.ensureInit();
+    return this.apps.nearRecord(String(app), this.envOf(env), typeof known === "string" ? known : undefined, String(region));
+  }
+
+  /** A version's code for a copy of it, with what it is a copy of. */
+  async appNearCode(app: string, env: AppEnv, versionId: string): Promise<BuiltCode> {
+    if (!this.hasApps()) throw new Error("This company has no apps.");
+    await this.ensureInit();
+    return this.apps.nearCode(String(app), this.envOf(env), String(versionId));
+  }
+
+  /** A region nobody visited for a day. */
+  async appRegionGone(region: string): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    this.apps.near.gone(String(region));
   }
 
   /** An app empties its cache (ctx.cache.purge, app-cache.ts). */
@@ -1141,7 +1166,9 @@ export class CompanyDO extends DurableObject<Env> {
   /** A secret's value by one-time link (mcp-secret.ts), after the worker
    *  checked the link and its grant: stored as the dashboard stores it. */
   async mcpSecret(name: string, value: string, onlyNew?: boolean, level?: string, userId?: string): Promise<SecretSaveAnswer> {
-    return receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true, level ? String(level) : undefined, userId ? String(userId) : undefined);
+    const out = await receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true, level ? String(level) : undefined, userId ? String(userId) : undefined);
+    const late = out.ok ? await this.apps.near.told() : null;
+    return late && out.ok ? { ...out, visitors: late } : out;
   }
 
   private analyticsReady = false;
@@ -1597,6 +1624,8 @@ export class CompanyDO extends DurableObject<Env> {
     if (appToggle && request.method === "POST" && validAppName(appToggle[1])) {
       const b = await request.json<{ reason?: string }>().catch(() => ({}) as { reason?: string });
       const out = this.apps.setDisabled(appToggle[1], appToggle[2] === "disable", b.reason);
+      const late = out.error ? null : await this.apps.near.told();
+      if (late) out.visitors = late;
       return Response.json(out, { status: out.error ? 404 : 200 });
     }
 
@@ -2179,6 +2208,8 @@ export class CompanyDO extends DurableObject<Env> {
     }
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
+    // Regions that didn't confirm a change (app-region.ts)
+    this.apps.near.retry();
     // Objects still to stop after the budget was reached (in batches)
     this.ctx.waitUntil(this.apps.stopObjects());
     // Deleted apps' objects still to stop or wipe (in batches too)
