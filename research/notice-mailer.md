@@ -68,7 +68,7 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 
 Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are now free" (it goes out days later), `[new terms link]` filled with the brand's link, and one sentence added to the first bullet by Jan's decision of 8 Dec ("Credit you add stays valid for 12 months.": wallet credit 12 months, credit from before 1 Feb 2027 counted from then; `wallet.ts` WALLET.validMonths, validFrom), and the line on transcription (11 Dec 2026, Jan's price of cost + 10%; `usage.ts` MEET_LIST_PRICES). The new terms and privacy page are version `2027-02-01` (`public/terms-2027-02-01.html`, `public/privacy-2027-02-01.html`; readable at `/terms/2027-02-01` and `/privacy/2027-02-01` on both brands now, and served as `/terms` and `/privacy` from 1 Feb 2027, 00:00 UTC: `terms-versions.ts` SCHEDULED_VERSIONS). Effective date: 1 February 2027.
 
-Changed on 12 December 2026 (the move has its own, earlier date: [move-to-bv.md](move-to-bv.md)): the BV's bullet became its own line with 15 January 2027, only for accounts that move; "Cancel before 1 February 2027 … after that date means you accept them" became "Cancel before the change … after it means you accept it", true for both dates. The line also says who sells what is bought before that date, and who holds the Stripe and phone accounts (the review of #471), so "Nothing else changes for you" became "The service stays the same". The rest is as approved.
+Changed on 12 December 2026 (the move has its own, earlier date: [move-to-bv.md](move-to-bv.md)): the BV's bullet became its own line with 15 January 2027, only for accounts that move; "Cancel before 1 February 2027 … after that date means you accept them" became "Cancel before the change … after it means you accept it", true for both dates. The line also says who sells what is bought before that date, and who holds the Stripe and phone accounts (the review of #471), so "Nothing else changes for you" became "The service stays the same". Also on 12 December 2026 (Jan: the flat fee starts that day): the line on the sales fee moved from the 1 February list to the top, with "now". The rest is as approved.
 
 **On the day** (after signing; admin token): deploy with `BV_FROM` = the next midnight UTC; publish the new sign-ups' version before that midnight (`post /admin/api/terms '{"id":"2026-12-14","effectiveAt":"2026-12-14T00:00:00Z","url":"/terms"}'`: it hashes the pages as they read from then) and `2027-02-01` again from the files; store this text; after midnight the dry run; Jan says "send".
 
@@ -80,12 +80,13 @@ Subject: `{{brand}}: your companies are now free`
 Hi {{first_name}},
 
 Your companies on {{brand}} are now free, as many as you like.
+
+Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included.
 {{#if moves}}
 From 15 January 2027, Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
 {{/if}}
 From 1 February 2027:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
-- Our fee on your sales is 10% of each payment, at least €0.30, Stripe's fees included.
 - Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. Now it is $0.0011 per person.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
 {{#if paid}}

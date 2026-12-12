@@ -33,7 +33,8 @@ import { sha256Hex } from "../src/platform/encode";
 import { BV, BV_ALL_FROM, bvSignsUp, day, entityTexts, partyOf, W } from "../src/platform/entity";
 import { entityBlocks, fillMarkers } from "../src/platform/pages/price-pages";
 import { EARLY_BUILDER_MONTHS, FREE_ALLOWANCE_USD } from "../src/platform/pricing";
-import { bracketMonths, monthName } from "../src/capabilities/payments/fee-tiers";
+import { feeFlatFrom, feeFlatFromProblem } from "../src/capabilities/payments/fee";
+import { bracketMonths, monthName, switchName } from "../src/capabilities/payments/fee-tiers";
 import { renewalPriceCents } from "../src/capabilities/domains/domain-sales";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_BALANCE } from "../src/capabilities/ads/ads-const";
 import { WALLET } from "../src/capabilities/payments/wallet";
@@ -203,11 +204,12 @@ await test("the approved notice: Jan's text word for word per variant; the credi
 
 Your companies on Firmkit are now free, as many as you like.
 
+Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included.
+
 From 15 January 2027, Wilmake B.V. runs Firmkit, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
 
 From 1 February 2027:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
-- Our fee on your sales is 10% of each payment, at least €0.30, Stripe's fees included.
 - Writing out a recorded call costs up to $0.0057 per recorded minute, however many people are in it. Now it is $0.0011 per person.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
 
@@ -249,7 +251,7 @@ This email is about your contract, so it also goes to you if you turned off our 
   const bv = renderNotice(APPROVED, rec({ plan: "free", planCompanies: 0, moves: false }));
   assert.ok(!("error" in bv) && bv.variant === "firmkit/free/bv");
   if (!("error" in bv)) {
-    assert.match(bv.text, /as many as you like\.\n\nFrom 1 February 2027:\n/);
+    assert.match(bv.text, /as many as you like\.\n\nOur fee on your sales is now 10% of each payment, at least €0\.30, Stripe's fees included\.\n\nFrom 1 February 2027:\n/);
     assert.doesNotMatch(bv.text, /Wilmake|15 January|sole proprietorship/);
   }
   for (const out of [paid, many, unpaid, free, bv]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
@@ -291,10 +293,14 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.match(flat, /Companies are free, as many as you like\. What they use \(hosting, AI, email from apps, calls, phone numbers, domains\) is charged at our providers' prices plus 10%/);
   assert.match(flat, new RegExp(`gets US\\$${FREE_ALLOWANCE_USD} of usage free each month`), "the first $2 a month");
   assert.equal(FREE_ALLOWANCE_USD, 2, "the notice says $2");
-  assert.match(flat, /Our fee is 10% of each payment a company takes, at least €0\.30 .* for payments made from 1 February 2027, 00:00 UTC\. We pay Stripe's own processing fees out of it/);
-  // The last bracket month as the code counts it from FEE_FLAT_FROM = the date
-  const b = bracketMonths({ FEE_TIERS_FROM: "2026-12" } as any, at / 1000);
-  assert.equal(b?.until, "2027-03");
+  assert.match(flat, /Our fee is 10% of each payment a company takes, at least €0\.30 .* for payments made from 12 December 2026, 11:00 UTC\. We pay Stripe's own processing fees out of it/);
+  // The fee's start and the last bracket month as the code counts them from production's FEE_FLAT_FROM
+  const prod = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars;
+  assert.equal(feeFlatFromProblem(prod), null);
+  const flatFrom = await feeFlatFrom(prod);
+  assert.ok(flat.includes(`for payments made from ${switchName(flatFrom)}.`) && flat.includes(`Before ${switchName(flatFrom)} our fee went by`), "the version names production's date");
+  const b = bracketMonths(prod, flatFrom);
+  assert.equal(b?.until, "2027-01");
   assert.match(flat, new RegExp(`up to the end of ${monthName(b!.until!)}, no calendar month costs more than these brackets`));
   assert.match(flat, /for the purchase and for every renewal, also of domains bought before 8 December 2026/);
   assert.equal(renewalPriceCents({ renewal_cost_cents: 1000, margin_bps: null }, at), 1100, "the code: + 10% from the date");
