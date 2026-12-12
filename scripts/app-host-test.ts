@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, deleteForGood } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
 import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
-import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, exportedClasses } from "../src/capabilities/hosting/app-runtime";
+import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { USAGE_PRICES, nextMonthStart } from "../src/platform/usage";
 
@@ -105,7 +105,7 @@ async function setup(opts: { companyId?: string; files?: Record<string, string>;
   const visitorSpec = async (env: "preview" | "production" = "preview"): Promise<HostSpec> => {
     const rec = await c.apps.record(name, env);
     const v = rec.version!;
-    return { companyId: opts.companyId || "c1", app: name, key: v.host!.key, env, incarnation: v.host!.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId!, tier: rec.tier, classes: v.host!.classes };
+    return { companyId: opts.companyId || "c1", app: name, key: v.host!.key, env, incarnation: v.host!.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId!, tier: rec.tier, classes: v.host!.classes, ...(v.host!.stores ? { stores: v.host!.stores } : {}) };
   };
   const settle = async () => {
     await tick(10);
@@ -1105,6 +1105,118 @@ await test("busy objects: past the company's limit a new busy object gets a 503 
     await r9.alarm({ retryCount: 0 });
     const at = Number(await t.c.hosts.storages.get("c1:objs:preview:Room:r9").getAlarm()) - Date.now();
     assert.ok(at > 60_000 + 99 * 5000 && at <= 60_000 + 101 * 5000, String(at));
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("who waits for a place among the busy objects: not a renewal, the app's main object or a D1 database its config names; other objects and alarms do; after a no, calls wait again until it is yes", async () => {
+  const files = { "index.js": OBJECTS_APP, "openpolsia.json": '{"d1":["DB"],"kv":["STORE"]}' };
+  const t = await setup({ files });
+  try {
+    const base = await t.visitorSpec();
+    assert.deepEqual(base.stores, ["STORE", "DB"], "the record says which");
+    /** An object whose company DO answers about its place when told to */
+    const object = async (cls: string, name: string, run: () => Promise<unknown>) => {
+      await run(); // registered, its place held
+      const host = t.c.hosts.hosts.get(`c1:objs:preview:${cls}:${name}`) as any;
+      const control = host.control.bind(host);
+      const asked: { alarm: boolean; answer: (r?: unknown) => void }[] = [];
+      host.control = (id: string) => ({ ...control(id), appObjectLease: (...a: any[]) => new Promise((ok) => asked.push({ alarm: !!a[4], answer: (r = { ok: true, ms: 5000, free: 9 }) => ok(r) })) });
+      const left = (ms: number) => void (host.leaseUntil = Date.now() + ms);
+      /** "done", "waits" or the error, after a moment */
+      const now = (p: Promise<unknown>) => Promise.race([p.then(() => "done", (e) => String(e.message)), tick(60).then(() => "waits")]);
+      return { host, asked, left, now, run };
+    };
+    const no = { error: "This company has 200 Durable Objects busy at once, the most: try again in a few seconds." };
+    const d1 = (name: string, spec = { ...base, cls: D1_CLASS, name }) => hostStub(t.c.workerEnv, spec, D1_CLASS, name).call(spec, "query", [[{ sql: "SELECT 1 AS n", params: [] }], false, false]);
+    const main = async () => {
+      const r = await hostStub(t.c.workerEnv, base, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(new Request("https://objs--acme.openpolsia.app/x"), base));
+      if (r.status !== 200) throw new Error(await r.text());
+    };
+    const room = { ...base, cls: "Room", name: "r1" };
+    for (const o of [await object(D1_CLASS, "DB", () => d1("DB")), await object(MAIN_CLASS, MAIN_OBJECT, main)]) {
+      // Quiet for longer than its place lasts: it goes on, one question out
+      o.left(-1);
+      assert.equal(await o.now(o.run()), "done");
+      assert.equal(await o.now(o.run()), "done");
+      assert.equal(o.asked.length, 1);
+      o.asked[0].answer();
+      await tick();
+      assert.equal(await o.now(o.run()), "done");
+      assert.equal(o.asked.length, 1, "its place is held: nothing to ask");
+      // A no: the next call waits for an answer, until it is yes
+      o.left(-1);
+      assert.equal(await o.now(o.run()), "done");
+      o.asked[1].answer(no);
+      await tick();
+      const second = o.run();
+      assert.equal(await o.now(second), "waits");
+      o.asked[2].answer(no);
+      assert.match(String(await o.now(second)), /busy at once/);
+      const third = o.run();
+      assert.equal(await o.now(third), "waits");
+      o.asked[3].answer();
+      assert.equal(await o.now(third), "done");
+      o.left(-1);
+      assert.equal(await o.now(o.run()), "done", "and then it goes on at once again");
+      o.asked[4].answer();
+      await tick();
+    }
+    const others = [
+      await object("Room", "r1", () => hostStub(t.c.workerEnv, room, "Room", "r1").call(room, "join", ["x"])),
+      // App code can name any object of the D1 class: not one its config has
+      await object(D1_CLASS, "made-up", () => d1("made-up"))
+    ];
+    for (const o of others) {
+      o.left(-1);
+      const first = o.run();
+      assert.equal(await o.now(first), "waits");
+      o.asked[0].answer();
+      assert.equal(await o.now(first), "done");
+      // Its place runs out soon: renewed meanwhile
+      o.left(1_000);
+      assert.equal(await o.now(o.run()), "done");
+      assert.equal(o.asked.length, 2);
+      // Refused although it had a place (the company's object started again)
+      o.asked[1].answer(no);
+      await tick();
+      const next = o.run();
+      assert.equal(await o.now(next), "waits");
+      o.asked[2].answer(no);
+      assert.match(String(await o.now(next)), /busy at once/);
+    }
+    // An alarm without a place waits for it, also the main object's
+    const app = t.c.hosts.hosts.get("c1:objs:preview:App:main") as any;
+    app.leaseUntil = 0;
+    const asked: boolean[] = [];
+    app.control = ((control) => (id: string) => ({ ...control(id), appObjectLease: async (...a: any[]) => (asked.push(a[4]), { ...no, retryMs: 90_000 }) }))(app.control);
+    await app.alarm({ retryCount: 0 });
+    assert.deepEqual(asked, [true]);
+    const at = Number(await t.c.hosts.storages.get("c1:objs:preview:App:main").getAlarm()) - Date.now();
+    assert.ok(at > 80_000 && at <= 90_000, String(at));
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the monthly budget and turning an app off stop a D1 database and the main object as before: not by their place", async () => {
+  const t = await setup({ files: { "index.js": OBJECTS_APP, "openpolsia.json": '{"d1":["DB"]}' } });
+  try {
+    const base = await t.visitorSpec();
+    const spec = { ...base, cls: D1_CLASS, name: "DB" };
+    const host = hostStub(t.c.workerEnv, spec, D1_CLASS, "DB");
+    const ask = () => host.call(spec, "query", [[{ sql: "SELECT 1 AS n", params: [] }], false, false]).then(() => "ran", (e) => String(e.message));
+    assert.equal(await ask(), "ran");
+    const h = t.c.hosts.hosts.get(`c1:objs:preview:${D1_CLASS}:DB`) as any;
+    // Its report hears the budget is reached: the next call is refused
+    h.leaseUntil = 0;
+    h.heard({ overLimit: false, budget: new Date(nextMonthStart(Date.now())).toISOString(), stop: 1 });
+    assert.match(await ask(), /monthly budget is reached/);
+    // Turned off: the record has no sandbox id, so nothing calls it
+    t.c.apps.setDisabled("objs", true);
+    const rec = await t.c.apps.record("objs", "preview");
+    assert.deepEqual([rec.disabled, rec.version!.loaderId], [true, null]);
   } finally {
     t.c.cleanup();
   }

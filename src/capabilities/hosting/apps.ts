@@ -4889,7 +4889,7 @@ export class CompanyApps {
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(runs && origins !== null ? { copy: copyTag(origins) } : {}),
           ...(runs ? this.cpuOf(v) : {}),
-          ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes } } : {})
+          ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes, ...this.storesOf(v) } } : {})
         };
       }
       rec = { ...base, found: true, disabled: !!a.disabled_at, previewToken: a.preview_token, version };
@@ -5141,8 +5141,16 @@ export class CompanyApps {
       tier,
       ...this.cpuOf(v),
       classes: this.metaOf(v).classes,
+      ...this.storesOf(v),
       mode: this.objectsFull(tier) ? "full" : ""
     };
+  }
+
+  /** HostSpec.stores: the KV namespaces and D1 databases of its config. */
+  private storesOf(v: VersionRow): { stores?: string[] } {
+    const config = this.configOf(v);
+    const stores = [...(config?.kv || []), ...(config?.d1 || [])];
+    return stores.length ? { stores } : {};
   }
 
   /** An AppHost asks for its spec when its alarm fires (the app's version
@@ -5939,7 +5947,7 @@ export class CompanyApps {
       const worker = loader.get(id, async () => {
         const code = await this.sandboxCode(name, env, v, companyId, script);
         const classes = this.metaOf(v).classes;
-        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, ...cpu, classes } : undefined;
+        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, ...cpu, classes, ...this.storesOf(v) } : undefined;
         const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script, cpu });
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
@@ -7064,7 +7072,7 @@ export class CompanyApps {
         loaderId,
         tier,
         ...this.cpuOf(v),
-        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, ...this.cpuOf(v), classes } } : {})
+        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, ...this.cpuOf(v), classes, ...this.storesOf(v) } } : {})
       }
     };
   }
