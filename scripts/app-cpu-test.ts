@@ -11,7 +11,7 @@ import { fakeCompany, edgeControlOf } from "./app-fakes";
 import { AppEdge, appEdge, EDGE_LIMITS } from "../src/capabilities/hosting/app-edge";
 import { appConfigOf, parseLimits } from "../src/capabilities/hosting/app-config";
 import { CompanyApps } from "../src/capabilities/hosting/apps";
-import { APP_CPU_MAX_MS, APP_LIMITS, appLimits, plainStop, runCpu } from "../src/capabilities/hosting/app-serve";
+import { APP_CPU_MAX_MS, APP_LIMITS, appLimits, plainStop, runCpu, stoppedText } from "../src/capabilities/hosting/app-serve";
 import { AppTail, cutOffs } from "../src/capabilities/hosting/app-tail";
 import { OP_HEADER } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
@@ -385,6 +385,27 @@ await test("a visit, testApp and a cron stopped at the CPU limit: the app's log 
     assert.equal(told(), 1, "once");
     await report(Date.now() + 11_000);
     assert.equal(told(), 2);
+    // Memory is another stop: its own line
+    const memory = (at: number) => t.c.apps.edgeReport({ requests: 0, logs: [{ app: "demo", env: "production", lines: [{ at, level: "exception", text: stoppedText("memory"), status: null }] }], errors: [], hits: [] } as any);
+    await memory(Date.now() + 11_500);
+    await memory(Date.now() + 12_000);
+    assert.equal(told(), 3);
+    // What its trace says doesn't replace the app's last error, which has the stack
+    const last = () => String((t.c.db.prepare("SELECT last_error AS e FROM app WHERE name = 'demo'").get() as any).e);
+    const trace = (at: number, message = stoppedText("cpu")) => t.c.apps.edgeReport({ requests: 0, logs: [{ app: "demo", env: "production", lines: [{ at, level: "exception", text: stoppedText("cpu"), status: null }] }], errors: [{ app: "demo", env: "production", message }], hits: [] } as any);
+    assert.match(last(), /Worker exceeded CPU time limit/);
+    await trace(Date.now() + 11_200);
+    assert.match(last(), /Worker exceeded CPU time limit/);
+    await trace(Date.now() + 60_000);
+    assert.equal(last(), stoppedText("cpu"), "a page cut off: only the trace knows");
+    await trace(Date.now() + 60_100, `${stoppedText("cpu")}\nError: ${STOPPED}`);
+    assert.match(last(), /Worker exceeded CPU time limit/, "the trace came first");
+    // Each testApp is told why, also within the 10 seconds
+    for (let i = 0; i < 2; i++) {
+      const logs: any[] = [];
+      await t.c.apps.serve("demo", "preview", new Request("https://x.openpolsia.app/"), { logs });
+      assert.match(JSON.stringify(logs), /Stopped by the CPU limit/, `testApp ${i}`);
+    }
     const text = t.logs("demo");
     assert.match(text, /Stopped by the CPU limit: this run used more than 1,000 ms of CPU time\. \\\\?"limits\\\\?": \{\\\\?"cpu_ms\\\\?": 5000\} in wrangler\.json raises it \(that is the most\) with the next deploy\./);
     assert.match(text, /Worker exceeded CPU time limit/);

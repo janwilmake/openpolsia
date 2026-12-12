@@ -349,6 +349,17 @@ await test("a company deleted while a report of it is handled: what it brought i
   }
 });
 
+await test("a deletion that failed halfway: the company lives on and its usage still counts", async () => {
+  const c = await company();
+  c.fail.on = /DELETE FROM app_db_move/;
+  assert.throws(() => c.d.apps.destroyAll());
+  c.fail.on = null;
+  const was = c.counted();
+  await c.report();
+  assert.equal(c.counted(), was + 1);
+  c.done();
+});
+
 await test("an app is deleted for good: its visits that still wait aren't written after it; other apps' are", async () => {
   const c = await company();
   c.st.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d2', 'apps/shop/index.js', ?, ?)", "export default { async fetch() { return new Response('x'); } };", new Date().toISOString());

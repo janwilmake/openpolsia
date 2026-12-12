@@ -2770,26 +2770,31 @@ export class CompanyApps {
 
   /** Keep log lines of one app environment (masked), and hand them to
    *  `capture` too. Written now, or with the rest (writeHeld; `later`: the
-   *  caller does that). Never throws. */
-  private async recordLogs(app: string, env: AppEnv, lines: CapturedLog[], capture?: CapturedLog[], later = false) {
-    if (!lines.length) return;
+   *  caller does that). Says whether one was a stop the log has already
+   *  (stopSaid). Never throws. */
+  private async recordLogs(app: string, env: AppEnv, lines: CapturedLog[], capture?: CapturedLog[], later = false): Promise<boolean> {
+    let said = false;
+    if (!lines.length) return said;
     try {
       const mask = await this.logMask();
       for (const l of lines) {
-        if (STOPPED_LINE.test(l.text) && this.stopSaid(`${app}:${env}`, l.at)) continue;
+        const stop = STOPPED_LINE.exec(l.text);
+        const again = !!stop && this.stopSaid(`${app}:${env}:${stop[1]}`, l.at);
+        said ||= again;
         const line: AppLogLine = { app, env, at: l.at, level: l.level, text: mask(l.text), status: l.status ?? null };
-        this.logBuffer.add(line);
+        if (!again) this.logBuffer.add(line);
         capture?.push({ at: line.at, level: line.level, text: line.text, status: line.status });
       }
       if (!later) this.writeSoon(this.pace.wait());
     } catch (e) {
       console.error("apps: log lines not kept", String(e).slice(0, 200));
     }
+    return said;
   }
 
   /** A run stopped at a limit is told twice: by the visit that failed and
    *  by its trace (app-tail.ts), in either order. One line per app
-   *  environment in STOP_LINE_GAP_MS; each visit keeps its request line. */
+   *  environment and limit in STOP_LINE_GAP_MS; each visit keeps its request line. */
   private stopLines = new Map<string, number>();
   private stopSaid(key: string, at: number): boolean {
     if (Math.abs(at - (this.stopLines.get(key) ?? -Infinity)) < STOP_LINE_GAP_MS) return true;
@@ -4309,7 +4314,6 @@ export class CompanyApps {
 
   /** Company deleted: drop every app database and all app data. */
   destroyAll() {
-    this.deleted = true;
     this.recordsChanged();
     this.stopCronRuns("The company was deleted.");
     for (const a of [...this.sql.exec("SELECT * FROM app")] as AppRow[]) this.removeAppData(a);
@@ -4333,6 +4337,8 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_db_move");
     this.mail.destroy();
     this.newsletter.destroy();
+    // Last: if anything above throws, the company lives on and still counts
+    this.deleted = true;
   }
 
   // ----- Serving (app-serve.ts) -----
@@ -5326,6 +5332,7 @@ export class CompanyApps {
     else this.armHeld();
     const n = this.requestsToday();
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
+    const said = new Set<string>();
     for (const g of (Array.isArray(r?.logs) ? r.logs : []).slice(0, 100)) {
       const env = envOf(g?.env);
       if (!env || typeof g.app !== "string" || !validAppName(g.app) || !Array.isArray(g.lines)) continue;
@@ -5335,12 +5342,14 @@ export class CompanyApps {
         const status = Number(l.status);
         lines.push({ at: Number(l.at) || Date.now(), level: l.level, text: capLine(l.text), status: Number.isInteger(status) ? status : null });
       }
-      await this.recordLogs(g.app, env, lines, undefined, true);
+      if (await this.recordLogs(g.app, env, lines, undefined, true)) said.add(`${g.app}:${env}`);
     }
     this.writeSoon(wait);
     for (const e of (Array.isArray(r?.errors) ? r.errors : []).slice(-5)) {
       const env = envOf(e?.env);
       if (!env || typeof e.app !== "string" || !this.app(e.app)) continue;
+      // A trace's stop, one line: the visit that failed said more (its stack)
+      if (said.has(`${e.app}:${env}`) && /^Stopped by the .*$/.test(String(e.message))) continue;
       // The app's own text: it may hold a secret from its env
       await this.recordError(e.app, env, (await this.masker())(String(e.message || "Error")).slice(0, 1000));
     }
