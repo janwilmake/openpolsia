@@ -6,6 +6,8 @@ import { forgetMeet } from "../capabilities/meet/meet-events";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { forgetMembers } from "./members";
 import { forgetAudit } from "./audit";
+import { reserveDailyLimit } from "./caps";
+import { dailyLimit, isPaidAccount } from "./paid-limits";
 import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
@@ -24,6 +26,15 @@ export interface NewCompanyUser {
   id: string;
   email?: string | null;
   name?: string | null;
+}
+
+/** New companies a day per account that never paid (paid-limits.ts) */
+export const NEW_COMPANIES_PER_DAY = 10;
+
+/** One more company today? Counts it: createCompany's, a claimed trial's and
+ *  /start's are one limit. */
+export async function mayMakeCompany(db: D1Database, userId: string): Promise<boolean> {
+  return reserveDailyLimit(db, `mcp_new_company:${userId}`, dailyLimit(NEW_COMPANIES_PER_DAY, await isPaidAccount(db, userId)));
 }
 
 /** The first name of a new company, from how it was started. */

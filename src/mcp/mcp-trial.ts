@@ -35,7 +35,7 @@
 import type { Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
-import { createCompanyRecord, deleteCompanyEverything } from "../platform/companies";
+import { NEW_COMPANIES_PER_DAY, createCompanyRecord, deleteCompanyEverything } from "../platform/companies";
 import { b64url, timingSafeEqual } from "../platform/encode";
 import { alertOwner } from "../platform/owner-alert";
 import { DEFAULT_BRAND, linkSite } from "../platform/brand";
@@ -43,7 +43,6 @@ import { ipLimitKey } from "../capabilities/git/repos-host";
 import { readCapped } from "../platform/net-guard";
 import { cleanName, issueTrialToken, issuerOf, refOf, resourceOf, revokeGrant } from "./mcp-oauth";
 import { CONSENT_HEADERS, claimPageHTML, claimMessagePageHTML } from "./pages/mcp-consent";
-import { NEW_COMPANIES_PER_DAY } from "./mcp-account";
 import { TRIAL_CLIENT_ID, TRIAL_EMAIL_DOMAIN } from "./trial-rules";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
