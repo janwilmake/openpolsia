@@ -230,6 +230,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   uploadLink: "member",
   uploadFiles: "member",
   writeFile: "member",
+  editFile: "member",
   bash: "member",
   deployApp: "member",
   promoteApp: "member",

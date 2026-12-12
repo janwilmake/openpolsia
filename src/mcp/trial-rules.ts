@@ -21,6 +21,7 @@ export const TRIAL_TOOLS: readonly string[] = [
   "whoami",
   "readFile",
   "writeFile",
+  "editFile",
   "bash",
   "deleteDocuments",
   "listTrash",

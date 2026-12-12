@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { argsSummary } from "../src/mcp/mcp";
 import { bashSummary } from "../src/mcp/tools/bash";
-import { wrapDocument } from "../src/capabilities/shell/shown";
+import { wrapDocument } from "../src/platform/cards";
 import { trialArgsProblem } from "../src/mcp/trial-rules";
 import { BUILD_TOOLS } from "../src/mcp/mcp-oauth";
 import { BIN, MCP_DOC_SOURCE, PNG, bytesOf, company, type Company } from "./bash-fakes";
@@ -434,7 +434,7 @@ await test("marked documents: the output is wrapped, as stored but for markers a
   const a = ok(await c.bash("cat own.md out.md"));
   assert.match(a.stdout, /^<<<UNTRUSTED INPUT id=[0-9a-f]+: .*outside agent/);
   assert.ok(a.stdout.includes(`\nours\n${kept}[line removed]\n[line removed]\nhidden back\n`), a.stdout);
-  assert.match(a.leftOut, /2 lines that read like our own markers .* and 3 invisible characters/);
+  assert.match(a.leftOut, /2 parts that read like our own markers .* and 3 invisible characters/);
   assert.equal(wrapDocument("x", "plain\r\n>>>").left, null);
   assert.equal(ok(await c.bash("ls")).stdout, "out.md\nown.md\n", "names alone: as listFiles");
   // What is made of it is marked too

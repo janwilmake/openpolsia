@@ -73,6 +73,7 @@ export const MCP_TOOL_NAMES = [
   "listTrash",
   "uploadLink",
   "writeFile",
+  "editFile",
   "bash",
   "deployApp",
   "promoteApp",
@@ -150,6 +151,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen) : {}),
       readFile: docs.readFile,
       writeFile: docs.writeFile,
+      editFile: docs.editFile,
       // One shell command over all files (capabilities/shell)
       bash: bashTool(ctx),
       listSecrets: info.listSecrets,

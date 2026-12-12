@@ -174,6 +174,7 @@ const q = noteValue;
  *  only asked the founder with a card. */
 const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
+  editFile: (a, out) => `changed the document ${q(out?.title ?? a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
   // Never the command (it can hold a customer's details)
   bash: (_a, out) => {
     const parts = ["deleted", "moved", "changed", "created"].flatMap((k) => (Array.isArray(out?.[k]) ? [`${k} ${out[k].length === 1 ? q(typeof out[k][0] === "string" ? out[k][0] : `${out[k][0].from} to ${out[k][0].to}`, 120) : `${bashSummary({ [k]: out[k] }).files} files`}`] : []));
@@ -289,6 +290,7 @@ export const ARG_ALIASES: Record<string, Record<string, string>> = {
   // A document's path, a repo's name: what agents guessed
   readFile: { path: "id" },
   writeFile: { path: "title" },
+  editFile: { path: "title" },
   repoHistory: { name: "repo" },
   ...Object.fromEntries(
     [

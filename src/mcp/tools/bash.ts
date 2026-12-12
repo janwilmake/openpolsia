@@ -17,7 +17,7 @@ import { planChanges, type Planned } from "../../capabilities/shell/plan";
 import { COMMAND_MS, ShellStopped, oneAtATime, runInShell } from "../../capabilities/shell/run-shell";
 import { agentMark, savePlan } from "../../capabilities/shell/save";
 import { ROOT, type ShellOutcome } from "../../capabilities/shell/shell-types";
-import { wrapDocument } from "../../capabilities/shell/shown";
+import { wrapDocument } from "../../platform/cards";
 import { MAX_TREE_FILES, companyTree, readLog, treeReader, usedSources } from "../../capabilities/shell/tree";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { MCP_DOC_SOURCE, MEET_DOC_SOURCE, type NotSaved } from "../../platform/doc-store";
