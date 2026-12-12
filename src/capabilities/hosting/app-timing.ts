@@ -9,7 +9,7 @@
 //   load           until the app's handler began: its sandbox compiled, its
 //                  modules run
 //   app            the handler, until its answer's headers; in it:
-//   objects        calls to env.DB, KV, queues and env.OBJECTS, added up
+//   objects        calls to env.DB, KV and queues, added up (not env.OBJECTS)
 //   first          the first of those calls, and what it waited for:
 //   first-isolate  our own worker between the app and the object
 //   first-wake     the object's host: the way there and back, and its start

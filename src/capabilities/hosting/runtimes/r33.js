@@ -1,5 +1,5 @@
 // Frozen app runtime r33: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 86bc9ac3), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 49da631c), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r33 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -3027,21 +3027,26 @@ var TIMING_JS = `function __timed(request, env) {
   h.delete("${TIMING_HEADER}");
   const t = { at: Date.now(), n: 0, ms: 0, first: [], request: new Request(request, { headers: h }), env };
   const b = env && env.__OBJECTS;
-  if (b) t.env = Object.assign({}, env, { __OBJECTS: {
-    fetch: (r) => b.fetch(r),
-    call: async (cls, name, method, args) => {
-      const first = t.n++ === 0, at = Date.now();
-      let parts = [];
-      try {
-        const r = await b.callTimed(cls, name, method, args);
-        parts = r.parts;
-        return r.value;
-      } finally {
-        const ms = Date.now() - at;
-        t.ms += ms;
-        if (first) t.first = [ms].concat(parts);
-      }
+  if (!b) return t;
+  const timed = async (cls, name, method, args) => {
+    const first = t.n++ === 0, at = Date.now();
+    let parts = [];
+    try {
+      const r = await b.callTimed(cls, name, method, args);
+      parts = r.parts;
+      return r.value;
+    } finally {
+      const ms = Date.now() - at;
+      t.ms += ms;
+      if (first) t.first = [ms].concat(parts);
     }
+  };
+  // The app's own classes: Cloudflare's RPC promise as it is. The app may
+  // chain calls on it, and watching it (then) would keep an error nobody
+  // catches out of the app's log
+  t.env = Object.assign({}, env, { __OBJECTS: {
+    fetch: (r) => b.fetch(r),
+    call: (cls, name, method, args) => ${JSON.stringify([KV_CLASS, D1_CLASS, QUEUE_CLASS])}.includes(cls) ? timed(cls, name, method, args) : b.call(cls, name, method, args)
   } });
   return t;
 }
