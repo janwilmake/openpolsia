@@ -600,7 +600,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check(
     "guides: every client, /agents, the capabilities and the comparisons",
     [
-      "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode",
+      "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
       "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/mkb", "/for/smb", "/for/agencies"
