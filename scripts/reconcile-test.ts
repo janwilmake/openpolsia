@@ -601,7 +601,11 @@ await test("run: no stop on Cloudflare's numbers while RECONCILE_ENFORCE is off;
     assert.ok(off.cloudCost! > 3);
     assert.deepEqual(t.told, []);
     assert.equal((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, undefined);
+    // appUsage says which of the two counts
+    const note = async () => String((await atTime(NOW, () => t.c.apps.usageReport())).note);
+    assert.match(await note(), /the cost stays OpenPolsia's count\. /);
     t.c.workerEnv.RECONCILE_ENFORCE = "true";
+    assert.match(await note(), /the cost is the higher of the two\. /);
     const s = await atTime(NOW, () => t.c.apps.usageStatus(true));
     assert.equal(s.reached, true, `$${s.cost.toFixed(2)} by Cloudflare's numbers, of $2`);
     assert.ok(t.told.includes("reached"), "the owner hears of it");

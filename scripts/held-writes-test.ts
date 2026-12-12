@@ -307,6 +307,59 @@ await test("a full log buffer writes the lines only: usage and the ids keep wait
   c.done();
 });
 
+await test("a company deleted while a report of it is handled: what it brought is dropped, without a timer that tries every 30 s", async () => {
+  // Deleted before the report is counted, and halfway through its lines
+  for (const at of ["tier", "logMask"]) {
+    const c = await company();
+    await c.busy();
+    const a = c.d.apps;
+    const was = a[at];
+    let go = () => {};
+    const held = new Promise<void>((r) => (go = r));
+    a[at] = async (...x: unknown[]) => {
+      a[at] = was;
+      const out = await was.apply(a, x);
+      await held;
+      return out;
+    };
+    const r = c.report().catch((e: unknown) => String(e));
+    await settle();
+    a.destroyAll();
+    await c.d.deleteEverything();
+    for (const t of c.st.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as any[]) c.st.db.exec(`DROP TABLE "${t.name}"`);
+    const errors: string[] = [];
+    const log = console.error;
+    console.error = (...x: unknown[]) => void errors.push(x.join(" "));
+    try {
+      go();
+      const answer = await r;
+      if (at === "tier") assert.deepEqual(answer, { overLimit: false }, "its sender needn't try again");
+      await settle();
+      assert.equal(a.heldTimer, null, at);
+      await tick(WINDOW_MS);
+      errors.length = 0;
+      for (let i = 0; i < 3; i++) await tick(WINDOW_MS);
+      a.writeHeld();
+      assert.deepEqual([a.heldTimer, errors], [null, []], at);
+      assert.deepEqual(c.st.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'usage_%' OR name LIKE 'app%'").all(), [], at);
+    } finally {
+      console.error = log;
+    }
+    c.done();
+  }
+});
+
+await test("a deletion that failed halfway: the company lives on and its usage still counts", async () => {
+  const c = await company();
+  c.fail.on = /DELETE FROM app_db_move/;
+  assert.throws(() => c.d.apps.destroyAll());
+  c.fail.on = null;
+  const was = c.counted();
+  await c.report();
+  assert.equal(c.counted(), was + 1);
+  c.done();
+});
+
 await test("an app is deleted for good: its visits that still wait aren't written after it; other apps' are", async () => {
   const c = await company();
   c.st.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d2', 'apps/shop/index.js', ?, ?)", "export default { async fetch() { return new Response('x'); } };", new Date().toISOString());
