@@ -55,7 +55,7 @@ export const payLifts = (origin?: string | null, chatgpt = false, raises: boolea
 };
 /** Any payLifts line, for a refusal made where the client isn't known:
  *  withoutPayLines takes them out of a ChatGPT connection's answer (mcp.ts) */
-const PAY_LINE = / Paying (?:\(a wallet top-up or the plan\) )?(?:lifts this limit|raises this limit \d+×)(?: \(a wallet top-up, topUpLink, or the billing page: [^)\s"\\]*\))?\./g;
+const PAY_LINE = / Paying (?:\(a wallet top-up or the plan\) )?(?:lifts this limit|raises this limit \d+(?:\.\d+)?×)(?: \(a wallet top-up, topUpLink, or the billing page: [^)\s"\\]*\))?\./g;
 export function withoutPayLines<T>(answer: T): T {
   const text = JSON.stringify(answer);
   return text.includes(" Paying ") ? (JSON.parse(text.replace(PAY_LINE, "")) as T) : answer;
