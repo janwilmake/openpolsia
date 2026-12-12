@@ -21,15 +21,15 @@ CREATE TABLE IF NOT EXISTS mcp_file_call (
 CREATE INDEX IF NOT EXISTS mcp_file_call_user ON mcp_file_call (user_id, expires_at);
 CREATE INDEX IF NOT EXISTS mcp_file_call_expires ON mcp_file_call (expires_at);
 
--- Its files, in order; an empty one has no URL (token_hash, r2_key null)
+-- Its files, in order
 CREATE TABLE IF NOT EXISTS mcp_file_upload (
   state_hash TEXT NOT NULL,
   n INTEGER NOT NULL,
-  token_hash TEXT UNIQUE,
+  token_hash TEXT NOT NULL UNIQUE,
   path TEXT NOT NULL,               -- in the call's folder
   size INTEGER NOT NULL,
   digest TEXT,                      -- SHA-256, base64url, when the client gave one
-  r2_key TEXT,
+  r2_key TEXT NOT NULL,
   url_until INTEGER NOT NULL,       -- the URL takes no upload from then on
   expires_at INTEGER NOT NULL,
   started_at INTEGER,               -- the URL's one use

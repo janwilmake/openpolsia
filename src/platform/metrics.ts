@@ -28,7 +28,7 @@ export async function recordImageUsage(db: D1Database, companyId: string, model:
 // Recorded at $0.0005 each (the included ones ignored, to stay conservative).
 export const IMAGE_TRANSFORM_PRICE = 0.0005;
 
-export async function recordImageTransformUsage(db: D1Database, companyId: string, source: "app"): Promise<void> {
+export async function recordImageTransformUsage(db: D1Database, companyId: string, source: "app" | "upload"): Promise<void> {
   try {
     await db
       .prepare(

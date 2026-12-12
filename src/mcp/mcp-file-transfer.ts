@@ -31,13 +31,15 @@
 // for everyone. Before "on": Anthropic approves our hosts.
 import { IMAGE_EXTS_LABEL, binaryFitsPath, isBinaryPath } from "../capabilities/files/image-types";
 import { exactly } from "../capabilities/files/files";
+import { MAX_IMAGE_INPUT_BYTES } from "../capabilities/files/image-transform";
+import { isShrunk, photoPath } from "../capabilities/files/photo";
 import { MCP_UPLOAD_BYTES_PER_DAY, capDay } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
-import { MAX_SAVED_DOC_BYTES, newTitleError, type NotSaved } from "../platform/doc-store";
+import { newTitleError, type NotSaved } from "../platform/doc-store";
 import { burstLimit, dailyLimit, isPaidAccount, isPaidCompany, payLifts } from "../platform/paid-limits";
 import { companyAccess, type McpCompany } from "./mcp-account";
 import { liveGrant } from "./grants";
-import { MAX_UPLOAD_BYTES, appImageTooLarge, cleanFolder, planEntry, receiveUpload, relPath, uploadFolderError, type UploadAnswer } from "./mcp-upload";
+import { MAX_UPLOAD_BYTES, appImageTooLarge, cleanFolder, isMacFile, planEntry, readyAppPhotos, receiveUpload, relPath, uploadFolderError, type UploadAnswer, type UploadEntry } from "./mcp-upload";
 import { logMcpCall } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpDeps, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
@@ -87,7 +89,7 @@ export const saveFileTool = (): McpToolDef => ({
   description:
     "Save files the founder added to this chat (a photo, a PDF, any document), or that you made here, to the company. Pass the files themselves: the app sends their bytes straight to us. Never write a file's contents out. " +
     `folder: where they go, e.g. "apps/site/images/" for the company's website, "brand/", "research/", "" for the top. Up to ${MAX_FILES} files and ${MAX_UPLOAD_BYTES / MB} MB in one call (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
-    `They land as with uploadLink: text and image (${IMAGE_EXTS_LABEL}) files become documents, and an app's fonts, PDFs and audio too; other files company files, or under apps/<app>/ that app's preview files. An image in an app folder can be at most ${imageMaxText()}: make a larger photo smaller first (fewer pixels, .jpg or .webp). ` +
+    `They land as with uploadLink: text and image (${IMAGE_EXTS_LABEL}) files become documents, and an app's fonts, PDFs and audio too; other files company files, or under apps/<app>/ that app's preview files. A photo (.jpg, .png, .webp, .heic) for an app folder can be up to ${MAX_IMAGE_INPUT_BYTES / MB} MB: we make it smaller, take out where it was taken, and save a .heic as .jpg (use the path in the answer on the page). ` +
     "A document it replaces keeps its earlier version in the trash (restoreFromTrash). The answer lists saved and notSaved; documents in an app folder are online after the next deployApp. " +
     "If the app can't send files here, use uploadFiles (a drop zone in the chat) or, with a shell, uploadLink.",
   inputSchema: {
@@ -124,9 +126,6 @@ export const saveFileTool = (): McpToolDef => ({
   },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
 });
-function imageMaxText() {
-  return `${Math.round((MAX_SAVED_DOC_BYTES * 3) / 4 / 1024)} KB`;
-}
 
 /** The arguments for the logs: no inline data, no digests */
 export function loggedFiles(args: unknown): unknown {
@@ -207,7 +206,7 @@ interface PlannedFile {
 
 /** What the call asks, checked as far as it goes without the bytes: where
  *  each file goes (never from a path in its name), sizes, kinds. */
-export async function planFiles(a: Record<string, unknown>): Promise<{ folder: string; files: PlannedFile[]; bytes: number } | { error: string }> {
+export function planFiles(a: Record<string, unknown>): { folder: string; files: PlannedFile[]; bytes: number } | { error: string } {
   const unknown = Object.keys(a).filter((k) => !["folder", "files", "path"].includes(k));
   if (unknown.length) return { error: `saveFile has no argument ${unknown.slice(0, 3).map((k) => JSON.stringify(k.slice(0, 40))).join(", ")}: it takes folder, files and path.` };
   if (typeof a.folder !== "string") return { error: 'folder is required: e.g. "apps/site/images/" ("" for the top).' };
@@ -230,8 +229,7 @@ export async function planFiles(a: Record<string, unknown>): Promise<{ folder: s
     if (ids.has(f.id)) return { error: "Two files have the same id. Send each file once." };
     ids.add(f.id);
     const size = f.size as number;
-    // "" for an empty file is an empty file
-    if (f.data !== undefined && !(size === 0 && f.data === "")) return { error: "File contents aren't taken in the call itself. Use uploadFiles (a drop zone in the chat) or, with a shell, uploadLink." };
+    if (f.data !== undefined) return { error: "File contents aren't taken in the call itself. Use uploadFiles (a drop zone in the chat) or, with a shell, uploadLink." };
     let digest: string | null = null;
     if (f.digest !== undefined) {
       if (!isObject(f.digest) || f.digest.algorithm !== "sha-256" || typeof f.digest.value !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(f.digest.value)) return { error: "A file's digest is its SHA-256, in base64url without padding." };
@@ -240,18 +238,24 @@ export async function planFiles(a: Record<string, unknown>): Promise<{ folder: s
     // The name only, whatever folders it came with
     const raw = named || String(f.name ?? "").split(/[\\/]/).pop()!.trim();
     if (!raw) return { error: 'This file has no name: say one with path, e.g. "hero.jpg".' };
+    if (!size) return { error: `${JSON.stringify(raw.slice(0, 100))} is empty (size 0), so it isn't saved. If this app can't send files here, use uploadFiles (a drop zone in the chat) or, with a shell, uploadLink.` };
     const path = named.endsWith("/") ? null : relPath(raw.normalize("NFC"));
     if (path === null) return { error: 'path is the file\'s name in the folder, e.g. "hero.jpg".' };
     if (typeof path !== "string") return { error: `${JSON.stringify(raw.slice(0, 100))}: ${path.reason}.` };
-    const title = titleOf(folder, path);
+    if (isMacFile(path)) return { error: `${path} is macOS metadata, not a file to save: leave it out.` };
+    const title = isShrunk(titleOf(folder, path)) ? photoPath(titleOf(folder, path)) : titleOf(folder, path);
     const titleBad = newTitleError(title);
     if (titleBad) return { error: `${JSON.stringify(raw.slice(0, 100))}: ${titleBad}. Say another name with path.` };
     if (titles.has(title)) return { error: `Two files would be saved as ${title}: send them in two calls, each with its own path.` };
     titles.add(title);
     if (size > MAX_UPLOAD_BYTES) return { error: `${path} is ${Math.ceil(size / MB)} MB: a file can be at most ${MAX_UPLOAD_BYTES / MB} MB.` };
-    const large = appImageTooLarge(title, size);
-    if (large) return { error: `${path}: ${large}` };
-    if (!size && digest && digest !== (await digestOf(new Uint8Array(0)))) return { error: `${path} is empty, but its digest isn't an empty file's. Add the file to the chat again.` };
+    // A photo is made smaller once it is here (photo.ts)
+    if (isShrunk(title)) {
+      if (size > MAX_IMAGE_INPUT_BYTES) return { error: `${path} is ${Math.ceil(size / MB)} MB: a photo for an app can be at most ${MAX_IMAGE_INPUT_BYTES / MB} MB.` };
+    } else {
+      const large = appImageTooLarge(title, size);
+      if (large) return { error: `${path}: ${large}` };
+    }
     bytes += size;
     files.push({ id: f.id, path, size, digest });
   }
@@ -295,12 +299,10 @@ async function argsHash(params: Record<string, unknown>): Promise<string | null>
 
 async function firstCall(x: SaveFileContext, params: Record<string, unknown>, args: Record<string, unknown>): Promise<SaveFileOutcome> {
   const db = x.env.DB;
-  const plan = await planFiles(args);
+  const plan = planFiles(args);
   if ("error" in plan) return refuse(plan.error);
   const hash = await argsHash(params);
   if (!hash) return refuse("Each of files is a file from the chat (id, mimeType, size, name).");
-  // Nothing to send: the tool runs at once
-  if (!plan.bytes) return saved(await x.stub.mcpSaveFiles(x.caller, { folder: plan.folder, files: plan.files.map((f) => ({ path: f.path, size: 0, digest: f.digest, key: null })) }));
   // Today's bytes, as receiveUpload counts them once the files are here
   const perDay = dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(db, x.company.id));
   const today = await db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), `mcp_upload:${x.company.id}`).first<{ n: number }>();
@@ -309,7 +311,7 @@ async function firstCall(x: SaveFileContext, params: Record<string, unknown>, ar
   }
   const paid = await isPaidAccount(db, x.caller.userId);
   const now = Date.now();
-  const many = plan.files.filter((f) => f.size).length > 1 ? "several" : "one";
+  const many = plan.files.length > 1 ? "several" : "one";
   const urlUntil = now + URL_TTL[many];
   const expires = now + STATE_TTL[many];
   const requestState = secret("opfs_");
@@ -317,16 +319,16 @@ async function firstCall(x: SaveFileContext, params: Record<string, unknown>, ar
   const uploads: UploadTarget[] = [];
   const rows: D1PreparedStatement[] = [];
   for (const [n, f] of plan.files.entries()) {
-    const token = f.size ? secret("opft_") : null;
+    const token = secret("opft_");
     // Content-Type as the page asks of a server that takes the file itself
-    if (token) uploads.push({ fileId: f.id, url: x.origin + FILE_TRANSFER_PATH + token, headers: { "Content-Type": "application/octet-stream" }, credentials: "omit" });
+    uploads.push({ fileId: f.id, url: x.origin + FILE_TRANSFER_PATH + token, headers: { "Content-Type": "application/octet-stream" }, credentials: "omit" });
     rows.push(
       db
         .prepare(
           `INSERT INTO mcp_file_upload (state_hash, n, token_hash, path, size, digest, r2_key, url_until, expires_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM mcp_file_call WHERE state_hash = ?)`
         )
-        .bind(state, n, token && (await tokenHash(token)), f.path, f.size, f.digest, token && STAGING_PREFIX + crypto.randomUUID(), urlUntil, expires, state)
+        .bind(state, n, await tokenHash(token), f.path, f.size, f.digest, STAGING_PREFIX + crypto.randomUUID(), urlUntil, expires, state)
     );
   }
   const [made] = await db.batch<{ state_hash: string }>([
@@ -363,8 +365,8 @@ async function secondCall(x: SaveFileContext, params: Record<string, unknown>): 
   const { results } = await db
     .prepare(`SELECT path, size, digest, r2_key, stored_at FROM mcp_file_upload WHERE state_hash = ? ORDER BY n`)
     .bind(state)
-    .all<{ path: string; size: number; digest: string | null; r2_key: string | null; stored_at: number | null }>();
-  const missing = results.filter((f) => f.r2_key && !f.stored_at).map((f) => ({ path: f.path, reason: "it didn't arrive" }));
+    .all<{ path: string; size: number; digest: string | null; r2_key: string; stored_at: number | null }>();
+  const missing = results.filter((f) => !f.stored_at).map((f) => ({ path: f.path, reason: "it didn't arrive" }));
   if (missing.length || !results.length) return refuse("Nothing was saved: not every file arrived. Call saveFile again from the start.", { saved: [], notSaved: missing });
   const out = await x.stub.mcpSaveFiles(x.caller, {
     folder: call.folder,
@@ -385,48 +387,59 @@ function saved(out: SavedAnswer): SaveFileOutcome {
 
 export interface StagedFiles {
   folder: string;
-  /** key: where the bytes wait in R2; null: an empty file */
-  files: { path: string; size: number; digest: string | null; key: string | null }[];
+  /** key: where the bytes wait in R2 */
+  files: { path: string; size: number; digest: string | null; key: string }[];
   /** requestState's hash: taken once, right before the files are saved */
-  state?: string;
+  state: string;
 }
 /** used: another call took requestState first */
 export type SavedAnswer = UploadAnswer | { used: true };
 
+/** The requestStates being handled in this object: a repeat meanwhile is
+ *  refused before it reads the files again (25 MB each time) */
+const handling = new Set<string>();
+
 /** Check every staged file, and when all are right save them. The URLs can't
  *  write anymore (one write each), and what is checked is what is saved. */
 export async function saveStagedFiles(d: McpDeps, caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
+  if (handling.has(x.state)) return { used: true };
+  handling.add(x.state);
+  try {
+    return await saveChecked(d, caller, x);
+  } finally {
+    handling.delete(x.state);
+  }
+}
+async function saveChecked(d: McpDeps, caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
   const notSaved: NotSaved[] = [];
-  const entries: { path: string; bytes: Uint8Array }[] = [];
+  let entries: UploadEntry[] = [];
   for (const f of x.files) {
     const no = (reason: string) => void notSaved.push({ path: f.path, reason });
-    let bytes = new Uint8Array(0);
-    if (f.key) {
-      const o = await d.env?.FILES?.get(f.key);
-      if (!o || o.size !== f.size) {
-        o?.body.cancel().catch(() => {});
-        no("it didn't arrive whole");
-        continue;
-      }
-      bytes = new Uint8Array(await new Response(o.body).arrayBuffer());
+    const o = await d.env?.FILES?.get(f.key);
+    if (!o || o.size !== f.size) {
+      o?.body.cancel().catch(() => {});
+      no("it didn't arrive whole");
+      continue;
     }
+    const bytes = new Uint8Array(await new Response(o.body).arrayBuffer());
     if (bytes.byteLength !== f.size) no("it didn't arrive whole");
     else if (f.digest && (await digestOf(bytes)) !== f.digest) no("what arrived isn't the file that was sent (its digest differs)");
-    else {
-      const title = titleOf(x.folder, f.path);
-      const plan = planEntry(f.path, title, bytes);
-      if ("reason" in plan) no(plan.reason);
-      // (planEntry looks at a PDF's or font's bytes in app folders only)
-      else if (isBinaryPath(title) && !binaryFitsPath(title, bytes)) no(`not a valid .${title.slice(title.lastIndexOf(".") + 1)} file`);
-      else entries.push({ path: f.path, bytes });
-    }
+    else entries.push({ path: f.path, bytes });
+  }
+  // All here and as they were sent: an app's photos made ready, then each
+  // file looked at as receiveUpload will
+  if (!notSaved.length) entries = await readyAppPhotos(d, x.folder, entries, notSaved);
+  for (const { path, bytes } of notSaved.length ? [] : entries) {
+    const no = (reason: string) => void notSaved.push({ path, reason });
+    const title = titleOf(x.folder, path);
+    const plan = planEntry(path, title, bytes);
+    if ("reason" in plan) no(plan.reason);
+    // (planEntry looks at a PDF's or font's bytes in app folders only)
+    else if (isBinaryPath(title) && !binaryFitsPath(title, bytes)) no(`not a valid .${title.slice(title.lastIndexOf(".") + 1)} file`);
   }
   if (notSaved.length) return { status: 400, body: { error: `Nothing was saved: ${notSaved.length === 1 ? "a file isn't" : "some files aren't"} right.`, saved: [], notSaved } };
-  if (x.state) {
-    const now = Date.now();
-    const took = await d.db.prepare(`UPDATE mcp_file_call SET used_at = ?1 WHERE state_hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING state_hash`).bind(now, x.state).first();
-    if (!took) return { used: true };
-  }
+  const took = await d.db.prepare(`UPDATE mcp_file_call SET used_at = ?1 WHERE state_hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING state_hash`).bind(Date.now(), x.state).first();
+  if (!took) return { used: true };
   return receiveUpload(d, caller, { folder: x.folder, replace: false }, entries);
 }
 
@@ -437,8 +450,37 @@ const say = (status: number, text: string, extra: Record<string, string> = {}) =
   new Response(text + "\n", { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", ...extra } });
 const GONE = "This upload URL was used or has expired.";
 
+/** A PUT may take this long (Claude gives it 80 seconds at our size): it
+ *  ends long before its row expires, so the sweep finds what it stored */
+export const PUT_MS = 3 * MIN;
+/** A stream that errors when it isn't at its end by then */
+function within(stream: ReadableStream<Uint8Array>, ms: number): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("too slow")), ms)));
+  late.catch(() => {});
+  return new ReadableStream<Uint8Array>({
+    async pull(c) {
+      try {
+        const { done, value } = await Promise.race([reader.read(), late]);
+        if (!done) return c.enqueue(value);
+        clearTimeout(timer);
+        c.close();
+      } catch (e) {
+        clearTimeout(timer);
+        reader.cancel().catch(() => {});
+        c.error(e);
+      }
+    },
+    cancel(why) {
+      clearTimeout(timer);
+      return reader.cancel(why);
+    }
+  });
+}
+
 /** PUT /mcp/files/<token>: one file's bytes, to its staging place. */
-export async function handleFileTransfer(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
+export async function handleFileTransfer(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, putMs = PUT_MS): Promise<Response> {
   const no = (status: number, text: string, extra?: Record<string, string>) => {
     request.body?.cancel().catch(() => {});
     return say(status, text, extra);
@@ -472,7 +514,7 @@ export async function handleFileTransfer(request: Request, env: Env, ctx: Pick<E
     let problem: string | null = null;
     try {
       // Streamed: never more than a chunk in memory, an error past the size
-      const o = await env.FILES.put(f.r2_key, exactly(request.body, size));
+      const o = await env.FILES.put(f.r2_key, exactly(within(request.body, putMs), size));
       if (o?.size !== size) problem = "not stored whole";
       // Its call may have expired and been swept meanwhile: nobody would
       // delete these bytes
@@ -506,12 +548,13 @@ export async function handleFileTransfer(request: Request, env: Env, ctx: Pick<E
 // ---------- The cron ----------
 
 /** Expired calls: their staged bytes, then their rows. A file whose bytes
- *  couldn't be deleted keeps its row, for the next run. */
+ *  couldn't be deleted keeps its row, for the next run. Then staged bytes
+ *  older than any call lives, with a row or not (one list of R2 a run). */
 export async function sweepFileTransfers(env: Pick<Env, "DB" | "FILES">, now = Date.now()): Promise<number> {
   if (!env.FILES) return 0;
   let gone = 0;
   for (let i = 0; i < 10; i++) {
-    let rows: { state_hash: string; n: number; r2_key: string | null }[];
+    let rows: { state_hash: string; n: number; r2_key: string }[];
     try {
       rows = (await env.DB.prepare(`SELECT state_hash, n, r2_key FROM mcp_file_upload WHERE expires_at <= ? ORDER BY expires_at LIMIT 500`).bind(now).all<(typeof rows)[number]>()).results;
     } catch (e) {
@@ -520,14 +563,16 @@ export async function sweepFileTransfers(env: Pick<Env, "DB" | "FILES">, now = D
       throw e;
     }
     if (!rows.length) break;
-    const keys = rows.flatMap((r) => (r.r2_key ? [r.r2_key] : []));
-    if (keys.length) await env.FILES.delete(keys);
+    await env.FILES.delete(rows.map((r) => r.r2_key));
     await env.DB.prepare(`DELETE FROM mcp_file_upload WHERE state_hash || ':' || n IN (SELECT value FROM json_each(?1)) AND expires_at <= ?2`)
       .bind(JSON.stringify(rows.map((r) => `${r.state_hash}:${r.n}`)), now)
       .run();
     gone += rows.length;
     if (rows.length < 500) break;
   }
+  const { objects } = await env.FILES.list({ prefix: STAGING_PREFIX, limit: 1000 });
+  const old = objects.filter((o) => o.uploaded.getTime() < now - STATE_TTL.several - PUT_MS).map((o) => o.key);
+  if (old.length) await env.FILES.delete(old);
   await env.DB.prepare(`DELETE FROM mcp_file_call WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM mcp_file_upload f WHERE f.state_hash = mcp_file_call.state_hash)`).bind(now).run();
   return gone;
 }

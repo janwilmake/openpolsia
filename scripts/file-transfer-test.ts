@@ -12,8 +12,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
+import sharp from "sharp";
 import { mcpContext, mcpRunTool, mcpToolList, type McpCaller } from "../src/mcp/mcp-tools";
-import { FILES_EXTENSION, OPEN_BYTES, STATE_TTL, URL_TTL, canonicalJson, saveStagedFiles, sweepFileTransfers } from "../src/mcp/mcp-file-transfer";
+import { FILES_EXTENSION, OPEN_BYTES, PUT_MS, STATE_TTL, URL_TTL, canonicalJson, handleFileTransfer, saveStagedFiles, sweepFileTransfers } from "../src/mcp/mcp-file-transfer";
+import { receiveUpload } from "../src/mcp/mcp-upload";
 import { MCP_UPLOAD_BYTES_PER_DAY } from "../src/platform/caps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 
@@ -149,11 +151,14 @@ function connect(userId: string, origin = ORIGIN): { token: string; grant: strin
 
 class FakeR2 {
   objects = new Map<string, Uint8Array>();
+  times = new Map<string, number>();
+  gets = 0;
   /** The largest piece a put held at once, and puts that started */
   puts = 0;
   /** Awaited before a put stores (two requests at once) */
   hold: Promise<void> | null = null;
   async get(key: string) {
+    this.gets++;
     const b = this.objects.get(key);
     return b ? { key, size: b.byteLength, body: new Response(b as any).body!, httpMetadata: {} } : null;
   }
@@ -166,16 +171,32 @@ class FakeR2 {
     const bytes = value instanceof Uint8Array ? value.slice() : new Uint8Array(await new Response(value).arrayBuffer());
     if (this.hold) await this.hold;
     this.objects.set(key, bytes);
+    this.times.set(key, Date.now());
     return { key, size: bytes.byteLength };
   }
   async list(o: { prefix?: string } = {}) {
-    return { objects: [...this.objects.keys()].filter((k) => k.startsWith(o.prefix || "")).map((k) => ({ key: k, size: this.objects.get(k)!.byteLength })), truncated: false, delimitedPrefixes: [] };
+    return { objects: [...this.objects.keys()].filter((k) => k.startsWith(o.prefix || "")).map((k) => ({ key: k, size: this.objects.get(k)!.byteLength, uploaded: new Date(this.times.get(k) ?? 0) })), truncated: false, delimitedPrefixes: [] };
   }
   async delete(keys: string | string[]) {
     for (const k of Array.isArray(keys) ? keys : [keys]) this.objects.delete(k);
   }
 }
 const r2 = new FakeR2();
+// The Images binding on sharp; what it is asked is kept
+const asked: any[] = [];
+let imagesDown = false;
+const images = {
+  input: (s: ReadableStream) => ({
+    transform: (t: any) => ({
+      output: async (o: any) => {
+        asked.push({ ...t, ...o });
+        if (imagesDown) throw new Error("IMAGES_TRANSFORM_ERROR 9523");
+        const b = await sharp(await new Response(s).arrayBuffer(), { autoOrient: true }).rotate(t.rotate || 0).resize(t.width, t.height, { fit: "inside", withoutEnlargement: true }).toFormat(o.format.slice(6), { quality: o.quality }).toBuffer();
+        return { response: () => new Response(b as any), contentType: () => o.format };
+      }
+    })
+  })
+};
 const staged = () => [...r2.objects.keys()].filter((k) => k.startsWith("mcp-staging/"));
 
 // ---------- The company DO ----------
@@ -193,7 +214,7 @@ function companyOf(id: string) {
 const depsOf = (id: string) => {
   const row = q(`SELECT slug, name FROM "company" WHERE id = ?`, id)[0] as { slug: string; name: string };
   const co = companyOf(id);
-  return { sql: co.sql, db: DB, env: { DB, FILES: r2 }, apps: co.apps, companyId: id, companySlug: row.slug, companyName: row.name, paid: false, mailDryRun: true } as any;
+  return { sql: co.sql, db: DB, env: { DB, FILES: r2, IMAGES: images }, apps: co.apps, companyId: id, companySlug: row.slug, companyName: row.name, paid: false, mailDryRun: true } as any;
 };
 let saves = 0;
 const COMPANY_DO = {
@@ -320,7 +341,7 @@ await test("server/discover never refuses for the number asked while the extensi
       const res = await call("/mcp", { method: "POST", headers: { authorization: `Bearer ${carol.token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": MODERN, "mcp-method": "server/discover" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", params: { _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientInfo": { name: "Claude", version: "1" }, "io.modelcontextprotocol/clientCapabilities": {} } } }) });
       assert.equal(res.status, 200);
       assert.ok(((await res.json()) as any).result.capabilities.extensions[FILES_EXTENSION]);
-      if (i === 0) assert.ok(realNow() - began < 1900, `${realNow() - began} ms`);
+      if (i === 0) assert.ok(realNow() - began < 900, `${realNow() - began} ms`);
     }
   } finally {
     COMPANY_DO.get = real;
@@ -417,18 +438,16 @@ await test("a large file (24 MB) goes through in chunks; one over 25 MB is refus
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
 });
 
-await test("an empty file needs no URL: alone it is saved at once, beside another it has no target", async () => {
-  const none = new Uint8Array(0);
-  const alone = await save(ada.token, { company: "acme", folder: "empty", files: [file("e", "a.txt", none, { data: "" })] });
-  assert.equal(alone.result.resultType, "complete");
-  assert.equal(docOf("c1", "empty/a.txt"), "");
-  const b = text("b");
-  const args = { company: "acme", folder: "empty", files: [file("e", "c.txt", none), file("f", "b.txt", b)] };
-  const { uploads, state } = await begin(ada.token, args);
-  assert.deepEqual(uploads.map((u) => u.fileId), ["f"]);
-  await put(uploads[0], b);
-  assert.ok(!(await save(ada.token, args, state)).result.isError);
-  assert.equal(docOf("c1", "empty/b.txt"), "b");
+await test("an empty file (an old client's model fills in size 0) is refused, alone or beside another; the document it names stays", async () => {
+  companyOf("c1").write("empty/plan.md", "the plan");
+  const none = new Uint8Array(0), b = text("b");
+  for (const more of [{}, { _meta: {} }]) for (const files of [[file("e", "plan.md", none)], [file("e", "plan.md", none, { data: "" })], [file("f", "b.txt", b), file("e", "plan.md", none)]]) {
+    const r = await save(ada.token, { company: "acme", folder: "empty", files }, undefined, more);
+    assert.ok(r.error?.code === -32021 || r.result.isError, JSON.stringify(r));
+    if (r.result && files.length === 1 && !("data" in files[0])) assert.match(data(r).error, /empty.*uploadLink/);
+  }
+  assert.equal(docOf("c1", "empty/plan.md"), "the plan");
+  assert.equal(docOf("c1", "empty/b.txt"), undefined);
 });
 
 await test("a connector on firmkit.ai or firmkit.cc: its URLs are on that host, and no redirect on the way", async () => {
@@ -662,6 +681,122 @@ await test("a PUT that ends after its call was swept leaves no bytes", async () 
   assert.deepEqual(staged(), []);
 });
 
+await test("a slow PUT is cut off after its minutes, with nothing kept; staged bytes without a row go too, not those of a call still open", async () => {
+  assert.ok(PUT_MS >= 80_000 && URL_TTL.several + PUT_MS < STATE_TTL.several && URL_TTL.one + PUT_MS < STATE_TTL.one);
+  const b = text("drip drip");
+  const args = { company: "acme", folder: "slow", files: [file("1", "1.txt", b)] };
+  const { uploads } = await begin(ada.token, args);
+  const url = new URL(uploads[0].url);
+  let stopped = false;
+  const drip = new ReadableStream({ start: (c) => c.enqueue(b.slice(0, 4)), cancel: () => void (stopped = true) });
+  const req = new Request(url, { method: "PUT", headers: { "content-length": String(b.byteLength) }, body: drip, duplex: "half" } as RequestInit);
+  const before = staged().length;
+  assert.equal((await handleFileTransfer(req, env, ctx, url, 50)).status, 400);
+  await Promise.all(pending.splice(0));
+  assert.equal(staged().length, before);
+  assert.ok(stopped, "the sender is let go");
+  const open = await begin(ada.token, args);
+  await put(open.uploads[0], b);
+  const mine = staged().length;
+  await r2.put("mcp-staging/nobody", b);
+  r2.times.set("mcp-staging/nobody", Date.now() - STATE_TTL.several - PUT_MS - 1000);
+  await sweepFileTransfers(env);
+  assert.ok(!r2.objects.has("mcp-staging/nobody"));
+  assert.equal(staged().length, mine);
+});
+
+await test("many second calls with one state at once: the files are read once, the others refused before that", async () => {
+  const b = text("just once");
+  const args = { company: "acme", folder: "rush", files: [file("1", "1.txt", b)] };
+  const { uploads, state } = await begin(ada.token, args);
+  await put(uploads[0], b);
+  const gets = r2.gets;
+  const all = await Promise.all(Array.from({ length: 10 }, () => save(ada.token, args, state)));
+  assert.equal(r2.gets - gets, 1);
+  assert.equal(all.filter((r) => r.error?.code === -32602).length, 9);
+  assert.equal(docOf("c1", "rush/1.txt"), "just once");
+});
+
+await test("two saves to one path at once: nothing lost without a way back (a document that is there, a new one, a file), by saveFile and uploadLink", async () => {
+  const co = companyOf("c1");
+  const trash = () => JSON.stringify([...co.sql.exec("SELECT * FROM trash_document")]);
+  const docs = (t: string) => ([...co.sql.exec("SELECT content FROM document WHERE title = ?", t)] as any[]).map((r) => r.content);
+  const bySave = async (folder: string, name: string, b: Uint8Array) => {
+    const args = { company: "acme", folder, files: [file("1", name, b)] };
+    const { uploads, state } = await begin(ada.token, args);
+    await put(uploads[0], b);
+    return async () => data(await save(ada.token, args, state));
+  };
+  const caller = { userId: "u1", grantId: ada.grant, client: "Claude" } as McpCaller;
+  const byLink = async (folder: string, name: string, b: Uint8Array) => async () => (await receiveUpload(depsOf("c1"), caller, { folder, replace: false, path: name }, new Response(b as any).body!)).body;
+  for (const [how, way] of [["save", bySave], ["link", byLink]] as const) {
+    co.write(`race/${how}.md`, "v0");
+    for (const name of [`${how}.md`, `${how}-new.md`]) {
+      const two = [await way("race", name, text(name + " A")), await way("race", name, text(name + " B"))];
+      const out = await Promise.all(two.map((f) => f()));
+      const live = docs(`race/${name}`);
+      assert.equal(live.length, 1, "one document of one title");
+      for (const [i, v] of ["A", "B"].entries()) {
+        const kept = live[0] === `${name} ${v}` || trash().includes(`${name} ${v}`);
+        assert.equal(out[i].saved.length === 1, kept, `${name} ${v}: ${JSON.stringify(out[i])}`);
+        if (!kept) assert.match(out[i].notSaved[0].reason, /send it again/);
+      }
+    }
+    assert.ok(trash().includes("v0"));
+    // Files (a PDF outside an app): both answer saved, the first is in the trash
+    const one = pdf(700), two = pdf(800);
+    await (await way("race", how + ".pdf", pdf(600)))();
+    const both = await Promise.all([one, two].map((b) => way("race", how + ".pdf", b)));
+    // (each waits while it stores, so the other gets as far as it can)
+    let go = () => {};
+    r2.hold = new Promise((r) => (go = r));
+    const running = both.map((f) => f());
+    await new Promise((r) => setTimeout(r, 50));
+    go();
+    r2.hold = null;
+    const out = await Promise.all(running);
+    for (const o of out) assert.equal(o.saved.length, 1, JSON.stringify(o));
+    const sizes = [...r2.objects].filter(([k]) => k.startsWith("c1/")).map(([, b]) => sha(b));
+    for (const b of [pdf(600), one, two]) assert.ok(sizes.includes(sha(b)), "still there");
+  }
+});
+
+// ---------- A phone's photo ----------
+
+await test("a phone's photo of some MB, with its location: taken on the first call, small, upright and without it on the site, by saveFile, uploadLink and the drop zone", async () => {
+  const noise = Buffer.alloc(3000 * 2250 * 3, 0).map((_, i) => ((i * 2654435761) >>> 24) & 0x7f);
+  const photo = new Uint8Array(await sharp(noise, { raw: { width: 3000, height: 2250, channels: 3 } }).jpeg({ quality: 92 }).withExif({ IFD0: { Make: "SECRETCAM" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "52/1 22/1 0/1" } }).withMetadata({ orientation: 6 }).toBuffer());
+  assert.ok(photo.byteLength > 1.5 * 1024 * 1024 && photo.byteLength < 20 * 1024 * 1024, String(photo.byteLength));
+  const caller = { userId: "u1", grantId: ada.grant, client: "Claude" } as McpCaller;
+  const send = (name: string, dropZone?: { noteId: string }) => receiveUpload(depsOf("c1"), caller, { folder: "apps/site/images", replace: false, path: name, dropZone }, new Response(photo as any).body!);
+  const r = await whole(ada.token, { company: "acme", folder: "apps/site/images", files: [file("p", "phone.jpg", photo)] }, [photo]);
+  assert.ok(!r.result.isError, JSON.stringify(r.result));
+  const out = [data(r), (await send("link.jpg")).body, (await send("drop.jpg", { noteId: "n1" })).body];
+  for (const [i, name] of ["phone.jpg", "link.jpg", "drop.jpg"].entries()) {
+    assert.match(out[i].saved[0].photo, /made smaller \(1500 x 2000 pixels\); location and other camera details removed/);
+    const b = Buffer.from(docOf("c1", "apps/site/images/" + name), "base64");
+    const m = await sharp(b).metadata();
+    assert.deepEqual([m.format, m.width, m.height, m.exif], ["jpeg", 1500, 2000, undefined]);
+  }
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
+});
+
+await test("the image service down: a photo too large for an app isn't saved and the answer says why; one small enough is, at its size, without its location", async () => {
+  imagesDown = true;
+  const make = async (w: number, q: number) => new Uint8Array(await sharp(Buffer.alloc(w * 1800 * 3, 0).map((_, i) => ((i * 2654435761) >>> 24) & 0x7f), { raw: { width: w, height: 1800, channels: 3 } }).jpeg({ quality: q }).withExif({ IFD0: { Make: "SECRETCAM" } }).toBuffer());
+  const big = await make(2400, 95), ok = await make(2100, 10);
+  assert.ok(big.byteLength > 1.4 * 1024 * 1024 && ok.byteLength < 1.3 * 1024 * 1024, `${big.byteLength} ${ok.byteLength}`);
+  const r = await whole(ada.token, { company: "acme", folder: "apps/site/down", files: [file("1", "big.jpg", big)] }, [big]);
+  assert.equal(r.result.isError, true);
+  assert.match(data(r).notSaved[0].reason, /made smaller, but the image service.*wasn't saved/);
+  assert.equal(docOf("c1", "apps/site/down/big.jpg"), undefined);
+  assert.ok(![...r2.objects.keys()].some((k) => k.endsWith("down/big.jpg")));
+  const k = await whole(ada.token, { company: "acme", folder: "apps/site/down", files: [file("1", "ok.jpg", ok)] }, [ok]);
+  assert.match(data(k).saved[0].photo, /location and other camera details removed; kept at its own size: the image service/);
+  assert.ok(!Buffer.from(docOf("c1", "apps/site/down/ok.jpg"), "base64").includes("SECRETCAM"));
+  imagesDown = false;
+});
+
 // ---------- The first call's refusals ----------
 
 await test("refused before anything is sent: a file twice, its bytes in the call, two on one path, a photo too large for a page, bad folders and names", async () => {
@@ -673,7 +808,11 @@ await test("refused before anything is sent: a file twice, its bytes in the call
     [{ folder: "x", files: [file("1", "1.txt", b, { data: "Yg" })] }, /aren't taken in the call/],
     [{ folder: "x", files: [file("1", "1.txt", b, { data: null })] }, /aren't taken in the call/],
     [{ folder: "x", files: [file("1", "a/1.txt", b), file("2", "b/1.txt", b)] }, /Two files would be saved/],
-    [{ folder: "apps/site/images", files: [big] }, /smaller/],
+    [{ folder: "apps/site/images", files: [{ ...big, size: 20 * 1024 * 1024 + 1 }] }, /a photo for an app can be at most 20 MB/],
+    [{ folder: "apps/site/images", files: [{ ...big, name: "a.gif" }] }, /smaller/],
+    [{ folder: "apps/site/images", files: [{ ...big, name: "a.heic" }, { ...big, id: "2", name: "a.jpg" }] }, /Two files would be saved/],
+    [{ folder: "x", files: [file("1", ".DS_Store", b)] }, /macOS metadata/],
+    [{ folder: "x", files: [file("1", "._photo.jpg", b)] }, /macOS metadata/],
     [{ folder: "../x", files: [file("1", "1.txt", b)] }, /./],
     [{ folder: "x", path: "../1.txt", files: [file("1", "1.txt", b)] }, /./],
     [{ folder: "x", files: [file("1", "", b)] }, /no name/],

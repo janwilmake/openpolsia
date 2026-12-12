@@ -67,7 +67,7 @@ Then the document "30-Day Growth Plan": for each week, 3 concrete actions of abo
 
 With the profile done, propose the improved page in six lines: the design direction (landing-page.md: one or two that fit this business, a richer layout than step 2's), the headline, who it's for, what they get, the call to action, and what you leave out on purpose. Build it after the founder says yes.
 
-- Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`). Never one that passes as proof (customer photos, badges, logos). None is fine.
+- Images: the founder's own, ones you may use (in apps/site/images/; photos are made smaller on arrival and a .heic becomes a .jpg: use the path in the answer; uploaded with `uploadFiles` or `uploadLink`). Never one that passes as proof (customer photos, badges, logos). None is fine.
 - Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, then the visual check of landing-page.md (`screenshotPage` desktop and phone, fix, at most 3 rounds), and show the founder the preview address.
 - A confirmation email to each new sign-up (worker apps, Company plan): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appEmailLog` env preview shows it after `testAppWrite` on /signup; in the preview it goes to the founder only.
 - `promoteApp` "site" once the founder says it can go live. Give them the live address.

@@ -72,7 +72,7 @@ const TESTS = {
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   seo: ["app-seo-test"], // also in app-edge
-  "file-transfer": ["file-transfer-test"], // files from a chat straight to saveFile (the MCP extension io.modelcontextprotocol/files), both sides played: the first call, the one-time URLs, the second call, what each refuses, the switch, the sweep; the real worker, D1 on SQLite
+  "file-transfer": ["file-transfer-test", "photo-test"], // photo-test: photos made ready for an app's pages (photo.ts) on real JPEG, PNG and WebP files: smaller, upright, no location; files from a chat straight to saveFile (the MCP extension io.modelcontextprotocol/files), both sides played: the first call, the one-time URLs, the second call, what each refuses, the switch, the sweep; the real worker, D1 on SQLite
   "repo-public": ["repo-public-test"], // the agent's setRepoPublic: both ways, only the named company's repo, an admin's, in the activity (and the page's switch); the real worker, D1 on SQLite
   repos: ["repos-host-test", "repo-import-test"], // repo-import-test: importRepo (url, bundle), repoPushLink and the branch sync, on real git (git upload-pack/receive-pack)
   sites: ["sites-domain-test"],
@@ -140,7 +140,7 @@ try {
       // Minified as it is deployed (wrangler.json), names kept as wrangler does
       minify: true,
       keepNames: true,
-      external: ["stripe", "miniflare", "esbuild"],
+      external: ["stripe", "miniflare", "esbuild", "sharp"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
       loader: { ".html": "text", ".md": "text", ".png": "binary" },

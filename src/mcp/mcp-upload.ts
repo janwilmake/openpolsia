@@ -26,7 +26,9 @@
 // under apps/<app>/, that app's preview files (env.FILES of the preview;
 // the live app's files are its own data, never written from here). An
 // image too large to be a document is refused in an app folder: it would
-// be no file of the app, so its pages couldn't show it.
+// be no file of the app, so its pages couldn't show it. Photos on their way
+// into an app's folder are made ready for a page first (photo.ts): smaller,
+// without where they were taken, a .heic as a .jpg.
 // Refused: absolute paths, "..", links, devices; at most
 // MAX_UPLOAD_ENTRIES entries and MAX_UPLOAD_BYTES sent and unpacked, and
 // MCP_UPLOAD_BYTES_PER_DAY per company per day (caps.ts). Nothing is lost:
@@ -41,6 +43,7 @@
 // does, and the company chat gets one note ("An outside agent (MCP)
 // uploaded 12 files to `apps/blog/`.").
 import { BINARY_EXTS_LABEL, IMAGE_EXTS_LABEL, binaryFitsPath, isBinaryPath } from "../capabilities/files/image-types";
+import { MAX_IMAGE_BYTES, isAppPhoto, photoPath, readyPhotos } from "../capabilities/files/photo";
 import { emailOf, recordAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -105,7 +108,7 @@ export function uploadLinkTool(ctx: ToolContext) {
       "Your shell sends the bytes, never the tool call. One file: pass path (where it goes in the folder, e.g. \"video.mp4\"); the answer's command sends it (`curl -sS -T video.mp4 '<url>'`, the URL has ?path= in it). " +
       "A folder: no path; send it as a .tar.gz with `tar czf - -C ./dist . | curl -sS -T - '<url>'`. A file sent without ?path= that isn't a .tar.gz is refused. " +
       `The URL works for one upload, for ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files; a refused upload doesn't use it (fix it and send again). ` +
-      `Text and image (${IMAGE_EXTS_LABEL}) files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply; a larger image is refused there, as no page could show it; an app's fonts, PDFs and audio (${BINARY_EXTS_LABEL}) are documents too, served live); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
+      `Text and image (${IMAGE_EXTS_LABEL}) files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply; a photo there (.jpg, .png, .webp, .heic as .jpg) is made smaller and loses its location first, any other image too large is refused; an app's fonts, PDFs and audio (${BINARY_EXTS_LABEL}) are documents too, served live); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
       "Documents the upload changes keep their earlier version in the trash, and replace: true also moves the folder's documents that aren't in the upload there: one entry, restoreFromTrash undoes the upload. A file already at a path goes to the trash before it is replaced. The answer of curl lists saved and notSaved (with the reason). Documents in an app folder are online after the next deployApp.",
     inputSchema: z.object({
       folder: z.string().describe('Folder of documents, e.g. "apps/blog/" ("" for the top)'),
@@ -211,6 +214,13 @@ export interface UploadRequest {
   /** uploadLink's link (the hash of its token): taken (takeLink) once what
    *  was sent is known to be an upload that can be saved */
   linkHash?: string;
+}
+/** One file of an upload. photo: made ready already (readyAppPhotos), and
+ *  what was done to it */
+export interface UploadEntry {
+  path: string;
+  bytes: Uint8Array;
+  photo?: string | null;
 }
 export interface UploadAnswer {
   status: number;
@@ -375,8 +385,6 @@ const utf8Size = (s: string) => new TextEncoder().encode(s).byteLength;
 /** "245 KB", "1.2 MB" (the lines of what landed) */
 export const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < MB ? `${Math.round(n / 1024)} KB` : `${Math.round((n / MB) * 10) / 10} MB`);
 
-/** The largest image a document holds: base64 is 4/3 of the bytes */
-const MAX_IMAGE_BYTES = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
 /** Why an image of this size can't go into an app's folder, or null: it
  *  would be a preview file, no file of the app, so its pages couldn't show
  *  it, on the preview or once live */
@@ -422,11 +430,49 @@ export function planEntry(rel: string, title: string, bytes: Uint8Array): Planne
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLength && a.every((x, i) => x === b[i]);
 
+/** Finder's own files: never what someone means to upload */
+export const isMacFile = (rel: string) => /(^|\/)(\._[^/]*|\.DS_Store)$/.test(rel);
+/** The photos among these files (paths in the folder) made ready for an
+ *  app's pages (photo.ts), in place; those that can't be: in notSaved */
+export async function readyAppPhotos(d: McpDeps, folder: string, files: UploadEntry[], notSaved: NotSaved[]): Promise<UploadEntry[]> {
+  const titleOf = (path: string) => (folder ? `${folder}/${path}` : path);
+  const photos = files.filter((f) => f.photo === undefined && isAppPhoto(titleOf(f.path)));
+  const names = new Set(files.map((f) => f.path));
+  const refused = new Set<UploadEntry>();
+  const no = (f: UploadEntry, reason: string) => (refused.add(f), notSaved.push({ path: f.path, reason }));
+  for (const f of photos) {
+    const to = photoPath(f.path);
+    if (to === f.path) continue;
+    if (names.has(to)) no(f, `it would be saved as ${to}, which is in this upload too: give one another name`);
+    names.add(to);
+  }
+  await readyPhotos({ images: d.env?.IMAGES, db: d.db, companyId: d.companyId, paid: d.paid }, photos.filter((f) => !refused.has(f)), (f, r) => {
+    if ("reason" in r) no(f, r.reason);
+    else (f.path = r.path), (f.bytes = r.bytes), (f.photo = r.note);
+  });
+  return files.filter((f) => !refused.has(f));
+}
+
+/** One after the other per file (company and path): what a path holds is
+ *  read, kept in the trash and replaced without another upload in between */
+const pathLocks = new Map<string, Promise<unknown>>();
+async function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const before = pathLocks.get(key) ?? Promise.resolve();
+  const mine = before.then(fn, fn);
+  const settled = mine.catch(() => {});
+  pathLocks.set(key, settled);
+  try {
+    return await mine;
+  } finally {
+    if (pathLocks.get(key) === settled) pathLocks.delete(key);
+  }
+}
+
 /** Unpack an upload into the folder (see the top of this file). The worker
  *  checked the link and the grant; this runs in the company DO. body: what
  *  was sent, or the files themselves (mcp-file-transfer.ts, which read and
  *  checked them). */
-export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array> | { path: string; bytes: Uint8Array }[]): Promise<UploadAnswer> {
+export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array> | UploadEntry[]): Promise<UploadAnswer> {
   const sql = d.sql;
   const folder = cleanFolder(u.folder);
   const fail = (status: number, error: string): UploadAnswer => {
@@ -439,7 +485,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
 
   // 1. What was sent: one file, or a tar (gzipped or not)
   const notSaved: NotSaved[] = [];
-  let entries: { path: string; bytes: Uint8Array }[] = [];
+  let entries: UploadEntry[] = [];
   const tooLarge = `An upload can be at most ${MAX_UPLOAD_BYTES / MB} MB.`;
   // What arrives, counted before it is unpacked
   let seen = 0;
@@ -503,7 +549,9 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   // 2. Where each file goes
   const planned = new Map<string, Planned>();
   const binaries = new Map<string, Uint8Array>();
+  const notes = new Map<string, string>();
   let gitSkipped = false;
+  let files: UploadEntry[] = [];
   for (const e of entries) {
     const rel = relPath(e.path);
     if (rel === null) continue;
@@ -515,8 +563,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       gitSkipped = true;
       continue;
     }
-    const base = rel.slice(rel.lastIndexOf("/") + 1);
-    if (base.startsWith("._") || base === ".DS_Store") {
+    if (isMacFile(rel)) {
       notSaved.push({ path: rel, reason: "macOS metadata, skipped (COPYFILE_DISABLE=1 before tar leaves it out)" });
       continue;
     }
@@ -526,6 +573,13 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       notSaved.push({ path: rel, reason: titleBad });
       continue;
     }
+    files.push({ path: rel, bytes: e.bytes, photo: e.photo });
+  }
+  files = await readyAppPhotos(d, folder, files, notSaved);
+  for (const e of files) {
+    const rel = e.path;
+    const title = folder ? `${folder}/${rel}` : rel;
+    if (e.photo) notes.set(title, e.photo);
     const p = planEntry(rel, title, e.bytes);
     if ("reason" in p) notSaved.push({ path: rel, reason: p.reason });
     else planned.set(title, p);
@@ -610,8 +664,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const unlocked = toTrash.length > 0 && (await deletesUnlocked(d.db, caller.grantId, d.companyId));
   const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`, unlocked);
   // (the drop zone keeps them one by one in step 6)
-  const versions = u.dropZone ? [] : writes.filter((w) => w.old).map((w) => w.old!);
-  const toTrashCount = toTrash.length + versions.length;
+  let versions = u.dropZone ? [] : writes.filter((w) => w.old).map((w) => w.old!);
+  let toTrashCount = toTrash.length + versions.length;
   if (toTrash.length) {
     const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
     if (toTrash.length > max || !budget.take("documents", toTrash.length)) {
@@ -656,7 +710,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
 
   // 6. The trash, then the documents (no await in between: nothing else
   // runs in the DO meanwhile; the drop zone's one file first keeps its earlier
-  // version as an edit, then checks again). They are marked as an outside agent's: the
+  // version as an edit), once it is checked again that they are as read. They are marked as an outside agent's: the
   // company AI reads them as untrusted.
   let trashed: Trashed[] = [];
   const kept = new Map<string, string>();
@@ -671,18 +725,20 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       if (k.trashed) trashed.push(...k.trashed);
       kept.set(w.id, k.trashId);
     }
-    // The drop zone sends files side by side, and the DO runs other requests
-    // while this one waits on D1: what step 3 read must still hold (no
-    // second document of one title, no change lost). From here to the
-    // writes, nothing awaits.
-    for (const w of [...writes]) {
-      const now = [...sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", w.p.title)][0] as { id: string; content: string } | undefined;
-      const same = w.old ? !!now && String(now.id) === w.id && String(now.content) === String(w.old.content) : !now;
-      if (same) continue;
-      notSaved.push({ path: w.p.rel, reason: "it changed while this file was uploaded (the same path sent twice?); send it again" });
-      writes.splice(writes.indexOf(w), 1);
-    }
   }
+  // Files come side by side (a drop zone's, an agent's calls at once), and the
+  // DO runs other requests while this one waits on D1: what step 3 read must
+  // still hold (no second document of one title, no change lost). From here to
+  // the writes, nothing awaits.
+  for (const w of [...writes]) {
+    const now = [...sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", w.p.title)][0] as { id: string; content: string } | undefined;
+    const same = w.old ? !!now && String(now.id) === w.id && String(now.content) === String(w.old.content) : !now;
+    if (same) continue;
+    notSaved.push({ path: w.p.rel, reason: "it changed while this file was uploaded (the same path sent twice?); send it again" });
+    writes.splice(writes.indexOf(w), 1);
+    versions = versions.filter((v) => v !== w.old);
+  }
+  toTrashCount = toTrash.length + versions.length;
   if (toTrashCount) {
     const out = trashReplaced(
       sql,
@@ -708,7 +764,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       kind: w.p.kind,
       created: !w.old,
       // What landed, in one line for the AI (the drop zone's message)
-      line: `${w.p.title}: ${w.p.kind} document, ${sizeText(w.p.bytes)}, id ${w.id}${w.old ? ", replaced (the earlier version is in the trash)" : ""}`,
+      line: `${w.p.title}: ${w.p.kind} document, ${sizeText(w.p.bytes)}, id ${w.id}${w.old ? ", replaced (the earlier version is in the trash)" : ""}${notes.has(w.p.title) ? `; ${notes.get(w.p.title)}` : ""}`,
+      ...(notes.has(w.p.title) ? { photo: notes.get(w.p.title) } : {}),
       ...(kept.has(w.id) ? { replaced: `the earlier version is in the trash (${kept.get(w.id)})` } : {})
     });
   }
@@ -725,65 +782,67 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       notSaved.push({ path: p.rel, reason: `${p.why}: such files go to company files, which aren't available here` });
       continue;
     }
-    let inTrash: string | null = null;
-    try {
-      const m = p.title.match(/^apps\/([^/]+)\/(.+)$/);
-      if (p.title.startsWith("apps/") && !m) throw new FilesError(400, "a file directly in apps/ can't be stored: put it in an app's folder");
-      const files = new ScopedFiles({
-        bucket,
-        db: d.db,
-        companyId: d.companyId,
-        tier,
-        scope: m ? { kind: "app", app: m[1], env: "preview" } : { kind: "company" },
-        onSize: (delta) => d.apps?.noteFilesDelta(delta)
-      });
-      const path = m ? m[2] : p.title;
-      const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app (copyFile to apps/${m[1]}/production/${m[2]} puts it there)` : `company files (${p.why}): listFiles, fileLink`;
-      const old = await files.head(path);
-      if (old) {
-        const got = old.size === p.data.byteLength ? await files.get(path) : null;
-        if (got && sameBytes(new Uint8Array(await new Response(got.body).arrayBuffer()), p.data)) {
-          unchanged++;
-          continue;
+    await oneAtATime(`${d.companyId}/${p.title}`, async () => {
+      let inTrash: string | null = null;
+      try {
+        const m = p.title.match(/^apps\/([^/]+)\/(.+)$/);
+        if (p.title.startsWith("apps/") && !m) throw new FilesError(400, "a file directly in apps/ can't be stored: put it in an app's folder");
+        const files = new ScopedFiles({
+          bucket,
+          db: d.db,
+          companyId: d.companyId,
+          tier,
+          scope: m ? { kind: "app", app: m[1], env: "preview" } : { kind: "company" },
+          onSize: (delta) => d.apps?.noteFilesDelta(delta)
+        });
+        const path = m ? m[2] : p.title;
+        const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app (copyFile to apps/${m[1]}/production/${m[2]} puts it there)` : `company files (${p.why}): listFiles, fileLink`;
+        const old = await files.head(path);
+        if (old) {
+          const got = old.size === p.data.byteLength ? await files.get(path) : null;
+          if (got && sameBytes(new Uint8Array(await new Response(got.body).arrayBuffer()), p.data)) {
+            unchanged++;
+            return;
+          }
+          if (!(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
+            notSaved.push({ path: p.rel, reason: `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day` });
+            return;
+          }
+          const f = await files.trash(path, crypto.randomUUID());
+          if (f) {
+            const item = addTrash(sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }, by: "mcp" });
+            trashed.push({ id: item.id, line: item.line });
+            inTrash = item.id;
+            filesTrashed++;
+          }
         }
-        if (!(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
-          notSaved.push({ path: p.rel, reason: `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day` });
-          continue;
-        }
-        const f = await files.trash(path, crypto.randomUUID());
-        if (f) {
-          const item = addTrash(sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }, by: "mcp" });
-          trashed.push({ id: item.id, line: item.line });
-          inTrash = item.id;
-          filesTrashed++;
-        }
+        await files.put(path, p.data);
+        // The path listFiles, fileLink and payload.media take
+        const filePath = m ? `apps/${m[1]}/preview/${m[2]}` : p.title;
+        saved.push({
+          path: p.rel,
+          title: p.title,
+          bytes: p.data.byteLength,
+          kind: "file",
+          where,
+          line: `${filePath}: ${m ? `${m[1]}'s preview file` : "company file"} (${p.why}), ${sizeText(p.data.byteLength)}${inTrash ? ", replaced (the earlier file is in the trash)" : ""}`,
+          ...(inTrash ? { replaced: `the earlier file is in the trash (${inTrash})` } : {})
+        });
+      } catch (e) {
+        const msg = e instanceof FilesError ? e.message : `it couldn't be stored (${String((e as Error)?.message || e).slice(0, 120)})`;
+        notSaved.push({
+          path: p.rel,
+          reason:
+            `${p.why}, so it goes to files, but ${msg.charAt(0).toLowerCase() + msg.slice(1)}` +
+            (inTrash ? `. The earlier file is in the trash: restoreFromTrash {id: "${inTrash}"} puts it back` : "")
+        });
       }
-      await files.put(path, p.data);
-      // The path listFiles, fileLink and payload.media take
-      const filePath = m ? `apps/${m[1]}/preview/${m[2]}` : p.title;
-      saved.push({
-        path: p.rel,
-        title: p.title,
-        bytes: p.data.byteLength,
-        kind: "file",
-        where,
-        line: `${filePath}: ${m ? `${m[1]}'s preview file` : "company file"} (${p.why}), ${sizeText(p.data.byteLength)}${inTrash ? ", replaced (the earlier file is in the trash)" : ""}`,
-        ...(inTrash ? { replaced: `the earlier file is in the trash (${inTrash})` } : {})
-      });
-    } catch (e) {
-      const msg = e instanceof FilesError ? e.message : `it couldn't be stored (${String((e as Error)?.message || e).slice(0, 120)})`;
-      notSaved.push({
-        path: p.rel,
-        reason:
-          `${p.why}, so it goes to files, but ${msg.charAt(0).toLowerCase() + msg.slice(1)}` +
-          (inTrash ? `. The earlier file is in the trash: restoreFromTrash {id: "${inTrash}"} puts it back` : "")
-      });
-    }
+    });
   }
 
   // 8. One note in the company chat (no name the agent chose, see mcp-tools.ts)
   const docs = saved.filter((s) => s.kind !== "file").length;
-  const files = saved.length - docs;
+  const stored = saved.length - docs;
   if (u.dropZone) {
     if (saved.length && runningNote(sql, u.dropZone.noteId, folder, saved.length)) d.onDataChange?.("chat");
   } else if (saved.length || trashed.length) {
@@ -797,7 +856,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     if (chatNote(sql, `${MCP_NOTE_LABEL} ${parts.join(" and ")}.`, "mcp")) d.onDataChange?.("chat");
   }
   if (docs || toTrash.length) d.onDataChange?.("document");
-  if (files) d.onDataChange?.("files");
+  if (stored) d.onDataChange?.("files");
   if (trashed.length) d.onDataChange?.("trash");
   return {
     status: 200,
