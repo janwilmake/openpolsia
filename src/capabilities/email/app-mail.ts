@@ -25,7 +25,7 @@
 //   itself when live app email's bounce or complaint rate (all companies;
 //   the Resend webhook's events) nears Resend's limits, and stops all app
 //   email until the owner resets it (admin API). Company email (sendMail,
-//   replies) counts here too; first contacts stop for it, replies keep going.
+//   replies) counts here too; mail to sign-ups stops for it, replies keep going.
 // - The company's pause (APP_MAIL_PAUSE): its own bounces and complaints,
 //   from the webhook (tags op_company, op_app, op_env), pause its live app
 //   email; the founder gets a card and an email, the owner an alert. Only
@@ -334,7 +334,7 @@ export function namesBrand(name: string): boolean {
 }
 
 // addressKey (the key of an address for the suppression list, unsubscribes
-// and the per-recipient caps) lives in mail.ts: outreach uses it too
+// and the per-recipient caps) lives in mail.ts: outreach.ts uses it too
 export { addressKey };
 
 /** An app's POST /emails body, checked: the email, or why it can't go. */
@@ -688,17 +688,16 @@ export function forwardTag(tags: unknown): string | null {
   return map.op_kind === FORWARD_KIND && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
-/** The company and kind of a company email (tags op_company and op_kind
- *  outreach or mail, outreach.ts), or null. */
-export function outreachTag(tags: unknown): { company: string; kind: "outreach" | "mail" } | null {
+/** The company of a company email (tags op_company and op_kind mail, or
+ *  outreach: earlier outreach email, outreach.ts), or null. */
+export function companyMailTag(tags: unknown): string | null {
   const map: Record<string, string> = {};
   if (Array.isArray(tags)) {
     for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
   } else if (tags && typeof tags === "object") {
     for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
   }
-  const kind = map.op_kind === OUTREACH_KIND ? "outreach" : map.op_kind === COMPANY_MAIL_KIND ? "mail" : null;
-  return kind && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? { company: map.op_company, kind } : null;
+  return (map.op_kind === COMPANY_MAIL_KIND || map.op_kind === OUTREACH_KIND) && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
 /** An outbound event of the shared account (email.sent, .bounced, ...),
@@ -746,26 +745,22 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       return json({ error: "failed" }, 500);
     }
   }
-  // Cold outreach (outreach.ts): the platform's suppression list takes
-  // every hard bounce, suppression and complaint of the shared account
-  // (first contacts from any company skip those addresses), and a company's
-  // email (outreach, or mail to a known contact) goes to its DO: the pair
-  // is blocked, and for outreach the guard counts it
+  // The platform's suppression list (outreach.ts) takes every hard bounce,
+  // suppression and complaint of the shared account, and a company's email
+  // goes to its DO: the pair is blocked
   if (hardBounce || complaint || type === "email.suppressed") {
     const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
     if (to) await platformSuppress(env, to, complaint ? "complained" : type === "email.suppressed" || !countedBounce ? "suppressed" : "bounced");
-    const company = outreachTag(d.tags);
-    if (company && /^[A-Za-z0-9_-]{1,100}$/.test(resendId)) {
+    const company = companyMailTag(d.tags);
+    if (company) {
       try {
-        await outreachDoor(env, company.company).outreachEvent({
-          kind: company.kind,
+        await outreachDoor(env, company).outreachEvent({
           type: complaint ? "complained" : type === "email.suppressed" ? "suppressed" : "bounced",
-          resendId,
           to,
           ...(type === "email.bounced" ? { bounceType: String(bounce.type || ""), bounceSubType: String(bounce.subType || "") } : {})
         });
       } catch (e) {
-        console.log("outreach event failed", String(e).slice(0, 120));
+        console.log("company mail event failed", String(e).slice(0, 120));
         await env.DB.prepare(`DELETE FROM mail_inbound_seen WHERE email_id = ?`).bind(key).run().catch(() => null);
         return json({ error: "failed" }, 500);
       }
@@ -804,10 +799,10 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
     if (type === "email.sent") await countMailStat(env.DB, "account", "sent");
     if (countedBounce) await countMailStat(env.DB, "account", "bounced");
     if (complaint) await countMailStat(env.DB, "account", "complained");
-    // Live app email and every company email (outreach.ts and mail.ts count
-    // their sends as "apps") are what the breaker watches; preview copies
+    // Live app email and every company email (mail.ts counts its sends as
+    // "apps") are what the breaker watches; preview copies
     // and platform mail are not
-    const risky = tags?.env === "production" || !!outreachTag(d.tags);
+    const risky = tags?.env === "production" || !!companyMailTag(d.tags);
     if (risky && countedBounce) await countMailStat(env.DB, "apps", "bounced");
     if (risky && complaint) await countMailStat(env.DB, "apps", "complained");
     if (risky && (countedBounce || complaint)) await checkBreaker(env);

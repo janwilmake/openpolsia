@@ -36,7 +36,7 @@ Every message reaches `notify` (or its topic's `to`) by email, with the customer
 SELECT id, topic, name, email, message, ref, emailed, created_at FROM message ORDER BY id DESC LIMIT 50
 ```
 
-(`queryAppDb` app "support", env production.) When the founder wants you to draft an answer: write it from what they tell you and the facts, show it, and `sendMail` to the customer's address only after their yes. The platform counts that as a first email to the address (its opt-out line and daily limit apply).
+(`queryAppDb` app "support", env production.) When the founder wants you to draft an answer: write it from what they tell you and the facts, show it, and `sendMail` to the customer's address only after their yes. When `sendMail` refuses (the customer never emailed the company itself), the founder replies to the notification in their own mailbox: that goes to the customer.
 
 What the assistant was asked, and what it couldn't answer (add those facts with the founder):
 

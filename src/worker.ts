@@ -388,7 +388,7 @@ const worker = {
       // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
-      // Expired bounces off the platform list, old first contacts (outreach.ts)
+      // Expired bounces off the platform's suppression list (outreach.ts)
       ctx.waitUntil(pruneOutreach(env.DB).catch((e) => console.log("outreach prune failed", String(e).slice(0, 120))));
       // Old Stripe events, deliveries and API log lines (stripe-connect.ts)
       ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
@@ -781,8 +781,8 @@ const worker = {
     if (url.pathname === UNSUBSCRIBE_PATH && (request.method === "GET" || request.method === "POST")) {
       return handleUnsubscribe(request, env);
     }
-    // --- Opting out of a company's cold outreach: the link in every first
-    // contact (a page with a button; one-click POST; signed, no session;
+    // --- Opting out of a company's email: the link in mail to a sign-up, and
+    // in earlier outreach email (a page with a button; one-click POST; signed, no session;
     // outreach.ts) ---
     if (url.pathname === OUTREACH_OPTOUT_PATH && (request.method === "GET" || request.method === "POST")) {
       return handleOutreachOptOut(request, env);

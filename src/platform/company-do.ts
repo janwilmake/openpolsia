@@ -17,7 +17,7 @@ import {
   clearAnalytics,
   trafficDays
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
@@ -74,7 +74,7 @@ import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
-import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
+import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachSuppress, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertAdmins, alertOwner } from "./owner-alert";
 import { writeMeetNotes } from "../capabilities/meet/meet-notes";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
@@ -582,25 +582,20 @@ export class CompanyDO extends DurableObject<Env> {
     );
   }
 
-  // --- Cold outreach (outreach.ts): the Resend webhook, the opt-out page
-  // and the admin API call these ---
+  // --- Who the company may email (outreach.ts): the Resend webhook, the
+  // opt-out page, inbound mail and Stripe call these ---
 
-  /** A bounce, suppression or complaint of one of the company's first
-   *  contacts; the guard may pause its outreach (the founder and the owner
-   *  are told). */
+  /** A bounce, suppression or complaint of one of the company's emails. */
   async outreachEvent(ev: OutreachEvent): Promise<{ ok: true }> {
     await this.ensureInit();
     const type = ev?.type === "complained" || ev?.type === "suppressed" ? ev.type : "bounced";
     const out = outreachEvent(this.ctx.storage.sql, {
       type,
-      kind: ev?.kind === "mail" ? "mail" : "outreach",
-      resendId: String(ev?.resendId || ""),
       to: String(ev?.to || ""),
       ...(ev?.bounceType ? { bounceType: String(ev.bounceType) } : {}),
       ...(ev?.bounceSubType ? { bounceSubType: String(ev.bounceSubType) } : {})
     });
     if (out.block) await this.blockForFounder(out.block.address, out.block.reason);
-    if (out.paused) this.ctx.waitUntil(this.outreachPausedAlert(out.paused).catch((e) => console.error("outreach pause alert failed", String(e).slice(0, 200))));
     return { ok: true };
   }
 
@@ -647,45 +642,6 @@ export class CompanyDO extends DurableObject<Env> {
   private async blockForFounder(address: string, reason: OutreachSuppressReason): Promise<void> {
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
     if (companyId) await blockForFounder(this.env, companyId, address, reason);
-  }
-
-  /** Admin: the company's outreach (paused, today, last 30 days). */
-  async outreachAdminStatus(): Promise<Record<string, unknown>> {
-    await this.ensureInit();
-    return outreachStatus(this.ctx.storage.sql, this.env);
-  }
-
-  /** Admin: pause (with a reason) or turn back on the company's outreach. */
-  async outreachSetPaused(paused: boolean, reason?: string): Promise<Record<string, unknown>> {
-    await this.ensureInit();
-    const sql = this.ctx.storage.sql;
-    if (!paused) return unpauseOutreach(sql);
-    return { ok: true, paused: pauseOutreach(sql, String(reason || "paused by OpenPolsia.").slice(0, 300)) };
-  }
-
-  /** Outreach was paused: a card and an email for the founder, an alert for
-   *  the owner. */
-  private async outreachPausedAlert(reason: string) {
-    const sql = this.ctx.storage.sql;
-    const slug = await this.storedSlug();
-    const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
-    const title = "Your outreach email is paused";
-    const line = `First emails to people who never wrote to the company are paused: ${reason} This protects the delivery of your email and everyone's on OpenPolsia. Replies to people who wrote to you still go.`;
-    const next =
-      "Write only to business contacts whose address you found on their own site or profile, one personal email each, about something that matters to them. Once it is fixed, write to OpenPolsia and we turn it back on.";
-    try {
-      asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
-    } catch (e) {
-      console.error("outreach card failed", String(e).slice(0, 200));
-    }
-    await alertOwner(this.env, `outreach_paused:${companyId}`, `Outreach paused: ${slug}`, `<p>Outreach of ${escapeHtml(slug)} (${escapeHtml(companyId)}) is paused: ${escapeHtml(reason)}</p><p>Unpause: POST /admin/api/company/${escapeHtml(companyId)}/outreach {"paused": false}</p>`).catch(() => false);
-    const to = (await this.ctx.storage.get("userEmail")) as string;
-    if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "outreach_email"))) return;
-    await sendPlatformEmail(
-      this.env.RESEND_API_KEY,
-      { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
-      `outreach-paused-${companyId}-${new Date().toISOString().slice(0, 13)}`
-    );
   }
 
   /** An object's database size. */
@@ -1309,7 +1265,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "reply_to", "TEXT"],
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
       ["email", "origin", "TEXT"],
-      // An answer to the company's cold outreach: reply | said_no (outreach.ts)
+      // An answer to earlier outreach email: reply | said_no (outreach.ts)
       ["email", "outreach", "TEXT"],
       // What the receiving server said about an inbound email (SPF, DKIM, DMARC)
       ["email", "auth", "TEXT"],
@@ -1375,6 +1331,9 @@ export class CompanyDO extends DurableObject<Env> {
       new Date().toISOString(),
       "Not needed anymore: the AI does this itself now (a deletion can be undone for 7 days)."
     );
+    // First emails to prospects that waited for the founder: they don't go
+    // out any more (outreach.ts); the card says why and keeps its text
+    tellOutreachCards(sql);
     // A reply that was being sent when the object restarted: back to the
     // founder (the email table shows whether it went out)
     sql.exec(
@@ -1793,12 +1752,12 @@ export class CompanyDO extends DurableObject<Env> {
         copy?.of || null
       );
       // A copy sent from the mailbox is the team's own mail to someone: no
-      // contact, no answer to the company's outreach
+      // contact, no answer to earlier outreach email
       if (body.origin === "external" && !copy?.sent) {
         try {
           // A person who wrote, as the receiving server proved: known (outreach.ts)
           if (typeof body.contact === "string" && body.contact) recordContact(sql, body.contact, "mail", now);
-          // A reply to the company's cold outreach: tagged; a plain "no"
+          // A reply to earlier outreach email: tagged; a plain "no"
           // blocks that address for the company and the founder
           const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply });
           if (r.block) await this.blockForFounder(r.block.address, r.block.reason);

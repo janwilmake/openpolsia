@@ -11,8 +11,8 @@
 | 30 days' notice before a price or fee rise | terms (plan, fees) | **Partly**: the fee switch keeps the old brackets for 30 days; the notice itself is a manual email (the pricing-change email in TODO) | `fee.ts`, `fee-tiers.ts` |
 | 30 days' notice before we stop the service | terms "Your data" | **Not** (same mailer) | – |
 | Sending is limited, "now 20 emails a day per company" | terms "Email" | **Partly**: 20/day is the assistant's own sends; app email 50/500 and newsletters 100/5,000 a day | `mail.ts:40`, `app-mail.ts:84`, `newsletter.ts:71` |
-| Pausing sending after complaints or bounces | terms "Email" | **Backed**: outreach pause, app-mail pause and the shared breaker | `outreach.ts:646-690`, `app-mail.ts` |
-| Cold email: 20/day, one per address in 30 days, never after a no | terms | **Backed** | `outreach.ts` |
+| Pausing sending after complaints or bounces | terms "Email" | **Backed**: app-mail pause and the shared breaker | `app-mail.ts` |
+| Cold email: 20/day, one per address in 30 days, never after a no | terms | **Narrower since Dec 2026**: no cold email through us at all; never after a no. The terms' line needs new wording | `outreach.ts` |
 | Unsubscribe in marketing email | terms | **Backed** (List-Unsubscribe, newsletter one-click) | `app-mail.ts`, `newsletter.ts` |
 | Trash 7 days, then deleted | terms | **Backed** (a failed restore adds 7 days: "at least 7 days" is exact) | `trash.ts` |
 | Deleting a company deletes its data at once | terms "Your data" | **Mostly**: documents, mail, secrets, apps, repos, analytics at once, files async with retry; phone closes within 15 min; `phone_compliance` rows and ads rows stay | `companies.ts:106-160` |

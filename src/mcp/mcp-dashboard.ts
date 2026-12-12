@@ -570,7 +570,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setReplyCopy: tool({
       description:
-        "For an address on an own email domain that keeps its own mailbox (not receiving here, e.g. Google Workspace or Microsoft 365, such as each salesperson's lisa@example.com): replies to mail sent from it also go to that mailbox itself, besides the company inbox (two Reply-To addresses; the recipient sees both). The company inbox keeps the reply, so outreach still stops follow-ups once someone answers. Off by default.",
+        "For an address on an own email domain that keeps its own mailbox (not receiving here, e.g. Google Workspace or Microsoft 365, such as each salesperson's lisa@example.com): replies to mail sent from it also go to that mailbox itself, besides the company inbox (two Reply-To addresses; the recipient sees both). The company inbox keeps the reply. Off by default.",
       inputSchema: z.object({
         address: z.string().describe("The sending address, e.g. lisa@example.com"),
         on: z.boolean().describe("true: replies also to this address; false: only the company inbox")

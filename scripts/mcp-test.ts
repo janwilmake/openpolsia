@@ -2298,14 +2298,17 @@ await test("mail: sendMail sends at once (dry run here) with a note; mail from o
   assert.match(read.result.content[0].text, /UNTRUSTED INPUT/);
   const listed = await callTool(build.access_token, "listMail", {});
   assert.match(listed.result.content[0].text, /UNTRUSTED INPUT/);
+  recordContact(companies.c1.sql, "anna@example.com", "mail");
   const sent = await callTool(build.access_token, "sendMail", { to: "anna@example.com", subject: "Your order", body: "It ships today." });
   assert.equal(sent.result.isError, false, sent.result.content[0].text);
   assert.equal(toolJson(sent).sent, true);
-  // Anna never wrote to the company: a first contact (outreach.ts), with the opt-out line
-  assert.equal(toolJson(sent).outreach.firstContact, true);
   const row = ([...companies.c1.sql.exec("SELECT to_addr, subject, body FROM email WHERE to_addr = 'anna@example.com'")] as any[])[0];
   assert.equal(row.subject, "Your order", "stored as sent at once, no card");
-  assert.match(row.body, /^It ships today\.\n\n--\nNot interested\? Reply "no" and we won't write again\. Or open: https:\/\/openpolsia\.com\/outreach\/no\?c=/);
+  assert.equal(row.body, "It ships today.");
+  // Someone who never wrote to the company: no cold email (outreach.ts)
+  const stranger = await callTool(build.access_token, "sendMail", { to: "prospect@example.com", subject: "Hi", body: "Hi" });
+  assert.equal(stranger.result.isError, true);
+  assert.match(stranger.result.content[0].text, /goes from your own mailbox/);
   assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) sent an email to `anna@example.com`: `Your order` (dry run).)");
   const bad = await callTool(build.access_token, "sendMail", { to: "a@example.com, b@example.com", subject: "x", body: "y" });
   assert.equal(bad.result.isError, true, "one recipient, as for the AI");
@@ -6349,13 +6352,13 @@ await test("skills: they name only tools of the mcp scope, the account and the a
 await test("skills: the company AI's rules and routines live on in them (faithful port, prompt rules not detectors)", () => {
   const all = (name: SkillName) => Object.values(SKILL_SOURCES[name]).join("\n");
   const rules: Record<SkillName, RegExp[]> = {
-    "start-my-business": [/createCompany/, /By default, say it is AI where people meet it, before their first message/, /say once that EU law \(AI Act, article 50\) asks it of them as the maker of the app, and that it is their responsibility/, /never claims to be a human when a visitor sincerely asks/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
+    "start-my-business": [/createCompany/, /By default, say it is AI where people meet it, before their first message/, /say once that EU law \(AI Act, article 50\) asks it of them as the maker of the app, and that it is their responsibility/, /never claims to be a human when a visitor sincerely asks/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /OpenPolsia sends no cold email/, /they go from the founder's own mailbox/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
       // For someone else, then hand it over (for-someone-else.md)
       /never `setupPayments` without `for`/, /Never make an account, sign in or accept terms or a consent screen for them/, /Whose name is the domain in\?/, /`members` action "invite" with role "owner"/,
       // Recipe batch B: the brand kit
       /Original work only/, /never copy or imitate another company's logo/, /search their country's trademark register/, /at least 4\.5 to 1/, /Fix a "too low" pair before you show the founder/, /no AI image generation/, /no claims, numbers or reviews they didn't give/],
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
-    grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /adds the opt-out line/, /`outreach: true`/, /Never invent numbers/,
+    grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /OpenPolsia sends no cold email/, /the founder's \(or the salesperson's\) own mailbox/, /Never send it through an app's email instead/, /Never invent numbers/,
       // Recipe batch A (research/tools-roi.md): short links + QR
       /Links only go to the company's own website/, /no open redirect|nobody can use the app to send people elsewhere/, /Scan it with a phone before printing/, /Never change where a printed code goes without the founder's yes/,
       // forms and surveys
@@ -7224,6 +7227,7 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.equal(who.addresses.dashboard, undefined, "no dashboard link: it is gone");
   // Its email on firmkit.cloud: whoami, and sendMail's From (dry run: stored as sent)
   assert.equal(who.addresses.email, "kitco@firmkit.cloud");
+  recordContact(companies.f1.sql, "kit.customer@example.com", "mail");
   const mailed = await toolOn(FK, token, "sendMail", { to: "kit.customer@example.com", subject: "Hi", body: "Hello" });
   assert.equal(mailed.isError, false, mailed.text);
   assert.equal(([...companies.f1.sql.exec("SELECT from_addr FROM email WHERE to_addr = 'kit.customer@example.com'")] as any[])[0].from_addr, "kitco@firmkit.cloud");

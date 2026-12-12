@@ -62,6 +62,6 @@ A copy of the code gets none of that. Some things stay off the public repo on pu
 - **Our own AI or chat.** The founder's agent does the work.
 - **Agents or hired humans creating accounts** on the founder's behalf.
 - **Running founders' own social, WhatsApp or ad accounts.** The platforms forbid it. Ads run on our own ad accounts, one advertiser per account ([research/ads.md](research/ads.md)).
-- **Calls or marketing texts without consent.** Cold email only personal, at most 20 a day per company, with an opt-out line.
+- **Calls or marketing texts without consent.** No cold email from our servers: founders send it from their own mailbox.
 - **Charging for MCP access itself.**
 - Google's Indexing API, llms.txt as a strategy, Reddit and Hacker News automation, our own freelancer marketplace.

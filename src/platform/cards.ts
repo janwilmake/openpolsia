@@ -6,6 +6,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, replyFromFor, type MailSender } from "../capabilities/email/mail";
 import { SITES_DOMAIN, SITES_DOMAINS, companyAddress, siteHostOf } from "./hosts";
+import { COLD_MAIL_REFUSAL } from "../capabilities/email/outreach";
 import { copyMarker, copyRefusal, repliedCopy } from "../capabilities/email/copied-mail";
 import { knownTimeZone, parseScheduledAt, scheduleLabel, validTimeZone } from "../capabilities/social/post-schedule";
 import { NAMED_ONLY, morePostSettings, moreShareLink, postsFromAccount } from "../capabilities/social/post-settings";
@@ -47,7 +48,7 @@ export function withProposer<T>(who: string | null | undefined, fn: () => T): T 
   return who ? proposer.run(String(who).slice(0, 320), fn) : fn();
 }
 /** Run fn with no proposer: the platform's own cards (an alert set off by
- *  someone's call, e.g. outreach paused) name nobody. */
+ *  someone's call, e.g. app email paused) name nobody. */
 export function asPlatform<T>(fn: () => T): T {
   return proposer.run(undefined as unknown as string, fn);
 }
@@ -352,9 +353,7 @@ function normalizePayload(
         subject,
         body,
         ...(inReplyToEmailId ? { inReplyToEmailId } : {}),
-        ...(toOptions.length > 1 ? { toOptions } : {}),
-        // Cold outreach (outreach.ts): its caps and opt-out line on approval
-        ...(p.outreach === true ? { outreach: true } : {})
+        ...(toOptions.length > 1 ? { toOptions } : {})
       }
     };
   }
@@ -723,6 +722,10 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
   if (edits?.payload && typeof edits.payload === "object" && !Array.isArray(edits.payload)) {
     // Keys starting with "_" (like _action) are set by code only
     const allowed = Object.fromEntries(Object.entries(edits.payload).filter(([k]) => !k.startsWith("_")));
+    // A call's follow-up goes to its guest only (outreach.ts callGuest)
+    if (row.origin === "meeting" && allowed.to !== undefined && singleAddress(String(allowed.to)) !== payload.to) {
+      return { error: "This email goes only to the guest of the call. Write to someone else with a new email." };
+    }
     payload = { ...payload, ...allowed };
   }
   let storedAt: string | undefined;
@@ -801,6 +804,16 @@ export function cardActionOf(row: { payload?: string } | undefined): string {
   }
 }
 
+/** First emails to prospects (payload.outreach, until December 2026) still
+ *  waiting for the founder: they can't go out any more. The card keeps its
+ *  text and says where to send it from. */
+export function tellOutreachCards(sql: any) {
+  sql.exec(
+    "UPDATE card SET result = ? WHERE status = 'pending' AND kind = 'email_reply' AND json_valid(payload) AND json_extract(payload, '$.outreach') = 1",
+    COLD_MAIL_REFUSAL
+  );
+}
+
 /** After a restart nothing is running: a founder-only card still 'sending'
  *  was interrupted and can be approved again. (Before the email reset.) */
 export function resetInterruptedActionCards(sql: any): { id: string; title: string }[] {
@@ -871,7 +884,7 @@ export async function decideCard(
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
-    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown; outreach?: unknown };
+    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown };
     let sent;
     try {
       // Same card and same text: Resend sends it once, even when it is approved
@@ -881,11 +894,10 @@ export async function decideCard(
       // company's verified own domains; else the default address
       const original = p.inReplyToEmailId ? ([...sql.exec("SELECT to_addr FROM email WHERE id = ?", String(p.inReplyToEmailId))][0] as { to_addr?: string } | undefined) : undefined;
       const from = replyFromFor(original?.to_addr);
-      // (Outreach, outreach.ts: payload.outreach, or found by itself)
       sent = await sendCompanyEmail(
         sender,
-        { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}), ...(p.outreach === true ? { outreach: true } : {}) },
-        { idempotencyKey: key, fromFallback: true, ...(p.inReplyToEmailId ? { inReplyToEmailId: String(p.inReplyToEmailId) } : {}) }
+        { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}) },
+        { idempotencyKey: key, fromFallback: true, callGuest: row.origin === "meeting", ...(p.inReplyToEmailId ? { inReplyToEmailId: String(p.inReplyToEmailId) } : {}) }
       );
     } catch (e) {
       sent = { error: "Failed to send email", details: String(e).slice(0, 300) };
@@ -1471,7 +1483,7 @@ export function emailMeta(row: any) {
     from_outside: true,
     // From someone in the company's team (inbound-mail.ts memberSender)
     ...(row.origin === "member" ? { from_team: true } : {}),
-    // An answer to the company's cold outreach (outreach.ts)
+    // An answer to earlier outreach email (outreach.ts)
     ...(row.outreach === "reply" || row.outreach === "said_no" ? { outreach: row.outreach } : {}),
     // A copy of someone's own mailbox: never answered from the company (copied-mail.ts)
     ...copyMarker(row)
