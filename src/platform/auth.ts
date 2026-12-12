@@ -262,7 +262,7 @@ export async function signsInWithGoogle(db: D1Database, email: string): Promise<
 /** How the account of this address signs in, in words ("Google",
  *  "Microsoft", "Google or Microsoft"), for an email that says so; null:
  *  no such account, or by emailed links only. */
-export async function providerWords(db: D1Database, email: string): Promise<string | null> {
+export async function providerWords(db: D1Database, email: string, or = "or"): Promise<string | null> {
   const rows = await db
     .prepare(`SELECT DISTINCT a."providerId" AS p FROM "account" a JOIN "user" u ON u.id = a."userId" WHERE lower(u.email) = lower(?)`)
     .bind(email)
@@ -270,7 +270,7 @@ export async function providerWords(db: D1Database, email: string): Promise<stri
     .then((r) => r.results ?? [])
     .catch(() => [{ p: "google" }]);
   const names = [...new Set(rows.map((r) => (r.p === "microsoft" ? "Microsoft" : "Google")))].sort();
-  return names.length ? names.join(" or ") : null;
+  return names.length ? names.join(` ${or} `) : null;
 }
 
 /** Verification rows a day past their end (emailed sign-in links nobody

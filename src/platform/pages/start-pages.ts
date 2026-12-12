@@ -6,7 +6,7 @@
 // (no brandText here: a page can show the visitor's own line).
 import { brandText, type Brand } from "../brand";
 import { ONBOARDING_TEXT_MAX } from "../onboarding";
-import { fill, rich, stringsOf, type Lang, type Strings } from "../strings";
+import { DEFAULT_LANG, LANG_MENU_CSS, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import { ADD_TO_CLAUDE_URL } from "./account-pages";
 import { PLAN_STEPS, type StartBox, type StartPlan } from "../start-hooks";
 import { CLIENTS, type ClientGuide } from "./clients";
@@ -18,6 +18,8 @@ export interface StartView {
   /** The page's inline script runs with it (CSP) */
   nonce: string;
   phone: boolean;
+  /** This page's address: the language menu's links */
+  path: string;
   /** HTML under the button that gives the answer ("" without a draft site) */
   agree: string;
   /** The box under the line, or none */
@@ -42,7 +44,7 @@ const STYLE = `
 html,body{background:var(--paper);color:var(--ink)}
 body{font:16px/1.5 var(--sans);-webkit-font-smoothing:antialiased;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 a{color:inherit;text-underline-offset:3px}
-header{padding:24px 28px 0}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:24px 28px 0}
 .brand{display:inline-flex;align-items:center;gap:10px;font:700 21px var(--serif);letter-spacing:-.3px;text-decoration:none}
 .brand .mark{width:26px;height:26px;flex:none}
 main{flex:1;width:100%;max-width:560px;margin:0 auto;padding:clamp(32px,9vh,96px) 20px 40px;position:relative;z-index:1}
@@ -125,11 +127,11 @@ const TREES = (() => {
 
 function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean; both?: boolean } = {}): string {
   return `<!doctype html>
-<html lang="${v.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light dark"><title>${esc(title)} · ${esc(v.brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${LOGOS_CSS}${STYLE}</style></head><body>
-<header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a></header>
+<style>${LOGOS_CSS}${STYLE}${LANG_MENU_CSS}</style></head><body>
+<header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a>${langMenu(v.lang, (l) => langHref(v.path, l))}</header>
 <main${o.wide ? ` class="wide${o.both ? " both" : ""}"` : ""}>
 ${body}
 </main>
@@ -227,7 +229,8 @@ ${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptS
   // The rest: what its guide copies (clients.ts, our own fixed text), with this flow's ref
   const ours = (t: string) => brandText(t, v.brand).replace(/(\/mcp\?ref=|%2Fmcp%3Fref%3D)[a-z0-9-]+/g, "$1start").replace("id=openpolsia", `id=${v.brand.id}`);
   const add = guide.add ? `<p><a class="btn" href="${ours(guide.add.href)}" target="_blank" rel="noopener" data-install>${esc(guide.add.label)}</a></p>` : "";
-  return `${add}<p>${ours(guide.connect.text)}</p>${guide.connect.box ? copyBox(s, ours(guide.connect.box), { install: !add }) : address}<p class="note"><a href="${guide.path}" target="_blank" rel="noopener">${esc(c.allSteps)}</a></p>`;
+  const english = v.lang === DEFAULT_LANG ? "" : p(c.english, "note");
+  return `${add}${english}<p lang="en">${ours(guide.connect.text)}</p>${guide.connect.box ? copyBox(s, ours(guide.connect.box), { install: !add }) : address}<p class="note"><a href="${guide.path}" target="_blank" rel="noopener">${esc(c.allSteps)}</a></p>`;
 }
 
 /** /start/connect/<ai>: its steps, then "Connected" by itself */

@@ -1,10 +1,11 @@
 // The landing page (public/mcp.html, at / and at /mcp for browsers): one
 // promise and one button, Get started (/start, start-flow.ts). Its texts
-// come from strings/; written naming OpenPolsia, the worker serves it
-// through brandText. Also here: the "Also works in" row of client logos on
+// come from strings/, a page per language (/nl, /pt-br, ...; English is /);
+// written naming OpenPolsia, the worker serves it through brandText. Also here: the "Also works in" row of client logos on
 // the signed-in /mcp page (account-pages.ts).
 
-import { DEFAULT_LANG, fill, rich, stringsOf, type Lang } from "../strings";
+import { brandOfHost, brandText } from "../brand";
+import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
@@ -32,19 +33,38 @@ export function alsoWorksIn(): string {
 
 const BRAND = { brand: "Open Polsia" };
 
-/** Its canonical address and how it looks when shared */
-const head = (title: string, description: string) => `<link rel="canonical" href="${SITE}/" />
+/** Its canonical address, the other languages', and how it looks when shared */
+const head = (lang: Lang, title: string, description: string) => `<link rel="canonical" href="${SITE}${landingPath(lang)}" />
+  ${LANG_CODES.map((l) => `<link rel="alternate" hreflang="${langTag(l)}" href="${SITE}${landingPath(l)}" />`).join("\n  ")}
+  <link rel="alternate" hreflang="x-default" href="${SITE}/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="OpenPolsia" />
   <meta property="og:title" content="${title}" />
   <meta property="og:description" content="${description}" />
-  <meta property="og:url" content="${SITE}/" />
+  <meta property="og:url" content="${SITE}${landingPath(lang)}" />
   <meta property="og:image" content="${SITE}/logo-1024.png" />
   <meta name="twitter:card" content="summary" />`;
 
 export function landingHTML(page: string, lang: Lang = DEFAULT_LANG): string {
   const s = stringsOf(lang).landing;
   const text = (k: keyof typeof s) => esc(fill(s[k], BRAND));
-  const parts: Record<string, string> = { lang, title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"), sub: text("sub"), cta: text("cta"), signIn: text("signIn"), only: text("only") };
-  return page.replace("<!--lp:head-->", head(parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
+  const parts: Record<string, string> = { lang: langTag(lang), title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"), sub: text("sub"), cta: text("cta"), signIn: text("signIn"), only: text("only"),
+    langCss: LANG_MENU_CSS,
+    // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
+    menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
+    english: lang === DEFAULT_LANG ? "" : `<span>${text("english")}</span>` };
+  return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
+}
+
+/** The landing page as it is served, in the host's brand. One address (/)
+ *  can answer in more than one language, so no shared cache keeps it. A
+ *  page of one language (/nl) also saves that choice, for /start. */
+export function landingServer(page: string): (request: Request, url: URL, lang: Lang) => Response {
+  const pages = new Map<Lang, string>();
+  return (request, url, lang) => {
+    if (!pages.has(lang)) pages.set(lang, landingHTML(page, lang));
+    const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "private, no-cache", Vary: "Accept, Accept-Language, Cookie" });
+    if (lang !== DEFAULT_LANG && url.pathname === landingPath(lang) && chosenLang(request) !== lang) headers.append("Set-Cookie", langCookie(lang, url));
+    return new Response(brandText(pages.get(lang)!, brandOfHost(url.hostname)), { headers });
+  };
 }
