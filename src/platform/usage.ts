@@ -455,6 +455,9 @@ export interface UsageStatus {
    *  was before (or the ceiling on that, stop "unchecked"), no warning
    *  (apps.ts usageStatus) */
   unsure?: true;
+  /** Used this month and charged to nobody (USD): under a plan that ended
+   *  (wallet.ts skip). In the cap, next to the included amount */
+  free?: number;
   /** The included amount is this company's part of the account's free
    *  allowance (allowanceMode), not an amount of its own */
   allowance?: true;
@@ -1115,8 +1118,9 @@ export class CompanyUsage {
    *  complete (cloudOf); without, ours (Cloudflare's is only reported).
    *  The limit is the included amount, plus for a paid company what the
    *  wallet granted this month (`wallet`, wallet.ts): the included amount
-   *  is spent first, then the wallet. */
-  status(tier: Tier, now = Date.now(), raise = false, enforce = false, wallet: WalletLimit | null = null): UsageStatus {
+   *  is spent first, then the wallet. `free` (USD): what was used that
+   *  nobody is charged for (wallet.ts skip), on top of both. */
+  status(tier: Tier, now = Date.now(), raise = false, enforce = false, wallet: WalletLimit | null = null, free = 0): UsageStatus {
     this.integrate(now);
     const month = monthOf(now);
     const total: UsageAmounts = {};
@@ -1144,10 +1148,10 @@ export class CompanyUsage {
     // The wallet (paid companies): what it granted, never above the cap;
     // frozen (balance below zero), only what was used already
     const w = tier === "paid" && wallet ? wallet : null;
-    const over = Math.max(0, billed - included);
+    const over = Math.max(0, billed - included - free);
     const usable = w && w.allowed ? Math.max(0, Math.min(w.held, w.cap)) : 0;
     const limit = w && w.frozen ? Math.min(usable, over) : usable;
-    const cap = included + limit;
+    const cap = included + free + limit;
     const metrics = METRIC_NAMES.filter((k) => (amounts[k] || 0) > 0)
       .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
@@ -1172,6 +1176,7 @@ export class CompanyUsage {
       cloudThrough: cloud ? cloud.through : null,
       cap,
       included,
+      ...(free > 0 ? { free } : {}),
       ...(this.allowanceMode ? { allowance: true as const } : {}),
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise, this.paidIncluded),

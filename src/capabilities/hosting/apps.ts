@@ -2073,23 +2073,28 @@ export class CompanyApps {
     const costOf = (m: string, inc: number) => this.usage.costOf(m, enforce, now, inc);
     const settle = () => this.wallet.settle(month, now, included(), costOf);
     if (this.wallet.payerDue(now)) await settle();
-    if (walletOn && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), this.usage.allowanceMode, costOf);
-    let status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+    // A plan that ended in the month: what was used under it stays free
+    // (not on a guess: only what D1 really said about the account; nor for a
+    // budget an admin set: lowering that stops the apps)
+    const adminSet = !this.usage.allowanceMode && this.usage.capSetting() !== null;
+    if (!adminSet && !this.accountUnknown(tier)) this.wallet.keepIncluded(month, included(), this.usage.allowanceMode, costOf);
+    const look = () => this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
+    let status = look();
     // Pricing v3: the account's free allowance first, in small draws
     if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
-      status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+      status = look();
     }
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
-      status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      status = look();
       if (this.wallet.wants(status, now)) {
         let drew = await this.wallet.draw(status, now);
         // Who pays changed unseen: first settled, then their draw
         if (!drew && this.wallet.payerDue(now) && (await settle())) {
-          status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+          status = look();
           drew = this.wallet.wants(status, now) && (await this.wallet.draw(status, now));
         }
-        if (drew) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+        if (drew) status = look();
       }
     }
     const unsure = this.unsureBudget(tier, status, now);
@@ -2191,7 +2196,7 @@ export class CompanyApps {
       // Synchronous from here to the hold
       const no = refused();
       if (no) return no;
-      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null);
+      const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
       const cost = st.cost + this.heldCost(st, most);
       if (cost <= st.cap) {
         this.usage.addHold(id, name, neurons, now);
@@ -2397,8 +2402,8 @@ export class CompanyApps {
       // draws from the account's free allowance until it is used up
       const included = this.usage.allowanceMode && !this.usage.allowanceEmpty(st.month) ? Math.max(st.included, FREE_ALLOWANCE_USD) : st.included;
       // Past the included amount: the wallet's numbers as D1 has them
-      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included) await this.wallet.refresh(st.month, false, now);
-      const headroom = included + room() - st.cost - ahead;
+      if (tier === "paid" && raise && st.wallet && st.cost + ahead > included + (st.free ?? 0)) await this.wallet.refresh(st.month, false, now);
+      const headroom = included + (st.free ?? 0) + room() - st.cost - ahead;
       this.headroom = { month: st.month, usd: headroom };
       const before = this.storageFull(now);
       const full = headroom < 0;
@@ -2962,6 +2967,8 @@ export class CompanyApps {
       // (someone else in the team pays: their limit and what their wallet granted are theirs)
       ...(s.othersPay ? {} : { budget: usd(s.cap) }),
       included: usd(s.included),
+      // (under a plan that ended this month, or before who pays changed)
+      ...(s.free ? { notCharged: usd(s.free) } : {}),
       ...(s.wallet ? { wallet: { used: usd(s.wallet.used), ...(s.othersPay ? {} : { cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) }) } } : {}),
       ...(s.othersPay ? {} : { used: `${Math.round(s.ratio * 100)}%` }),
       reached: s.reached,
@@ -3182,8 +3189,8 @@ export class CompanyApps {
   private async drawAllowanceFor(st: UsageStatus, month: string, now: number): Promise<boolean> {
     const db = this.o.env.DB as D1Database | undefined;
     if (!db || this.usage.allowanceEmpty(month)) return false;
-    // (what nobody is charged for since the payer changed asks no allowance)
-    const covered = st.included + this.wallet.skipUsd(month);
+    // (what nobody is charged for asks no allowance)
+    const covered = st.included + (st.free ?? 0);
     if (!(st.cost > 0) || st.cost < covered - ALLOWANCE.lowWater / 1e6) return false;
     try {
       const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - covered) * 1e6) + ALLOWANCE.chunk);

@@ -408,6 +408,8 @@ await test("CompanyApps: the same for the account's free allowance: a draw that 
     fail.when = /allowance_month/;
     fail.with = CONSTRAINT;
     const a = again();
+    // (the plan's end is seen first: what was used under it is free)
+    await a.usageStatus(true);
     a.usage.add("shop", { rows_written: 0.5e6 });
     let s = await a.usageStatus(true);
     assert.deepEqual([s.reached, s.stop, s.unsure], [true, "unchecked", undefined]);

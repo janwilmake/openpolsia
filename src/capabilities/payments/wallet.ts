@@ -772,12 +772,14 @@ export class CompanyWallet {
   private failedAt = 0;
   constructor(private d: CompanyWalletDeps) {}
 
+  // "skip:<month>": what the company used that nobody is charged for
+  // (micro-dollars): under a plan that ended in the month (keepIncluded),
+  // or what an old payer's hold didn't cover. It widens the budget and is
+  // never booked.
+  //
   // --- Another payer than the owner (payer-of.ts). "payer": who pays as
-  // this company last knew, only once it wasn't (only) the owner.
-  // "skip:<month>": what the company used that nobody is charged for since
-  // the payer changed (micro-dollars): use the old payer's hold didn't
-  // cover. It widens the budget and is never booked, so a new payer pays
-  // only what is used after they took over.
+  // this company last knew, only once it wasn't (only) the owner. A new
+  // payer pays only what is used after they took over.
 
   /** When who pays was last asked; a draw found it changed */
   private payerAt = 0;
@@ -811,16 +813,17 @@ export class CompanyWallet {
     return this.d.usage.walletValue("payer_other") === "1";
   }
 
-  /** The month's included amount changed (a plan ended) in a company that
-   *  had another payer: what was used under it stays free. Skip follows, so
-   *  that what was billed until now stays what it was. Before any draw.
-   *  `draws`: it is the free allowance, whose own growth is no change. */
+  /** The month's included amount changed (a plan ended, paused or moved to
+   *  a lower price): what was used under it stays free ("nothing more is
+   *  charged", public/pricing.html). Skip follows, so that what was billed
+   *  until now stays what it was. Before any draw. `draws`: it is the free
+   *  allowance, whose own growth is no change. */
   keepIncluded(month: string, included: number, draws: boolean, costOf: (month: string, included: number) => number) {
     const u = this.d.usage;
     const noted = Number(u.walletValue(`included:${month}`) || NaN);
     const skip = this.skip(month);
     const fell = included < noted;
-    if (u.walletValue("payer") === "" || !(fell || (included > noted && skip > 0 && !draws))) return;
+    if (!fell && !(included > noted && skip > 0 && !draws)) return;
     const over = (inc: number) => microsOf(Math.max(0, costOf(month, inc) - inc));
     const next = Math.max(0, over(included) - Math.max(0, over(noted) - skip));
     u.setWalletValue(`skip:${month}`, String(fell ? next : Math.min(skip, next)));
@@ -904,10 +907,9 @@ export class CompanyWallet {
     const u = this.d.usage;
     const held = u.walletValue("held_month") === month ? usdOf(Number(u.walletValue("held"))) : 0;
     const cap = u.walletValue("cap");
-    const skip = this.skipUsd(month);
     return {
-      held: held + skip,
-      cap: (cap === "" ? WALLET.capDefault : Number(cap) / 100) + skip,
+      held,
+      cap: cap === "" ? WALLET.capDefault : Number(cap) / 100,
       allowed,
       frozen: u.walletValue("frozen") === "1",
       empty: now - (Number(u.walletValue("empty_at")) || 0) < WALLET.retryMs
