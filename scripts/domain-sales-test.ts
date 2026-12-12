@@ -2900,7 +2900,8 @@ await test("auto-renew off without the founder's choice (imported off, Cloudflar
     const r = await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1", ...(d === "renews.com" ? { autoRenew: true } : {}) });
     assert.equal(r.status, 200, d + " " + JSON.stringify(r.body));
   }
-  db.prepare(`UPDATE domain_registration SET auto_renew_off_at = ? WHERE domain = 'chosen.com'`).run(new Date().toISOString());
+  // After the import, as a founder's choice always is: the same moment as imported_at means imported off
+  db.prepare(`UPDATE domain_registration SET auto_renew_off_at = ? WHERE domain = 'chosen.com'`).run(new Date(Date.now() + 1000).toISOString());
   db.prepare(`UPDATE domain_registration SET renewal_failed_for = expires_at WHERE domain = 'failedoff.com'`).run();
   emails.length = 0;
   const before = JSON.stringify(q(db, `SELECT * FROM domain_registration ORDER BY domain`));
