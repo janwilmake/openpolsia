@@ -123,6 +123,9 @@ export function sqlShim(db: DatabaseSync) {
   };
 }
 
+// Workers have it; Node only in node:timers/promises
+(globalThis as any).scheduler ??= { wait: (ms: number) => new Promise<void>((r) => (ms > 0 ? setTimeout(r, ms) : setImmediate(r))) };
+
 /** transactionSync as workerd has it: all or nothing. */
 function savepoint<T>(db: DatabaseSync, fn: () => T): T {
   db.exec("SAVEPOINT sync");

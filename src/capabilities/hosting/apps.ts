@@ -405,6 +405,10 @@ const USAGE_STATUS_MS = 15_000;
 /** Usage that waits to be written (writeHeld) is written once it costs this
  *  much: what a restart can lose of a busy company's */
 const HELD_USD = 0.01;
+/** The line of a run stopped at a limit (stoppedText), and how long it
+ *  isn't repeated (recordLogs) */
+const STOPPED_LINE = /^Stopped by the (CPU|memory) limit: /;
+const STOP_LINE_GAP_MS = 10_000;
 /** What D1 says about the owner's account (paid, the included amount, the
  *  allowance): read again after this, or this long after a read failed. */
 const ACCOUNT_CHECK_MS = 5 * 60_000;
@@ -2764,20 +2768,36 @@ export class CompanyApps {
 
   /** Keep log lines of one app environment (masked), and hand them to
    *  `capture` too. Written now, or with the rest (writeHeld; `later`: the
-   *  caller does that). Never throws. */
-  private async recordLogs(app: string, env: AppEnv, lines: CapturedLog[], capture?: CapturedLog[], later = false) {
-    if (!lines.length) return;
+   *  caller does that). Says whether one was a stop the log has already
+   *  (stopSaid). Never throws. */
+  private async recordLogs(app: string, env: AppEnv, lines: CapturedLog[], capture?: CapturedLog[], later = false): Promise<boolean> {
+    let said = false;
+    if (!lines.length) return said;
     try {
       const mask = await this.logMask();
       for (const l of lines) {
+        const stop = STOPPED_LINE.exec(l.text);
+        const again = !!stop && this.stopSaid(`${app}:${env}:${stop[1]}`, l.at);
+        said ||= again;
         const line: AppLogLine = { app, env, at: l.at, level: l.level, text: mask(l.text), status: l.status ?? null };
-        this.logBuffer.add(line);
+        if (!again) this.logBuffer.add(line);
         capture?.push({ at: line.at, level: line.level, text: line.text, status: line.status });
       }
       if (!later) this.writeSoon(this.pace.wait());
     } catch (e) {
       console.error("apps: log lines not kept", String(e).slice(0, 200));
     }
+    return said;
+  }
+
+  /** A run stopped at a limit is told twice: by the visit that failed and
+   *  by its trace (app-tail.ts), in either order. One line per app
+   *  environment and limit in STOP_LINE_GAP_MS; each visit keeps its request line. */
+  private stopLines = new Map<string, number>();
+  private stopSaid(key: string, at: number): boolean {
+    if (Math.abs(at - (this.stopLines.get(key) ?? -Infinity)) < STOP_LINE_GAP_MS) return true;
+    this.stopLines.set(key, at);
+    return false;
   }
 
   /** What waits is written now, or (`wait`, WritePace) within WINDOW_MS:
@@ -2790,6 +2810,7 @@ export class CompanyApps {
   /** The timer for what waits. None when nothing does: it keeps this
    *  object awake (billed). */
   private armHeld() {
+    if (this.deleted) return;
     if (!this.heldTimer && (this.logBuffer.size || this.heldRequests || this.usage.waits)) this.heldTimer = setTimeout(() => this.writeHeld(), WINDOW_MS);
   }
 
@@ -2798,6 +2819,7 @@ export class CompanyApps {
   writeHeld() {
     if (this.heldTimer) clearTimeout(this.heldTimer);
     this.heldTimer = null;
+    if (this.deleted) return this.dropWaiting();
     this.flushLogs();
     try {
       this.usage.writeHeld();
@@ -2810,6 +2832,11 @@ export class CompanyApps {
       console.error("apps: visits not written", String(e).slice(0, 200));
     }
     this.armHeld();
+  }
+  private dropWaiting() {
+    this.logBuffer = new AppLogBuffer();
+    this.heldRequests = 0;
+    this.usage.dropHeld();
   }
   private writeRequests() {
     if (this.heldRequests) addDailyCount(this.sql, "app_request", this.heldRequests);
@@ -2882,11 +2909,11 @@ export class CompanyApps {
       uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
       ...(s.cloudCost !== null ? { costByCloudflare: usd(s.cloudCost), costByOpenPolsia: usd(s.ourCost), cloudflareThrough: s.cloudThrough } : {}),
       note:
-        "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
+        "Cloudflare's list prices for what OpenPolsia counted. CPU of app code is Cloudflare's own measure; Durable Objects (class App too) are billed for the time they are busy instead. " +
         "Storage (apps' databases, the company's documents and data, files) is billed per MB and day it is held" +
         (tier === "paid" ? "; there is no fixed storage limit with a card, only the budget. " : ". ") +
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
-        "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
+        `Once a day OpenPolsia compares its count of the apps' Durable Objects with Cloudflare's own numbers for the complete days; ${cloudEnforced(this.o.env) ? "the cost is the higher of the two" : "the cost stays OpenPolsia's count"}. ` +
         (s.wallet
           ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all of the founder's companies together` : `${usd(s.included)} a month is included`}; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
@@ -4279,6 +4306,10 @@ export class CompanyApps {
     }
   }
 
+  /** The company was deleted (destroyAll) while this instance lives on: a
+   *  report it was still handling is dropped, its tables are gone. */
+  private deleted = false;
+
   /** Company deleted: drop every app database and all app data. */
   destroyAll() {
     this.recordsChanged();
@@ -4290,9 +4321,7 @@ export class CompanyApps {
     // What still waits in memory is dropped, not written
     if (this.heldTimer) clearTimeout(this.heldTimer);
     this.heldTimer = null;
-    this.logBuffer = new AppLogBuffer();
-    this.heldRequests = 0;
-    this.usage.dropHeld();
+    this.dropWaiting();
     clearAppLogs(this.sql);
     this.sql.exec("DELETE FROM app_script_run");
     this.sql.exec("DELETE FROM app_cron");
@@ -4306,6 +4335,8 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_db_move");
     this.mail.destroy();
     this.newsletter.destroy();
+    // Last: if anything above throws, the company lives on and still counts
+    this.deleted = true;
   }
 
   // ----- Serving (app-serve.ts) -----
@@ -5268,6 +5299,7 @@ export class CompanyApps {
    *  today's limit is used up now. */
   async edgeReport(r: EdgeReport): Promise<ReportAnswer> {
     const tier = await this.tier();
+    if (this.deleted) return { overLimit: false };
     // A report sent again (its sender didn't hear back) is counted once
     if (this.usage.isSeen(r?.id) || this.usage.wasSent(r?.retryId)) {
       const st = await this.usageStatus();
@@ -5303,6 +5335,7 @@ export class CompanyApps {
     else this.armHeld();
     const n = this.requestsToday();
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
+    const said = new Set<string>();
     for (const g of (Array.isArray(r?.logs) ? r.logs : []).slice(0, 100)) {
       const env = envOf(g?.env);
       if (!env || typeof g.app !== "string" || !validAppName(g.app) || !Array.isArray(g.lines)) continue;
@@ -5312,12 +5345,14 @@ export class CompanyApps {
         const status = Number(l.status);
         lines.push({ at: Number(l.at) || Date.now(), level: l.level, text: capLine(l.text), status: Number.isInteger(status) ? status : null });
       }
-      await this.recordLogs(g.app, env, lines, undefined, true);
+      if (await this.recordLogs(g.app, env, lines, undefined, true)) said.add(`${g.app}:${env}`);
     }
     this.writeSoon(wait);
     for (const e of (Array.isArray(r?.errors) ? r.errors : []).slice(-5)) {
       const env = envOf(e?.env);
       if (!env || typeof e.app !== "string" || !this.app(e.app)) continue;
+      // A trace's stop, one line: the visit that failed said more (its stack)
+      if (said.has(`${e.app}:${env}`) && /^Stopped by the .*$/.test(String(e.message))) continue;
       // The app's own text: it may hold a secret from its env
       await this.recordError(e.app, env, (await this.masker())(String(e.message || "Error")).slice(0, 1000));
     }

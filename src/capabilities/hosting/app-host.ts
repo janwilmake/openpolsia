@@ -313,6 +313,20 @@ const FREEZE_SQL = "CREATE TABLE IF NOT EXISTS host_freeze (id INTEGER PRIMARY K
  *  requests in progress to end. */
 export const FREEZE_LIMITS = { maxMs: 15 * 60_000, drainMs: 15_000 };
 
+/** A call into the facet. On Cloudflare the clock here stands still while
+ *  the facet computes, also after its answer, until scheduler.wait lets it
+ *  catch up: without it only the facet's waiting counted as busy time
+ *  (do_ms, and the request line's ms). Measured there: 600 ms of computing
+ *  was 0 ms, after wait(0) 600; setTimeout(0) and storage.sync() don't do
+ *  it. The wait takes about 1 ms. */
+async function inFacet<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } finally {
+    await scheduler.wait(0);
+  }
+}
+
 export class AppHost extends DurableObject<Env> {
   private host: HostState;
   private bindings: Env;
@@ -489,7 +503,7 @@ export class AppHost extends DurableObject<Env> {
       let out: any;
       const stopped: CapturedLog[] = [];
       try {
-        out = await facet.__openpolsiaCall(method, args, s.name, this.modeFor(s), this.hostInfo());
+        out = await inFacet(() => facet.__openpolsiaCall(method, args, s.name, this.modeFor(s), this.hostInfo()));
       } catch (e) {
         const stop = plainStop(e, s) as Error;
         out = { error: String(stop?.message || stop).slice(0, 3000) };
@@ -569,7 +583,7 @@ export class AppHost extends DurableObject<Env> {
     try {
       const facet = await this.start({ ...spec, internal: true }, {});
       if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
-      const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, this.modeFor(spec), this.hostInfo()).catch((e: unknown) => {
+      const out: any = await inFacet(() => facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, this.modeFor(spec), this.hostInfo())).catch((e: unknown) => {
         // Stopped by Cloudflare (a limit), not thrown by the app: without
         // this line its log says nothing
         const stop = plainStop(e, spec) as Error;
@@ -811,7 +825,7 @@ export class AppHost extends DurableObject<Env> {
       const inner = new Request(request, { headers });
       const call = async () => {
         try {
-          return (await facet.fetch(inner)) as Response;
+          return (await inFacet(() => facet.fetch(inner))) as Response;
         } catch (e) {
           return crash(plainStop(e, spec));
         } finally {
