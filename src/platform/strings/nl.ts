@@ -8,6 +8,7 @@ export const nl: Strings = {
     h1: "AI die je bedrijf runt *terwijl je slaapt*",
     sub: "Website, e-mail, betalingen en klanten, vanuit de AI die je al gebruikt.",
     cta: "Aan de slag",
+    story: "Hoe we het bouwden",
     signIn: "Inloggen",
     only: "De enige tool die je nodig hebt.",
     language: "Taal",
