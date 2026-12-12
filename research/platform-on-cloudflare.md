@@ -163,7 +163,7 @@ The raw numbers are in [RESULTS.md](https://github.com/janwilmake/openpolsia/blo
 
 That table is true, and it misled us. It measures an app that's already running.
 
-A game I run on Firmkit still felt slow. Ten loads on one connection: **1.98 s for the first, 0.10–0.14 s for the rest.** In one morning of real use, 12 of 82 pages took over a second. Those 12 were 62% of all the waiting.
+After the busiest Workers moved in, other apps felt slow too. Ten loads of one app on one connection: **1.98 s for the first, 0.10–0.14 s for the rest.** In one morning of testing, 12 of 82 pages took over a second. Those 12 were 62% of all the waiting.
 
 Cloudflare answers from many servers, and each has to start the app once. So every preview now says where its time went, in a `Server-Timing` header. This is the worst case, with everything asleep:
 
