@@ -83,6 +83,9 @@ const CSS = `
 .code-box ul{list-style:none;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 22px;margin-top:16px;font-size:15.5px;line-height:1.45}
 .code-box li a{font-family:var(--mono);font-size:13.5px;font-weight:600}
 .code-box li span{display:block;color:var(--muted);font-size:14px}
+.me{display:flex;gap:28px;align-items:flex-start;margin-top:22px}
+.me img{width:144px;height:144px;border-radius:50%;object-fit:cover;flex:none}
+.me p:first-child{margin-top:0}
 .post-end{margin-top:40px;padding-top:24px;border-top:1px solid var(--rule);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-size:15px;color:var(--muted)}
 .post-end a{color:var(--forest)}
 .posts{list-style:none;max-width:44rem;margin:28px auto 0;display:grid;gap:14px}
@@ -110,6 +113,7 @@ const CSS = `
   .code-box{padding:20px}
   .code-box ul{grid-template-columns:minmax(0,1fr)}
   .post blockquote{font-size:19px}
+  .me{flex-direction:column;gap:18px}
 }
 ${DIAGRAM_CSS}`;
 
