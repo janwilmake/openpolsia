@@ -25,13 +25,13 @@
 // Files (listFiles, fileLink, copyFile, deleteFile) are in mcp-files.ts.
 //
 // The domain and email tools need the Company plan and an active company,
-// as the routes do (getPlan, passesGate of the company's owner); reading a
+// as the routes do (companyPassesGate); reading a
 // status works on any plan (the routes only don't refresh it then). Every
 // tool works on this session's company only: rows of another company are
 // never found. Each write is a note in the company chat (DASHBOARD_NOTES).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { getPlan, passesGate } from "../platform/plan";
+import { companyPassesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
 import { addRecordCall, ownDns } from "../capabilities/domains/domain-own-dns";
 import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, liveHere, previewHere, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
@@ -108,7 +108,7 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
  *  its paywall (paywall.ts). */
 async function planOf(ctx: ToolContext, feature: "own_domain" | "mail_domain" = "own_domain"): Promise<{ eligible: boolean; refusal: { error: string; paywall: PaywallFeature } }> {
   const company = await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
-  const eligible = !!company && (feature === "own_domain" || passesGate(await getPlan(ctx.env!, company.user_id)));
+  const eligible = !!company && (feature === "own_domain" || (await companyPassesGate(ctx.env!, ctx.companyId, company.user_id)));
   return { eligible, refusal: paywallError(feature) };
 }
 

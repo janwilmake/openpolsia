@@ -1,5 +1,6 @@
 // Making and deleting a company over MCP (mcp-account.ts: createCompany,
 // and deleteCompany's confirm link); the admin API deletes eval companies.
+import { endPayer } from "../capabilities/payments/payer";
 import { forgetCompanyParents } from "./company-tree";
 import { endCompanyAds } from "../capabilities/ads/ads";
 import { forgetMeet } from "../capabilities/meet/meet-events";
@@ -165,6 +166,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // ... and its payment keys, test account and Stripe rows
   await removeCompanyStripe(env, companyId).catch((e) => console.log("stripe cleanup on company delete failed", String(e).slice(0, 120)));
 
+  // ... and who in the team paid for it: told it ended (payer.ts)
+  await endPayer(env, companyId, "deleted", { tell: false }).catch((e) => console.log("payer end on company delete failed", String(e).slice(0, 120)));
   // ... and its team: members, invites, a transfer waiting (members.ts)
   await forgetMembers(env.DB, companyId).catch((e) => console.log("members forget on company delete failed", String(e).slice(0, 120)));
   // ... and everyone's placements of it and under it (company-tree.ts)

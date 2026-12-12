@@ -18,6 +18,7 @@
 // (stripe-approval-link.ts), a tool call can't tell the founder's own
 // words from the model's, so what raises how much money can move waits for
 // a click. Hidden from ChatGPT connections like billing (mcp-chatgpt.ts).
+import { PAYER_PATH, paidByOthers, paysFor } from "./payer";
 import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { reserveDailyLimit } from "../../platform/caps";
@@ -132,13 +133,15 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
   switch (name) {
     case "wallet": {
       if (a.monthlyTopUp !== undefined) return monthlyTool(env, c, a);
+      const [paidBy, others] = await Promise.all([paidByOthers(env, c.userId), paysFor(env, c.userId)]);
       const [view, monthly, expiring] = await Promise.all([
-        walletView(db, c.userId, { allowed: await spendingOn(env) }),
+        walletView(db, c.userId, { allowed: await spendingOn(env), paidBy }),
         monthlyView(db, c.userId, c.origin).catch(() => null),
         expiringView(db, c.userId, env)
       ]);
       return answer({
         ...view,
+        ...(others.length ? { paysFor: others.map((o) => ({ company: o.slug, name: o.name, limitUsd: o.limitCents / 100, page: `${c.origin}${PAYER_PATH}${o.id}` })) } : {}),
         ...(monthly ? { monthlyTopUp: monthly } : {}),
         ...(expiring ? { expiringSoon: { usd: expiring.usd, firstOn: expiring.firstOn, note: `Credit is valid ${expiring.validMonths} months; the oldest is used first.` } } : {}),
         ...(view.balanceUsd <= 0 ? { next: "topUpLink gives the founder a link to add credit." } : {})

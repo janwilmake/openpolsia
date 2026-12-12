@@ -135,7 +135,7 @@ footer a{color:var(--muted);text-underline-offset:2px}
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
  *  alone, email none: no Sign out), the body, a footer row. */
-function shell(title: string, body: string, brand: Brand | null, footer = "", email = ""): string {
+export function shell(title: string, body: string, brand: Brand | null, footer = "", email = ""): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
@@ -194,7 +194,7 @@ const bar = (used: number, total: number) => {
   return `<span class="bar${pct >= 90 ? " hi" : ""}"><i style="width:${Math.round(pct)}%"></i></span>`;
 };
 /** A number field with its $ in front (the label for screen readers) */
-const moneyInput = (label: string, attrs: string) => `<label class="money" title="${escapeHtml(label)}">$<input ${attrs} aria-label="${escapeHtml(label)}"></label>`;
+export const moneyInput = (label: string, attrs: string) => `<label class="money" title="${escapeHtml(label)}">$<input ${attrs} aria-label="${escapeHtml(label)}"></label>`;
 
 export function billingV3HTML(v: BillingV3View, brand: Brand = DEFAULT_BRAND): string {
   const m = usd;
@@ -295,7 +295,7 @@ ${mo.status === "paused" ? "" : op("pause", "Pause")}${op("stop", "Stop")}</div>
 /** Micro-dollars as "$1.27" (to the cent; "-$" below zero). */
 const um = (micros: number) => `${micros < 0 ? "-" : ""}$${(Math.round(Math.abs(micros) / 10_000) / 100).toFixed(2)}`;
 const billingLink = (c: FinCompany | null, extra = "") => `/billing${c ? `?company=${encodeURIComponent(c.slug)}${extra ? "&" + extra : ""}` : extra ? "?" + extra : ""}`;
-const nameOf = (f: Finances, id: string | null) => (id === null ? "Other" : f.companies.find((c) => c.id === id)?.name ?? "Other");
+const nameOf = (f: Finances, id: string | null) => (id === null ? "Other" : [...f.companies, ...(f.paidFor ?? [])].find((c) => c.id === id)?.name ?? "Other");
 /** "$1.27/mo · $11.00/yr", or "—" */
 const feesText = (monthMicros: number, yearMicros: number) =>
   [monthMicros ? `${um(monthMicros)}/mo` : "", yearMicros ? `${um(yearMicros)}/yr` : ""].filter(Boolean).join(" · ") || "—";
@@ -321,19 +321,21 @@ function alertsHTML(f: Finances): string {
 
 /** Per company: this month's wallet use, sales, fees, the next charge. */
 function overviewHTML(f: Finances, now = Date.now()): string {
-  if (!f.companies.length) return "";
+  if (!f.companies.length && !f.paidFor?.length) return "";
   const used = usedThisMonth(f.uses, now);
   const anySales = f.sales.length > 0;
   const rows = f.companies.map((c) => {
     const items = f.recurring.filter((r) => r.companyId === c.id);
     const t = recurringTotals(items);
     const next = nextOf(items);
-    return `<tr><td><a href="${escapeHtml(billingLink(c))}">${escapeHtml(c.name)}</a></td><td>${um(used.get(c.id) || 0)}</td>${anySales ? `<td>${salesText(f.sales.filter((s) => s.companyId === c.id))}</td>` : ""}<td class="w">${feesText(t.monthMicros, t.yearMicros)}</td><td>${next ? escapeHtml(next.next!) : "—"}</td></tr>`;
+    return `<tr><td><a href="${escapeHtml(billingLink(c))}">${escapeHtml(c.name)}</a>${c.paidBy ? ` <small>${escapeHtml(c.paidBy)} pays</small>` : ""}</td><td>${um(used.get(c.id) || 0)}</td>${anySales ? `<td>${salesText(f.sales.filter((s) => s.companyId === c.id))}</td>` : ""}<td class="w">${feesText(t.monthMicros, t.yearMicros)}</td><td>${next ? escapeHtml(next.next!) : "—"}</td></tr>`;
   });
-  const owned = new Set(f.companies.map((c) => c.id));
+  // Others' companies they pay for: on to that page (payer-routes.ts)
+  for (const c of f.paidFor ?? []) rows.push(`<tr><td><a href="/pay/${encodeURIComponent(c.id)}">${escapeHtml(c.name)}</a> <small>you pay</small></td><td>${um(used.get(c.id) || 0)}</td>${anySales ? "<td></td>" : ""}<td></td><td></td></tr>`);
+  const owned = new Set([...f.companies, ...(f.paidFor ?? [])].map((c) => c.id));
   const other = [...used.entries()].filter(([id]) => id === null || !owned.has(id)).reduce((a, [, n]) => a + n, 0);
   if (other > 0) rows.push(`<tr><td>Other</td><td>${um(other)}</td>${anySales ? "<td></td>" : ""}<td></td><td></td></tr>`);
-  if (f.companies.length > 1) {
+  if (f.companies.length + (f.paidFor?.length ?? 0) > 1) {
     const mine = f.recurring.filter((r) => r.companyId !== null);
     const t = recurringTotals(mine);
     const all = [...used.values()].reduce((a, n) => a + n, 0);

@@ -165,7 +165,7 @@
       var fill = el("i");
       fill.style.width = Math.min(100, u.budgetUsd ? (u.usd / u.budgetUsd) * 100 : 0).toFixed(1) + "%";
       bar.appendChild(fill);
-      tiles.appendChild(tile("Usage · this month", usd(u.usd), "of " + usd(u.budgetUsd) + (u.reached ? " · paused" : ""), bar));
+      tiles.appendChild(tile("Usage · this month", usd(u.usd), (u.budgetUsd === null ? "paid by someone in the team" : "of " + usd(u.budgetUsd)) + (u.reached ? " · paused" : ""), u.budgetUsd === null ? null : bar));
     }
     main.appendChild(tiles);
 

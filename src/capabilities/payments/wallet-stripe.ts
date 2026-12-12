@@ -33,6 +33,7 @@
 //   and emails the owner once.
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
+import { payerFailed, paysNow, paysFor } from "./payer";
 import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
 import { getStripe, createOrGetCustomer, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
 import { reserveDailyCap } from "../../platform/caps";
@@ -60,7 +61,7 @@ import type { Env } from "../../platform/types";
 export const TOPUP_KIND = "wallet_topup";
 export const RECHARGE_KIND = "wallet_recharge";
 
-type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM">>;
+type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "TEAM_PAYER">>;
 
 /** What a PaymentIntent tells the wallet. */
 export interface WalletPayment {
@@ -212,8 +213,10 @@ async function emailOwner(env: WalletEnv, userId: string, subject: string, lines
  *  empty wallet or a lower cap is decided again (CompanyDO.appWalletChanged). */
 export async function notifyCompanies(env: Pick<Env, "DB" | "COMPANY_DO">, userId: string, only?: string): Promise<void> {
   const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ?`).bind(userId).all<{ id: string }>();
+  // (and the ones in others' names that they pay for: payer.ts)
+  const others = await paysFor(env, userId).catch(() => []);
   await Promise.all(
-    (results ?? [])
+    [...(results ?? []), ...others]
       .filter((c) => !only || c.id === only)
       .map(async (c) => {
         try {
@@ -379,6 +382,12 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
 /** A recharge failed: auto-recharge off, nothing in flight, and one email
  *  (only when this turned it off). */
 export async function rechargeFailed(env: WalletEnv, userId: string, ref: string, reason: string, paymentIntent?: string): Promise<void> {
+  // What they pay for in others' names goes back to its owners (payer.ts)
+  // Not for one that isn't the recharge now in flight (Stripe said it late):
+  // they accepted since, with a card that was checked then, so it stays on
+  const current = await env.DB.prepare(`SELECT 1 AS x FROM wallet WHERE user_id = ? AND recharge_inflight IN (?, ?)`).bind(userId, ref, paymentIntent ?? ref).first();
+  if (!current && (await paysNow(env, userId).catch(() => false))) return;
+  await payerFailed(env, userId).catch((e) => console.error("payer: not ended after a failed recharge", String(e).slice(0, 160)));
   // Pricing v3 (billing-cycle.ts): auto-recharge stays on; the 7 days of
   // grace start, the card isn't tried again until paid, and the founder
   // hears at once (then daily, billing-cycle.ts billingNotices)
