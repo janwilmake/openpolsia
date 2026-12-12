@@ -78,7 +78,7 @@
         "DISPUTE_FEE_RETURNS_FROM": "",
         "FEE_TIERS_FROM": "2026-12",
         "FEE_FLAT_FROM": "",
-        "SHARED_STRIPE": "",
+        "SHARED_STRIPE": "a9a1bea4-e561-4f4c-a19e-f990279b5774",
         "JAN_BUILDS_PER_DAY": "0",
         "USAGE_MARKUP_FROM": "",
         "STORAGE_BILLING_FROM": "",

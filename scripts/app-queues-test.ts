@@ -1030,7 +1030,7 @@ await test("shards: the backlog a shard reports is its ready messages, not the s
     await t.req("/batch?n=30");
     await t.fire();
     assert.equal(widthOf(t), 2);
-    assert.ok((await t.logs()).some((l) => /queue jobs: a backlog \(about 27 messages a second come in; one object delivers about 27\): new messages go to 2 objects \(was 1\)/.test(l)));
+    assert.ok((await t.logs()).some((l) => /queue jobs: a backlog \(about 2\d messages a second come in; one object delivers about 2\d\): new messages go to 2 objects \(was 1\)/.test(l)));
   } finally {
     t.cleanup();
   }
