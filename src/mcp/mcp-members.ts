@@ -320,7 +320,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const transfer = await openTransfer(db, c.id);
     // Why each was invited: for the owner and admins, and one's own
     const whys = (await whysOfCompany(db, c.id)).filter((w) => atLeast(role, "admin") || w.accepted_by === userId);
-    const whyIn = (w: { why: string } | undefined) => (w ? { why: w.why } : {});
+    const whyIn = (w: { why: string | null } | undefined) => (w?.why ? { why: w.why } : {});
     const on = await withMembers(async () => (await db.prepare(`SELECT 1 FROM company_member LIMIT 1`).first(), true), () => false);
     return answer({
       company: view,
@@ -494,7 +494,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       // Why isn't known: ask first, once a day per person. The same call again
       // goes through: the founder didn't want to say, or this chat's tool
       // list is from before why
-      if (a.why === undefined && (await reserveDailyLimit(db, `team_invite_why:${await hashOf("invite", `${c.id}:${email}`)}`, 1)))
+      if (a.why == null && (await reserveDailyLimit(db, `team_invite_why:${await hashOf("invite", `${c.id}:${email}`)}`, 1)))
         return fail(`Nothing sent yet. Ask the founder: "What do you want ${email} to do?" Then invite again with why (their own words) and task (a first message for that person's AI, written by you). Show the founder both first, and say that ${email} will see the company's documents, email and app data.`, {
           ask: `What do you want ${email} to do?`,
           skip: 'The founder doesn\'t want to say: the same call with why "" (or the same call again when this tool has no why here).'

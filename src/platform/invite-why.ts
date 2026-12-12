@@ -22,40 +22,57 @@ export interface InviteWhy {
 /** One line, or null when there is nothing in it */
 export const oneLine = (v: unknown): string | null =>
   (typeof v === "string" ? v : "")
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ")
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ")
     .trim() || null;
 
+/** File names people write ("index.html", "Node.js"): none of these is a TLD */
+const FILE_NAME = /^[\p{L}\p{N}_-]+\.(?:js|ts|html|css|json|pdf|png|jpe?g|csv|txt|xlsx|docx|pptx)$/iu;
+
 /** A web or email address in the text that isn't on one of `hosts`, or null.
- *  Mail apps make a link of any "name.tld", so those count too. */
+ *  Mail apps make a link of any "name.tld", so those count too. What passes
+ *  is only an own host, whole, with a plain path: no user name, port or
+ *  other sign a mail app could read differently. */
 export function foreignAddress(text: string, hosts: string[]): string | null {
-  for (const m of text.matchAll(/[^\s<>"'“”()[\]]*(?::\/\/|@|[\p{L}\p{N}-]\.\p{L}{2})[^\s<>"'“”()[\]]*/gu)) {
-    const word = m[0].replace(/[.,;:!?]+$/, "");
-    if (!word) continue;
-    const host = word.toLowerCase().replace(/^https?:\/\//, "").replace(/[/?#:].*$/, "");
-    if (!hosts.some((h) => host === h || host === `www.${h}` || `www.${host}` === h)) return word;
+  // Full-width and other look-alike letters and dots, as a browser reads them
+  const plain = text.normalize("NFKC").replace(/[。｡]/g, ".").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
+  for (const part of plain.split(/[\s<>"'“”‘’«»()[\]{}*,;|—–]+/u)) {
+    const word = part.replace(/[.!?:]+$/, "");
+    if (!/:\/\/|@|[\p{L}\p{N}-]\.[\p{L}\p{N}-]*\p{L}{2}/u.test(word) || FILE_NAME.test(word)) continue;
+    const own = /^(?:https?:\/\/)?(?:www\.)?([\p{L}\p{N}.-]+)(?:\/[\w./#?=&%~+-]*)?$/iu.exec(word)?.[1].toLowerCase();
+    if (!own || !hosts.some((h) => own === h || `www.${own}` === h)) return word;
   }
   return null;
 }
+
+/** A name in the email's own sentences (company, inviter): as it is, or null
+ *  when it holds an address. A name that is only a domain ("Booking.com")
+ *  is a name. */
+const mailName = (name: string | null, hosts: string[]): string | null => {
+  const n = oneLine(name);
+  return n && (/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+){1,2}$/u.test(n) || !foreignAddress(n, hosts)) ? n : null;
+};
 
 /** What the invite says about the company, from its own records: the first
  *  sentence of its description and its website, when that is live. */
 export interface CompanyCard {
   line: string | null;
   site: string | null;
+  slug: string | null;
   /** Its own addresses (foreignAddress) */
   hosts: string[];
 }
 const LINE_MAX = 140;
 export async function companyCard(db: D1Database, companyId: string): Promise<CompanyCard> {
   const c = await db.prepare(`SELECT slug, description FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string | null; description: string | null }>().catch(() => null);
-  if (!c) return { line: null, site: null, hosts: [] };
+  if (!c) return { line: null, site: null, slug: null, hosts: [] };
   const own = await activeOwnDomains(db, companyId);
   const apps = (await companyBrand(db, companyId)).appsDomain;
   const address = c.slug ? new URL(websiteAddress(c.slug, own, apps)).host : null;
   const hosts = [...new Set([...Object.values(own).flatMap((d) => (d?.production ? [d.production.toLowerCase()] : [])), ...(address ? [address] : [])])];
   const live = !!(await db.prepare(`SELECT 1 AS x FROM company_app WHERE company_id = ? AND name = 'site' AND live = 1`).bind(companyId).first().catch(() => null));
   const said = (oneLine(c.description) ?? "").split(/(?<=[.!?])\s/)[0];
-  return { line: said && said.length <= LINE_MAX && !foreignAddress(said, hosts) ? said : null, site: live ? address : null, hosts };
+  return { line: said && said.length <= LINE_MAX && !foreignAddress(said, hosts) ? said : null, site: live ? address : null, slug: c.slug, hosts };
 }
 
 // ---------- Stored with the invite ----------
@@ -76,13 +93,13 @@ export async function whyOfInvite(db: D1Database, inviteId: string): Promise<Inv
 }
 
 /** Each open or accepted invite's of a company, newest first (members list) */
-export async function whysOfCompany(db: D1Database, companyId: string): Promise<{ id: string; accepted_by: string | null; why: string }[]> {
+export async function whysOfCompany(db: D1Database, companyId: string): Promise<{ id: string; accepted_by: string | null; why: string | null }[]> {
   return (
     (
       await db
-        .prepare(`SELECT id, accepted_by, why FROM company_invite WHERE company_id = ? AND why IS NOT NULL AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 200`)
+        .prepare(`SELECT id, accepted_by, why FROM company_invite WHERE company_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 200`)
         .bind(companyId)
-        .all<{ id: string; accepted_by: string | null; why: string }>()
+        .all<{ id: string; accepted_by: string | null; why: string | null }>()
         .catch(() => null)
     )?.results ?? []
   );
@@ -133,31 +150,33 @@ export async function invitedFor(db: D1Database | undefined, companyId: string, 
  *  HTML say the same. It holds people's own words: sent as given
  *  (textIsData), with the brand already in it. */
 export function inviteMail(v: { to: string; url: string; company: string; by: { email: string; name: string | null }; why: string | null; card: CompanyCard; brand: Brand; days: number }) {
-  const who = v.by.name || v.by.email;
-  const whoFull = v.by.name ? `${v.by.name} (${v.by.email})` : v.by.email;
+  const name = mailName(v.by.name, v.card.hosts);
+  const company = mailName(v.company, v.card.hosts) ?? v.card.slug ?? "a company";
+  const who = name ?? v.by.email;
+  const whoFull = name ? `${name} (${v.by.email})` : v.by.email;
   const url = brandText(v.url, v.brand);
-  const about = v.card.line || v.card.site ? `${v.company}${v.card.line ? `: ${v.card.line}` : ""}` : "";
+  const about = v.card.line || v.card.site ? `${company}${v.card.line ? `: ${v.card.line}` : ""}` : "";
   const small = `Sign in as ${v.to}. The link works ${v.days} days. Don't know ${who}? Ignore this email.`;
   const e = escapeHtml;
   return {
     to: v.to,
-    subject: `${who} invited you to ${v.company}`,
+    subject: `${who} invited you to ${company}`,
     text: [
-      `${whoFull} invited you to ${v.company}${v.why ? ":" : "."}`,
+      `${whoFull} invited you to ${company}${v.why ? ":" : "."}`,
       ...(v.why ? ["", `“${v.why}”`] : []),
       ...(about ? ["", [about, ...(v.card.site ? [`https://${v.card.site}`] : [])].join("\n")] : []),
       "",
-      `Join ${v.company}: ${url}`,
+      `Join ${company}: ${url}`,
       "",
       small,
       "",
       v.brand.name
     ].join("\n"),
     html: `<div style="font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;color:#14130f;max-width:520px">
-<p>${e(whoFull)} invited you to <strong>${e(v.company)}</strong>${v.why ? ":" : "."}</p>
+<p>${e(whoFull)} invited you to <strong>${e(company)}</strong>${v.why ? ":" : "."}</p>
 ${v.why ? `<p style="margin:20px 0;padding:2px 0 2px 16px;border-left:3px solid #2f5d46;font-size:19px;line-height:1.4">${e(v.why)}</p>` : ""}
 ${about ? `<p style="color:#6b6a62">${e(about)}${v.card.site ? `<br><a href="https://${e(v.card.site)}" style="color:#2f5d46">${e(v.card.site)}</a>` : ""}</p>` : ""}
-<p style="margin:28px 0"><a href="${e(url)}" style="display:inline-block;padding:13px 26px;border-radius:999px;background:#14130f;color:#ffffff;font-weight:600;text-decoration:none">Join ${e(v.company)}</a></p>
+<p style="margin:28px 0"><a href="${e(url)}" style="display:inline-block;padding:13px 26px;border-radius:999px;background:#14130f;color:#ffffff;font-weight:600;text-decoration:none">Join ${e(company)}</a></p>
 <p style="color:#6b6a62;font-size:13px">${e(small)}</p>
 <p style="color:#6b6a62;font-size:13px">${e(v.brand.name)}</p>
 </div>`,

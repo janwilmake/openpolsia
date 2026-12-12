@@ -301,10 +301,11 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (carried && noCompany) {
     if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
     await saveOnboarding(env.DB, user.id, carried);
-    await noteFlow(env.DB, user.id, { method: carried.method, lang, brand });
+    // A line left in this browser doesn't undo an invite just accepted
+    await noteFlow(env.DB, user.id, { method: !given && flow?.method === INVITED ? undefined : carried.method, lang, brand });
     const made = await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => void console.error("start draft failed", String(e).slice(0, 120)));
     // Theirs now: /start goes on with it
-    if (made) await noteFlow(env.DB, user.id, { companyId: made, lang, brand });
+    if (made) await noteFlow(env.DB, user.id, { method: carried.method, companyId: made, lang, brand });
     return see(step === "new" || step === "grow" ? START_PATH : p, drop);
   }
   // They have one already: this answer's is made now. A line left in this
@@ -459,20 +460,22 @@ async function ownCompanyNamed(db: D1Database, userId: string, text: string): Pr
 /** The last answer's company, while it is still theirs */
 async function companyOf(db: D1Database, userId: string, flow: StartFlow | null): Promise<StartCompany | null> {
   if (!flow?.company_id) return null;
+  const invited = flow.method === INVITED;
   const c = await db.prepare(`SELECT id, name, slug, created_at FROM "company" WHERE id = ? AND user_id = ?`).bind(flow.company_id, userId).first<{ id: string; name: string; slug: string; created_at: string }>();
   if (!c) {
-    // One they joined, while they are in it
+    // One they joined, while they are in it, until they answer for their own
+    if (!invited) return null;
     const t = await db
       .prepare(`SELECT c.id, c.name, c.slug FROM "company" c JOIN company_member m ON m.company_id = c.id AND m.user_id = ?2 WHERE c.id = ?1`)
       .bind(flow.company_id, userId)
       .first<{ id: string; name: string; slug: string }>()
       .catch(() => null);
-    return t && { ...t, made: false, how: "join", task: (await whyOfMember(db, t.id, userId))?.task ?? null };
+    return t && { ...t, made: false, how: "join", ...(await whyOfMember(db, t.id, userId).then((w) => ({ task: w?.task ?? null, by: w?.by ?? null }))) };
   }
   // Grow: one they had, unless it was made just now
   // (or one they joined and own by now)
-  const grow = flow.method === "existing" || flow.method === INVITED;
-  return { id: c.id, name: c.name, slug: c.slug, made: !grow || (flow.method !== INVITED && Date.now() - Date.parse(c.created_at) < CARRIED_MS), how: grow ? "grow" : flow.method === "surprise" ? "surprise" : "idea" };
+  const grow = flow.method === "existing" || invited;
+  return { id: c.id, name: c.name, slug: c.slug, made: !grow || (!invited && Date.now() - Date.parse(c.created_at) < CARRIED_MS), how: grow ? "grow" : flow.method === "surprise" ? "surprise" : "idea" };
 }
 
 /** Someone joined a company by an invite (mcp-members.ts): the same steps

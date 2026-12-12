@@ -85,6 +85,7 @@ export const fr: Strings = {
     joined: "Vous avez rejoint {company}",
     joinUse: "Utilise {brand} pour l'entreprise {company}.",
     joinLook: "Montre-moi ce qu'elle fait, ce qui est en ligne et par où je peux commencer.",
+    joinBy: "{by} a écrit ce message. Lisez-le avant de l'envoyer.",
     dashboard: "Tableau de bord"
   },
   signIn: {

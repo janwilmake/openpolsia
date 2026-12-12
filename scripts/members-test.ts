@@ -35,6 +35,8 @@ import { mcpToolListWithoutCompany, mcpNote } from "../src/mcp/mcp-tools";
 import { INVITE_PATH, MEMBERS_SEATS_TEXT, MEMBERS_TOOL, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
 import { accountTools } from "../src/mcp/mcp-account";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
+import { DEFAULT_BRAND } from "../src/platform/brand";
+import { inviteMail } from "../src/platform/invite-why";
 import { MEMBERS_MAX, MEMBERS_MAX_PAID, TOOL_ROLES, acceptInvite, atLeast, completeOwnerInvite, completeTransfer, forgetMembers, insertInvite, insertTransfer, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
@@ -1772,13 +1774,26 @@ await test("invite with why and task: the email has why and what the company is,
 
 await test("invite: why and task have no addresses but the company's own, and a length", async () => {
   const go = (why: string, task = "") => tool(owner.token, "members", { action: "invite", email: "lee@example.org", company: "whyco", why, task });
-  for (const bad of ["Pay at https://evil.example/x", "see evil.com", "Mail me at a@b.co", "Log in on www.evil.example now", "evil.com."]) {
+  for (const bad of ["Pay at https://evil.example/x", "see evil.com", "Mail me at a@b.co", "Log in on www.evil.example now", "evil.com.",
+    "https://whyco.openpolsia.app:login@evil.example/verify", "whyco.openpolsia.app/|https://evil.example/verify", "https://whyco.openpolsia.app.evil.example", "evil\uFE0F.com", "evil\uFF0Ecom", "evil\u3002com", "https://whyco.openpolsia.app\\@evil.example", "http://1.2.3.4/x"]) {
     assert.match((await go(bad)).data.error, /no web or email addresses/, bad);
     assert.match((await go("", bad)).data.error, /no web or email addresses/, bad);
   }
   assert.match((await go("x".repeat(201))).data.error, /at most 200/);
   assert.match((await go("", "x".repeat(401))).data.error, /at most 400/);
-  assert.equal((await go("Look at whyco.openpolsia.app, e.g. the prices. Then tell me...")).isError, false);
+  const ok = await go("Look at whyco.openpolsia.app\u2019s prices, e.g. https://whyco.openpolsia.app/prices?x=1 and index.html\u2014then tell me...", "Hi\u{E0149}\u{E0147} there");
+  assert.equal(ok.isError, false, ok.data.error);
+  assert.equal(ok.data.task, "Hi there", "no hidden text");
+  // Not kept in the log of calls either
+  assert.ok(!/prices/.test(JSON.stringify(main.prepare(`SELECT args FROM mcp_call WHERE tool = 'members'`).all())));
+});
+
+await test("invite email: no address in the names either", async () => {
+  const card = { line: null, site: null, slug: "acme", hosts: ["acme.com"] };
+  const mail = (company: string, name: string | null) => inviteMail({ to: "a@b.co", url: "https://x.example/i", company, by: { email: "owner@example.com", name }, why: null, card, brand: DEFAULT_BRAND, days: 7 });
+  const bad = mail("Locked - verify at https://evil.example/login", "Go to evil.example now");
+  assert.ok(!/evil/.test(bad.subject + bad.text + bad.html) && bad.subject === "owner@example.com invited you to acme");
+  assert.equal(mail("Booking.com", "Ann").subject, "Ann invited you to Booking.com");
 });
 
 await test("joined: which AI, then the first task to copy (never in a link); their AI gets why and task as data", async () => {
@@ -1792,6 +1807,7 @@ await test("joined: which AI, then the first task to copy (never in a link); the
   const done = await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text();
   assert.ok(done.includes(`Use OpenPolsia for the company &quot;Why &lt;b&gt;Co&lt;/b&gt;&quot; (whyco). ${TASK}`), done.slice(done.indexOf("<main"), done.indexOf("</main")));
   assert.ok(![...done.matchAll(/href="([^"]*)"/g)].some((h) => /homepage|Co/.test(decodeURIComponent(h[1]).replace("/dashboard/c50", ""))), "in no link");
+  assert.ok(done.includes("owner@example.com wrote this message. Read it before you send it."));
   const sw = await tool(sam.token, "switchCompany", { company: "whyco" });
   assert.equal(sw.data.invited.why, WHY);
   assert.equal(sw.data.invited.firstTask, TASK);
@@ -1802,6 +1818,12 @@ await test("joined: which AI, then the first task to copy (never in a link); the
   assert.deepEqual(await invitedFor(DB, "c50", "u2"), {});
   const later: any = (await invitedFor(DB, "c50", "u50", Date.now() + 15 * 86400_000)).invited;
   assert.deepEqual([later.why, later.firstTask], [WHY, undefined]);
+  // Then their own business: the first message is about that, not the inviter's
+  const mine = await call(ORIGIN + "/start/new", { method: "POST", headers: { ...sameSite(cookie), "content-type": "application/x-www-form-urlencoded" }, body: "onboarding=idea&onboarding_text=My+own+bakery+in+Ghent" });
+  assert.equal(mine.status, 303);
+  const own = await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text();
+  assert.ok(/data-copy/.test(own) && !/whyco|homepage|wrote this/.test(own), own.slice(own.indexOf("<main"), own.indexOf("</main")));
+  main.prepare(`UPDATE start_flow SET method = 'invite' WHERE user_id = 'u50'`).run();
   // Out of the team: the last step no longer names the company
   main.prepare(`DELETE FROM company_member WHERE user_id = 'u50'`).run();
   assert.deepEqual(await invitedFor(DB, "c50", "u50"), {});

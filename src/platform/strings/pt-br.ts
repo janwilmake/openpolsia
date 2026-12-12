@@ -85,6 +85,7 @@ export const ptBr: Strings = {
     joined: "Você entrou em {company}",
     joinUse: "Use {brand} para a empresa {company}.",
     joinLook: "Mostre o que ela é, o que está no ar e por onde posso começar.",
+    joinBy: "{by} escreveu esta mensagem. Leia antes de enviar.",
     dashboard: "Painel"
   },
   signIn: {

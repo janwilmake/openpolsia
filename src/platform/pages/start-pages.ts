@@ -42,6 +42,8 @@ export interface StartCompany {
   how: "idea" | "surprise" | "grow" | "join";
   /** join: the first message the inviter left */
   task?: string | null;
+  /** join: who wrote it */
+  by?: string | null;
 }
 
 /** The big ones, in this order; the rest is under Other */
@@ -334,7 +336,8 @@ export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name:
   const own = fill(o.grow ? s.done.firstGrow : s.done.firstNew, vars);
   const c = o.company ?? null;
   // Theirs by an invite: the first message its inviter left, else a look around
-  if (c?.how === "join" && !o.message) o = { ...o, message: `${fill(s.done.joinUse, { ...vars, company: `"${c.name}" (${c.slug})` })} ${c.task || s.done.joinLook}` };
+  const theirs = c?.how === "join" && !o.message;
+  if (c && theirs) o = { ...o, message: `${fill(s.done.joinUse, { ...vars, company: `"${c.name}" (${c.slug})` })} ${c.task || s.done.joinLook}` };
   // The company by name and slug: its name can be their own line, so this is
   // copied too, never in a link
   if (c && !o.message) o = { ...o, message: fill(c.how === "grow" ? s.done.growThis : c.how === "surprise" ? s.done.newSurprise : s.done.newIdea, { ...vars, company: c.how === "surprise" ? c.slug : `"${c.name}" (${c.slug})` }) };
@@ -346,6 +349,7 @@ export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name:
     v,
     title,
     `<span class="ok">${icon("check")}</span><h1>${esc(title)}</h1>${c ? `<p class="who">${esc(c.name)}</p>` : ""}
+${c?.task && theirs ? `<p class="note">${esc(fill(s.done.joinBy, { by: c.by || c.name }))}</p>` : ""}
 <p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
 ${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
