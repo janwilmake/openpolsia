@@ -1132,6 +1132,15 @@ await test("a check slower than rpcTimeoutMs costs a visitor no more than that: 
     assert.ok(Date.now() - started < 800, "not held by the slow check");
     await t.settle();
     assert.equal(await (await t.visit("shop")).text(), "v2");
+    // A request that may change something waits for it, so the new version gets it
+    delay = 0;
+    await t.deploy("shop", { "index.html": "v3" });
+    delay = 600;
+    t.clock.advance(EDGE_LIMITS.blockMs + 1);
+    const sent = Date.now();
+    await t.visit("shop", "/", { init: { method: "POST" } });
+    assert.ok(Date.now() - sent >= 500, "a POST waits for the check");
+    await t.settle();
   } finally {
     t.cleanup();
   }
