@@ -604,7 +604,7 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   assert.equal(cdNow.boughtHere, true);
   assert.equal(cdNow.steps, undefined);
   assert.equal(cdNow.diagnosis, undefined);
-  assert.match(cdNow.summary, /We set up www\.mybakery\.com .*Nothing to do\. If it isn't live by .* UTC, email support@firmkit\.cc/);
+  assert.match(cdNow.summary, /We set up www\.mybakery\.com .*Nothing to do\. If it isn't live by .* UTC, email support@firmkit\.ai/);
   assert.doesNotMatch(JSON.stringify(cdNow), /CNAME|Proxy status|sign in at Cloudflare|DNS records? (at|in) /i);
   assert.match(cdNow.note, /Never ask the founder to change DNS/);
   // Only the two addresses we made records for: another app's address there keeps its steps
@@ -612,7 +612,7 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   assert.equal(await boughtHere(d1, "c1", { hostname: "shop.mybakery.com", zone: "mybakery.com" }), null);
   assert.equal(await boughtHere(d1, "c2", { hostname: "www.mybakery.com", zone: "mybakery.com" }), null, "another company's");
   db.prepare(`UPDATE domain_registration SET connected_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() - 49 * 3600_000).toISOString());
-  assert.match(((await checkDomainForAi(d1, "c1", "site")) as any).summary, /on our side, not the founder's: email support@firmkit\.cc/);
+  assert.match(((await checkDomainForAi(d1, "c1", "site")) as any).summary, /on our side, not the founder's: email support@firmkit\.ai/);
   // Live within the day: the "is live" email waits until the domain is a day old (ZRD), then goes once
   db.prepare(`UPDATE custom_domain SET status = 'active', ssl_status = 'active', active_at = ? WHERE hostname = 'www.mybakery.com'`).run(new Date().toISOString());
   const liveRow = () => q(db, `SELECT * FROM custom_domain WHERE hostname = 'www.mybakery.com'`)[0] as any;
