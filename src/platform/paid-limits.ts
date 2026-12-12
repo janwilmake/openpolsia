@@ -102,8 +102,12 @@ async function firstRow<T>(db: D1Database, sql: string, ...args: unknown[]): Pro
   }
 }
 
-const accountPaid = (db: D1Database, userId: string): Promise<boolean> =>
-  kept("u:" + userId, async () => !!(await firstRow(db, PAID_SUBSCRIPTION, userId, new Date().toISOString())) || !!(await firstRow(db, PAID_WALLET, userId)));
+/** Both at once: D1 is far from most visitors. who: the user, or as SQL the
+ *  one that ?1 leads to. */
+const readPaid = async (db: D1Database, id: string, who = "?1"): Promise<boolean> =>
+  (await Promise.all([firstRow(db, PAID_SUBSCRIPTION.replaceAll("?1", who), id, new Date().toISOString()), firstRow(db, PAID_WALLET.replaceAll("?1", who), id)])).some(Boolean);
+
+const accountPaid = (db: D1Database, userId: string): Promise<boolean> => kept("u:" + userId, () => readPaid(db, userId));
 
 /** Not known and D1 fails: not paid (and not kept) */
 const orNotPaid = (p: Promise<boolean>): Promise<boolean> =>
@@ -119,13 +123,13 @@ export async function isPaidAccount(db: D1Database, userId: string | null | unde
 
 const companyPaid = (db: D1Database, companyId: string): Promise<boolean> =>
   kept("c:" + companyId, async () => {
-    // Its owner, and who in the team pays for it (payer.ts), in one read
-    // (before migration 0122: the owner alone)
-    const c =
-      (await firstRow<{ user_id: string; payer: string | null }>(db, `SELECT c.user_id, ${ARRANGEMENT_SQL("user_id")} AS payer FROM "company" c WHERE c.id = ?`, companyId)) ??
-      (await firstRow<{ user_id: string; payer?: null }>(db, `SELECT user_id FROM "company" WHERE id = ?`, companyId));
-    if (!c) return false;
-    return (await accountPaid(db, c.user_id)) || (!!c.payer && (await accountPaid(db, c.payer)));
+    // Its owner, and at the same time who in the team pays for it
+    // (payer.ts; before migration 0122: nobody)
+    const [owner, c] = await Promise.all([
+      readPaid(db, companyId, `(SELECT user_id FROM "company" WHERE id = ?1)`),
+      firstRow<{ payer: string | null }>(db, `SELECT ${ARRANGEMENT_SQL("user_id")} AS payer FROM "company" c WHERE c.id = ?`, companyId)
+    ]);
+    return owner || (!!c?.payer && (await accountPaid(db, c.payer)));
   });
 
 /** Whether the company's owner, or who pays for it, has paid. */

@@ -459,7 +459,7 @@ export function sandboxBindings(
     ...(exports?.AppBrowser ? { BROWSER: () => exports.AppBrowser!({ props: p }) } : {}),
     ...(exports?.AppMeet ? { MEET: () => exports.AppMeet!({ props: p }) } : {}),
     ...(exports?.AppCache ? { CACHE: () => exports.AppCache!({ props: { companyId: p.companyId, app: p.app, env: p.env } }) } : {}),
-    ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId } }) } : {})
+    ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId, env: p.env } }) } : {})
   };
   return { files, gateway, platform, ...(tails ? { tails } : {}) };
 }

@@ -24,6 +24,7 @@ import type { Env } from "../../platform/types";
 import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
 import { nearFile, nearOn } from "./app-copies";
+import type { AppEnv } from "./app-serve";
 
 export type NotFoundHandling = "none" | "404-page" | "single-page-application";
 
@@ -138,6 +139,7 @@ export interface AssetsBinding extends AssetsSetting {
 
 export interface AppAssetsProps extends AssetsBinding {
   companyId: string;
+  env: AppEnv;
 }
 
 /** Files read through env.ASSETS, kept per isolate (a version's files never
@@ -186,7 +188,7 @@ export class AppAssets extends WorkerEntrypoint<Env, AppAssetsProps> {
       const control = this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(p.companyId)) as unknown as FileSource;
       const path = file;
       const far = () => control.appEdgeFile(p.filesId, path);
-      content = await (nearOn(this.env, p.companyId) ? nearFile(this.env, p.companyId, p.filesId, path, far, (q) => this.ctx.waitUntil(q)) : far());
+      content = await (nearOn(this.env, p.companyId) ? nearFile(this.env, p.env, p.companyId, p.filesId, path, far, (q) => this.ctx.waitUntil(q)) : far());
       if (content === null) return new Response(null, { status: 404 });
       remember(key, content);
     }

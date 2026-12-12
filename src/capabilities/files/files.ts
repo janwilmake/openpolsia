@@ -490,6 +490,19 @@ export class ScopedFiles {
     }
   }
 
+  /** A read and its place in today's limit, side by side: the limit is kept
+   *  in a database far from most visitors. Over it, what was read is let go. */
+  private async read<T>(get: () => Promise<T>): Promise<T> {
+    const got = get();
+    try {
+      await this.op("read");
+    } catch (e) {
+      got.then((o) => (o as Partial<R2ObjectBody> | null)?.body?.cancel()).catch(() => {});
+      throw e;
+    }
+    return got;
+  }
+
   private info(o: R2Object): FileInfo {
     return {
       path: o.key.slice(this.prefix.length),
@@ -502,8 +515,7 @@ export class ScopedFiles {
 
   async head(path: string): Promise<FileInfo | null> {
     const key = this.key(path);
-    await this.op("read");
-    const o = await this.o.bucket.head(key);
+    const o = await this.read(() => this.o.bucket.head(key));
     return o ? this.info(o) : null;
   }
 
@@ -517,9 +529,8 @@ export class ScopedFiles {
         throw new FilesError(400, "range is { offset, length } or { suffix } with whole numbers.");
       }
     }
-    await this.op("read");
     const ifMatch = options?.ifMatch;
-    const o = await this.o.bucket.get(key, range || ifMatch ? { ...(range ? { range: range as R2Range } : {}), ...(ifMatch ? { onlyIf: new Headers({ "if-match": ifMatch }) } : {}) } : undefined);
+    const o = await this.read(() => this.o.bucket.get(key, range || ifMatch ? { ...(range ? { range: range as R2Range } : {}), ...(ifMatch ? { onlyIf: new Headers({ "if-match": ifMatch }) } : {}) } : undefined));
     if (!o) return null;
     // The precondition failed: R2 answers the object without its body
     if (ifMatch && !("body" in o)) return null;
@@ -533,14 +544,15 @@ export class ScopedFiles {
     const bad = typeof sub === "string" && sub && !sub.endsWith("/") ? filePathError(sub) : folderError(sub);
     if (bad) throw new FilesError(400, bad);
     const limit = Math.min(Math.max(1, Math.floor(Number(options?.limit) || MAX_LIST)), MAX_LIST);
-    await this.op("read");
-    const r = await this.o.bucket.list({
-      prefix: this.prefix + sub,
-      limit,
-      ...(options?.cursor ? { cursor: String(options.cursor) } : {}),
-      ...(options?.folders ? { delimiter: "/" } : {}),
-      include: ["httpMetadata"]
-    } as R2ListOptions);
+    const r = await this.read(() =>
+      this.o.bucket.list({
+        prefix: this.prefix + sub,
+        limit,
+        ...(options?.cursor ? { cursor: String(options.cursor) } : {}),
+        ...(options?.folders ? { delimiter: "/" } : {}),
+        include: ["httpMetadata"]
+      } as R2ListOptions)
+    );
     return {
       files: r.objects.map((o) => this.info(o)),
       ...(options?.folders ? { folders: (r.delimitedPrefixes || []).map((p) => p.slice(this.prefix.length)) } : {}),

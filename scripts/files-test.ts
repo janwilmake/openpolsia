@@ -44,7 +44,7 @@ import {
   FILES_API_PATH
 } from "../src/capabilities/files/files";
 import { usageBuffer, companySink } from "../src/platform/usage";
-import { forgetPaidAccounts } from "../src/platform/paid-limits";
+import { forgetPaidAccounts, isPaidCompany } from "../src/platform/paid-limits";
 import { COUNT_COMPANY_SQL, FILE_COMPANIES_SQL, companyFileBytes, countCompany, forgetCounts, recountCompany } from "../src/platform/file-total";
 import * as script from "./file-total-backfill.mjs";
 import { OneAtATime } from "../src/platform/one-at-a-time";
@@ -845,6 +845,28 @@ db.raw.prepare("DELETE FROM daily_cap WHERE kind LIKE 'files_%:c1'").run();
   ok(caps("files_read:f1") === 1 && caps("files_write:f1") === 1, "not paid: counted per operation");
   pdb.raw.prepare("UPDATE daily_cap SET n = ? WHERE kind = 'files_read:f1'").run(FILE_DAILY_OPS.paid.read);
   await throws(() => free.get("a.txt"), /daily limit of 50000 file reads/, "not paid: stopped at the daily limit");
+  // The limit and the read side by side: neither waits for the other, and a
+  // refused read's body is let go
+  {
+    const order: string[] = [];
+    const body = new ReadableStream({ cancel: () => void order.push("body let go") });
+    const slow = { prepare: (q: string) => (order.push("D1"), pdb.prepare(q)) } as any;
+    const at = (companyId: string) => new ScopedFiles({ bucket: { get: async () => (order.push("R2"), { key: "k", size: 1, uploaded: new Date(), body }) } as any, db: slow, companyId, tier: "paid", scope: { kind: "app", app: "shop", env: "production" } });
+    await throws(() => at("f1").get("a.txt"), /daily limit/, "over the limit: refused, though the read had begun", 429);
+    await new Promise((r) => setTimeout(r, 0));
+    ok(order[0] === "R2" && order.at(-1) === "body let go", "what was read is let go", order);
+    forgetPaidAccounts();
+    order.length = 0;
+    let trips = 0;
+    let open = false;
+    // Statements sent in one go are one trip there and back
+    const trip = { prepare: (q: string) => ({ bind: (...a: unknown[]) => ({ first: async () => {
+      if (!open) (open = true), trips++, setTimeout(() => (open = false), 5);
+      await new Promise((r) => setTimeout(r, 10));
+      return pdb.prepare(q).bind(...a).first();
+    } }) }) } as any;
+    ok((await isPaidCompany(trip, "p1")) && trips === 1, "whether a company has paid is one trip to D1", trips);
+  }
   // A refund ends it within the minute
   pdb.raw.prepare("INSERT INTO wallet_ledger VALUES ('up', 'refund', -20000000, 'refund:1', 'pi_1', '2026-12-02')").run();
   Date.now = () => realNow() + 61_000;

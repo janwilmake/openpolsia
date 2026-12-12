@@ -820,7 +820,7 @@ await test("a preview's answer says where its time went, a live one never; the s
     const nl = t.isolate("NL");
     const first = await nl.visit("api", "/", undefined, token);
     assert.equal(await first.text(), "v");
-    const calls = ', load, app, objects;desc="2 calls", first, first-isolate, first-wake, first-lease, first-code, first-run';
+    const calls = ', run, load, app, objects;desc="2 calls", first, first-isolate, first-wake, first-lease, first-code, first-run';
     assert.equal(parts(first), `host, record;desc="company", code;desc="copy"${calls};desc="started", total`);
     await t.settle();
     const cold = await t.isolate("NL").visit("api", "/", undefined, token);
@@ -828,7 +828,7 @@ await test("a preview's answer says where its time went, a live one never; the s
     assert.equal(parts(await nl.visit("api", "/", undefined, token)), `host, record, code${calls}, total`);
     // The app's own stays; neither header of ours reaches it or the visitor
     const none = await nl.visit("api", "/none", { headers: { "x-openpolsia-timing": "1" } }, token);
-    assert.equal(parts(none), "mine, host, record, code, load, app, total");
+    assert.equal(parts(none), "mine, host, record, code, run, load, app, total");
     assert.ok(!none.headers.has("x-openpolsia-timing"));
     assert.ok(!(await none.text()).includes("openpolsia"));
     // At once: each has its own calls
@@ -851,7 +851,7 @@ await test("a preview's answer says where its time went, a live one never; the s
     await t.settle();
     const old = await t.isolate("NL").visit("api", "/", undefined, token);
     assert.equal(await old.text(), "v");
-    assert.match(parts(old), /^host, record;desc="region", code;desc="\w+", load, app, /);
+    assert.match(parts(old), /^host, record;desc="region", code;desc="\w+", run, load, app, /);
     // A wrong token: no app, no header
     const wrong = await nl.visit("api", "/", undefined, "wrongtoken12");
     assert.deepEqual([wrong.status, wrong.headers.get("server-timing")], [404, null]);
@@ -864,6 +864,7 @@ await test("each visit is one data point: numbers, fixed words, the company, the
       if (pathname === "/json") return Response.json([...r.headers.keys()]);
       if (pathname === "/crash") throw new Error("secret words");
       if (pathname === "/env") return new Response(Object.keys(env).join());
+      if (pathname === "/slow") return globalThis.later(70), new Response("slow");
       if (pathname === "/same") {
         const same = globalThis.lastStore === env.STORE;
         globalThis.lastStore = env.STORE;
@@ -905,6 +906,22 @@ await test("each visit is one data point: numbers, fixed words, the company, the
     assert.equal((await visit("api", "/same")).text, "true");
     const site = await visit("web", "/");
     assert.deepEqual([site.blobs[0], site.blobs[2], site.blobs[3]], ["web", "page", ""]);
+    // What was waited for has a name: the app, or a file
+    const step = (v: { doubles: number[] }, name: (typeof VISIT_NUMBERS)[number]) => v.doubles[VISIT_NUMBERS.indexOf(name)];
+    (globalThis as any).later = t.tick;
+    const slow = await visit("api", "/slow");
+    assert.equal(slow.blobs[4], "run");
+    assert.ok(step(slow, "run") >= 60 && step(slow, "file") === 0 && step(slow, "app") === 0, slow.doubles.join());
+    const far = t.env.APP_COPIES.getWithMetadata;
+    t.env.APP_COPIES.getWithMetadata = async (...a: unknown[]) => (t.tick(60), far.apply(t.env.APP_COPIES, a));
+    await t.deploy("web", { "index.html": "<p>site 2" });
+    await t.settle();
+    const read = t.isolate("NL");
+    await read.visit("web", "/");
+    t.env.APP_COPIES.getWithMetadata = far;
+    const file = points.pop();
+    assert.equal(file.blobs[4], "file");
+    assert.ok(step(file, "file") >= 60 && step(file, "run") === 0, file.doubles.join());
     assert.equal((await visit("web", "/nothing.png")).blobs[2], "missing");
     // A version on a retired runtime runs on the current one
     t.c.sql.exec("UPDATE app_version SET runtime = 'r31'");
@@ -960,6 +977,16 @@ await test("the biggest step of a visit, of steps that don't overlap", () => {
   assert.equal(of(10, [60, 900, 5, 850, 50, 40, 30, 0, 10, 20], 970), "later-calls");
   assert.equal(of(10, [60, 900, 0, 0], 970), "app");
   assert.equal(of(10, [60, 20, 0, 0], 970), "other");
+  // Live: no numbers from the sandbox, only how long it was waited for
+  for (const name of ["file", "front", "run"] as const) {
+    let now = 5;
+    const t = new Timing(() => now);
+    t.step("code");
+    now = 300;
+    t.step(name);
+    now = 310;
+    assert.deepEqual([biggestStep(t), t.ms(name), t.ms("total")], [name, 295, 305]);
+  }
   return Promise.resolve();
 });
 
