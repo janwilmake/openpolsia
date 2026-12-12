@@ -7677,7 +7677,7 @@ await test("Glama: /.well-known/glama.json on firmkit.cc and openpolsia.com (con
     assert.equal(res.status, 200, site);
     assert.match(res.headers.get("content-type") || "", /^application\/json/);
     const doc = (await res.json()) as any;
-    assert.deepEqual(doc, { $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: [{ email: "support@firmkit.cc" }] }, site);
+    assert.deepEqual(doc, { $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: [{ email: "support@firmkit.ai" }] }, site);
     assert.equal((await call(site + "/.well-known/glama.json", { method: "POST" })).status, 405);
   }
 });

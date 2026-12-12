@@ -91,7 +91,7 @@ await test("security.txt on both brands: contacts, Expires within a year, policy
     const txt = await res.text();
     const lines = txt.trim().split("\n");
     assert.ok(lines.every((l) => /^(Contact|Expires|Policy|Preferred-Languages|Canonical|Encryption|Acknowledgments|Hiring|CSAF): \S/.test(l)), txt);
-    assert.deepEqual(lines.filter((l) => l.startsWith("Contact: ")).map((l) => l.slice(9)), ["mailto:support@firmkit.cc", "mailto:jan@wilmake.com"]);
+    assert.deepEqual(lines.filter((l) => l.startsWith("Contact: ")).map((l) => l.slice(9)), ["mailto:support@firmkit.ai", "mailto:jan@wilmake.com"]);
     assert.equal(lines.filter((l) => l.startsWith("Expires: ")).length, 1, "one Expires");
     assert.ok(lines.includes(`Expires: ${SECURITY_TXT_EXPIRES}`));
     assert.ok(lines.includes(`Policy: https://${host}/security`));

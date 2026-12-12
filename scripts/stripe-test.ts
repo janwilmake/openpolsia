@@ -4360,7 +4360,7 @@ await test("the flat fee's start: only FEE_FLAT_FROM (empty, not a time or befor
     assert.ok(!dated.includes("{{FEE_"));
     assert.match(dated, /10% of each payment a company takes, at least €0\.30 \(or about the same in\s+the payment's currency\) and never more than the payment, for payments made from 8 December 2026/);
     assert.match(dated, /up\s+to the end of January 2027, no calendar month costs more/);
-    assert.match(dated, /Selling more than\s+\$10,000 a month\? Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">/);
+    assert.match(dated, /Selling more than\s+\$10,000 a month\? Talk to us for a lower rate: <a href="mailto:support@firmkit.ai">/);
     assert.match(await bracketNote({ ...env, FEE_FLAT_FROM: "2026-12-08T09:00:00Z", FEE_TIERS_FROM: "2026-12" }, Date.UTC(2026, 11, 20)), /Payments from before 8 December 2026, 09:00 UTC went by the earlier monthly brackets.*Up to the end of January 2027/);
     assert.equal(await bracketNote({ ...env, FEE_FLAT_FROM: "2026-12-08T09:00:00Z", FEE_TIERS_FROM: "2026-12" }, Date.UTC(2027, 2, 2)), null, "gone once the last bracket month is settled");
 

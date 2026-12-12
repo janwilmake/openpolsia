@@ -187,7 +187,7 @@ await test("the dry run: who would get one, nothing claimed or sent", async () =
   resend = [];
   const r = await cronOn(T0, { dryRun: true });
   assert.equal(r.sent, 0);
-  assert.deepEqual(r.recipients.map((x) => [x.companyId, x.to, x.n, x.from]), [["c1", "founder", 1, "Firmkit <noreply@firmkit.cc>"]]);
+  assert.deepEqual(r.recipients.map((x) => [x.companyId, x.to, x.n, x.from]), [["c1", "founder", 1, "Firmkit <noreply@firmkit.ai>"]]);
   assert.equal(resend.length, 0);
   assert.equal(reminderRow("acct_c1"), undefined);
 });
@@ -198,7 +198,7 @@ await test("the founder: one reminder 48 hours on, in the company's brand", asyn
   assert.equal(r.sent, 1);
   const [m] = to("ann@example.com");
   assert.ok(m, "sent to the owner");
-  assert.equal(m.body.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(m.body.from, "Firmkit <noreply@firmkit.ai>");
   assert.equal(m.body.subject, "Finish setting up payments for Ann's Bakery");
   const t: string = m.body.text;
   assert.match(t, /^Hi Ann,/);

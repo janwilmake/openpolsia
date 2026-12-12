@@ -10,7 +10,7 @@
 // default), Resend's limit counted here, release of every domain, the
 // inbound catch-all, routing rules (drop, forward after confirmation, the
 // catch-all) and their caps (mail-routes.ts). Mail per brand: a Firmkit
-// company's From on firmkit.cloud, a Firmkit founder's on firmkit.cc, the
+// company's From on firmkit.cloud, a Firmkit founder's on firmkit.ai, the
 // OpenPolsia fallback, inbound on both domains. Resend,
 // Cloudflare and DNS-over-HTTPS are stubbed (no network), Node's SQLite
 // stands in for D1 and for the company's SQLite, and a fake Durable Object
@@ -1587,19 +1587,19 @@ await test("several domains: up to the cap (failed ones don't count, the var cha
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE domain = 'delta.org'`).get() as any).n, 1);
 });
 
-await test("Resend's domain limit: counted here (companies, queued deletes, the brands' 4); 80% alerts the owner; at the limit Resend isn't asked", async () => {
+await test("Resend's domain limit: counted here (companies, queued deletes, the brands' 5); 80% alerts the owner; at the limit Resend isn't asked", async () => {
   reset();
   zone("gamma.org");
   zone("beta.io");
   const db = setupDb();
-  const { env } = envFor(db, { RESEND_DOMAIN_LIMIT: "7" });
+  const { env } = envFor(db, { RESEND_DOMAIN_LIMIT: "8" });
   const owner = () => sent("/emails").filter((c) => (c.body.to || []).includes("owner@platform.example")).map((c) => c.body.subject);
-  // openpolsia.com, openpolsia.app, firmkit.cc and firmkit.cloud
-  assert.deepEqual(await resendDomainUse(env), { used: 4, limit: 7, warnAt: 6, companies: 0, verified: 0, orphans: 0 });
+  // openpolsia.com, openpolsia.app, firmkit.ai, firmkit.cc and firmkit.cloud
+  assert.deepEqual(await resendDomainUse(env), { used: 5, limit: 8, warnAt: 7, companies: 0, verified: 0, orphans: 0 });
   assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
-  assert.deepEqual(owner(), [], "5 of 7: below 80%");
+  assert.deepEqual(owner(), [], "6 of 8: below 80%");
   db.prepare(`INSERT INTO mail_domain_orphan (resend_domain_id, domain, created_at) VALUES ('old', 'old.example', '2026-12-01'), ('old2', 'old2.example', '2026-12-01')`).run();
-  // 5 + the orphans = 7 of 7: at the limit
+  // 6 + the orphans = 8 of 8: at the limit
   calls = [];
   const r = await createMailDomain(env, "c2", { domain: "beta.io" });
   assert.deepEqual(r, { ok: false, error: UNAVAILABLE, status: 503 });
@@ -1610,9 +1610,9 @@ await test("Resend's domain limit: counted here (companies, queued deletes, the 
   db.prepare(`DELETE FROM mail_domain_orphan`).run();
   calls = [];
   assert.ok((await createMailDomain(env, "c2", { domain: "beta.io" })).ok);
-  assert.deepEqual(owner(), ["⚠️ Resend domains at 80%"], "6 of 7");
-  const count = await mailDomainCount(envFor(db, { RESEND_DOMAIN_LIMIT: "6" }).env);
-  assert.deepEqual([count.used, count.limit, count.warn], [6, 6, true]);
+  assert.deepEqual(owner(), ["⚠️ Resend domains at 80%"], "7 of 8");
+  const count = await mailDomainCount(envFor(db, { RESEND_DOMAIN_LIMIT: "7" }).env);
+  assert.deepEqual([count.used, count.limit, count.warn], [7, 7, true]);
 });
 
 await test("release: plan ended or company deleted takes every domain of the company, with its rules and forward addresses", async () => {
@@ -1913,7 +1913,7 @@ await test("the rules cap is checked before a confirmation email goes out", asyn
 });
 
 // --- Mail per brand (brand.ts brandMail): a Firmkit founder's mail from
-// firmkit.cc, a Firmkit company's from firmkit.cloud; both receive ---
+// firmkit.ai, a Firmkit company's from firmkit.cloud; both receive ---
 
 /** c2 (beta) is a Firmkit company of a Firmkit founder */
 function firmkitDb() {
@@ -1943,7 +1943,7 @@ async function logged(fn: () => Promise<unknown>): Promise<string[]> {
 
 await test("brandMail: one place for the sending domains; the company address per brand", () => {
   assert.deepEqual(brandMail(BRANDS.openpolsia), { platformFrom: "noreply@openpolsia.com", companyMailDomain: "openpolsia.app" });
-  assert.deepEqual(brandMail(BRANDS.firmkit), { platformFrom: "noreply@firmkit.cc", companyMailDomain: "firmkit.cloud" });
+  assert.deepEqual(brandMail(BRANDS.firmkit), { platformFrom: "noreply@firmkit.ai", companyMailDomain: "firmkit.cloud" });
   assert.equal(companyAddress("beta"), "beta@openpolsia.app");
   assert.equal(companyAddress("beta", BRANDS.firmkit), "beta@firmkit.cloud");
   assert.deepEqual(mailIdentity("beta", null, BRANDS.firmkit), { address: "beta@firmkit.cloud", replyTo: null });
@@ -1980,12 +1980,12 @@ await test("company mail: a Firmkit company sends from <slug>@firmkit.cloud; an 
   assert.deepEqual(sent("/emails")[0].headers, { Authorization: "Bearer re_test", "Content-Type": "application/json", "Idempotency-Key": "k-1" });
 });
 
-await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmkit.cc>, in Firmkit with firmkit.ai links; OpenPolsia's byte for byte as before", async () => {
+await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmkit.ai>, in Firmkit with firmkit.ai links; OpenPolsia's byte for byte as before", async () => {
   reset();
   const text = "Hi,\n\nYour page: https://openpolsia.com/dashboard/c2/domain. The AI emails from beta@openpolsia.app, your site is beta.openpolsia.app.\n\nOpenPolsia";
   assert.equal(await sendPlatformEmail("re_test", { to: "u2@founder.example", subject: "OpenPolsia: done", text, brand: BRANDS.firmkit }, "key-1"), true);
   let mail = sent("/emails")[0];
-  assert.equal(mail.body.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(mail.body.from, "Firmkit <noreply@firmkit.ai>");
   assert.equal(mail.body.subject, "Firmkit: done");
   assert.equal(mail.body.text, "Hi,\n\nYour page: https://firmkit.ai/dashboard/c2/domain. The AI emails from beta@firmkit.cloud, your site is beta.firmkit.cloud.\n\nFirmkit");
   assert.equal(mail.headers["Idempotency-Key"], "key-1");
@@ -2006,7 +2006,7 @@ await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmk
   await checkMailDomain(env, (await getMailDomain(env.DB, "c2"))!, Date.now() + VERIFY_WINDOW_MS + 60_000);
   const fail = sent("/emails").filter((c) => c.method === "POST");
   assert.equal(fail.length, 1);
-  assert.equal(fail[0].body.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(fail[0].body.from, "Firmkit <noreply@firmkit.ai>");
   assert.equal(fail[0].body.to[0], "u2@founder.example");
   assert.match(fail[0].body.text, /keeps emailing from beta@firmkit\.cloud\./);
   assert.match(fail[0].body.text, /https:\/\/firmkit\.ai\/dashboard\/c2\/domain/);
@@ -2017,7 +2017,7 @@ await test("a Firmkit domain Resend refuses as not verified: sent once more from
   reset();
   const db = firmkitDb();
   const { env } = envFor(db);
-  resendSend = refuseDomains("firmkit.cloud", "firmkit.cc");
+  resendSend = refuseDomains("firmkit.cloud", "firmkit.ai");
   const c = companySql();
   const beta = { sql: c.sql, resendApiKey: "re_test", companySlug: "beta", companyName: "Beta", db: env.DB, companyId: "c2" };
   let out: any;
@@ -2036,8 +2036,8 @@ await test("a Firmkit domain Resend refuses as not verified: sent once more from
   const plines = await logged(async () => {
     assert.equal(await sendPlatformEmail("re_test", { to: "u2@founder.example", subject: "S", text: "T", brand: BRANDS.firmkit }, "p-1"), true);
   });
-  assert.deepEqual(sent("/emails").map((t) => [t.body.from, t.headers["Idempotency-Key"]]), [["Firmkit <noreply@firmkit.cc>", "p-1"], ["Firmkit <noreply@openpolsia.com>", "p-1:openpolsia"]]);
-  assert.deepEqual(plines, ["platform email: firmkit.cc not verified at Resend, sent from noreply@openpolsia.com"]);
+  assert.deepEqual(sent("/emails").map((t) => [t.body.from, t.headers["Idempotency-Key"]]), [["Firmkit <noreply@firmkit.ai>", "p-1"], ["Firmkit <noreply@openpolsia.com>", "p-1:openpolsia"]]);
+  assert.deepEqual(plines, ["platform email: firmkit.ai not verified at Resend, sent from noreply@openpolsia.com"]);
   // Another refusal (a bad key): no second try, the place given back
   resendSend = () => ({ status: 403, json: { name: "validation_error", message: "API key is invalid" } });
   calls = [];

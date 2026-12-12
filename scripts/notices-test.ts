@@ -494,7 +494,7 @@ await test("a notice: saved as a draft (checked), the dry run counts per brand a
   assert.ok(!("error" in s));
   if ("error" in s) return;
   hash = s.hash;
-  assert.equal(s.notice.reply_to, "jan@firmkit.cc");
+  assert.equal(s.notice.reply_to, "jan@firmkit.ai");
   const before = count(`SELECT COUNT(*) AS n FROM notice_send`);
   const d: any = await dryRun(env, s.notice, { list: true });
   assert.equal(d.hash, hash);
@@ -559,9 +559,9 @@ await test("send in batches: from the user's brand, reply to a person, tags, one
   assert.equal(resend.length, 2);
   const first = resend[0];
   assert.equal(first.key, "notice:terms-2027-02:u1");
-  assert.equal(first.body.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(first.body.from, "Firmkit <noreply@firmkit.ai>");
   assert.deepEqual(first.body.to, ["ann@example.com"]);
-  assert.equal(first.body.reply_to, "jan@firmkit.cc");
+  assert.equal(first.body.reply_to, "jan@firmkit.ai");
   assert.deepEqual(first.body.tags, [{ name: "op_kind", value: "notice" }, { name: "op_notice", value: "terms-2027-02" }]);
   assert.equal(first.body.headers, undefined, "no List-Unsubscribe: a contractual notice");
   assert.match(first.body.text, /^Hi Ann,\n\n- Ads are sold/, "past due: no paid text");

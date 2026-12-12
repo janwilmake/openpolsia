@@ -631,7 +631,7 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  Cloudflare when that is on (platform-mail.ts), else Resend. The same
  *  idempotency key is sent only once within 24 hours.
  *  brand: the company's or the user's (brand.ts companyBrand): the sender
- *  (Firmkit <noreply@firmkit.cc>, brandMail), the text and its links in
+ *  (Firmkit <noreply@firmkit.ai>, brandMail), the text and its links in
  *  that brand (a Firmkit founder reads Firmkit and firmkit.ai). Refused
  *  because that domain isn't verified at Resend: sent once more from
  *  noreply@openpolsia.com.

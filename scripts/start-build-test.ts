@@ -207,7 +207,7 @@ await test("Jan: the company from their line, Jan a member (not an admin), noted
   assert.equal(q(`SELECT action FROM company_audit WHERE company_id = ?`, c.id)[0].action, "start.build");
   assert.equal(mails.length, 1);
   const m = mails[0];
-  assert.deepEqual([m.to, m.subject, m.reply], ["sanne@example.com", "Jan is building your first version", "jan@firmkit.cc"]);
+  assert.deepEqual([m.to, m.subject, m.reply], ["sanne@example.com", "Jan is building your first version", "jan@firmkit.ai"]);
   for (const w of ["is in your company as a member and can see and change what is in it", "within 2 working days", "https://firmkit.ai/start", "https://firmkit.ai/dashboard"]) assert.ok(m.text.includes(w), w);
   // "Get started" again, or the email's link: on with this company, not the first question
   assert.equal((await b.go("/start")).path, "/start/ai");

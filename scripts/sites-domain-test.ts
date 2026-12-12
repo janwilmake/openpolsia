@@ -385,7 +385,7 @@ await test("Firmkit's domains: firmkit.ai (and the former firmkit.cc) a platform
   assert.equal(formerSiteBrandOf("firmkit.cc"), BRANDS.firmkit);
   for (const h of ["firmkit.ai", "openpolsia.com", "www.firmkit.cc"]) assert.equal(formerSiteBrandOf(h), null, h);
   // Platform mail stays on the domain verified at Resend
-  assert.equal(brandMail(BRANDS.firmkit).platformFrom, "noreply@firmkit.cc");
+  assert.equal(brandMail(BRANDS.firmkit).platformFrom, "noreply@firmkit.ai");
   assert.equal(brandMail(BRANDS.openpolsia).platformFrom, "noreply@openpolsia.com");
   assert.equal(siteBrandOf("openpolsia.com")?.id, "openpolsia");
   assert.equal(brandOfHost("localhost"), DEFAULT_BRAND);

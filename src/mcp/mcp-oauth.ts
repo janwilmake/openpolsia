@@ -197,7 +197,7 @@ export function protectedResourceMetadata(issuer: string, ref: string | null = n
  *  secret, no personal data) can go next to it as `claim`. */
 export const GLAMA_CONNECTOR = {
   $schema: "https://glama.ai/mcp/schemas/connector.json",
-  maintainers: [{ email: "support@firmkit.cc" }]
+  maintainers: [{ email: "support@firmkit.ai" }]
 };
 
 /** /.well-known/openai-apps-challenge: the token OpenAI's plugin portal

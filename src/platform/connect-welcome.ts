@@ -17,7 +17,7 @@ export const WELCOME_WINDOW_MS = 6 * 3600_000;
 /** At most this many a run and a day */
 const PER_RUN = 50;
 const PER_DAY = 300;
-export const WELCOME_REPLY_TO = "jan@firmkit.cc";
+export const WELCOME_REPLY_TO = "jan@firmkit.ai";
 
 /** Known clients by name; any other (a name a client chose itself at
  *  registration, which could carry a link) is "your AI". */

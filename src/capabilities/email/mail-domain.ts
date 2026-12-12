@@ -52,8 +52,8 @@
 // 5. Resend's domain limit (RESEND_DOMAIN_LIMIT, the plan's: Pro 10,
 //    Scale 1000, +100 per domains add-on) is counted here before Resend is
 //    asked (resendDomainUse: every company domain at Resend, the deletes
-//    still queued, and the brands' own four: openpolsia.com, openpolsia.app,
-//    firmkit.cc and firmkit.cloud, PLATFORM_RESEND_DOMAINS). At 80% the
+//    still queued, and the brands' own five: openpolsia.com, openpolsia.app,
+//    firmkit.ai, firmkit.cc (the former one) and firmkit.cloud, PLATFORM_RESEND_DOMAINS). At 80% the
 //    owner gets an alert; at the limit the founder sees "temporarily unavailable" and the owner an alert too
 //    (owner-alert.ts), as when Resend itself refuses. Unverified domains
 //    hold a slot too: a founder has at most one waiting for its records at
@@ -82,8 +82,8 @@ export const VERIFY_WINDOW_MS = 72 * HOUR;
 export const RESEND_DOMAIN_LIMIT_DEFAULT = 10;
 /** Domains of the platform itself in the same Resend account: each
  *  brand's noreply@ domain and company mail domain (brand.ts brandMail:
- *  openpolsia.com, openpolsia.app, firmkit.cc, firmkit.cloud) */
-export const PLATFORM_RESEND_DOMAINS = new Set(ALL_BRANDS.flatMap((b) => [b.mailDomain, brandMail(b).companyMailDomain])).size;
+ *  openpolsia.com, openpolsia.app, firmkit.ai, firmkit.cc, firmkit.cloud) */
+export const PLATFORM_RESEND_DOMAINS = new Set(ALL_BRANDS.flatMap((b) => [b.mailDomain, brandMail(b).companyMailDomain, ...b.formerSiteDomains])).size;
 /** The owner is warned from this share of the limit */
 export const RESEND_DOMAIN_WARN_SHARE = 0.8;
 /** Own email domains per company when MAIL_DOMAINS_PER_COMPANY isn't set */

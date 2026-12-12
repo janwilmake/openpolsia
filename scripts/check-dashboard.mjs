@@ -534,7 +534,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       terms.includes("Dutch law applies")
   );
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
-  check("landing page footer: the support address", (landing.match(/mailto:support@firmkit\.cc/g) || []).length === 1);
+  check("landing page footer: the support address", (landing.match(/mailto:support@firmkit\.ai/g) || []).length === 1);
 }
 
 // ---------- The docs page: the stores ask for a documentation URL ----------
@@ -549,7 +549,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       docs.includes('href="/security"') &&
       docs.includes('id="troubleshooting"') &&
       docs.includes('id="support"') &&
-      docs.includes('href="mailto:support@firmkit.cc"') &&
+      docs.includes('href="mailto:support@firmkit.ai"') &&
       docs.includes('href="/terms"') &&
       docs.includes('href="/privacy"') &&
       docs.includes('href="/pricing"')
@@ -590,7 +590,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   for (const p of mailGuides) {
     const g = readFileSync(join(root, `public${p.replace("/docs/", "/docs-")}.html`), "utf8");
     const addrs = [...g.matchAll(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g)].map((x) => x[0]);
-    check(`${p}: copy and send steps, only the example addresses, the footer links /docs`, g.includes('id="copy"') && g.includes('id="send"') && g.includes('href="/dpa"') && addrs.every((a) => a === "you@yourcompany.com" || a === "yourcompany@openpolsia.app" || a === "support@firmkit.cc") && g.includes('<a href="/docs">Docs</a>'), addrs.join(", "));
+    check(`${p}: copy and send steps, only the example addresses, the footer links /docs`, g.includes('id="copy"') && g.includes('id="send"') && g.includes('href="/dpa"') && addrs.every((a) => a === "you@yourcompany.com" || a === "yourcompany@openpolsia.app" || a === "support@firmkit.ai") && g.includes('<a href="/docs">Docs</a>'), addrs.join(", "));
   }
   check("dashboard: the footer links /docs", m.dashboardHTML({ email: "a@example.com", companies: [] }).includes('<a href="/docs">Docs</a>'));
 }
