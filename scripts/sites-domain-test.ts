@@ -107,6 +107,8 @@ await test("the database overloaded: a 503 (a page, or JSON for a client), never
   const mcp = await get(failing(/./), "https://openpolsia.com/mcp", { method: "POST", headers: { authorization: "Bearer opat_x", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
   assert.equal(mcp.status, 503, "not a 401: the client would sign in again");
   assert.match(((await mcp.json()) as any).error, /try again/);
+  const importing = { DB: { ...db, prepare: () => { throw new Error("D1_ERROR: Currently processing a long-running import."); } } };
+  assert.equal((await get(importing, "https://down5.openpolsia.app/", html)).status, 503, "while a migration file runs");
   const wrong = { DB: { ...db, prepare: () => { throw new Error("D1_ERROR: no such column: nope: SQLITE_ERROR"); } } };
   await assert.rejects(() => get(wrong, "https://down4.openpolsia.app/", html), /no such column/);
 });
