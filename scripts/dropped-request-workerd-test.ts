@@ -189,6 +189,7 @@ try {
   const inMs = async (ms: number, path: string) => (await pause(ms), visit(path));
   const slowFile = Promise.all(Array.from({ length: 48 }, (_, i) => inMs(i * 20, "/big.html?app=slow10file"))).then((got) => ({ got, ms: Date.now() - started }));
   const slowCode = Promise.all([0, 2000, 4000, 7000, 9000].map((ms) => inMs(ms, "/?app=codeslow6")));
+  const slowerCode = Promise.all([0, 3000, 8000, 11000, 13000].map((ms) => inMs(ms, "/?app=codeslow12")));
 
   const dropped = Date.now();
   await go("drop");
@@ -230,12 +231,14 @@ try {
     const n = (await go("asked")).got["f-slow10file"];
     assert.ok(n <= 4, `${n} reads`);
   });
-  await test("app code that takes 6 seconds: who comes first gives up after 5, everyone after that gets the app", async () => {
+  await test("app code that takes 6 seconds: everyone waits for it and gets the app; 12 seconds: who comes first gives up after 10, everyone after that gets the app", async () => {
     const got = await slowCode;
-    assert.equal(got[0].slice(0, 3), "503");
-    assert.deepEqual([...new Set(got.slice(1))], ["200 the app ran"]);
-    const n = (await go("asked")).got.codeslow6;
-    assert.ok(n <= 2, `${n} loads`);
+    assert.deepEqual([...new Set(got)], ["200 the app ran"]);
+    const slower = await slowerCode;
+    assert.equal(slower[0].slice(0, 3), "503");
+    assert.deepEqual([...new Set(slower.slice(1))], ["200 the app ran"]);
+    const n = (await go("asked")).got;
+    assert.ok(n.codeslow6 <= 2 && n.codeslow12 <= 2, `${n.codeslow6} and ${n.codeslow12} loads`);
   });
 } finally {
   await mf.dispose();
