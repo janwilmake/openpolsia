@@ -2,7 +2,8 @@
 // against one bad day costing a lot, for things that start without the
 // founder (clones, domain emails) or that the AI does (Git commits, links).
 // reserveDailyLimit is the same counter for any key, e.g. per company
-// (outgoing fetches of apps, see apps.ts).
+// (outgoing fetches of free companies' apps, see apps.ts). DailyCounter
+// counts on the same rows in batches: a high guard that nothing waits for.
 
 export const DAILY_CAPS = {
   /** Git commits pushed to Artifacts (see repos.ts; also 50 per company). */
@@ -173,16 +174,78 @@ export async function releaseDailyAmount(db: D1Database, key: string, amount: nu
 
 /** Add `amount` to the day's total for `key` with no limit: what was used
  *  beyond a reservation (app-ai.ts: a model's own token count over the
- *  estimate) still counts, so the next reservation sees it. Errors logged. */
-export async function addDailyAmount(db: D1Database, key: string, amount: number, day: string): Promise<void> {
-  if (!(amount > 0)) return;
+ *  estimate) still counts, so the next reservation sees it. The day's new
+ *  total, or null when D1 failed (logged). */
+export async function addDailyAmount(db: D1Database, key: string, amount: number, day: string): Promise<number | null> {
+  if (!(amount > 0)) return null;
   try {
-    await db
-      .prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?1, ?2, ?3) ON CONFLICT(day, kind) DO UPDATE SET n = n + ?3`)
+    const row = await db
+      .prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?1, ?2, ?3) ON CONFLICT(day, kind) DO UPDATE SET n = n + ?3 RETURNING n`)
       .bind(day, key, amount)
-      .run();
+      .first<{ n: number }>();
+    return row ? Number(row.n) : null;
   } catch (e) {
     console.error("addDailyAmount failed", String(e).slice(0, 200));
+    return null;
+  }
+}
+
+/**
+ * A day's count (UTC) that nothing waits for, for a high guard on a hot
+ * path: each isolate counts in memory, and adds its count to the shared row
+ * after `every` of them or `everyMs` (the first at once), which tells it
+ * the total of all isolates. So the limit may be passed, per isolate, by
+ * `every` plus what it lets through while D1 answers. With D1 slow or down
+ * an isolate goes by what it knows and counted itself: nothing is refused
+ * for it, and a loop in one isolate still stops. A batch whose write failed
+ * isn't sent again (it may have arrived).
+ */
+export class DailyCounter {
+  private day = "";
+  /** Per key: the most the total is known to be (with this isolate's own),
+   *  what isn't in D1 yet, and when it last went there */
+  private counts = new Map<string, { seen: number; unsent: number; at: number }>();
+  constructor(private o: { every?: number; everyMs?: number; now?: () => number } = {}) {}
+
+  /** Forget all (tests: as a new isolate) */
+  reset() {
+    this.counts.clear();
+  }
+
+  /** Count one; false when the limit is reached (then nothing is counted).
+   *  `onTotal` hears each new total and the one before that batch: of all
+   *  isolates, one sees a given number passed. */
+  take(db: D1Database, key: string, limit: number, waitUntil?: (p: Promise<unknown>) => void, onTotal?: (before: number, total: number) => unknown): boolean {
+    const now = this.o.now?.() ?? Date.now();
+    const day = capDay(now);
+    if (day !== this.day) {
+      this.day = day;
+      this.counts.clear();
+    }
+    let c = this.counts.get(key);
+    if (!c) this.counts.set(key, (c = { seen: 0, unsent: 0, at: -Infinity }));
+    if (c.seen >= limit) return false;
+    c.seen++;
+    c.unsent++;
+    if (c.unsent >= (this.o.every ?? 1000) || now - c.at >= (this.o.everyMs ?? 5_000)) {
+      const sent = this.send(db, key, day, c, onTotal);
+      c.at = now;
+      waitUntil?.(sent);
+    }
+    return true;
+  }
+
+  private async send(db: D1Database, key: string, day: string, c: { seen: number; unsent: number }, onTotal?: (before: number, total: number) => unknown): Promise<void> {
+    const n = c.unsent;
+    c.unsent = 0;
+    const total = await addDailyAmount(db, key, n, day);
+    if (total === null) return;
+    c.seen = Math.max(c.seen, total + c.unsent);
+    try {
+      await onTotal?.(total - n, total);
+    } catch (e) {
+      console.error("DailyCounter: onTotal failed", String(e).slice(0, 200));
+    }
   }
 }
 

@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AppGateway, appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
+import { AppGateway, APP_DAILY_FETCHES, fetchCounter, appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
 import {
   addressKey,
   parseAttachments,
@@ -201,6 +201,7 @@ const reset = () => {
   resend.passthrough.length = 0;
   resend.status = 200;
   sandboxGateway = null;
+  fetchCounter.reset(); // each test its own database
 };
 const email = (over: Record<string, unknown> = {}) => ({ from: "Acme <hi@acme.example>", to: "visitor@example.com", subject: "Welcome", html: "<p>Hi</p>", ...over });
 const json = async (r: Response) => (await r.json()) as any;
@@ -871,8 +872,11 @@ await test("security review: per-company minute cap, address keys, concurrent Id
     assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
     assert.equal(resend.calls.length, before + 1);
     // Every call counts toward the company's daily outgoing requests
-    t.db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'app_fetch:c1', 100000)`).run(new Date().toISOString().slice(0, 10));
-    const capped = await t.send(gw, email({ to: "late@example.com" }));
+    t.db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'app_fetch:c1', ?)`).run(new Date().toISOString().slice(0, 10), APP_DAILY_FETCHES.paid);
+    fetchCounter.reset(); // another isolate: its first call hears the total
+    await t.send(gw, email({ to: "late@example.com" }));
+    await new Promise((r) => setTimeout(r, 20));
+    const capped = await t.send(gw, email({ to: "later@example.com" }));
     assert.equal(capped.status, 429);
     assert.match((await json(capped)).message, /outgoing requests/);
   } finally {
