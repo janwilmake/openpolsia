@@ -1111,6 +1111,8 @@ await test("addresses mailed over 7 days ago go with the company's daily alarm, 
     mail.prune(Date.now() + 6 * 86400_000);
     assert.equal(mail.keepsAddresses(), true);
     mail.prune(Date.now() + 9 * 86400_000);
+    assert.equal(mail.keepsAddresses(), true, "the mail record keeps them 14 days");
+    mail.prune(Date.now() + 15 * 86400_000);
     assert.equal(mail.keepsAddresses(), false);
     assert.equal(t.c.sql.exec("SELECT * FROM app_mail_person").toArray().length, 0);
   } finally {
