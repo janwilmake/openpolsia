@@ -90,6 +90,10 @@ Built and shown to work for founders in production. Next steps per capability; a
 - [ ] Connected, then no call (founder watch, 9 Dec): a ChatGPT founder (16 h) and a Perplexity + Claude founder with an older company (8 h, no welcome: the welcome skips founders with a company). Check that ChatGPT and Perplexity call tools after the OAuth (does ChatGPT need `@OpenPolsia` or the connector picked in the chat?), and say how in the connect page and the welcome email per client. (Claude, S)
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] ⏳ Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).
+- [ ] AI in apps ([ai-vs-openrouter.md](research/ai-vs-openrouter.md)), after the speed work:
+  - [ ] Zero retention on the gateway apps use: ask Cloudflare how, have it confirmed in writing, then say so on /privacy.
+  - [ ] A weekly check that every model we list still answers; a failure mails the owner.
+  - [ ] A second model an app can name, used when the first is down or busy.
 
 ## Waiting for others
 

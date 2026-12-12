@@ -2,7 +2,7 @@
 
 11 Dec 2026. Read from both sides' docs, and tried where our accounts allowed it. Catalog counts are approximate and change weekly.
 
-**In short.** For an app that needs a good model, with streaming and tools and no key to manage, we are there once the streaming PR is live. OpenRouter wins on choice (700+ models against our 11 text models), free models, price routing and EU processing. Cloudflare can close most of the model gap. It can't close the EU one.
+**In short.** For an app that needs a good model, with streaming and tools and no key to manage, we are there. OpenRouter wins on choice (700+ models against our 11 text models), free models, price routing and EU processing. Cloudflare can close most of the model gap. It can't close the EU one.
 
 ## What each has
 
@@ -11,7 +11,7 @@
 | Models | 11 text (6 Claude, GPT, Gemini), 4 embeddings, 2 speech to text | [about 330](https://developers.cloudflare.com/ai/models/): some 76 text, 50 image, 40 video, 24 speech, plus 77 on Workers AI | [700+](https://openrouter.ai/pricing) from 100+ providers |
 | Key and bill | none; the app's budget | - | an account, a key and credits per founder |
 | Our cost on top | 5% on Claude, GPT, Gemini; 0 on Workers AI. Then cost + 10% above the free allowance | the same 5% | 5.5% on credits |
-| Streaming, tools, images in | yes (the streaming PR) | - | yes |
+| Streaming, tools, images in | yes | - | yes |
 | openai, Anthropic and ai-sdk libraries | yes, without a base URL | - | yes, with a base URL |
 | Structured output | passed on, not promised per model | per model | yes, and it can pick only providers that support it |
 | Reasoning settings | effort passed on | per provider | one setting for all |
@@ -27,8 +27,6 @@
 
 ## Where prompts go
 
-Dutch founders ask this first.
-
 | | Where it runs | Kept? | Used for training? |
 |---|---|---|---|
 | Workers AI models | **not stated**; no way to pin to the EU | [no, for normal calls](https://developers.cloudflare.com/workers-ai/platform/data-usage/) | no |
@@ -37,7 +35,7 @@ Dutch founders ask this first.
 | OpenRouter EU | in the EU, 66 models from 5 providers, no web search or image making | as above | as above |
 
 - **No EU processing on Cloudflare.** [Regional Services](https://developers.cloudflare.com/data-localization/compatibility/) covers neither Workers AI nor AI Gateway.
-- **Zero retention**: Cloudflare marks all six of our Claude, GPT and Gemini models as able to do it under Unified Billing. A gateway has a `zdr` setting; it was **off** on the two gateways we could read. We couldn't read the one apps use, and the docs don't say how to turn it on. Ask Cloudflare.
+- **Zero retention**: Cloudflare marks all six of our Claude, GPT and Gemini models as able to do it under Unified Billing. A gateway has a `zdr` setting, but the docs don't say how to turn it on. Ask Cloudflare.
 - We tell the gateway not to keep prompts or answers, and our own logs have neither.
 - OpenRouter's EU address is for its Business and Enterprise accounts only, so a small founder doesn't get it there either.
 
@@ -55,13 +53,15 @@ None of these needs OpenRouter inside Firmkit: a founder who wants it adds their
 
 ## Next steps, best value for founders first
 
+Decided on 12 December: steps 1 and 4 and the weekly check of step 2 are in [TODO.md](../TODO.md). More models, images and web search wait until a founder asks. The rest: not now.
+
 S is a day or less, M a few days, L a week or more.
 
 | # | Step | Why | Size |
 |---|---|---|---|
-| 1 | Zero retention on the apps' gateway, confirmed in writing; then say so on /privacy | the first question of Dutch clients | S |
+| 1 | Zero retention on the apps' gateway, confirmed in writing; then say so on /privacy | a privacy promise we can then make | S |
 | 2 | More models: the newest strong one per maker, plus Grok, DeepSeek, Qwen and Kimi where Cloudflare has them. A price table test against the catalog, and a weekly check that each listed model still answers | our default model was switched off on 20 November and we only saw it on 10 December | M |
-| 3 | Images: one or two models through `env.AI.run`, kept in `env.FILES`, marked as AI-made | products, posts, ads; most asked after text | M |
+| 3 | Images: one or two models through `env.AI.run`, kept in `env.FILES`, marked as AI-made | products, posts, ads | M |
 | 4 | Fallback: the app names a second model, used when the first is down or busy | fewer broken chats; we do it ourselves, so metering stays right | S |
 | 5 | Structured output that is promised: tested per model, listed in `env.AI.models()` | forms, extraction, agents | S |
 | 6 | Web search as a tool, priced per search | answers about today | M |
