@@ -28,8 +28,8 @@
 //   answer is "unchanged" or the new record);
 // - waits for the check only when its record is older than blockMs (10 s):
 //   at most rpcTimeoutMs (1.5 s), then a record up to staleMs (60 s) old is
-//   still used; without any record it waits up to firstWaitMs (10 s), and
-//   only then the visitor gets a 503. A check's answer is kept whenever it
+//   still used; without a record, or with an older one, it waits up to
+//   firstWaitMs (10 s), and only then the visitor gets a 503. A check's answer is kept whenever it
 //   arrives, also after a waiting request gave up (a slow or waking DO), so
 //   the next request has it; a check that never answers is given up after
 //   checkGiveUpMs and the next request asks again.
@@ -153,14 +153,16 @@ export const EDGE_LIMITS = {
   blockMs: 10_000,
   /** ... then requests wait for the DO's answer, at most this long ... */
   rpcTimeoutMs: 1_500,
-  /** ... or this long when there is no record at all (a waking DO) */
+  /** ... or this long when there is none to fall back on: no record at all,
+   *  or one older than staleMs (a waking DO, one on another continent) */
   firstWaitMs: 10_000,
   /** A check that never answers is given up after this (the next asks again) */
   checkGiveUpMs: 30_000,
   /** When the DO doesn't answer, a record this old at most is still used */
   staleMs: 60_000,
-  /** Fetching an app's code from the DO, at most this long */
-  codeTimeoutMs: 5_000,
+  /** Fetching an app's code from the DO, at most this long (there is nothing
+   *  to fall back on: a slow page beats a 503) */
+  codeTimeoutMs: 10_000,
   /** A sandbox that threw outside the app's code is replaced, at most this often */
   reloadAfterMs: 30_000,
   /** Records kept per isolate (least recently used go first) */
@@ -473,10 +475,12 @@ export class AppEdge {
     const bg = check.catch((e) => console.error("app edge: record check failed", String(e).slice(0, 200)));
     waitUntil?.(bg);
     if (hit && age < this.limits.blockMs) return hit.rec;
+    // Too old to fall back on: as good as none, so it gets the long wait
+    const usable = hit && age < this.limits.staleMs;
     try {
-      return await withTimeout(check, hit ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "record check");
+      return await withTimeout(check, usable ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "record check");
     } catch (e) {
-      if (hit && age < this.limits.staleMs) {
+      if (usable) {
         console.error("app edge: record check failed, using the last one", String(e).slice(0, 200));
         return hit.rec;
       }
