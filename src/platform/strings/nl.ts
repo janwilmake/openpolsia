@@ -3,9 +3,9 @@ import type { Strings } from "./en";
 
 export const nl: Strings = {
   landing: {
-    title: "{brand}: je AI start en runt je bedrijf",
+    title: "{brand}: AI die je bedrijf runt terwijl je slaapt",
     description: "Website, e-mail, betalingen en klanten, vanuit de AI die je al gebruikt.",
-    h1: "Je AI start en *runt je bedrijf*",
+    h1: "AI die je bedrijf runt *terwijl je slaapt*",
     sub: "Website, e-mail, betalingen en klanten, vanuit de AI die je al gebruikt.",
     cta: "Aan de slag",
     signIn: "Inloggen",
@@ -27,6 +27,7 @@ export const nl: Strings = {
     next: "Verder",
     empty: "Schrijf eerst één regel.",
     long: "Maximaal 500 tekens.",
+    many: "Dat zijn veel nieuwe bedrijven op één dag. Ga morgen verder, of via je dashboard.",
     back: "Terug"
   },
   ai: {
@@ -71,9 +72,13 @@ export const nl: Strings = {
   },
   done: {
     title: "{ai} is verbonden",
-    paste: "Stuur nu dit:",
+    paste: "Stuur dit nu naar {ai}:",
     firstNew: "Gebruik {brand} om mijn bedrijf te starten.",
     firstGrow: "Gebruik {brand} om mijn bedrijf te laten groeien.",
+    ready: "Je nieuwe bedrijf staat klaar",
+    newIdea: "Gebruik {brand} om mijn bedrijf {company} te bouwen en zet de website live.",
+    newSurprise: "Gebruik {brand} om me te verrassen: kies een bedrijf dat bij me past en bouw het in mijn bedrijf {company}.",
+    growThis: "Gebruik {brand} om mijn bedrijf {company} te laten groeien.",
     open: "Open {ai}",
     claudeNote: "Werkt het niet? In de chat: *+*, *Connectors*, zet {brand} aan.",
     chatgptNote: "Typ eerst @ in de chat en kies {brand}.",

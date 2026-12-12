@@ -7,7 +7,8 @@
 //   /start/connect/<ai>   its install steps; waits for the connection
 //   /start/done           the first message to send
 //
-// /start goes to the step where someone is; every step has its own address
+// /start goes to the step where someone is, once signed in (signed out it is
+// always the first question, what they typed kept on the next page); every step has its own address
 // that works after signing in, also on another device. A step that is too
 // early (no answer yet) or done goes to the right one.
 //
@@ -22,9 +23,14 @@
 // to your address with their text as your company's idea.
 //
 // Who is in the flow: start_flow (migration 0118), a row for everyone who
-// reached /start signed in without a company. They are done when an AI is
-// connected (a live mcp_grant), also if they have a company by then. Anyone
-// else with a company gets the dashboard.
+// reached /start signed in. They are done when an AI is connected (a live
+// mcp_grant).
+//
+// Someone who has a company already: their answer makes the next one at once
+// (startCompany, kept in start_flow.company_id), since user.onboarding is for
+// a first company only; "Grow my company" with the name, slug or domain of
+// one of theirs takes that one. Then: connect an AI if none is, and the last
+// page names the company and the message to send.
 //
 // Counted (startFunnel, /admin/metrics): before sign-in, totals per day
 // only (start_count); after it, once per person (start_flow, funnel_event,
@@ -32,7 +38,8 @@
 // makes or changes something, "built"). Bots are left out (humanPage).
 import type { Auth } from "./auth";
 import type { Env } from "./types";
-import { brandOfHost, type Brand } from "./brand";
+import { DEFAULT_BRAND, brandOfHost, type Brand } from "./brand";
+import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { ONBOARDING_TTL_MS, hasNoCompany, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, type Onboarding } from "./onboarding";
 import { recordFunnel } from "./paywall";
@@ -43,7 +50,7 @@ import { notEvalUser } from "./evals";
 import { CLIENTS, type ClientGuide } from "./pages/clients";
 import { START_DRAFT, type StartStep, type StartUser } from "./start-hooks";
 import { DEFAULT_LANG, browserLang, chosenLang, isLang, landingLangOf, langOf, langSwitch, type Lang } from "./strings";
-import { aiPageHTML, choosePageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, type StartView } from "./pages/start-pages";
+import { type AnswerError, type StartCompany, aiPageHTML, choosePageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, type StartView } from "./pages/start-pages";
 
 export const START_PATH = "/start";
 export const START_STATUS_PATH = "/api/start/status";
@@ -105,27 +112,29 @@ export interface StartFlow {
   brand: string | null;
   ai: string | null;
   ai_at: string | null;
+  /** The company of their last answer, when they already had one */
+  company_id: string | null;
 }
 
 /** Someone's row, or null (not in the flow, or the table isn't there). */
 export async function startFlowOf(db: D1Database, userId: string): Promise<StartFlow | null> {
   const r = await db
-    .prepare(`SELECT user_id, started_at, method, lang, brand, ai, ai_at FROM start_flow WHERE user_id = ?`)
+    .prepare(`SELECT user_id, started_at, method, lang, brand, ai, ai_at, company_id FROM start_flow WHERE user_id = ?`)
     .bind(userId)
     .first<StartFlow>()
     .catch(() => null);
   return r ? { ...r, lang: isLang(r.lang) ? r.lang : DEFAULT_LANG, ai: guideOf(r.ai) ? r.ai : null } : null;
 }
 
-async function noteFlow(db: D1Database, userId: string, o: { method?: string; ai?: string; lang: Lang; brand: Brand }): Promise<void> {
+async function noteFlow(db: D1Database, userId: string, o: { method?: string; ai?: string; companyId?: string; lang: Lang; brand: Brand }): Promise<void> {
   const now = new Date().toISOString();
   await db
     .prepare(
-      `INSERT INTO start_flow (user_id, started_at, method, lang, brand, ai, ai_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?2)
+      `INSERT INTO start_flow (user_id, started_at, method, lang, brand, ai, ai_at, company_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?2)
        ON CONFLICT(user_id) DO UPDATE SET method = COALESCE(excluded.method, method), lang = excluded.lang,
-         ai = COALESCE(excluded.ai, ai), ai_at = COALESCE(excluded.ai_at, ai_at), updated_at = excluded.updated_at`
+         ai = COALESCE(excluded.ai, ai), ai_at = COALESCE(excluded.ai_at, ai_at), company_id = COALESCE(excluded.company_id, company_id), updated_at = excluded.updated_at`
     )
-    .bind(userId, now, o.method ?? null, o.lang, o.brand.id, o.ai ?? null, o.ai ? now : null)
+    .bind(userId, now, o.method ?? null, o.lang, o.brand.id, o.ai ?? null, o.ai ? now : null, o.companyId ?? null)
     .run()
     .catch((e) => console.error("start flow not stored", String(e).slice(0, 120)));
 }
@@ -241,7 +250,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   // The answer, from either of the two pages with a line
   const given = form && (step === "new" || step === "grow") ? answerOf(form, step) : null;
   const build = form?.get("build") === "1";
-  const askAgain = (error: "empty" | "long", text: string) => page(step === "grow" ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: 400 });
+  const askAgain = (error: AnswerError, text: string, grow = step === "grow") => page(grow ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: error === "many" ? 429 : 400, cookie: error === "many" && cookie ? startCookie(url, null, 0) : undefined });
   const ask = (answer: Onboarding | null, setCookie?: string) => {
     const text = answer?.text ?? "";
     const html = step === "new" ? newPageHTML(view, answer?.method === "idea" ? text : "") : step === "grow" ? growPageHTML(view, answer?.method === "existing" ? text : "") : choosePageHTML(view);
@@ -268,7 +277,6 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
       if (!cookie?.answer && humanAgent(request)) ctx.waitUntil(countStart(env.DB, "choice", { detail: given.answer.method, brand, lang }));
       return see(`/sign-in?next=${START_PATH}`, [startCookie(url, given.answer, undefined, build)]);
     }
-    if (!step && cookie?.answer) return see(askWho ?? `/sign-in?next=${START_PATH}`);
     // A browser's first time here: "Get started"
     if (!cookie && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { brand, lang }));
     return withFirstTouch(request, url, ask(cookie?.answer ?? null, cookie ? undefined : startCookie(url, null)));
@@ -279,8 +287,6 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const drop = cookie ? [startCookie(url, null, 0)] : [];
   const noCompany = await hasNoCompany(env.DB, user.id);
   const carried = given && "answer" in given ? given.answer : (cookie?.answer ?? null);
-  if (!flow && (!noCompany || (!carried && !form && (await inATeam(env.DB, user.id))))) return see("/dashboard", drop);
-
   if (given && "error" in given) return askAgain(given.error, given.text);
   if (askWho && noCompany) return step === "new" || step === "grow" ? ask(old) : see(askWho);
   if (carried && noCompany) {
@@ -289,6 +295,15 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     await noteFlow(env.DB, user.id, { method: carried.method, lang, brand });
     await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => console.error("start draft failed", String(e).slice(0, 120)));
     return see(step === "new" || step === "grow" ? START_PATH : p, drop);
+  }
+  // They have one already: this answer's is made now. A line left in this
+  // browser a while ago isn't (they came to start again): it is asked, filled in
+  if (carried && !noCompany && (given || (!step && Date.now() - Date.parse(carried.at) < CARRIED_MS))) {
+    const c = await startCompany(env, user, carried, brand);
+    if (!c) return askAgain("many", carried.text ?? "", carried.method === "existing");
+    if (given) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
+    await noteFlow(env.DB, user.id, { method: carried.method, companyId: c, lang, brand });
+    return see((await liveGrants(env.DB, user.id)).length ? "/start/done" : "/start/ai", drop);
   }
   // New here, or another language from the menu (the reminders use it)
   if (!flow || flow.lang !== lang) {
@@ -309,11 +324,13 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const grants = await liveGrants(env.DB, user.id);
   const ai = flow?.ai ?? null;
   if (!step) {
-    if (!answered) return ask(null);
-    if (connectionFor(grants, ai, flow?.ai_at ?? null)) return see(noCompany ? "/start/done" : "/dashboard", drop);
+    // Nothing to go on with: the first question. With a company, that is
+    // also so once an AI is connected ("Get started" again: another one)
+    if (!answered || (!noCompany && (grants.length || !(ai || flow?.company_id)))) return ask(null);
+    if (connectionFor(grants, ai, flow?.ai_at ?? null)) return see("/start/done", drop);
     return see(ai ? `/start/connect/${ai}` : "/start/ai", drop);
   }
-  if (step === "new" || step === "grow") return noCompany ? ask(answer) : see(START_PATH, drop);
+  if (step === "new" || step === "grow") return ask(answer ?? cookie?.answer ?? null);
   if (!answered) return see(START_PATH, drop);
 
   const panel = async (s: StartStep) => (await START_DRAFT?.panel(env, user.id, { lang, brand, nonce, step: s }).catch(() => null)) ?? null;
@@ -335,7 +352,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const message = (await START_DRAFT?.firstMessage(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const plan = (await START_DRAFT?.plan?.(env, user.id, { lang, brand }).catch(() => null)) ?? null;
   const grow = (answer?.method ?? flow?.method) === "existing";
-  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });
+  return page(donePageHTML(view, { guide: guideOfGrant(live) ?? guideOf(ai), name: clientOf(live), grow, message, plan, draft: draft?.html, company: noCompany ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
 }
 
 /** The answer in a form of /start/new or /start/grow. */
@@ -347,9 +364,85 @@ function answerOf(form: URLSearchParams, step: "new" | "grow"): { answer: Onboar
   return r.onboarding ? { answer: r.onboarding } : { error: "empty", text: "" };
 }
 
-/** In someone else's company (members.ts) */
-async function inATeam(db: D1Database, userId: string): Promise<boolean> {
-  return !!(await db.prepare(`SELECT 1 AS x FROM company_member WHERE user_id = ? LIMIT 1`).bind(userId).first().catch(() => null));
+/** An answer from before sign-in is acted on this long (an emailed link
+ *  works 15 minutes) */
+const CARRIED_MS = 3600_000;
+
+/** The company of an answer by someone who has one already: one of theirs
+ *  they named, the one this line made today, else a new one. null: too many
+ *  made today (the same limit as createCompany's). Its id comes from the
+ *  answer and the minute, so a double click makes one; never from the line
+ *  alone: a deleted company's id isn't used again. */
+async function startCompany(env: Env, user: StartUser, a: Onboarding, brand: Brand): Promise<string | null> {
+  const method = a.method === "idea" ? "describe" : a.method;
+  if (a.method === "existing") {
+    const own = await ownCompanyNamed(env.DB, user.id, a.text ?? "");
+    if (own) return own;
+  }
+  if (a.text) {
+    const same = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? AND method = ? AND source_input = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1`)
+      .bind(user.id, method, a.text, new Date(Date.now() - 86400_000).toISOString())
+      .first<string>("id");
+    if (same) return same;
+  }
+  const h = await sha256Hex(`start:${user.id}:${a.method}:${a.at.slice(0, 16)}:${a.text ?? ""}`);
+  const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  const made = async () => !!(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(id, user.id).first());
+  if (await made()) return id;
+  // Loaded on use: almost everything that asks for sign-in imports this file,
+  // and companies.ts imports most of the platform (an import cycle)
+  const { createCompanyRecord, mayMakeCompany } = await import("./companies");
+  if (!(await mayMakeCompany(env.DB, user.id))) return null;
+  try {
+    await createCompanyRecord(env, user, method, a.text, brand.id === DEFAULT_BRAND.id ? undefined : brand.id, { id });
+  } catch (e) {
+    // The other click of a double click made it
+    if (!(await made())) throw e;
+  }
+  return id;
+}
+
+/** Names we gave (newCompanyName): they say nothing about which one */
+const GIVEN_NAME = /^(?:my company|my business|website company|surprise co\b.*)$/i;
+
+/** The company of theirs that their line names: its domain or its address
+ *  with us, its slug, or its name (a name of one word only when the line is
+ *  it, or starts with it and a comma or the like: "Shop" isn't meant by "a
+ *  coffee shop in Utrecht"). The longest match wins. */
+async function ownCompanyNamed(db: D1Database, userId: string, text: string): Promise<string | null> {
+  const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const line = plain(text);
+  const words = text.toLowerCase().split(/[\s,;()<>"']+/);
+  const typed = words.map((w) => w.replace(/^https?:\/\//, "").replace(/[/?#:].*$/, "").replace(/^www\./, "").replace(/\.+$/, "")).filter((w) => w.includes("."));
+  const start = plain(text.split(/[,;:(\n]|\s[-–—]\s|\.\s/)[0]);
+  const { results } = await db
+    .prepare(
+      `SELECT c.id, c.name, c.slug, (SELECT group_concat(d.hostname, ' ') FROM custom_domain d WHERE d.company_id = c.id) AS hosts
+         FROM "company" c WHERE c.user_id = ? ORDER BY c.created_at DESC LIMIT 200`
+    )
+    .bind(userId)
+    .all<{ id: string; name: string; slug: string | null; hosts: string | null }>();
+  let best: { id: string; n: number } | null = null;
+  for (const c of results ?? []) {
+    const slug = (c.slug ?? "").toLowerCase();
+    const name = plain(c.name);
+    const n = Math.max(
+      ...(c.hosts ?? "").split(" ").map((h) => (h && typed.includes(h.replace(/^www\./, "")) ? 1000 : 0)),
+      slug && (typed.some((h) => h.split(".")[0] === slug) || (slug.includes("-") && words.includes(slug))) ? 900 : 0,
+      name && !GIVEN_NAME.test(c.name) && (start === name || (name.includes(" ") && ` ${line} `.includes(` ${name} `))) ? name.length : 0
+    );
+    if (n > (best?.n ?? 0)) best = { id: c.id, n };
+  }
+  return best?.id ?? null;
+}
+
+/** The last answer's company, while it is still theirs */
+async function companyOf(db: D1Database, userId: string, flow: StartFlow | null): Promise<StartCompany | null> {
+  if (!flow?.company_id) return null;
+  const c = await db.prepare(`SELECT id, name, slug, created_at FROM "company" WHERE id = ? AND user_id = ?`).bind(flow.company_id, userId).first<{ id: string; name: string; slug: string; created_at: string }>();
+  // Grow: one they had, unless it was made just now
+  const grow = flow.method === "existing";
+  return c && { id: c.id, name: c.name, slug: c.slug, made: !grow || Date.now() - Date.parse(c.created_at) < CARRIED_MS, how: grow ? "grow" : flow.method === "surprise" ? "surprise" : "idea" };
 }
 
 /** What the install page asks and says, for the signed-in user only. */

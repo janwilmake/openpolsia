@@ -44,6 +44,7 @@ import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
 import { START_PATH, countStart, dropStartAnswer, isStartPath, readStartCookie } from "./start-flow";
+import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
@@ -118,10 +119,26 @@ export function signInRedirect(request: Request, next: string, opts: { switchAcc
 const pageOf = (title: string, line: string, status = 200, extra: Partial<Parameters<typeof teamPageHTML>[0]> = {}) =>
   new Response(teamPageHTML({ title, line, ...extra }), { status, headers: CONSENT_HEADERS });
 type Words = Strings["signIn"];
+/** Where a page here is shown: from a step of "Get started" (next) it looks
+ *  like the steps (start-pages.ts) */
+interface At {
+  lang: Lang;
+  url: URL;
+  next: string;
+}
 /** A message page here: two of the sign-in texts, in the visitor's language */
-const say = (lang: Lang, title: keyof Words, line: keyof Words, status: number, vars: Record<string, string> = {}, button?: Parameters<typeof teamPageHTML>[0]["button"], more = "") => {
+const say = ({ lang, url, next }: At, title: keyof Words, line: keyof Words, status: number, vars: Record<string, string> = {}, button?: Parameters<typeof teamPageHTML>[0]["button"], more = "") => {
   const s = stringsOf(lang).signIn;
-  return pageOf(fill(s[title], vars), fill(s[line], vars) + (more && ` ${more}`), status, { lang: langTag(lang), button });
+  const o = { title: fill(s[title], vars), line: fill(s[line], vars) + (more && ` ${more}`), button };
+  if (isStartPath(next)) return new Response(signInMessageHTML({ brand: brandOfHost(url.hostname), lang, path: next }, o), { status, headers: CONSENT_HEADERS });
+  return pageOf(o.title, o.line, status, { lang: langTag(lang), button });
+};
+/** The sign-in page, as a step of "Get started" or on its own */
+const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; signedInAs?: string }): string => {
+  const v = { action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), brand: brandOfHost(url.hostname), lang, ...o };
+  if (!isStartPath(next)) return signInPageHTML(v);
+  const path = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}${o.signedInAs ? "&switch=1" : ""}`;
+  return signInStepHTML({ ...v, path }, { ...v, back: startBack(request, url, next), note: START_DRAFT?.signInNote?.({ lang, brand: v.brand }) });
 };
 const minutes = { minutes: String(EMAIL_LINK_MINUTES) };
 const see = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
@@ -139,6 +156,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   const s = stringsOf(lang).signIn;
   const form = m === "POST" ? await readForm(request) : null;
   const next = safeNext(form ? form.get("next") : url.searchParams.get("next"), url.origin);
+  const at: At = { lang, url, next };
   const again = { label: s.title, action: SIGN_IN_PATH, fields: { next } };
   if (p === SIGN_IN_LINK_PATH) return emailLinkPage(request, env, ctx, url, auth, form, linkNext(next, url.origin), again, lang);
 
@@ -148,7 +166,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     if (session && url.searchParams.get("switch") !== "1") return see(url.origin + next);
     // Microsoft came back without a sign-in (microsoftUserInfo: no verified email)
     const error = url.searchParams.get("failed") === "microsoft" ? s.microsoftFailed : undefined;
-    const html = signInPageHTML({ action: SIGN_IN_PATH, next, lang, microsoft: microsoftOn(env), error, signedInAs: session ? String(session.user.email || "") : undefined, brand: brandOfHost(url.hostname), back: startBack(request, url, next), note: startNote(url, next, lang) });
+    const html = signInPage(request, env, at, { error, signedInAs: session ? String(session.user.email || "") : undefined });
     return withFirstTouch(request, url, new Response(html, { status: 200, headers: CONSENT_HEADERS }));
   }
 
@@ -156,14 +174,14 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   const via = String(form?.get("via") || "");
   // From "Get started" (start-flow.ts): the step counted, no one named
   if (next === START_PATH && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang }));
-  if (via === "google") return (await googleSignInRedirect(auth, request, next).catch(() => null)) || say(lang, "cant", "cantUse", 503, { provider: "Google" }, again);
+  if (via === "google") return (await googleSignInRedirect(auth, request, next).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again);
   if (via === "microsoft") {
     const failed = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}&failed=microsoft`;
-    return (await microsoftSignInRedirect(auth, env, request, next, { errorCallbackURL: failed }).catch(() => null)) || say(lang, "cant", "cantUse", 503, { provider: "Microsoft" }, again);
+    return (await microsoftSignInRedirect(auth, env, request, next, { errorCallbackURL: failed }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Microsoft" }, again);
   }
   if (via === "email") {
     const email = String(form?.get("email") || "").trim().toLowerCase();
-    if (!EMAIL.test(email)) return new Response(signInPageHTML({ action: SIGN_IN_PATH, next, lang, microsoft: microsoftOn(env), error: s.badEmail, email: email.slice(0, 254), brand: brandOfHost(url.hostname), back: startBack(request, url, next), note: startNote(url, next, lang) }), { status: 400, headers: CONSENT_HEADERS });
+    if (!EMAIL.test(email)) return new Response(signInPage(request, env, at, { error: s.badEmail, email: email.slice(0, 254) }), { status: 400, headers: CONSENT_HEADERS });
     return sendSignInEmail(request, env, ctx, url, email, next, lang);
   }
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
@@ -172,9 +190,6 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
 /** The sign-in page as a step of "Get started": the way back to the answer */
 const startBack = (request: Request, url: URL, next: string) =>
   next === START_PATH ? `${START_PATH}/${readStartCookie(request, url)?.answer?.method === "existing" ? "grow" : "new"}` : undefined;
-
-/** ... and its line about the emails we send (the draft website's) */
-const startNote = (url: URL, next: string, lang: Lang) => (isStartPath(next) ? START_DRAFT?.signInNote?.({ lang, brand: brandOfHost(url.hostname) }) : undefined);
 
 async function readForm(request: Request): Promise<URLSearchParams> {
   const body = await request.text().catch(() => "");
@@ -185,6 +200,7 @@ async function readForm(request: Request): Promise<URLSearchParams> {
  *  email (a sign-in link, or, when its account signs in with Google or
  *  Microsoft, which to use) goes out after the answer (waitUntil). */
 async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, email: string, next: string, lang: Lang): Promise<Response> {
+  const at: At = { lang, url, next };
   const ip = ipPrefix(request.headers.get("cf-connecting-ip") || "unknown");
   const hash = async (s: string) => (await sha256Hex(s)).slice(0, 32);
   const ipKey = await hash("signin-ip:" + ip);
@@ -200,20 +216,20 @@ async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionCo
       return false;
     }
   };
-  if (!(await burst("ip:" + ipKey)) || !(await burst("pair:" + pairKey))) return say(lang, "triesTitle", "tries", 429);
+  if (!(await burst("ip:" + ipKey)) || !(await burst("pair:" + pairKey))) return say(at, "triesTitle", "tries", 429);
   // A day, the asker's own tries (D1 fails: refused)
   const day = (await reserveDailyLimit(env.DB, `signin_link_ip:${ipKey}`, SIGN_IN_EMAILS_PER_IP_DAY)) && (await reserveDailyLimit(env.DB, `signin_link_pair:${pairKey}`, SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY));
-  if (!day) return say(lang, "emailsTitle", "emails", 429);
+  if (!day) return say(at, "emailsTitle", "emails", 429);
   // In all
   const cap = DAILY_CAPS.signin_email;
   if (!(await reserveDailyLimit(env.DB, "signin_email", cap))) {
     ctx.waitUntil(
       alertOwner(env, "signin_email_cap", "Sign-in emails: the daily cap is reached", `<p>All ${cap} sign-in emails for today went out; the sign-in page says to use Google or Microsoft until tomorrow (UTC). Raise DAILY_CAPS.signin_email (src/platform/caps.ts) if this is real use.</p>`).catch(() => false)
     );
-    return say(lang, "pausedTitle", "paused", 503, {}, { label: stringsOf(lang).signIn.title, action: SIGN_IN_PATH, fields: { next } });
+    return say(at, "pausedTitle", "paused", 503, {}, { label: stringsOf(lang).signIn.title, action: SIGN_IN_PATH, fields: { next } });
   }
   ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
-  return say(lang, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH ? stringsOf(lang).signIn.sameBrowser : "");
+  return say(at, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH ? stringsOf(lang).signIn.sameBrowser : "");
 }
 
 /** After the answer: the address's own daily limit (over it: nothing
@@ -268,15 +284,16 @@ async function emailLinkPage(
   again: { label: string; action: string; fields: Record<string, string> },
   lang: Lang
 ): Promise<Response> {
+  const at: At = { lang, url, next };
   const token = String((form ? form.get("token") : url.searchParams.get("token")) || "");
-  const expired = () => say(lang, "expiredTitle", "expired", 410, minutes, again);
+  const expired = () => say(at, "expiredTitle", "expired", 410, minutes, again);
   if (!EMAIL_LINK_TOKEN.test(token)) return expired();
   const email = await emailLinkAddress(env.DB, token);
   if (!email) return expired();
   // Never into an account that signs in with Google or Microsoft (checked before it is used up)
   if (await signsInWithGoogle(env.DB, email)) {
     const words = (await providerWords(env.DB, email, stringsOf(lang).signIn.or)) || "Google";
-    return say(lang, "useTitle", "use", 403, { email, provider: words }, again);
+    return say(at, "useTitle", "use", 403, { email, provider: words }, again);
   }
   const now = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   const current = now ? String(now.user.email || "").toLowerCase() : "";
@@ -285,7 +302,7 @@ async function emailLinkPage(
     if (current === email) return see(url.origin + next);
     const s = stringsOf(lang).signIn;
     const other = now ? fill(s.signsOut, { email: String(now.user.email || "") }) : "";
-    return say(lang, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next } }, other);
+    return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next } }, other);
   }
   const r = await emailLinkAuth(env, url, () => {})
     .api.magicLinkVerify({ query: { token }, headers: request.headers, returnHeaders: true })

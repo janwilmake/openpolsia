@@ -6,9 +6,9 @@
 
 export const en = {
   landing: {
-    title: "{brand}: your AI starts and runs your company",
+    title: "{brand}: AI that runs your company while you sleep",
     description: "Website, email, payments and customers, from the AI you already use.",
-    h1: "Your AI starts and *runs your company*",
+    h1: "AI that runs your company *while you sleep*",
     sub: "Website, email, payments and customers, from the AI you already use.",
     cta: "Get started",
     signIn: "Sign in",
@@ -30,6 +30,7 @@ export const en = {
     next: "Continue",
     empty: "Write one line first.",
     long: "At most 500 characters.",
+    many: "That's many new companies for one day. Go on tomorrow, or from your dashboard.",
     back: "Back"
   },
   ai: {
@@ -74,9 +75,13 @@ export const en = {
   },
   done: {
     title: "{ai} is connected",
-    paste: "Now send it this:",
+    paste: "Now send this to {ai}:",
     firstNew: "Use {brand} to start my company.",
     firstGrow: "Use {brand} to grow my company.",
+    ready: "Your new company is ready",
+    newIdea: "Use {brand} to build my company {company} and put its website live.",
+    newSurprise: "Use {brand} to surprise me: pick a business that fits me and build it in my company {company}.",
+    growThis: "Use {brand} to grow my company {company}.",
     open: "Open {ai}",
     claudeNote: "Not working? In the chat: *+*, *Connectors*, turn on {brand}.",
     chatgptNote: "First type @ in the chat and pick {brand}.",
