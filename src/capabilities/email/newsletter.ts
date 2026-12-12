@@ -52,7 +52,7 @@ import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayNam
 import { reserveDailyAmount, releaseDailyAmount, reserveDailyLimit, capDay } from "../../platform/caps";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { appsBrandOf, brandOf, companyBrand, DEFAULT_BRAND, type Brand } from "../../platform/brand";
-import { CONSENT_CHARS, listDoor, turnstileKeys, turnstileRequired, verifyTurnstile, type ListDoor, type SubscribeAnswer, type SubscribeInput } from "./list-door";
+import { CONSENT_CHARS, listDoor, turnstileKeys, turnstileRequired, verifyTurnstile, type SubscribeAnswer, type SubscribeInput } from "./list-door";
 import { wrapUntrusted, tagSiteLinks, createCard, CARD_REJECTED, type CardActions, type CardActionDone, type CardActionFailed, type SiteRef } from "../../platform/cards";
 
 /** The host an app's handleSignup posts a newsletter sign-up to; only
