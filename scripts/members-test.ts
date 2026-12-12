@@ -284,7 +284,7 @@ await test("every tool has a role; an unknown one needs the owner; live money ne
   assert.equal(toolRole("updateCompany", { clearIdentity: true }), "owner");
   assert.equal(toolRole("updateCompany", { name: "x" }), "admin");
   for (const t of ["decideCard", "deleteSecret", "updateCompany", "setupDomain", "connectSocial"]) assert.equal(toolRole(t), "admin", t);
-  for (const t of ["deployApp", "sendMail", "writeFile", "proposeCard", "whoami"]) assert.equal(toolRole(t), "member", t);
+  for (const t of ["deployApp", "sendMail", "writeFile", "editFile", "proposeCard", "whoami"]) assert.equal(toolRole(t), "member", t);
   assert.ok(atLeast("owner", "admin") && atLeast("admin", "member") && !atLeast("member", "admin") && !atLeast(null, "member"));
 });
 
