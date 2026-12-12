@@ -74,7 +74,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r33";
+export const RUNTIME_VERSION = "r34";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -454,9 +454,14 @@ function __columns(sql, table) {
 }
 function __dataBytes(sql, table, cols) {
   if (!cols.length) return 0;
-  const sum = cols.map((c) => "COALESCE(length(CAST(" + __q(c) + " AS BLOB)), 0)").join(" + ");
-  const r = sql.exec("SELECT COALESCE(SUM(" + sum + "), 0) AS b, COUNT(*) AS n FROM " + __q(table)).toArray()[0];
-  return Number(r.b) + Number(r.n) * 16;
+  // A sum per 20 columns: SQLite refuses an expression nested over 100 deep
+  // here, and every + is a level
+  const sums = [];
+  for (let i = 0; i < cols.length; i += 20) sums.push("COALESCE(SUM(" + cols.slice(i, i + 20).map((c) => "COALESCE(length(CAST(" + __q(c) + " AS BLOB)), 0)").join(" + ") + "), 0) AS b" + i);
+  const r = sql.exec("SELECT COUNT(*) AS n, " + sums.join(", ") + " FROM " + __q(table)).toArray()[0];
+  let bytes = Number(r.n) * 16;
+  for (const k in r) if (k !== "n") bytes += Number(r[k]);
+  return bytes;
 }
 function __count(sql, table) {
   return Number(sql.exec("SELECT COUNT(*) AS n FROM " + __q(table)).toArray()[0].n);
