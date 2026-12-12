@@ -32,7 +32,8 @@
 //   matter.
 import { MONTHLY, pricingV3BillingOn } from "../../platform/pricing";
 import { reserveDailyLimit } from "../../platform/caps";
-import { getStripe, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
+import { late } from "../../late";
+import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
 import { ensureWalletStatement, money } from "./wallet";
 import { notifyCompanies } from "./wallet-stripe";
 import type { Brand } from "../../platform/brand";
@@ -128,7 +129,7 @@ export const monthlyStripe = {
   /** Our product, made once (a fixed id, so no store is needed). */
   async product(env: MonthlyEnv): Promise<string> {
     if (productReady === MONTHLY_PRODUCT) return MONTHLY_PRODUCT;
-    const stripe = getStripe(env as Env);
+    const stripe = (await late()).getStripe(env as Env);
     try {
       await stripe.products.retrieve(MONTHLY_PRODUCT);
     } catch (e) {
@@ -143,23 +144,23 @@ export const monthlyStripe = {
     return MONTHLY_PRODUCT;
   },
   async checkout(env: MonthlyEnv, params: Record<string, unknown>): Promise<string> {
-    const s = await getStripe(env as Env).checkout.sessions.create(params as any);
+    const s = await (await late()).getStripe(env as Env).checkout.sessions.create(params as any);
     return s.url!;
   },
   async create(env: MonthlyEnv, params: Record<string, unknown>, key: string): Promise<MonthlySub> {
-    return subOf(await getStripe(env as Env).subscriptions.create(params as any, { idempotencyKey: key }));
+    return subOf(await (await late()).getStripe(env as Env).subscriptions.create(params as any, { idempotencyKey: key }));
   },
   async update(env: MonthlyEnv, id: string, params: Record<string, unknown>): Promise<MonthlySub> {
-    return subOf(await getStripe(env as Env).subscriptions.update(id, params as any));
+    return subOf(await (await late()).getStripe(env as Env).subscriptions.update(id, params as any));
   },
   async cancel(env: MonthlyEnv, id: string): Promise<void> {
-    await getStripe(env as Env).subscriptions.cancel(id, { invoice_now: false, prorate: false });
+    await (await late()).getStripe(env as Env).subscriptions.cancel(id, { invoice_now: false, prorate: false });
   },
   async retrieve(env: MonthlyEnv, id: string): Promise<MonthlySub> {
-    return subOf(await getStripe(env as Env).subscriptions.retrieve(id, { expand: ["default_payment_method"] }));
+    return subOf(await (await late()).getStripe(env as Env).subscriptions.retrieve(id, { expand: ["default_payment_method"] }));
   },
   async invoice(env: MonthlyEnv, id: string): Promise<MonthlyInvoice> {
-    return invoiceOf(await getStripe(env as Env).invoices.retrieve(id, { expand: ["payments"] } as any));
+    return invoiceOf(await (await late()).getStripe(env as Env).invoices.retrieve(id, { expand: ["payments"] } as any));
   }
 };
 

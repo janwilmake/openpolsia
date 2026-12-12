@@ -18,6 +18,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+// The second part first: its modules load in the order the worker needs
+import "../src/late-part";
 import worker from "../src/worker";
 import { connectDomain, getTargetDomain, getTargetDomains, releaseDomain, removeAppDomain } from "../src/capabilities/domains/domains";
 import { connectAppDomain, setupDomain } from "../src/capabilities/domains/domain-setup";

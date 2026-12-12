@@ -6,7 +6,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { handleDomainRoutes, domainPage } from "../src/capabilities/domains/domain-routes";
-import { aliasRedirect, canonicalHostname, setupDomain, checkPendingDomains, checkDomainForAi, getAppDomain, maybeEmailLive, storedDomainSummaries, recheckLiveDomains, recheckLiveAliases } from "../src/capabilities/domains/domain-setup";
+import { canonicalHostname, setupDomain, checkPendingDomains, checkDomainForAi, getAppDomain, maybeEmailLive, storedDomainSummaries, recheckLiveDomains, recheckLiveAliases } from "../src/capabilities/domains/domain-setup";
+import { aliasRedirect } from "../src/capabilities/domains/host-routes";
 import { domainStepsPage } from "../src/capabilities/domains/pages/domain-steps";
 import { DOMAIN_PANEL_SCRIPT } from "../src/capabilities/domains/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/capabilities/domains/domain-guide";

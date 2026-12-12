@@ -2,6 +2,7 @@
 // domains.ts, which serving an app doesn't need (check:app-part).
 import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 import type { Env } from "../../platform/types";
+import type { CustomDomainRow, DomainTarget } from "./domains";
 
 export const MAX_HOSTNAME_LENGTH = 253;
 
@@ -53,4 +54,20 @@ export function normalizeHostname(input: unknown, opts: { underscore?: boolean }
     return { error: "Enter a public domain you own." };
   }
   return { hostname: h };
+}
+
+/** Cloudflare hostname statuses where the website is served. Cloudflare
+ *  serves the HTTP certificate token from its edge itself, so pending
+ *  hostnames don't need the worker for validation; serving them anyway
+ *  means the site works as soon as Cloudflare routes the traffic. */
+const SERVE_STATUSES = new Set(["active", "pending", "active_redeploying", "provisioned", "pending_provisioned"]);
+
+/** Serve only proven, created hostnames in a live (or about to be live) state. */
+export function isServable(row: Pick<CustomDomainRow, "verified_at" | "cf_id" | "status">): boolean {
+  return !!row.verified_at && !!row.cf_id && !!row.status && SERVE_STATUSES.has(row.status);
+}
+
+/** The app and environment a domain row serves. */
+export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): DomainTarget {
+  return { app: row.app_name, env: row.env === "preview" ? "preview" : "production" };
 }

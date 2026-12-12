@@ -28,14 +28,13 @@ import { DatabaseSync } from "node:sqlite";
 import {
   REMINDER_STOP_PATH,
   REMINDERS_MAX,
-  dueInWords,
   handleOnboardingReminderStop,
-  labelOf,
   reminderDue,
   reminderStopUrl,
   sampleReminders,
   sendOnboardingReminders
 } from "../src/capabilities/payments/stripe-onboarding-reminder";
+import { dueInWords, labelOf } from "../src/capabilities/payments/stripe-due";
 import { BRANDS } from "../src/platform/brand";
 import { DAILY_CAPS } from "../src/platform/caps";
 import { sha256Hex } from "../src/platform/encode";

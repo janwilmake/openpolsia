@@ -46,7 +46,7 @@
 // deployApp names them.
 
 import { parse as parseToml } from "smol-toml";
-import { parseJsonc } from "./app-build";
+import { parseJsonc } from "./app-entry";
 import type { AssetsSetting, NotFoundHandling } from "./app-assets";
 import { wranglerCrons, type CronSpec } from "./app-crons";
 import { QUEUE_LIMITS } from "./app-runtime";

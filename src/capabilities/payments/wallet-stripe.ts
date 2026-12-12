@@ -7,7 +7,7 @@
 //   created if needed), one line "<brand> usage credit", $10 to $1,000,
 //   an invoice after payment (as the subscription has invoices).
 //   saveCard: setup_future_usage off_session, for auto-recharge.
-// - VAT (Jan, 6 Dec 2026, behind STRIPE_TAX: stripe.ts checkoutTaxParams):
+// - VAT (Jan, 6 Dec 2026, behind STRIPE_TAX: stripe-tax.ts checkoutTaxParams):
 //   taxed at top-up, on top of the credit (the credit is only for our own
 //   SaaS, one kind of supply; research/company-credits.md had "no VAT at
 //   top-up, VAT when spent", but nothing taxed the spending). A top-up's
@@ -35,7 +35,8 @@
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
 import { payerFailed, paysNow, paysFor } from "./payer";
 import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
-import { getStripe, createOrGetCustomer, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
+import { late } from "../../late";
+import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
 import { reserveDailyCap } from "../../platform/caps";
 import { sendPlatformEmail } from "../email/mail";
 import { brandOf, type Brand } from "../../platform/brand";
@@ -76,7 +77,7 @@ export interface WalletPayment {
 }
 
 /** A top-up's Checkout Session; with STRIPE_TAX on, VAT on top of the
- *  credit (an exclusive price with the SaaS tax code, stripe.ts
+ *  credit (an exclusive price with the SaaS tax code, stripe-tax.ts
  *  checkoutTaxParams). Pure. */
 export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM">>, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }) {
   const metadata = { op_kind: TOPUP_KIND, user_id: o.userId, credit_cents: String(o.cents) };
@@ -130,10 +131,10 @@ export interface TaxCalculation {
 
 /** Stripe for the wallet, replaced in the checks (no network there). */
 export const walletStripe = {
-  customer: (env: Env, userId: string, email: string) => createOrGetCustomer(env, userId, email),
+  customer: async (env: Env, userId: string, email: string) => (await late()).createOrGetCustomer(env, userId, email),
   /** A Checkout Session for a top-up: its URL. */
   async topUpSession(env: WalletEnv, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }): Promise<string> {
-    const stripe = getStripe(env as Env);
+    const stripe = (await late()).getStripe(env as Env);
     const session = await stripe.checkout.sessions.create(topUpSessionParams(env, o));
     return session.url!;
   },
@@ -142,7 +143,7 @@ export const walletStripe = {
    *  saved) for the card's country. Throws Stripe's error (e.g.
    *  customer_tax_location_invalid: no address saved). */
   async taxCalculation(env: WalletEnv, o: { customer: string; cents: number; key: string; country?: string }): Promise<TaxCalculation> {
-    const stripe = getStripe(env as Env);
+    const stripe = (await late()).getStripe(env as Env);
     const line_items = [{ amount: o.cents, reference: "usage-credit", tax_behavior: "exclusive" as const, tax_code: SAAS_TAX_CODE }];
     const calc = await stripe.tax.calculations.create(
       o.country
@@ -154,24 +155,24 @@ export const walletStripe = {
   },
   /** The saved card's country (two letters), or null. */
   async cardCountry(env: WalletEnv, paymentMethod: string): Promise<string | null> {
-    const pm = await getStripe(env as Env).paymentMethods.retrieve(paymentMethod);
+    const pm = await (await late()).getStripe(env as Env).paymentMethods.retrieve(paymentMethod);
     return typeof pm.card?.country === "string" && /^[A-Z]{2}$/.test(pm.card.country) ? pm.card.country : null;
   },
   /** An off-session charge of the saved card (auto-recharge). */
   async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }, tax: TaxCalculation | null = null): Promise<WalletPayment> {
-    const stripe = getStripe(env as Env);
+    const stripe = (await late()).getStripe(env as Env);
     const pi = await stripe.paymentIntents.create(rechargeParams(o, tax), { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
   },
   /** A PaymentIntent as Stripe has it now, with its payment method. */
   async payment(env: WalletEnv, id: string): Promise<WalletPayment> {
-    const stripe = getStripe(env as Env);
+    const stripe = (await late()).getStripe(env as Env);
     return (await stripe.paymentIntents.retrieve(id, { expand: ["payment_method"] })) as unknown as WalletPayment;
   },
   /** The PaymentIntent of a charge (a refund's or dispute's event that
    *  doesn't name it: the webhook endpoint's older API version), or null. */
   async paymentOfCharge(env: WalletEnv, charge: string): Promise<string | null> {
-    const stripe = getStripe(env as Env);
+    const stripe = (await late()).getStripe(env as Env);
     const c = await stripe.charges.retrieve(charge);
     return typeof c.payment_intent === "string" ? c.payment_intent : (c.payment_intent?.id ?? null);
   }

@@ -1,6 +1,4 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
-import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
-import { firstHere } from "./platform/fresh-server";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
@@ -14,7 +12,7 @@ import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedN
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
-import { appsBrandOf, brandOfHost, brandText, faviconResponse, formerSiteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
+import { appsBrandOf, brandOfHost, brandText, faviconResponse, formerSiteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
@@ -25,26 +23,20 @@ import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_ST
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
-import {
-  isPlatformHost,
-  isServable,
-  sweepDomains,
-  targetOf,
-} from "./capabilities/domains/domains";
-import { parseAppHost, parseTrialAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
+import { sweepDomains } from "./capabilities/domains/domains";
+import { resolveCompanyHost } from "./capabilities/hosting/company-host";
 import { appEdge } from "./capabilities/hosting/app-edge";
-import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback, type ResolveAppHost } from "./capabilities/hosting/app-auth";
-import { hostFacts, trialHostState } from "./capabilities/hosting/host-lookup";
-import { seoTarget } from "./capabilities/hosting/app-seo";
-import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
+import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
+import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "./capabilities/hosting/app-auth-broker";
+import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
 import { checkRenewalPrices, domainSalesTick, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
-import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
+import { checkPendingDomains } from "./capabilities/domains/domain-setup";
 import { REACH_PATH, reachAnswer } from "./capabilities/domains/domain-reach";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
-import { catchallTarget, catchallTick } from "./capabilities/domains/domain-catchall";
+import { catchallTick } from "./capabilities/domains/domain-catchall";
 import { dnsMoveTick } from "./capabilities/domains/domain-dns-move";
 import { forwardedRequest } from "./capabilities/domains/edge-forward";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
@@ -99,7 +91,7 @@ import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-h
 import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
 import { adsTick, reportMonth } from "./capabilities/ads/ads";
 import { handleNotice, NOTICE_PATH } from "./capabilities/ads/ads-notice";
-import { selfFetch, setSelfHandler } from "./platform/self-fetch";
+import { selfFetch } from "./platform/self-fetch";
 import { invoiceMonth } from "./capabilities/ads/ads-balance";
 import { loadSanctionLists, ofacStaleAlert, screenAll } from "./capabilities/ads/ads-kyc";
 import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
@@ -136,36 +128,6 @@ import { pruneMailRecord } from "./capabilities/email/mail-record";
 import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 
-export { CompanyDO } from "./platform/company-do";
-// The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
-export { AppGateway } from "./capabilities/hosting/apps";
-// env.FILES of worker apps (their own folder in R2, via ctx.exports)
-export { AppFiles } from "./capabilities/hosting/app-files";
-// caches (the Cache API) of worker apps (app-cache.ts), and the cache in
-// front of apps with cache.enabled (app-front.ts; wrangler.json "exports")
-export { AppCache } from "./capabilities/hosting/app-cache";
-export { AppFront } from "./capabilities/hosting/app-front";
-// env.ASSETS of worker apps with a wrangler assets binding (app-assets.ts)
-export { AppAssets } from "./capabilities/hosting/app-assets";
-// env.AI (Workers AI) and env.BROWSER (Browser Rendering) of worker apps
-// that ask for them in openpolsia.json (via ctx.exports)
-export { AppAI } from "./capabilities/hosting/app-ai";
-export { AppBrowser } from "./capabilities/hosting/app-browser";
-// env.MEET (calls on RealtimeKit, a proxy) of worker apps that ask for it
-export { AppMeet } from "./capabilities/meet/meet";
-// The tail of stateless app sandboxes: their real CPU (metering, usage.ts)
-export { AppTail } from "./capabilities/hosting/app-tail";
-// Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the
-// app's sandbox (via ctx.exports), see app-host.ts
-export { AppHost, AppObjects } from "./capabilities/hosting/app-host";
-// Which version of an app is live, near its visitors (app-region.ts)
-export { AppRegion } from "./capabilities/hosting/app-region";
-// The runners of apps' cron runs: one per app, environment, cron and slot,
-// each runs a run from its own alarm (app-cron-runner.ts)
-export { AppCronRunner } from "./capabilities/hosting/app-cron-runner";
-// The runners of bulk R2 imports through the move kit: pages copied in
-// parallel, each runner from its own alarm (app-import-runner.ts)
-export { AppImportRunner } from "./capabilities/hosting/app-import-runner";
 export type { Env } from "./platform/types";
 
 /**
@@ -211,91 +173,6 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (site) return site !== "same-origin";
   const origin = request.headers.get("origin");
   return !!origin && origin !== url.origin;
-}
-
-/**
- * Which app of which company a public host name serves, or null when it
- * isn't a company host. Every company and app request is resolved here to
- * (company, app, env) (kept for a few seconds per isolate, see
- * AppEdge.target) and then served at the edge (app-edge.ts):
- * - <slug>.openpolsia.app: the main app (the website), live
- * - <app>--<slug>.openpolsia.app, <app>--preview-<token>--<slug>...: see apps.ts
- * - a custom domain: the app and environment it was connected for
- * An openpolsia.app address whose app environment has an active own domain
- * carries it (ownHost): the edge sends visitors there (app-address.ts).
- * Hosts on openpolsia.com are never company hosts (null; worker.ts answers
- * 404 for the ones that aren't OpenPolsia's own, see hosts.ts).
- * (<slug>-repos.openpolsia.com, the raw host, is handled before this:
- * see repos-host.ts)
- */
-async function resolveCompanyHost(request: Request, env: Env, hostname: string): Promise<AppTarget | Response | null> {
-  // The trials' firmkit.dev (hosts.ts TRIAL_SITES_DOMAIN): an unclaimed
-  // agent trial's previews only; the apex and every other name: 404
-  if (onTrialSitesDomain(hostname)) {
-    const trialHost = parseTrialAppHost(hostname);
-    return trialHost ? resolveAppHost(request, env, trialHost) : new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
-  }
-  const appHost = parseAppHost(hostname);
-  if (appHost) return resolveAppHost(request, env, appHost);
-
-  const label = siteLabel(hostname);
-  if (label && label !== "www") {
-    const { company, trial, own } = await hostFacts(env.DB, "slug", label);
-    if (!company) return new Response("Company not found", { status: 404 });
-    // An agent trial nobody claimed has no live website (mcp-trial.ts)
-    if (trialHostState(trial, "production") !== "ok") return new Response("Company not found", { status: 404 });
-    // The website on an active own domain: its only address (AppEdge.serve redirects)
-    const ownHost = own[MAIN_APP]?.production;
-    return {
-      companyId: company.id,
-      slug: company.slug,
-      app: MAIN_APP,
-      env: "production",
-      via: "subdomain",
-      ...(ownHost ? { ownHost } : {}),
-      // Search engines: its one address, or noindex (app-seo.ts)
-      ...seoTarget(company, hostname, company.slug, "production", ownHost)
-    };
-  }
-
-  // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname
-  // is a company's own domain, or unknown
-  if (!isPlatformHost(hostname, env)) {
-    const { domain, company, trial, own } = await hostFacts(env.DB, "hostname", hostname.toLowerCase());
-    // A bare domain (example.com) of a www address: visitors go on to www
-    // (domain_alias, see domain-setup.ts)
-    if (!domain || !isServable(domain)) {
-      const redirect = await aliasRedirect(env, hostname, new URL(request.url));
-      if (redirect) return redirect;
-    }
-    // No address assigned explicitly (one that isn't live yet still wins):
-    // the catch-all of its domain, one level deep (domain-catchall.ts)
-    if (!domain) {
-      const c = await catchallTarget(env.DB, hostname);
-      if (c) {
-        const { company, trial } = await hostFacts(env.DB, "id", c.companyId);
-        if (!company || trialHostState(trial, "production") !== "ok") return new Response("Not found", { status: 404 });
-        return { companyId: company.id, slug: company.slug, app: c.app, env: c.env, via: "custom-domain", ...seoTarget(company, hostname, "", c.env, hostname) };
-      }
-    }
-    if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
-    if (!company) return new Response("Not found", { status: 404 });
-    const t = targetOf(domain);
-    // An agent trial nobody claimed has no own domain to serve (mcp-trial.ts)
-    if (trialHostState(trial, "production") !== "ok") return new Response("Not found", { status: 404 });
-    // The own domain is the app's canonical address itself; another address
-    // of the same app (it serves it too, no redirect: a POST to an API host
-    // keeps working) names the app's main address as canonical, once that
-    // one is active; a preview domain: noindex
-    const main = domain.is_primary ? null : own[t.app]?.[t.env];
-    // x and www.x: a page load on the one that isn't main goes on to the
-    // main one (AppEdge.serve, as from an openpolsia.app address: GET and
-    // HEAD navigations, 301, never cached: the main one can flip); every
-    // other request is served here
-    const twin = main && (main === "www." + hostname || hostname === "www." + main) ? main : null;
-    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...(twin ? { ownHost: twin, twin: true as const } : {}), ...seoTarget(company, hostname, "", t.env, main || hostname) };
-  }
-  return null;
 }
 
 /** The bounce text for mail to a company's old address, <slug>@openpolsia.com
@@ -371,7 +248,6 @@ const worker = {
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
   // companies per run.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    firstHere();
     // Ads (ads-kyc.ts): the sanctions lists loaded (their own run: large files), then every founder with ads screened
     if (controller.cron === SANCTIONS_CRON) {
       ctx.waitUntil(loadSanctionLists(env).then(() => screenAll(env)).then((r) => r.hits && console.log("ads sanctions hits", r.hits)).catch((e) => console.log("ads sanctions failed", String(e).slice(0, 120))));
@@ -526,9 +402,7 @@ const worker = {
     }
   },
 
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const began = Date.now();
-    const fresh = firstHere();
+  async fetch(request: Request, env: Env, ctx: ExecutionContext, began = Date.now(), fresh = false): Promise<Response> {
     // --- A request from the catch-all's edge worker (edge-forward.ts): the
     // visitor's own request (host, IP) when its signature is valid now,
     // else 403. Any other request: untouched ---
@@ -1128,7 +1002,6 @@ const worker = {
   // mail to <slug>@openpolsia.com, if that zone still routes it here, is
   // refused.
   async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
-    firstHere();
     const slug = slugOfCompanyAddress(message.to);
     console.log("incoming email", slug);
     if (!slug) {
@@ -1152,22 +1025,7 @@ const worker = {
     }
   }
 };
-// The handler in-process, for our own pages read from inside the worker (self-fetch.ts: the ads' landing page check)
-setSelfHandler((request, env, ctx) => worker.fetch(request, env, ctx));
-export default {
-  ...worker,
-  // The database in trouble: a 503 instead of Cloudflare's error 1101
-  // (db-retry.ts). Any other error is a bug and stays one
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    try {
-      return await worker.fetch(request, env, ctx);
-    } catch (e) {
-      if (!isDbTrouble(e)) throw e;
-      console.error("database trouble: answered 503", new URL(request.url).pathname.slice(0, 100), String(e).slice(0, 200));
-      return dbTroubleResponse(request);
-    }
-  }
-};
+export default worker;
 
 /** GET /mcp from a browser (mcp.ts mcpPageWanted): signed in, the
  *  founder's connected agents with Revoke (pages/account-pages.ts); signed

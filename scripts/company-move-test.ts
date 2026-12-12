@@ -19,6 +19,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
+// The second part first: its modules load in the order the worker needs
+import "../src/late-part";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { analyticsSummary, applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { runMoveStep } from "../src/platform/move-steps";

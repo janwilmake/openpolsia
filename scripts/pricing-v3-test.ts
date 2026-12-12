@@ -13,6 +13,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+// The second part first: its modules load in the order the worker needs
+import "../src/late-part";
 import { pricingV3BillingOn, pricingV3BillingStart, PRICING_V3_START, autoChargeOf, ownerGate, FREE_ALLOWANCE_USD, LIFECYCLE } from "../src/platform/pricing";
 import { usageMarkupStart } from "../src/platform/usage";
 import { CompanyWallet, allowanceOf, companyWalletState, drawAllowance, drawHold, walletNumbers } from "../src/capabilities/payments/wallet";

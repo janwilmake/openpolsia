@@ -13,7 +13,8 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AppGateway, APP_DAILY_FETCHES, APP_DAILY_MAIL_CALLS, fetchCounter, appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
+import { AppGateway, APP_DAILY_FETCHES, APP_DAILY_MAIL_CALLS, fetchCounter, parseAppSettings } from "../src/capabilities/hosting/apps";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
 import {
   addressKey,
   parseAttachments,

@@ -26,7 +26,6 @@ import worker from "../src/worker";
 import { EDGE_HEADERS, EDGE_SCRIPT, EDGE_WORKER_SOURCE, FORWARD_MAX_SKEW_S, forwardedRequest, signForward, signedText } from "../src/capabilities/domains/edge-forward";
 import {
   CATCHALL_CHANGES_PER_DAY,
-  catchallTarget,
   catchallTick,
   cleanupCatchall,
   cleanZone,
@@ -37,6 +36,7 @@ import {
   removeCatchall,
   setCatchall
 } from "../src/capabilities/domains/domain-catchall";
+import { catchallTarget } from "../src/capabilities/domains/host-routes";
 import { connectDomain } from "../src/capabilities/domains/domains";
 import { handleDomainRoutes } from "../src/capabilities/domains/domain-routes";
 import { dnsOf, removeRecord, type RegRow } from "../src/capabilities/domains/domain-sales";

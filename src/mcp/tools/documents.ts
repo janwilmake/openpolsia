@@ -2,7 +2,7 @@
 // agent wrote is marked (doc-store.ts); its earlier version goes to the
 // trash first (editVersion, mcp-upload.ts).
 import { tool } from "ai";
-import { findEntry } from "../../capabilities/hosting/app-build";
+import { findEntry } from "../../capabilities/hosting/app-entry";
 import { isPrivateFile } from "../../capabilities/hosting/app-runtime";
 import { isScriptContent } from "../../capabilities/hosting/app-scripts";
 import { z } from "zod/v4";

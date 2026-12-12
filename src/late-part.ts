@@ -1,0 +1,29 @@
+// The second file: what the first one asks for (late.ts).
+export { default as worker } from "./worker";
+
+// The company's object (company-do.ts): the dashboard, /mcp, approvals
+export { adsCardActions } from "./capabilities/ads/ads-tools";
+export { removeAppDomain } from "./capabilities/domains/domains";
+export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions } from "./capabilities/git/repos";
+export { writeMeetNotes } from "./capabilities/meet/meet-notes";
+export { LINK_ONLY_ACTIONS, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
+export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/payments/stripe-tools";
+export { socialPublisher } from "./capabilities/social/social";
+export { docImage } from "./capabilities/social/social-meta";
+export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/social/social-team";
+export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
+export { receiveSecret } from "./mcp/mcp-secret";
+export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";
+export { beginDropZone, receiveUpload } from "./mcp/mcp-upload";
+export { companyTrash } from "./mcp/tools/context";
+export { founderCard } from "./platform/founder-cards";
+export { runMoveStep } from "./platform/move-steps";
+export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
+export { noticeEvent, noticeTag } from "./platform/notices";
+export { companyFunnelFacts } from "./platform/source-funnel";
+
+// The app builder (apps.ts): a deploy, and an app's scripts
+export { badImports, buildApp, missingImports, moduleGraph, scriptSource } from "./capabilities/hosting/app-build";
+
+// Stripe's library: a recharge of the wallet, the monthly top-up
+export { createOrGetCustomer, getStripe } from "./capabilities/payments/stripe";

@@ -937,7 +937,7 @@ await test("a visit says whether it was the first of its server, whatever came f
   assert.deepEqual([a.firstHere(), a.firstHere(), b.firstHere(), a.firstHere()], [true, false, true, false]);
   // Every way in that can start a server asks
   for (const f of ["src/platform/company-do.ts", ...["app-host", "app-region", "app-cron-runner", "app-import-runner"].map((n) => `src/capabilities/hosting/${n}.ts`)]) assert.match(readFileSync(f, "utf8"), /super\(ctx, env\);\n    firstHere\(\);/, f);
-  assert.equal(readFileSync("src/worker.ts", "utf8").split("firstHere();").length - 1, 3);
+  assert.equal(readFileSync("src/entry.ts", "utf8").split("firstHere();").length - 1, 3);
   assert.match(readFileSync("src/capabilities/hosting/app-tail.ts", "utf8"), /async tail\(.*\n    firstHere\(\);/);
 });
 
