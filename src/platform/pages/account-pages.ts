@@ -10,7 +10,8 @@
 //   its MCP calls a day this week as a sparkline (when any), this month's
 //   visitors (with a trend) and sign-ups, revenue and cost (the owner's),
 //   its phone numbers, its connected social accounts (the network's logo
-//   and the handle, to the profile); Set up routines (routines-button.ts)
+//   and the handle, to the profile); for its owner a bin to its delete
+//   page (/dashboard/<company>/delete, mcp-account.ts); Set up routines (routines-button.ts)
 //   and Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
@@ -52,6 +53,7 @@ const NOTICES: [string, string, string][] = [
   ["payments", "connected", "Stripe: live payments are set up."],
   ["payments", "client", "Stripe: these live payments are set up in your client's name, on the link we emailed them. Ask Claude to send it again (setupPayments for)."],
   ["payments", "error", "Stripe's verification didn't open. Ask Claude to run setupPayments again."],
+  ["deleted", "1", "Company deleted."],
   ["domain_cf", "expired", "That Cloudflare link expired. Ask Claude for a new one."],
   ["domain_cf", "*", "Connect with Cloudflare didn't finish. Ask Claude for a new link."]
 ];
@@ -163,7 +165,11 @@ ul.rows{list-style:none}
 .rows a.name:hover{text-decoration:underline}
 .rows .end{margin-left:auto;display:flex;align-items:center;gap:10px;flex:none;color:var(--muted);font-size:13.5px;white-space:nowrap}
 .rows .end a{color:var(--muted)}
-.rows.cos li{display:grid;grid-template-columns:minmax(120px,240px) 1fr;align-items:baseline}
+.rows.cos li{position:relative;display:grid;grid-template-columns:minmax(120px,240px) 1fr;align-items:baseline;padding-right:36px}
+.bin{position:absolute;top:4px;right:-8px;display:grid;place-items:center;width:34px;height:34px;border-radius:8px;color:var(--muted)}
+.bin svg{width:16px;height:16px}
+.bin:hover{color:var(--ink)}
+.bin:focus-visible{color:var(--ink);outline:2px solid var(--forest);outline-offset:-2px}
 .doms{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;min-width:0}
 .doms a{color:var(--forest);overflow-wrap:anywhere}
 .doms .dim,.doms .dim a{color:var(--muted)}
@@ -206,7 +212,6 @@ footer{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:var(--muted);pa
 footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
 /* a company under another (company-tree.ts): indented, the name column
    shorter by as much so the lists stay aligned, a └ to its parent */
-.rows.cos li.d1,.rows.cos li.d2,.rows.cos li.d3{position:relative}
 .rows.cos li.d1{margin-left:20px;grid-template-columns:minmax(100px,220px) 1fr}
 .rows.cos li.d2{margin-left:40px;grid-template-columns:minmax(80px,200px) 1fr}
 .rows.cos li.d3{margin-left:60px;grid-template-columns:minmax(60px,180px) 1fr}
@@ -215,6 +220,7 @@ footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
   .wrap{padding:0 18px}
   .card{padding:4px 16px}
   .rows.cos li{grid-template-columns:1fr;gap:4px}
+  .bin{top:0;right:-14px;width:44px;height:44px}
   .rows.cos li.d1,.rows.cos li.d2,.rows.cos li.d3{grid-template-columns:1fr}
   .rows.cos li.d1{margin-left:12px}
   .rows.cos li.d2{margin-left:24px}
@@ -454,6 +460,11 @@ function extrasHtml(c: OverviewCompany): string {
   return items.length ? `<span class="soc">${items.join("")}</span>` : "";
 }
 
+const BIN_ICON = stroke(`<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>`);
+/** To the company's delete page, for its owner only */
+const bin = (c: OverviewCompany): string =>
+  c.role === "owner" ? `<a class="bin" href="${companyPath(c.id)}/delete" title="Delete ${escapeHtml(c.name)}" aria-label="Delete ${escapeHtml(c.name)}">${BIN_ICON}</a>` : "";
+
 /** A company's row on /dashboard: its name, role and people, then its
  *  one list (companyEntries) and its social accounts; under another
  *  company (depth 1 to 3): indented one step per level. */
@@ -461,7 +472,7 @@ function companyRow(c: OverviewCompany): string {
   const depth = Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
   return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
-    .join("")}${extrasHtml(c)}</span></li>`;
+    .join("")}${extrasHtml(c)}</span>${bin(c)}</li>`;
 }
 
 function siteFooter(brand: Brand): string {

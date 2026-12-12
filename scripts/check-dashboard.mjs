@@ -148,6 +148,11 @@ const check = (name, ok, detail) => {
   }
   check("dashboard: the company's name escaped, its live domain a link", html.includes("Acme &lt;b&gt;") && !html.includes("Acme <b>") && html.includes('href="https://www.acme.test"'));
   const companyHtml = m.companyPageHTML({ email, company });
+  check(
+    "dashboard: the owner's row ends with a bin to the company's delete page, the name escaped; no bin for an admin or a member",
+    /<\/span><a class="bin" href="\/dashboard\/c1\/delete" title="Delete Acme &lt;b&gt;[^"<]*" aria-label="Delete Acme &lt;b&gt;[^"<]*"><svg[^>]*>.*?<\/svg><\/a><\/li>/.test(html) &&
+      ["admin", "member"].every((role) => !m.dashboardHTML({ email, companies: [{ ...company, role }] }).includes('class="bin"'))
+  );
   const row = html.slice(html.indexOf('<span class="doms">'), html.indexOf("</li>", html.indexOf('<span class="doms">')));
   const T = ' target="_blank" rel="noopener"';
   const at = (s) => row.indexOf(s);

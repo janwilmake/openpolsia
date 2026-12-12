@@ -35,9 +35,10 @@
 // confirm link (15 minutes) for the founder: GET /mcp/delete/<token> shows
 // "Delete <name>" to the signed-in founder it was made for, and the POST
 // (same-origin only, worker.ts; the founder types the company's name, the
-// grant that made the link must still be live) does what the dashboard's
-// delete does (companies.ts). The agent can't use the link itself: it
-// needs the founder's browser session.
+// grant that made the link must still be live) deletes it (companies.ts).
+// The agent can't use the link itself: it needs the founder's browser
+// session. The dashboard's bin has the same page without a link to ask for:
+// /dashboard/<id>/delete (handleDeletePage), the owner only.
 //
 // /billing (handleBillingPage): the founder's stable billing address, the
 // one the agent gives when the founder asks about billing (the billing
@@ -91,6 +92,8 @@ import { planState } from "../platform/paywall";
 export const SESSION_HEADER = "Mcp-Session-Id";
 export const DELETE_LINK_PATH = "/mcp/delete/";
 export const DELETE_LINK_TTL_MS = 15 * 60_000;
+/** A company's own delete page, the bin on the dashboard (account-pages.ts) */
+export const DELETE_PAGE = /^\/dashboard\/([^/]+)\/delete$/;
 /** New sessions per grant and day (more: answered without a session) */
 const SESSIONS_PER_DAY = 500;
 /** deleteCompany links per grant and day */
@@ -725,6 +728,49 @@ const pageOf = (title: string, message: string, status = 200) => new Response(de
 /** The company's name as the founder types it: case and outer spaces don't count. */
 const sameName = (typed: string, name: string) => typed.trim().toLowerCase() === name.trim().toLowerCase();
 
+/** The one confirm page and its click, for the agent's link and the
+ *  dashboard's page. A GET shows the form and changes nothing. A POST
+ *  deletes when the name is typed right. Whose company it is, is read after
+ *  the body arrived, so a handover meanwhile counts. claim: the link's one
+ *  use, taken last; a Response refuses. */
+async function confirmDelete(
+  request: Request,
+  env: Env,
+  ctx: Pick<ExecutionContext, "waitUntil">,
+  url: URL,
+  o: { companyId: string; userId: string; byAgent: boolean; gone: () => Response; claim?: () => Promise<Response | null>; done: (name: string) => Response }
+): Promise<Response> {
+  const post = request.method === "POST";
+  const body = post ? await request.text().catch(() => "") : "";
+  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(o.companyId, o.userId).first<Company>();
+  if (!company) return o.gone();
+  const form = (wrongName: boolean) =>
+    new Response(deleteConfirmPageHTML(company.name, url.pathname, wrongName, brandOfHost(url.hostname), o.byAgent), { status: wrongName ? 400 : 200, headers: CONSENT_HEADERS });
+  if (!post) return form(false);
+  const typed = body.length <= 2000 ? new URLSearchParams(body).get("confirm") ?? "" : "";
+  if (!sameName(typed, company.name)) return form(true);
+  const refused = await o.claim?.();
+  if (refused) return refused;
+  await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, o.userId);
+  return o.done(company.name);
+}
+
+/** /dashboard/<company id>/delete: the owner deletes it in the browser. A
+ *  fixed address, so an email can link to it. Same-origin POSTs only
+ *  (worker.ts). Anyone but the owner gets what an unknown company gets. */
+export async function handleDeletePage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the page in your browser.", 405);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return signInRedirect(request, url.pathname);
+  return confirmDelete(request, env, ctx, url, {
+    companyId: DELETE_PAGE.exec(url.pathname)?.[1] ?? "",
+    userId: session.user.id,
+    byAgent: false,
+    gone: () => pageOf("Not found", "This company was deleted already, or it isn't yours.", 404),
+    done: () => new Response(null, { status: 303, headers: { Location: "/dashboard?deleted=1", "Cache-Control": "no-store" } })
+  });
+}
+
 /** GET /mcp/delete/<token>: the confirm page for the signed-in founder it
  *  was made for. POST: the click, with the company's name typed; the link
  *  is used then (one use). The connection that made the link must still be
@@ -756,27 +802,22 @@ export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<Exe
   if (!link) return why();
   const grant = await liveGrant(env.DB, link.grant_id);
   if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
-  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(link.company_id, userId).first<Company>();
-  if (!company) return pageOf("Already gone", "This company was deleted already, or it isn't yours.", 404);
-
-  const brand = brandOfHost(url.hostname);
-  if (request.method === "GET") return new Response(deleteConfirmPageHTML(company.name, url.pathname, false, brand), { headers: CONSENT_HEADERS });
-
-  // The click: the name must be typed (the link stays usable when it is wrong)
-  const body = await request.text().catch(() => "");
-  const typed = body.length <= 2000 ? new URLSearchParams(body).get("confirm") ?? "" : "";
-  if (!sameName(typed, company.name)) {
-    return new Response(deleteConfirmPageHTML(company.name, url.pathname, true, brand), { status: 400, headers: CONSENT_HEADERS });
-  }
-  // Used at once (one use), only by the founder it was made for
-  const used = await env.DB.prepare(
-    `UPDATE mcp_delete_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING company_id`
-  )
-    .bind(now, hash, userId)
-    .first<{ company_id: string }>();
-  if (!used) return why();
-  await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, userId);
-  return pageOf(`Deleted ${company.name}`, "The company and everything of it are gone.");
+  return confirmDelete(request, env, ctx, url, {
+    companyId: link.company_id,
+    userId,
+    byAgent: true,
+    gone: () => pageOf("Already gone", "This company was deleted already, or it isn't yours.", 404),
+    // The click uses the link up (a wrong name doesn't), only for the founder it was made for
+    claim: async () => {
+      const used = await env.DB.prepare(
+        `UPDATE mcp_delete_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING company_id`
+      )
+        .bind(now, hash, userId)
+        .first<{ company_id: string }>();
+      return used ? null : why();
+    },
+    done: (name) => pageOf(`Deleted ${name}`, "The company and everything of it are gone.")
+  });
 }
 
 // ---------- The connection-token link ----------

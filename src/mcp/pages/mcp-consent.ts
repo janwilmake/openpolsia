@@ -158,16 +158,17 @@ ${v.onboarding !== undefined ? onboardingHTML(v.onboarding) : ""}
  *  on the brand's own site. */
 export const CONSENT_AGREE_HTML = 'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>, and confirm you are 18 or older.';
 
-/** deleteCompany's confirm page (mcp-account.ts): the signed-in founder
- *  clicks "Delete <name>" (a POST to the same address). */
-export function deleteConfirmPageHTML(companyName: string, action: string, wrongName = false, brand: Brand = DEFAULT_BRAND): string {
+/** A company's confirm page (mcp-account.ts): the signed-in founder clicks
+ *  "Delete <name>" (a POST to the same address). byAgent: deleteCompany's
+ *  link, which says who asked and what goes; from the dashboard: short. */
+export function deleteConfirmPageHTML(companyName: string, action: string, wrongName = false, brand: Brand = DEFAULT_BRAND, byAgent = true): string {
   const name = escapeHtml(companyName);
   return page(
     `Delete ${companyName}`,
     `<h1>Delete ${name}?</h1>
-<p class="muted">Your agent asked to delete this company.</p>
+${byAgent ? `<p class="muted">Your agent asked to delete this company.</p>
 <ul class="gone"><li>Its documents, emails, tasks, chat, apps and their data, repos, files and secrets</li><li>Its website and app addresses, own domains and email domain</li><li>Its Stripe connection on ${escapeHtml(brand.name)}</li></ul>
-<div class="box">This can't be undone.</div>
+` : ""}<div class="box">This can't be undone.</div>
 <form method="post" action="${escapeHtml(action)}">
 <label class="type">Type <strong>${name}</strong> to confirm<input name="confirm" required autocomplete="off" spellcheck="false" maxlength="200"></label>
 ${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was deleted.</p>` : ""}
