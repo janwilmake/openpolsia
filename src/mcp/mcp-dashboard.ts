@@ -34,7 +34,7 @@ import { z } from "zod/v4";
 import { getPlan, passesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
 import { addRecordCall, ownDns } from "../capabilities/domains/domain-own-dns";
-import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, liveHereNote, previewHere, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
+import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, liveHere, previewHere, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { moveText } from "../capabilities/domains/domain-move";
 import { releaseDomain } from "../capabilities/domains/domains";
@@ -197,10 +197,10 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       addresses.push({ ...addressView(s, {}), ...role, dnsHere: true, ...preview, dns: undefined, problem: undefined });
       continue;
     }
-    const here = s.live ? "" : await liveHereNote(env, now);
+    const v = addressView(s, {});
+    const here = s.live ? null : await liveHere(env, now, v.steps || "");
     if (here) {
-      const v = addressView(s, {});
-      addresses.push({ ...v, ...role, dnsHere: true, steps: here + v.steps });
+      addresses.push({ ...v, ...role, dnsHere: true, ...here, ...(here.status ? { dns: undefined, problem: undefined } : {}) });
       continue;
     }
     const q = new URLSearchParams({ company: ctx.companyId, app: s.app, env: s.env, host: s.hostname });

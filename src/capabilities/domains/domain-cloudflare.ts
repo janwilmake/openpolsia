@@ -64,7 +64,7 @@ import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
 import { MOVE_WAITING, getCustomHostname, patchCustomHostname, refreshDomain } from "./domains";
-import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, refreshAlias, switchMoves, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
+import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, refreshAlias, previewWithMain, switchMoves, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
 import { moveRecords, storedVerification } from "./domain-move";
 import { getWildcard, markWildcardDone, markWildcardProven, wildcardName } from "./domain-wildcard";
 import { isActiveDomain } from "../hosting/app-address";
@@ -210,7 +210,7 @@ async function namesFor(env: Env, s: Setup, zone: string, withBare: boolean): Pr
     if (withBare) add(bareOf({ hostname: s.row.hostname, zone, env: s.row.env }));
     if (envOf(s.row) === "production") {
       const pv = await getAppDomain(env.DB, s.companyId, s.app, "preview");
-      if (pv && pv.zone === zone && !isActiveDomain(pv)) add(pv.hostname);
+      if (pv && !isActiveDomain(pv) && (await previewWithMain(env.DB, s.row, pv))) add(pv.hostname);
     }
   }
   const w = await getWildcard(env.DB, zone, s.companyId);

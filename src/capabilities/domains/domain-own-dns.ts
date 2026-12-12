@@ -9,7 +9,7 @@
 //
 // A live version's address: never made by us, as adding or changing it can
 // take a working site down for minutes. Its steps stay the usual ones
-// (domain-guide.ts, domain-move.ts) with LIVE_HERE on top: the records go
+// (domain-guide.ts, domain-move.ts) with liveHereText on top: the records go
 // in with the domains tool.
 //
 // Read only for the company that owns the zone, while the zone is in use
@@ -95,9 +95,20 @@ export async function makeOwnRecord(env: Env, row: Row): Promise<OwnDns | null> 
 export const addRecordCall = (zone: string, type: string, name: string, content: string) =>
   `domains {action: "addRecord", domain: "${zone}", type: "${type}", name: "${name}", content: "${content}"}`;
 
-/** On top of a live version's steps when the DNS is here: where its records go in. */
-export const liveHere = (zone: string) =>
-  `${zone}'s DNS is here, not at a provider: put the records below in with the domains tool (the owner's): action "dns" lists them with their ids, addRecord adds one, updateRecord changes one. Change only the A, AAAA or CNAME record at a name; leave MX and TXT records alone (email). After each change run domainSteps. What the steps say about signing in somewhere doesn't apply.\n\n`;
+/** On top of a live version's steps when the DNS is here: where its records
+ *  go in. `done`: nothing is left to do, so no steps below it (a record
+ *  would take the name from the catch-all before its certificate is made). */
+export function liveHereText(d: OwnDns): { text: string; done: boolean } {
+  if (d.state === "catchall") return { text: `${d.hostname} works through the catch-all *.${d.zone}. Nothing to do: add no record for it.`, done: true };
+  return {
+    text:
+      `${d.zone}'s DNS is here, not at a provider: put the records below in with the domains tool (the owner's): action "dns" lists them with their ids, addRecord adds one, updateRecord changes one, deleteRecord removes one. ` +
+      `Change only the A, AAAA or CNAME record at a name; leave the MX and TXT records that are there alone (email). ` +
+      (d.state === "there" ? `${d.hostname} itself has the right record already: leave it. ` : "") +
+      `After each change run domainSteps. What the steps say about signing in somewhere doesn't apply.\n\n`,
+    done: false,
+  };
+}
 
 /** What is left to do for a preview's address whose DNS is here, for the AI. */
 export function ownDnsText(d: OwnDns, row: Pick<CustomDomainRow, "cf_id" | "verification">): string {

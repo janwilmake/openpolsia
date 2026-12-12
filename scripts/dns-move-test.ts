@@ -741,7 +741,7 @@ await test("a live version in a zone that is here: we make no record; the usual 
   const w = free.addresses.find((x: any) => x.hostname === "www.bought.com");
   assert.equal(w.dnsHere, true);
   assert.equal(w.connectWithCloudflare, undefined);
-  assert.match(w.steps, /^bought\.com's DNS is here, not at a provider: put the records below in with the domains tool[\s\S]*leave MX and TXT records alone/);
+  assert.match(w.steps, /^bought\.com's DNS is here, not at a provider: put the records below in with the domains tool[\s\S]*leave the MX and TXT records that are there alone/);
   assert.match(w.steps, /TXT \| [^\n]*_openpolsia[^\n]*/, "the bare domain's proof");
   assert.doesNotMatch(free.note, /at the domain's provider/);
   // A site elsewhere: the two steps of a move
@@ -758,6 +758,19 @@ await test("a live version in a zone that is here: we make no record; the usual 
   assert.doesNotMatch(star.note, /you can't/);
 });
 
+await test("a preview on a name that is in use: the website's steps don't name it, so nothing there is deleted", async () => {
+  for (const [type, host, to] of [["A", "app.bought.com", "192.0.2.50"], ["MX", "mail.bought.com", "mxa.mailgun.org"]] as const) {
+    const { t } = boughtHereDb();
+    rec(type, host, to);
+    const p = await t.setupDomain.execute({ ...setupArgs, domain: host, env: "preview" });
+    assert.match(p.addresses[0].steps, /so we left it alone/);
+    const out = await t.setupDomain.execute({ ...setupArgs, domain: "www.bought.com" });
+    const www = out.addresses.find((x: any) => x.hostname === "www.bought.com");
+    assert.match(www.steps, /www/);
+    assert.doesNotMatch(JSON.stringify([www.steps, www.dns]), new RegExp(`\\b${host.split(".")[0]}\\b(?! record)`), host);
+  }
+});
+
 await test("a live version under the catch-all of its domain: no record is made, also the second time", async () => {
   const { env, t } = boughtHereDb();
   const c: any = await setCatchall(env, "c2", "bought.com", "site");
@@ -767,6 +780,9 @@ await test("a live version under the catch-all of its domain: no record is made,
   for (const k of [1, 2]) {
     const out = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "shop.bought.com" });
     assert.deepEqual(recs("bought.com"), before, `call ${k}`);
+    const shop = out.addresses.find((x: any) => x.hostname === "shop.bought.com");
+    assert.equal(shop.steps, "shop.bought.com works through the catch-all *.bought.com. Nothing to do: add no record for it.");
+    assert.equal(shop.status, "works through the catch-all");
   }
   const p = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "test.bought.com", env: "preview" });
   assert.match(p.notice, /went to the live version of site \(the catch-all/);

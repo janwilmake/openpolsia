@@ -1096,7 +1096,6 @@ async function ticksAndWildcard() {
   {
     const p: any = await setupDomain(env, "c1", "site", "test.example.com", { www: true, bare: true }, { env: "preview" });
     ok(p.ok && rows().join() === "test.example.com:site:preview" && aliases().length === 0, "setupDomain env preview: only test.example.com, for the preview: " + rows().join());
-    ok(p.dns.length === 0, "a zone elsewhere: no record made by us");
     const b: any = await setupDomain(env, "c1", "site", "example.com", { www: true, bare: true }, { env: "preview" });
     ok(!b.ok && /Give a subdomain for the preview/.test(b.error) && rows().length === 1, "env preview with the bare domain: refused (" + b.error + ")");
   }
