@@ -184,7 +184,7 @@ It's all [open source](https://github.com/janwilmake/openpolsia), and the [long 
 <div class="me">
 <img src="/jan-wilmake.png" alt="Jan Wilmake" width="144" height="144" loading="lazy" />
 <div>
-<p>Hi, I'm Jan. Firmkit is my passion, slowly growing into something serious. The walk to work goes to <a href="https://hyre.io">Hyre</a>, where I'm a co-founder. We build AI agents that do the boring work for recruiters, on an MCP server of our own.</p>
+<p>Hi, I'm Jan. Firmkit is my passion, slowly growing into something serious. The walk to work goes to <a href="https://hyre.io">Hyre</a>, where I'm co-founder and head of product. We build AI agents that do the boring work for recruiters, on an MCP server of our own.</p>
 <p>We're a small team and we're <a href="https://hyre.io/en/careers">looking for engineers</a>. You'd own the whole product, from a customer's complaint to the release.</p>
 <p>If you read this far for fun, <a href="https://x.com/janwilmake">send me something you've built</a>.</p>
 </div>
