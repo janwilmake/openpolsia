@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, deleteForGood } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
 import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
-import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
+import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, KV_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { USAGE_PRICES, nextMonthStart } from "../src/platform/usage";
 
@@ -1115,7 +1115,7 @@ await test("who waits for a place among the busy objects: not a renewal, the app
   const t = await setup({ files });
   try {
     const base = await t.visitorSpec();
-    assert.deepEqual(base.stores, ["STORE", "DB"], "the record says which");
+    assert.deepEqual(base.stores, { [KV_CLASS]: ["STORE"], [D1_CLASS]: ["DB"] }, "the record says which");
     /** An object whose company DO answers about its place when told to */
     const object = async (cls: string, name: string, run: () => Promise<unknown>) => {
       await run(); // registered, its place held
@@ -1130,12 +1130,13 @@ await test("who waits for a place among the busy objects: not a renewal, the app
     };
     const no = { error: "This company has 200 Durable Objects busy at once, the most: try again in a few seconds." };
     const d1 = (name: string, spec = { ...base, cls: D1_CLASS, name }) => hostStub(t.c.workerEnv, spec, D1_CLASS, name).call(spec, "query", [[{ sql: "SELECT 1 AS n", params: [] }], false, false]);
+    const kv = (name: string, spec = { ...base, cls: KV_CLASS, name }) => hostStub(t.c.workerEnv, spec, KV_CLASS, name).call(spec, "read", [["k"], true]);
     const main = async () => {
       const r = await hostStub(t.c.workerEnv, base, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(new Request("https://objs--acme.openpolsia.app/x"), base));
       if (r.status !== 200) throw new Error(await r.text());
     };
     const room = { ...base, cls: "Room", name: "r1" };
-    for (const o of [await object(D1_CLASS, "DB", () => d1("DB")), await object(MAIN_CLASS, MAIN_OBJECT, main)]) {
+    for (const o of [await object(D1_CLASS, "DB", () => d1("DB")), await object(KV_CLASS, "STORE", () => kv("STORE")), await object(MAIN_CLASS, MAIN_OBJECT, main)]) {
       // Quiet for longer than its place lasts: it goes on, one question out
       o.left(-1);
       assert.equal(await o.now(o.run()), "done");
@@ -1166,7 +1167,10 @@ await test("who waits for a place among the busy objects: not a renewal, the app
     const others = [
       await object("Room", "r1", () => hostStub(t.c.workerEnv, room, "Room", "r1").call(room, "join", ["x"])),
       // App code can name any object of the D1 class: not one its config has
-      await object(D1_CLASS, "made-up", () => d1("made-up"))
+      await object(D1_CLASS, "made-up", () => d1("made-up")),
+      // nor one that is a KV namespace's name, and the other way around
+      await object(D1_CLASS, "STORE", () => d1("STORE")),
+      await object(KV_CLASS, "DB", () => kv("DB"))
     ];
     for (const o of others) {
       o.left(-1);

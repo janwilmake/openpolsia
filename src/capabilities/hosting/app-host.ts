@@ -1073,10 +1073,11 @@ export class AppHost extends DurableObject<Env> {
 /** An object there is one of per environment because the app's config names
  *  it (a KV namespace, a D1 database) or its class is App: at most 41 per
  *  environment. Other classes have as many objects as the app names, and
- *  app code can name any of them, also of the KV and D1 classes. */
+ *  app code can name any of them, also of the KV and D1 classes (a KV
+ *  namespace by a D1 database's name too). */
 function boundedObject(spec: HostSpec): boolean {
   if (spec.cls === MAIN_CLASS) return spec.name === MAIN_OBJECT;
-  return (spec.cls === KV_CLASS || spec.cls === D1_CLASS) && !!spec.stores?.includes(spec.name);
+  return (spec.cls === KV_CLASS || spec.cls === D1_CLASS) && !!spec.stores?.[spec.cls]?.includes(spec.name);
 }
 
 /** The lines the wrapper sent with a call or an alarm, tagged. */

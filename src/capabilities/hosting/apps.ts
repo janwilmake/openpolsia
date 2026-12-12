@@ -5147,10 +5147,10 @@ export class CompanyApps {
   }
 
   /** HostSpec.stores: the KV namespaces and D1 databases of its config. */
-  private storesOf(v: VersionRow): { stores?: string[] } {
+  private storesOf(v: VersionRow): Pick<HostSpec, "stores"> {
     const config = this.configOf(v);
-    const stores = [...(config?.kv || []), ...(config?.d1 || [])];
-    return stores.length ? { stores } : {};
+    const stores = { ...(config?.kv?.length ? { [KV_CLASS]: config.kv } : {}), ...(config?.d1?.length ? { [D1_CLASS]: config.d1 } : {}) };
+    return Object.keys(stores).length ? { stores } : {};
   }
 
   /** An AppHost asks for its spec when its alarm fires (the app's version
