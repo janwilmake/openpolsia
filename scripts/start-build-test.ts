@@ -326,6 +326,7 @@ await test("Jan's list: the typed line only as JSON data, escaped on the page; w
   const after = (await startBuilds(DB))[1];
   assert.equal(after.founder, "sanne@example.com");
   assert.ok(startBuildsSection([after]).includes("<td>sanne@example.com</td>"));
+  for (const m of [after.message, msg]) assert.ok(m.includes("Don't open customer data (subscribers, mail, app databases) unless the owner's request needs it."));
   assert.ok(after.message.startsWith("Change the first version") && !after.message.includes("start-my-business"));
 });
 
@@ -337,7 +338,12 @@ await test("working days: due by the evening of the second one after the sign-up
     ["2026-12-19T09:00:00Z", "2026-12-22"], // Saturday
     ["2026-12-20T22:59:00Z", "2026-12-22"], // Sunday 23:59 in Amsterdam
     ["2026-12-20T23:01:00Z", "2026-12-23"], // Monday 00:01 in Amsterdam
-    ["2026-07-03T22:30:00Z", "2026-07-07"] // Saturday 00:30, summer time
+    ["2026-07-03T22:30:00Z", "2026-07-07"], // Saturday 00:30, summer time
+    // Public holidays don't count: Christmas, New Year, Easter, the 5th and 6th of May
+    ["2026-12-23T12:00:00Z", "2026-12-28"],
+    ["2026-12-31T12:00:00Z", "2027-01-05"],
+    ["2027-03-25T12:00:00Z", "2027-03-31"],
+    ["2027-05-04T12:00:00Z", "2027-05-10"]
   ]) assert.equal(dueDay(at), due, at);
 });
 
