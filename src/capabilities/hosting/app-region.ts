@@ -15,15 +15,17 @@
 //   asks, and serves a record for leaseMs after that at most. The company DO
 //   keeps the registration longer (rowMs): no region serves what it isn't
 //   told about;
-// - recordsChanged marks every registration as pending in the same step as
-//   the change; only the region's confirmation clears that, and the alarm
-//   tries until then, also after a restart;
+// - recordsChanged marks the company as owing a push (app_near_owed) in the
+//   same step as the change. That goes when every region confirmed the
+//   records that differ from what it has; the alarm tries until then, also
+//   after a restart;
 // - records have a number that only goes up per app environment (number): an
 //   answer or push that is late never replaces a newer one, and an isolate
 //   that knows a newer one than its region asks the company DO.
 // What changes without recordsChanged (the plan, the daily limit, account
 // secrets) is seen by that background check: one visit may get the state
-// before. An isolate keeps a record 2 s, so a deploy is seen everywhere that
+// before. Not a stop that ended (a budget, a limit, no card): such a record
+// isn't served once it is refreshMs old. An isolate keeps a record 2 s, so a deploy is seen everywhere that
 // long after the push; the tools wait for the push (told) and say so when a
 // region didn't confirm it.
 //
@@ -89,6 +91,9 @@ export interface RegionDoor {
   forget(): Promise<void>;
 }
 
+/** Says no to visitors, and can end without a push (a new day or month). */
+const stops = (r: AppRecord) => r.overLimit || !!r.budget || !!r.full || (r.tier === "free" && r.version?.kind === "worker");
+
 /** a is from before b. */
 const before = (a: Numbered, b: Numbered) => a.n !== undefined && b.n !== undefined && a.n < b.n;
 
@@ -140,7 +145,7 @@ export class NearControl implements EdgeControl {
       try {
         const a = await within(regionStub(this.env, this.companyId, this.region).ask(this.companyId, this.region, app, env, known?.stamp), REGION_LIMITS.askMs);
         const behind = !!a && !!known && a.stamp !== known.stamp && before(a, known);
-        if (a && !behind) return a.rec ?? { unchanged: true, stamp: a.stamp };
+        if (a && !behind) return a.rec ?? { unchanged: true, stamp: a.stamp, n: a.n };
       } catch {
         // Down, slow or just being made: the company DO
       }
@@ -194,10 +199,10 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
     const held = await this.held(key);
     const age = held ? Date.now() - held.at : Infinity;
     if (age >= REGION_LIMITS.refreshMs) {
-      const check = this.checks.get(key, () => this.check(companyId, region, app, env, held?.rec.stamp), { keep: (p) => this.ctx.waitUntil(p) });
+      const check = this.checks.get(key, () => this.check(companyId, region, app, env, held?.rec), { keep: (p) => this.ctx.waitUntil(p) });
       this.ctx.waitUntil(check.catch((e) => console.error("app region: not checked", String(e).slice(0, 200))));
     }
-    if (!held || age >= REGION_LIMITS.leaseMs) return null;
+    if (!held || age >= REGION_LIMITS.leaseMs || (age >= REGION_LIMITS.refreshMs && stops(held.rec))) return null;
     const { rec } = held;
     return { rec: rec.stamp === known ? null : rec, stamp: rec.stamp, n: rec.n };
   }
@@ -231,28 +236,28 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
     return this.recs.get(key);
   }
 
-  private async check(companyId: string, region: string, app: string, env: AppEnv, known?: string): Promise<void> {
+  private async check(companyId: string, region: string, app: string, env: AppEnv, known?: NearRecord): Promise<void> {
     const key = recKey(app, env);
     const began = Date.now();
     const company = this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(companyId)) as unknown as NearFar;
-    const got = await company.appNearRecord(app, env, known, region);
+    const got = await company.appNearRecord(app, env, known?.stamp, region);
     if (got.n === undefined) {
       // No such app or company, or APP_NEAR is off for it: not registered
       if (this.recs.delete(key)) await this.ctx.storage.delete(key);
       return;
     }
-    await this.take(key, "unchanged" in got ? null : got, began);
+    // (unchanged, maybe with a later number: it was another one meanwhile)
+    await this.take(key, "unchanged" in got ? { ...known!, n: got.n } : got, began);
   }
 
-  /** Keep a record unless the one here is newer; asked: the company DO
-   *  answered this region (null: the record is still the same). */
-  private async take(key: string, got: NearRecord | null, asked?: number): Promise<void> {
+  /** Keep a record unless the one here is newer; asked: when this region
+   *  asked the company DO for it. */
+  private async take(key: string, got: NearRecord, asked?: number): Promise<void> {
     const was = await this.held(key);
-    const rec = got && !(was && before(got, was.rec)) ? got : was?.rec;
-    if (!rec) return;
+    const rec = was && before(got, was.rec) ? was.rec : got;
     this.recs.set(key, { rec, at: rec.found ? Math.max(was?.at ?? 0, asked ?? 0) : 0 });
     // (only a longer lease: no answer waits for that write)
-    await this.ctx.storage.put(key, this.recs.get(key), { allowUnconfirmed: rec === was?.rec });
+    await this.ctx.storage.put(key, this.recs.get(key), { allowUnconfirmed: rec.n === was?.rec.n });
     if (this.cleanup) return;
     this.cleanup = true;
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + REGION_LIMITS.leaseMs);
@@ -261,16 +266,18 @@ export class AppRegion extends DurableObject<Env> implements RegionDoor {
 
 // ---------- The company DO's side ----------
 
-/** app_region: who is told of an app environment's changes: the record it has
- *  (stamp), when it last asked, and pending, which each change raises and the
- *  region's confirmation sets to 0. app_near: the record's number, and the
+/** app_region: who is told of an app environment's changes: the record it
+ *  confirmed (stamp; '': not known, a push is on its way or got lost) and
+ *  when it last asked. app_near_owed: one row while regions may have to be
+ *  told something, with a count of the changes. app_near: the record's number, and the
  *  code and files last copied. app_code_old: copies of code to delete. */
 export const APP_REGION_SQL = `
   CREATE TABLE IF NOT EXISTS app_region (
     region TEXT NOT NULL, app TEXT NOT NULL, env TEXT NOT NULL,
-    stamp TEXT NOT NULL, at INTEGER NOT NULL, pending INTEGER NOT NULL DEFAULT 0,
+    stamp TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY (region, app, env)
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS app_near_owed (id INTEGER PRIMARY KEY, changes INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS app_near (
     app TEXT NOT NULL, env TEXT NOT NULL, n INTEGER NOT NULL, stamp TEXT NOT NULL,
     code TEXT, files TEXT,
@@ -316,9 +323,14 @@ export class RegionPush {
   changed(key?: Key) {
     const on = !!this.o.env?.APP_NEAR;
     if (on && key) this.fresh.set(`${key.env}/${key.app}`, key);
-    if (this.rows("SELECT 1 FROM app_region LIMIT 1").length) this.o.sql.exec("UPDATE app_region SET pending = pending + 1");
+    if (this.rows("SELECT 1 FROM app_region LIMIT 1").length) this.owe();
     else if (!on && !this.rows("SELECT 1 FROM app_near WHERE code IS NOT NULL LIMIT 1").length) return;
     this.start();
+  }
+
+  /** One row, however many apps and regions: this runs at each change. */
+  private owe() {
+    this.o.sql.exec("INSERT INTO app_near_owed (id, changes) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET changes = changes + 1");
   }
 
   private start() {
@@ -339,7 +351,7 @@ export class RegionPush {
   /** A record was built: a region with another one is told (what changed may
    *  not have come through changed: the plan, the daily limit). */
   built(rec: AppRecord) {
-    if (this.rows("SELECT 1 FROM app_region WHERE app = ? AND env = ? AND stamp <> ? AND pending = 0 LIMIT 1", rec.app, rec.env, rec.stamp).length) this.changed();
+    if (!this.owed() && this.rows("SELECT 1 FROM app_region WHERE app = ? AND env = ? AND stamp <> ? LIMIT 1", rec.app, rec.env, rec.stamp).length) this.changed();
   }
 
   /** A record's number: up by one when it isn't the last one's stamp. None
@@ -357,7 +369,9 @@ export class RegionPush {
   async told(): Promise<string | null> {
     if (!nearOn(this.o.env, await this.o.companyId())) return null;
     const late = this.running && (await within(this.running, REGION_LIMITS.pushMs).then(() => false, () => true));
-    return late || this.owed() ? TOLD_LATE : null;
+    if (!late && !this.owed()) return null;
+    await this.o.alarmWithin(REGION_LIMITS.retryMs);
+    return TOLD_LATE;
   }
 
   /** What regions didn't confirm: from the company DO's alarm, and when it
@@ -365,8 +379,9 @@ export class RegionPush {
   retry() {
     if (this.owed() || this.rows("SELECT 1 FROM app_code_old WHERE tried = 0 OR at < ? LIMIT 1", Date.now() - REGION_LIMITS.codeLateMs).length) this.start();
   }
-  private owed(): boolean {
-    return this.rows("SELECT 1 FROM app_region WHERE pending > 0 LIMIT 1").length > 0;
+  /** The count of changes not all regions confirmed; 0: none. */
+  private owed(): number {
+    return this.rows<{ changes: number }>("SELECT changes FROM app_near_owed")[0]?.changes ?? 0;
   }
 
   /** A region asked, with the record it had (known), and gets this one.
@@ -380,9 +395,10 @@ export class RegionPush {
       this.o.sql.exec("INSERT INTO app_region (region, app, env, stamp, at) VALUES (?, ?, ?, ?, ?)", ...of, rec.stamp, now);
     } else if (now - row.at >= REGION_LIMITS.noteMs) this.o.sql.exec("UPDATE app_region SET at = ? WHERE region = ? AND app = ? AND env = ?", now, ...of);
     // It has another one until this answer arrives, which may get lost
-    const behind = !!row && known !== undefined && known !== rec.stamp;
+    const behind = known !== undefined && known !== rec.stamp;
     if (sure && !behind) return;
-    this.o.sql.exec("UPDATE app_region SET stamp = '', pending = pending + 1 WHERE region = ? AND app = ? AND env = ?", ...of);
+    this.o.sql.exec("UPDATE app_region SET stamp = '' WHERE region = ? AND app = ? AND env = ?", ...of);
+    this.owe();
     this.start();
   }
 
@@ -391,8 +407,7 @@ export class RegionPush {
     const env = this.o.env;
     const regions = this.regions();
     const copied = this.rows("SELECT 1 FROM app_near LIMIT 1").length > 0;
-    this.o.sql.exec("DELETE FROM app_region");
-    this.o.sql.exec("DELETE FROM app_near");
+    for (const t of ["app_region", "app_near", "app_near_owed"]) this.o.sql.exec(`DELETE FROM ${t}`);
     this.o.sql.exec("DELETE FROM app_code_old");
     this.again = false;
     if (!regions.length && !copied) return;
@@ -411,23 +426,30 @@ export class RegionPush {
     const L = REGION_LIMITS;
     const companyId = await this.o.companyId();
     this.o.sql.exec("DELETE FROM app_region WHERE at < ?", Date.now() - L.rowMs);
-    // The alarm first: this instance can stop before it is done
-    if (this.owed()) await this.o.alarmWithin(Math.min(L.retryMs * 2 ** this.tries, L.retryMaxMs));
     while (this.again) {
       this.again = false;
+      const owed = this.owed();
       if (!nearOn(this.o.env, companyId)) {
+        if (owed) await this.retryLater();
         for (const r of this.rows<Key & { code: string }>("SELECT app, env, code FROM app_near WHERE code IS NOT NULL")) this.replaced(r, null);
         await Promise.all(this.regions().map((region) => this.forgotten(companyId, region)));
+        if (!this.regions().length) this.o.sql.exec("DELETE FROM app_near_owed");
         continue;
       }
       const keys = new Map(this.fresh);
       this.fresh.clear();
-      for (const k of this.rows<Key>("SELECT app, env FROM app_region WHERE pending > 0 UNION SELECT app, env FROM app_near WHERE code IS NOT NULL OR files IS NOT NULL")) keys.set(`${k.env}/${k.app}`, { app: k.app, env: k.env });
-      await Promise.all([...keys.values()].map((k) => this.tell(companyId, k)));
+      for (const k of this.rows<Key>("SELECT app, env FROM app_region UNION SELECT app, env FROM app_near WHERE code IS NOT NULL OR files IS NOT NULL")) keys.set(`${k.env}/${k.app}`, { app: k.app, env: k.env });
+      const told = await Promise.all([...keys.values()].map((k) => this.tell(companyId, k)));
+      // (changed again meanwhile: still owed)
+      if (told.every(Boolean)) this.o.sql.exec("DELETE FROM app_near_owed WHERE changes = ?", owed);
     }
     this.tries = this.owed() ? this.tries + 1 : 0;
     // (nobody waits for this: KV can be slow)
     this.o.waitUntil(this.dropOld(companyId).catch((e) => console.error("apps: old code not deleted", String((e as Error)?.name || "error").slice(0, 60))));
+  }
+
+  private retryLater() {
+    return this.o.alarmWithin(Math.min(REGION_LIMITS.retryMs * 2 ** this.tries, REGION_LIMITS.retryMaxMs));
   }
 
   /** This code isn't the app's anymore: its copy is to be deleted. */
@@ -465,29 +487,40 @@ export class RegionPush {
     }
   }
 
-  private async tell(companyId: string, { app, env }: Key): Promise<void> {
-    const regions = this.rows<{ region: string; stamp: string; pending: number }>("SELECT region, stamp, pending FROM app_region WHERE app = ? AND env = ? AND pending > 0", app, env);
+  /** True: every region has this app environment's record as it is now. */
+  private async tell(companyId: string, { app, env }: Key): Promise<boolean> {
     let rec: NearRecord;
     try {
       rec = await this.o.record(app, env);
     } catch (e) {
       console.error("apps: no record for the regions", String(e).slice(0, 200));
-      return;
+      await this.retryLater();
+      return false;
+    }
+    const regions = this.rows<{ region: string }>("SELECT region FROM app_region WHERE app = ? AND env = ? AND stamp <> ?", app, env, rec.stamp);
+    if (regions.length) {
+      // First the alarm: this instance can stop before it is done. And what
+      // a region has isn't known from here until it confirms: a push whose
+      // answer got lost may have arrived
+      await this.retryLater();
+      this.o.sql.exec("UPDATE app_region SET stamp = '' WHERE app = ? AND env = ? AND stamp <> ? AND stamp <> ''", app, env, rec.stamp);
     }
     const copied = this.copy(companyId, rec).catch((e) => console.error("apps: not copied", String((e as Error)?.name || "error").slice(0, 60)));
     this.o.waitUntil(copied);
     await within(copied, REGION_LIMITS.copyMs).catch(() => {});
-    await Promise.all(
-      regions.map(async ({ region, stamp, pending }) => {
+    const told = await Promise.all(
+      regions.map(async ({ region }) => {
         try {
-          if (stamp !== rec.stamp) await within(regionStub(this.o.env, companyId, region).push(rec), REGION_LIMITS.pushMs);
-          // (changed again meanwhile: still pending)
-          this.o.sql.exec("UPDATE app_region SET stamp = ?, pending = CASE pending WHEN ? THEN 0 ELSE pending END WHERE region = ? AND app = ? AND env = ?", rec.stamp, pending, region, app, env);
+          await within(regionStub(this.o.env, companyId, region).push(rec), REGION_LIMITS.pushMs);
+          this.o.sql.exec("UPDATE app_region SET stamp = ? WHERE region = ? AND app = ? AND env = ?", rec.stamp, region, app, env);
+          return true;
         } catch (e) {
           console.error("apps: region not told", region, String(e).slice(0, 200));
+          return false;
         }
       })
     );
+    return told.every(Boolean);
   }
 
   /** The code and files of this record in KV, the code before it to be

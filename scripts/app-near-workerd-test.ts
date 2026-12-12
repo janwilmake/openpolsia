@@ -59,7 +59,7 @@ export class CompanyDO extends DurableObject {
     await this.ctx.storage.sync();
     this.ctx.abort("stopped");
   }
-  async seen() { const a = this.asked; this.asked = { record: 0, near: 0, code: 0, file: 0 }; return { ...a, pending: [...this.sql.exec("SELECT region, pending FROM app_region")] }; }
+  async seen() { const a = this.asked; this.asked = { record: 0, near: 0, code: 0, file: 0 }; return { ...a, regions: [...this.sql.exec("SELECT region FROM app_region")].map((r) => r.region), owed: [...this.sql.exec("SELECT 1 FROM app_near_owed")].length }; }
   alarm() { this.near.retry(); }
 }
 export default {
@@ -108,9 +108,9 @@ try {
   await call("/set?v=v1");
   const regions = ["weur", "enam"];
   for (const r of regions) assert.equal((await call("/visit?region=" + r)).v, "v1");
-  await until("both registered", async () => (await call("/seen")).pending.length === 2);
+  await until("both registered", async () => (await call("/seen")).regions.length === 2);
   for (const r of regions) assert.deepEqual(await call("/visit?region=" + r), { v: "v1", key: "secret of v1", size: 300_004, file: "v1a.css" });
-  assert.deepEqual(await call("/seen"), { record: 0, near: 0, code: 0, file: 0, pending: regions.sort().map((region) => ({ region, pending: 0 })) });
+  assert.deepEqual(await call("/seen"), { record: 0, near: 0, code: 0, file: 0, regions: regions.sort(), owed: 0 });
   console.log("ok   the record from the region's object, 600 KB of code and a file from KV, nothing from the company's object");
 
   const began = Date.now();
@@ -125,7 +125,7 @@ try {
   console.log("ok   a change is confirmed by every region before the tool answers");
 
   assert.match((await call("/stop?v=v3")).stopped, /stopped/);
-  await until("pushed after the restart", async () => (await call("/seen")).pending.every((p: any) => p.pending === 0));
+  await until("pushed after the restart", async () => (await call("/seen")).owed === 0);
   for (const r of regions) assert.equal((await call("/visit?region=" + r)).v, "v3");
   assert.equal((await call("/seen")).record, 0, "the regions were told");
   console.log("ok   the company's object stops right after a change: the push is still made");

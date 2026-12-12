@@ -522,7 +522,10 @@ export class AppEdge {
     return this.loading.get(key, async () => {
       const asked = ++this.checks;
       const got = control instanceof NearControl ? await control.record(app, env, hit?.rec) : await control.appEdgeRecord(app, env, hit?.rec.stamp);
-      const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
+      let rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
+      // (the same record, maybe with a later number: app-region.ts)
+      const { n } = got as { n?: number };
+      if (n !== undefined && rec === hit?.rec) rec = { ...rec, n } as AppRecord;
       // Asked before the one at hand, answered after it: that one is newer
       const now = this.records.get(key);
       if (now && now.asked > asked) return now.rec;

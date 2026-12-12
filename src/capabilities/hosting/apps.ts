@@ -4931,7 +4931,8 @@ export class CompanyApps {
    *  has this stamp (app-edge.ts asks every few seconds). */
   async edgeRecord(name: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }> {
     const rec = await this.record(name, env);
-    return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp } : rec;
+    const { n } = rec as NearRecord;
+    return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp, ...(n === undefined ? {} : { n }) } : rec;
   }
 
   /** ... for the app's record in a region (app-region.ts), which is told of

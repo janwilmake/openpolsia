@@ -102,7 +102,7 @@ function setup(o: { near?: string } = {}) {
   };
   env.COMPANY_DO = { idFromName: (n: string) => n, get: () => company };
   // The regions' objects, each with its storage; restart: out of memory
-  const regions = new Map<string, { obj: AppRegion; storage: Map<string, any>; alarm: number | null; mode: "" | "down" | "hang"; hint: string }>();
+  const regions = new Map<string, { obj: AppRegion; storage: Map<string, any>; alarm: number | null; mode: "" | "down" | "hang" | "lost" | "late"; hint: string }>();
   const regionCtx = (r: any) => ({
     waitUntil: hold,
     storage: {
@@ -124,10 +124,14 @@ function setup(o: { near?: string } = {}) {
     }
     return regions.get(id)!;
   };
+  /** lost: the call arrives, its answer doesn't; late: it arrives when the test says */
+  const late: (() => Promise<unknown>)[] = [];
   const call = async (id: string, hint: string, f: (r: AppRegion) => Promise<any>) => {
     const r = region(id, hint);
     if (r.mode === "down") throw new Error("region down");
     if (r.mode === "hang") return new Promise<never>(() => {});
+    if (r.mode === "late") return new Promise<never>(() => late.push(() => f(r.obj)));
+    if (r.mode === "lost") return f(r.obj).then(() => Promise.reject(new Error("answer lost")));
     return copy(await f(r.obj));
   };
   env.APP_REGION = {
@@ -165,8 +169,9 @@ function setup(o: { near?: string } = {}) {
     assert.equal(out.error, undefined, String(out.error));
   };
   const reset = () => Object.assign(far, { record: 0, code: 0, file: 0, near: 0, nearCode: 0 });
-  const rows = () => [...c.sql.exec("SELECT region, app, env, stamp, pending FROM app_region ORDER BY region, env")] as any[];
-  const pending_ = () => rows().filter((r) => r.pending).map((r) => r.region);
+  const rows = () => [...c.sql.exec("SELECT region, app, env, stamp FROM app_region ORDER BY region, env")] as any[];
+  const owed = () => rows().filter((r) => !r.stamp).map((r) => r.region);
+  const marked = () => [...c.sql.exec("SELECT * FROM app_near_owed")].length > 0;
   /** The company DO starts again: only its storage is left */
   const restartCompany = () => (apps = new CompanyApps((c.apps as any).o));
   const cleanup = async () => {
@@ -174,7 +179,7 @@ function setup(o: { near?: string } = {}) {
     c.cleanup();
     loaders.forEach((l) => l.cleanup());
   };
-  return { c, env, kv, far, slow, restartCompany, owed: pending_, regions, region, restart, alarms, isolate, deploy, settle, reset, rows, cleanup, tick: (ms: number) => mock.timers.tick(ms) };
+  return { c, env, kv, far, slow, restartCompany, owed, marked, late, regions, region, restart, alarms, isolate, deploy, settle, reset, rows, cleanup, tick: (ms: number) => mock.timers.tick(ms) };
 }
 async function run(o: Parameters<typeof setup>[0], fn: (t: ReturnType<typeof setup>) => Promise<unknown>) {
   const t = setup(o);
@@ -306,15 +311,105 @@ await test("a push lost by a restart of the company DO still arrives; the mark i
     const push = (t.c.apps.near as any).run;
     (t.c.apps.near as any).run = async () => {}; // (it stops before it did anything)
     t.c.apps.setDisabled("site", true);
-    assert.deepEqual(t.owed(), ["weur"], "stored with the change, with nothing awaited");
+    assert.ok(t.marked(), "stored with the change, with nothing awaited");
     assert.equal(await t.c.apps.near.told(), TOLD_LATE);
     (t.c.apps.near as any).run = push;
     assert.equal(await t.isolate("NL").text("site"), "v1");
     const apps = t.restartCompany();
     apps.near.retry();
     await t.settle();
-    assert.deepEqual(t.owed(), []);
+    assert.ok(!t.marked());
     assert.equal((await t.isolate("NL").visit("site")).status, 503);
+  }));
+
+await test("a push that arrived while its answer got lost: the next change is pushed, also one back to what the region confirmed last", () =>
+  run({}, async (t) => {
+    await t.deploy("site", { "index.html": "v1" });
+    await t.isolate("NL").text("site");
+    await t.settle();
+    const r = t.region("c1:weur");
+    r.mode = "lost";
+    await t.deploy("site", { "index.html": "v2" });
+    assert.equal(await t.c.apps.near.told(), TOLD_LATE);
+    r.mode = "";
+    const back = t.c.apps.rollback("site", "acme") as any;
+    assert.equal(back.error, undefined, String(back.error));
+    assert.equal(await t.c.apps.near.told(), null);
+    assert.equal(await t.isolate("NL").text("site"), "v1");
+    for (const [off, mode] of [[true, ""], [false, "lost"], [true, ""]] as const) {
+      r.mode = mode;
+      t.c.apps.setDisabled("site", off);
+      await t.c.apps.near.told();
+    }
+    assert.equal((await t.isolate("NL").visit("site")).status, 503);
+  }));
+
+await test("the same record again has a later number: a push of what was between doesn't replace it, in a region or an isolate", () =>
+  run({}, async (t) => {
+    await t.deploy("site", { "index.html": "v1" });
+    const nl = t.isolate("NL");
+    await nl.text("site");
+    await t.settle();
+    await nl.text("site");
+    const r = t.region("c1:weur");
+    r.mode = "down";
+    t.c.apps.setDisabled("site", true);
+    const off = await t.c.apps.record("site", "production");
+    await t.c.apps.near.told();
+    t.c.apps.setDisabled("site", false);
+    await t.c.apps.near.told();
+    t.tick(REGION_LIMITS.refreshMs + 1);
+    await nl.text("site"); // (the company DO says: unchanged, with the later number)
+    // The region's check hears the same, then the late push comes
+    r.mode = "";
+    await t.isolate("NL").text("site");
+    await t.settle();
+    await r.obj.push(off);
+    assert.equal(await t.isolate("NL").text("site"), "v1");
+    // A region that is behind: the isolate knows better
+    const held = r.storage.get("rec/production/site");
+    r.storage.set("rec/production/site", { ...held, rec: off });
+    t.restart("c1:weur");
+    t.tick(EDGE_LIMITS.freshMs + 1);
+    assert.equal(await nl.text("site"), "v1");
+  }));
+
+await test("a stop that ended isn't served after a quiet time: the company DO is asked first", () =>
+  run({}, async (t) => {
+    await t.deploy("api", { "index.js": WORKER("v1") });
+    const was = t.c.apps.usageStatus.bind(t.c.apps);
+    (t.c.apps as any).usageStatus = async () => ({ ...(await was()), reached: true, resetsAt: "2027-01-01T00:00:00.000Z" });
+    await t.isolate("NL").visit("api");
+    await t.settle();
+    t.reset();
+    assert.equal((await t.isolate("NL").visit("api")).status, 503);
+    assert.equal(t.far.record, 0, "fresh: from the region");
+    (t.c.apps as any).usageStatus = was;
+    t.tick(20 * 3_600_000);
+    assert.equal(await t.isolate("NL").text("api"), "v1 no key");
+  }));
+
+await test("what a change costs in rows: one mark for all apps, and the rows of the app that changed", () =>
+  run({}, async (t) => {
+    for (const a of ["aa", "bb", "cc", "dd"]) await t.deploy(a, { "index.html": a });
+    for (const p of ["NL", "US"] as const) for (const a of ["aa", "bb", "cc", "dd"]) await t.isolate(p).text(a);
+    await t.settle();
+    const writes: string[] = [];
+    const exec = t.c.sql.exec.bind(t.c.sql);
+    (t.c.sql as any).exec = (q: string, ...a: any[]) => {
+      if (/^\s*(INSERT|UPDATE|DELETE).*app_(region|near)/.test(q)) writes.push(q);
+      return exec(q, ...a);
+    };
+    t.c.apps.recordsChanged(); // (a cron run: nothing in a record)
+    await t.settle();
+    const none = writes.length;
+    assert.ok(none <= 4, writes.join("\n"));
+    assert.ok(!writes.some((q) => /UPDATE app_region/.test(q)));
+    writes.length = 0;
+    t.c.apps.setDisabled("aa", true);
+    await t.settle();
+    assert.equal(writes.filter((q) => /UPDATE app_region/.test(q)).length, 3, writes.join("\n"));
+    assert.ok(!t.marked());
   }));
 
 await test("a region's look that began before a deploy doesn't bring the version before back; nor does a late push", () =>
@@ -624,6 +719,60 @@ await test("off: no region, no copy, the record as it was; off after it was on: 
       assert.equal(t.rows().length, 1);
     }
   }));
+
+await test("changes, visits, lost answers, late pushes and restarts in any order: in the end each region that may serve has the company's record", async () => {
+  const limits = { ...REGION_LIMITS };
+  Object.assign(REGION_LIMITS, { pushMs: 25, askMs: 25, copyMs: 5 });
+  const quiet = mock.method(console, "error", () => {});
+  try {
+    for (let seed = 1; seed <= Number(process.env.SEEDS || 60); seed++) {
+      let x = (seed * 2654435761) >>> 0;
+      const random = (n: number) => ((x = (Math.imul(x, 1664525) + 1013904223) >>> 0), (x >>> 8) % n);
+      const trace: string[] = [];
+      await run({}, async (t) => {
+        await t.deploy("shop", { "index.html": "v0" });
+        const places = ["US", "NL"] as Place[];
+        const ids = ["c1:enam", "c1:weur"];
+        for (const p of places) await t.isolate(p).text("shop");
+        await t.settle();
+        for (let i = 0; i < 14; i++) {
+          const id = ids[random(2)];
+          const step = ["deploy", "deploy", "rollback", "off", "on", "mode", "mode", "visit", "late", "restart"][random(10)];
+          trace.push(step);
+          if (step === "deploy") await t.deploy("shop", { "index.html": "v" + (i + 1) }).catch(() => {}); // (turned off: no)
+          else if (step === "rollback") t.c.apps.rollback("shop", "acme");
+          else if (step === "off" || step === "on") t.c.apps.setDisabled("shop", step === "off");
+          else if (step === "mode") trace.push((t.region(id).mode = (["", "lost", "late", "down", ""] as const)[random(5)]));
+          else if (step === "visit") await t.isolate(places[random(2)]).visit("shop");
+          else if (step === "late") await t.late.shift()?.();
+          else t.restart(id);
+          t.tick([1, 2_500, 61_000][random(3)]);
+          if (random(3)) await t.settle();
+        }
+        await t.settle();
+        for (const id of ids) t.region(id).mode = "";
+        for (let i = 0; i < 3; i++) {
+          t.tick(1_000);
+          t.c.apps.near.retry();
+          await t.settle();
+        }
+        assert.ok(!t.marked(), `order ${seed}: still owed`);
+        for (const when of ["confirmed", "after the late pushes"]) {
+          const now = await t.c.apps.record("shop", "production");
+          for (const id of ids) {
+            for (const h of [t.region(id).storage.get("rec/production/shop"), (t.region(id).obj as any).recs.get("rec/production/shop")]) {
+              if (h?.at) assert.equal(h.rec.stamp, now.stamp, `order ${seed}, ${when}: ${id} has number ${h.rec.n}, the company ${now.n} (${trace.join(", ")})`);
+            }
+          }
+          for (const f of t.late.splice(0)) await f();
+        }
+      });
+    }
+  } finally {
+    Object.assign(REGION_LIMITS, limits);
+    quiet.mock.restore();
+  }
+});
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
