@@ -5,11 +5,14 @@
 // is the 512 one (iOS asks for it without a link too).
 import logo512 from "../../public/logo-512.png";
 import logo1024 from "../../public/logo-1024.png";
+// The photo in the byline of Jan's posts (blog.ts, author_photo)
+import janWilmake from "../../public/jan-wilmake.png";
 
 const LOGOS: Record<string, ArrayBuffer> = {
   "/logo-512.png": logo512,
   "/logo-1024.png": logo1024,
-  "/apple-touch-icon.png": logo512
+  "/apple-touch-icon.png": logo512,
+  "/jan-wilmake.png": janWilmake
 };
 
 /** The PNG at this path, or null. */

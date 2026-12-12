@@ -3,6 +3,10 @@ title: We built Cloudflare on top of Cloudflare
 date: 2026-12-12
 author: Jan Wilmake
 author_url: https://x.com/janwilmake
+author_role: Co-founder - Head of Product & AI
+author_org: Hyre.io
+author_org_url: https://hyre.io
+author_photo: /jan-wilmake.png
 summary: A ten-minute idea shouldn't need an hour of setup. So we run other people's Workers inside one Worker. It was as fast as the real thing, until I moved my busiest ones in.
 ---
 
@@ -158,3 +162,9 @@ So that's what I hope Firmkit does for me: I think about the idea, and spend les
 I'm moving the Workers worth keeping to Firmkit, so every slow page annoys me first.
 
 It's all [open source](https://github.com/janwilmake/openpolsia), and the [long version](https://github.com/janwilmake/openpolsia/blob/main/research/platform-on-cloudflare.md) has queues, domains, billing and every number. Or give [Firmkit](https://firmkit.ai) to your AI and tell it your idea. Mine took a walk to work.
+
+## Come build with me
+
+Firmkit is my passion, slowly growing into something serious. The walk to work goes to [Hyre](https://hyre.io), where I'm a co-founder. We build AI agents that do the boring work for recruiters, on an MCP server of our own.
+
+We're looking for our [second engineer](https://hyre.io/en/careers/product-engineer), in Amsterdam, Dutch-speaking. You'd own the whole product, from a customer's complaint to the release. If you read this far for fun, send us something you've built.

@@ -115,6 +115,12 @@ await test("/blog/<slug>: title, meta, canonical on firmkit.ai, Open Graph, JSON
       if (p.meta.author_url) {
         assert.ok(html.includes(`<a href="${p.meta.author_url}" rel="author noopener"><b>${esc(p.meta.author)}</b></a>`), "the author links to their page");
         assert.equal(ld["@graph"][0].author.url, p.meta.author_url);
+        if (p.meta.author_photo) {
+          assert.ok(html.includes(`<img src="${p.meta.author_photo}" alt="${esc(p.meta.author)}"`), "the author's photo is shown");
+          const photo = await call("https://firmkit.ai" + p.meta.author_photo);
+          assert.equal(photo.headers.get("content-type"), "image/png");
+        }
+        if (p.meta.author_org_url) assert.ok(html.includes(` at <a href="${p.meta.author_org_url}" rel="noopener">${esc(p.meta.author_org)}</a>`), "the role links to the company");
       }
       assert.ok(html.includes('aria-label="On this page"'));
       assert.ok(!html.includes("{{diagram:"), "no diagram left as text");

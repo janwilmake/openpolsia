@@ -30,7 +30,10 @@ const CSS = `
 .kicker a{text-decoration:none}
 .blog-head h1{font-size:clamp(36px,5vw,58px);line-height:1.04;margin-top:12px;text-wrap:balance}
 .dek{font-size:clamp(18px,2vw,21px);line-height:1.5;color:var(--muted);margin-top:16px;text-wrap:pretty}
-.byline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-top:20px;font-size:14.5px;color:var(--muted)}
+.byline{display:flex;align-items:center;gap:14px;margin-top:22px;font-size:14.5px;line-height:1.45;color:var(--muted)}
+.byline img{width:52px;height:52px;border-radius:50%;object-fit:cover;flex:none}
+.byline .line{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px}
+.byline .role{display:block;margin-top:2px}
 .byline b{color:var(--ink);font-weight:600}
 .byline a{color:var(--ink);text-decoration-thickness:1px;text-underline-offset:3px}
 .byline .dot{opacity:.5}
@@ -130,6 +133,16 @@ function renderOf(p: Post): Rendered {
 const authorUrl = (p: Post) => (/^https:\/\/[^\s"<>]+$/.test(p.meta.author_url || "") ? p.meta.author_url : "");
 const byAuthor = (p: Post) => (authorUrl(p) ? `<a href="${esc(authorUrl(p))}" rel="author noopener"><b>${esc(p.meta.author)}</b></a>` : `<b>${esc(p.meta.author)}</b>`);
 
+/** Under the name (all optional): author_role, author_org with its
+ *  author_org_url (https only), and author_photo, a file of ours (logo.ts) */
+const roleLine = (p: Post) => {
+  const { author_role: role, author_org: org, author_org_url: url } = p.meta;
+  if (!role) return "";
+  const at = org ? ` at ${/^https:\/\/[^\s"<>]+$/.test(url || "") ? `<a href="${esc(url)}" rel="noopener">${esc(org)}</a>` : esc(org)}` : "";
+  return `<span class="role">${esc(role)}${at}</span>`;
+};
+const authorPhoto = (p: Post) => (/^\/[a-z0-9-]+\.png$/.test(p.meta.author_photo || "") ? `<img src="${p.meta.author_photo}" alt="${esc(p.meta.author)}" width="52" height="52" />` : "");
+
 /** Minutes to read a post */
 export const readingMinutes = (p: Post) => Math.max(1, Math.round(renderOf(p).words / WPM));
 
@@ -188,7 +201,7 @@ export function blogPostHtml(slug: string): string | null {
     <div class="kicker"><a href="/blog">Blog</a></div>
     <h1>${esc(p.meta.title)}</h1>
     <p class="dek">${esc(p.meta.summary)}</p>
-    <div class="byline">${byAuthor(p)}<span class="dot">·</span><time datetime="${p.meta.date}">${longDate(p.meta.date)}</time><span class="dot">·</span><span>${readingMinutes(p)} min read</span></div>
+    <div class="byline">${authorPhoto(p)}<div class="who"><div class="line">${byAuthor(p)}<span class="dot">·</span><time datetime="${p.meta.date}">${longDate(p.meta.date)}</time><span class="dot">·</span><span>${readingMinutes(p)} min read</span></div>${roleLine(p)}</div></div>
   </header>
   <div class="post-grid">${toc}<article class="post">
 ${r.html}
@@ -200,7 +213,7 @@ ${r.html}
     headline: p.meta.title,
     description: p.meta.summary,
     datePublished: p.meta.date,
-    author: { "@type": "Person", name: p.meta.author, ...(authorUrl(p) ? { url: authorUrl(p) } : {}) },
+    author: { "@type": "Person", name: p.meta.author, ...(authorUrl(p) ? { url: authorUrl(p) } : {}), ...(p.meta.author_role ? { jobTitle: p.meta.author_role } : {}), ...(p.meta.author_org ? { worksFor: { "@type": "Organization", name: p.meta.author_org, ...(p.meta.author_org_url ? { url: p.meta.author_org_url } : {}) } } : {}) },
     publisher: { "@type": "Organization", name: "Firmkit", url: BLOG_ORIGIN },
     mainEntityOfPage: url,
     url
