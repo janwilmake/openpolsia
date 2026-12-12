@@ -84,7 +84,9 @@ export const TOOL_META: Record<string, ToolMeta> = {
   writeFile: destructive("Write Document", true),
   // As writeFile; twice the same edit can change the text twice
   editFile: destructive("Edit Document", false),
-  bash: destructive("Run Bash on Files", false),
+  // The same shell: bash saves nothing, bashWrite does
+  bash: read("Look through Files with Bash"),
+  bashWrite: destructive("Change Files with Bash", false),
   listSecrets: read("List Secrets"),
   listTasks: read("List Tasks"),
 

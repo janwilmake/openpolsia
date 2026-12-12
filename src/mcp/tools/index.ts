@@ -34,7 +34,7 @@ import { newsletterTools } from "../../capabilities/email/newsletter-tools";
 import { companyTrash, type ToolContext } from "./context";
 import { linkSite } from "../../platform/brand";
 import { documentTools } from "./documents";
-import { bashTool } from "./bash";
+import { bashTools } from "./bash";
 import { mailTools } from "./mail";
 import { companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "./company";
 import { shareLinksTool } from "./share";
@@ -75,6 +75,7 @@ export const MCP_TOOL_NAMES = [
   "writeFile",
   "editFile",
   "bash",
+  "bashWrite",
   "deployApp",
   "promoteApp",
   "rollbackApp",
@@ -151,8 +152,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       readFile: docs.readFile,
       writeFile: docs.writeFile,
       editFile: docs.editFile,
-      // One shell command over all files (capabilities/shell)
-      bash: bashTool(ctx),
+      // bash, bashWrite: one shell command over all files (capabilities/shell)
+      ...bashTools(ctx),
       listSecrets: info.listSecrets,
       listTasks: info.listTasks,
       // sendMail, readMail, listMail, proposeCard, listCards, draftReply, markNoReply

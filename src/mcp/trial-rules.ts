@@ -23,6 +23,7 @@ export const TRIAL_TOOLS: readonly string[] = [
   "writeFile",
   "editFile",
   "bash",
+  "bashWrite",
   "deleteDocuments",
   "listTrash",
   "restoreFromTrash",

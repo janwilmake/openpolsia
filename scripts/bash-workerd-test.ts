@@ -72,7 +72,7 @@ export class CompanyDO extends DurableObject {
   }
   async both(slow) {
     const began = Date.now();
-    const running = this.tool("bash", { command: slow });
+    const running = this.tool("bashWrite", { command: slow });
     await scheduler.wait(50);
     const other = await this.tool("readFile", { id: "notes.md" });
     return { otherMs: Date.now() - began, other: other.content, slow: await running };
@@ -106,7 +106,8 @@ const call = async (...args: unknown[]) => {
   if (!r.ok) throw new Error(text.slice(0, 500));
   return JSON.parse(text) as any;
 };
-const bash = async (command: string) => call("tool", "bash", { command });
+const look = async (command: string) => call("tool", "bash", { command });
+const bash = async (command: string) => call("tool", "bashWrite", { command });
 const ok = (a: any) => (assert.equal(a.error, undefined, JSON.stringify(a)), a);
 
 let failed = false;
@@ -133,6 +134,13 @@ try {
   ok(await call("tool", "restoreFromTrash", { id: a.trashed[0].id }));
   assert.deepEqual(Object.fromEntries(Object.entries(await call("all")).filter(([k]) => !k.includes("/trash/"))), before);
   console.log("ok   a command on documents, an image and R2 files, saved and undone, in the object's own transaction");
+
+  // bash on the same files: not saved
+  const now = await call("all");
+  const only = await look("rm notes.md; mv brand b3; echo 1 > n.md");
+  assert.match(only.error, /^Nothing was changed: bash only looks, and this command would delete notes\.md, /);
+  assert.deepEqual(await call("all"), now);
+  console.log("ok   bash only looks");
 
   // ---------- No network, no secrets ----------
   assert.match(ok(await bash("curl -s https://example.com; echo; env")).stderr, /curl: command not found/);
@@ -178,7 +186,7 @@ try {
   // ---------- 2,000 documents ----------
   ok(await bash("rm -r *"));
   await call("fill", 2_000, 4_000);
-  const g = ok(await bash("grep -rl needle . | wc -l"));
+  const g = ok(await look("grep -rl needle . | wc -l"));
   assert.equal(g.stdout.trim(), "2000");
   const s = ok(await bash("sed -i s/needle/pin/ notes/1/*.md"));
   assert.equal(s.changed.length, 50);

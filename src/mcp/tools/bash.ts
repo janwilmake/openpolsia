@@ -1,11 +1,13 @@
-// bash: one shell command over the company's files (capabilities/shell/).
+// bash and bashWrite: one shell command over the company's files
+// (capabilities/shell/). bash only looks: what its command changed is told,
+// not saved. bashWrite saves it.
 //
 //   tree.ts       the files as one tree, contents read when needed
 //   run-shell.ts  the command, in an isolate of its own
 //   plan.ts       what changed, by the rules of writeFile and the files
 //   save.ts       all of it saved, or nothing; and the undo
 //
-// What is saved:
+// What bashWrite saves:
 //
 //   the command ended, whatever its exit code   what it did
 //   a limit, the time or a crash stopped it     nothing
@@ -23,7 +25,7 @@ import { COMMAND_MS, SHELL_LIMITS, ShellStopped, runInShell } from "../../capabi
 import { agentMark, savePlan } from "../../capabilities/shell/save";
 import { ROOT, type ShellOutcome } from "../../capabilities/shell/shell-types";
 import { wrapDocument } from "../../platform/cards";
-import { MAX_READ_FILES, MAX_READ_FILE_BYTES, MAX_TREE_FILES, companyTree, readLog, treeReader, usedSources } from "../../capabilities/shell/tree";
+import { MAX_READ_FILES, MAX_READ_FILE_BYTES, MAX_TREE_FILES, companyTree, readLog, treeReader, usedSources, type Tree } from "../../capabilities/shell/tree";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { MCP_DOC_SOURCE, MEET_DOC_SOURCE, type NotSaved } from "../../platform/doc-store";
 import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
@@ -67,27 +69,64 @@ export function changeLine(r: Planned["report"]): string {
   return `bash: ${n.filter(([c]) => c).map(([c, w]) => `${c} ${w}`).join(", ")}`;
 }
 
-export function bashTool(ctx: ToolContext) {
-  return tool({
-    description:
-      `Run a bash command over the company's files, to list, search, read and change them (ls, find, grep -rn, cat, sed -i, awk, jq, diff, mv, cp, rm, pipes, loops). The files are in ${ROOT}, where it starts: documents and stored files at the paths listFiles shows, e.g. "apps/site/index.html". An app's stored files are in apps/<app>/preview/; a live app's own data isn't here. ` +
-      "What the command changes is saved when it ends, all of it or nothing; the answer lists created, changed, moved, deleted and notSaved. restoreFromTrash with the answer's trashed id undoes the whole command at once (one that only made new files has no such id: rm them). A command that fails (exit code not 0) keeps what it did before that; one that is stopped by a limit, or couldn't read a file, changes nothing. " +
-      "Each call is a new shell: the folder, variables and /tmp don't live on, so put steps that belong together in one command. Folders exist through their files: an empty one isn't kept. " +
-      `No network, no secrets, no python, node or git. At most ${COMMAND_MS / 1000} seconds, ${SHELL_LIMITS.cpuMs / 1000} of them computing, and ${MAX_READ_FILES} stored files read, each up to ${MAX_READ_FILE_BYTES / 1024 / 1024} MB (documents: all). Changed app files are online after deployApp.`,
-    inputSchema: z.object({
-      command: z.string().describe("The command or script, e.g. \"grep -rl --include='*.html' 'old name' . | xargs sed -i 's/old name/new name/g'\"")
-    }),
-    execute: async ({ command }) => {
-      if (ctx.mcp?.build) return { error: "Not with this connection: it writes files with writeFile." };
-      if (!command.trim()) return { error: "Give a command." };
-      if (command.length > MAX_COMMAND) return { error: `A command can be at most ${MAX_COMMAND / 1000} KB: save long text with writeFile.` };
-      const done = await oneAtATime(ctx.companyId, () => run(ctx, command));
-      return done ?? { error: STILL_RUNNING };
-    }
-  });
+/** The same shell twice: `bash` only looks, `bashWrite` also saves. One
+ *  command, one difference: what run() does with the changes at its end. */
+export function bashTools(ctx: ToolContext) {
+  const FILES = `The files are in ${ROOT}, where it starts: documents and stored files at the paths listFiles shows, e.g. "apps/site/index.html". An app's stored files are in apps/<app>/preview/; a live app's own data isn't here. `;
+  const SHELL =
+    "Each call is a new shell: the folder, variables and /tmp don't live on, so put steps that belong together in one command. " +
+    `No network, no secrets, no python, node or git. At most ${COMMAND_MS / 1000} seconds, ${SHELL_LIMITS.cpuMs / 1000} of them computing, and ${MAX_READ_FILES} stored files read, each up to ${MAX_READ_FILE_BYTES / 1024 / 1024} MB (documents: all).`;
+  const make = (save: boolean, description: string, example: string) =>
+    tool({
+      description,
+      inputSchema: z.object({ command: z.string().describe(`The command or script, e.g. "${example}"`) }),
+      execute: async ({ command }) => {
+        if (ctx.mcp?.build) return { error: "Not with this connection: it works with listFiles, readFile and writeFile." };
+        if (!command.trim()) return { error: "Give a command." };
+        if (command.length > MAX_COMMAND) return { error: `A command can be at most ${MAX_COMMAND / 1000} KB: save long text with writeFile.` };
+        const done = await oneAtATime(ctx.companyId, () => run(ctx, command, save));
+        return done ?? { error: STILL_RUNNING };
+      }
+    });
+  return {
+    bash: make(
+      false,
+      "Look through the company's files with a bash command: list, search, read, count and compare (ls, find, grep -rn, cat, head, awk, jq, diff, wc, pipes, loops). It saves nothing: a command that would change a file fails, and the answer names the file; bashWrite is the same shell that saves. Scratch files can go in /tmp. " +
+        FILES +
+        SHELL,
+      "grep -rn --include='*.html' 'old name' ."
+    ),
+    bashWrite: make(
+      true,
+      "Change the company's files with a bash command, many at once: edit, move, copy, delete (sed -i, mv, cp, rm, >, tee, loops). To only look, use bash: the same shell, which saves nothing. " +
+        FILES +
+        "What the command changes is saved when it ends, all of it or nothing; the answer lists created, changed, moved, deleted and notSaved. restoreFromTrash with the answer's trashed id undoes the whole command at once (one that only made new files has no such id: rm them). A command that fails (exit code not 0) keeps what it did before that; one that is stopped by a limit, or couldn't read a file, changes nothing. Folders exist through their files: an empty one isn't kept. " +
+        SHELL +
+        " Changed app files are online after deployApp.",
+      "grep -rl --include='*.html' 'old name' . | xargs sed -i 's/old name/new name/g'"
+    )
+  };
 }
 
-async function run(ctx: ToolContext, command: string): Promise<Record<string, unknown>> {
+/** What a command would change, in words (bash) */
+function wouldChange(tree: Tree, out: ShellOutcome): string[] {
+  const at = new Set(out.changes.map((c) => c.path));
+  const there = new Set(tree.entries.map((e) => e.path));
+  return [
+    ...out.gone.filter((ref) => !at.has(tree.entries[ref].path)).map((ref) => `delete ${tree.entries[ref].path}`),
+    ...out.changes.map((c) => {
+      const was = c.was === undefined ? undefined : tree.entries[c.was].path;
+      if (was !== undefined && was !== c.path) return `move ${was} to ${c.path}`;
+      return `${was !== undefined || there.has(c.path) ? "change" : "make"} ${c.path}`;
+    }),
+    ...out.emptyFolders.map((f) => `make the folder ${f}`)
+  ];
+}
+
+/** One command. Without `save` it ends before anything is planned, taken from
+ *  a limit or saved: savePlan, below that, is the only place that changes
+ *  files. */
+async function run(ctx: ToolContext, command: string, save: boolean): Promise<Record<string, unknown>> {
   const tree = await companyTree(ctx);
   const log = readLog();
   const reader = treeReader(ctx, tree, log);
@@ -104,7 +143,7 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
   const left = [stdout.left, stderr.left && `${stderr.left} (in stderr)`].filter(Boolean).join("; ");
   const answer: Record<string, unknown> = {
     exitCode: out.exitCode,
-    ...(left ? { leftOut: `Not shown here, but in the files: ${left}. Change such a file with sed -i: writing this text back would take them out.` } : {}),
+    ...(left ? { leftOut: `Not shown here, but in the files: ${left}. Change such a file with bashWrite and sed -i: writing this text back would take them out.` } : {}),
     stdout: stdout.text,
     ...(out.stderr ? { stderr: stderr.text } : {}),
     ...(out.notRead.length ? { notRead: listed(out.notRead) } : {}),
@@ -112,6 +151,12 @@ async function run(ctx: ToolContext, command: string): Promise<Record<string, un
   };
   const nothing = (why: string, notSaved?: NotSaved[]) => ({ error: `Nothing was saved: ${why}`, ...(notSaved ? { notSaved: listed(notSaved) } : {}), ...answer });
   if (out.stopped) return nothing(`the command was stopped, ${out.stopped}. Do less in one command.`);
+  if (!save) {
+    const would = wouldChange(tree, out);
+    if (!would.length) return answer;
+    const more = would.length - 3;
+    return { error: `Nothing was changed: bash only looks, and this command would ${would.slice(0, 3).join(", ")}${more > 0 ? ` and ${more} more` : ""}. bashWrite is the same shell that saves; scratch files can go in /tmp.`, wouldChange: listed(would), ...answer };
+  }
   if (out.emptyFolders.length) answer.emptyFolders = { folders: listed(out.emptyFolders), note: "Not kept: a folder exists through its files. Writing to a path makes its folders." };
   if (!out.changes.length && !out.gone.length) return answer;
   if (out.notRead.length) {

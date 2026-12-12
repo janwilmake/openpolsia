@@ -103,7 +103,7 @@ export interface McpDeps {
   /** Trial or paid: decides app limits as for the AI */
   paid: boolean;
   onDataChange?: (type: string) => void;
-  /** One transaction of the DO's SQLite (bash) */
+  /** One transaction of the DO's SQLite (bashWrite) */
   transact?: <T>(fn: () => T) => T;
   /** updateCompany: the DO's stored name and slug */
   onMetadataUpdate?: (updates: { slug?: string; name?: string }) => Promise<void>;
@@ -176,9 +176,9 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
   editFile: (a, out) => `changed the document ${q(out?.title ?? a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
   // Never the command (it can hold a customer's details)
-  bash: (_a, out) => {
+  bashWrite: (_a, out) => {
     const parts = ["deleted", "moved", "changed", "created"].flatMap((k) => (Array.isArray(out?.[k]) ? [`${k} ${out[k].length === 1 ? q(typeof out[k][0] === "string" ? out[k][0] : `${out[k][0].from} to ${out[k][0].to}`, 120) : `${bashSummary({ [k]: out[k] }).files} files`}`] : []));
-    return parts.length ? `${parts.join(", ")} with bash` : null;
+    return parts.length ? `${parts.join(", ")} with bashWrite` : null;
   },
   deployApp: (a) => `deployed ${q(a.app ?? a.name)} to preview${a.goLive ? " and put it live" : ""}`,
   promoteApp: (a) => `put the preview of ${q(a.app ?? a.name)} live`,

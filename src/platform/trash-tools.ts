@@ -31,7 +31,7 @@ export function trashTools(
       }
     }),
     listTrash: tool({
-      description: `What is in the trash (deleted apps, files, repos, documents, and what a bash command changed), newest first, with the id to restore it and when it is deleted for good (${TRASH_DAYS} days after deleting).`,
+      description: `What is in the trash (deleted apps, files, repos, documents, and what a bashWrite command changed), newest first, with the id to restore it and when it is deleted for good (${TRASH_DAYS} days after deleting).`,
       inputSchema: z.object({}),
       execute: async () => ({ trash: trash().list() })
     }),

@@ -153,7 +153,9 @@ export function company(o: { apps?: string[]; paid?: boolean } = {}) {
     deps,
     call,
     key,
+    /** Only looks */
     bash: (command: string, by?: Partial<McpCaller>) => call("bash", { command }, by),
+    bashWrite: (command: string, by?: Partial<McpCaller>) => call("bashWrite", { command }, by),
     undo: (trashId: string) => call("restoreFromTrash", { id: trashId }),
     doc(title: string, content: string | Uint8Array = `text of ${title}\n`, o: { id?: string; source?: string } = {}) {
       const docId = o.id || crypto.randomUUID();
