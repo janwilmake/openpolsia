@@ -370,7 +370,7 @@ export async function usedBytes(db: D1Database, companyId: string): Promise<numb
 // ---------- Bodies ----------
 
 /** A stream that errors when it carries more or fewer bytes than declared. */
-function exactly(stream: ReadableStream, size: number): ReadableStream {
+export function exactly(stream: ReadableStream, size: number): ReadableStream {
   let seen = 0;
   const counted = stream.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
@@ -482,7 +482,7 @@ export class ScopedFiles {
    *  a runaway app of a paid company: FILE_OPS_PER_REQUEST in its sandbox,
    *  APP_LIMITS.subRequests per run, and the metering of each operation
    *  (app-files.ts), which ends at its monthly budget and wallet cap. */
-  private async op(kind: "read" | "write") {
+  async op(kind: "read" | "write") {
     if (await isPaidCompany(this.o.db, this.o.companyId)) return;
     const limit = FILE_DAILY_OPS[this.o.tier][kind];
     if (!(await reserveDailyLimit(this.o.db, `files_${kind}:${this.o.companyId}`, limit))) {
@@ -1047,7 +1047,7 @@ export function trashedFileName(f: Pick<TrashedFile, "scope" | "path">): string 
 /** Move an object to another key of the same company: copy (bytes and
  *  type), the usage row with it (same size, so the quota doesn't change),
  *  then delete the old key. Null when there is nothing at `from`. */
-async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean } = {}): Promise<R2Object | null | "taken"> {
+export async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean } = {}): Promise<R2Object | null | "taken"> {
   if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
   const bucket = env.FILES;
   const o = await bucket.get(from);

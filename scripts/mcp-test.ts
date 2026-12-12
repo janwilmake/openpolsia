@@ -141,6 +141,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import worker from "../src/worker";
 import { pruneSessions } from "../src/platform/auth";
+import { shellLoader } from "./bash-fakes";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, toolAlias, type McpCaller } from "../src/mcp/mcp-tools";
 import { textBooleans } from "../src/mcp/arg-help";
@@ -638,7 +639,7 @@ const founder = await sessionCookie("u1");
 
 // ---------- The scope ----------
 
-await test("the company tools are exactly the one access level: the old Build tools, mail, secrets, domains, company and live Stripe; never cards decided, tasks, bash or web", () => {
+await test("the company tools are exactly the one access level: the old Build tools, mail, secrets, domains, company and live Stripe, bash over the files; never cards decided, tasks or web", () => {
   assert.deepEqual(
     MCP_TOOLS,
     [
@@ -651,7 +652,7 @@ await test("the company tools are exactly the one access level: the old Build to
       // How a page looks (app-browser.ts)
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
-      "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile", "editFile",
+      "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile", "editFile", "bash", "bashWrite",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "uploadSecretLink", "deleteSecret", "moveSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
@@ -2004,6 +2005,57 @@ await test("documents an upload or writeFile changes keep their earlier version 
   companies.c1.sql.exec("UPDATE delete_budget SET documents = 100 WHERE id = ?", budgetId);
 });
 
+await test("bash over MCP: it changes the files; the call log and the activity have what it changed, never the command or what it printed", async () => {
+  main.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
+  doEnvExtra.LOADER = shellLoader();
+  try {
+    assert.equal(toolJson(await callTool(build.access_token, "writeFile", { title: "people/list.md", content: "Jane Doe 06 1234\n" })).created, true);
+    const run = async (command: string) => toolJson(await callTool(build.access_token, "bashWrite", { command }));
+    const look = async (command: string) => toolJson(await callTool(build.access_token, "bash", { command }));
+    assert.match((await look("grep -rn Jane people")).stdout, /Jane Doe 06 1234/);
+    assert.match((await look("rm people/list.md; echo Jane")).error, /^Nothing was changed: bash only looks, and this command would delete people\/list\.md\. bashWrite/);
+    const looked = q(`SELECT args, error, ok FROM mcp_call WHERE tool = 'bash' ORDER BY rowid`);
+    assert.deepEqual(looked.map((r) => [r.args, r.ok]), [['{"files":0}', 1], ['{"files":0}', 0]]);
+    assert.doesNotMatch(JSON.stringify(looked), /Jane|grep|echo/);
+    assert.deepEqual(q(`SELECT 1 FROM company_audit WHERE action = 'bash'`), [], "looking isn't in the activity");
+    assert.match((await run("cat people/list.md")).stdout, /Jane Doe 06 1234/);
+    const a = await run("cat people/list.md; sed -i 's/Jane Doe/John Roe/' people/list.md");
+    assert.deepEqual(a.changed, ["people/list.md"], JSON.stringify(a));
+    assert.match((await run("JaneDoe() { JaneDoe; }; JaneDoe")).error, /Nothing was saved/);
+    assert.equal(toolJson(await callTool(build.access_token, "restoreFromTrash", { id: a.trashed[0].id })).error, undefined);
+    const logged = q(`SELECT args, error, ok FROM mcp_call WHERE tool = 'bashWrite' ORDER BY rowid`);
+    assert.deepEqual(logged.map((r) => [r.args, r.ok]), [['{"files":0}', 1], ['{"files":1,"changed":["people/list.md"]}', 1], ['{"files":0}', 0]]);
+    assert.doesNotMatch(JSON.stringify(logged), /Jane|John|sed|cat/);
+    const audit = q(`SELECT detail, ok FROM company_audit WHERE action = 'bashWrite' ORDER BY rowid`);
+    assert.deepEqual(audit, [{ detail: '{"files":1,"changed":["people/list.md"]}', ok: 1 }, { detail: '{"files":0}', ok: 0 }], "reading isn't in the activity");
+    // A new file's name can come out of a file: told, not logged
+    const seen = Number(q("SELECT MAX(rowid) AS n FROM mcp_call")[0].n);
+    for (const [title, content] of [["leads.csv", "x a Jane\nx b Roe\n"], ["long.md", "Jane Roe ".repeat(400)]]) companies.c1.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", title, title, content, new Date().toISOString());
+    const awk = `awk '{ if ($2) print $0 > $3 }' leads.csv`;
+    assert.match((await look(awk)).error, /this command would make (Jane|Roe), make/);
+    assert.match((await run(`echo x > "$(head -c 3000 long.md)"`)).error, /^Nothing was saved: can't save Jane Roe .*longer than/);
+    assert.match((await run(`echo x > "apps/$(head -c 4 long.md)/preview/a.bin"; printf '\\377\\000' > "apps/$(head -c 4 long.md)/preview/a.bin"`)).error, /there is no app Jane/);
+    assert.deepEqual((await run(awk)).created, ["Jane", "Roe"]);
+    const calls = q(`SELECT tool, args, error FROM mcp_call WHERE rowid > ${seen} ORDER BY rowid`);
+    assert.deepEqual(calls.map((r) => [r.tool, r.args, r.error]), [
+      ["bash", '{"files":0}', "Nothing was changed: bash only looks, and this command would"],
+      ["bashWrite", '{"files":0}', "Nothing was saved: can't save"],
+      ["bashWrite", '{"files":0}', "Nothing was saved: can't save"],
+      ["bashWrite", '{"files":2,"created":{"other":2}}', null]
+    ]);
+    assert.doesNotMatch(JSON.stringify([calls, q(`SELECT * FROM company_audit WHERE action = 'bashWrite'`)]), /Jane|Roe/);
+    // No tools here, and their calls are logged all the same: without what they hold
+    for (const name of ["Bash", "run_bash", "shell", "Edit_File"]) await callTool(build.access_token, name, { command: "rm 'Jane Doe'", oldText: "Jane Doe" });
+    const unknown = q(`SELECT args, error, ok FROM mcp_call WHERE tool IN ('Bash', 'run_bash', 'shell', 'Edit_File') ORDER BY rowid`);
+    assert.deepEqual(unknown.map((r) => r.args), Array(4).fill('{"command":"***","oldText":"***"}'));
+    assert.doesNotMatch(JSON.stringify(unknown) + JSON.stringify(q(`SELECT detail FROM company_audit WHERE action != 'writeFile'`)), /Jane/);
+  } finally {
+    delete doEnvExtra.LOADER;
+    main.exec("DROP TABLE company_audit");
+    main.exec("DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'"); // the calls a minute, for the tests after this one
+  }
+});
+
 await test("writeFile: without an id it updates the document at that path (no second copy); older copies at a path go to the trash so the one written is the one deployed", async () => {
   const docsAt = (t: string) => ([...companies.c1.sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at, rowid", t)] as any[]).map((r) => ({ id: String(r.id), content: String(r.content) }));
   const made = toolJson(await callTool(build.access_token, "writeFile", { title: "apps/astro/worker.js", content: "a" }));
@@ -3015,7 +3067,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"page"}' && r.ok === 1));
   assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"curl"}' && r.ok === 1));
   assert.ok(saves.some((r) => r.args === '{"name":"ROOM_KEY","via":"curl"}' && r.ok === 0), "a save that failed");
-  assert.ok(callArgs("setSecret").every((r) => r.args === '{"name":"OLD_KEY","value":"***"}' && r.ok === 0), "masked in the log");
+  assert.ok(callArgs("setSecret").every((r) => r.args === '{"name":"***","value":"***"}' && r.ok === 0), "masked in the log");
   const everything = [
     secretAnswers.join("\n"),
     JSON.stringify(oldJson),
@@ -7206,6 +7258,8 @@ await test("tool metadata: every tool in tools/list has a title and all four hin
   for (const n of ["sendMail", "stripeStatus", "promoteApp", "checkDomain", "billing"]) assert.equal(by[n].openWorldHint, true, `${n} reaches outside`);
   // testApp only reads (GET, HEAD); testAppWrite takes the rest
   assert.deepEqual(by.testApp, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Test App Preview" });
+  assert.deepEqual(by.bash, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Look through Files with Bash" });
+  assert.deepEqual(by.bashWrite, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false, title: "Change Files with Bash" });
   assert.deepEqual(by.testAppWrite, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false, title: "Test App Preview (Write)" });
   const schemas = Object.fromEntries(listed.map((t) => [t.name, t.inputSchema]));
   assert.deepEqual(schemas.testApp.properties.method.enum, ["GET", "HEAD"]);

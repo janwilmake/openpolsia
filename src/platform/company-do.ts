@@ -61,6 +61,7 @@ import type { McpCaller, McpCallAnswer, McpDeps, McpToolDef } from "../mcp/mcp-t
 import { mcpNote } from "../mcp/mcp-note";
 import { chatNote } from "./chat-note";
 import type { UploadAnswer, UploadRequest } from "../mcp/mcp-upload";
+import type { SavedAnswer, StagedFiles } from "../mcp/mcp-file-transfer";
 import type { SecretSaveAnswer } from "../mcp/mcp-secret";
 import type { FounderCardAnswer, FounderCardDeps, FounderCardInput } from "./founder-cards";
 import type { McpAppCompany } from "../mcp/mcp-apps";
@@ -769,6 +770,7 @@ export class CompanyDO extends DurableObject<Env> {
       mailDryRun: evalCompany,
       paid,
       onDataChange: (type) => this.onTaskData(type),
+      transact: (fn) => storage.transactionSync(fn),
       onMetadataUpdate: async (updates) => {
         if (updates.slug) await storage.put("companySlug", updates.slug);
         if (updates.name) await storage.put("companyName", updates.name);
@@ -1206,6 +1208,13 @@ export class CompanyDO extends DurableObject<Env> {
   async mcpUploadBegin(caller: McpCaller, folder: string): Promise<UploadAnswer> {
     const { beginDropZone } = await late();
     return beginDropZone(await this.mcpDeps(), caller, String(folder));
+  }
+
+  /** saveFile's second call (mcp-file-transfer.ts), after the worker checked
+   *  it: the staged files checked, then saved. */
+  async mcpSaveFiles(caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
+    const { saveStagedFiles } = await late();
+    return saveStagedFiles(await this.mcpDeps(), caller, x);
   }
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker
@@ -1907,7 +1916,7 @@ export class CompanyDO extends DurableObject<Env> {
       authSecret: this.env.BETTER_AUTH_SECRET
     };
     const { companyTrash } = await late();
-    return companyTrash({ sql: this.ctx.storage.sql, env: this.env, companyId, apps: this.apps, repo, slug: () => slug });
+    return companyTrash({ sql: this.ctx.storage.sql, env: this.env, companyId, apps: this.apps, repo, slug: () => slug, transact: (fn) => this.ctx.storage.transactionSync(fn) });
   }
 
   /** The company slug: from the request's header (mcp-apps.ts, the

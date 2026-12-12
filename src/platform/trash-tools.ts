@@ -31,7 +31,7 @@ export function trashTools(
       }
     }),
     listTrash: tool({
-      description: `What is in the trash (deleted apps, files, repos, documents), newest first, with the id to restore it and when it is deleted for good (${TRASH_DAYS} days after deleting).`,
+      description: `What is in the trash (deleted apps, files, repos, documents, and what a bashWrite command changed), newest first, with the id to restore it and when it is deleted for good (${TRASH_DAYS} days after deleting).`,
       inputSchema: z.object({}),
       execute: async () => ({ trash: trash().list() })
     }),
@@ -42,10 +42,10 @@ export function trashTools(
       execute: async ({ id }) => {
         const out = await trash().restore(id);
         if (!("error" in out)) {
-          if (out.kind === "document") onChange?.("document");
+          if (out.kind === "document" || out.kind === "command") onChange?.("document");
           if (out.kind === "app") onChange?.("app");
           if (out.kind === "repo") onChange?.("repo");
-          if (out.kind === "file") onChange?.("files");
+          if (out.kind === "file" || out.kind === "command") onChange?.("files");
           onChange?.("trash");
         }
         return out;

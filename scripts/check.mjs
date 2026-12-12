@@ -73,6 +73,7 @@ const TESTS = {
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   seo: ["app-seo-test"], // also in app-edge
+  "file-transfer": ["file-transfer-test", "photo-test"], // photo-test: photos made ready for an app's pages (photo.ts) on real JPEG, PNG and WebP files: smaller, upright, no location; files from a chat straight to saveFile (the MCP extension io.modelcontextprotocol/files), both sides played: the first call, the one-time URLs, the second call, what each refuses, the switch, the sweep; the real worker, D1 on SQLite
   "repo-public": ["repo-public-test"], // the agent's setRepoPublic: both ways, only the named company's repo, an admin's, in the activity (and the page's switch); the real worker, D1 on SQLite
   repos: ["repos-host-test", "repo-import-test"], // repo-import-test: importRepo (url, bundle), repoPushLink and the branch sync, on real git (git upload-pack/receive-pack)
   sites: ["sites-domain-test"],
@@ -81,6 +82,7 @@ const TESTS = {
   stripe: ["stripe-test", "stripe-onboarding-reminder-test"], // also the reminder to finish live onboarding
   "stripe-owner": ["stripe-owner-test"], // the founder's own Stripe account for all companies only they are in (stripe-owner.ts): every migration, the real tools, confirm link and webhook, Stripe faked
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
+  bash: ["bash-test", "bash-workerd-test"], // the bash tool: what a command does to documents and stored files (text, images, R2), one undo, conflicts, odd titles, limits, the same as real bash; in workerd: the isolate, time and CPU limits, the transaction
   trash: ["trash-test"],
   usage: ["usage-test"],
   wallet: ["wallet-test", "pricing-v3-test", "monthly-topup-test", "finances-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links; the monthly top-up, the card bonus, credit lots and expiry; finances-test: /billing's money across companies (recurring, payments, wallet use, sales, the CSV)
@@ -140,7 +142,7 @@ try {
       // Minified as it is deployed (wrangler.json), names kept as wrangler does
       minify: true,
       keepNames: true,
-      external: ["stripe", "miniflare", "esbuild"],
+      external: ["stripe", "miniflare", "esbuild", "sharp"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
       loader: { ".html": "text", ".md": "text", ".png": "binary" },

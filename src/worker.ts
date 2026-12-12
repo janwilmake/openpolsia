@@ -68,6 +68,7 @@ import { pruneAudit, recordAudit } from "./platform/audit";
 import { rollupFounderActivity } from "./platform/retention";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload";
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
+import { FILE_TRANSFER_PATH, handleFileTransfer, sweepFileTransfers } from "./mcp/mcp-file-transfer";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
@@ -375,6 +376,8 @@ const worker = {
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
+      // ... and those sent for saveFile, once their call expired (mcp-file-transfer.ts)
+      ctx.waitUntil(sweepFileTransfers(env).catch((e) => console.log("file transfer sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
       ctx.waitUntil(feeOverRateAlert(env).catch((e) => console.log("fee over rate check failed", String(e).slice(0, 120))));
       // ... or less, or nothing (fee-missing.ts)
@@ -537,6 +540,8 @@ const worker = {
     if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
     // ... the drop zone's uploads (uploadFiles; a bearer token, CORS for the view: mcp-upload-files.ts)
     if (url.pathname === UPLOAD_FILES_PATH || url.pathname.startsWith(UPLOAD_FILES_PATH + "/")) return handleUploadFiles(request, env, ctx, url);
+    // ... the files Claude sends for saveFile (one-time URLs: mcp-file-transfer.ts)
+    if (url.pathname.startsWith(FILE_TRANSFER_PATH)) return handleFileTransfer(request, env, ctx, url);
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
     // The weekly review reminders' stop link (signed; GET from the email,

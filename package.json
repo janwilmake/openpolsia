@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
+    "shell:build": "node scripts/build-shell.mjs",
     "dev": "wrangler dev",
     "check:dashboard": "node scripts/check-dashboard.mjs",
     "check:company-tree": "node scripts/check.mjs company-tree",
@@ -16,6 +17,7 @@
     "check:dns-move": "node scripts/check.mjs dns-move",
     "check:repos": "node scripts/check.mjs repos",
     "check:files": "node scripts/check.mjs files",
+    "check:file-transfer": "node scripts/check.mjs file-transfer",
     "check:funnel": "node scripts/check.mjs funnel",
     "check:app-logs": "node scripts/check.mjs app-logs",
     "check:app-edge": "node scripts/check.mjs app-edge",

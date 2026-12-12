@@ -76,7 +76,7 @@ writeFileSync(
       base_dir: ".",
       // import() of a file during a request
       compatibility_flags: [...config.compatibility_flags, "new_module_registry"],
-      rules: [{ type: "ESModule", globs: ["**/*.js"] }, { type: "Text", globs: ["**/*.html"], fallthrough: true }, ...config.rules]
+      rules: [{ type: "ESModule", globs: ["**/*.js"] }, { type: "Text", globs: ["**/*.html", "**/*.txt"], fallthrough: true }, ...config.rules]
     },
     null,
     2

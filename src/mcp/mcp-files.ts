@@ -40,6 +40,7 @@ import { addTrash, newDeleteBudget, spendDeletes, trashDocuments } from "../plat
 import { companyWithRole } from "../platform/members";
 import { markMcpDocuments, newTitleError } from "../platform/doc-store";
 import { base64Bytes, imageContentType, isBase64Title, isImageTitle } from "../capabilities/files/images";
+import { STILL_RUNNING, oneAtATime } from "../capabilities/shell/queue";
 import { keepEditVersion } from "./mcp-upload";
 import { b64url, fromB64url } from "../platform/encode";
 import { liveGrant } from "./mcp-oauth";
@@ -287,7 +288,9 @@ export function mcpFileTools(ctx: ToolContext) {
         const target = parseFilesTarget(apiPath(p));
         // A file at the path goes first; the document there stays (deleteFile again)
         if (ctx.env?.FILES && !("error" in target) && !target.folder) {
-          const res = await filesApi(ctx, "DELETE", apiPath(p));
+          // (not between the steps of a bash command: queue.ts)
+          const res = await oneAtATime(ctx.companyId, () => filesApi(ctx, "DELETE", apiPath(p)));
+          if (!res) return { error: STILL_RUNNING };
           const out = (await res.json()) as Record<string, unknown>;
           if (res.ok) return docs.length ? { ...out, documentNote: `A document has the same path and stays: deleteFile ${JSON.stringify(p)} again deletes it.` } : out;
           if (res.status === 404 && !docs.length) return { error: `No file or document ${p} (listFiles shows a folder).` };

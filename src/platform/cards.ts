@@ -1500,6 +1500,9 @@ const lettersOf = (text: string) => folded(text.normalize("NFKD").replace(/[\p{M
 // "<<<" and ">>>", also in look-alikes and with characters nobody sees between
 const ARROWS = /[<＜﹤‹](?:[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]*[<＜﹤‹]){2,}|[>＞﹥›](?:[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]*[>＞﹥›]){2,}/gu;
 
+/** A file's name without "<<<" and ">>>": it can't read as a marker of ours */
+export const nameWithoutMarkers = (name: string) => name.replace(ARROWS, (m) => m[0]);
+
 /** Does what is between "<<<" and ">>>" read as a marker of ours? In one
  *  line or two (in more: code, such as a heredoc, with ">>>" further on):
  *  anything about trusted, or that starts with "end". In more lines only

@@ -117,6 +117,10 @@ export interface Env {
   STORAGE_BILLING_FROM?: string;
   /** Pricing v3's billing part (pricing.ts): the combined notice's date */
   PRICING_V3_BILLING_FROM?: string;
+  /** Files from a chat straight to a tool, saveFile (mcp-file-transfer.ts):
+   *  unset or empty: off; user ids (comma-separated): on, the tool only for
+   *  them; "on": for everyone. Only once Anthropic approved our hosts */
+  MCP_FILES?: string;
   /** "true": a person in the team may pay for a company (payer-of.ts);
    *  unset or empty: its owner always does */
   TEAM_PAYER?: string;
