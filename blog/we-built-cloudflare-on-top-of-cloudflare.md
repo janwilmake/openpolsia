@@ -138,6 +138,14 @@ The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 <li><strong>Say where an object should live.</strong> The first call decides, and it never moves.</li>
 </ol>
 
-I had 622 Workers on my own Cloudflare account. I'm moving the ones worth keeping to Firmkit, so every slow page annoys me first.
+## Good ideas should thrive
+
+I've been building products for twenty years. Making something people can use was never my problem. Getting it to them was. I know distribution matters, it just doesn't interest me much.
+
+My Cloudflare account had 622 Workers on it. You probably haven't heard of one.
+
+So that's what I hope Firmkit does for me: I think about the idea, and spend less of my time on building, setup and distribution. Setup works today. For distribution, it can send a newsletter and post for you once you say yes. Whether that brings customers, I still have to prove.
+
+I'm moving the Workers worth keeping to Firmkit, so every slow page annoys me first.
 
 It's all [open source](https://github.com/janwilmake/openpolsia), and the [long version](https://github.com/janwilmake/openpolsia/blob/main/research/platform-on-cloudflare.md) has queues, domains, billing and every number. Or give [Firmkit](https://firmkit.ai) to your AI and tell it your idea. Mine took a walk to work.
