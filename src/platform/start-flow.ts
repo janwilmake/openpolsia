@@ -39,7 +39,6 @@
 import type { Auth } from "./auth";
 import type { Env } from "./types";
 import { DEFAULT_BRAND, brandOfHost, type Brand } from "./brand";
-import { createCompanyRecord, mayMakeCompany } from "./companies";
 import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { ONBOARDING_TTL_MS, hasNoCompany, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, type Onboarding } from "./onboarding";
@@ -376,6 +375,9 @@ async function startCompany(env: Env, user: StartUser, a: Onboarding, brand: Bra
   const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
   const made = async () => !!(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(id, user.id).first());
   if (await made()) return id;
+  // Loaded on use: almost everything that asks for sign-in imports this file,
+  // and companies.ts imports most of the platform (an import cycle)
+  const { createCompanyRecord, mayMakeCompany } = await import("./companies");
   if (!(await mayMakeCompany(env.DB, user.id))) return null;
   try {
     await createCompanyRecord(env, user, method, a.text, brand.id === DEFAULT_BRAND.id ? undefined : brand.id, { id });
