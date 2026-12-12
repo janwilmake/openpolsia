@@ -9,10 +9,11 @@
 // agent leaves the edge, and hits go to the DO in batches every few
 // seconds), in the company DO for apps with a database (onServed in
 // company-do.ts). In the DO, hits go into an in-memory AnalyticsBuffer; the
-// buffer is written as one upsert per counter and key (+k) every FLUSH_MS,
-// every MAX_HITS_PER_BATCH hits, on the alarm and before numbers are read.
-// An edge isolate or DO evicted in between loses at most those seconds of
-// counts. Everything is keyed by app name and environment
+// buffer is written at once, or for a busy company together every half minute
+// (write-pace.ts), at MAX_HITS_PER_BATCH hits, on the alarm and before
+// numbers are read: three rows per app and environment, however many hits.
+// An edge isolate or a busy DO that restarts in between loses at most those
+// seconds of counts. Everything is keyed by app name and environment
 // (production, preview).
 //
 // Storage (company DO SQLite), aggregates only, kept DAILY_RETENTION_DAYS:
@@ -21,7 +22,7 @@
 //               other bot requests, human 4xx and 5xx, bot errors, app
 //               crashes, scanner probes (requests for /.env, /wp-admin and
 //               the like: never visitors, views or errors, see probeRequest)
-//   an_dim      per app, env, day, kind and key a count: sources (src), pages
+//   an_dims     per app, env and day one row of JSON, {kind: {key: count}}: sources (src), pages
 //               (page), countries (country), form submissions (form, path),
 //               API calls (api, "<METHOD> <path>"), AI crawlers (ai) and the
 //               pages each read (aipage, "<name> <path>"), search engines
@@ -31,9 +32,13 @@
 //               paths (probe). At most
 //               MAX_KEYS_PER_DAY keys per app, env, day and kind; the rest is
 //               counted under OTHER.
-//   an_visitor  today's anonymous visitor hashes (see visitorHash below:
+//   an_seen     today's anonymous visitor hashes (see visitorHash below:
 //               salted with the day, so they can't be linked across days),
-//               only to count unique visitors; older days are deleted.
+//               one row per app and env, only to count unique visitors;
+//               older days are deleted.
+//   an_dim, an_visitor  the same, a row per key and per visitor, written
+//               until 12 December 2026 (a row costs us $1 per million);
+//               an_dim_all is an_dim and an_dims together, as an_dim's rows.
 // No IP address, user agent or cookie is stored. Paths are stored without
 // their query string, with id-like segments masked (cleanPath). Everything
 // stored here can come from a visitor (paths, referrers): escape it when
@@ -45,12 +50,10 @@ import { sha256Hex } from "../../platform/encode";
 export const DAILY_RETENTION_DAYS = 90;
 /** Distinct keys per app, env, day and kind (sources, pages, ...) */
 export const MAX_KEYS_PER_DAY = 100;
-/** Unique visitors counted per app, env and day (a bound on an_visitor rows) */
+/** Unique visitors counted per app, env and day (a bound on an_seen) */
 export const MAX_VISITORS_PER_DAY = 20_000;
 /** Hits buffered before the buffer is written at once */
-export const MAX_HITS_PER_BATCH = 100;
-/** How long hits wait in memory at most (while the DO stays awake) */
-export const FLUSH_MS = 10_000;
+export const MAX_HITS_PER_BATCH = 2_000;
 /** Where keys beyond MAX_KEYS_PER_DAY are counted */
 export const OTHER = "(other)";
 
@@ -337,10 +340,16 @@ const COUNTER_COLS = COUNTERS.map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join
 export const ANALYTICS_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS an_day (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, ${COUNTER_COLS}, PRIMARY KEY (app, env, day));
   CREATE TABLE IF NOT EXISTS an_dim (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app, env, day, kind, key));
+  CREATE TABLE IF NOT EXISTS an_dims (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, m TEXT NOT NULL, PRIMARY KEY (app, env, day));
+  CREATE TABLE IF NOT EXISTS an_seen (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, hashes TEXT NOT NULL, PRIMARY KEY (app, env, day));
+  CREATE VIEW IF NOT EXISTS an_dim_all AS SELECT app, env, day, kind, key, n FROM an_dim
+    UNION ALL SELECT d.app, d.env, d.day, k.key AS kind, e.key AS key, e.value AS n FROM an_dims d, json_each(d.m) k, json_each(k.value) e;
   CREATE TABLE IF NOT EXISTS an_visitor (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (app, env, day, hash));
   CREATE TABLE IF NOT EXISTS an_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
-const ANALYTICS_TABLES = ["an_day", "an_dim", "an_visitor"];
+const ANALYTICS_TABLES = ["an_day", "an_dims", "an_seen", "an_dim", "an_visitor"];
+/** Characters kept of a visitor's hash (64 bits) */
+const SEEN_CHARS = 16;
 
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const dayBefore = (ms: number, days: number) => isoDay(ms - days * 86400000);
@@ -379,10 +388,11 @@ export async function visitorHash(request: Request, companyId: string, pepper: s
  *  sources and the top 3 AI crawlers. */
 export function recentTotals(sql: Sql, app: string, days: number, now = Date.now()) {
   const from = dayBefore(now, days - 1);
+  const top = dimCounts(sql, app, "production", from);
   return {
     ...totals(sql, app, "production", from, isoDay(now)),
-    sources: top(sql, app, "production", "src", from, 5),
-    aiCrawlers: top(sql, app, "production", "ai", from, 3)
+    sources: top("src", 5),
+    aiCrawlers: top("ai", 3)
   };
 }
 
@@ -393,6 +403,8 @@ export function pruneAnalytics(sql: Sql, now = Date.now(), force = false) {
   const oldestDay = dayBefore(now, DAILY_RETENTION_DAYS - 1);
   sql.exec("DELETE FROM an_day WHERE day < ?", oldestDay);
   sql.exec("DELETE FROM an_dim WHERE day < ?", oldestDay);
+  sql.exec("DELETE FROM an_dims WHERE day < ?", oldestDay);
+  sql.exec("DELETE FROM an_seen WHERE day < ?", today);
   sql.exec("DELETE FROM an_visitor WHERE day < ?", today);
   setMeta(sql, "pruned_day", today);
 }
@@ -443,9 +455,9 @@ function sanitize(raw: any, now: number): Hit | null {
 const SEP = "\u0001";
 
 /**
- * Hits counted in memory and written at once (flush): one upsert per
- * counter row and per key with +k, instead of several writes per request.
- * Unique visitors are checked at flush time against an_visitor.
+ * Hits counted in memory and written at once (flush): per app, env and day
+ * a row of counters, one of counts per key and one of visitors. Unique
+ * visitors are checked at flush time against an_seen.
  */
 export class AnalyticsBuffer {
   private counters = new Map<string, Counters>();
@@ -522,15 +534,7 @@ export class AnalyticsBuffer {
       const [app, env, day] = group.split(SEP);
       const hashes = visitors.get(group);
       if (hashes) {
-        let seen = Number((sql.exec("SELECT visitors FROM an_day WHERE app = ? AND env = ? AND day = ?", app, env, day).toArray()[0] as any)?.visitors) || 0;
-        for (const hash of hashes) {
-          if (seen >= MAX_VISITORS_PER_DAY) break;
-          const isNew = sql.exec("INSERT INTO an_visitor (app, env, day, hash) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING 1", app, env, day, hash).toArray().length > 0;
-          if (isNew) {
-            c.visitors++;
-            seen++;
-          }
-        }
+        c.visitors += newVisitors(sql, app, env, day, hashes);
       }
       sql.exec(
         `INSERT INTO an_day (app, env, day, ${COUNTERS.join(", ")}) VALUES (?, ?, ?, ${COUNTERS.map(() => "?").join(", ")})
@@ -542,35 +546,52 @@ export class AnalyticsBuffer {
       );
     }
 
-    const keysIn = new Map<string, number>();
+    const byGroup = new Map<string, [kind: string, key: string, add: number][]>();
     for (const [k, add] of dims) {
       const [app, env, day, kind, ...rest] = k.split(SEP);
-      const key = rest.join(SEP);
-      const found = sql
-        .exec("UPDATE an_dim SET n = n + ? WHERE app = ? AND env = ? AND day = ? AND kind = ? AND key = ? RETURNING n", add, app, env, day, kind, key)
-        .toArray();
-      if (found.length) continue;
-      const g = [app, env, day, kind].join(SEP);
-      let count = keysIn.get(g);
-      if (count === undefined) {
-        count = Number((sql.exec("SELECT COUNT(*) AS c FROM an_dim WHERE app = ? AND env = ? AND day = ? AND kind = ?", app, env, day, kind).toArray()[0] as any).c) || 0;
+      const group = [app, env, day].join(SEP);
+      const list = byGroup.get(group) || [];
+      list.push([kind, rest.join(SEP), add]);
+      byGroup.set(group, list);
+    }
+    for (const [group, list] of byGroup) {
+      const [app, env, day] = group.split(SEP);
+      const row = sql.exec("SELECT m FROM an_dims WHERE app = ? AND env = ? AND day = ?", app, env, day).toArray()[0] as { m: string } | undefined;
+      const m = new Map<string, Map<string, number>>(Object.entries(JSON.parse(row?.m || "{}") as Record<string, Record<string, number>>).map(([kind, keys]) => [kind, new Map(Object.entries(keys))]));
+      for (const [kind, key, add] of list) {
+        let keys = m.get(kind);
+        if (!keys) m.set(kind, (keys = new Map()));
+        const at = keys.has(key) || keys.size < MAX_KEYS_PER_DAY ? key : OTHER;
+        keys.set(at, (keys.get(at) || 0) + add);
       }
-      const full = count >= MAX_KEYS_PER_DAY;
       sql.exec(
-        "INSERT INTO an_dim (app, env, day, kind, key, n) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(app, env, day, kind, key) DO UPDATE SET n = n + excluded.n",
+        "INSERT INTO an_dims (app, env, day, m) VALUES (?, ?, ?, ?) ON CONFLICT(app, env, day) DO UPDATE SET m = excluded.m",
         app,
         env,
         day,
-        kind,
-        full ? OTHER : key,
-        add
+        // Object.fromEntries defines keys (a path may be named __proto__)
+        JSON.stringify(Object.fromEntries([...m].map(([kind, keys]) => [kind, Object.fromEntries(keys)])))
       );
-      if (!full) keysIn.set(g, count + 1);
-      else keysIn.set(g, count);
     }
     return n;
   }
 }
+
+/** How many of these visitors are new today, and remember them. */
+function newVisitors(sql: Sql, app: string, env: string, day: string, hashes: Set<string>): number {
+  const row = sql.exec("SELECT hashes FROM an_seen WHERE app = ? AND env = ? AND day = ?", app, env, day).toArray()[0] as { hashes: string } | undefined;
+  const seen = new Set<string>(row?.hashes.match(/.{16}/g) || []);
+  // The day this replaced an_visitor: its visitors were counted
+  if (!row) for (const r of sql.exec("SELECT hash FROM an_visitor WHERE app = ? AND env = ? AND day = ?", app, env, day).toArray() as { hash: string }[]) seen.add(seenAs(r.hash));
+  const before = seen.size;
+  for (const hash of hashes) {
+    if (seen.size >= MAX_VISITORS_PER_DAY) break;
+    seen.add(seenAs(hash));
+  }
+  if (seen.size > before) sql.exec("INSERT INTO an_seen (app, env, day, hashes) VALUES (?, ?, ?, ?) ON CONFLICT(app, env, day) DO UPDATE SET hashes = excluded.hashes", app, env, day, [...seen].join(""));
+  return seen.size - before;
+}
+const seenAs = (hash: string) => hash.slice(0, SEEN_CHARS).padEnd(SEEN_CHARS, "0");
 
 /** Add hits and write them at once (tests, small batches). */
 export function applyHits(sql: Sql, hits: unknown[], now = Date.now()): number {
@@ -600,7 +621,7 @@ export function sourceCounts(sql: Sql, tags: readonly string[], days: number, no
   try {
     const rows = sql
       .exec(
-        `SELECT kind, key, SUM(n) AS n FROM an_dim WHERE env = 'production' AND kind IN ('src', 'fsrc') AND day >= ? AND key IN (${tags.map(() => "?").join(", ")}) GROUP BY kind, key`,
+        `SELECT kind, key, SUM(n) AS n FROM an_dim_all WHERE env = 'production' AND kind IN ('src', 'fsrc') AND day >= ? AND key IN (${tags.map(() => "?").join(", ")}) GROUP BY kind, key`,
         isoDay(now - (Math.max(1, days) - 1) * 86400000),
         ...tags
       )
@@ -623,7 +644,7 @@ export function trafficDays(sql: Sql, from: string): { day: string; visitors: nu
   const out = new Map<string, { day: string; visitors: number; forms: number }>();
   for (const r of sql.exec(`SELECT day, COALESCE(SUM(visitors), 0) AS visitors, COALESCE(SUM(forms), 0) AS forms FROM an_day WHERE env = 'production' AND day >= ? GROUP BY day`, from).toArray() as any[])
     out.set(String(r.day), { day: String(r.day), visitors: Number(r.visitors) || 0, forms: Number(r.forms) || 0 });
-  for (const r of sql.exec(`SELECT day, SUM(n) AS n FROM an_dim WHERE env = 'production' AND kind = 'api' AND key = 'POST /signup' AND day >= ? GROUP BY day`, from).toArray() as any[]) {
+  for (const r of sql.exec(`SELECT day, SUM(n) AS n FROM an_dim_all WHERE env = 'production' AND kind = 'api' AND key = 'POST /signup' AND day >= ? GROUP BY day`, from).toArray() as any[]) {
     const d = out.get(String(r.day));
     if (d) d.forms += Number(r.n) || 0;
   }
@@ -637,18 +658,17 @@ function totals(sql: Sql, app: string, env: AppEnv, from: string, to: string): C
   return pick(sql.exec(`SELECT ${SUMS} FROM an_day WHERE app = ? AND env = ? AND day >= ? AND day <= ?`, app, env, from, to).toArray()[0]);
 }
 
-function top(sql: Sql, app: string, env: AppEnv, kind: string, from: string, limit: number): { key: string; n: number }[] {
-  return sql
-    .exec(
-      "SELECT key, SUM(n) AS n FROM an_dim WHERE app = ? AND env = ? AND kind = ? AND day >= ? GROUP BY key ORDER BY n DESC, key ASC LIMIT ?",
-      app,
-      env,
-      kind,
-      from,
-      limit
-    )
-    .toArray()
-    .map((r: any) => ({ key: String(r.key), n: Number(r.n) }));
+/** Every kind's keys since `from`, most first. Read once for all kinds: a
+ *  busy day's row is a big one. */
+function dimCounts(sql: Sql, app: string, env: AppEnv, from: string): (kind: string, limit: number) => { key: string; n: number }[] {
+  const kinds = new Map<string, { key: string; n: number }[]>();
+  for (const r of sql.exec("SELECT kind, key, SUM(n) AS n FROM an_dim_all WHERE app = ? AND env = ? AND day >= ? GROUP BY kind, key ORDER BY n DESC, key ASC", app, env, from).toArray() as any[]) {
+    const list = kinds.get(r.kind);
+    const row = { key: String(r.key), n: Number(r.n) };
+    if (list) list.push(row);
+    else kinds.set(r.kind, [row]);
+  }
+  return (kind, limit) => (kinds.get(kind) || []).slice(0, limit);
 }
 
 export interface AnalyticsSummary {
@@ -702,8 +722,9 @@ export function analyticsSummary(sql: Sql, app: string, env: AppEnv, days: numbe
     return { day, ...pick(byDay.get(day)) };
   });
 
+  const top = dimCounts(sql, app, env, from);
   const aiPages = new Map<string, { path: string; n: number }[]>();
-  for (const r of top(sql, app, env, "aipage", from, 200)) {
+  for (const r of top("aipage", 200)) {
     const i = r.key.indexOf(" ");
     const name = i === -1 ? r.key : r.key.slice(0, i);
     const list = aiPages.get(name) || [];
@@ -721,25 +742,25 @@ export function analyticsSummary(sql: Sql, app: string, env: AppEnv, days: numbe
     previous: totals(sql, app, env, prevFrom, prevTo),
     visitorsCapped: series.some((d) => d.visitors >= MAX_VISITORS_PER_DAY),
     series,
-    sources: top(sql, app, env, "src", from, limit),
-    pages: top(sql, app, env, "page", from, limit),
-    countries: top(sql, app, env, "country", from, limit),
-    forms: top(sql, app, env, "form", from, limit),
-    apiCalls: top(sql, app, env, "api", from, limit),
-    ai: top(sql, app, env, "ai", from, 30).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n, pages: aiPages.get(r.key) || [] })),
-    search: top(sql, app, env, "search", from, 10).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n })),
-    bots: top(sql, app, env, "bot", from, limit),
+    sources: top("src", limit),
+    pages: top("page", limit),
+    countries: top("country", limit),
+    forms: top("form", limit),
+    apiCalls: top("api", limit),
+    ai: top("ai", 30).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n, pages: aiPages.get(r.key) || [] })),
+    search: top("search", 10).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n })),
+    bots: top("bot", limit),
     // Days counted before probes were told apart have probes among the
     // errors: left out here
-    errors: top(sql, app, env, "err", from, limit * 3)
+    errors: top("err", limit * 3)
       .map((r) => {
         const m = r.key.match(/^(\d{3}) (.*)$/);
         return m ? { status: Number(m[1]), path: m[2], n: r.n } : { status: null, path: r.key, n: r.n };
       })
       .filter((e) => !probeRequest(e.path, e.status ?? 400))
       .slice(0, limit),
-    exceptions: top(sql, app, env, "exc", from, limit),
-    probes: top(sql, app, env, "probe", from, limit)
+    exceptions: top("exc", limit),
+    probes: top("probe", limit)
   };
 }
 

@@ -398,7 +398,7 @@ await test("masking: account and app values are masked in logs, also when accoun
     await which(c, "shop", "/log");
     await which(c, "blog", "/log");
     c.apps.flushLogs();
-    const logs = c.sql.exec("SELECT app, text FROM app_log").toArray() as { app: string; text: string }[];
+    const logs = c.sql.exec("SELECT app, lines AS text FROM app_log_chunk").toArray() as { app: string; text: string }[];
     const all = logs.map((l) => l.text).join("\n");
     assert.ok(!all.includes(V.account) && !all.includes(V.app), "no value in the logs");
     assert.ok(/key \[secret KEY \(account\)\]/.test(all), "the account's value masked with its level");

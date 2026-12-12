@@ -504,6 +504,30 @@ export interface CloudAnswer {
   status: { cost: number; ourCost: number; cloudCost: number | null; cap: number; reached: boolean };
 }
 
+/** Ids of reports that may come again are kept this long (sendReport's
+ *  tries end well before) */
+const RETRY_KEEP_MS = 60_000;
+
+/** Stored data's amounts are written at most this often (integrate) */
+const STORAGE_WRITE_MS = 3600_000;
+
+/** Amounts not written yet, per month, app and metric, and per day. */
+class Held {
+  readonly months = new Map<string, { month: string; app: string; metric: UsageMetric; v: number }>();
+  readonly days = new Map<string, UsageAmounts>();
+  add(at: number, app: string, metric: UsageMetric, v: number) {
+    const month = monthOf(at);
+    const key = `${month}|${app}|${metric}`;
+    const h = this.months.get(key);
+    if (h) h.v += v;
+    else this.months.set(key, { month, app, metric, v });
+    const day = dayOf(at);
+    const d = this.days.get(day) || {};
+    d[metric] = (d[metric] || 0) + v;
+    this.days.set(day, d);
+  }
+}
+
 /** One company's usage in its DO's SQLite. */
 export class CompanyUsage {
   private ready = false;
@@ -651,6 +675,70 @@ export class CompanyUsage {
     this.addDay(dayOf(now), day);
   }
 
+  /** Amounts of reports that wait in memory (writeHeld writes them
+   *  together, write-pace.ts), and of stored data up to the last look
+   *  (integrate): counted by every read here, as if they were written. */
+  private held = new Held();
+  private accrued = new Map<string, Held>();
+  /** What the held amounts cost (USD, list prices) */
+  heldCost = 0;
+
+  /** As add, but in memory until writeHeld. */
+  hold(app: string, m: UsageAmounts, now = Date.now()) {
+    for (const k of METRIC_NAMES) {
+      const v = Number(m[k]) || 0;
+      if (v > 0) this.held.add(now, app, k, v);
+    }
+    this.heldCost += usageCost(m).total;
+  }
+
+  /** Reports counted in the last RETRY_KEEP_MS (sendReport may send one
+   *  again): id and time, read once per instance */
+  private sent: Map<string, number> | null = null;
+  private sentChanged = false;
+  private sentIds(): Map<string, number> {
+    if (!this.sent) {
+      this.sent = new Map();
+      try {
+        this.sent = new Map(JSON.parse(this.setting("sent_reports") || "[]"));
+      } catch {}
+    }
+    return this.sent;
+  }
+  wasSent(id: unknown): boolean {
+    return typeof id === "string" && this.sentIds().has(id);
+  }
+  /** Remember it: in the same synchronous step as its amounts (hold), and
+   *  written with them, so a restart forgets both or neither. */
+  noteSent(id: unknown, now = Date.now()) {
+    if (typeof id !== "string" || !id || id.length > 100) return;
+    const sent = this.sentIds();
+    for (const [k, at] of sent) {
+      if (now - at < RETRY_KEEP_MS) break;
+      sent.delete(k);
+    }
+    sent.set(id, now);
+    this.sentChanged = true;
+  }
+
+  /** Write what hold kept: a row per app and metric, the day's, and the
+   *  ids of their reports. */
+  writeHeld() {
+    const held = this.held;
+    const ids = this.sentChanged;
+    if (!held.months.size && !ids) return;
+    this.dropHeld();
+    this.ensure();
+    if (ids) this.setSetting("sent_reports", JSON.stringify([...this.sentIds()]));
+    for (const h of held.months.values()) this.addMonth(h.month, h.app, h.metric, h.v);
+    for (const [day, m] of held.days) this.addDay(day, m);
+  }
+  dropHeld() {
+    this.held = new Held();
+    this.heldCost = 0;
+    this.sentChanged = false;
+  }
+
   private addMonth(month: string, app: string, metric: UsageMetric, v: number) {
     this.sql.exec(
       "INSERT INTO usage_month (month, app, metric, amount) VALUES (?, ?, ?, ?) ON CONFLICT(month, app, metric) DO UPDATE SET amount = amount + excluded.amount",
@@ -664,13 +752,20 @@ export class CompanyUsage {
   /** Amounts into the company's day (usage_day: the day's metrics as JSON). */
   private addDay(day: string, m: UsageAmounts) {
     if (!Object.keys(m).length) return;
-    const have = this.dayRow(day);
+    const have = this.storedDay(day);
     for (const [k, v] of Object.entries(m)) have[k as UsageMetric] = (have[k as UsageMetric] || 0) + Number(v);
     this.sql.exec("INSERT INTO usage_day (day, m) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET m = excluded.m", day, JSON.stringify(have));
     this.noteDaySince(day);
   }
 
+  /** A day's amounts, with what isn't written yet. */
   private dayRow(day: string): UsageAmounts {
+    const out = this.storedDay(day);
+    for (const h of [this.held, ...this.accrued.values()]) for (const [k, v] of Object.entries(h.days.get(day) || {})) out[k as UsageMetric] = (out[k as UsageMetric] || 0) + Number(v);
+    return out;
+  }
+
+  private storedDay(day: string): UsageAmounts {
     const row = [...this.sql.exec("SELECT m FROM usage_day WHERE day = ?", day)][0] as { m: string } | undefined;
     if (!row) return {};
     try {
@@ -862,7 +957,10 @@ export class CompanyUsage {
   }
 
   /** Storage up to now: each size times the time it was held, split at
-   *  day starts (byte-ms per month and day). */
+   *  day starts (byte-ms per month and day). Looked at every second while
+   *  apps are visited, so only written when the size changes (noteStorage)
+   *  or after STORAGE_WRITE_MS: until then in memory, worked out again from
+   *  the row's time at every look, so a restart loses nothing. */
   integrate(now = Date.now(), kind?: string, app?: string) {
     this.ensure();
     const rows = (kind ? [...this.sql.exec("SELECT * FROM usage_storage WHERE kind = ? AND app = ?", kind, app)] : [...this.sql.exec("SELECT * FROM usage_storage")]) as {
@@ -873,25 +971,41 @@ export class CompanyUsage {
     }[];
     for (const r of rows) {
       let from = Number(r.at);
+      const key = `${r.kind}|${r.app}`;
+      this.accrued.delete(key);
       if (!(now > from)) continue;
+      const write = !!kind || now - from >= STORAGE_WRITE_MS;
+      const waits = new Held();
       const metric: UsageMetric = r.kind === "r2" ? "r2_byte_ms" : "storage_byte_ms";
       while (from < now) {
         const until = Math.min(now, nextDayStart(from));
         const v = Number(r.bytes) * (until - from);
-        if (v > 0) {
+        if (v > 0 && !write) waits.add(from, r.app, metric, v);
+        else if (v > 0) {
           this.addMonth(monthOf(from), r.app, metric, v);
           this.addDay(dayOf(from), { [metric]: v });
         }
         from = until;
       }
-      this.sql.exec("UPDATE usage_storage SET at = ? WHERE kind = ? AND app = ?", now, r.kind, r.app);
+      if (write) this.sql.exec("UPDATE usage_storage SET at = ? WHERE kind = ? AND app = ?", now, r.kind, r.app);
+      else if (waits.months.size) this.accrued.set(key, waits);
     }
   }
 
   /** Every amount of a month. */
   rows(month: string): { app: string; metric: UsageMetric; amount: number }[] {
     this.ensure();
-    return ([...this.sql.exec("SELECT app, metric, amount FROM usage_month WHERE month = ?", month)] as any[]).filter((r) => r.metric in USAGE_METRICS);
+    const rows = ([...this.sql.exec("SELECT app, metric, amount FROM usage_month WHERE month = ?", month)] as any[]).filter((r) => r.metric in USAGE_METRICS);
+    // With what isn't written yet
+    for (const held of [this.held, ...this.accrued.values()]) {
+      for (const h of held.months.values()) {
+        if (h.month !== month) continue;
+        const row = rows.find((r) => r.app === h.app && r.metric === h.metric);
+        if (row) row.amount += h.v;
+        else rows.push({ app: h.app, metric: h.metric, amount: h.v });
+      }
+    }
+    return rows;
   }
 
   /** The budget the owner set (USD), or null. */
@@ -1081,14 +1195,13 @@ export interface UsageSink {
     hits: never[];
     usage: { app: string; env: "production"; m: Record<string, number> }[];
     files?: number;
-    id: string;
+    retryId?: string;
   }): Promise<{ budget?: string } | unknown>;
 }
 
 /** Metrics counted in a worker isolate (the fetch gateway, env.FILES),
- *  sent to each company's DO as a report (with an id) after flushMs, or at
- *  flushAt items: the budget hears of them within seconds. A failed send
- *  is dropped, never sent twice. */
+ *  sent to each company's DO as a report after flushMs, or at flushAt
+ *  items: the budget hears of them within seconds. */
 export class UsageBuffer {
   private amounts = new Map<string, Map<string, Record<string, number>>>();
   /** Changes of the size of a company's files (bytes, + or -) since the
@@ -1097,7 +1210,7 @@ export class UsageBuffer {
   private files = new Map<string, number>();
   private items = 0;
   private timer: Promise<void> | null = null;
-  constructor(private o: { flushMs?: number; flushAt?: number } = {}) {}
+  constructor(private o: { flushMs?: number; flushAt?: number; retryMs?: readonly number[] } = {}) {}
 
   add(sink: (companyId: string) => UsageSink | null, companyId: string, app: string, metric: UsageMetric, n: number, waitUntil?: (p: Promise<unknown>) => void) {
     if (!companyId || !(n > 0)) return;
@@ -1141,23 +1254,41 @@ export class UsageBuffer {
     await Promise.all(
       all.map(async ([companyId, byApp]) => {
         try {
-          const to = sink(companyId);
-          if (!to) return;
+          if (!sink(companyId)) return;
           const delta = files.get(companyId);
-          await to.appEdgeReport({
+          const report = {
             requests: 0,
             logs: [],
             errors: [],
             hits: [],
-            usage: [...byApp.entries()].map(([app, m]) => ({ app, env: "production", m })),
-            ...(delta ? { files: delta } : {}),
-            id: crypto.randomUUID()
-          });
+            usage: [...byApp.entries()].map(([app, m]) => ({ app, env: "production" as const, m })),
+            ...(delta ? { files: delta } : {})
+          };
+          await sendReport(() => sink(companyId)!, report, this.o.retryMs);
         } catch (e) {
           console.error("usage: report lost", companyId, String(e).slice(0, 200));
         }
       })
     );
+  }
+}
+
+/** Waits before another try of a report that failed */
+export const RETRY_MS: readonly number[] = [1_000, 5_000];
+
+/** A report to the company DO: tried again when it failed (the object
+ *  restarts or is overloaded), with an id, so one that did arrive isn't
+ *  counted twice (CompanyUsage.wasSent); `to` gives a new stub each time
+ *  (one that threw may stay broken). Throws after the last try. */
+export async function sendReport<R extends object, A>(to: () => { appEdgeReport(report: R & { retryId?: string }): Promise<A> }, report: R, waits: readonly number[] = RETRY_MS): Promise<A> {
+  const r = { ...report, retryId: crypto.randomUUID() };
+  for (let i = 0; ; i++) {
+    try {
+      return await to().appEdgeReport(r);
+    } catch (e) {
+      if (i >= waits.length) throw e;
+      await new Promise((done) => setTimeout(done, waits[i]));
+    }
   }
 }
 

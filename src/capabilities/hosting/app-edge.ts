@@ -66,8 +66,9 @@
 // - the daily request limit lags: every isolate serves until the DO has its
 //   counts and the next record check sees the limit (a few seconds), so a
 //   busy company can pass its limit by what its isolates served meanwhile;
-// - an isolate that is evicted, or a report that fails, loses those
-//   seconds of counts, lines and hits (the DO's own buffers already could);
+// - an isolate that is evicted, or a report that fails three times, loses
+//   those seconds of counts, lines and hits; so does a busy company's DO
+//   that restarts, up to half a minute of them (write-pace.ts);
 // - logs and lastError show up a few seconds after the request.
 //
 // Metering (usage.ts) rides in the same batches: every visit served (one
@@ -124,7 +125,7 @@ import { onTrialSitesDomain } from "../../platform/hosts";
 import { forwardedCountry } from "../domains/edge-forward";
 import { hostStub, withSpec } from "./app-host";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
-import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "../../platform/usage";
+import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
 import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
 import { handleStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
@@ -141,6 +142,8 @@ export interface EdgeControl {
 }
 
 export const EDGE_LIMITS = {
+  /** A report that failed is sent again after these waits */
+  retryMs: RETRY_MS as readonly number[],
   /** A record is used this long without asking the DO ... */
   freshMs: 2_000,
   /** ... then while the DO is asked in the background, up to this age ... */
@@ -855,7 +858,7 @@ export class AppEdge {
     }
   }
 
-  /** Send one company's batch (RPC edgeReport). A failed send loses it. */
+  /** Send one company's batch (RPC edgeReport; sendReport tries again). */
   async flush(env: Env, companyId: string): Promise<void> {
     const b = this.batches.get(companyId);
     if (!b) return;
@@ -867,12 +870,11 @@ export class AppEdge {
       logs: [...b.logs.values()].filter((g) => g.lines.length),
       errors: b.errors,
       hits: b.hits,
-      usage: [...b.usage.values()],
-      id: crypto.randomUUID()
+      usage: [...b.usage.values()]
     };
     if (!report.requests && !report.logs.length && !report.errors.length && !report.hits.length && !report.usage!.length) return;
     try {
-      const r = await this.control(env, companyId).appEdgeReport(report);
+      const r = await sendReport(() => this.control(env, companyId), report, this.limits.retryMs);
       // The limit and the budget as the DO counts them now, for this
       // isolate's records of the company at once (their stamps then differ
       // from the DO's, so the next check brings the whole record)

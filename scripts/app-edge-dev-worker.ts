@@ -275,7 +275,7 @@ export class EdgeDevDO extends DurableObject<Env> {
     }
     if (url.pathname === "/reports") {
       this.apps.flushLogs();
-      const logs = [...this.ctx.storage.sql.exec("SELECT app, env, level, text FROM app_log ORDER BY id")];
+      const logs = [...this.ctx.storage.sql.exec("SELECT app, env, lines FROM app_log_chunk ORDER BY id")];
       return Response.json({ reports: this.reports.length, requests: this.reports.reduce((s, r) => s + r.requests, 0), hits: this.reports.reduce((s, r) => s + r.hits.length, 0), logs });
     }
     return new Response("not found", { status: 404 });

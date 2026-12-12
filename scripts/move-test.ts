@@ -945,6 +945,7 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
       return { tick: "ok", done: Promise.resolve() };
     },
     flushLogs: () => {},
+    writeHeld: () => {},
     sweepRetiredFacets: () => {},
     mirrorUsageNow: async () => {},
     stopObjects: async () => {},

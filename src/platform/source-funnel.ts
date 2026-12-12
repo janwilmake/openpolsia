@@ -68,7 +68,8 @@ export function companyFunnelFacts(sql: Sql): CompanyFacts {
     live: any("SELECT 1 FROM app_version WHERE env = 'production' LIMIT 1"),
     signup:
       any("SELECT 1 FROM an_day WHERE env = 'production' AND forms > 0 LIMIT 1") ||
-      any("SELECT 1 FROM an_dim WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1"),
+      any("SELECT 1 FROM an_dim WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1") ||
+      any("SELECT 1 FROM an_dim_all WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1"),
     ...(liveAt ? { liveAt } : {})
   };
 }

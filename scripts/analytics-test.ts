@@ -4,6 +4,7 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import {
+  MAX_HITS_PER_BATCH,
   classifyAgent,
   hitFrom,
   referrerHost,
@@ -182,8 +183,8 @@ test("errors: per path for people; bots' errors only as a count", () => {
   assert.deepEqual(s.errors.map((e) => `${e.status} ${e.path}`).sort(), ["404 /missing", "500 /api"]);
   assert.deepEqual(s.exceptions, [{ key: "/api", n: 1 }]);
   // No per-path rows for bots (only AI crawlers' pages)
-  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_dim WHERE key = '/x'").c, 0);
-  assert.equal(one(sql, "SELECT n FROM an_dim WHERE kind = 'aipage'").n, 1);
+  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_dim_all WHERE key = '/x'").c, 0);
+  assert.equal(one(sql, "SELECT n FROM an_dim_all WHERE kind = 'aipage'").n, 1);
 });
 
 test("scanner probes: never visitors, views, bot requests or errors visitors got", () => {
@@ -348,27 +349,48 @@ test("bounded: at most MAX_KEYS_PER_DAY keys per kind, the rest under (other)", 
   ensureAnalytics(sql);
   const hits = Array.from({ length: MAX_KEYS_PER_DAY + 30 }, (_, i) => ({ ...SITE, path: `/p${i}`, status: 404, agent: "human" }));
   for (let i = 0; i < hits.length; i += 50) applyHits(sql, hits.slice(i, i + 50), NOW);
-  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_dim WHERE kind = 'err'").c, MAX_KEYS_PER_DAY + 1);
-  assert.equal(one(sql, "SELECT n FROM an_dim WHERE kind = 'err' AND key = ?", OTHER).n, 30);
+  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_dim_all WHERE kind = 'err'").c, MAX_KEYS_PER_DAY + 1);
+  assert.equal(one(sql, "SELECT n FROM an_dim_all WHERE kind = 'err' AND key = ?", OTHER).n, 30);
   // Within one flush too
   const { sql: sql2 } = db();
   ensureAnalytics(sql2);
   applyHits(sql2, hits.slice(0, 100), NOW);
   applyHits(sql2, hits.slice(100), NOW);
-  assert.equal(one(sql2, "SELECT COUNT(*) AS c FROM an_dim WHERE kind = 'err'").c, MAX_KEYS_PER_DAY + 1);
+  assert.equal(one(sql2, "SELECT COUNT(*) AS c FROM an_dim_all WHERE kind = 'err'").c, MAX_KEYS_PER_DAY + 1);
   // Batches are capped too
-  assert.equal(applyHits(sql, Array.from({ length: 500 }, () => hits[0]), NOW), 100);
+  assert.equal(applyHits(sql, Array.from({ length: MAX_HITS_PER_BATCH + 100 }, () => hits[0]), NOW), MAX_HITS_PER_BATCH);
+});
+
+test("rows from before an_dims and an_seen (one per key and per visitor): added up with the new ones, a visitor of that day isn't counted again; any path is a key", () => {
+  const { sql } = db();
+  ensureAnalytics(sql);
+  const hash = "ab".repeat(16);
+  sql.exec("INSERT INTO an_day (app, env, day, views, visitors) VALUES ('site', 'production', '2026-11-30', 5, 1)");
+  sql.exec("INSERT INTO an_dim (app, env, day, kind, key, n) VALUES ('site', 'production', '2026-11-30', 'page', '/', 5), ('site', 'production', '2026-11-29', 'page', '/old', 9), ('site', 'production', '2026-11-30', 'src', 'x', 2)");
+  sql.exec("INSERT INTO an_visitor (app, env, day, hash) VALUES ('site', 'production', '2026-11-30', ?)", hash);
+  const view = (path: string, visitor: string) => ({ ...SITE, path, status: 200, agent: "human", view: true, visitor, source: "x" });
+  applyHits(sql, [view("/", hash), view("__proto__", "cd".repeat(16)), view("constructor", hash)], NOW);
+  applyHits(sql, [view("__proto__", "cd".repeat(16))], NOW);
+  const s = analyticsSummary(sql, "site", "production", 7, NOW);
+  assert.equal(s.totals.visitors, 2);
+  assert.equal(s.totals.views, 9);
+  assert.deepEqual(s.pages, [{ key: "/old", n: 9 }, { key: "/", n: 6 }, { key: "__proto__", n: 2 }, { key: "constructor", n: 1 }]);
+  assert.deepEqual(s.sources, [{ key: "x", n: 6 }]);
+  clearAnalytics(sql, "site");
+  assert.deepEqual(analyticsSummary(sql, "site", "production", 7, NOW).pages, []);
 });
 
 test("visitors: capped per day, shown as N+", () => {
   const { sql } = db();
   ensureAnalytics(sql);
   sql.exec("INSERT INTO an_day (app, env, day, views, visitors) VALUES ('site', 'production', '2026-11-30', ?, ?)", MAX_VISITORS_PER_DAY, MAX_VISITORS_PER_DAY);
+  const full = Array.from({ length: MAX_VISITORS_PER_DAY }, (_, i) => String(i).padStart(16, "0")).join("");
+  sql.exec("INSERT INTO an_seen (app, env, day, hashes) VALUES ('site', 'production', '2026-11-30', ?)", full);
   applyHits(sql, [{ ...SITE, path: "/", status: 200, agent: "human", view: true, visitor: "ffff" }], NOW);
   const s = analyticsSummary(sql, "site", "production", 7, NOW);
   assert.equal(s.totals.visitors, MAX_VISITORS_PER_DAY);
   assert.equal(s.visitorsCapped, true);
-  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_visitor").c, 0, "no hash stored past the cap");
+  assert.equal(one(sql, "SELECT hashes FROM an_seen").hashes === full, true, "no hash stored past the cap");
 });
 
 test("retention: 90 days, today's visitor hashes, no hourly table", () => {
@@ -383,7 +405,7 @@ test("retention: 90 days, today's visitor hashes, no hourly table", () => {
   pruneAnalytics(sql, NOW, true);
   const days = sql.exec("SELECT day FROM an_day ORDER BY day").toArray().map((r: any) => r.day);
   assert.deepEqual(days, ["2026-09-02", "2026-11-28", "2026-11-29", "2026-11-30"]);
-  assert.deepEqual(sql.exec("SELECT DISTINCT day FROM an_visitor").toArray().map((r: any) => r.day), ["2026-11-30"]);
+  assert.deepEqual(sql.exec("SELECT DISTINCT day FROM an_seen").toArray().map((r: any) => r.day), ["2026-11-30"]);
   assert.equal(one(sql, "SELECT COUNT(*) AS c FROM sqlite_master WHERE name = 'an_hour'").c, 0);
   // The daily guard: a second prune the same day does nothing
   sql.exec("INSERT INTO an_day (app, env, day) VALUES ('site', 'production', '2020-01-01')");

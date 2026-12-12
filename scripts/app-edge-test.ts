@@ -598,7 +598,7 @@ await test("logs, request lines and errors: kept off the hot path, sent in one b
     const r = await t.c.apps.edgeReport({ requests: 0, logs: [{ app: "../x", env: "production", lines: [{ at: 1, level: "log", text: "x" }] }, { app: "api", env: "staging" as any, lines: [] }], errors: [{ app: "nope", env: "production", message: "x" }], hits: [] });
     assert.equal(r.overLimit, false);
     t.c.apps.flushLogs();
-    assert.equal(t.c.sql.exec("SELECT COUNT(*) AS n FROM app_log WHERE app NOT IN ('api')")[0].n, 0);
+    assert.equal(t.c.sql.exec("SELECT COUNT(*) AS n FROM app_log_chunk WHERE app NOT IN ('api')")[0].n, 0);
   } finally {
     t.cleanup();
   }
@@ -666,7 +666,7 @@ await test("a class App answers a visitor and both previews (a request by RPC ne
     for (const [k, v] of Object.entries(seen)) assert.equal(v, "200 notes /a", k + ": " + v);
     await t.settle();
     await t.c.hosts.settle();
-    const errors = [...t.c.sql.exec("SELECT text FROM app_log WHERE app = 'notes' AND text LIKE '%DataCloneError%'")];
+    const errors = [...t.c.sql.exec("SELECT lines FROM app_log_chunk WHERE app = 'notes' AND lines LIKE '%DataCloneError%'")];
     assert.equal(errors.length, 0, JSON.stringify(errors));
   } finally {
     t.cleanup();
@@ -1207,16 +1207,14 @@ await test("two companies with the same app name and code: separate sandboxes, s
   }
 });
 
-await test("a failed report is lost once, never sent twice: the next batch holds only what came after", async () => {
-  let failNext = true;
+await test("a report whose last try failed is lost: the next batch holds only what came after", async () => {
+  let fails = 3;
   const t = setup({
+    limits: { retryMs: [1, 1] },
     control: (inner) => ({
       ...inner,
       appEdgeReport: async (r) => {
-        if (failNext) {
-          failNext = false;
-          throw new Error("DO overloaded");
-        }
+        if (fails-- > 0) throw new Error("DO overloaded");
         return inner.appEdgeReport(r);
       }
     })
@@ -1297,7 +1295,7 @@ await test("metering: every visit and its CPU (a worker's run by its wall time, 
     assert.ok(reports.length >= 1, "sent in a batch");
     const byApp: Record<string, Record<string, number>> = {};
     for (const report of reports) {
-      assert.match(String(report.id), /^[0-9a-f-]{36}$/);
+      assert.match(String(report.retryId), /^[0-9a-f-]{36}$/);
       for (const u of report.usage || []) {
         const m = (byApp[u.app] ||= {});
         for (const [k, v] of Object.entries(u.m)) m[k] = (m[k] || 0) + v;
@@ -1318,6 +1316,35 @@ await test("metering: every visit and its CPU (a worker's run by its wall time, 
     assert.equal(s.cap, USAGE_CAPS.paid);
   } finally {
     t.cleanup();
+  }
+});
+
+await test("a report that failed goes again with its id: one that did arrive, its answer lost, isn't counted twice; a lost one isn't lost", async () => {
+  for (const arrived of [true, false]) {
+    const ids: string[] = [];
+    const t = setup({
+      limits: { retryMs: [1, 1] },
+      control: (inner) => ({
+        ...inner,
+        appEdgeReport: async (r: any) => {
+          ids.push(r.retryId);
+          if (ids.length > 1) return inner.appEdgeReport(r);
+          if (arrived) await inner.appEdgeReport(r);
+          throw new Error("Durable Object is overloaded. Too many requests queued.");
+        }
+      })
+    });
+    try {
+      await t.deploy("api", { "index.js": WORKER_APP });
+      ids.length = 0;
+      for (let i = 0; i < 3; i++) await t.visit("api", "/x");
+      await t.settle();
+      assert.ok(ids.length >= 2 && ids[0] === ids[1], JSON.stringify(ids));
+      assert.equal(usageOf(t, "api").requests, 3, `arrived: ${arrived}`);
+      assert.equal(t.hits.length, 3);
+    } finally {
+      t.cleanup();
+    }
   }
 });
 

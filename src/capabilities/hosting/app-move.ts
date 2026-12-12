@@ -67,7 +67,8 @@ function hashText(t: string): string {
 
 /** The app's tables that move with it (company DO), with the column that
  *  names the app; their rows are copied as they are (document: by folder). */
-const ROW_TABLES = ["app_version", "app_file", "document", "static_signup", "an_day", "an_dim"] as const;
+const ROW_TABLES = ["app_version", "app_file", "document", "static_signup", "an_day", "an_dim", "an_dims"] as const;
+const isAnalytics = (t: RowTable) => t === "an_day" || t === "an_dim" || t === "an_dims";
 type RowTable = (typeof ROW_TABLES)[number];
 
 interface MoveAppRow {
@@ -605,7 +606,7 @@ export class MoveIn {
       return err("A page of the move couldn't be read.");
     }
     if (late && page.rows.some((g) => g.table !== "static_signup")) return err("Only sign-ups come late.");
-    if (page.rows.some((g) => g.table === "an_day" || g.table === "an_dim")) {
+    if (page.rows.some((g) => isAnalytics(g.table))) {
       try {
         ensureAnalytics(this.p.sql);
       } catch {}
@@ -619,7 +620,7 @@ export class MoveIn {
       const have = new Set<string>(this.p.sql.exec(`SELECT * FROM ${g.table} LIMIT 0`).columnNames || []);
       for (const r of g.rows) {
         const row: Record<string, unknown> = { ...r };
-        if (g.table === "app_version" || g.table === "static_signup" || g.table === "an_day" || g.table === "an_dim") row.app = name;
+        if (g.table === "app_version" || g.table === "static_signup" || isAnalytics(g.table)) row.app = name;
         if (g.table === "static_signup") delete row.id;
         if (g.table === "document") {
           if (typeof row.title !== "string" || !row.title.startsWith(prefix)) continue;
@@ -628,7 +629,7 @@ export class MoveIn {
         }
         const cols = Object.keys(row).filter((c) => have.has(c));
         this.p.sql.exec(
-          `INSERT ${g.table === "an_day" || g.table === "an_dim" || g.table === "static_signup" ? "OR IGNORE " : ""}INTO ${g.table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+          `INSERT ${isAnalytics(g.table) || g.table === "static_signup" ? "OR IGNORE " : ""}INTO ${g.table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
           ...cols.map((c) => (row[c] ?? null) as any)
         );
       }
@@ -706,6 +707,7 @@ export class MoveIn {
       try {
         this.p.sql.exec("DELETE FROM an_day WHERE app = ?", name);
         this.p.sql.exec("DELETE FROM an_dim WHERE app = ?", name);
+        this.p.sql.exec("DELETE FROM an_dims WHERE app = ?", name);
       } catch {}
     }
     for (const id of o.documents || []) this.p.sql.exec("DELETE FROM document WHERE id = ?", id);

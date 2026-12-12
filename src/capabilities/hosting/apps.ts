@@ -118,6 +118,7 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { reserveDailyLimit } from "../../platform/caps";
+import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { selfFetch } from "../../platform/self-fetch";
 import {
   CompanyUsage,
@@ -395,6 +396,9 @@ const RECONCILED_CHECK_MS = 10 * 60_000;
 const RECONCILED_RETRY_MS = 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
+/** Usage that waits to be written (writeHeld) is written once it costs this
+ *  much: what a restart can lose of a busy company's */
+const HELD_USD = 0.01;
 /** What D1 says about the owner's account (paid, the included amount, the
  *  allowance): read again after this, or this long after a read failed. */
 const ACCOUNT_CHECK_MS = 5 * 60_000;
@@ -1824,7 +1828,11 @@ export class CompanyApps {
   private scriptBusy = new Map<string, string>();
   /** App log lines waiting to be written (see app-logs.ts) */
   private logBuffer = new AppLogBuffer();
-  private logTimer: ReturnType<typeof setTimeout> | null = null;
+  /** What visits brought and isn't written yet (write-pace.ts): the lines
+   *  in logBuffer, this many visits for the daily limit, and usage.hold's */
+  private pace = new WritePace();
+  private heldRequests = 0;
+  private heldTimer: ReturnType<typeof setTimeout> | null = null;
   /** When a cron's failure was last made the app's error (app:env:name) */
   private cronErrorAt = new Map<string, number>();
   /** Cron runs handed to their runners, by run id: resolved with the
@@ -2750,8 +2758,9 @@ export class CompanyApps {
   }
 
   /** Keep log lines of one app environment (masked), and hand them to
-   *  `capture` too. Written in batches (flushLogs). Never throws. */
-  private async recordLogs(app: string, env: AppEnv, lines: CapturedLog[], capture?: CapturedLog[]) {
+   *  `capture` too. Written now, or with the rest (writeHeld; `later`: the
+   *  caller does that). Never throws. */
+  private async recordLogs(app: string, env: AppEnv, lines: CapturedLog[], capture?: CapturedLog[], later = false) {
     if (!lines.length) return;
     try {
       const mask = await this.logMask();
@@ -2760,18 +2769,45 @@ export class CompanyApps {
         this.logBuffer.add(line);
         capture?.push({ at: line.at, level: line.level, text: line.text, status: line.status });
       }
-      if (this.logBuffer.size >= APP_LOG_LIMITS.flushLines) this.flushLogs();
-      else if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLogs(), APP_LOG_LIMITS.flushMs);
+      if (!later) this.writeSoon(this.pace.wait());
     } catch (e) {
       console.error("apps: log lines not kept", String(e).slice(0, 200));
     }
   }
 
-  /** Write the buffered log lines (timer, full buffer, alarm, before
-   *  reading). Never throws: a failed write loses those lines. */
+  /** What waits is written now, or (`wait`, WritePace) within WINDOW_MS:
+   *  sooner with many lines, or once it is worth HELD_USD. */
+  private writeSoon(wait: boolean) {
+    if (!wait || this.logBuffer.size >= APP_LOG_LIMITS.flushLines || this.usage.heldCost >= HELD_USD) this.writeHeld();
+    else if (!this.heldTimer) this.heldTimer = setTimeout(() => this.writeHeld(), WINDOW_MS);
+  }
+
+  /** Write all that waits (its timer, the alarm). Never throws: a failed
+   *  write loses what it was about (never counted twice). */
+  writeHeld() {
+    if (this.heldTimer) clearTimeout(this.heldTimer);
+    this.heldTimer = null;
+    this.flushLogs();
+    try {
+      this.writeRequests();
+      this.usage.writeHeld();
+    } catch (e) {
+      console.error("apps: usage not written", String(e).slice(0, 200));
+    }
+  }
+  private writeRequests() {
+    const k = this.heldRequests;
+    this.heldRequests = 0;
+    if (k) addDailyCount(this.sql, "app_request", k);
+  }
+  /** Today's visits (the daily limit), with the ones not written yet. */
+  private requestsToday(): number {
+    return dailyCount(this.sql, "app_request") + this.heldRequests;
+  }
+
+  /** Write the buffered log lines (writeHeld, before reading). Never
+   *  throws: a failed write loses those lines. */
   flushLogs() {
-    if (this.logTimer) clearTimeout(this.logTimer);
-    this.logTimer = null;
     try {
       this.logBuffer.flush(this.sql, Date.now(), (app) => !!this.app(app));
     } catch (e) {
@@ -4147,7 +4183,6 @@ export class CompanyApps {
     // Its logs go too (buffered lines first, so none are written afterwards)
     this.flushLogs();
     clearAppLogs(this.sql, name);
-    this.logBuffer.reset();
   }
 
   /** The facet key for a new app: its own name (stored as NULL), unless an
@@ -4234,10 +4269,12 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_file");
     this.sql.exec("DELETE FROM app_version");
     this.sql.exec("DELETE FROM app");
-    // Lines still in memory are dropped, not written
-    if (this.logTimer) clearTimeout(this.logTimer);
-    this.logTimer = null;
+    // What still waits in memory is dropped, not written
+    if (this.heldTimer) clearTimeout(this.heldTimer);
+    this.heldTimer = null;
     this.logBuffer = new AppLogBuffer();
+    this.heldRequests = 0;
+    this.usage.dropHeld();
     clearAppLogs(this.sql);
     this.sql.exec("DELETE FROM app_script_run");
     this.sql.exec("DELETE FROM app_cron");
@@ -4672,7 +4709,7 @@ export class CompanyApps {
     const companyId = await this.o.companyId();
     let used = 0;
     try {
-      used = dailyCount(this.sql, "app_request");
+      used = this.requestsToday();
     } catch {
       // No counts table (it comes with the company DO): nothing counted
     }
@@ -5161,10 +5198,14 @@ export class CompanyApps {
   async edgeReport(r: EdgeReport): Promise<ReportAnswer> {
     const tier = await this.tier();
     // A report sent again (its sender didn't hear back) is counted once
-    if (this.usage.isSeen(r?.id)) {
+    if (this.usage.isSeen(r?.id) || this.usage.wasSent(r?.retryId)) {
       const st = await this.usageStatus();
-      return { overLimit: dailyCount(this.sql, "app_request") >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
+      return { overLimit: this.requestsToday() >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
     }
+    const wait = this.pace.wait();
+    // With an id (AppHosts) it comes again until its sender heard of it:
+    // counted as before, written now, so what was answered is never lost
+    const hold = wait && !r?.id;
     const metered = Array.isArray(r?.usage) ? r.usage.slice(0, 200) : [];
     let extra = 0;
     for (const u of metered) {
@@ -5173,17 +5214,23 @@ export class CompanyApps {
       // Dated by when it happened (an AppHost may hold a little a moment)
       const now = Date.now();
       const at = Number(u?.at);
-      this.usage.add(app, m, Number.isFinite(at) && at < now && at > now - 3600_000 ? at : now);
+      const when = Number.isFinite(at) && at < now && at > now - 3600_000 ? at : now;
+      if (r.id) this.usage.add(app, m, when);
+      else this.usage.hold(app, m, when);
       extra += usageCost(m).total;
     }
     // The files grew or shrank (files.ts, through usageBuffer.addFiles)
     const filesDelta = Number(r?.files);
     if (Number.isFinite(filesDelta) && filesDelta !== 0) this.noteFilesDelta(Math.max(-1e15, Math.min(1e15, filesDelta)));
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
-    const n = k ? addDailyCount(this.sql, "app_request", k) : dailyCount(this.sql, "app_request");
+    this.heldRequests += k;
+    if (!hold) this.writeRequests();
+    const n = this.requestsToday();
     // Its id is kept in the same synchronous step as its counts (written
     // together): a resend after this is dropped, one before this counts
     this.usage.markSeen(r?.id);
+    this.usage.noteSent(r?.retryId);
+    if (!hold) this.usage.writeHeld();
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
     for (const g of (Array.isArray(r?.logs) ? r.logs : []).slice(0, 100)) {
       const env = envOf(g?.env);
@@ -5194,8 +5241,9 @@ export class CompanyApps {
         const status = Number(l.status);
         lines.push({ at: Number(l.at) || Date.now(), level: l.level, text: capLine(l.text), status: Number.isInteger(status) ? status : null });
       }
-      await this.recordLogs(g.app, env, lines);
+      await this.recordLogs(g.app, env, lines, undefined, true);
     }
+    this.writeSoon(wait);
     for (const e of (Array.isArray(r?.errors) ? r.errors : []).slice(-5)) {
       const env = envOf(e?.env);
       if (!env || typeof e.app !== "string" || !this.app(e.app)) continue;
@@ -5243,6 +5291,7 @@ export class CompanyApps {
     const gate = visitGate(rec, { url: new URL(rawUrl), method: request.method, via, token: request.headers.get("x-app-preview-token") });
     if ("response" in gate) return gate.response;
     const daily = APP_DAILY_REQUESTS[rec.tier];
+    this.writeRequests();
     if (gate.counted && Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily)) return tooManyVisits();
     const appRequest = visitorRequest(request, rawUrl);
     const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
