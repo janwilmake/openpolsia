@@ -32,6 +32,7 @@ const CSS = `
 .dek{font-size:clamp(18px,2vw,21px);line-height:1.5;color:var(--muted);margin-top:16px;text-wrap:pretty}
 .byline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-top:20px;font-size:14.5px;color:var(--muted)}
 .byline b{color:var(--ink);font-weight:600}
+.byline a{color:var(--ink);text-decoration-thickness:1px;text-underline-offset:3px}
 .byline .dot{opacity:.5}
 .post-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,44rem) minmax(0,1fr);column-gap:40px;margin-top:34px}
 .post-grid .toc{grid-column:1;justify-self:end;width:200px}
@@ -125,6 +126,10 @@ function renderOf(p: Post): Rendered {
   return r;
 }
 
+/** The author's own page (front matter author_url, optional): https only */
+const authorUrl = (p: Post) => (/^https:\/\/[^\s"<>]+$/.test(p.meta.author_url || "") ? p.meta.author_url : "");
+const byAuthor = (p: Post) => (authorUrl(p) ? `<a href="${esc(authorUrl(p))}" rel="author noopener"><b>${esc(p.meta.author)}</b></a>` : `<b>${esc(p.meta.author)}</b>`);
+
 /** Minutes to read a post */
 export const readingMinutes = (p: Post) => Math.max(1, Math.round(renderOf(p).words / WPM));
 
@@ -183,7 +188,7 @@ export function blogPostHtml(slug: string): string | null {
     <div class="kicker"><a href="/blog">Blog</a></div>
     <h1>${esc(p.meta.title)}</h1>
     <p class="dek">${esc(p.meta.summary)}</p>
-    <div class="byline"><b>${esc(p.meta.author)}</b><span class="dot">·</span><time datetime="${p.meta.date}">${longDate(p.meta.date)}</time><span class="dot">·</span><span>${readingMinutes(p)} min read</span></div>
+    <div class="byline">${byAuthor(p)}<span class="dot">·</span><time datetime="${p.meta.date}">${longDate(p.meta.date)}</time><span class="dot">·</span><span>${readingMinutes(p)} min read</span></div>
   </header>
   <div class="post-grid">${toc}<article class="post">
 ${r.html}
@@ -195,7 +200,7 @@ ${r.html}
     headline: p.meta.title,
     description: p.meta.summary,
     datePublished: p.meta.date,
-    author: { "@type": "Person", name: p.meta.author },
+    author: { "@type": "Person", name: p.meta.author, ...(authorUrl(p) ? { url: authorUrl(p) } : {}) },
     publisher: { "@type": "Organization", name: "Firmkit", url: BLOG_ORIGIN },
     mainEntityOfPage: url,
     url

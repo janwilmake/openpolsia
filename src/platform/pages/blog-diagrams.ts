@@ -709,7 +709,7 @@ function slowStart(): string {
   const b: string[] = [];
   const rows: [string, string, number, Tone][] = [
     ["Which version is live?", "asked far away", 900, "bad"],
-    ["Fetch the app's code", "1.2 MB", 365, "fk"],
+    ["Fetch the app's code", "1.2 MB", 366, "fk"],
     ["Wake the database", "it was asleep", 617, "fk"],
     ["Load the app's code again", "for the database", 927, "bad"],
     ["Ask for a free place", "", 90, "fk"],

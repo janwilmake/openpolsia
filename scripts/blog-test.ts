@@ -112,6 +112,10 @@ await test("/blog/<slug>: title, meta, canonical on firmkit.ai, Open Graph, JSON
       const ld = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]);
       assert.equal(ld["@graph"][0]["@type"], "BlogPosting");
       assert.equal(ld["@graph"][0].datePublished, p.meta.date);
+      if (p.meta.author_url) {
+        assert.ok(html.includes(`<a href="${p.meta.author_url}" rel="author noopener"><b>${esc(p.meta.author)}</b></a>`), "the author links to their page");
+        assert.equal(ld["@graph"][0].author.url, p.meta.author_url);
+      }
       assert.ok(html.includes('aria-label="On this page"'));
       assert.ok(!html.includes("{{diagram:"), "no diagram left as text");
       assert.ok(!/<p>\s*(#{1,4} |```|\|)/.test(html), "no markdown left unrendered");
