@@ -118,7 +118,7 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { reserveDailyLimit } from "../../platform/caps";
-import { isPaidCompany, payLifts } from "../../platform/paid-limits";
+import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
 import { selfFetch } from "../../platform/self-fetch";
 import {
   CompanyUsage,
@@ -223,6 +223,7 @@ import {
   appLimits,
   cpuPart,
   plainStop,
+  runCpu,
   type SandboxCpu,
   APP_DAILY_REQUESTS,
   page,
@@ -4533,20 +4534,35 @@ export class CompanyApps {
     return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${cpuTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
-  /** Whether the owner has paid (paid-limits.ts), as last read by knowPays */
-  private pays = false;
+  /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
+   *  (before a restart too: usage.ts known values), and when it asks again */
+  private paysFact: { pays: boolean; until: number } | null = null;
+  private paysRead: Promise<void> | null = null;
+  private pays(): boolean {
+    return this.paysFact ? this.paysFact.pays : this.usage.knownValue("pays") === "1";
+  }
   /** Before anything that names a sandbox or its limits (cpuOf): read only
-   *  for a version that asks for more CPU than the default, kept a minute
-   *  per isolate there. Slow or failing D1: the last answer. */
+   *  for a version that asks for more CPU than the default, at most once a
+   *  minute. A read that failed or is slow isn't a no: the last answer stays
+   *  (another limit is another sandbox, and a running class App would lose
+   *  its WebSockets), asked again after ACCOUNT_RETRY_MS. Never read yet:
+   *  not paid. */
   private async knowPays(v: VersionRow | undefined): Promise<void> {
     if (!v || !((this.configOf(v)?.cpuMs || 0) > APP_LIMITS.cpuMs)) return;
+    if (this.paysFact && Date.now() < this.paysFact.until) return;
+    await (this.paysRead ??= this.readPays().finally(() => (this.paysRead = null)));
+  }
+  private async readPays(): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(this.pays), ACCOUNT_SECRETS_READ_MS)));
-    const pays = await Promise.race([this.o.companyId().then((id) => isPaidCompany(this.o.env.DB, id)), late]).catch(() => this.pays);
+    const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ACCOUNT_SECRETS_READ_MS)));
+    const read = this.o.companyId().then((id) => knownPaidCompany(this.o.env.DB, id));
+    const now = await Promise.race([read, late]).catch(() => null);
     clearTimeout(timer);
-    if (pays === this.pays) return;
-    this.pays = pays;
-    this.recordsChanged();
+    const was = this.pays();
+    this.paysFact = { pays: now ?? was, until: Date.now() + (now === null ? ACCOUNT_RETRY_MS : PAID_TTL_MS) };
+    if (now === null) return;
+    this.usage.noteKnown("pays", now ? "1" : "0");
+    if (now !== was) this.recordsChanged();
   }
 
   /** The CPU limit a version runs with (limits.cpu_ms of its wrangler
@@ -4555,7 +4571,7 @@ export class CompanyApps {
   private cpuOf(v: VersionRow): SandboxCpu {
     const asked = this.configOf(v)?.cpuMs;
     if (!asked || asked === APP_LIMITS.cpuMs) return {};
-    return asked < APP_LIMITS.cpuMs || this.pays ? { cpuMs: asked } : { cpuWaits: true };
+    return asked < APP_LIMITS.cpuMs || this.pays() ? { cpuMs: asked } : { cpuWaits: true };
   }
 
   private shapes = new Map<string, string>();
@@ -5735,11 +5751,12 @@ export class CompanyApps {
         // named FILES isn't passed either, as for apps.)
         return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }, cpu), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings, cpu);
       });
+      const run = await runCpu(this.o.env, companyId, cpu);
       res = await worker
-        .getEntrypoint(null, { limits: appLimits(cpu) })
+        .getEntrypoint(null, { limits: appLimits(run) })
         .fetch(request)
         .catch((e) => {
-          throw plainStop(e, cpu);
+          throw plainStop(e, run);
         });
     }
     if (res.headers.get(SIGNUP_HEADER)) {
@@ -8627,7 +8644,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<app>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (needs the founder's saved card with a monthly top-up or auto-recharge: without one, whoami autoCharge says how; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: always, its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
-        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) and limits.cpu_ms (CPU time per request: 1,000 ms by default, up to 10,000 for paying companies; memory stays 128 MB) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) and limits.cpu_ms (CPU time per request: 1,000 ms by default, up to 5,000 for paying companies; memory stays 128 MB) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key of the founder's) and the openai, @anthropic-ai/sdk and ai-sdk libraries with streaming and tools (env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +

@@ -45,16 +45,19 @@ export const APP_COMPAT_DATE = "2026-11-01";
 export const APP_LIMITS = { cpuMs: 1_000, subRequests: 1_000 } as const;
 
 /** The most CPU per request an app's own "limits": {"cpu_ms"} (wrangler.json,
- *  app-config.ts) can ask for, for companies that have paid (paid-limits.ts).
- *  What it can cost before the budget stop: the CPU is known when the run
- *  ends (10 s; Cloudflare stops a run late, measured at up to 3.5 times a
- *  1 s limit, so up to the 30 s of the plan), then 2 s in AppTail's buffer
- *  and 2 s to the edge's next record check. At the burst limit
- *  (APP_RATE_LIMIT: 500 a second per company and location) that is $0.10 to
- *  $0.30 a second per location, so $1.50 to $10 past the budget per
- *  location; one isolate runs one request's code at a time, $0.00002 a
- *  second. env.FILES writes could already cost as much per second. */
-export const APP_CPU_MAX_MS = 10_000;
+ *  app-config.ts) can ask for, for companies that have paid (paid-limits.ts),
+ *  and how many runs may have more than the default at once (APP_CPU_RATE).
+ *  The budget stop comes late: the CPU is known when the run ends (Cloudflare
+ *  stops one late: up to 3.5 times a 1 s limit, measured), then 2 s in
+ *  AppTail's buffer and 2 s to the edge's next record check. Until then the
+ *  raised runs of one company cost $0.001 to $0.0035 a second per location,
+ *  next to $0.01 to $0.035 for a full burst (APP_RATE) at the default. */
+export const APP_CPU_MAX_MS = 5_000;
+
+/** Runs with more than the default CPU limit, per company and Cloudflare
+ *  location (the APP_CPU_RATE binding in wrangler.json: keep them the same).
+ *  One above it runs with the default (runCpu). */
+export const APP_CPU_RATE_LIMIT = { requests: 100, periodSeconds: 10 } as const;
 
 /** An app version's CPU limit where it isn't APP_LIMITS.cpuMs: what it
  *  asked for and gets, or (cpuWaits) that it asked for more and the company
@@ -62,28 +65,46 @@ export const APP_CPU_MAX_MS = 10_000;
 export interface SandboxCpu {
   cpuMs?: number;
   cpuWaits?: true;
+  /** This run has the default all the same: too many raised ones (runCpu) */
+  cut?: true;
 }
 export const cpuPart = (c: SandboxCpu): SandboxCpu => ({ ...(c.cpuMs ? { cpuMs: c.cpuMs } : {}), ...(c.cpuWaits ? { cpuWaits: true as const } : {}) });
 
 /** The limits one run gets. Both the sandbox's code and getEntrypoint take
  *  them, and Cloudflare uses the lower of the two: always pass both. */
-export const appLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number } => ({ ...APP_LIMITS, ...(c?.cpuMs ? { cpuMs: Math.min(c.cpuMs, APP_CPU_MAX_MS) } : {}) });
+export const appLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number } => ({ ...APP_LIMITS, ...(c?.cpuMs && !c.cut ? { cpuMs: Math.min(c.cpuMs, APP_CPU_MAX_MS) } : {}) });
+
+/** The CPU limit of one run of a sandbox outside a Durable Object: its own,
+ *  or the default past APP_CPU_RATE_LIMIT (also when the limiter doesn't
+ *  answer). For getEntrypoint only, so it needs no other sandbox. Objects
+ *  (class App, queues, alarms) don't ask: Cloudflare bills their time, not
+ *  their CPU, and they can be awake as long anyway. */
+export async function runCpu(env: { APP_CPU_RATE?: RateLimit }, key: string, c: SandboxCpu): Promise<SandboxCpu> {
+  if (!c.cpuMs || c.cpuMs <= APP_LIMITS.cpuMs) return c;
+  try {
+    if ((await env.APP_CPU_RATE?.limit({ key }))?.success) return c;
+  } catch {}
+  return { ...c, cut: true };
+}
+type RateLimit = { limit(o: { key: string }): Promise<{ success: boolean }> };
 
 /** Why Cloudflare stopped a run, in plain words for the app's log. */
 export function stoppedText(why: "cpu" | "memory", c: SandboxCpu = {}): string {
   if (why === "memory") return "Stopped by the memory limit: the app used more than 128 MB. This limit can't be raised: read large files as a stream, a part at a time.";
   const { cpuMs } = appLimits(c);
   const what = `Stopped by the CPU limit: this run used more than ${cpuMs.toLocaleString("en-US")} ms of CPU time. `;
+  if (c.cut) return what + `Its own limit is ${c.cpuMs!.toLocaleString("en-US")} ms, for at most ${APP_CPU_RATE_LIMIT.requests} runs in ${APP_CPU_RATE_LIMIT.periodSeconds} seconds: there were more.`;
   if (cpuMs >= APP_CPU_MAX_MS) return what + "That is the most an app can have: do less per request, or split the work (a queue).";
   if (c.cpuWaits) return what + `wrangler.json's "limits" asks for more, which isn't on for this company yet.${payLifts()}`;
-  return what + `"limits": {"cpu_ms": ${Math.min(Math.max(cpuMs * 2, 5_000), APP_CPU_MAX_MS)}} in wrangler.json raises it (up to ${APP_CPU_MAX_MS}) with the next deploy.`;
+  return what + `"limits": {"cpu_ms": ${APP_CPU_MAX_MS}} in wrangler.json raises it (that is the most) with the next deploy.`;
 }
 
 /** An error Cloudflare stopped a run with, said in plain words (its own
  *  text and stack below it: where it was); any other error as it is. */
 export function plainStop(e: unknown, c?: SandboxCpu): unknown {
   const own = String((e as Error)?.message || e);
-  const why = /exceeded (its )?CPU time limit/i.test(own) ? "cpu" : /exceeded (its )?memory limit/i.test(own) ? "memory" : null;
+  // (a sandbox that didn't start in time is a load that failed, not a run)
+  const why = /startup/i.test(own) ? null : /exceeded (its )?CPU time limit/i.test(own) ? "cpu" : /exceeded (its )?memory limit/i.test(own) ? "memory" : null;
   if (!why) return e;
   const out = new Error(stoppedText(why, c));
   out.stack = `${out.message}\n${String((e as Error)?.stack || own)}`;

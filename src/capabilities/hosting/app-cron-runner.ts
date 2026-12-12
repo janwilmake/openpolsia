@@ -48,7 +48,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { hostStub, hostOp } from "./app-host";
-import { appLimits, plainStop, type SandboxCpu, sandboxBindings, withBindings, runCaptured, type AppEnv, type CapturedLog, type HostSpec, type ObjectsProps, type SandboxCode, type SandboxExports, type Tier } from "./app-serve";
+import { appLimits, plainStop, runCpu, type SandboxCpu, sandboxBindings, withBindings, runCaptured, type AppEnv, type CapturedLog, type HostSpec, type ObjectsProps, type SandboxCode, type SandboxExports, type Tier } from "./app-serve";
 import { OP_HEADER, SCHEDULED_OP } from "./app-runtime";
 
 declare module "../../platform/types" {
@@ -376,11 +376,13 @@ export class AppCronRunner extends DurableObject<Env> {
     const p = { companyId: job.companyId, app: job.app, env: job.env, tier: s.tier };
     const bindings = sandboxBindings(this.st.exports, !!this.bindings.FILES, p, s.objects, { tail: true, cpu: s });
     const worker = loader.get(s.loaderId, async () => withBindings(await this.control(job.companyId).appHostCode(job.app, job.env, s.versionId), bindings, s));
+    // (its own count: many visits don't take the crons' raised runs)
+    const cpu = await runCpu(this.bindings, `${job.companyId}:cron`, s);
     return worker
-      .getEntrypoint(null, { limits: appLimits(s) })
+      .getEntrypoint(null, { limits: appLimits(cpu) })
       .fetch(request, { signal })
       .catch((e) => {
-        throw plainStop(e, s);
+        throw plainStop(e, cpu);
       });
   }
 }

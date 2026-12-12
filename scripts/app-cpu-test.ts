@@ -1,6 +1,6 @@
 // An app's own CPU limit (wrangler's limits.cpu_ms, app-serve.ts appLimits):
 // who gets it (more than the default only a company that has paid, at most
-// 10 s), that every way an app runs hands the same number to Cloudflare in
+// 5 s), that every way an app runs hands the same number to Cloudflare in
 // both places (the sandbox's code and getEntrypoint: the lower one counts):
 // a visit at the edge, testApp, a cron, a Durable Object, a class App, a
 // queue; and that an app stopped at a limit says so in its log.
@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import { fakeCompany, edgeControlOf } from "./app-fakes";
 import { AppEdge, appEdge, EDGE_LIMITS } from "../src/capabilities/hosting/app-edge";
 import { appConfigOf, parseLimits } from "../src/capabilities/hosting/app-config";
-import { APP_CPU_MAX_MS, APP_LIMITS, appLimits, plainStop } from "../src/capabilities/hosting/app-serve";
+import { CompanyApps } from "../src/capabilities/hosting/apps";
+import { APP_CPU_MAX_MS, APP_LIMITS, appLimits, plainStop, runCpu } from "../src/capabilities/hosting/app-serve";
 import { AppTail, cutOffs } from "../src/capabilities/hosting/app-tail";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 
@@ -61,18 +62,24 @@ const STOPPED = "Worker exceeded CPU time limit.";
 /** A company whose owner has paid or not (D1's answer), an edge, and the
  *  limits each run asked for. `stop(id)`: that sandbox's runs end with
  *  Cloudflare's error. */
-function setup(o: { paid: boolean; stop?: (id: string) => boolean }) {
+function setup(o: { paid: boolean; stop?: (id: string) => boolean; error?: string; down?: boolean }) {
   forgetPaidAccounts();
   const c = fakeCompany();
   const inner = c.workerEnv.DB;
+  const reads = () => {
+    if (o.down) throw new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
+  };
   c.workerEnv.DB = {
     prepare: (q: string) =>
       /SELECT user_id FROM "company"/.test(q)
-        ? { bind: () => ({ first: async () => ({ user_id: "u1" }) }) }
+        ? { bind: () => ({ first: async () => (reads(), { user_id: "u1" }) }) }
         : /wallet_ledger p WHERE/.test(q)
-          ? { bind: () => ({ first: async () => (o.paid ? { 1: 1 } : null) }) }
+          ? { bind: () => ({ first: async () => (reads(), o.paid ? { 1: 1 } : null) }) }
           : inner.prepare(q)
   };
+  // The limiter of raised runs: room for `raised.left` more
+  const raised = { left: Infinity, keys: [] as string[] };
+  c.workerEnv.APP_CPU_RATE = { limit: async ({ key }: { key: string }) => (raised.keys.push(key), { success: raised.left-- > 0 }) };
   const runs: { id: string; cpuMs?: number }[] = [];
   const get = c.loader.get.bind(c.loader);
   c.loader.get = (id: string, code: () => any) => {
@@ -81,7 +88,7 @@ function setup(o: { paid: boolean; stop?: (id: string) => boolean }) {
       ...w,
       getEntrypoint: (_n: unknown, opts: any) => {
         runs.push({ id, cpuMs: opts?.limits?.cpuMs });
-        if (o.stop?.(id)) return { fetch: async () => Promise.reject(new Error(STOPPED)) };
+        if (o.stop?.(id)) return { fetch: async () => Promise.reject(new Error(o.error || STOPPED)) };
         return w.getEntrypoint();
       }
     };
@@ -107,7 +114,7 @@ function setup(o: { paid: boolean; stop?: (id: string) => boolean }) {
     return out;
   };
   const logs = (app: string) => JSON.stringify(c.apps.logs({ app, env: "production" }));
-  return { c, runs, settle, visit, deploy, logs, edge, fresh: () => void (now += EDGE_LIMITS.staleMs + 1) };
+  return { c, raised, runs, settle, visit, deploy, logs, edge, fresh: () => void (now += EDGE_LIMITS.staleMs + 1) };
 }
 
 /** Every sandbox loaded and every run so far: the limits asked for. */
@@ -138,7 +145,7 @@ async function everyPath(t: ReturnType<typeof setup>) {
   await t.settle();
 }
 
-await test("limits.cpu_ms: read from wrangler.toml and wrangler.json, openpolsia.json wins, over 10,000 is 10,000 and said, anything else refused", () => {
+await test("limits.cpu_ms: read from wrangler.toml and wrangler.json, openpolsia.json wins, over 5,000 is 5,000 and said; anything else is left out and said, never a failed deploy", () => {
   const of = (files: Record<string, string>, settings: any = null) => appConfigOf(new Map(Object.entries({ "index.js": "", ...files })), settings, { worker: true }) as any;
   assert.equal(of({ "wrangler.toml": "[limits]\ncpu_ms = 5000\n" }).config.cpuMs, 5000);
   assert.equal(of({ "wrangler.json": '{"limits":{"cpu_ms":200,"subrequests":50}}' }).config.cpuMs, 200);
@@ -146,9 +153,15 @@ await test("limits.cpu_ms: read from wrangler.toml and wrangler.json, openpolsia
   assert.equal(of({ "wrangler.json": '{"limits":{"subrequests":50}}' }).config.cpuMs, undefined);
   const high = of({ "wrangler.json": '{"limits":{"cpu_ms":300000}}' });
   assert.equal(high.config.cpuMs, APP_CPU_MAX_MS);
-  assert.match(high.notes.join(" "), /10000 is the most/);
-  for (const bad of ["5000", 0, -1, 1.5, null]) assert.match((parseLimits({ cpu_ms: bad }, "wrangler.json") as any).error, /"limits" in wrangler.json is a table like/, String(bad));
-  assert.match((parseLimits([], "wrangler.json") as any).error, /table like/);
+  assert.match(high.notes.join(" "), /5000 is the most/);
+  for (const bad of [{ cpu_ms: "5000" }, { cpu_ms: 0 }, { cpu_ms: -1 }, { cpu_ms: 1.5 }, { cpu_ms: null }, [], "x", null]) {
+    const l = parseLimits(bad, "wrangler.json");
+    assert.equal(l.value, undefined);
+    assert.match(l.notes.join(), /"limits" in wrangler.json isn't used: it is a table like/, JSON.stringify(bad));
+  }
+  const odd = of({ "wrangler.json": '{"limits":{"cpu_ms":"lots"}}' });
+  assert.equal(odd.error, undefined);
+  assert.equal(odd.config.cpuMs, undefined);
   assert.equal(appLimits({ cpuMs: 60_000 }).cpuMs, APP_CPU_MAX_MS, "never past the most, whatever a record says");
 });
 
@@ -163,6 +176,10 @@ await test("a company that has paid: 5,000 ms on every path, in the sandbox's co
     await t.deploy("cached", { "index.js": WORKER, "wrangler.json": JSON.stringify({ main: "index.js", limits: { cpu_ms: 5000 }, cache: { enabled: true } }) });
     const before = t.runs.length;
     assert.equal((await t.visit("cached")).text, "ok");
+    // The edge's tail is told the limit too: its log line names it
+    const tails = t.c.calls.flatMap((x) => (x.code.tails || []) as any[]).map((x) => x.tail);
+    assert.ok(tails.some((x) => x.app === "demo") && tails.some((x) => x.app === "cached"), JSON.stringify(tails));
+    assert.deepEqual([...new Set(tails.map((x) => x.cpuMs))], [5000]);
     assert.equal(t.runs.length, before + 1);
     assert.deepEqual(asked(t), { code: [5000], runs: [5000], ids: ["5000"] });
   } finally {
@@ -173,6 +190,9 @@ await test("a company that has paid: 5,000 ms on every path, in the sandbox's co
 await test("one that hasn't paid keeps 1,000 on every path, and deployApp says so; once it pays, a new sandbox has the 5,000 without a deploy", async () => {
   const o = { paid: false };
   const t = setup(o);
+  const real = Date.now;
+  let skew = 0;
+  Date.now = () => real() + skew;
   try {
     const out = await t.deploy("demo", { "index.js": WORKER, "wrangler.json": wrangler({ cpu_ms: 5000 }) });
     assert.match(out.config.cpu, /but 1,000 for now: .*Paying \(a wallet top-up or the plan\) lifts this limit\./);
@@ -181,6 +201,7 @@ await test("one that hasn't paid keeps 1,000 on every path, and deployApp says s
     assert.deepEqual(asked(t), { code: [1000], runs: [1000], ids: ["default"] });
     o.paid = true;
     forgetPaidAccounts();
+    skew += 61_000;
     t.fresh();
     t.runs.length = 0;
     await t.visit("demo");
@@ -188,11 +209,13 @@ await test("one that hasn't paid keeps 1,000 on every path, and deployApp says s
     // And back (a refund)
     o.paid = false;
     forgetPaidAccounts();
+    skew += 61_000;
     t.fresh();
     t.runs.length = 0;
     await t.visit("demo");
     assert.deepEqual(t.runs.map((r) => r.cpuMs), [1000]);
   } finally {
+    Date.now = real;
     t.c.cleanup();
   }
 });
@@ -219,6 +242,125 @@ await test("no limits.cpu_ms: 1,000 and the same sandbox id as before, paid or n
   }
 });
 
+await test("raised runs past 100 in 10 s (APP_CPU_RATE): the default for that run, in the same sandbox, and the log names it; the edge, the cache in front and testApp share the count, crons have their own, objects and apps with the default don't ask", async () => {
+  const t = setup({ paid: true });
+  try {
+    await t.deploy("demo", { "index.js": WORKER, "wrangler.json": wrangler({ cpu_ms: 4000 }) });
+    await t.deploy("cached", { "index.js": WORKER, "wrangler.json": JSON.stringify({ main: "index.js", limits: { cpu_ms: 4000 }, cache: { enabled: true } }) });
+    await t.deploy("klass", { "index.js": CLASS_APP, "openpolsia.json": '{"limits":{"cpu_ms":4000}}' });
+    await t.deploy("plain", { "index.js": WORKER, "wrangler.json": wrangler(undefined) });
+    await t.deploy("low", { "index.js": WORKER, "wrangler.json": wrangler({ cpu_ms: 50 }) });
+    const cron = () => t.c.apps.runCronNow({ app: "demo", name: (t.c.apps.list("acme") as any[]).find((a) => a.name === "demo").crons[0].name, env: "production" });
+    const own = () => t.c.apps.serve("demo", "production", new Request("https://x.openpolsia.app/"));
+    const runs = async (fn: () => Promise<unknown>) => {
+      t.runs.length = 0;
+      t.raised.keys.length = 0;
+      await fn();
+      return { cpuMs: t.runs.map((r) => r.cpuMs), keys: t.raised.keys.slice() };
+    };
+    const paths: [string, () => Promise<unknown>, string][] = [["edge", () => t.visit("demo"), "c1"], ["front", () => t.visit("cached"), "c1"], ["testApp", own, "c1"], ["cron", cron, "c1:cron"]];
+    for (const [name, fn, key] of paths) assert.deepEqual(await runs(fn), { cpuMs: [4000], keys: [key] }, name);
+    const ids = new Set(t.c.calls.map((x) => x.id));
+    t.raised.left = 0;
+    for (const [name, fn, key] of paths) assert.deepEqual(await runs(fn), { cpuMs: [1000], keys: [key] }, name);
+    assert.deepEqual(new Set(t.c.calls.map((x) => x.id)), ids, "no other sandbox");
+    assert.deepEqual(await runs(() => t.visit("klass")), { cpuMs: [], keys: [] }, "a class App runs in its object");
+    assert.deepEqual(await runs(() => t.visit("plain")), { cpuMs: [1000], keys: [] });
+    assert.deepEqual(await runs(() => t.visit("low")), { cpuMs: [50], keys: [] });
+    // No answer of the limiter is no raise
+    assert.equal(appLimits(await runCpu({}, "c1", { cpuMs: 4000 })).cpuMs, 1000);
+    assert.equal(appLimits(await runCpu({ APP_CPU_RATE: { limit: async () => Promise.reject(new Error("down")) } }, "c1", { cpuMs: 4000 })).cpuMs, 1000);
+  } finally {
+    t.c.cleanup();
+  }
+  const s = setup({ paid: true, stop: () => true });
+  try {
+    await s.deploy("demo", { "index.js": WORKER, "wrangler.json": wrangler({ cpu_ms: 4000 }) });
+    s.raised.left = 0;
+    await s.visit("demo");
+    await s.settle();
+    assert.match(s.logs("demo"), /more than 1,000 ms of CPU time\. Its own limit is 4,000 ms, for at most 100 runs in 10 seconds: there were more\./);
+  } finally {
+    s.c.cleanup();
+  }
+});
+
+await test("D1 in trouble changes nothing: the last answer stays, also after a restart of the company's object, asked again after 30 s; back again, the sandbox is the same one. Never known: the default", async () => {
+  const o = { paid: true, down: false };
+  const t = setup(o);
+  const real = Date.now;
+  let skew = 0;
+  Date.now = () => real() + skew;
+  let asked = 0;
+  const say = console.error;
+  console.error = (...a: unknown[]) => void (String(a[0]).startsWith("paid check failed") && asked++);
+  try {
+    await t.deploy("klass", { "index.js": CLASS_APP, "openpolsia.json": '{"limits":{"cpu_ms":5000}}' });
+    const of = async (apps: CompanyApps) => {
+      const v = (await apps.record("klass", "production")).version!;
+      return { id: v.loaderId, cpuMs: v.cpuMs };
+    };
+    const first = await of(t.c.apps);
+    assert.equal(first.cpuMs, 5000);
+    // D1 fails with nothing kept in this isolate
+    o.down = true;
+    const fails = async (apps: CompanyApps, why: string) => {
+      forgetPaidAccounts();
+      skew += 61_000;
+      asked = 0;
+      assert.deepEqual(await of(apps), first, why);
+      assert.deepEqual(await of(apps), first);
+      assert.equal(asked, 1, "asked once, not at every look");
+      skew += 31_000;
+      assert.deepEqual(await of(apps), first);
+      assert.equal(asked, 2, "and again after 30 s");
+    };
+    await fails(t.c.apps, "failing");
+    const again = new CompanyApps((t.c.apps as any).o);
+    await fails(again, "failing after a restart");
+    o.down = false;
+    skew += 31_000;
+    assert.deepEqual(await of(again), first, "D1 back");
+    // A real no is a no, and stays one while D1 fails
+    o.paid = false;
+    forgetPaidAccounts();
+    skew += 61_000;
+    const unpaid = await of(again);
+    assert.equal(unpaid.cpuMs, undefined);
+    o.down = true;
+    o.paid = true;
+    forgetPaidAccounts();
+    skew += 61_000;
+    assert.deepEqual(await of(new CompanyApps((again as any).o)), unpaid);
+  } finally {
+    Date.now = real;
+    console.error = say;
+    t.c.cleanup();
+  }
+  const never = setup({ paid: true, down: true });
+  try {
+    await never.deploy("klass", { "index.js": CLASS_APP, "openpolsia.json": '{"limits":{"cpu_ms":5000}}' });
+    assert.equal((await never.c.apps.record("klass", "production")).version!.cpuMs, undefined);
+  } finally {
+    never.c.cleanup();
+  }
+});
+
+await test("a run stopped at a limit isn't a load that failed: the next visit has the same sandbox; after any other failure outside the app it gets a new one", async () => {
+  for (const [error, fresh] of [[STOPPED, false], ["Worker exceeded memory limit.", false], ["Script startup exceeded CPU time limit.", true], ["internal error", true]] as const) {
+    const t = setup({ paid: true, stop: () => true, error });
+    try {
+      await t.deploy("demo", { "index.js": WORKER, "wrangler.json": wrangler({ cpu_ms: 5000 }) });
+      await t.visit("demo");
+      await t.visit("demo");
+      assert.equal(t.runs.length, 2);
+      assert.equal(t.runs[0].id !== t.runs[1].id, fresh, error);
+    } finally {
+      t.c.cleanup();
+    }
+  }
+});
+
 await test("a visit, testApp and a cron stopped at the CPU limit: the app's log says it in plain words, with the setting that raises it and Cloudflare's own line below", async () => {
   const t = setup({ paid: true, stop: () => true });
   try {
@@ -226,7 +368,7 @@ await test("a visit, testApp and a cron stopped at the CPU limit: the app's log 
     assert.equal((await t.visit("demo")).status, 500);
     await t.settle();
     const text = t.logs("demo");
-    assert.match(text, /Stopped by the CPU limit: this run used more than 1,000 ms of CPU time\. \\\\?"limits\\\\?": \{\\\\?"cpu_ms\\\\?": 5000\} in wrangler\.json raises it \(up to 10000\) with the next deploy\./);
+    assert.match(text, /Stopped by the CPU limit: this run used more than 1,000 ms of CPU time\. \\\\?"limits\\\\?": \{\\\\?"cpu_ms\\\\?": 5000\} in wrangler\.json raises it \(that is the most\) with the next deploy\./);
     assert.match(text, /Worker exceeded CPU time limit/);
     const own = await t.c.apps.serve("demo", "preview", new Request("https://x.openpolsia.app/"));
     assert.match(String(own.error), /Stopped by the CPU limit/);
@@ -240,11 +382,13 @@ await test("a visit, testApp and a cron stopped at the CPU limit: the app's log 
 await test("the same words elsewhere: asked for but not paid, at the most, memory; the app's own errors stay as they are", () => {
   const say = (text: string, c = {}) => String((plainStop(new Error(text), c) as Error).message);
   assert.match(say(STOPPED, { cpuWaits: true }), /1,000 ms.*asks for more, which isn't on for this company yet\. Paying .* lifts this limit\.$/);
-  assert.match(say(STOPPED, { cpuMs: 10_000 }), /10,000 ms.*the most an app can have/);
-  assert.match(say(STOPPED, { cpuMs: 4000 }), /"cpu_ms": 8000/);
+  assert.match(say(STOPPED, { cpuMs: 5_000 }), /5,000 ms.*the most an app can have/);
+  assert.match(say(STOPPED, { cpuMs: 4000 }), /4,000 ms.*"cpu_ms": 5000/);
   assert.match(say("Durable Object exceeded its CPU time limit and was reset."), /Stopped by the CPU limit/);
   assert.match(say("Worker exceeded memory limit."), /128 MB\. This limit can't be raised/);
   assert.match(say("Durable Object's isolate exceeded its memory limit and was reset."), /128 MB/);
+  assert.match(say(STOPPED, { cpuMs: 4000, cut: true }), /more than 1,000 ms of CPU time\. Its own limit is 4,000 ms, for at most 100 runs in 10 seconds: there were more\.$/);
+  assert.equal(say("Script startup exceeded CPU time limit."), "Script startup exceeded CPU time limit.", "a sandbox that didn't start: no run, no setting that helps");
   const own = new Error("no such table: x");
   assert.equal(plainStop(own), own);
 });
@@ -273,7 +417,7 @@ await test("an object's alarm (a queue's too) stopped at the limit: its log says
 
 await test("an answer cut off halfway: the visitor's request looked fine here, so the trace's outcome writes the line; a run stopped before its answer isn't said twice; its CPU is charged in full", async () => {
   const cut = { outcome: "exceededCpu", cpuTime: 3100, event: { request: {}, response: { status: 200 } } };
-  assert.deepEqual(cutOffs([cut, { ...cut, event: { request: {} } }, { ...cut, outcome: "ok" }, { ...cut, outcome: "exceededMemory" }, { ...cut, durableObjectId: "x" }, null]), ["cpu", "memory"]);
+  assert.deepEqual(cutOffs([cut, { ...cut, event: { request: {} } }, { ...cut, outcome: "ok" }, { ...cut, outcome: "exceededMemory" }, { ...cut, durableObjectId: "x" }, null]), [{ why: "cpu", cpuTime: 3100 }, { why: "memory", cpuTime: 3100 }]);
   const reports: any[] = [];
   const tail = new (AppTail as any)();
   const pending: Promise<unknown>[] = [];
@@ -286,6 +430,10 @@ await test("an answer cut off halfway: the visitor's request looked fine here, s
   assert.match(line.lines[0].text, /^Stopped by the CPU limit: this run used more than 3,000 ms/);
   assert.equal(reports.flatMap((r) => r.errors).length, 1);
   assert.equal(reports.flatMap((r) => r.usage).reduce((n, u) => n + (u.m.cpu_ms || 0), 0), 3100);
+  // Stopped before its own limit: it had the default (too many raised runs)
+  await tail.tail([{ ...cut, cpuTime: 1900 }]);
+  await Promise.all(pending);
+  assert.match(JSON.stringify(reports), /more than 1,000 ms of CPU time\. Its own limit is 3,000 ms, for at most 100 runs/);
   void appEdge;
 });
 

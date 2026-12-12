@@ -259,11 +259,12 @@ export function parseCache(raw: unknown, file: string): { value?: AppConfig["cac
 }
 
 /** "limits" of a wrangler config or openpolsia.json: its cpu_ms (undefined
- *  when not set). subrequests is the platform's own (APP_LIMITS). */
-export function parseLimits(raw: unknown, file: string): { value?: number; notes: string[] } | { error: string } {
+ *  when not set). subrequests is the platform's own (APP_LIMITS). A value
+ *  that can't be used is left out, and said: it never stops a deploy. */
+export function parseLimits(raw: unknown, file: string): { value?: number; notes: string[] } {
   const ms = isPlainObject(raw) ? raw.cpu_ms : null;
   if (ms === undefined) return { notes: [] };
-  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1) return { error: `"limits" in ${file} is a table like "limits": {"cpu_ms": 5000} (milliseconds of CPU time per request, up to ${APP_CPU_MAX_MS}).` };
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1) return { notes: [`"limits" in ${file} isn't used: it is a table like "limits": {"cpu_ms": 5000} (milliseconds of CPU time per request, up to ${APP_CPU_MAX_MS}).`] };
   if (ms > APP_CPU_MAX_MS) return { value: APP_CPU_MAX_MS, notes: [`limits.cpu_ms in ${file} is ${ms}: ${APP_CPU_MAX_MS} is the most here, so that is used.`] };
   return { value: ms, notes: [] };
 }
@@ -527,7 +528,6 @@ export function appConfigOf(
     }
     if (d.limits !== undefined) {
       const l = parseLimits(d.limits, w.file);
-      if ("error" in l) return l;
       if (l.value) config.cpuMs = l.value;
       notes.push(...l.notes);
     }
@@ -590,7 +590,6 @@ export function appConfigOf(
     }
     if (settings.limits !== undefined) {
       const l = parseLimits(settings.limits, sf);
-      if ("error" in l) return l;
       if (l.value) config.cpuMs = l.value;
       notes.push(...l.notes);
     }

@@ -1,7 +1,8 @@
 // Daily count limits that only guard against free-account abuse, or whose
 // use is billed as usage or can be undone, are lifted for paid accounts and
 // their companies (Jan, 8 Dec 2026): new companies, MCP calls a day, secret
-// links, uploaded bytes, file reads and writes. Limits on something shared
+// links, uploaded bytes, file reads and writes, CPU time per request
+// (an app's limits.cpu_ms, app-serve.ts APP_CPU_MAX_MS). Limits on something shared
 // are ten times higher instead (paidCeiling): repo commits and clone links
 // (the platform-wide DAILY_CAPS), domain connects, subdomain assigns and
 // DNS changes (Cloudflare's API, custom hostnames). MCP's per-minute burst
@@ -30,7 +31,7 @@ import { billingUrl } from "../mcp/mcp-chatgpt";
 export const LIFTED = Number.MAX_SAFE_INTEGER;
 /** Paid accounts' burst limits (per minute), times this */
 export const PAID_BURST = 10;
-const TTL_MS = 60_000;
+export const PAID_TTL_MS = 60_000;
 
 /** Answers kept per isolate (the oldest go) */
 const MAX_KEPT = 10_000;
@@ -72,7 +73,7 @@ const PAID_WALLET = `SELECT 1 FROM wallet_ledger p WHERE p.user_id = ?1 AND p.ki
     AND NOT EXISTS (SELECT 1 FROM wallet_ledger w WHERE w.ref = 'dispute_won:' || substr(d.ref, 9)))
   LIMIT 1`;
 
-/** An answer kept TTL_MS in this isolate. When D1 fails the last answer
+/** An answer kept PAID_TTL_MS in this isolate. When D1 fails the last answer
  *  still holds, so a hiccup doesn't put a paying company under the free
  *  limits for a minute; without one it throws. */
 async function kept(key: string, read: () => Promise<boolean>): Promise<boolean> {
@@ -87,7 +88,7 @@ async function kept(key: string, read: () => Promise<boolean>): Promise<boolean>
     return hit.paid;
   }
   cache.delete(key);
-  cache.set(key, { paid, until: Date.now() + TTL_MS });
+  cache.set(key, { paid, until: Date.now() + PAID_TTL_MS });
   while (cache.size > MAX_KEPT) cache.delete(cache.keys().next().value!);
   return paid;
 }
@@ -118,15 +119,24 @@ export async function isPaidAccount(db: D1Database, userId: string | null | unde
   return userId ? orNotPaid(accountPaid(db, userId)) : false;
 }
 
+const companyPaid = (db: D1Database, companyId: string): Promise<boolean> =>
+  kept("c:" + companyId, async () => {
+    const owner = (await firstRow<{ user_id: string }>(db, `SELECT user_id FROM "company" WHERE id = ?`, companyId))?.user_id;
+    return owner ? accountPaid(db, owner) : false;
+  });
+
 /** Whether the company's owner has paid. */
 export async function isPaidCompany(db: D1Database, companyId: string | null | undefined): Promise<boolean> {
-  if (!companyId) return false;
-  return orNotPaid(
-    kept("c:" + companyId, async () => {
-      const owner = (await firstRow<{ user_id: string }>(db, `SELECT user_id FROM "company" WHERE id = ?`, companyId))?.user_id;
-      return owner ? accountPaid(db, owner) : false;
-    })
-  );
+  return companyId ? orNotPaid(companyPaid(db, companyId)) : false;
+}
+
+/** The same, or null when D1 couldn't say: for a limit that must not change
+ *  because of that (apps.ts knowPays). */
+export async function knownPaidCompany(db: D1Database, companyId: string): Promise<boolean | null> {
+  return companyPaid(db, companyId).catch((e) => {
+    console.error("paid check failed", String(e).slice(0, 200));
+    return null;
+  });
 }
 
 /** Tests: forget what this isolate kept. */

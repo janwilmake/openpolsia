@@ -87,6 +87,7 @@ import {
   appLimits,
   cpuPart,
   plainStop,
+  runCpu,
   adjustHeaders,
   visitorRequest,
   visitGate,
@@ -570,9 +571,13 @@ export class AppEdge {
     // Durable Object classes it exports: env.OBJECTS (their AppHosts)
     const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, ...cpuPart(v), classes: host.classes, mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
     const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true, cpu: v }), v));
+    const cpu = await runCpu(env, companyId, cpuPart(v));
     try {
-      return await worker.getEntrypoint(null, { limits: appLimits(v) }).fetch(request);
+      return await worker.getEntrypoint(null, { limits: appLimits(cpu) }).fetch(request);
     } catch (e) {
+      // Stopped at a limit: it loaded and ran
+      const stop = plainStop(e, cpu);
+      if (stop !== e) throw stop;
       // Thrown outside the app's own code (the wrapper reports the app's
       // exceptions as a response): maybe a load that failed, which the
       // loader would keep for this id. Next time a fresh sandbox, at most
@@ -581,7 +586,7 @@ export class AppEdge {
         this.reloads.set(base, { n: (reload?.n || 0) + 1, at: this.now() });
         if (this.reloads.size > this.limits.records) this.reloads.delete(this.reloads.keys().next().value!);
       }
-      throw plainStop(e, v);
+      throw e;
     }
   }
 
