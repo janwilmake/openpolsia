@@ -89,21 +89,31 @@ export async function createCompanyRecord(
     .bind(user.id, id, name, slug, sourceInput || null, method, now, brand ?? null)
     .run();
 
-  // Initialize the Durable Object
+  // Initialize the Durable Object. Without it the company has no name, slug
+  // or owner's address inside: tried twice, else the row goes again
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id));
-  await stub.fetch(
-    new Request("https://do/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        companyId: id,
-        companyName: name,
-        companySlug: slug,
-        userEmail: user.email || undefined,
-        userName: user.name || undefined
-      })
-    })
-  );
+  const init = () =>
+    stub
+      .fetch(
+        new Request("https://do/init", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            companyId: id,
+            companyName: name,
+            companySlug: slug,
+            userEmail: user.email || undefined,
+            userName: user.name || undefined
+          })
+        })
+      )
+      .then((r) => (r.ok ? "" : `status ${r.status}`))
+      .catch((e) => String(e).slice(0, 120) || "failed");
+  const failed = (await init()) && (await init());
+  if (failed) {
+    await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(id, user.id).run();
+    throw new Error("company not set up: " + failed);
+  }
   return { id, name, slug, active: 1 };
 }
 

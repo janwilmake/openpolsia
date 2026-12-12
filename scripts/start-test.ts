@@ -400,6 +400,54 @@ await test("they have a company: the answer makes the next one, once; then conne
     assert.ok(g.html.includes("Use OpenPolsia to grow my company &quot;Olive &amp; Oil&quot; (olive-oil-1a2b).") && !g.html.includes(en.done.ready), text);
   }
   assert.equal(made().length, 2);
+  // Not theirs to take: a word of a name in a longer line, a name we gave; www. is the same site
+  const olive = userId("olive@example.com");
+  const named = async (text: string) => {
+    await b.post("/start/grow", { onboarding: "existing", onboarding_text: text });
+    const id = flowOf("olive@example.com").company_id;
+    const own = ["s1", "s2", "s3"].includes(id);
+    if (!own) main.prepare(`DELETE FROM company WHERE id = ?`).run(id);
+    return own ? id : "new";
+  };
+  const add = main.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z')`);
+  for (const [id, name, slug] of [["s1", "Shop", "shop-77aa"], ["s2", "My Business", "my-business-88bb"], ["s3", "Rosa", "rosa"]]) add.run(id, olive, name, slug);
+  main.prepare(`INSERT INTO custom_domain VALUES ('www.rosaflowers.example', 's3')`).run();
+  for (const [text, want] of [
+    ["a coffee shop in Utrecht", "new"],
+    ["my business is a bakery in Ghent", "new"],
+    ["Shop", "s1"],
+    ["shop, more orders", "s1"],
+    ["rosaflowers.example", "s3"],
+    ["https://www.rosaflowers.example/en?x=1", "s3"],
+    ["https://shop-77aa.openpolsia.app", "s1"],
+    ["grow shop-77aa", "s1"]
+  ]) assert.equal(await named(text), want, text);
+  main.prepare(`DELETE FROM company WHERE id IN ('s1', 's2', 's3')`).run();
+  main.prepare(`DELETE FROM daily_cap`).run();
+  // Deleted, then the same line again that day: a company of its own, never the old id
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Tea" });
+  const tea = flowOf("olive@example.com").company_id;
+  main.prepare(`DELETE FROM company WHERE id = ?`).run(tea);
+  const now0 = Date.now;
+  Date.now = () => now0() + 61_000;
+  const RealDate = Date;
+  globalThis.Date = class extends RealDate { constructor(...a: any[]) { super(...(a.length ? a : [RealDate.now()]) as [number]); } } as any;
+  try {
+    await b.post("/start/new", { onboarding: "idea", onboarding_text: "Tea" });
+  } finally {
+    globalThis.Date = RealDate;
+    Date.now = now0;
+  }
+  const tea2 = flowOf("olive@example.com").company_id;
+  assert.notEqual(tea2, tea);
+  main.prepare(`DELETE FROM company WHERE id = ?`).run(tea2);
+  // Its Durable Object can't be set up: an error, and no half-made company
+  const get = env.COMPANY_DO.get;
+  env.COMPANY_DO.get = () => ({ fetch: async () => new Response("no", { status: 500 }) });
+  const broken = await b.post("/start/new", { onboarding: "idea", onboarding_text: "Soup" }).then((r) => r.status, () => 500);
+  env.COMPANY_DO.get = get;
+  assert.equal(broken, 500);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company WHERE source_input = 'Soup'`)[0].n, 0);
   // Someone else's company named: never taken, a new one of their own
   main.prepare(`INSERT INTO company (id, user_id, name, slug) VALUES ('cx', 'someone', 'Bigcorp', 'bigcorp-9z')`).run();
   await b.post("/start/grow", { onboarding: "existing", onboarding_text: "Bigcorp" });

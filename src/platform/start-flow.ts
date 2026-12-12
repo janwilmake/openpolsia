@@ -249,7 +249,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   // Unticked sends nothing, so the form says that it had the box
   const build = box && form?.has("box") ? form.get("build") === "1" : undefined;
   if (view.box && build !== undefined) view.box.ticked = build;
-  const askAgain = (error: AnswerError, text: string, grow = step === "grow") => page(grow ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: error === "many" ? 429 : 400 });
+  const askAgain = (error: AnswerError, text: string, grow = step === "grow") => page(grow ? growPageHTML(view, text, error) : newPageHTML(view, text, error), { nonce, status: error === "many" ? 429 : 400, cookie: error === "many" && cookie ? startCookie(url, null, 0) : undefined });
   const ask = (answer: Onboarding | null, setCookie?: string) => {
     const text = answer?.text ?? "";
     const html = step === "new" ? newPageHTML(view, answer?.method === "idea" ? text : "") : step === "grow" ? growPageHTML(view, answer?.method === "existing" ? text : "") : choosePageHTML(view);
@@ -356,32 +356,49 @@ function answerOf(form: URLSearchParams, step: "new" | "grow"): { answer: Onboar
 const CARRIED_MS = 3600_000;
 
 /** The company of an answer by someone who has one already: one of theirs
- *  they named, else a new one. null: too many made today (the same limit as
- *  createCompany's). The same line twice on one day, or twice at once, is the
- *  same company: its id comes from the answer. */
+ *  they named, the one this line made today, else a new one. null: too many
+ *  made today (the same limit as createCompany's). Its id comes from the
+ *  answer and the minute, so a double click makes one; never from the line
+ *  alone: a deleted company's id isn't used again. */
 async function startCompany(env: Env, user: StartUser, a: Onboarding, brand: Brand): Promise<string | null> {
+  const method = a.method === "idea" ? "describe" : a.method;
   if (a.method === "existing") {
     const own = await ownCompanyNamed(env.DB, user.id, a.text ?? "");
     if (own) return own;
   }
-  const h = await sha256Hex(`start:${user.id}:${a.method}:${a.method === "surprise" ? a.at : `${a.at.slice(0, 10)}:${a.text}`}`);
+  if (a.text) {
+    const same = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? AND method = ? AND source_input = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1`)
+      .bind(user.id, method, a.text, new Date(Date.now() - 86400_000).toISOString())
+      .first<string>("id");
+    if (same) return same;
+  }
+  const h = await sha256Hex(`start:${user.id}:${a.method}:${a.at.slice(0, 16)}:${a.text ?? ""}`);
   const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
   const made = async () => !!(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(id, user.id).first());
   if (await made()) return id;
   if (!(await mayMakeCompany(env.DB, user.id))) return null;
   try {
-    await createCompanyRecord(env, user, a.method === "idea" ? "describe" : a.method, a.text, brand.id === DEFAULT_BRAND.id ? undefined : brand.id, { id });
+    await createCompanyRecord(env, user, method, a.text, brand.id === DEFAULT_BRAND.id ? undefined : brand.id, { id });
   } catch (e) {
+    // The other click of a double click made it
     if (!(await made())) throw e;
   }
   return id;
 }
 
-/** A company of theirs whose name, slug or domain is in their line, the
- *  longest first; a name of one or two letters is not enough. */
+/** Names we gave (newCompanyName): they say nothing about which one */
+const GIVEN_NAME = /^(?:my company|my business|website company|surprise co\b.*)$/i;
+
+/** The company of theirs that their line names: its domain or its address
+ *  with us, its slug, or its name (a name of one word only when the line is
+ *  it, or starts with it and a comma or the like: "Shop" isn't meant by "a
+ *  coffee shop in Utrecht"). The longest match wins. */
 async function ownCompanyNamed(db: D1Database, userId: string, text: string): Promise<string | null> {
-  const plain = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}.-]+/gu, " ").replace(/[.-]+(?= |$)/g, "").trim()} `;
-  const line = plain(text.replace(/https?:\/\/(?:www\.)?|\bwww\./gi, " ").replace(/\//g, " "));
+  const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const line = plain(text);
+  const words = text.toLowerCase().split(/[\s,;()<>"']+/);
+  const typed = words.map((w) => w.replace(/^https?:\/\//, "").replace(/[/?#:].*$/, "").replace(/^www\./, "").replace(/\.+$/, "")).filter((w) => w.includes("."));
+  const start = plain(text.split(/[,;:(\n]|\s[-–—]\s|\.\s/)[0]);
   const { results } = await db
     .prepare(
       `SELECT c.id, c.name, c.slug, (SELECT group_concat(d.hostname, ' ') FROM custom_domain d WHERE d.company_id = c.id) AS hosts
@@ -390,11 +407,16 @@ async function ownCompanyNamed(db: D1Database, userId: string, text: string): Pr
     .bind(userId)
     .all<{ id: string; name: string; slug: string | null; hosts: string | null }>();
   let best: { id: string; n: number } | null = null;
-  for (const c of results ?? [])
-    for (const word of [c.name, c.slug ?? "", ...(c.hosts ?? "").split(" ")]) {
-      const w = plain(word);
-      if (w.length > 4 && line.includes(w) && w.length > (best?.n ?? 0)) best = { id: c.id, n: w.length };
-    }
+  for (const c of results ?? []) {
+    const slug = (c.slug ?? "").toLowerCase();
+    const name = plain(c.name);
+    const n = Math.max(
+      ...(c.hosts ?? "").split(" ").map((h) => (h && typed.includes(h.replace(/^www\./, "")) ? 1000 : 0)),
+      slug && (typed.some((h) => h.split(".")[0] === slug) || (slug.includes("-") && words.includes(slug))) ? 900 : 0,
+      name && !GIVEN_NAME.test(c.name) && (start === name || (name.includes(" ") && ` ${line} `.includes(` ${name} `))) ? name.length : 0
+    );
+    if (n > (best?.n ?? 0)) best = { id: c.id, n };
+  }
   return best?.id ?? null;
 }
 
