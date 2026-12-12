@@ -127,7 +127,7 @@ import {
   withTrialGuard,
   trialInterstitial
 } from "./app-serve";
-import { APP_SESSION_COOKIE, TIMING_HEADER } from "./app-runtime";
+import { APP_SESSION_COOKIE, TIMING_HEADER } from "./runtime-api";
 import type { AppFrontProps } from "./app-front";
 import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
 import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";

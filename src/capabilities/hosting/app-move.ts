@@ -29,7 +29,7 @@
 import { MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode, type Tier } from "./app-serve";
 import type { AppHostStub } from "./app-host";
 import { hostOp } from "./app-host";
-import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER } from "./app-runtime";
+import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER } from "./runtime-api";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { addTrash, inTrash, trashDocuments } from "../../platform/trash";
 import { ensureAnalytics } from "../analytics/analytics";

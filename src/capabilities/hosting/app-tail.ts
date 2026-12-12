@@ -14,7 +14,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import { APP_LIMITS, cpuPart, stoppedText, type AppEnv, type SandboxCpu } from "./app-serve";
 import { appEdge } from "./app-edge";
-import { OP_HEADER } from "./app-runtime";
+import { OP_HEADER } from "./runtime-api";
 import { usageBuffer, companySink } from "../../platform/usage";
 
 export interface AppTailProps extends SandboxCpu {

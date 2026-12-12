@@ -37,7 +37,7 @@
 // secret); nothing adds to it since the AI is gone.
 
 import { b64url, fromB64url } from "./encode";
-import { APP_SETTINGS_FILES } from "../capabilities/hosting/app-runtime";
+import { APP_SETTINGS_FILES } from "../capabilities/hosting/runtime-api";
 import { membersMissing } from "./members";
 
 export const SECRET_TABLE_SQL = `CREATE TABLE IF NOT EXISTS company_secret (

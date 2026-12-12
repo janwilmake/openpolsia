@@ -4,7 +4,7 @@
 // app's visitor sooner. Wrangler builds it as it builds one file, with one
 // setting more (split-build.cjs). Writes <outdir> with a wrangler.json that
 // runs or deploys those files as they are. One file again: npm run deploy:one-file
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,8 @@ const fail = (why) => {
   process.exit(1);
 };
 rmSync(dist, { recursive: true, force: true });
+// (Wrangler runs it too, but what it says is lost here)
+if (spawnSync(process.execPath, [join(root, "scripts/runtime-frozen.mjs")], { stdio: "inherit" }).status !== 0) fail("the app runtime isn't frozen");
 const wrangler = join(root, "node_modules/wrangler/wrangler-dist/cli.js");
 execFileSync(process.execPath, ["--require", join(root, "scripts/split-build.cjs"), wrangler, "deploy", "--env", "prod", "--dry-run", "--outdir", dist], {
   cwd: root,
@@ -43,6 +45,7 @@ const seen = new Map();
 for (const o of outputs) for (const [m, { bytesInOutput }] of Object.entries(o.inputs)) if (bytesInOutput) seen.set(m, [...(seen.get(m) || []), o.file]);
 const twice = [...seen].filter(([, f]) => f.length > 1);
 if (twice.length) fail("in two files: " + twice.map(([m, f]) => `${m} (${f.join(", ")})`).join("; "));
+if (seen.has("src/capabilities/hosting/app-runtime.ts")) fail("app-runtime.ts is in it: production has the frozen runtimes only (import from runtime-api.ts)");
 
 // Every file the code imports must be there, else each request is a 500.
 // Wrangler writes some paths as the source file had them (./mcp-apps/x.html
@@ -61,6 +64,8 @@ for (const { file, imports } of outputs)
 const config = JSON.parse(readFileSync(join(root, "wrangler.json"), "utf8"));
 delete config.$schema;
 delete config.minify; // done
+delete config.env.prod.define;
+delete config.env.prod.build;
 const up = relative(dist, root) || ".";
 const migrations = (o) => (o.d1_databases || []).forEach((d) => d.migrations_dir && (d.migrations_dir = join(up, d.migrations_dir)));
 migrations(config);

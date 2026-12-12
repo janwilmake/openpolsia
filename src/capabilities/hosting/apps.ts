@@ -310,7 +310,7 @@ import {
   findSettingsFile,
   isPrivateFile,
   syncHash
-} from "./app-runtime";
+} from "./runtime-api";
 import { RUNTIMES, runtimeFor, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
