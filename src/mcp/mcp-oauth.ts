@@ -752,17 +752,23 @@ export const BUILD_TOKEN_TTL_MS = 3 * 86400_000;
 export const isBuildGrant = (grant: { client_id: string }) => grant.client_id === BUILD_CLIENT_ID;
 /** What it may call: a website and its preview. An allowlist, as an agent
  *  trial's (trial-rules.ts): anything else, also a tool added later, is
- *  refused. The company DO takes no code from it either (McpCaller.build:
- *  code could read the company's secrets). Arguments: buildRefuses */
+ *  refused. The company DO takes no code from it either, written or deployed
+ *  (McpCaller.build: code could read the company's secrets). Arguments:
+ *  buildRefuses */
 export const BUILD_TOOLS: readonly string[] = ["listCompanies", "whoami", "readSkill", "listFiles", "readFile", "writeFile", "listApps", "deployApp", "testApp", "testAppWrite", "screenshotPage"];
 /** The documents it works with, by path: the website's, the brand's and
  *  research, and the ones in no folder ("Business Profile"); no call notes
  *  (meetings/) or app files, and no ids */
-const BUILD_FOLDER = /^(apps\/site|brand|research)(\/(?!(production|preview)(\/|$))[^/]+)*\/?$/i;
+const BUILD_FOLDER = /^(apps\/site|brand|research)(\/(?!(production|preview)(\/|$))[^/]+)*\/?$/;
+/** A path with a "." or ".." part, also written as %2e or with backslashes */
+const hasDots = (v: unknown) => /(^|\/)\.{1,2}(\/|$)/.test(String(v ?? "").replace(/%2e/gi, ".").replace(/%2f|%5c|\\/gi, "/").split("?")[0]);
 const isBuildDocument = (v: unknown) => typeof v === "string" && (BUILD_FOLDER.test(v) || /^(?![0-9a-f]{8}-[0-9a-f]{4}-)[^/]+$/i.test(v));
 export function buildRefuses(grant: { client_id: string }, name: string, args: Record<string, unknown> = {}): boolean {
   if (!isBuildGrant(grant)) return false;
   if (!BUILD_TOOLS.includes(name)) return true;
+  if ([args.folder, args.title, args.id, args.path].some(hasDots)) return true;
+  // Another site's page could carry what Claude read away in its address
+  if (args.url !== undefined) return true;
   // (a missing argument: the tool's own error)
   if (name === "deployApp" && (args.goLive || !["apps/site", "apps/site/"].includes(String(args.folder ?? "apps/site")))) return true;
   if (name === "readFile") return args.id !== undefined && !isBuildDocument(args.id);

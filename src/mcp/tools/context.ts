@@ -63,8 +63,10 @@ export interface ToolContext {
     companyArg?: boolean;
     chatgpt?: boolean;
     trial?: boolean;
-    /** Jan's build (mcp-oauth.ts BUILD_TOOLS): deployApp takes no code */
+    /** Jan's build (mcp-oauth.ts BUILD_TOOLS): no code written or deployed */
     build?: boolean;
+    /** promoteApp only for this preview version (start-build.ts putLive) */
+    seen?: string;
     role?: Role;
     ownerId?: string;
     actor?: string;

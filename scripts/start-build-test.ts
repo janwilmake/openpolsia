@@ -14,7 +14,7 @@ import { afterTransfer } from "../src/mcp/mcp-members";
 import { BUILD_TOOLS, forgetMcpCompany } from "../src/mcp/mcp-oauth";
 import { startBuildsSection } from "../src/platform/pages/admin-metrics";
 import { BUILDER_EMAIL } from "../src/platform/members";
-import { START_BUILD, buildMessage, builderScript, dueDay, markReady, offerText, putLive, readyEmail, receivedEmail, remindJan, startBuilds } from "../src/platform/start-build";
+import { START_BUILD, buildMessage, buildPreview, builderScript, dueDay, markReady, offerText, putLive, readyEmail, receivedEmail, remindJan, startBuilds } from "../src/platform/start-build";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
 import { brandOfHost } from "../src/platform/brand";
 import { startSharing } from "../src/capabilities/payments/stripe-owner";
@@ -54,7 +54,7 @@ const DB = { prepare: (sql: string) => stmt(sql), batch: async (s: any[]) => Pro
 const q = (sql: string, ...a: any[]) => (main.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
 
 const ORIGIN = "https://firmkit.ai";
-const reached: { company: string; tool: string; role?: string; build?: boolean }[] = [];
+const reached: { company: string; tool: string; role?: string; build?: boolean; seen?: string }[] = [];
 let preview: string | null = null;
 let initFails = false;
 const renewed: string[] = [];
@@ -76,8 +76,9 @@ const env: any = {
       },
       ...Object.fromEntries(["teamOwner", "teamCloseCards", "teamNote", "appWalletFinal"].map((n) => [n, async () => null])),
       mcpTools: async () => mcpToolListWithoutCompany(),
-      mcpCall: async (c: any, tool: string) => (reached.push({ company: id, tool, role: c.role, build: c.build }), { content: [{ type: "text", text: toolFails ? '{"error":"No preview."}' : '{"ok":true}' }], isError: toolFails }),
-      appPreviewUrl: async () => preview
+      mcpCall: async (c: any, tool: string) => (reached.push({ company: id, tool, role: c.role, build: c.build, seen: c.seen }), { content: [{ type: "text", text: toolFails ? '{"error":"No preview."}' : '{"ok":true}' }], isError: toolFails }),
+      appPreviewUrl: async () => preview,
+      appPreview: async () => preview && { url: preview, version: "v7" }
     })
   },
   BETTER_AUTH_URL: "https://openpolsia.com",
@@ -86,7 +87,8 @@ const env: any = {
   GOOGLE_CLIENT_SECRET: "google-secret",
   RESEND_API_KEY: "re_test",
   SIGNIN_RATE: { limit: async () => ({ success: true }) },
-  JAN_BUILDS_PER_DAY: "5"
+  JAN_BUILDS_PER_DAY: "5",
+  BV_FROM: "2026-01-01T00:00:00Z"
 };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
@@ -399,6 +401,33 @@ await test("a double click: one company, with Jan; the second click goes on to t
   mails.length = 0;
 });
 
+await test("Jan's company deleted the same day: not offered again, and an old page says so", async () => {
+  const b = (await signUp("gone@example.com")).b;
+  const id = idOf("gone@example.com");
+  main.prepare(`DELETE FROM company WHERE user_id = ?`).run(id);
+  assert.equal(await offered(b), false);
+  const html = await (await b.post("/start/new", { onboarding_text: "Tea", build: "1" })).text();
+  assert.ok(html.includes("Jan builds only a new account's first company. Your own AI can build it now.") && html.includes('value="Tea"'));
+  assert.equal(companyOf("gone@example.com"), undefined);
+  mails.length = 0;
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'start_build'`).run();
+});
+
+await test("on only while the pages the offer rests on name Jan (BV_FROM): else not offered, and chosen anyway nothing is made", async () => {
+  const pages = async () => Promise.all(["/terms", "/privacy", "/security"].map(async (p) => /\bJan\b/.test((await (await new Browser().req(p)).text()).replace(/\d+ Jan\w*|Jan\w+/g, ""))));
+  for (const from of ["", "soon", new Date(Date.now() + 86400_000).toISOString()]) {
+    env.BV_FROM = from;
+    assert.deepEqual([await offered(), await pages()], [false, [false, false, false]], from);
+  }
+  await signUp("early2@example.com");
+  assert.equal(companyOf("early2@example.com"), undefined);
+  env.BV_FROM = "2026-01-01T00:00:00Z";
+  assert.deepEqual([await offered(), await pages()], [true, [true, true, true]]);
+  for (const f of ["privacy.html", "privacy-2027-02-01.html"]) assert.ok(readFileSync(join(ROOT, "public", f), "utf8").includes("Jan's access ends when you remove Jan or hand the company over."), f);
+  for (const f of ["terms-2027-02-01.html", "privacy-2027-02-01.html"]) assert.ok(readFileSync(join(ROOT, "public", f), "utf8").includes("remove Jan"), f);
+  mails.length = 0;
+});
+
 await test("working days: due by the evening of the second one after the sign-up, in Jan's own time zone", () => {
   for (const [at, due] of [
     ["2026-12-14T09:00:00Z", "2026-12-16"], // Monday: Wednesday
@@ -581,6 +610,20 @@ await test("Claude for one company: an admin's click only; works in that company
   const refused = all.filter((n) => !BUILD_TOOLS.includes(n));
   for (const n of ["promoteApp", "rollbackApp", "sendMail", "readMail", "listMail", "listSubscribers", "sendToList", "queryAppDb", "callApp", "runAppScript", "fileLink", "uploadSecretLink", "listSecrets", "moveSecret", "deleteApp", "deleteDocuments", "deleteFile", "stripeRead", "stripeWrite", "setupDomain", "members", "repoCloneLink", "updateCompany", "deleteCompany", "proposeCard", "overview"]) assert.ok(refused.includes(n), n);
   const further: [string, any][] = [
+    ["screenshotPage", { url: "https://example.com/?x=secret" }],
+    ["screenshotPage", { app: "site", url: "https://example.com/" }],
+    ["screenshotPage", { app: "site", path: "/../x" }],
+    ["listFiles", { folder: "brand/../meetings/" }],
+    ["listFiles", { folder: "brand/./" }],
+    ["listFiles", { folder: "brand/.." }],
+    ["listFiles", { folder: "brand/%2e%2e/meetings/" }],
+    ["listFiles", { folder: "brand\\..\\meetings" }],
+    ["readFile", { id: "apps/site/../../meetings/a.md" }],
+    ["readFile", { id: ".." }],
+    ["writeFile", { title: "apps/site/../shop/index.html", content: "x" }],
+    ["writeFile", { title: "Apps/Site/index.html", content: "x" }],
+    ["deployApp", { app: "site", folder: "apps/./site" }],
+    ["testApp", { app: "site", path: "/%2e%2e/x" }],
     ["deployApp", { app: "site", goLive: true }],
     ["deployApp", { app: "site", goLive: "true" }],
     ["deployApp", { app: "shop" }],
@@ -654,15 +697,34 @@ await test("Remove Jan through the members tool: the connection and the preview 
 await test("Put live: Jan's own click, after Ready only, as a member; noted in the company's activity", async () => {
   const c = companyOf("sanne@example.com");
   reached.length = 0;
-  assert.deepEqual(await putLive(env, "mine"), { error: "Jan isn't in this company." });
-  assert.deepEqual(await putLive(env, companyOf("two@example.com").id), { error: "Ready first." });
+  assert.deepEqual(await putLive(env, "mine", "v7"), { error: "Jan isn't in this company." });
+  assert.deepEqual(await putLive(env, companyOf("two@example.com").id, "v7"), { error: "Ready first." });
   assert.equal(reached.length, 0);
+  // What goes live is what Jan looked at: the address and its version
+  assert.deepEqual(await buildPreview(env, companyOf("two@example.com").id), { error: "Ready first." });
+  assert.deepEqual(await buildPreview(env, c.id), { url: "https://p.example", version: "v7" });
+  assert.deepEqual(await putLive(env, c.id, ""), { error: "Look at the preview first." });
+  const ready = (await startBuilds(DB)).find((r) => r.id === c.id)!;
+  const shown = startBuildsSection([ready]);
+  assert.ok(shown.includes(`buildSeen(this,'${c.id}')`));
+  // Through the admin's routes, as the button does
+  env.ADMIN_EMAILS = "admin@example.com";
+  const admin = (p: string, body?: unknown) => new Browser().req(`/admin/api/start-builds/${c.id}/${p}`, { method: body ? "POST" : "GET", ...(body ? { body: JSON.stringify(body) } : {}), headers: { "content-type": "application/json", authorization: "Bearer opa_" + "b".repeat(40) } });
+  assert.deepEqual(await (await admin("preview")).json(), { url: "https://p.example", version: "v7" });
+  assert.equal((await admin("live", {})).status, 409);
+  assert.equal(reached.length, 0);
+  assert.equal((await admin("live", { version: "v6" })).status, 200);
+  assert.equal(reached.splice(0)[0].seen, "v6", "the button's version, for the company to check");
+  main.prepare(`DELETE FROM company_audit WHERE company_id = ? AND action = 'promoteApp'`).run(c.id);
+  delete env.ADMIN_EMAILS;
+  // (the page's script parses)
+  new Function(shown.match(/<script>([\s\S]*)<\/script>/)![1]);
   toolFails = true;
-  assert.match(((await putLive(env, c.id)) as any).error, /No preview/);
+  assert.deepEqual(await putLive(env, c.id, "v7"), { error: "No preview." });
   toolFails = false;
   assert.equal(q(`SELECT 1 FROM company_audit WHERE company_id = ? AND action = 'promoteApp' AND via = 'page'`, c.id).length, 0);
-  assert.deepEqual(await putLive(env, c.id), { ok: true });
-  assert.deepEqual(reached.map((r) => [r.company, r.tool, r.role]), [[c.id, "promoteApp", "member"], [c.id, "promoteApp", "member"]]);
+  assert.deepEqual(await putLive(env, c.id, "v7"), { ok: true });
+  assert.deepEqual(reached.map((r) => [r.company, r.tool, r.role, r.seen]), [[c.id, "promoteApp", "member", "v7"], [c.id, "promoteApp", "member", "v7"]]);
   assert.deepEqual(q(`SELECT actor_label FROM company_audit WHERE company_id = ? AND action = 'promoteApp' AND via = 'page'`, c.id), [{ actor_label: BUILDER_EMAIL }]);
 });
 

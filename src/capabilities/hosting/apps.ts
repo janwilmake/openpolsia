@@ -3552,13 +3552,14 @@ export class CompanyApps {
 
   /** Put the current preview live, right away (the AI decides; it asks the
    *  founder first for big changes). */
-  promote(name: string, slug: string): Record<string, unknown> {
+  promote(name: string, slug: string, seen?: string): Record<string, unknown> {
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
     if (a.disabled_at) return { error: `${offLine(a)}, so it can't go live.` };
     const v = this.version(a.preview_version);
     if (!v) return { error: "This app has no preview. Deploy it first with deployApp." };
+    if (seen !== undefined && v.id !== seen) return { error: "The preview changed since you opened it. Look at it again." };
     const liveUrl = this.address(name, slug, "production");
     const live = this.version(a.production_version);
     if (live && (live.source_version || live.id) === v.id) return { live: true, alreadyLive: true, liveUrl };
@@ -8424,8 +8425,9 @@ class CallTimeout extends Error {}
 // ---------- Tools for the AI operator ----------
 
 /** `who`: the run that uses the tools (the chat, or a task), recorded with
- *  app script runs. */
-export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined, filesOnly?: boolean) {
+ *  app script runs. filesOnly: deployApp takes no code (Jan's build). seen:
+ *  promoteApp only puts this preview version live (start-build.ts putLive) */
+export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined, filesOnly?: boolean, seen?: string) {
   const changed = () => onDataChange?.("app");
   return {
     deployApp: tool({
@@ -8491,7 +8493,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         if (shards) return { error: shards };
         // The owner's account secrets read now: promote checks the version's secrets
         await apps.accountSecrets();
-        const out = apps.promote(name, slug());
+        const out = apps.promote(name, slug(), seen);
         if (!out.error) changed();
         return out;
       }

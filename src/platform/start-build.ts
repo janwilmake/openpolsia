@@ -22,6 +22,7 @@ import { DEFAULT_BRAND, brandOf, type Brand } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { createCompanyRecord, deleteCompanyEverything } from "./companies";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
+import { bvSignsUp } from "./entity";
 import { BUILDER_EMAIL, deleteMember, liveRuleBlock } from "./members";
 import { clearOnboarding, hasNoCompany } from "./onboarding";
 import { appPreviewPath } from "./overview";
@@ -62,7 +63,9 @@ const WAITING = `"company" c JOIN company_member m ON m.company_id = c.id JOIN "
   WHERE b.email = ?1 AND EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = c.id AND a.action = '${START}')
     AND NOT EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = c.id AND a.action = '${READY}')`;
 
-const perDay = (env: Env) => Math.max(0, Math.floor(Number(env.JAN_BUILDS_PER_DAY) || 0));
+/** 0: not offered. Also while the terms, privacy and security pages don't say
+ *  it yet: their lines about Jan are in the BV's text (entity.ts BV_FROM) */
+const perDay = (env: Env) => (bvSignsUp(env) ? Math.max(0, Math.floor(Number(env.JAN_BUILDS_PER_DAY) || 0)) : 0);
 const builderId = async (db: D1Database) => (await db.prepare(`SELECT id FROM "user" WHERE email = ? AND emailVerified = 1`).bind(BUILDER_EMAIL).first<{ id: string }>())?.id ?? null;
 /** The most that may wait: what Jan can build before the last one is due */
 const maxWaiting = (env: Env) => perDay(env) * WORKING_DAYS;
@@ -120,15 +123,22 @@ const building = async (db: D1Database, userId: string) => !!(await db.prepare(`
 export const START_BUILD: StartDraftHooks = {
   async offer(env, { lang, brand, userId }) {
     const max = perDay(env);
-    if (!max || !(await builderId(env.DB)) || (userId && (!(await isNew(env.DB, userId)) || !(await hasNoCompany(env.DB, userId))))) return null;
+    if (!max || !(await builderId(env.DB)) || (userId && (!(await isNew(env.DB, userId)) || !(await hasNoCompany(env.DB, userId)) || (await noted(env.DB, CHOSE, userId))))) return null;
     const taken = await env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(new Date().toISOString().slice(0, 10), PLACES).first<{ n: number }>();
     return Number(taken?.n ?? 0) < max && (await waiting(env.DB)) < maxWaiting(env) ? offerText(brand, lang) : null;
   },
 
   async gone(env, { lang, brand, userId }) {
-    const has = !!userId && !(await hasNoCompany(env.DB, userId));
-    if (has && (await noted(env.DB, CHOSE, userId))) return null;
-    return `${text(lang, brand, has || (userId && !(await isNew(env.DB, userId))) ? "onlyNew" : "full")} ${text(lang, brand, "own")}`;
+    let only = false;
+    if (userId) {
+      const took = (await noted(env.DB, CHOSE, userId)) && !(await noted(env.DB, MISSED, userId));
+      // Their company of Jan's is there, or still being made (start-flow.ts notes its id after)
+      const made = `SELECT 1 AS x FROM "company" c JOIN company_audit a ON a.company_id = c.id AND a.action = '${START}' WHERE c.user_id = ?1`;
+      const deleted = `SELECT 1 AS x FROM start_flow WHERE user_id = ?1 AND company_id IS NOT NULL AND NOT EXISTS (${made})`;
+      if (took && !(await env.DB.prepare(deleted).bind(userId).first())) return null;
+      only = took || !(await hasNoCompany(env.DB, userId)) || !(await isNew(env.DB, userId));
+    }
+    return `${text(lang, brand, only ? "onlyNew" : "full")} ${text(lang, brand, "own")}`;
   },
 
   agree({ lang }) {
@@ -307,20 +317,37 @@ export async function markReady(env: Env, companyId: string): Promise<{ ok: true
   return { ok: true };
 }
 
+/** The website's preview of a build that is ready, for "Put live": its
+ *  address and the version it shows now */
+export async function buildPreview(env: Env, companyId: string): Promise<{ url: string; version: string } | { error: string }> {
+  const row = (await startBuilds(env.DB)).find((r) => r.id === companyId);
+  if (!row?.readyAt) return { error: row ? "Ready first." : "Jan isn't in this company." };
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appPreview(name: string): Promise<{ url: string; version: string } | null> };
+  return (await stub.appPreview("site").catch(() => null)) ?? { error: "No preview." };
+}
+
 /** Jan's "Put live", when the founder asked for it by email: Claude's
- *  connection can't. As promoteApp by Jan, a member, with its checks */
-export async function putLive(env: Env, companyId: string): Promise<{ ok: true } | { error: string }> {
+ *  connection can't. As promoteApp by Jan, a member, with its checks; only
+ *  the version Jan looked at (buildPreview) */
+export async function putLive(env: Env, companyId: string, version: string): Promise<{ ok: true } | { error: string }> {
   const row = (await startBuilds(env.DB)).find((r) => r.id === companyId);
   const jan = row && (await builderId(env.DB));
   const company = jan && (await companyAccess(env.DB, jan, companyId));
   if (!row?.readyAt || !company) return { error: row ? "Ready first." : "Jan isn't in this company." };
+  if (!version) return { error: "Look at the preview first." };
   const args = { app: "site" };
   const blocked = await liveRuleBlock(env.DB, companyId, "promoteApp", args);
   if (blocked) return { error: blocked };
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> };
-  const r = await stub.mcpCall({ userId: jan, grantId: `page:${jan}`, client: "Jan", ...(await actingAs(env.DB, jan, company)) }, "promoteApp", args);
+  const r = await stub.mcpCall({ userId: jan, grantId: `page:${jan}`, client: "Jan", seen: version, ...(await actingAs(env.DB, jan, company)) }, "promoteApp", args);
   const out = "content" in r ? ((r.content[0] as { text?: string })?.text ?? "") : "";
-  if (!("content" in r) || r.isError) return { error: out.slice(0, 400) || "Not put live. Try again." };
+  if (!("content" in r) || r.isError) {
+    let error = out;
+    try {
+      error = String(JSON.parse(out).error || out);
+    } catch {}
+    return { error: error.slice(0, 400) || "Not put live. Try again." };
+  }
   await recordAudit(env.DB, { companyId, kind: "user", actorId: jan, label: BUILDER_EMAIL, via: "page", action: "promoteApp", detail: JSON.stringify(args) });
   return { ok: true };
 }

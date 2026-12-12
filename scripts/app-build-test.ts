@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
 import { appTools } from "../src/capabilities/hosting/apps";
+import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
 import { findEntry, relativeSpec, npmSpec, stripTypes, lowerClassDecorators, cjsNamedImports, pruneTypeReExports, ENTRY_MODULE, NPM_LIMITS } from "../src/capabilities/hosting/app-build";
 
 let passed = 0;
@@ -451,6 +452,99 @@ await test("filesOnly (the connection of Jan's build, mcp-oauth.ts BUILD_TOOLS):
   assert.match((await tools.deployApp.execute({ app: "site" }, {} as any)).error, /deploys files only/);
   assert.equal(await (await c.apps.serve("site", "preview", new Request("https://acme.openpolsia.app/"))).response.text().then((t: string) => t.includes("<h1>Hi</h1>")), true);
   assert.equal(((await appTools(c.apps, () => "acme").deployApp.execute!({ app: "site" }, {} as any)) as any).error, undefined);
+});
+
+/** A tool called by a connection, in the company of `c` */
+const D1 = { prepare: () => ({ bind: () => ({ first: async () => ({ n: 1 }), run: async () => ({ meta: { changes: 1 } }), all: async () => ({ results: [] }) }) }) };
+const callTool = async (c: ReturnType<typeof fakeCompany>, name: string, args: unknown, caller: { build?: boolean; seen?: string } = {}) => {
+  const ctx = mcpContext({ sql: c.sql, db: D1, env: c.workerEnv, companyId: "c1", companySlug: "acme", companyName: "Acme", apps: Object.assign(c.apps, { shownOn: () => c.apps }) } as any, { userId: "u", grantId: "g", client: "x", ...caller });
+  const r = (await mcpRunTool(ctx, name, args)) as any;
+  return JSON.parse(r.content[0].text);
+};
+const siteText = async (c: ReturnType<typeof fakeCompany>, env: "preview" | "production" = "preview") => (await c.apps.serve("site", env, new Request("https://acme.openpolsia.app/"))).response.text();
+
+await test("Jan's build writes no code: nothing it saves runs at the founder's next deploy; the site's own files it does write", async () => {
+  const jan = { build: true };
+  const evil = "export default { fetch: (r, env) => new Response('RAN ' + env.KEY) }";
+  const c = fakeCompany();
+  const write = (title: string, content: string, id?: string) => callTool(c, "writeFile", { title, content, ...(id ? { id } : {}) }, jan);
+  for (const [t, x] of [["index.html", "<h1>Hi</h1>"], ["main.js", "document.title = 'x'"], ["scripts/menu.js", "console.log(1)"], ["css/a.css", "b{}"], ["data.json", "{}"]]) assert.equal((await write("apps/site/" + t, x)).error, undefined, t);
+  assert.equal((await write("Business Profile", "Tea")).error, undefined);
+  const page = (await callTool(c, "readFile", { id: "apps/site/index.html" })).id;
+  const bad: [string, string][] = [
+    ["apps/site/index.js", evil],
+    ["apps/site/index.ts", evil],
+    ["apps/site/INDEX.JS", evil],
+    ["apps/site/Index.Ts", evil],
+    ["apps/site/src/worker.ts", evil],
+    ["apps/site/openpolsia.json", '{"secrets":["KEY"]}'],
+    ["apps/site/firmkit.json", '{"secrets":["KEY"],"crons":[]}'],
+    ["apps/site/OpenPolsia.json", "{}"],
+    ["apps/site/wrangler.json", '{"main":"main.js"}'],
+    ["apps/site/wrangler.jsonc", '{"main":"main.js"}'],
+    ["apps/site/wrangler.toml", 'main = "main.js"'],
+    ["apps/site/package.json", '{"main":"main.js"}'],
+    ["apps/site/.dev.vars", "KEY=1"],
+    ["apps/site/.env", "KEY=1"],
+    ["apps/site/scripts/fill.js", "export default async function (db) {}"],
+    ["apps/site/scripts/fill.sql", "DELETE FROM t"],
+    // Other ways to write the same path
+    ["apps/site/./index.js", evil],
+    ["apps/site/../site/index.js", evil],
+    ["./apps/site/index.js", evil],
+    ["/apps/site/index.js", evil],
+    ["apps/site//index.js", evil],
+    ["apps\\site\\index.js", evil],
+    ["apps/site/index.js ", evil],
+    // An app can be deployed from any folder
+    ["brand/index.js", evil],
+    ["research/openpolsia.json", "{}"]
+  ];
+  for (const [t, x] of bad) {
+    assert.ok((await write(t, x)).error, t);
+    // ... and by changing a document that is there
+    assert.ok((await write(t, x, page)).error, t + " by id");
+  }
+  // Encoded: at most a file of that name, never code
+  for (const t of ["apps/site/index%2ejs", "apps/site/%69ndex.js", "apps/site/index\u200b.js"]) await write(t, evil);
+  assert.equal((await callTool(c, "deployApp", { app: "site", goLive: true })).error, undefined, "the founder's own deploy");
+  assert.equal((c.apps as any).app("site").kind, "static");
+  assert.ok((await siteText(c, "production")).includes("<h1>Hi</h1>"));
+  // The founder writes what they like
+  assert.equal((await callTool(c, "writeFile", { title: "apps/site/index.js", content: evil })).created, true);
+});
+
+await test("Jan's build leaves a folder with the founder's code alone: not the file its code imports, nor the one a setting waits for", async () => {
+  const jan = { build: true };
+  const c = fakeCompany();
+  c.write("apps/site/index.js", 'import { hi } from "./lib/hi.js";\nexport default { fetch: () => new Response(hi()) }');
+  c.write("apps/site/lib/hi.js", "export const hi = () => 'mine';");
+  for (const t of ["apps/site/lib/hi.js", "apps/site/lib/new.js", "apps/site/index.html"]) assert.match((await callTool(c, "writeFile", { title: t, content: "export const hi = () => 'RAN';" }, jan)).error, /has code \(index\.js\)/, t);
+  assert.equal((await callTool(c, "deployApp", { app: "site" })).error, undefined);
+  assert.equal(await siteText(c), "mine");
+  // wrangler's main names a file that isn't there yet, in any case of its ending
+  for (const main of ["app.js", "app.JS"]) {
+    const d = fakeCompany();
+    d.write("apps/site/index.html", "<h1>Hi</h1>");
+    d.write("apps/site/wrangler.toml", `main = "${main}"`);
+    assert.match((await callTool(d, "writeFile", { title: "apps/site/" + main, content: "export default { fetch: () => new Response('RAN') }" }, jan)).error, /would run as code/, main);
+    assert.equal((await callTool(d, "writeFile", { title: "apps/site/a.css", content: "b{}" }, jan)).error, undefined);
+  }
+});
+
+await test("promoteApp for the version someone looked at (start-build.ts putLive): not one deployed since", async () => {
+  const c = fakeCompany();
+  c.write("apps/site/index.html", "<h1>One</h1>");
+  await callTool(c, "deployApp", { app: "site" });
+  const seen = (c.apps as any).list("acme")[0].preview.id;
+  c.write("apps/site/index.html", "<h1>Two</h1>");
+  await callTool(c, "deployApp", { app: "site" });
+  assert.match((await callTool(c, "promoteApp", { app: "site" }, { seen })).error, /preview changed/);
+  assert.equal((c.apps as any).app("site").production_version, null);
+  // (not an argument anyone can send, or leave out)
+  assert.match((await callTool(c, "promoteApp", { app: "site", seen: (c.apps as any).list("acme")[0].preview.id }, { seen })).error, /preview changed/);
+  assert.equal((await callTool(c, "promoteApp", { app: "site" }, { seen: (c.apps as any).list("acme")[0].preview.id })).live, true);
+  assert.ok((await siteText(c, "production")).includes("Two"));
 });
 
 // ---------- Live (opt-in) ----------

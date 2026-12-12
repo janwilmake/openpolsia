@@ -144,7 +144,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const all: Record<string, any> = limitDeletes(
     {
       // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
-      ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build) : {}),
+      ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen) : {}),
       readFile: docs.readFile,
       writeFile: docs.writeFile,
       listSecrets: info.listSecrets,
