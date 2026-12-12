@@ -77,8 +77,8 @@ export const appLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number 
 /** The CPU limit of one run of a sandbox outside a Durable Object: its own,
  *  or the default past APP_CPU_RATE_LIMIT (also when the limiter doesn't
  *  answer). For getEntrypoint only, so it needs no other sandbox. Objects
- *  (class App, queues, alarms) don't ask: Cloudflare bills their time, not
- *  their CPU, and they can be awake as long anyway. */
+ *  (class App, queues, alarms) don't ask: they are metered by time
+ *  (usage.ts), as Cloudflare bills Durable Objects. */
 export async function runCpu(env: { APP_CPU_RATE?: RateLimit }, key: string, c: SandboxCpu): Promise<SandboxCpu> {
   if (!c.cpuMs || c.cpuMs <= APP_LIMITS.cpuMs) return c;
   try {

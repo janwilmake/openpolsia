@@ -4566,12 +4566,12 @@ export class CompanyApps {
   }
 
   /** The CPU limit a version runs with (limits.cpu_ms of its wrangler
-   *  config): less than the default for anyone, more only for a company
-   *  that has paid, like other limits paying lifts. */
+   *  config): more than the default only for a company that has paid, like
+   *  other limits paying lifts. */
   private cpuOf(v: VersionRow): SandboxCpu {
     const asked = this.configOf(v)?.cpuMs;
-    if (!asked || asked === APP_LIMITS.cpuMs) return {};
-    return asked < APP_LIMITS.cpuMs || this.pays() ? { cpuMs: asked } : { cpuWaits: true };
+    if (!asked || asked <= APP_LIMITS.cpuMs) return {};
+    return this.pays() ? { cpuMs: asked } : { cpuWaits: true };
   }
 
   private shapes = new Map<string, string>();

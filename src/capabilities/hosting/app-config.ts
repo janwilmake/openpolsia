@@ -50,7 +50,7 @@ import { parseJsonc } from "./app-build";
 import type { AssetsSetting, NotFoundHandling } from "./app-assets";
 import { wranglerCrons, type CronSpec } from "./app-crons";
 import { QUEUE_LIMITS } from "./app-runtime";
-import { APP_CPU_MAX_MS } from "./app-serve";
+import { APP_CPU_MAX_MS, APP_LIMITS } from "./app-serve";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
@@ -260,11 +260,14 @@ export function parseCache(raw: unknown, file: string): { value?: AppConfig["cac
 
 /** "limits" of a wrangler config or openpolsia.json: its cpu_ms (undefined
  *  when not set). subrequests is the platform's own (APP_LIMITS). A value
- *  that can't be used is left out, and said: it never stops a deploy. */
+ *  that can't be used is left out, and said: it never stops a deploy. So is
+ *  one under the default: it counted for nothing before, and an app that
+ *  runs fine could start to fail. */
 export function parseLimits(raw: unknown, file: string): { value?: number; notes: string[] } {
   const ms = isPlainObject(raw) ? raw.cpu_ms : null;
   if (ms === undefined) return { notes: [] };
   if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1) return { notes: [`"limits" in ${file} isn't used: it is a table like "limits": {"cpu_ms": 5000} (milliseconds of CPU time per request, up to ${APP_CPU_MAX_MS}).`] };
+  if (ms < APP_LIMITS.cpuMs) return { notes: [`limits.cpu_ms in ${file} is ${ms}: that isn't used, under ${APP_LIMITS.cpuMs} (what every app has) it can't be set here.`] };
   if (ms > APP_CPU_MAX_MS) return { value: APP_CPU_MAX_MS, notes: [`limits.cpu_ms in ${file} is ${ms}: ${APP_CPU_MAX_MS} is the most here, so that is used.`] };
   return { value: ms, notes: [] };
 }

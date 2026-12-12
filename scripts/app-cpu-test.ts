@@ -148,9 +148,14 @@ async function everyPath(t: ReturnType<typeof setup>) {
 await test("limits.cpu_ms: read from wrangler.toml and wrangler.json, openpolsia.json wins, over 5,000 is 5,000 and said; anything else is left out and said, never a failed deploy", () => {
   const of = (files: Record<string, string>, settings: any = null) => appConfigOf(new Map(Object.entries({ "index.js": "", ...files })), settings, { worker: true }) as any;
   assert.equal(of({ "wrangler.toml": "[limits]\ncpu_ms = 5000\n" }).config.cpuMs, 5000);
-  assert.equal(of({ "wrangler.json": '{"limits":{"cpu_ms":200,"subrequests":50}}' }).config.cpuMs, 200);
+  assert.equal(of({ "wrangler.json": '{"limits":{"cpu_ms":1000,"subrequests":50}}' }).config.cpuMs, 1000);
   assert.equal(of({ "wrangler.json": '{"limits":{"cpu_ms":200}}' }, { limits: { cpu_ms: 3000 } }).config.cpuMs, 3000);
   assert.equal(of({ "wrangler.json": '{"limits":{"subrequests":50}}' }).config.cpuMs, undefined);
+  // Under the default: left out, whichever file it is in
+  for (const c of [of({ "wrangler.json": '{"limits":{"cpu_ms":999}}' }), of({}, { limits: { cpu_ms: 999 } })]) {
+    assert.equal(c.config.cpuMs, undefined);
+    assert.match(c.notes.join(), /limits\.cpu_ms in \S+ is 999: that isn't used, under 1000/);
+  }
   const high = of({ "wrangler.json": '{"limits":{"cpu_ms":300000}}' });
   assert.equal(high.config.cpuMs, APP_CPU_MAX_MS);
   assert.match(high.notes.join(" "), /5000 is the most/);
@@ -220,7 +225,7 @@ await test("one that hasn't paid keeps 1,000 on every path, and deployApp says s
   }
 });
 
-await test("no limits.cpu_ms: 1,000 and the same sandbox id as before, paid or not, without asking whether it paid; a lower one counts for anyone", async () => {
+await test("no limits.cpu_ms: 1,000 and the same sandbox id as before, paid or not, without asking whether it paid; a lower one is left out and the deploy says so", async () => {
   for (const paid of [true, false]) {
     const t = setup({ paid });
     let reads = 0;
@@ -232,10 +237,11 @@ await test("no limits.cpu_ms: 1,000 and the same sandbox id as before, paid or n
       await everyPath(t);
       assert.deepEqual(asked(t), { code: [APP_LIMITS.cpuMs], runs: [APP_LIMITS.cpuMs], ids: ["default"] });
       assert.equal(reads, 0);
-      await t.deploy("low", { "index.js": WORKER, "wrangler.json": wrangler({ cpu_ms: 50 }) });
-      t.runs.length = 0;
+      const low = JSON.stringify(await t.deploy("low", { "index.js": WORKER, "wrangler.json": wrangler({ cpu_ms: 50 }) }));
+      assert.match(low, /limits\.cpu_ms in wrangler\.json is 50: that isn't used, under 1000/);
+      assert.doesNotMatch(low, /ms of CPU time per request \(limits/);
       await t.visit("low");
-      assert.deepEqual(t.runs.map((r) => r.cpuMs), [50]);
+      assert.deepEqual(asked(t), { code: [APP_LIMITS.cpuMs], runs: [APP_LIMITS.cpuMs], ids: ["default"] }, "the limit and the sandbox id it had");
     } finally {
       t.c.cleanup();
     }
@@ -266,7 +272,7 @@ await test("raised runs past 100 in 10 s (APP_CPU_RATE): the default for that ru
     assert.deepEqual(new Set(t.c.calls.map((x) => x.id)), ids, "no other sandbox");
     assert.deepEqual(await runs(() => t.visit("klass")), { cpuMs: [], keys: [] }, "a class App runs in its object");
     assert.deepEqual(await runs(() => t.visit("plain")), { cpuMs: [1000], keys: [] });
-    assert.deepEqual(await runs(() => t.visit("low")), { cpuMs: [50], keys: [] });
+    assert.deepEqual(await runs(() => t.visit("low")), { cpuMs: [1000], keys: [] });
     // No answer of the limiter is no raise
     assert.equal(appLimits(await runCpu({}, "c1", { cpuMs: 4000 })).cpuMs, 1000);
     assert.equal(appLimits(await runCpu({ APP_CPU_RATE: { limit: async () => Promise.reject(new Error("down")) } }, "c1", { cpuMs: 4000 })).cpuMs, 1000);
