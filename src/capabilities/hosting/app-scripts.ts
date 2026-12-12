@@ -39,11 +39,10 @@
 // production run needs a founder card (APP_SCRIPT_NO_UNDO_ACTION) for that
 // exact proof. An app on a runtime before ROW_UNDO_RUNTIME has only the
 // full copy until it is deployed again. Not undone: the runtime's own _cf_*
-// tables (e.g. _cf_KV, the KV API) and, by a full copy, the implicit rowid
-// of tables without an INTEGER PRIMARY KEY (rows come back with new
-// rowids). Durable Object point-in-time recovery isn't used: it is
-// documented for a whole Durable Object, not for one facet's database, and
-// the company DO's own data must never be rolled back with an app's.
+// tables (e.g. _cf_KV, the KV API). Durable Object point-in-time recovery
+// isn't used: it is documented for a whole Durable Object, not for one
+// facet's database, and the company DO's own data must never be rolled back
+// with an app's.
 //
 // Its imports (encode.ts, app-runtime.ts) import nothing but types, so the
 // tests can run it in Node.

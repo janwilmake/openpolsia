@@ -408,9 +408,9 @@ export const BACKUP_TABLE_PREFIX = "_openpolsia_backup_";
  *   can't work, the whole database is copied: the user data is measured
  *   (bytes of every stored column, no copy) and refused over maxBytes or
  *   when the copy would take the database past dbLimit ("NO_BACKUP: ...";
- *   nothing ran), then every user table's stored columns are copied (CREATE
- *   TABLE AS SELECT, columns from PRAGMA table_xinfo without generated
- *   ones) and the schema (sqlite_master sql of tables, indexes, views,
+ *   nothing ran), then every user table's stored columns are copied, with
+ *   their rowids (columns from PRAGMA table_xinfo without generated ones),
+ *   and the schema (sqlite_master sql of tables, indexes, views,
  *   triggers), the columns, row counts and sqlite_sequence are listed in
  *   _openpolsia_backups.
  * - After the script, still in its transaction, every restore point must
@@ -481,6 +481,8 @@ function __pruneBackups(sql, b) {
   old.forEach((row, i) => { if (i >= b.keep - 1 || Date.parse(row.created_at) < b.now - b.maxAgeMs) __dropBackup(sql, row); });
   const listed = new Set(sql.exec("SELECT objects FROM ${BACKUP_LIST_TABLE}").toArray().flatMap((r) => { try { return JSON.parse(r.objects).map((o) => o.copy); } catch (e) { return []; } }));
   for (const t of sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, ${BACKUP_TABLE_PREFIX.length}) = '${BACKUP_TABLE_PREFIX}'").toArray()) if (!listed.has(t.name)) sql.exec("DROP TABLE " + __q(t.name));
+  const ids = sql.exec("SELECT id FROM ${BACKUP_LIST_TABLE}").toArray().map((r) => __KEPT + r.id + "_");
+  for (const t of sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, " + __KEPT.length + ") = ?", __KEPT).toArray()) if (!ids.some((x) => t.name.startsWith(x))) sql.exec("DROP TRIGGER " + __q(t.name));
 }
 /** A full copy. objs, seq: the schema and counters before the script; from:
  *  a SELECT of a table's rows before it (null: as they are); why: the
@@ -491,7 +493,15 @@ function __backup(sql, b, { objs, seq, why, from }) {
   let bytes = 0;
   for (const o of objs) {
     if (o.type !== "table") continue;
-    o.cols = o.cols || __columns(sql, o.name);
+    if (!o.cols) {
+      const key = __keyOf(sql, o.name);
+      o.cols = key ? key.cols : __columns(sql, o.name);
+      if (key && key.rid) o.rid = key.rid;
+      o.marks = __marksOn(sql, o.name);
+    }
+    // (A result has at most 100 columns, the rowid too; no mark then, as the
+    // rows get new ones)
+    if (!o.rid || o.cols.length > 99) { o.rid = null; o.marks = []; }
     bytes += __dataBytes(sql, o.name, o.cols, from && from(o));
   }
   if (bytes > b.maxBytes) throw no("the data is about " + __mb(bytes) + "; restore points are made up to " + __mb(b.maxBytes) + ".");
@@ -503,7 +513,12 @@ function __backup(sql, b, { objs, seq, why, from }) {
     if (o.type !== "table") continue;
     o.copy = "${BACKUP_TABLE_PREFIX}" + b.id + "_" + i++;
     const cols = o.cols.map(__q).join(", ");
-    sql.exec("CREATE TABLE " + __q(o.copy) + " AS " + ((from && from(o)) || "SELECT " + (cols || "*") + " FROM " + __q(o.name)));
+    // (With the rowids: the rows of an older run are found by them in a
+    // table without a key)
+    if (o.rid) {
+      sql.exec("CREATE TABLE " + __q(o.copy) + " (" + cols + ")");
+      sql.exec("INSERT INTO " + __q(o.copy) + " (" + o.rid + ", " + cols + ") " + ((from && from(o)) || "SELECT " + o.rid + ", " + cols + " FROM " + __q(o.name)));
+    } else sql.exec("CREATE TABLE " + __q(o.copy) + " AS " + ((from && from(o)) || "SELECT " + (cols || "*") + " FROM " + __q(o.name)));
     o.rows = __count(sql, o.copy);
   }
   sql.exec("INSERT INTO ${BACKUP_LIST_TABLE} (id, created_at, objects, seq) VALUES (?, ?, ?, ?)", b.id, new Date(b.now).toISOString(), JSON.stringify(objs), JSON.stringify(seq));
@@ -542,11 +557,12 @@ function __restore(sql, id) {
   for (const o of objs) {
     if (o.type !== "table") continue;
     sql.exec(o.sql);
-    const cols = (o.cols || []).map(__q).join(", ");
+    const cols = (o.rid ? [o.rid] : []).concat((o.cols || []).map(__q)).join(", ");
     sql.exec(cols ? "INSERT INTO " + __q(o.name) + " (" + cols + ") SELECT " + cols + " FROM " + __q(o.copy) : "INSERT INTO " + __q(o.name) + " SELECT * FROM " + __q(o.copy));
     rows += __count(sql, o.name);
   }
   for (const o of objs) if (o.type !== "table") sql.exec(o.sql);
+  for (const o of objs) for (const m of o.marks || []) __keepMark(sql, m, o.name);
   try {
     if (__exists(sql, "sqlite_sequence")) {
       sql.exec("DELETE FROM sqlite_sequence");

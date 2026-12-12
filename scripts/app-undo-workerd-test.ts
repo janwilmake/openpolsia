@@ -199,7 +199,7 @@ async function roundTrip(d: Db, script: string | { js: string }, kind: "rows" | 
   assert.equal(run.ok, true, JSON.stringify(run));
   assert.equal(run.backup.kind, kind, JSON.stringify(run.backup));
   const after = await d.read();
-  assert.ok(!after.own.some((o) => o.startsWith("trigger")), "no triggers left: " + after.own);
+  assert.ok(!after.own.some((o) => o.startsWith("trigger _openpolsia_undo")), "no triggers left: " + after.own);
   assert.notDeepEqual([after.tables, after.schema], [before.tables, before.schema], "the script did something");
   const undo = await d.restore(run);
   assert.equal(undo.ok, true, JSON.stringify(undo));
@@ -268,6 +268,13 @@ await test("keys: changed, swapped, shifted, with REPLACE, upserts, OR IGNORE, a
   await roundTrip(d, "INSERT INTO tree VALUES (9, NULL, 'b')");
 });
 
+await test("OR REPLACE that puts the default in a key's NULL, WITHOUT ROWID: the row's new key is recorded, by row and for a full copy halfway", async () => {
+  const d = await db("CREATE TABLE w (a INTEGER NOT NULL DEFAULT 1, b TEXT, v, PRIMARY KEY (a, b)) WITHOUT ROWID", "INSERT INTO w VALUES (2, 'x', 'two'), (3, 'y', 'three'), (1, 'y', 'in the way')", "CREATE TABLE z (a)");
+  const script = "UPDATE OR REPLACE w SET a = NULL, v = 'changed'";
+  await roundTrip(d, script);
+  await roundTrip(d, script + "; DROP TABLE z", "full");
+});
+
 await test("foreign keys with cascades and SET NULL; the app's own triggers, also one that changes the row again", async () => {
   const d = await db(
     "CREATE TABLE org (id INTEGER PRIMARY KEY, name TEXT, n INTEGER DEFAULT 0)",
@@ -329,7 +336,7 @@ await test("a JS script: awaits, errors it catches, a cursor left open, several 
   // What such a run could only empty is dropped before the next
   await d.run("UPDATE people SET name = 'q'");
   const own = (await d.read()).own;
-  assert.equal(own.filter((o) => /_(0|log|after)$/.test(o)).length, 3, "a full copy and a log with its after: " + own);
+  assert.equal(own.filter((o) => /^table .*_(0|log|after)$/.test(o)).length, 3, "a full copy and a log with its after: " + own);
 });
 
 await test("a run that fails or is stopped leaves nothing: no triggers, no log, the settings as they were", async () => {
@@ -489,6 +496,187 @@ await test("two runs: each undone on its own, in either order, also one recorded
   assert.equal((await d.app(["SELECT COUNT(*) AS n FROM _openpolsia_backups"]))[0][0].n, BACKUP_LIMITS.keep);
 });
 
+// ---------- Tables made again since ----------
+
+/** o1 is gone, so a table made again has other rowids: o2's is o3's old one */
+const ORDERS = (key: string) => [
+  `CREATE TABLE orders (id TEXT${key}, status TEXT, email TEXT, note TEXT)`,
+  "INSERT INTO orders VALUES ('o1', 'new', 'a1', 'n'), ('o2', 'new', 'a2', 'n'), ('o3', 'paid', 'a3', 'n'), ('o4', 'packed', 'a4', 'n'), ('o5', 'lost', 'a5', 'n')",
+  "DELETE FROM orders WHERE id = 'o1'"
+];
+const REBUILD = (key: string) => [`CREATE TABLE fresh (id TEXT${key}, status TEXT, email TEXT, note TEXT, seen INTEGER DEFAULT 0)`, "INSERT INTO fresh (id, status, email, note) SELECT id, status, email, note FROM orders ORDER BY id DESC", "DROP TABLE orders", "ALTER TABLE fresh RENAME TO orders"];
+const orders = async (d: Db) => (await d.app(["SELECT id || ' ' || coalesce(status, '-') || ' ' || email AS o FROM orders ORDER BY id"]))[0].map((r: any) => r.o);
+const WERE = ["o2 new a2", "o3 paid a3", "o4 packed a4", "o5 lost a5"];
+const SHIPPED = "UPDATE orders SET status = 'shipped'";
+
+for (const key of [" PRIMARY KEY", " NOT NULL UNIQUE"]) {
+  await test(`a table made again since, with its own key (${key.trim()}): after a full copy put back, or by a deploy, each row gets its own value back`, async () => {
+    // (a) A newer run with a full copy, undone first
+    let d = await db(...ORDERS(key));
+    let one = await d.run(SHIPPED);
+    let two = await d.run("ALTER TABLE orders DROP COLUMN note");
+    assert.deepEqual([one.backup.kind, two.backup.kind], ["rows", "full"]);
+    assert.equal((await d.restore(two)).ok, true);
+    let undo = (await d.restore(one)).restored;
+    assert.deepEqual(await orders(d), WERE);
+    assert.deepEqual([undo.back, undo.left], [4, 0]);
+    // The same with r34's full copy, which gives new rowids
+    d = await db(...ORDERS(key));
+    one = await d.run(SHIPPED);
+    d.runtime = "r34";
+    two = await d.run("ALTER TABLE orders DROP COLUMN note");
+    assert.equal((await d.restore(two)).ok, true);
+    d.runtime = "now";
+    undo = (await d.restore(one)).restored;
+    assert.deepEqual(await orders(d), WERE);
+    assert.deepEqual([undo.back, undo.left], [4, 0]);
+    // (b) A deploy that makes the table again, and changes by visitors
+    d = await db(...ORDERS(key));
+    one = await d.run(SHIPPED + "; DELETE FROM orders WHERE id = 'o4'; INSERT INTO orders VALUES ('bot1', 'x', 'b', 'n'), ('bot2', 'x', 'b', 'n')");
+    await d.app([...REBUILD(key), "INSERT INTO orders (id, status, email) VALUES ('o6', 'shipped', 'a6')", "UPDATE orders SET email = 'a3b' WHERE id = 'o3'", "UPDATE orders SET status = 'back' WHERE id = 'o5'", "UPDATE orders SET id = 'bot3' WHERE id = 'bot2'"]);
+    undo = (await d.restore(one)).restored;
+    assert.deepEqual(await orders(d), ["bot3 x b", "o2 new a2", "o3 paid a3b", "o4 packed a4", "o5 back a5", "o6 shipped a6"]);
+    assert.deepEqual([undo.back, undo.left, undo.tables[0].ids], [4, 1, ["o5"]], JSON.stringify(undo));
+  });
+}
+
+await test("a key changed or gone since: a row that isn't found is left and counted, never another one changed", async () => {
+  // Renamed by the script itself, then by a visitor
+  let d = await db(...ORDERS(" PRIMARY KEY"));
+  let run = await d.run("UPDATE orders SET id = 'x' || id, status = 'shipped'");
+  await d.app(["UPDATE orders SET id = 'mine' WHERE id = 'xo3'", "INSERT INTO orders VALUES ('o3', 'fresh', 'z', 'n')"]);
+  let undo = (await d.restore(run)).restored;
+  assert.deepEqual(await orders(d), ["mine shipped a3", "o2 new a2", "o3 fresh z", "o4 packed a4", "o5 lost a5"]);
+  assert.deepEqual([undo.back, undo.left, undo.tables[0].ids], [3, 1, ["xo3"]], JSON.stringify(undo));
+  // Two keys swapped by visitors: the key says which row it is
+  d = await db(...ORDERS(" PRIMARY KEY"));
+  run = await d.run(SHIPPED);
+  await d.app(["UPDATE orders SET id = 't' WHERE id = 'o2'", "UPDATE orders SET id = 'o2' WHERE id = 'o3'", "UPDATE orders SET id = 'o3' WHERE id = 't'"]);
+  await d.restore(run);
+  assert.deepEqual(await orders(d), ["o2 new a3", "o3 paid a2", "o4 packed a4", "o5 lost a5"]);
+  // Made again without the key
+  d = await db(...ORDERS(" PRIMARY KEY"));
+  run = await d.run(SHIPPED);
+  await d.app(REBUILD(""));
+  const before = await d.read();
+  undo = (await d.restore(run)).restored;
+  assert.deepEqual([undo.back, undo.left], [0, 4]);
+  same(before, await d.read());
+  // Made again with a number as its key, the old one still UNIQUE
+  d = await db(...ORDERS(" PRIMARY KEY"));
+  run = await d.run(SHIPPED + "; DELETE FROM orders WHERE id = 'o3'");
+  await d.app(["CREATE TABLE fresh (nr INTEGER PRIMARY KEY, id TEXT UNIQUE, status TEXT, email TEXT, note TEXT)", "INSERT INTO fresh (id, status, email, note) SELECT id, status, email, note FROM orders ORDER BY id DESC", "DROP TABLE orders", "ALTER TABLE fresh RENAME TO orders"]);
+  undo = (await d.restore(run)).restored;
+  assert.deepEqual([await orders(d), undo.back, undo.left], [WERE, 4, 0]);
+  // A NULL in the key: found by its rowid in the same table, left in another
+  for (const rebuild of [false, true]) {
+    d = await db(...ORDERS(" PRIMARY KEY"), "INSERT INTO orders VALUES (NULL, 'null1', 'e1', 'n'), (NULL, 'null2', 'e2', 'n')");
+    run = await d.run(SHIPPED);
+    if (rebuild) await d.app(REBUILD(" PRIMARY KEY"));
+    undo = (await d.restore(run)).restored;
+    const nulls = (await d.app(["SELECT status FROM orders WHERE id IS NULL ORDER BY email"]))[0].map((r: any) => r.status);
+    assert.deepEqual([nulls, undo.back, undo.left], rebuild ? [["shipped", "shipped"], 4, 2] : [["null1", "null2"], 6, 0]);
+    assert.deepEqual((await orders(d)).filter(Boolean), WERE);
+  }
+});
+
+await test("a table without a key: undone after a newer full copy; made again by a deploy or an older runtime, the undo is refused with nothing changed", async () => {
+  let d = await db(...ORDERS(""));
+  let one = await d.run(SHIPPED);
+  const marks = async () => (await d.read()).own.filter((o) => o.startsWith("trigger"));
+  assert.equal((await marks()).length, 1);
+  let two = await d.run("ALTER TABLE orders DROP COLUMN note; UPDATE orders SET status = 'two'");
+  await d.app(["UPDATE orders SET status = 'visitor'"]);
+  assert.equal((await d.restore(two)).ok, true);
+  assert.equal((await marks()).length, 1);
+  let undo = (await d.restore(one)).restored;
+  assert.deepEqual([await orders(d), undo.back, undo.left], [WERE, 4, 0]);
+  // Undone in the other order: what the newer run left goes first
+  // A script that makes the table again itself: a full copy, and its undo brings the old table back
+  d = await db(...ORDERS(""));
+  one = await d.run(SHIPPED);
+  two = await d.run(REBUILD("").join("; "));
+  assert.equal(two.backup.kind, "full");
+  let before = await d.read();
+  assert.match((await d.restore(one)).error, /^(Error: )?NO_RESTORE_POINT: the table orders was made again after the script, and its rows have no key of their own to find them by/);
+  same(before, await d.read());
+  await d.restore(two);
+  assert.equal((await d.restore(one)).restored.back, 4);
+  assert.deepEqual(await orders(d), WERE);
+  // By a deploy; and by r34, whose full copy gives new rowids
+  for (const how of ["deploy", "r34"]) {
+    d = await db(...ORDERS(""), "CREATE TABLE other (id INTEGER PRIMARY KEY, v)", "INSERT INTO other VALUES (1, 'was')");
+    one = await d.run(SHIPPED + "; UPDATE other SET v = 'x'");
+    if (how === "deploy") await d.app(REBUILD(""));
+    else {
+      d.runtime = "r34";
+      two = await d.run("ALTER TABLE orders DROP COLUMN note");
+      assert.equal((await d.restore(two)).ok, true);
+      d.runtime = "now";
+    }
+    before = await d.read();
+    assert.match((await d.restore(one)).error, /the table orders was made again/);
+    same(before, await d.read(), how);
+  }
+  // Made again in place: rows that aren't wholly as the script left them stay
+  d = await db(...ORDERS(""));
+  one = await d.run(SHIPPED);
+  await d.app(["CREATE TABLE tmp AS SELECT * FROM orders", "DELETE FROM orders", "INSERT INTO orders SELECT * FROM tmp", "DROP TABLE tmp"]);
+  undo = (await d.restore(one)).restored;
+  assert.deepEqual([await orders(d), undo.back, undo.left], [WERE.map((o) => o.replace(/ \w+ /, " shipped ")), 0, 4]);
+  // The mark goes with its point
+  const mark = (await marks()).find((o) => o.includes(one.backup.id));
+  assert.ok(mark);
+  for (let i = 0; i < 2; i++) await d.run("CREATE TABLE IF NOT EXISTS z (a INTEGER PRIMARY KEY); INSERT INTO z DEFAULT VALUES");
+  assert.ok(!(await marks()).includes(mark));
+  // Only deleted rows: they come back whatever became of the table
+  d = await db(...ORDERS(""));
+  one = await d.run("DELETE FROM orders WHERE id IN ('o2', 'o4')");
+  await d.app(REBUILD(""));
+  undo = (await d.restore(one)).restored;
+  assert.deepEqual([await orders(d), undo.back, undo.left], [WERE, 2, 0]);
+});
+
+await test("an id given again since: the new row stays as it is", async () => {
+  const d = await db("CREATE TABLE post (id INTEGER PRIMARY KEY, title TEXT, state TEXT)", "INSERT INTO post VALUES (1, 'one', 'draft'), (2, 'two', 'draft'), (3, 'three', 'draft')");
+  let run = await d.run("UPDATE post SET state = 'live'");
+  await d.app(["DELETE FROM post WHERE id = 3", "INSERT INTO post (title, state) VALUES ('new', 'live')", "UPDATE post SET title = 'one!' WHERE id = 1"]);
+  const undo = (await d.restore(run)).restored;
+  assert.deepEqual((await d.app(["SELECT id || title || state AS p FROM post"]))[0].map((r: any) => r.p), ["1one!live", "2twodraft", "3newlive"]);
+  assert.deepEqual([undo.back, undo.left, undo.tables[0].ids], [1, 2, ["1", "3"]]);
+  // Deleted by the script, its id used again
+  run = await d.run("DELETE FROM post WHERE id = 3");
+  await d.app(["INSERT INTO post (title) VALUES ('newer')"]);
+  assert.equal((await d.restore(run)).restored.left, 1);
+  assert.equal((await d.app(["SELECT title FROM post WHERE id = 3"]))[0][0].title, "newer");
+});
+
+await test("a numbered table made again: rows numbered anew aren't taken for the old ones; with the same numbers they go back", async () => {
+  for (const anew of [true, false]) {
+    const d = await db("CREATE TABLE post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, state TEXT)", "INSERT INTO post VALUES (2, 'two', 'a'), (3, 'three', 'b'), (4, 'four', 'c')");
+    const run = await d.run("UPDATE post SET state = 'live'");
+    const cols = anew ? "title, state" : "id, title, state";
+    await d.app(["CREATE TABLE fresh (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, state TEXT, seen)", `INSERT INTO fresh (${cols}) SELECT ${cols} FROM post ORDER BY id`, "DROP TABLE post", "ALTER TABLE fresh RENAME TO post", "UPDATE post SET title = title || '!' WHERE title = 'four'"]);
+    const undo = (await d.restore(run)).restored;
+    const now = (await d.app(["SELECT id || title || state AS p FROM post ORDER BY id"]))[0].map((r: any) => r.p);
+    assert.deepEqual([now, undo.back, undo.left], anew ? [["1twolive", "2threelive", "3four!live"], 0, 3] : [["2twoa", "3threeb", "4four!live"], 2, 1]);
+  }
+});
+
+await test("text that names our tables is only text; a table of ours named in any way is refused", async () => {
+  const d = await db(...PEOPLE);
+  await roundTrip(d, "UPDATE people SET name = '_openpolsia_backups'; UPDATE people SET plan = 'see _openpolsia_x' WHERE name IN ('a', '_openpolsia_backups'); INSERT INTO people (email, name) VALUES ('_openpolsia_1', 'it''s _openpolsia_ -- text')");
+  await d.run("UPDATE people SET name = 'x'");
+  const before = await d.read();
+  for (const name of ["_openpolsia_backups", "'_openpolsia_backups'", '"_openpolsia_backups"', "`_OpenPolsia_backups`", "[_openpolsia_backups]", "main.'_openpolsia_backups'", "/* x */ '_openpolsia_backups'", "-- '\n'_openpolsia_backups'"]) {
+    for (const s of [`DELETE FROM ${name}`, `UPDATE ${name} SET seq = '[]'`, `INSERT OR IGNORE INTO ${name} SELECT * FROM ${name}`]) {
+      const out = await d.run({ js: `export default async (db) => { db.exec(${JSON.stringify(s)}); }` });
+      assert.match(String(out.error), /changed or removed restore points/, s);
+    }
+  }
+  same(before, await d.read());
+});
+
 // ---------- The runtime before ----------
 
 await test("r34: its full copies are restored by this runtime; it runs and cleans up next to a log, and refuses to restore one", async () => {
@@ -514,7 +702,12 @@ await test("r34: its full copies are restored by this runtime; it runs and clean
   assert.equal((await d.restore(run)).restored.back, 3);
   d.runtime = "r34";
   for (let i = 0; i < 2; i++) assert.equal((await d.run("UPDATE people SET plan = 'more'")).ok, true);
-  assert.ok(!(await d.read()).own.some((o) => o.includes(run.backup.id)), "r34 dropped the log with its point");
+  const of = async (kind: string) => (await d.read()).own.filter((o) => o.startsWith(kind) && o.includes(run.backup.id));
+  assert.deepEqual(await of("table"), [], "r34 dropped the log with its point");
+  // It doesn't know the mark: this runtime's next run takes it away
+  d.runtime = "now";
+  await d.run("UPDATE people SET plan = 'last'");
+  assert.deepEqual(await of("trigger"), []);
 });
 
 // ---------- Random ----------
@@ -532,7 +725,13 @@ function random(seed: number) {
   return { int, pick: <T>(l: readonly T[]): T => l[int(l.length)], chance: (p: number) => next() < p };
 }
 type Rnd = ReturnType<typeof random>;
-interface Table { name: string; cols: string[]; key: string[]; auto: boolean }
+interface Table {
+  name: string; cols: string[]; key: string[]; auto: boolean;
+  /** The columns of its own key (null: none), and whether SQLite gives its ids again */
+  uk: string[] | null; again: boolean;
+  /** Its definition, to make it again */
+  defs: string
+}
 /** A random schema: every kind of table, indexes, foreign keys, maybe triggers */
 function schema(r: Rnd, o: { plain?: boolean } = {}): { sql: string[]; tables: Table[] } {
   const sql: string[] = [];
@@ -540,7 +739,7 @@ function schema(r: Rnd, o: { plain?: boolean } = {}): { sql: string[]; tables: T
   const n = 2 + r.int(4);
   for (let i = 0; i < n; i++) {
     const name = r.chance(0.2) ? `t ${i}` : `t${i}`;
-    const kind = r.int(5);
+    const kind = r.int(8);
     const cols = Array.from({ length: 2 + r.int(4) }, (_, j) => "c" + j);
     const types = cols.map(() => r.pick(["TEXT", "INTEGER", "REAL", "BLOB", "", "NUMERIC", "TEXT COLLATE NOCASE"]));
     const defs = cols.map((c, j) => {
@@ -556,9 +755,16 @@ function schema(r: Rnd, o: { plain?: boolean } = {}): { sql: string[]; tables: T
     if (kind < 2) defs.unshift("id INTEGER PRIMARY KEY AUTOINCREMENT");
     else if (kind === 2) defs.unshift("id INTEGER PRIMARY KEY");
     const without = kind === 4;
-    sql.push(`CREATE TABLE "${name}" (${defs.join(", ")}${without ? ", PRIMARY KEY (c0, c1)" : ""})${without ? " WITHOUT ROWID" : ""}`);
-    if (!o.plain && r.chance(0.3)) sql.push(`CREATE ${r.chance(0.5) ? "UNIQUE " : ""}INDEX "ix${i}" ON "${name}" (${r.pick(["c1", "lower(c0)", "c0, c1"])})${r.chance(0.3) ? " WHERE c1 IS NOT NULL" : ""}`);
-    tables.push({ name, cols, key: kind < 3 ? ["id"] : without ? ["c0", "c1"] : ["rowid"], auto: kind < 3 });
+    if (kind === 6 && !/NOT NULL/.test(defs[0])) defs[0] += " NOT NULL";
+    const whole = `(${defs.join(", ")}${["", "", "", "", ", PRIMARY KEY (c0, c1)", ", PRIMARY KEY (c0)", ", UNIQUE (c0)", ", PRIMARY KEY (c0, c1)"][kind]})${without ? " WITHOUT ROWID" : ""}`;
+    sql.push(`CREATE TABLE "${name}" ${whole}`);
+    let uk = kind < 3 ? ["id"] : kind === 3 ? null : kind === 5 || kind === 6 ? ["c0"] : ["c0", "c1"];
+    if (!o.plain && r.chance(0.3)) {
+      const unique = r.chance(0.5), on = r.pick(["c1", "lower(c0)", "c0, c1"]), where = r.chance(0.3);
+      sql.push(`CREATE ${unique ? "UNIQUE " : ""}INDEX "ix${i}" ON "${name}" (${on})${where ? " WHERE c1 IS NOT NULL" : ""}`);
+      if (!uk && unique && !where && on !== "lower(c0)" && on.split(", ").every((c) => /NOT NULL/.test(defs[cols.indexOf(c)]))) uk = on.split(", ");
+    }
+    tables.push({ name, cols, key: kind < 3 ? ["id"] : without ? ["c0", "c1"] : ["rowid"], auto: kind < 3, uk, again: !uk || kind === 2 || (kind === 5 && /^c0 INTEGER/.test(defs[0])), defs: whole });
   }
   if (!o.plain && r.chance(0.35)) {
     for (let i = 0; i < 1 + r.int(3); i++) {
@@ -597,7 +803,9 @@ await test(`random scripts on random schemas: every table as before after the un
     const r = random(seed);
     const s = schema(r);
     const d = new Db();
-    await d.app([...s.sql, ...Array.from({ length: 30 }, () => change(r, r.pick(s.tables)))], true);
+    await d.app(s.sql, true);
+    // (In small requests: a foreign key left broken undoes the whole one)
+    for (let i = 0; i < 6; i++) await d.app(Array.from({ length: 5 }, () => change(r, r.pick(s.tables))), true);
     const before = await d.read();
     const statements = Array.from({ length: 1 + r.int(12) }, () => change(r, r.pick(s.tables)));
     const t = r.pick(s.tables);
@@ -619,10 +827,7 @@ await test(`random scripts on random schemas: every table as before after the un
     const undo = await d.restore(run);
     assert.equal(undo.ok, true, tell() + JSON.stringify(undo));
     const now = await d.read();
-    if (run.backup.kind === "full") {
-      // A full copy gives rows without an INTEGER PRIMARY KEY new rowids
-      for (const x of [before, now]) for (const t of Object.values(x.tables) as any[]) if (t.implicit) t.rows = Object.values(t.rows).map((v: any) => v.join("|")).sort();
-    } else if (undo.restored.left) {
+    if (run.backup.kind === "rows" && undo.restored.left) {
       // Only a row that pointed to no parent before: it isn't put back
       assert.ok(before.broken > 0, tell() + JSON.stringify(undo));
       continue;
@@ -633,53 +838,90 @@ await test(`random scripts on random schemas: every table as before after the un
   if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(kinds.rows > RUNS / 2 && kinds.full > 5, JSON.stringify(kinds));
 });
 
-/** What the rule at the top of app-undo.ts gives for one row (undefined: no row) */
-function ruled(b: string[] | undefined, a: string[] | undefined, n: string[] | undefined): string[] | undefined {
-  const eq = (x?: string[], y?: string[]) => JSON.stringify(x) === JSON.stringify(y);
-  if (eq(b, a)) return n;
-  if (!b) return eq(n, a) ? undefined : n;
-  if (!a) return n ?? b;
-  if (!n) return undefined;
-  return n.map((v, i) => (v === a[i] ? b[i] : v));
+type Rows = Record<string, string[]>;
+/** What the rule at the top of app-undo.ts gives for a table, worked out
+ *  apart: its rows (without their rowids), and whether two of them then want
+ *  one key */
+function ruled(t: Table, cols: string[], rebuilt: boolean, B: Rows, A: Rows, N: Rows): { rows: string[]; clash: boolean } {
+  const eq = (x: string[], y: string[]) => x.join("|") === y.join("|");
+  const key = (x: string[]) => {
+    const k = t.uk?.map((c) => x[cols.indexOf(c)]);
+    return !k || k.includes("null") ? null : k.join("|");
+  };
+  const now = Object.entries(N).map(([id, row]) => ({ id, row: row as string[] | null }));
+  const added: string[][] = [];
+  const find = (id: string, a: string[]) => (key(a) !== null ? now.find((n) => key(N[n.id]) === key(a)) : rebuilt ? undefined : now.find((n) => n.id === id && eq(N[n.id], a)));
+  for (const id of new Set([...Object.keys(B), ...Object.keys(A)])) {
+    const b = B[id], a = A[id];
+    if (b && a && eq(a, b)) continue;
+    if (!a) { added.push(b); continue; }
+    const n = find(id, a);
+    if (!n) continue;
+    const v = N[n.id];
+    if (!b) n.row = eq(v, a) ? null : v;
+    else if ((!t.again && !(rebuilt && t.auto)) || eq(v, a)) n.row = v.map((x, i) => (x === a[i] ? b[i] : x));
+  }
+  const out = [...now.flatMap((n) => (n.row ? [n.row] : [])), ...added];
+  // (1 and 1.0 are one key to SQLite)
+  const keys = out.map(key).filter((k) => k !== null).map((k) => k.replace(/\b(?:integer|real)([^|]+)/g, (_, n) => `n${Number(n)}`));
+  return { rows: out.map((x) => x.join("|")).sort(), clash: new Set(keys).size < keys.length };
 }
-await test(`random scripts, then random changes by visitors: each row as the rule says, or as it is now when it can't go back (${RUNS})`, async () => {
-  let rows = 0, kept = 0;
+await test(`random scripts, then random changes by visitors and deploys that make a table again: each row as the rule says, or as it is now when it can't go back (${RUNS})`, async () => {
+  let rows = 0, kept = 0, refused = 0, again = 0;
   for (const seed of seeds(RUNS)) {
     const r = random(seed + 100_000);
     const plain = seed % 2 === 0;
     const s = schema(r, { plain });
     const d = new Db();
-    await d.app([...s.sql, ...Array.from({ length: 30 }, () => change(r, r.pick(s.tables)))], true);
+    await d.app(s.sql, true);
+    // (In small requests: a foreign key left broken undoes the whole one)
+    for (let i = 0; i < 6; i++) await d.app(Array.from({ length: 5 }, () => change(r, r.pick(s.tables))), true);
     const B = await d.read();
     const statements = Array.from({ length: 1 + r.int(8) }, () => change(r, r.pick(s.tables)));
     const run = await runEach(d, statements);
     if (!run.ok || run.backup.kind !== "rows") continue;
     const A = await d.read();
     const later = Array.from({ length: 1 + r.int(8) }, () => change(r, r.pick(s.tables)));
+    // (Without foreign keys: a DROP TABLE would run their actions)
+    const rebuilt = plain && r.chance(0.6) ? r.pick(s.tables) : null;
+    if (rebuilt) {
+      const cols = [...(rebuilt.auto ? ["id"] : []), ...rebuilt.cols].join(", ");
+      const more = r.chance(0.5) ? rebuilt.defs.replace(/(, (?:PRIMARY KEY|UNIQUE) \(c0[^)]*\))?\)( WITHOUT ROWID)?$/, ", seen DEFAULT 5$1)$2") : rebuilt.defs;
+      later.splice(r.int(later.length + 1), 0, `CREATE TABLE fresh ${more}; INSERT INTO fresh (${cols}) SELECT ${cols} FROM "${rebuilt.name}" ORDER BY ${r.pick(["c1", "c0 DESC", "random()"])}; DROP TABLE "${rebuilt.name}"; ALTER TABLE fresh RENAME TO "${rebuilt.name}"`);
+      again++;
+    }
     await d.app(later, true);
     const N = await d.read();
     const tell = () => `OP_UNDO_SEED=${seed}\n${s.sql.join(";\n")};\n-- script\n${statements.join(";\n")};\n-- later\n${later.join(";\n")}\n`;
     const undo = await d.restore(run);
-    assert.equal(undo.ok, true, tell() + JSON.stringify(undo));
     const R = await d.read();
+    const changedIn = (name: string) => Object.keys(A.tables[name].rows).some((k) => JSON.stringify(A.tables[name].rows[k]) !== JSON.stringify(B.tables[name].rows[k]));
+    if (rebuilt && !rebuilt.uk && changedIn(rebuilt.name)) {
+      assert.match(String(undo.error), /NO_RESTORE_POINT: the table .* was made again after the script/, tell());
+      same(N, R, tell());
+      refused++;
+      continue;
+    }
+    assert.equal(undo.ok, true, tell() + JSON.stringify(undo));
     if (!B.broken && !A.broken && !N.broken) assert.equal(R.broken, 0, tell() + JSON.stringify([undo, N.tables, R.tables]));
-    assert.deepEqual([R.settings, R.schema], [[1, 0], B.schema], tell() + JSON.stringify([R.settings, R.schema, undo.restored]));
-    for (const [name, t] of Object.entries(R.tables)) {
-      const gen = t.cols.indexOf("g");
-      const cut = (x: string[] | undefined) => (x && gen >= 0 ? x.filter((_, i) => i !== gen) : x);
-      for (const key of new Set([B, A, N, R].flatMap((x) => Object.keys(x.tables[name].rows)))) {
-        const [b, a, n, got] = [B, A, N, R].map((x) => cut(x.tables[name].rows[key]));
-        const want = ruled(b, a, n);
-        rows++;
-        if (JSON.stringify(got) === JSON.stringify(want)) continue;
-        assert.ok(!plain, `${tell()}${name} ${key}: ${got} instead of ${want}`);
-        assert.deepEqual(got, n, `${tell()}${name} ${key}: neither the rule's nor the row as it was`);
-        assert.ok(undo.restored.left > 0, tell() + JSON.stringify({ name, key, b, a, n, got, want, undo: undo.restored }));
-        kept++;
-      }
+    assert.deepEqual([R.settings, R.schema], [[1, 0], N.schema], tell() + JSON.stringify([R.settings, R.schema, undo.restored]));
+    for (const t of s.tables) {
+      const cols: string[] = B.tables[t.name].cols.filter((c: string) => c !== "g");
+      const cut = (x: Read): Rows => Object.fromEntries(Object.entries(x.tables[t.name].rows as Rows).map(([k, v]) => [k, cols.map((c) => v[x.tables[t.name].cols.indexOf(c)])]));
+      const want = ruled(t, cols, rebuilt === t, cut(B), cut(A), cut(N));
+      const got = Object.values(cut(R)).map((v) => v.join("|")).sort();
+      rows += got.length;
+      if (JSON.stringify(got) === JSON.stringify(want.rows)) continue;
+      const why = () => `${tell()}${t.name}: ${JSON.stringify({ got, want, undo: undo.restored, B: cut(B), A: cut(A), N: cut(N) }, null, 1)}`;
+      assert.ok(!plain || want.clash, why());
+      assert.ok(undo.restored.left > 0, why());
+      const may = new Set([...want.rows, ...Object.values(cut(N)).map((v) => v.join("|"))]);
+      for (const x of got) if (!may.has(x)) assert.fail(`${why()}\n${x}: neither the rule's nor a row as it was`);
+      kept++;
     }
   }
-  console.log(`     ${rows} rows compared, ${kept} stayed as they were`);
+  console.log(`     ${rows} rows compared; ${again} tables made again, ${refused} undos refused for it; in ${kept} tables rows stayed as they were`);
+  if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(again > RUNS / 10 && refused > 0);
 });
 
 // ---------- Generated databases: what it costs ----------
