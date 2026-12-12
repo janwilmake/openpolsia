@@ -390,7 +390,7 @@ export async function handleWalletLink(request: Request, env: Env, url: URL, aut
         title: `Let your wallet pay up to ${amount} a month for ${company.name}?`,
         lines: [
           `Your agent asked to raise the wallet cap of ${company.name} to ${amount} a month.`,
-          "Above the amount the plan includes, its apps' use is paid from your prepaid wallet, up to this cap each month. You can lower it any time."
+          "Above the included amount, its apps' use is paid from your prepaid wallet, up to this cap each month. You can lower it any time."
         ],
         confirm: `Raise to ${amount}`
       }
