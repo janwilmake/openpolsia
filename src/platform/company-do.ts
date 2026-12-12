@@ -13,7 +13,6 @@ import {
   hitFrom,
   AnalyticsBuffer,
   MAX_HITS_PER_BATCH,
-  FLUSH_MS,
   analyticsTotals,
   clearAnalytics,
   trafficDays
@@ -40,6 +39,7 @@ const SOCIAL_EMAILS_PER_DAY = 3;
 const UPKEEP_MS = 24 * 3600_000;
 /** How often counted visits are copied to D1 for /dashboard (syncTraffic): fresh enough for a monthly number, two writes per company at most */
 const TRAFFIC_SYNC_MS = 5 * 60_000;
+import { WINDOW_MS, WritePace } from "./write-pace";
 import { removeAppDomain } from "../capabilities/domains/domains";
 import {
   REPO_TABLE_SQL,
@@ -159,7 +159,9 @@ export class CompanyDO extends DurableObject<Env> {
       onServed: (info) => this.onServed(info),
       // What the edge counted (app-edge.ts): hits with the visitor already hashed
       onHits: (hits) => {
-        for (const hit of hits) this.countHit(hit);
+        let n = 0;
+        for (const hit of hits) if (this.analyticsBuffer.add(hit)) n++;
+        if (n) this.hitsSoon();
       },
       // A new sign-up: the founder's signup routine, for live apps
       // (routine-triggers.ts)
@@ -218,6 +220,7 @@ export class CompanyDO extends DurableObject<Env> {
           })().catch((e) => console.error("app files cleanup failed", String(e).slice(0, 200)))
         );
         // Its numbers go too (a new app with this name starts at zero)
+        this.analyticsBuffer.drop(name);
         try {
           clearAnalytics(this.ctx.storage.sql, name);
         } catch {}
@@ -265,16 +268,15 @@ export class CompanyDO extends DurableObject<Env> {
           const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
           hit.visitor = await visitorHash(request, companyId, this.env.BETTER_AUTH_SECRET);
         }
-        this.countHit(hit);
+        if (this.analyticsBuffer.add(hit)) this.hitsSoon();
       })().catch((e) => console.error("visit count failed", String(e).slice(0, 200)))
     );
   }
 
-  /** One hit into the analytics buffer (written in batches). */
-  private countHit(hit: unknown) {
-    if (!this.analyticsBuffer.add(hit)) return;
-    if (this.analyticsBuffer.size >= MAX_HITS_PER_BATCH) this.flushAnalytics();
-    else if (!this.analyticsTimer) this.analyticsTimer = setTimeout(() => this.flushAnalytics(), FLUSH_MS);
+  /** Hits were counted in memory: written now, or with more (write-pace.ts). */
+  private hitsSoon() {
+    if (!this.analyticsPace.wait() || this.analyticsBuffer.size >= MAX_HITS_PER_BATCH) this.flushAnalytics();
+    else if (!this.analyticsTimer) this.analyticsTimer = setTimeout(() => this.flushAnalytics(), WINDOW_MS);
   }
 
   // --- The edge's door (RPC from the worker, app-edge.ts): only the worker
@@ -1144,6 +1146,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   private analyticsReady = false;
   private analyticsBuffer = new AnalyticsBuffer();
+  private analyticsPace = new WritePace();
   private analyticsTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Analytics tables and the daily retention cleanup (see analytics.ts).
@@ -2126,9 +2129,9 @@ export class CompanyDO extends DurableObject<Env> {
       this.inAlarm = false;
     }
     // Counted visits are written, and old numbers removed (once a day); so
-    // are app log lines
+    // are app log lines, and the usage that waits
     this.flushAnalytics();
-    this.apps.flushLogs();
+    this.apps.writeHeld();
     // Old app database copies past their days after the move (apps.ts)
     try {
       this.apps.sweepRetiredFacets();

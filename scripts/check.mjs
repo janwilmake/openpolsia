@@ -35,6 +35,7 @@ const TESTS = {
   "app-cache": ["app-front-test", "app-cache-workerd-test"], // the cache in front of an app (cache.enabled) and the Cache API (caches): whose an entry is, what is never stored, purge, deploys, turned off, logs and metering; app-cache-workerd: the app's caches in workerd itself
   "app-gateway": ["app-gateway-test", "app-gateway-workerd-test", "dropped-request-workerd-test"], // an app's fetch() through AppGateway, like a Worker's subrequest: no timeout of ours, the body streamed up to 100 MiB (413 past it), the answer streamed; blocked hosts, the daily limit, metering, redirects; app-gateway-workerd: the body past the cap in workerd itself; dropped-request-workerd: what a request that went away leaves behind in the isolate (an app's files and code, file pacing, the shared reads)
   "app-runtimes": ["app-runtimes-test"], // app runtimes (runtimes/index.ts): the frozen files, each one's sandbox as recorded (runtimes/sandboxes.json), a version pinned to its runtime, deploys, upgradeRuntime, insecure runtimes, the basic app suite on every kept runtime
+  "app-rows": ["app-rows-test", "held-writes-test"], // rows a visit writes in the company's object, counted by workerd
   "app-logs": ["app-logs-test"],
   "app-mail": ["app-mail-test", "outreach-test"], // outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
   outreach: ["outreach-test"],

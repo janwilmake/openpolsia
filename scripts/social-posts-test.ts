@@ -880,6 +880,7 @@ function makeDO(st: ReturnType<typeof doStorage>) {
     nextCronAt: () => null,
     startDueCrons: async () => ({ tick: "ok", done: Promise.resolve() }),
     flushLogs: () => {},
+    writeHeld: () => {},
     sweepRetiredFacets: () => {},
     mirrorUsageNow: async () => {},
     stopObjects: async () => {}, sweepObjects: async () => {}, sweepPending: () => false,
@@ -1216,8 +1217,8 @@ await test("the line per network, last 30 days: posts, views, clicks and sign-up
   assert.equal(other?.source, undefined);
   applyHits(co.sql as any, [visit, form]);
   const day = new Date().toISOString().slice(0, 10);
-  co.sql.exec("UPDATE an_dim SET n = n + 33 WHERE app = 'site' AND env = 'production' AND day = ? AND kind = 'src' AND key = 'x'", day);
-  co.sql.exec("UPDATE an_dim SET n = n + 1 WHERE app = 'site' AND env = 'production' AND day = ? AND kind = 'fsrc' AND key = 'x'", day);
+  co.sql.exec("INSERT INTO an_dim (app, env, day, kind, key, n) VALUES ('site', 'production', ?, 'src', 'x', 33)", day);
+  co.sql.exec("INSERT INTO an_dim (app, env, day, kind, key, n) VALUES ('site', 'production', ?, 'fsrc', 'x', 1)", day);
   const lines = networkSummary(co.sql);
   const x = lines.find((s) => s.network === "x")!;
   assert.equal(x.clicks, 34);

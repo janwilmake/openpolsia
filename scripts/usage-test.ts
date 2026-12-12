@@ -22,6 +22,8 @@ import {
   CPU_CHARGE_MAX_MS,
   mirrorUsage,
   monthOf,
+  reportId,
+  sendReport,
   usageBuffer,
   usageCost,
   usd,
@@ -37,6 +39,7 @@ import { cpuOfTraces } from "../src/capabilities/hosting/app-tail";
 import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/capabilities/hosting/apps";
 import { FILE_DAILY_OPS } from "../src/capabilities/files/files";
 import { FILE_OPS_PER_REQUEST } from "../src/capabilities/hosting/app-runtime";
+import { REPORTS, WINDOW_MS, WritePace } from "../src/platform/write-pace";
 import { budgetAlertText } from "../src/platform/budget-alert";
 import { fakeCompany, sqlShim } from "./app-fakes";
 
@@ -216,17 +219,19 @@ await test("the budget page: 503 with Retry-After, says until when, no cache", a
 
 // ---------- D1 ----------
 
-await test("UsageBuffer: fetches and file operations go to the company DO as one report per company within seconds (an id each); a failed send is dropped, never sent twice", async () => {
+await test("UsageBuffer: fetches and file operations go to the company DO as one report per company within seconds; a failed send is tried again with the same id, then dropped", async () => {
   const sent: any[] = [];
-  let down = false;
+  const tried: string[] = [];
+  let down = 0;
   const sink = (companyId: string) => ({
     appEdgeReport: async (r: any) => {
-      if (down) throw new Error("DO unreachable");
+      tried.push(r.retryId);
+      if (down-- > 0) throw new Error("DO unreachable");
       sent.push({ companyId, ...JSON.parse(JSON.stringify(r)) });
       return {};
     }
   });
-  const b = new UsageBuffer({ flushMs: 5, flushAt: 1000 });
+  const b = new UsageBuffer({ flushMs: 5, flushAt: 1000, retryMs: [1, 1] });
   const waits: Promise<unknown>[] = [];
   for (let i = 0; i < 3; i++) b.add(sink, "c1", "shop", "fetches", 1, (p) => waits.push(p));
   b.add(sink, "c1", "shop", "r2_class_b", 2, (p) => waits.push(p));
@@ -236,19 +241,150 @@ await test("UsageBuffer: fetches and file operations go to the company DO as one
   assert.equal(sent.length, 2, "one report per company");
   const c1 = sent.find((r) => r.companyId === "c1");
   assert.deepEqual(c1.usage, [{ app: "shop", env: "production", m: { fetches: 3, r2_class_b: 2 } }]);
-  assert.match(c1.id, /^[0-9a-f-]{36}$/);
-  down = true;
+  assert.match(c1.retryId, /^[0-9a-f]{16}$/);
+  tried.length = 0;
+  down = 2;
   b.add(sink, "c1", "shop", "fetches", 5);
   await b.flush(sink);
-  down = false;
+  assert.deepEqual([sent.length, tried.length, new Set(tried).size], [3, 3, 1], "the third try arrives, with the id of the first");
+  assert.equal(sent.at(-1).usage[0].m.fetches, 5);
+  down = 3;
+  b.add(sink, "c1", "shop", "fetches", 5);
   await b.flush(sink);
-  assert.equal(sent.length, 2, "dropped, not sent again");
+  down = 0;
+  await b.flush(sink);
+  assert.equal(sent.length, 3, "dropped after three");
+  // Not again when the object is overloaded (the flag, or workerd's text)
+  for (const e of [Object.assign(new Error("busy"), { overloaded: true }), new Error("Durable Object is overloaded. Too many requests queued.")]) {
+    let calls = 0;
+    const to = () => ({
+      appEdgeReport: async () => {
+        calls++;
+        throw e;
+      }
+    });
+    await assert.rejects(sendReport(to, {}, [1, 1]), e);
+    assert.equal(calls, 1);
+  }
+  // A database that is (asked while the report was handled) is another matter
+  let d1 = 0;
+  await sendReport(() => ({ appEdgeReport: async () => (d1++ ? {} : Promise.reject(new Error("D1_ERROR: D1 DB is overloaded."))) }), {}, [1]);
+  assert.equal(d1, 2);
   // At flushAt items it goes at once
   const quick = new UsageBuffer({ flushMs: 60_000, flushAt: 3 });
   const w2: Promise<unknown>[] = [];
   for (let i = 0; i < 3; i++) quick.add(sink, "c1", "shop", "r2_class_a", 1, (p) => w2.push(p));
   await Promise.all(w2);
   assert.equal(sent.at(-1).usage[0].m.r2_class_a, 3);
+});
+
+await test("WritePace: the first reports of a quiet company are written at once; a busy one's wait, also at the start of the next window; quiet again, at once", () => {
+  const p = new WritePace();
+  const t0 = 1e12;
+  for (let i = 0; i < REPORTS; i++) assert.equal(p.wait(t0 + i), false);
+  assert.equal(p.wait(t0 + 10), true);
+  assert.equal(p.wait(t0 + WINDOW_MS), true, "still busy");
+  assert.equal(p.wait(t0 + 2 * WINDOW_MS), false, "one report in the last window: quiet");
+  const slow = new WritePace();
+  for (let i = 0; i < 50; i++) assert.equal(slow.wait(t0 + i * 10_000), false, "one every 10 s never waits");
+});
+
+await test("a busy company's usage waits in memory: it counts for the budget, the report and the days at once, and is written once, with its reports' ids; a restart loses only what waited; an AppHost's report is written before it is answered", async () => {
+  const c = fakeCompany();
+  try {
+    const month = monthOf(Date.now());
+    const day = new Date().toISOString().slice(0, 10);
+    const stored = () => Number((c.db.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM usage_month WHERE metric = 'fetches'").get() as any).n);
+    const counted = (u: CompanyUsage) => u.rows(month).filter((r) => r.metric === "fetches").reduce((n, r) => n + r.amount, 0);
+    const report = (retryId: string, fetches = 1) => ({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { fetches } }], retryId }) as any;
+    for (let i = 0; i < REPORTS; i++) await c.apps.edgeReport(report(`q${i}`));
+    assert.equal(stored(), REPORTS, "quiet: written at once");
+    for (let i = 0; i < 10; i++) await c.apps.edgeReport(report(`b${i}`));
+    assert.equal(stored(), REPORTS, "busy: waits");
+    assert.equal(counted(c.apps.usage), REPORTS + 10);
+    assert.equal(c.apps.usage.dayRow(day).fetches, REPORTS + 10);
+    // A report tried again, its first try written or still waiting
+    await c.apps.edgeReport(report("q0"));
+    await c.apps.edgeReport(report("b0"));
+    assert.equal(counted(c.apps.usage), REPORTS + 10, "counted once");
+    // An AppHost sends its report until it is heard: never only in memory
+    await c.apps.edgeReport({ ...report(""), retryId: undefined, id: "host-1", usage: [{ app: "", env: "production", m: { fetches: 100 } }] });
+    assert.ok(stored() >= REPORTS + 100);
+    c.apps.writeHeld();
+    c.apps.writeHeld();
+    assert.equal(stored(), REPORTS + 110, "written once");
+    // Restart: what was written stays, with the ids; what waited is gone
+    for (let i = 0; i < 3; i++) await c.apps.edgeReport(report(`l${i}`));
+    const again = new (c.apps.constructor as any)((c.apps as any).o) as typeof c.apps;
+    assert.equal(counted(again.usage), REPORTS + 110);
+    await again.edgeReport(report("b9"));
+    assert.equal(counted(again.usage), REPORTS + 110, "its id was kept");
+    await again.edgeReport(report("l0"));
+    assert.equal(counted(again.usage), REPORTS + 111, "lost before, so this try counts");
+    (c.apps as any).usage.dropHeld();
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a deleted company: what waited is dropped, and nothing makes its tables again", async () => {
+  const c = fakeCompany();
+  try {
+    for (let i = 0; i < REPORTS + 3; i++) await c.apps.edgeReport({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { fetches: 1 } }], retryId: `d${i}` } as any);
+    c.apps.destroyAll();
+    for (const t of c.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as any[]) c.db.exec(`DROP TABLE "${t.name}"`);
+    c.apps.writeHeld();
+    assert.deepEqual(c.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'usage_%'").all(), []);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("usage that waits stops the apps at the budget like written usage; a cent of it is written at once", async () => {
+  const c = fakeCompany();
+  try {
+    c.apps.usage.setCap(2);
+    const rows = (n: number) => ({ requests: 1, logs: [], errors: [], hits: [], usage: [{ app: "", env: "production", m: { rows_written: n } }], retryId: reportId() }) as any;
+    for (let i = 0; i <= REPORTS; i++) await c.apps.edgeReport(rows(1));
+    const stored = () => Number((c.db.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM usage_month WHERE metric = 'rows_written'").get() as any).n);
+    const was = stored();
+    await c.apps.edgeReport(rows(100));
+    assert.equal(stored(), was, "a little waits");
+    await c.apps.edgeReport(rows(20_000));
+    assert.equal(stored(), was + 1 + 20_100, "more than a cent doesn't");
+    const a = await c.apps.edgeReport(rows(2.5e6));
+    assert.ok(a.budget, "the answer stops the edge");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("stored data's amounts: the same as before at every look, written when the size changes or after an hour, and worked out again after a restart", async () => {
+  const db = new DatabaseSync(":memory:");
+  let writes = 0;
+  const inner = sqlShim(db) as any;
+  const sql = { ...inner, exec: (q: string, ...b: unknown[]) => (/^\s*(INSERT|UPDATE|DELETE)/i.test(q) && writes++, inner.exec(q, ...b)) };
+  const t0 = Date.UTC(2026, 11, 12, 23, 30); // the hour goes over midnight
+  const of = (u: CompanyUsage) => u.rows("2026-12").filter((r) => r.metric === "storage_byte_ms").reduce((n, r) => n + r.amount, 0);
+  const u = new CompanyUsage(sql);
+  u.noteStorage("sqlite", "shop", 1000, t0);
+  writes = 0;
+  for (let s = 1; s < 3600; s += 60) {
+    u.integrate(t0 + s * 1000);
+    near(of(u), 1000 * s * 1000, `${s} s`);
+  }
+  assert.equal(writes, 0, "looked at every minute for an hour");
+  near(Number(u.dayRow("2026-12-12").storage_byte_ms), 1000 * 1800_000, "the day before midnight");
+  near(Number(u.dayRow("2026-12-13").storage_byte_ms), 1000 * (3541 - 1800) * 1000, "the day after");
+  const again = new CompanyUsage(sql);
+  again.integrate(t0 + 3550_000);
+  near(of(again), 1000 * 3550_000, "after a restart");
+  again.integrate(t0 + 3600_000);
+  assert.ok(writes > 0, "an hour: written");
+  near(of(again), 1000 * 3600_000, "and not twice");
+  again.noteStorage("sqlite", "shop", 5000, t0 + 3660_000);
+  again.integrate(t0 + 3670_000);
+  near(of(again), 1000 * 3660_000 + 5000 * 10_000, "another size from its moment on");
 });
 
 await test("file operations: the overshoot is bounded (100 per request or object-second in the wrapper, the daily file limits, reaching the budget within seconds)", () => {

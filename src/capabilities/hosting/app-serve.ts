@@ -580,8 +580,11 @@ export interface EdgeReport {
    *  the last report (files.ts puts and deletes): storage is billed from the
    *  new size at once */
   files?: number;
-  /** Counted once: a report sent again with the same id is dropped */
+  /** Counted once: a report sent again with the same id is dropped (an
+   *  AppHost's, sent until it is heard: the id is kept for days) */
   id?: string;
+  /** The same for one tried again within seconds (usage.ts sendReport) */
+  retryId?: string;
 }
 
 /** What the company DO answers a report with: today's visit limit, and the
