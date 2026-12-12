@@ -1,5 +1,6 @@
 // Where founders are, for the owner (/admin/metrics "Founders by country",
-// GET /admin/api/countries). Coarse on purpose: the two-letter country
+// GET /admin/api/countries) and to put a new company's Durable Object near
+// its founder (company-place.ts). Coarse on purpose: the two-letter country
 // Cloudflare puts on the request (request.cf.country), no IP address, no
 // city.
 //
