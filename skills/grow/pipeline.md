@@ -33,13 +33,13 @@ You act on the pipeline as the founder with `callApp` app "pipeline" (env "previ
 
 Apps can't see the company's mail or other apps, so you file what happened as events. The app finds the lead by `ref`, else by `email` (its open lead), and makes one when there is none (with `name`, `company`, `owner`, `source`). The `kind`'s stage (config.js `events`) moves the lead forward only, never back and never out of won or lost; each goes on its timeline, by "claude". `next_step` and `next_date` replace the lead's. `key` makes it once: the same key again is skipped, so send it again freely.
 
-After outreach (`sendMail` with `outreach: true`; its answer has the email_id). Put the booking link with the lead's ref in the email: an existing lead's ref from `SELECT ref FROM lead WHERE email = '...'`, or a new one you choose (out- and letters, e.g. out-acme-ada):
+After outreach (from the founder's own mailbox: grow's Outreach). The key: mail: and the id that mailbox gives the email, or a name of your own. Put the booking link with the lead's ref in the email: an existing lead's ref from `SELECT ref FROM lead WHERE email = '...'`, or a new one you choose (out- and letters, e.g. out-acme-ada):
 
 ```json
 {"key": "mail:em_123", "kind": "emailed", "email": "ada@acme.example", "ref": "out-acme-ada", "name": "Ada Berg", "company": "Acme Offices", "owner": "lisa@yourco.example", "source": "outreach", "text": "Office move: intro", "next_step": "Follow up", "next_date": "2026-12-12", "at": "2026-12-08T09:00:00Z"}
 ```
 
-Replies: `listMail` (outreach "reply" or "said_no"), each once by its id:
+Replies: from that mailbox (your connection to it, or the founder tells you), and `listMail` for those in the company inbox, each once by its id:
 
 ```json
 [{"key": "mail:em_456", "kind": "replied", "email": "ada@acme.example", "text": "Replied: wants a call next week", "next_step": "Answer", "next_date": "2026-12-09", "at": "2026-12-09T08:12:00Z"},
@@ -54,7 +54,7 @@ Bookings (the app "book"): `queryAppDb` app "book" env production `SELECT id, em
 
 Cancelled: kind "note", key "book:<id>:cancelled". "meeting held" only when it took place: the team moves it, or kind "held" when the founder says so. A call, a meeting or a note the founder tells you about: kind "note" (no stage change) or the kind of what happened.
 
-With an email routine (setup-routines skill), its run can file outreach replies the same way; the weekly growth run files the week's replies and bookings before it reports.
+With an email routine (setup-routines skill), its run can file the replies in the company inbox the same way; the weekly growth run files the week's replies and bookings before it reports.
 
 ## Read it
 

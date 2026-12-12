@@ -14,9 +14,9 @@ Companies:
 2. One company at a time, in this order, finished with its email before the next. Never mix their numbers, texts or cards. When something fails for one, say so in its email and go on with the next.
 3. Growth, when the company has it: readSkill {skill: "grow"} once, and follow its part "In a scheduled run". If that can't be read:
    a. Read the document "Growth log" (readFile; ids from whoami); create it with writeFile if missing, starting with "Started: <today>".
-   b. Last 7 days: overview for visitors, sign-ups and revenue; getAnalytics (range 7d) for the sources; listCards for what the founder did. With an app "pipeline": readSkill grow pipeline.md and file the week's outreach replies and bookings there first. Write last week's results into the log.
+   b. Last 7 days: overview for visitors, sign-ups and revenue; getAnalytics (range 7d) for the sources; listCards for what the founder did. With an app "pipeline": readSkill grow pipeline.md and file the week's replies and bookings there first. Write last week's results into the log.
    c. Choose one or two small experiments with a concrete goal. Every link gets ?ref=<channel>.
-   d. Put what needs the founder on cards with proposeCard (check listCards first; at most 3 new): a post with the exact text, outreach drafts to business contacts (kind decision), a price or offer change as a decision.
+   d. Put what needs the founder on cards with proposeCard (check listCards first; at most 3 new): a post with the exact text, outreach drafts to business contacts for the founder's own mailbox (kind decision), a price or offer change as a decision.
    e. Small copy or page fixes only: deployApp, testApp, then promoteApp.
    f. Add this week to the log: hypothesis, action, goal metric, "Tried X, result Y". On day 14 after "Started:" and every 4 weeks after, add a Verdict with the numbers: keep going, adjust or pivot.
 4. Review, for every company: readSkill {skill: "weekly-review"} once, and follow its part "In a scheduled run". If that can't be read:

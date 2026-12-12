@@ -49,7 +49,7 @@ Physical goods the founder makes or stocks themselves (a shop with several produ
 
 ## 4. Tell people
 
-The offer only works when people see it. Email the sign-ups (`queryAppDb` for the list): a short personal note with the offer and the link, at most 20 emails a day, after the founder approved the text, with the "no thanks" line at the end. With the founder's own domain, they can come from it (`setupMailDomain`; `mailDomainStatus` checks the records); without one, offer to buy one (`checkDomain` with a name, when it takes one: a link the founder pays on). Or a launch post: a card with the exact text and the link (`proposeCard` kind post). The founder's approval posts it from their connected accounts, with ?ref=<network> on the link (how: the grow skill, Posting).
+The offer only works when people see it. Email the sign-ups, after the founder approved the text: a newsletter to those who confirmed (the grow skill, "Launch to your list"), or a short personal note with the offer and the link with `sendMail` to sign-ups of the static site's form, at most 20 emails a day (OpenPolsia adds a link to stop). Sign-ups stored by an app of the company's own: the app emails them. With the founder's own domain, they can come from it (`setupMailDomain`; `mailDomainStatus` checks the records); without one, offer to buy one (`checkDomain` with a name, when it takes one: a link the founder pays on). Or a launch post: a card with the exact text and the link (`proposeCard` kind post). The founder's approval posts it from their connected accounts, with ?ref=<network> on the link (how: the grow skill, Posting).
 
 ## 5. Launch
 
