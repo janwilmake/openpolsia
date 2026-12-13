@@ -280,7 +280,7 @@ export async function planDomainMove(
           error:
             `Email of ${o.from.slug} runs on ${mail.map((m) => m.domain).join(", ")}: the company's email moves with its own setup, so ${name} can't move while it is there. ` +
             (byAddress.length ? `Keep the registration in ${o.from.slug} and move only its addresses (no downtime): ${byAddress.join("; ")}. ` : "") +
-            `Or remove the email in ${o.from.slug} first (removeMailDomain), move ${name}, then setupMailDomain in ${o.to.slug}.`
+            `Or remove the email in ${o.from.slug} first (setupEmail removeDomain), move ${name}, then setupEmail domain in ${o.to.slug}.`
         };
       }
       const wild = await all<{ zone: string }>(`SELECT zone FROM domain_wildcard WHERE company_id = ? AND (zone = ? OR zone LIKE ?)`, o.from.id, name, like);
@@ -289,7 +289,7 @@ export async function planDomainMove(
           error:
             `"*.${wild[0].zone}" of ${o.from.slug} runs on ${name} (every app address under it): "*" belongs to one company, so ${name} can't move with it. ` +
             (byAddress.length ? `Move single addresses instead: ${byAddress.join("; ")}. ` : "") +
-            `Or remove *.${wild[0].zone} in ${o.from.slug} first (removeDomain), move ${name}, and add "*" again in ${o.to.slug}.`
+            `Or remove *.${wild[0].zone} in ${o.from.slug} first (setupDomain remove), move ${name}, and add "*" again in ${o.to.slug}.`
         };
       }
     } else {
@@ -309,7 +309,7 @@ export async function planDomainMove(
       if (!rows.length) {
         const there = o.to.id === o.from.id ? null : await db.prepare(`SELECT 1 AS x FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(name, o.to.id).first();
         if (there) return { error: `${name} is in ${o.to.slug} already.` };
-        return { error: `${name} isn't a domain or an app address of ${o.from.slug} (domains list shows the domains bought here; listApps each app's address).` };
+        return { error: `${name} isn't a domain or an app address of ${o.from.slug} (domainStatus list shows the domains bought here; listApps each app's address).` };
       }
       const mail = await db.prepare(`SELECT domain FROM mail_domain WHERE company_id = ? AND domain = ? AND status != 'failed'`).bind(o.from.id, name).first<{ domain: string }>();
       if (mail) stays.push(`Email on ${name} stays with ${o.from.slug} (its own records; only the web address moves).`);

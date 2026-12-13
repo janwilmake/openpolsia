@@ -157,6 +157,6 @@ export async function takeAsk(db: D1Database, userId: string, now = Date.now()):
  *  question itself comes from founderIntro, which notes that it did. */
 export async function introStep(db: D1Database, userId: string, o: { companyId?: string; live?: boolean } = {}): Promise<string | null> {
   return (await introDue(db, userId, o))
-    ? "We don't know yet who the founder is. At a calm moment, once what they asked for is done and they are here in the chat (never in a scheduled run): call founderIntro, it has one question for them."
+    ? "We don't know yet who the founder is. At a calm moment, once what they asked for is done and they are here in the chat (never in a scheduled run): call whoami with founder: true, it has one question for them."
     : null;
 }

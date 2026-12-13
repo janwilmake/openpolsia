@@ -346,13 +346,13 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   let before: CampaignRow | null = null;
   if (id) {
     before = await getCampaign(db, company.id, id);
-    if (!before) return { ok: false, error: "No such campaign of this company (ads lists them)." };
+    if (!before) return { ok: false, error: "No such campaign of this company (adsStatus lists them)." };
     if (before.status !== "draft" && before.status !== "proposed") return { ok: false, error: `It is ${before.status}: only a draft or a proposed campaign changes (a new proposal then).` };
   }
   const prev = before ? specOf(before) : null;
   const pick = <T>(v: unknown, old: T): unknown => (v === undefined ? old : v);
   const network = String(pick(input.network, before?.network) || "") as AdNetworkId;
-  if (!(AD_NETWORKS as readonly string[]).includes(network)) return { ok: false, error: `network: one of ${AD_NETWORKS.join(", ")} (ads shows which are available).` };
+  if (!(AD_NETWORKS as readonly string[]).includes(network)) return { ok: false, error: `network: one of ${AD_NETWORKS.join(", ")} (adsStatus shows which are available).` };
   const why = NETWORKS[network].unavailable(env) || NETWORKS[network].unavailableFor?.(env, company.id);
   if (why) return { ok: false, error: `${AD_NETWORK_LABEL[network]} isn't available: ${why}` };
   if (pick(input.notRestricted, before ? true : undefined) !== true) {
@@ -372,7 +372,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     url = new URL(landingUrl);
   } catch {}
   if (!url || url.protocol !== "https:" || url.username || url.password || landingUrl.length > 500) return { ok: false, error: "landingUrl: an https address, up to 500 characters (the company's site or a page of it)." };
-  if (landing && !ownLanding(url.hostname, company.slug, landing)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: assignDomain)." };
+  if (landing && !ownLanding(url.hostname, company.slug, landing)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: setupDomain address)." };
   const daily = Math.round(Number(pick(input.dailyBudgetUsd, before ? before.daily_budget_cents / 100 : undefined)) * 100);
   const total = Math.round(Number(pick(input.totalCapUsd, before ? before.total_cap_cents / 100 : undefined)) * 100);
   if (!Number.isFinite(daily) || daily < ADS.minDailyUsd * 100 || daily > ADS.maxDailyUsd * 100) return { ok: false, error: `dailyBudgetUsd: what the network may spend a day, ${ADS.minDailyUsd} to ${ADS.maxDailyUsd} (you pay network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies).` };
@@ -495,7 +495,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   if (before) {
     // A changed proposal is a draft again: its card no longer matches
     const moved = await setRow(db, before.id, { network, name, spec: JSON.stringify(spec), spec_hash: hash, daily_budget_cents: daily, total_cap_cents: total, fee_bps: ADS_FEE_BPS, start_date: startDate, end_date: endDate, status: before.spec_hash === hash ? before.status : "draft", last_error: null }, ["draft", "proposed"], now);
-    if (!moved) return { ok: false, error: "It changed in the meantime; read it again (ads)." };
+    if (!moved) return { ok: false, error: "It changed in the meantime; read it again (adsStatus)." };
     return { ok: true, row: (await getCampaign(db, company.id, before.id))! };
   }
   const drafts = await db.prepare(`SELECT COUNT(*) AS n FROM ad_campaign WHERE company_id = ? AND status IN ('draft', 'proposed', 'approved')`).bind(company.id).first<{ n: number }>();
@@ -527,9 +527,9 @@ export async function discardCampaign(db: D1Database, companyId: string, id: str
   const read = await getCampaign(db, companyId, id);
   const row = read ? await recoverHold(db, read) : null;
   if (!row) return { ok: false, error: "No such campaign of this company." };
-  if (row.reserved_micros) return { ok: false, error: "Money is reserved for it: stop it instead (ads action stop)." };
+  if (row.reserved_micros) return { ok: false, error: "Money is reserved for it: stop it instead (adCampaign stop)." };
   if (!(await setRow(db, row.id, { status: "closed", closed_at: nowIso(now), pause_reason: null }, ["draft", "proposed", "approved"], now))) {
-    return { ok: false, error: `It is ${row.status}: stop it instead (ads action stop).` };
+    return { ok: false, error: `It is ${row.status}: stop it instead (adCampaign stop).` };
   }
   return { ok: true, row };
 }
@@ -680,7 +680,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   // Only for the owner who confirmed it, and only soon after: else it is proposed again
   if (row.reserved_micros ? row.user_id !== company.user_id : row.approved_by !== company.user_id || Date.parse(row.approved_at || "") < now - ADS.approvalHours * 3600_000) {
     if (!row.reserved_micros) await setRow(db, id, { status: "draft", card_id: null, approved_at: null, approved_by: null }, ["approved"], now);
-    return { ok: false, error: row.reserved_micros ? "The company changed owner since it was approved: stop it (ads action stop)." : `The approval is more than ${ADS.approvalHours} hours old or from another owner: it is a draft again; propose it again.` };
+    return { ok: false, error: row.reserved_micros ? "The company changed owner since it was approved: stop it (adCampaign stop)." : `The approval is more than ${ADS.approvalHours} hours old or from another owner: it is a draft again; propose it again.` };
   }
   // Who the founder is (KYC), and the sanctions lists, at every launch
   const kyc = await kycOf(db, company.user_id, now);
@@ -1656,7 +1656,7 @@ export async function reportMonth(env: AdsEnv, now = Date.now()): Promise<number
     const sent = (await sendPlatformEmail(env.RESEND_API_KEY, mail, key).catch(() => false)) || (await sendPlatformEmail(env.RESEND_API_KEY, mail, key).catch(() => false));
     await mark(r.company_id, sent ? "sent" : "failed");
     if (!sent) {
-      await alertAdmins(env, `Ads: the monthly report for ${prev} wasn't sent`, `<p>Company ${esc(r.company_id)} (${esc(u.name)}): the email failed twice. It isn't sent again by itself (it may have gone out); send it by hand if it didn't (ads report with month ${esc(prev)}).</p>`);
+      await alertAdmins(env, `Ads: the monthly report for ${prev} wasn't sent`, `<p>Company ${esc(r.company_id)} (${esc(u.name)}): the email failed twice. It isn't sent again by itself (it may have gone out); send it by hand if it didn't (adsStatus report with month ${esc(prev)}).</p>`);
       continue;
     }
     n++;

@@ -122,7 +122,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
   return tool({
     description:
       "Get a one-time URL to add a secret (an API key), or replace its value; never ask for a value in the chat or put one in a tool call. " +
-      'level: "company" (default), "app" with app (only that app can get it), or "account" (the owner\'s own, for every company they own; the owner only). The same name may be on several levels: the most specific wins (app > company > account); moveSecret moves one later. ' +
+      'level: "company" (default), "app" with app (only that app can get it), or "account" (the owner\'s own, for every company they own; the owner only). The same name may be on several levels: the most specific wins (app > company > account); manageSecret move moves one later. ' +
       "The founder opens the URL in a browser while signed in to OpenPolsia (as the company's owner) and pastes the value; or your shell sends it with the curl command in the answer (PUT), which reads the value from stdin (e.g. `printf %s \"$OPENAI_API_KEY\" | <curl>`), so it isn't in a command line or the shell's history. " +
       `The URL works once, for ${MINUTES} minutes. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart with it), and listSecrets shows its new date. The value is never shown again, also not to you. ` +
       `names (up to ${SECRET_LINKS_PER_CALL}) gives one link per name, and the request with which an old Cloudflare Worker running the move kit (${MOVE_KIT_INSTALL}) sends its own secret values straight to them, server to server. For a third-party key (Stripe, OpenAI, ...) better make a new key at the provider for the app here and revoke the old one after the switch.`,
@@ -171,8 +171,8 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       if (added && have + added > MAX_SECRETS) {
         return {
           error: batch
-            ? `The company has ${have} secrets and these would add ${added}: at most ${MAX_SECRETS} there can be. Delete some first (deleteSecret), or ask for fewer names.`
-            : `The company has ${MAX_SECRETS} secrets, the most there can be. Delete one first (deleteSecret).`
+            ? `The company has ${have} secrets and these would add ${added}: at most ${MAX_SECRETS} there can be. Delete some first (manageSecret delete), or ask for fewer names.`
+            : `The company has ${MAX_SECRETS} secrets, the most there can be. Delete one first (manageSecret delete).`
         };
       }
       const links: { name: string; url: string; replaces: boolean; curl: string }[] = [];

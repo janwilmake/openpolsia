@@ -288,7 +288,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, hash: s
   if (ownAccount || sharedLink) return decision === "reject" ? pageOf("Rejected", "Nothing was changed. Your agent sees it as rejected.") : pageOf("Done", String(out.body.card.result || "Done."));
   if (rule) {
     if (decision === "reject") return pageOf("Refused", "The app can't send this kind of live request, and it isn't asked about again for 7 days.");
-    return pageOf("Allowed", `${out.body.card.result || "Done."} Your agent can revoke it with stripeRule.`);
+    return pageOf("Allowed", `${out.body.card.result || "Done."} Your agent can revoke it with decideApproval stopAllowing.`);
   }
   if (decision === "reject") return pageOf("Rejected", "Nothing was sent to Stripe. Your agent sees it as rejected.");
   return pageOf("Sent to Stripe", `${out.body.card.result || "Done."} Your agent sees the result on the card.`);

@@ -261,10 +261,10 @@ function page(status, body, refresh) {
 
 ## Email
 
-The thank-you page is always the delivery: the buyer sees the link, the licence key and the waiver line there. Add `"email": true` to openpolsia.json as well: the app then gets env.RESEND_KEY and emails each buyer the link, the key, a link back to the thank-you page and the waiver confirmation, once per order. In the preview the email goes to the founder only; `appEmailLog` env preview shows it.
+The thank-you page is always the delivery: the buyer sees the link, the licence key and the waiver line there. Add `"email": true` to openpolsia.json as well: the app then gets env.RESEND_KEY and emails each buyer the link, the key, a link back to the thank-you page and the waiver confirmation, once per order. In the preview the email goes to the founder only; `appLogs emails` env preview shows it.
 
 ## After a sale
 
-- A buyer who used all downloads: `runAppScript` with apps/shop/scripts/more.sql, `UPDATE orders SET downloads = 0 WHERE email = 'buyer@example.com'` (preview first, then production).
+- A buyer who used all downloads: `changeAppData script` with apps/shop/scripts/more.sql, `UPDATE orders SET downloads = 0 WHERE email = 'buyer@example.com'` (preview first, then production).
 - A refund is the founder's decision (`stripeWrite`, live: their confirm link). After it, stop the downloads the same way with `downloads = 1000`.
 - A new version of the file: upload it again to products/, then `copyFile` to the preview and production. Buyers get the new one with their next download.

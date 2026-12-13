@@ -100,7 +100,7 @@ export function billingView(s: BillingState | null, billingUrl: string): Record<
     ...(s.failedAt
       ? { rechargeFailed: { at: s.failedAt, graceEndsAt: s.graceEndsAt, pay: billingUrl, note: s.inGrace ? "The card was declined: everything runs until graceEndsAt, ads stopped. Give the founder the pay link now." : "The card was declined and the grace ended: AI, outgoing calls and texts and bulk sending are paused until the founder pays (pay link)." } }
       : {}),
-    ...(s.ratio >= LIFECYCLE.warnAt && !s.paused ? { nearLimit: `${Math.round(s.ratio * 100)}% of the monthly limit used. To raise it the founder clicks on ${billingUrl} (or setWalletCap monthlyLimit gives a confirm link).` } : {}),
+    ...(s.ratio >= LIFECYCLE.warnAt && !s.paused ? { nearLimit: `${Math.round(s.ratio * 100)}% of the monthly limit used. To raise it the founder clicks on ${billingUrl} (or walletSettings limits monthlyLimit gives a confirm link).` } : {}),
     ...(s.paused ? { paused: s.why } : {})
   };
 }
@@ -302,7 +302,7 @@ export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM
       monthlyLimitUsd: limits.monthCents / 100,
       spentThisMonthUsd: limits.spentCents / 100,
       ...(auto.ready
-        ? { note: "You may buy a domain (checkDomain buy) or a phone number (phoneNumber buy) on the founder's card without a link, within these limits; each purchase emails a receipt. Raising a limit is only the founder's click (setWalletCap gives a confirm link)." }
+        ? { note: "You may buy a domain (buyDomain) or a phone number (buyPhoneNumber) on the founder's card without a link, within these limits; each purchase emails a receipt. Raising a limit is only the founder's click (walletSettings limits gives a confirm link)." }
         : { next: `Not ready: ask the founder once, early (before the first paid thing: an app with code, a phone number, ads, a domain, email above the free daily limit). ${CARD_HOW}` })
     },
     allowance: { monthlyUsd: allowance.usd, usedUsd: allowance.usedUsd, leftUsd: allowance.leftUsd, note: "Free each month for the whole account; then usage is paid from the wallet at cost + 10%." },

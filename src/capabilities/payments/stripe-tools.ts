@@ -264,8 +264,8 @@ async function waitsForFounder(c: StripeToolsContext, card: { cardId: string; ex
     note: `${card.existing ? "This was already waiting for the founder; nothing new was made. " : ""}Not done yet: it waits for the founder. ${
       "url" in link
         ? `Give them this link (one use, ${link.expiresInMinutes} minutes) and say in one line what it does; they open it signed in to ${linkSite(link.url).brand.name} and click Confirm.`
-        : `${link.error} decideCard approve with this card id gives the founder a confirm link.`
-    } listCards shows the result.`
+        : `${link.error} decideApproval approve with this card id gives the founder a confirm link.`
+    } listApprovals with decided: true shows the result.`
   };
 }
 
@@ -448,7 +448,7 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
       const kind = String(p._kind || "");
       if (!app || !kind) return { error: "This card has no request kind.", close: true };
       await allowAppKind(o.env.DB, companyId, app, kind);
-      return { result: `${app} can send this kind of live request now. Revoke it any time with stripeRule.` };
+      return { result: `${app} can send this kind of live request now. Revoke it any time with decideApproval stopAllowing.` };
     },
     // The founder said no: not asked about again for a while
     [STRIPE_APP_RULE_ACTION + CARD_REJECTED]: async (p) => {
@@ -692,8 +692,8 @@ async function sendStripeRequest(
       note: `${existing ? "This exact request was already waiting for the founder; nothing new was made. " : ""}Not sent: a live ${method} waits for the founder's approval. ${
         "url" in link
           ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to ${linkSite(link.url).brand.name}, check exactly what is sent and click Confirm; then it runs once.`
-          : `${link.error} decideCard approve with this card id gives the founder a confirm link.`
-      } Say in one line what it does (amount and currency, who). Don't send it again; listCards shows its result once the founder confirmed it.`
+          : `${link.error} decideApproval approve with this card id gives the founder a confirm link.`
+      } Say in one line what it does (amount and currency, who). Don't send it again; listApprovals with decided: true shows its result once the founder confirmed it.`
     };
   }
   const text = await res.text();
@@ -732,7 +732,7 @@ export function stripeReadTool(c: StripeToolsContext) {
  *  tool for both methods: both are writes with the same safeguard. */
 export function stripeWriteTool(c: StripeToolsContext) {
   return tool({
-    description: `Create, change or delete through the Stripe API (https://docs.stripe.com/api) for this company: a POST or DELETE with the same paths and parameters as Stripe's API reference, on the company's own Stripe account. mode "test" runs at once (no real money). A live write never runs here: it waits for the founder's click. The answer gives a card id and a confirm link (one use, 15 minutes) for the founder to open, signed in to OpenPolsia, check and confirm; then it runs once. Give the founder the link and say what it does; don't send the request again (pendingApprovals shows it; decideCard approve gives a fresh link). ${STRIPE_NOT_THERE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body). To read: stripeRead.`,
+    description: `Create, change or delete through the Stripe API (https://docs.stripe.com/api) for this company: a POST or DELETE with the same paths and parameters as Stripe's API reference, on the company's own Stripe account. mode "test" runs at once (no real money). A live write never runs here: it waits for the founder's click. The answer gives a card id and a confirm link (one use, 15 minutes) for the founder to open, signed in to OpenPolsia, check and confirm; then it runs once. Give the founder the link and say what it does; don't send the request again (listApprovals shows it; decideApproval approve gives a fresh link). ${STRIPE_NOT_THERE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body). To read: stripeRead.`,
     inputSchema: z.object({
       mode: z.enum(["test", "live"]),
       method: z.enum(["POST", "DELETE"]),
@@ -820,7 +820,7 @@ export function stripeTools(c: StripeToolsContext) {
           ...(client
             ? {
                 liveInNameOf: client.verified
-                  ? `${client.email} (they verified with Stripe through the link we emailed them; we can't check who filled it in beyond that address). Stripe's form for more details goes to them: setupPayments with for {"email": "${client.email}"}. A handover to the owner with this verified email keeps them (members invite with role owner).`
+                  ? `${client.email} (they verified with Stripe through the link we emailed them; we can't check who filled it in beyond that address). Stripe's form for more details goes to them: setupPayments with for {"email": "${client.email}"}. A handover to the owner with this verified email keeps them (manageTeam invite with role owner).`
                   : `${client.email}: we emailed them the link to Stripe's verification; not done yet. setupPayments with for {"email": "${client.email}"} sends it again.`
               }
             : {}),
@@ -842,8 +842,8 @@ export function stripeTools(c: StripeToolsContext) {
           ...(fromStripe.errors.length ? { paymentsCheckError: fromStripe.errors.join("; ") } : {}),
           // What the founder decided about apps' live requests that need approval
           appApprovals: {
-            allowed: s.rules.map((r) => `${r.app} may ${r.allows} (${r.request}); the founder can revoke it${c.founderDriving ? ` (stripeRule kind ${r.id})` : ""}`),
-            refused: s.refused.map((r) => `${r.app} may not ${r.allows} (${r.request}); not asked again until ${dayText(r.at)}, unless the founder allows it ${c.founderDriving ? `(stripeRule kind ${r.id})` : "in the Payments section"}`)
+            allowed: s.rules.map((r) => `${r.app} may ${r.allows} (${r.request}); the founder can revoke it${c.founderDriving ? ` (decideApproval stopAllowing, kind ${r.id})` : ""}`),
+            refused: s.refused.map((r) => `${r.app} may not ${r.allows} (${r.request}); not asked again until ${dayText(r.at)}, unless the founder allows it ${c.founderDriving ? `(decideApproval allowAgain, kind ${r.id})` : "in the Payments section"}`)
           }
         };
       }
@@ -851,8 +851,8 @@ export function stripeTools(c: StripeToolsContext) {
 
     setupPayments: tool({
       description:
-        `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in pendingApprovals that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell). ` +
-        `Building the business for a client (an agency, a friend)? Pass for {email, name} of the business's owner: once the founder approves the card, we email them the link to Stripe's verification (${SETUP_LINK_DAYS} days, a fresh Stripe link on every click), the payments are in their name from day 1, the founder never sees their details, and the company can later be handed over to them in one step (members invite with role owner) with live payments on. Without for, the payments are the founder's own and stay with them.`,
+        `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in listApprovals that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell). ` +
+        `Building the business for a client (an agency, a friend)? Pass for {email, name} of the business's owner: once the founder approves the card, we email them the link to Stripe's verification (${SETUP_LINK_DAYS} days, a fresh Stripe link on every click), the payments are in their name from day 1, the founder never sees their details, and the company can later be handed over to them in one step (manageTeam invite with role owner) with live payments on. Without for, the payments are the founder's own and stay with them.`,
       inputSchema: z.object({
         country: z.string().describe("Two-letter country of the business (e.g. NL, DE, US): the founder's, or with for the client's; it can't change later. Ask when you don't know it."),
         for: z
@@ -860,7 +860,7 @@ export function stripeTools(c: StripeToolsContext) {
             email: z
               .string()
               .describe(
-                "The client's email: the business's owner, invited to the team first (members invite). Exactly the address of the Google account they will take the company over with (Gmail: with its dots), at a mailbox outside OpenPolsia (their personal or existing work email)"
+                "The client's email: the business's owner, invited to the team first (manageTeam invite). Exactly the address of the Google account they will take the company over with (Gmail: with its dots), at a mailbox outside OpenPolsia (their personal or existing work email)"
               ),
             name: z.string().optional().describe("The client's name, for the email")
           })
@@ -922,7 +922,7 @@ export function stripeTools(c: StripeToolsContext) {
             {
               kind: "decision",
               title: `Take payments in ${name}'s name: we email them Stripe's verification`,
-              body: `We email ${who.email} a link to Stripe's verification (about ${ONBOARDING_MINUTES} minutes for them: name, date of birth, address, phone, bank account, what the business sells). The live payments and payouts are theirs; you don't see their details. You can hand the company over to them later (members invite with role owner) with payments on. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}.`,
+              body: `We email ${who.email} a link to Stripe's verification (about ${ONBOARDING_MINUTES} minutes for them: name, date of birth, address, phone, bank account, what the business sells). The live payments and payouts are theirs; you don't see their details. You can hand the company over to them later (manageTeam invite with role owner) with payments on. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}.`,
               payload: { country: cc, for: who.email, _for_email: who.email, ...(who.name ? { _for_name: who.name } : {}), _action: STRIPE_ONBOARD_ACTION }
             },
             "operator",

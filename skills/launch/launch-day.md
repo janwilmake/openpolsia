@@ -1,10 +1,10 @@
 # Launch day
 
-A launch is one day where the founder tells everyone at once, then two weeks of directories and follow-up. You prepare everything; the founder posts from their own accounts: by the share links, or by approving a post card (`proposeCard` kind post) that posts from the accounts they connected (`connectSocial`; the grow skill, Posting). Never say you posted.
+A launch is one day where the founder tells everyone at once, then two weeks of directories and follow-up. You prepare everything; the founder posts from their own accounts: by the share links, or by approving a post card (`requestApproval` kind post) that posts from the accounts they connected (`connectSocial`; the grow skill, Posting). Never say you posted.
 
 ## Share links
 
-`shareLinks` gives, per channel, the live address tagged ?ref=<channel> (getAnalytics counts each as a source) and, where the network has one, a link that opens the post filled in. Pass the post as text, without the link (it is added). One call per post; channels as they should show in analytics (x, linkedin, producthunt, newsletter, podcast-name). Use the tagged address everywhere else too: bios, directory listings, email signatures, replies.
+`socialMedia shareLinks` gives, per channel, the live address tagged ?ref=<channel> (getAnalytics counts each as a source) and, where the network has one, a link that opens the post filled in. Pass the post as text, without the link (it is added). One call per post; channels as they should show in analytics (x, linkedin, producthunt, newsletter, podcast-name). Use the tagged address everywhere else too: bios, directory listings, email signatures, replies.
 
 ## Where to post, by business type
 
@@ -29,7 +29,7 @@ Pick 3 to 5 that fit; more is noise. Save the list with dates in the "Growth log
 - Legal pages live and linked in the footer (legal.md).
 - Title, description and a share image (og:title, og:description, og:image) on the home page, so links show a card.
 - A thank-you page after sign-up or payment, with one next step (share it, reply to the email).
-- The posts: one per network, written for it (no copy-paste between networks), each from `shareLinks`. A launch email to the sign-ups: a newsletter to those who confirmed (grow skill, "Launch to your list"). `sendMail` reaches at most 20 sign-ups a day, so for a short list, the warmest first, starting a few days before.
+- The posts: one per network, written for it (no copy-paste between networks), each from `socialMedia shareLinks`. A launch email to the sign-ups: a newsletter to those who confirmed (grow skill, "Launch to your list"). `sendMail` reaches at most 20 sign-ups a day, so for a short list, the warmest first, starting a few days before.
 - The day: a weekday the founder has free to answer comments all day.
 
 **The day**

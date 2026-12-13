@@ -135,7 +135,7 @@ export function tokenConfirmPageHTML(label: string, action: string, brand: Brand
     `Connection token for ${label}`,
     `<h1>A connection token for ${name}?</h1>
 <p class="muted">Your agent asked for a token that apps without sign-in (a fixed header) use to reach your ${escapeHtml(brand.name)} account.</p>
-<ul class="gone"><li>It can do everything a connected AI can, for all your companies</li><li>It works one year, or until you revoke it (listConnections, revokeConnection)</li><li>It is shown once: copy it into the app right away</li></ul>
+<ul class="gone"><li>It can do everything a connected AI can, for all your companies</li><li>It works one year, or until you revoke it (listConnections, manageAccount disconnect)</li><li>It is shown once: copy it into the app right away</li></ul>
 <form method="post" action="${escapeHtml(action)}"><div class="actions"><button type="submit" class="primary">Create token</button></div></form>
 <p class="can"><a href="/dashboard">Cancel</a></p>`
   );

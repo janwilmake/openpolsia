@@ -193,7 +193,7 @@
     else load();
   }
   function load() {
-    return callTool("pendingApprovals", {}).then(function (r) {
+    return callTool("listApprovals", {}).then(function (r) {
       keepStored(r);
       cards = (r.structuredContent && r.structuredContent.cards) || [];
       at = 0; render();
@@ -515,7 +515,7 @@
     busy = { what: decision === "approve" ? "go" : decision === "edit" ? "save" : "reject", label: busyLabel(c, decision) };
     error = null; note = null; render();
     say(busy.label || "");
-    callTool("decideCard", args).then(function (r) {
+    callTool("decideApproval", args).then(function (r) {
       busy = null;
       var s = r.structuredContent || {};
       var reply = s.reply || {};

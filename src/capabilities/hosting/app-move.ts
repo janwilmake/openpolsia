@@ -685,7 +685,7 @@ export class MoveIn {
       }
       const [mine, theirs] = await Promise.all([openAt(secret, level, companyId, null, s.name, String(r.value_enc)), openAt(secret, level, companyId, null, s.name, s.sealed)]);
       if (mine === null || theirs === null || mine !== theirs) {
-        return err(`The target company has a secret ${s.name}${s.app ? ` (app ${name})` : ""} with another value. Secrets are never overwritten by a move: give one of them another name (and the app's openpolsia.json), or delete it there (deleteSecret) if it is unused.`);
+        return err(`The target company has a secret ${s.name}${s.app ? ` (app ${name})` : ""} with another value. Secrets are never overwritten by a move: give one of them another name (and the app's openpolsia.json), or delete it there (manageSecret delete) if it is unused.`);
       }
       secretsSame.push(s.name);
     }

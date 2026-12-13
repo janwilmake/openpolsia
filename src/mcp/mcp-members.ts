@@ -238,7 +238,7 @@ function movesForNew(c: HandoverCarries, from: string, origin: string): string[]
     `Usage so far is paid from ${from}'s wallet; the rest of this month runs on the included amount only. From next month your wallet pays its phone and app usage above what's included.`,
     paymentsLine(c, "new"),
     ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals come from your usage wallet: keep a card with auto-recharge on your billing page.`] : []),
-    `${from === "the owner" ? "The owner" : from} stays as an admin to keep helping; to remove them, ask your AI (members remove with their email).`
+    `${from === "the owner" ? "The owner" : from} stays as an admin to keep helping; to remove them, ask your AI (manageTeam remove with their email).`
   ];
 }
 
@@ -357,7 +357,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         max: membersMax(paid),
         price: "free",
         // A free company: how many once its owner pays (not to ChatGPT)
-        ...(paid || state.chatgpt ? {} : { maxWhenPaid: MEMBERS_MAX_PAID, more: `Paying (a wallet top-up, topUpLink, or the billing page: ${billingUrl(state.origin)}) raises it to ${MEMBERS_MAX_PAID}; only the owner pays.` })
+        ...(paid || state.chatgpt ? {} : { maxWhenPaid: MEMBERS_MAX_PAID, more: `Paying (a wallet top-up, walletSettings topUp, or the billing page: ${billingUrl(state.origin)}) raises it to ${MEMBERS_MAX_PAID}; only the owner pays.` })
       },
       ...(pays
         ? {

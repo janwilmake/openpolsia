@@ -5,7 +5,7 @@ The fifth file of the sales pipeline (pipeline.md, "For Claude": how you call it
 ## apps/pipeline/api.js
 
 ```js
-// JSON routes (callApp): events, a lead's changes, a note. index.js checked
+// JSON routes (useAppAsFounder): events, a lead's changes, a note. index.js checked
 // the caller is on the team; by: the name on the timeline.
 import { STAGES, FIELDS, text, json, parse } from "./views.js";
 

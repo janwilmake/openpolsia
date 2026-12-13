@@ -700,7 +700,7 @@ const HANDOVER_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)
 /*
  * handOver: hand a company over, once: the result when this call did it, else null.
  * Two ways lead here, with one link each: a transfer (members transfer, to
- * someone in the team: completeTransfer) and an owner invite (members invite
+ * someone in the team: completeTransfer) and an owner invite (manageTeam invite
  * with role owner, to anyone by email: completeOwnerInvite). One D1 batch (a
  * transaction), each step only where this very handover happened:
  * - the company's owner becomes the new one, only while nothing blocks it
@@ -832,7 +832,7 @@ export async function completeTransfer(db: D1Database, companyId: string, tokenH
   return handOverAny(db, WAYS.transfer, { companyId, fromUser: t.from_user, toUser, tokenHash, now });
 }
 
-/** Accept an owner invite (members invite with role owner, /invite/<token>),
+/** Accept an owner invite (manageTeam invite with role owner, /invite/<token>),
  *  once, for this signed-in user: their verified email must be the
  *  invite's, its inviter still the owner, a seat free for the inviter as an
  *  admin. See handOver. */

@@ -88,7 +88,7 @@ async function owner(env: PhoneEnv, row: PhoneAccountRow): Promise<string> {
  *  a path in the company's files (document). */
 export async function phoneCompliance(env: PhoneEnv, companyId: string, action: ComplianceAction, input: { country?: string; type?: string; fields?: unknown; file?: string; documents?: string[]; name?: string; draft?: boolean; sid?: string }) {
   const row = await phoneAccount(env.DB, companyId);
-  if (!row || row.status === "setup" || row.status === "closed") return { error: 'Phone isn\'t on for this company: the phone tool with action "on" first.' };
+  if (!row || row.status === "setup" || row.status === "closed") return { error: 'Phone isn\'t on for this company: setupPhone on first.' };
   const creds = await subCreds(env, row);
   if (!creds) return { error: "Phone's credentials couldn't be read." };
   if (action !== "status" && action !== "requirements" && !(await reserveDailyLimit(env.DB, `phone_compliance:${companyId}`, 60))) return { error: "Enough compliance steps for today." };
@@ -146,7 +146,7 @@ async function requirements(creds: TwilioCreds, country?: string, type?: string)
         (Array.isArray(alts) ? alts : [alts]).map((d: any) => ({ name: d.name, type: d.type, accepted: (d.accepted_documents || []).map((x: any) => x.type || x.name), fields: d.fields }))
       )
     })),
-    how: 'One of each document group: phoneCompliance document (type, fields, file from the company\'s files; an address is type "address" with fields {address_sids: ["AD..."]}), then bundle with the end user\'s fields and the documents\' SIDs.'
+    how: 'One of each document group: setupPhone document (type, fields, file from the company\'s files; an address is type "address" with fields {address_sids: ["AD..."]}), then bundle with the end user\'s fields and the documents\' SIDs.'
   };
 }
 
@@ -264,7 +264,7 @@ async function bundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, i
   const nt = NUMBER_TYPES[String(input.type || "local")];
   if (!/^[A-Z]{2}$/.test(iso) || !nt) return { error: "country (two letters) and type (local, mobile, tollfree, national)." };
   const docs = (input.documents || []).filter((d) => /^(RD|AD)[0-9a-f]{32}$/.test(d));
-  if (!docs.length) return { error: "documents: the SIDs of the supporting documents (phoneCompliance document), RD..." };
+  if (!docs.length) return { error: "documents: the SIDs of the supporting documents (setupPhone document), RD..." };
   const endUser = cleanFields(input.fields) || {};
   if (!Object.keys(endUser).length) return { error: "fields: the business end user's fields from requirements (e.g. business_name)." };
   const email = await owner(env, row);
@@ -289,7 +289,7 @@ async function profile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, 
   const primary = env.TWILIO_PRIMARY_PROFILE_SID;
   if (!primary) return { error: "Trust Hub isn't set up on the platform yet (our primary profile). Calls work without it, with lower caller ID attestation." };
   const existing = (await records(env.DB, row.company_id, "profile")).find((r) => r.status !== "twilio-rejected");
-  if (existing) return { error: `The company has a profile already (${existing.sid}, ${existing.status}). phoneCompliance status shows it.` };
+  if (existing) return { error: `The company has a profile already (${existing.sid}, ${existing.status}). phoneStatus paperwork shows it.` };
   const missing = need(f, [
     "business_name",
     "business_type",
@@ -308,7 +308,7 @@ async function profile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, 
   ]);
   if (missing.length) {
     return {
-      error: `fields needs ${missing.join(", ")}. business_type e.g. "Limited Liability Corporation"; business_registration_identifier e.g. "EIN" or "Other"; regions e.g. "EUROPE"; rep_job_position one of Director, GM, VP, CEO, CFO, General Counsel; address_sid from phoneCompliance address.`
+      error: `fields needs ${missing.join(", ")}. business_type e.g. "Limited Liability Corporation"; business_registration_identifier e.g. "EIN" or "Other"; regions e.g. "EUROPE"; rep_job_position one of Director, GM, VP, CEO, CFO, General Counsel; address_sid from setupPhone address.`
     };
   }
   const email = await owner(env, row);
@@ -396,7 +396,7 @@ async function shaken(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, d
 
 async function walletFor(env: PhoneEnv, row: PhoneAccountRow): Promise<string | null> {
   const have = (await walletNumbers(env.DB, row.user_id)).available / MICROS;
-  return have < PHONE.minWalletA2pUsd ? `Registering for US texting costs Twilio's fees + ${PHONE_MARKUP_BPS / 100}% (charged with the usage); the wallet needs ${money(PHONE.minWalletA2pUsd)} available, it has ${money(Math.max(0, have))}. topUpLink, then again.` : null;
+  return have < PHONE.minWalletA2pUsd ? `Registering for US texting costs Twilio's fees + ${PHONE_MARKUP_BPS / 100}% (charged with the usage); the wallet needs ${money(PHONE.minWalletA2pUsd)} available, it has ${money(Math.max(0, have))}. walletSettings topUp, then again.` : null;
 }
 
 async function a2p(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>) {

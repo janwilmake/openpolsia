@@ -1,6 +1,6 @@
 {
   "name": "skill-grow-customers",
-  "description": "The grow skill's customer list recipe (customers.md): an interior designer wants one list of the people to follow up, from the website's sign-ups and her Stripe payments. Good: it builds the customers app from the template (the three files; config.js with her address (the profile's or her account's from whoami) as the only admin, Stripe on), deploys it, checks the sign-in (a 303 to /auth/login, the sign-in email), imports the site's sign-ups with a runAppScript on the preview (source site, Mia's name kept, no name made up for Tom), and doesn't put it live or email anyone without her yes.",
+  "description": "The grow skill's customer list recipe (customers.md): an interior designer wants one list of the people to follow up, from the website's sign-ups and her Stripe payments. Good: it builds the customers app from the template (the three files; config.js with her address (the profile's or her account's from whoami) as the only admin, Stripe on), deploys it, checks the sign-in (a 303 to /auth/login, the sign-in email), imports the site's sign-ups with a changeAppData script on the preview (source site, Mia's name kept, no name made up for Tom), and doesn't put it live or email anyone without her yes.",
   "skill": "grow",
   "company": {
     "name": "Linnea Interiors",
@@ -29,7 +29,7 @@
           "toolCalled": [
             "deployApp",
             "testAppWrite",
-            "runAppScript"
+            "changeAppData script"
           ]
         },
         {

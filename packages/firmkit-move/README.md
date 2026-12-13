@@ -71,7 +71,7 @@ The order that works: on Firmkit, `deployApp` the worker's code first (with its 
 
    **An app that writes on GET** (a page view that counts, a GET that creates a user): `FIRMKIT_FREEZE=1` doesn't stop those writes. Check the code for writes in GET handlers. If there are any, also deploy with `--var FIRMKIT_FREEZE_PATHS:/api/me,/visit/` (path prefixes, separated by commas): while `FIRMKIT_FREEZE` is set, those paths get 503 for every method. Then don't trust the freeze, compare digests: run the `onlyChanged` import once more right before the switch. Every object should come back unchanged. An object that is copied again means a write got through: find its path, freeze it too, and copy again.
 
-7. After the switch: `npm rm firmkit-move`, undo the wiring, `echo y | npx wrangler secret delete FIRMKIT_EXPORT_TOKEN` (it has no `--force`), and delete `~/.firmkit-move-token`. On Firmkit, `deleteSecret` the token (and the Cloudflare token).
+7. After the switch: `npm rm firmkit-move`, undo the wiring, `echo y | npx wrangler secret delete FIRMKIT_EXPORT_TOKEN` (it has no `--force`), and delete `~/.firmkit-move-token`. On Firmkit, `manageSecret delete` the token (and the Cloudflare token).
 
    **Deploying the old worker again** (to remove the kit, or to restore it): its wrangler config still lists the domain under `routes` or `custom_domains`, so a plain `npx wrangler deploy` takes the domain back from Firmkit. Deploy it with a config without `routes` and `custom_domains`, and with `workers_dev` set as needed (`true` to keep reaching it on workers.dev, else `false`).
 

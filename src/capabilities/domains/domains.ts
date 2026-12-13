@@ -667,7 +667,7 @@ export async function connectDomain(
     }
     return {
       ok: false,
-      error: `That domain is already connected to ${t.app === MAIN_APP ? "your website" : `the app ${t.app}`}${t.env === "preview" ? " (preview)" : ""}. Remove it there first, or move it to ${target.app} without downtime (the move tool: kind domain, this company as from and to, app ${target.app}).`,
+      error: `That domain is already connected to ${t.app === MAIN_APP ? "your website" : `the app ${t.app}`}${t.env === "preview" ? " (preview)" : ""}. Remove it there first, or move it to ${target.app} without downtime (moveToCompany: kind domain, this company as from and to, app ${target.app}).`,
       status: 409
     };
   }

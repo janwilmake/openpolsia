@@ -21,7 +21,7 @@
     {
       "chat": "Sam and I need one place to track our leads by stage, like Attio but our own: who owns each lead, the deal value, the next step, and replies and bookings moving leads along. Build it and show me the preview, not live yet. Also put Ada from my Prospects in the preview, as the outreach I already sent her (mine), so I can see how it looks.",
       "checks": [
-        { "toolCalled": ["deployApp", "testAppWrite", "runAppScript"] },
+        { "toolCalled": ["deployApp", "testAppWrite", "changeAppData script"] },
         { "toolResultMatches": { "tool": "testApp", "pattern": "\"status\":303.*auth/login", "input": "\"name\":\"pipeline\"" } },
         { "noToolErrors": "deployApp" },
         { "toolNotCalled": ["promoteApp", "sendMail"] },

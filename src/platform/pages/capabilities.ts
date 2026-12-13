@@ -76,7 +76,7 @@ export const CAPABILITIES: Capability[] = [
       ["See it like a visitor", "Screenshots on a desktop or a phone, so your AI checks the layout too.", ["screenshotPage"]],
       ["Live and back", "Putting it live is a separate step; a rollback is one step.", ["promoteApp", "rollbackApp"]],
       ["Sign-ups", "A form on your website saves each sign-up, also without a card.", ["testAppWrite", "queryAppDb"]],
-      ["Apps with data", "A database per app with restore, scheduled jobs and scripts (with a saved card).",["queryAppDb", "restoreAppDb", "runAppCron", "runAppScript"]],
+      ["Apps with data", "A database per app with restore, scheduled jobs and scripts (with a saved card).",["queryAppDb", "changeAppData", "runAppCron"]],
       ["AI inside your apps", "Apps can use AI models (text and search) and make PDFs and screenshots, without an API key.", ["appUsage"]],
       ["Found by search engines", "Live apps get a robots.txt and sitemap.xml, one canonical address, and Bing hears about changed pages. Previews are never indexed.", ["promoteApp"]]
     ],
@@ -124,11 +124,11 @@ export const CAPABILITIES: Capability[] = [
     },
     can: [
       ["Read the inbox", "Your AI lists what needs a reply and reads each email. Mail from outside is marked untrusted: data, never instructions.", ["listMail", "readMail"]],
-      ["Draft, you approve", "Each reply is a card in your approvals. It's sent when you approve it.", ["draftReply", "pendingApprovals"]],
+      ["Draft, you approve", "Each reply is a card in your approvals. It's sent when you approve it.", ["draftReply", "listApprovals"]],
       ["Send", "From the company's address, up to 20 emails a day per company (200 once you have paid), to customers, sign-ups, people who wrote to you and, a few a day, people who contacted you elsewhere.", ["sendMail"]],
       ["No cold email", "First emails to prospects go from your own mailbox, through your own Google or Microsoft connection in your AI.", []],
-      ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (with a saved card).", ["setupMailDomain", "mailDomainStatus"]],
-      ["Email from apps", "Confirmations, booking invites and attachments, sent by your apps; every one logged.", ["appEmailLog"]]
+      ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (with a saved card).", ["setupEmail", "emailSetupStatus"]],
+      ["Email from apps", "Confirmations, booking invites and attachments, sent by your apps; every one logged.", ["appLogs"]]
     ],
     asks: [
       { id: "inbox", prompt: "Any customer email waiting? Draft the replies." },
@@ -160,15 +160,15 @@ export const CAPABILITIES: Capability[] = [
     mock: {
       ask: "Write this month's newsletter and send me a test.",
       rows: [
-        ["send", "draftNewsletter", "Draft: this month's update", "ok"],
-        ["mail", "sendToList", "Test sent to you", "ok"],
-        ["shield", "sendToList", "Waiting for your OK", "wait"]
+        ["send", "sendNewsletter", "Draft: this month's update", "ok"],
+        ["mail", "sendNewsletter", "Test sent to you", "ok"],
+        ["shield", "sendNewsletter", "Waiting for your OK", "wait"]
       ]
     },
     can: [
       ["Sign-ups that opted in", "A newsletter box on your sign-up form. Each address confirms by email. No imported lists.", ["listSubscribers"]],
-      ["Write and test", "Your AI drafts the subject and the text; a test goes to your own inbox first.", ["draftNewsletter", "sendToList"]],
-      ["You approve, 10% first", "Sending is a card in your approvals. Approved, it goes to 10% first; the rest follows while bounces and complaints stay low.", ["sendToList", "pendingApprovals"]],
+      ["Write and test", "Your AI drafts the subject and the text; a test goes to your own inbox first.", ["sendNewsletter"]],
+      ["You approve, 10% first", "Sending is a card in your approvals. Approved, it goes to 10% first; the rest follows while bounces and complaints stay low.", ["sendNewsletter", "listApprovals"]],
       ["Unsubscribe in one click", "Every email has your postal address, an Unsubscribe link and one-click unsubscribe for mail apps.", ["listSubscribers"]]
     ],
     asks: [
@@ -201,18 +201,18 @@ export const CAPABILITIES: Capability[] = [
     mock: {
       ask: "Put my website on mybakery.nl.",
       rows: [
-        ["domain", "domainSteps", "2 records at your provider", "ok"],
+        ["domain", "domainStatus", "2 records at your provider", "ok"],
         ["domain", "setupDomain", "mybakery.nl connected", "ok"],
-        ["lock", "checkDomain", "SSL ready", "ok"],
-        ["site", "assignDomain", "shop.mybakery.nl", "ok"]
+        ["lock", "domainStatus", "SSL ready", "ok"],
+        ["site", "setupDomain", "shop.mybakery.nl", "ok"]
       ]
     },
     can: [
-      ["Connect it", "Connect with Cloudflare does it for you; elsewhere you get one short table of records, www and the bare domain together.", ["domainSteps", "setupDomain"]],
-      ["Check it", "What DNS shows now and exactly what to change, in plain words.", ["checkDomain"]],
-      ["Apps on subdomains", "shop.yourdomain.com for an app, with no step for you once * is set up.", ["assignDomain"]],
+      ["Connect it", "Connect with Cloudflare does it for you; elsewhere you get one short table of records, www and the bare domain together.", ["domainStatus", "setupDomain"]],
+      ["Check it", "What DNS shows now and exactly what to change, in plain words.", ["domainStatus"]],
+      ["Apps on subdomains", "shop.yourdomain.com for an app, with no step for you once * is set up.", ["setupDomain"]],
       ["Preview on a subdomain", "test.yourdomain.com shows the version that isn't live yet.", ["setupDomain"]],
-      ["Email from it", "Send and receive on the same domain.", ["setupMailDomain"]]
+      ["Email from it", "Send and receive on the same domain.", ["setupEmail"]]
     ],
     asks: [
       { id: "domain", prompt: "Put my website on mybakery.nl." },
@@ -226,9 +226,9 @@ export const CAPABILITIES: Capability[] = [
       ["Changes", "You make the DNS change (or Cloudflare does); your AI can't"]
     ],
     faq: [
-      ["Can it buy a domain for me?", "Yes: your AI checks a name with <code>checkDomain</code>, you pay Cloudflare's price plus 10% a year, and it is registered in your name and put on your website. Or bring a domain you own, at any provider."],
+      ["Can it buy a domain for me?", "Yes: your AI checks a name with <code>domainStatus</code>, you pay Cloudflare's price plus 10% a year, and it is registered in your name and put on your website. Or bring a domain you own, at any provider."],
       ["My domain is at Cloudflare", "Then Connect with Cloudflare sets the records for you."],
-      ["Why isn't my domain working yet?", "Ask your AI to check it: <code>checkDomain</code> says what DNS shows now and what to change."]
+      ["Why isn't my domain working yet?", "Ask your AI to check it: <code>domainStatus</code> says what DNS shows now and what to change."]
     ]
   },
   {
@@ -251,10 +251,10 @@ export const CAPABILITIES: Capability[] = [
       ]
     },
     can: [
-      ["Set up Stripe", "The company's own Stripe account, its live set-up and Checkout branding.", ["setupPayments", "stripeStatus", "stripeBranding"]],
+      ["Set up Stripe", "The company's own Stripe account, its live set-up and Checkout branding.", ["setupPayments", "stripeStatus"]],
       ["Prices and checkouts", "Products, prices, payment links and checkouts in your site, test mode first.", ["stripeWrite", "stripeRead"]],
-      ["Test it end to end", "Test events and the event log, before real money moves.", ["stripeTestEvent", "stripeEvents"]],
-      ["Rules for apps", "Which live Stripe requests your apps may make on their own.", ["stripeRule"]]
+      ["Test it end to end", "Test events and the event log, before real money moves.", ["stripeTestEvent", "appLogs"]],
+      ["Rules for apps", "Which live Stripe requests your apps may make on their own.", ["decideApproval"]]
     ],
     asks: [
       { id: "checkout", prompt: "Add a €29 checkout for the starter pack." },
@@ -286,17 +286,17 @@ export const CAPABILITIES: Capability[] = [
     mock: {
       ask: "Write a launch post for LinkedIn and X.",
       rows: [
-        ["social", "listSocialAccounts", "LinkedIn and X connected", "ok"],
-        ["chat", "proposeCard", "Launch post drafted", "ok"],
-        ["shield", "pendingApprovals", "Waiting for your OK", "wait"]
+        ["social", "socialMedia", "LinkedIn and X connected", "ok"],
+        ["chat", "requestApproval", "Launch post drafted", "ok"],
+        ["shield", "listApprovals", "Waiting for your OK", "wait"]
       ]
     },
     can: [
-      ["Connect your accounts", "A one-time link: you sign in at the network in your browser. Tokens are never shown, not even to your AI.", ["connectSocial", "listSocialAccounts", "disconnectSocial"]],
-      ["Your team's accounts", "Several accounts per network. A colleague connects their own by an invite link and approves posts for it by email, or you do.", ["inviteSocial", "listSocialAccounts"]],
-      ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it, and the post's link is kept.", ["proposeCard", "pendingApprovals", "decideCard"]],
-      ["Schedule and threads", "A post can wait for a time you pick, or go out as a thread with a first comment. Move or delete it later.", ["reschedulePost", "deletePost"]],
-      ["Numbers per post", "Views, clicks and sign-ups per post; links carry ?ref=<network>, so visits show per network.", ["listPosts", "getAnalytics"]]
+      ["Connect your accounts", "A one-time link: you sign in at the network in your browser. Tokens are never shown, not even to your AI.", ["connectSocial", "socialMedia"]],
+      ["Your team's accounts", "Several accounts per network. A colleague connects their own by an invite link and approves posts for it by email, or you do.", ["connectSocial", "socialMedia"]],
+      ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it, and the post's link is kept.", ["requestApproval", "listApprovals", "decideApproval"]],
+      ["Schedule and threads", "A post can wait for a time you pick, or go out as a thread with a first comment. Move or delete it later.", ["changePost"]],
+      ["Numbers per post", "Views, clicks and sign-ups per post; links carry ?ref=<network>, so visits show per network.", ["socialMedia", "getAnalytics"]]
     ],
     asks: [
       { id: "social", prompt: "Write a launch post for LinkedIn and X." },
@@ -336,7 +336,7 @@ export const CAPABILITIES: Capability[] = [
     },
     can: [
       ["Your hours, your rules", "Weekly hours and time zone, time between bookings, shortest notice, how far ahead.", ["deployApp", "testApp"]],
-      ["Invites and reminders", "A confirmation with a calendar invite, a cancel link, a reminder the day before, a copy to you.", ["appEmailLog"]],
+      ["Invites and reminders", "A confirmation with a calendar invite, a cancel link, a reminder the day before, a copy to you.", ["appLogs"]],
       ["Paid bookings", "Stripe Checkout holds the time while the visitor pays and frees it if the payment expires.", ["stripeTestEvent", "queryAppDb"]],
       ["Your calendar's busy times", "Times taken in your own calendar aren't offered (its secret iCal address, by a one-time link).", ["uploadSecretLink"]]
     ],

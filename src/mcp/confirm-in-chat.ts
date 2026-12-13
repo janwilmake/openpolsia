@@ -281,7 +281,7 @@ async function topUp(x: X, a: Extract<Act, { k: "topup" }>, key: string): Promis
   // The link first: closed, it can't be paid too. Not closed: it may be paid
   if (!(await walletStripe.closeSession(env, a.session).catch(() => false))) {
     await notCharged();
-    return { ok: false, text: "The payment link was paid already, or it couldn't be closed. The card wasn't charged for this yes. Check with wallet whether the credit is in before you ask the founder again." };
+    return { ok: false, text: "The payment link was paid already, or it couldn't be closed. The card wasn't charged for this yes. Check with walletStatus whether the credit is in before you ask the founder again." };
   }
   // The other links of the last hour too; one that was paid, its credit
   // not in yet (the webhook), wasn't named when they said yes
@@ -290,14 +290,14 @@ async function topUp(x: X, a: Extract<Act, { k: "topup" }>, key: string): Promis
     await notCharged();
     return {
       ok: false,
-      text: `${other === "unknown" ? "Another top-up link of the last hour couldn't be checked or closed: it may be paid now." : `Another top-up of ${usdText(other)} was just paid on its link; its credit is on its way.`} The card wasn't charged for this yes. Check with wallet first; topUpLink again if the founder still wants one more.`
+      text: `${other === "unknown" ? "Another top-up link of the last hour couldn't be checked or closed: it may be paid now." : `Another top-up of ${usdText(other)} was just paid on its link; its credit is on its way.`} The card wasn't charged for this yes. Check with walletStatus first; walletSettings topUp again if the founder still wants one more.`
     };
   }
   const out = await topUpOnCard(env, who.id, a.cents, `topup-${key}`);
   if (out === "charged") return { ok: true, text: `${usdText(a.cents)} of credit is in the wallet.` };
-  if (out === "pending") return { ok: true, pending: true, text: "Stripe is confirming the payment: wallet shows the credit when it is in. Don't ask for it again now." };
+  if (out === "pending") return { ok: true, pending: true, text: "Stripe is confirming the payment: walletStatus shows the credit when it is in. Don't ask for it again now." };
   await notCharged();
-  if (out === "refused") return { ok: false, text: "Stripe refused the payment. Nothing was charged. topUpLink gives a new link." };
+  if (out === "refused") return { ok: false, text: "Stripe refused the payment. Nothing was charged. walletSettings topUp gives a new link." };
   const customer = await walletStripe.customer(env, who.id, who.email);
   return { ok: false, text: "The card needs the founder: they pay on Stripe's page.", url: await walletStripe.topUpSession(env, { customer, cents: a.cents, userId: who.id, saveCard: true, returnUrl: who.origin + "/dashboard", brand: linkSite(who.origin).brand }) };
 }
@@ -327,10 +327,10 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
     case "topup": {
       // One at a time: two yeses at once would each miss the other's
       const release = await lockFor(env.DB, `topup:${who.id}`);
-      if (!release) return { ok: false, text: "Another top-up in the chat is running. The card wasn't charged for this yes. Check with wallet in a few minutes." };
+      if (!release) return { ok: false, text: "Another top-up in the chat is running. The card wasn't charged for this yes. Check with walletStatus in a few minutes." };
       let out: Done | null = null;
       try {
-        out = (await look(x, a))?.shown === seen.shown ? await topUp(x, a, key) : { ok: false, text: "Another top-up was just added. The card wasn't charged for this yes. Check with wallet first." };
+        out = (await look(x, a))?.shown === seen.shown ? await topUp(x, a, key) : { ok: false, text: "Another top-up was just added. The card wasn't charged for this yes. Check with walletStatus first." };
         return out;
       } finally {
         // (being confirmed: kept till it ends)
@@ -478,7 +478,7 @@ const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ er
 const BAD_CODE = "This code doesn't work: it ran out, was never given, or is another connection's. This call did nothing. Ask again with the tool that gave it, and ask the founder again.";
 /** Where the AI sees whether it was done. */
 const CHECK: Record<Act["k"], string> = {
-  approve: "listCards (and stripeRead, or ads for a campaign)",
+  approve: "listApprovals with decided: true (and stripeRead, or adsStatus for a campaign)",
   wallet: "wallet",
   monthly: "wallet",
   topup: "wallet",
@@ -509,7 +509,7 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     if (!grant || grant.user_id !== o.grant.user_id || !who) return fail(BAD_CODE);
     x = { env, ctx, who };
     const code = String(args.code ?? "").trim();
-    if (!code) return fail("Give code: it comes in confirmInChat, with the answer that gives the founder a link (an invite: listInvites). Nothing was done.");
+    if (!code) return fail("Give code: it comes in confirmInChat, with the answer that gives the founder a link (an invite: team invites). Nothing was done.");
     hash = await codeHash(code, grant.id);
     const row = CODE.test(code)
       ? await env.DB.prepare(`SELECT company_id, action, shown, expires_at, used_at FROM confirm_chat_code WHERE code_hash = ? AND grant_id = ? AND user_id = ?`).bind(hash, grant.id, who.id).first<{ company_id: string | null; action: string; shown: string; expires_at: number; used_at: number | null }>()

@@ -1832,7 +1832,7 @@ async function emailFounderAboutPayment(env: Env, companyId: string, event: any,
           : [`A dispute at ${name} was ${o.status === "won" ? "won" : "closed"}`, `The dispute about a payment of ${amount(o.amount)} is closed: ${o.status === "won" ? "you won, the money stays yours" : o.status === "lost" ? `the customer keeps the money${opts.disputeFeeBack ? ", and our fee on it goes back to you" : ""}` : String(o.status || "closed").replace(/_/g, " ")}.`];
   await sendPlatformEmail(
     env.RESEND_API_KEY,
-    { to: f.email, subject, text: [`Hi ${first},`, "", line, "", "In Claude, Open Polsia (stripeEvents) shows the details.", "", "OpenPolsia"].join("\n"), brand: await companyBrand(env.DB, companyId) },
+    { to: f.email, subject, text: [`Hi ${first},`, "", line, "", "In Claude, Open Polsia (appLogs webhooks) shows the details.", "", "OpenPolsia"].join("\n"), brand: await companyBrand(env.DB, companyId) },
     `stripe-${event.id}`
   );
 }

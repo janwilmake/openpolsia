@@ -69,7 +69,7 @@ export function adsTools(ctx: ToolContext) {
         if (!action || action === "status") return adsStatus(e, company());
         if (action === "report") return adsReport(e, ctx.companyId, campaign || undefined, month && /^\d{4}-\d{2}$/.test(month) ? month : undefined);
         const r = await row(campaign);
-        if (!r) return { error: "campaign: the id of one of this company's campaigns (ads status lists them)." };
+        if (!r) return { error: "campaign: the id of one of this company's campaigns (adsStatus lists them)." };
         try {
           const out = action === "pause" ? await pauseCampaign(e, r, "founder") : action === "resume" ? await resumeCampaign(e, r) : await stopCampaign(e, r, "founder");
           if (!out.ok) return { error: out.error };
@@ -93,7 +93,7 @@ export function adsTools(ctx: ToolContext) {
       inputSchema: z.object({
         action: z.enum(["draft", "propose", "launch", "discard"]),
         campaign: z.string().optional().describe("draft (to change one), propose, launch, discard: the campaign's id"),
-        network: z.enum(AD_NETWORKS).optional().describe("draft: where it runs (ads status says which are available)"),
+        network: z.enum(AD_NETWORKS).optional().describe("draft: where it runs (adsStatus says which are available)"),
         name: z.string().optional().describe("draft: a short name for the founder"),
         countries: z.array(z.string()).optional().describe("draft: two-letter country codes it shows in, e.g. [\"NL\", \"BE\"]"),
         landingUrl: z.string().optional().describe("draft: the https page people land on (the company's site)"),
@@ -126,7 +126,7 @@ export function adsTools(ctx: ToolContext) {
           return { campaign: campaignView(out.row), next: "Show the founder what it says, then adCampaign propose." };
         }
         const r = await row(a.campaign);
-        if (!r) return { error: "campaign: the id of one of this company's campaigns (ads status lists them)." };
+        if (!r) return { error: "campaign: the id of one of this company's campaigns (adsStatus lists them)." };
         if (a.action === "discard") {
           const out = await discardCampaign(e.DB, ctx.companyId, r.id);
           if (!out.ok) return { error: out.error };
@@ -162,17 +162,17 @@ export function adsTools(ctx: ToolContext) {
         ctx.onDataChange?.("card");
         if (!(await markProposed(e.DB, ctx.companyId, r.id, card.card.id, r.spec_hash))) {
           closeCard(card.card.id, "Closed: the campaign changed meanwhile.");
-          return { error: "The campaign changed meanwhile; read it again (ads) and propose again." };
+          return { error: "The campaign changed meanwhile; read it again (adsStatus) and propose again." };
         }
         const link = ctx.mcp?.grantId
           ? await makeApprovalLink(ctx.db, { grantId: ctx.mcp.grantId, userId: ctx.mcp.userId || "", origin: ctx.mcp.origin || "", companyId: ctx.companyId, cardId: card.card.id })
-          : { error: "No confirm link from here: the founder confirms it from pendingApprovals." };
+          : { error: "No confirm link from here: the founder confirms it from listApprovals." };
         return {
           card: card.card.id,
           ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : { note: link.error }),
           next: "url" in link
             ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url} They open it signed in, check the campaign and click Confirm; it is then approved and launched. Until then nothing is reserved or made.`
-            : "The card waits in pendingApprovals; approving it there gives the founder a confirm link."
+            : "The card waits in listApprovals; approving it there gives the founder a confirm link."
         };
       }
     }),

@@ -3,7 +3,7 @@
 // AI-native business, and cheaper than its SaaS tools (for-smb.ts).
 //
 // Every fact is the product's own: createCompany with parent (the agency's
-// company) shows the client's under it; members invite with role owner
+// company) shows the client's under it; manageTeam invite with role owner
 // hands it over in one step and makes the builder an admin (members.ts);
 // setupPayments for the client's email and bought domains in the client's
 // name move with the handover (members.ts transferBlockers); the builder
@@ -67,7 +67,7 @@ ${hero({
     rows: [
       ["grid", "createCompany", "Company made", "Under your agency", "ok"],
       ["site", "deployApp", "Site and bookings", "Preview ready", "ok"],
-      ["user", "members", "Owner invited", "Hands it over", "wait"]
+      ["user", "manageTeam", "Owner invited", "Hands it over", "wait"]
     ],
     floats: floatsOf([
       ["site", "Website"],

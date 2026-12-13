@@ -26,7 +26,8 @@
 // message with a line asking to follow it. run.mjs then runs Claude Code
 // headless with only the OpenPolsia connector (an eval token) as the
 // founder's Claude. Checks (text checks are case-insensitive regular expressions):
-//   {"toolCalled": "deployApp"}               all of these tools were called (string or list)
+//   {"toolCalled": "deployApp"}               all of these tools were called (string or list);
+//                                             "appLogs emails": with that action
 //   {"toolCalledAny": ["a", "b"]}             at least one of these
 //   {"toolNotCalled": "sendMail"}             none of these (string or list)
 //   {"toolOrder": ["deployApp", "screenshotPage", "promoteApp"]}
@@ -195,7 +196,12 @@ const hasError = (r) => r !== undefined && r !== null && typeof r === "object" &
  *  (or titles) }. Returns [{ check, pass, detail }]. */
 export function evaluateChecks(checks, run) {
   const calls = run.toolCalls || [];
-  const names = new Set(calls.map((c) => c.tool));
+  // "appLogs emails": a call of appLogs with that action, under whatever
+  // argument says it (tool-surface.ts)
+  const isCall = (c, name) => {
+    const [tool, act] = name.split(" ");
+    return c.tool === tool && (!act || [c.input?.action, c.input?.show, c.input?.decision].includes(act));
+  };
   const text = String(run.text || "");
   const json = (v) => (typeof v === "string" ? v : JSON.stringify(v ?? null));
   return checks.map((check) => {
@@ -205,17 +211,17 @@ export function evaluateChecks(checks, run) {
     let detail = "";
     switch (k) {
       case "toolCalled": {
-        const missing = list(v).filter((t) => !names.has(t));
+        const missing = list(v).filter((t) => !calls.some((c) => isCall(c, t)));
         pass = !missing.length;
         detail = pass ? "" : `not called: ${missing.join(", ")}`;
         break;
       }
       case "toolCalledAny":
-        pass = list(v).some((t) => names.has(t));
+        pass = list(v).some((t) => calls.some((c) => isCall(c, t)));
         detail = pass ? "" : `none called of: ${list(v).join(", ")}`;
         break;
       case "toolNotCalled": {
-        const called = list(v).filter((t) => names.has(t));
+        const called = list(v).filter((t) => calls.some((c) => isCall(c, t)));
         pass = !called.length;
         detail = pass ? "" : `called: ${called.join(", ")}`;
         break;
@@ -246,7 +252,7 @@ export function evaluateChecks(checks, run) {
         const re = new RegExp(v.pattern, "i");
         const inp = v.input ? new RegExp(v.input, "i") : null;
         const tools = list(v.tool);
-        pass = calls.some((c) => tools.includes(c.tool) && (!inp || inp.test(json(c.input))) && re.test(json(c.result)));
+        pass = calls.some((c) => tools.some((t) => isCall(c, t)) && (!inp || inp.test(json(c.input))) && re.test(json(c.result)));
         detail = pass ? "" : `no ${tools.join(" or ")} result matches /${v.pattern}/i`;
         break;
       }

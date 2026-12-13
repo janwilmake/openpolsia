@@ -188,7 +188,7 @@ export function tiktokMissing(payload: Record<string, unknown>): string | null {
   if (!payload.video) return "A TikTok post needs a video: payload.video, the path of a company file (listFiles), an MP4, MOV or WebM.";
   const t = tiktokSettingsOf(payload.tiktok);
   if (!t.privacy_level) {
-    return "TikTok needs the founder's choice of who can see it (there is no default): ask them, from the options listSocialAccounts shows for TikTok, then decideCard with tiktok.privacy_level.";
+    return "TikTok needs the founder's choice of who can see it (there is no default): ask them, from the options socialMedia accounts shows for TikTok, then decideApproval with tiktok.privacy_level.";
   }
   if (t.brand_content && t.privacy_level === "SELF_ONLY") return "Branded content can't be private on TikTok: the founder picks another audience, or turns branded content off.";
   return null;
@@ -384,7 +384,7 @@ function normalizePayload(
     const accounts: string[] = [];
     for (const w of wanted) {
       if (!w.includes(":") || accounts.includes(w)) continue;
-      if (!isAccountChannel(w)) return { error: `post payload.channels: ${JSON.stringify(w.slice(0, 40))} is neither a network nor an account (listSocialAccounts gives them, e.g. linkedin:3fa9c2d1e0).` };
+      if (!isAccountChannel(w)) return { error: `post payload.channels: ${JSON.stringify(w.slice(0, 40))} is neither a network nor an account (socialMedia accounts gives them, e.g. linkedin:3fa9c2d1e0).` };
       accounts.push(w);
     }
     if (accounts.length > MAX_ACCOUNT_CHANNELS) return { error: `post payload.channels: at most ${MAX_ACCOUNT_CHANNELS} accounts.` };
@@ -661,7 +661,7 @@ export function createCard(
   // payload._action makes approving the card do something (see CardActions):
   // only code may set it, never a proposeCard call
   if (!opts.allowAction && input.payload && typeof input.payload === "object" && "_action" in input.payload) {
-    return { error: "payload._action is reserved: use the tool for it (restoreAppDb, repoCloneLink, requestSecret, setupPayments)." };
+    return { error: "payload._action is reserved: use the tool for it (changeAppData undoScript, listRepos clone, requestSecret, setupPayments)." };
   }
   if (!(CARD_KINDS as readonly string[]).includes(kind) && !(kind === "newsletter" && opts.allowAction)) return { error: `kind must be one of ${CARD_KINDS.join(", ")}` };
   if (origin === "customer_email" && kind !== "email_reply") return { error: "In this task you can only propose email_reply cards." };
@@ -970,7 +970,7 @@ async function approvePost(
     const targets: Record<string, string> = {};
     for (const n of plan.targets) {
       const account = post.publisher.accountOf ? await post.publisher.accountOf(n) : "";
-      if (account === null) return { error: `${post.publisher.label(n)} has no working account now (listSocialAccounts).`, card: card() };
+      if (account === null) return { error: `${post.publisher.label(n)} has no working account now (socialMedia accounts).`, card: card() };
       targets[n] = account;
     }
     const media = post.publisher.mediaFingerprint ? await post.publisher.mediaFingerprint(next.payload) : {};
@@ -1133,7 +1133,7 @@ async function postPlan(
     targets.push(n);
   }
   if (!targets.length && !Object.keys(posted).length) {
-    return { error: "None of this post's channels has a connected account (listSocialAccounts): the founder posts it with the links and marks it as posted, or connects one (connectSocial)." };
+    return { error: "None of this post's channels has a connected account (socialMedia accounts): the founder posts it with the links and marks it as posted, or connects one (connectSocial)." };
   }
   for (const n of targets) {
     const why = posted[n] ? null : await publisher.cantPost(n, parts[n].text, payload);
@@ -1335,7 +1335,7 @@ export function nextScheduledPostAt(sql: any): number | null {
  *  approvals (pending: approving again posts it now, or schedules it). */
 export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string | null, timeZone?: string): { card: Card; reapprove?: string } | { error: string } {
   const row = getCard(sql, id);
-  if (!row || row.kind !== "post") return { error: "No post card with this id (listPosts lists them)." };
+  if (!row || row.kind !== "post") return { error: "No post card with this id (socialMedia posts lists them)." };
   if (row.status !== "scheduled") return { error: `This post isn't scheduled (it is ${row.status}).` };
   let payload: Record<string, unknown> = {};
   try {
@@ -1380,7 +1380,7 @@ async function decideActionCard(
   actions?: CardActions
 ): Promise<{ card: Card; reply?: Record<string, unknown> } | { error: string; card?: Card }> {
   const id = row.id as string;
-  if (!actions) return { error: "Only the founder can decide this card (pendingApprovals, on their word)." };
+  if (!actions) return { error: "Only the founder can decide this card (listApprovals, on their word)." };
   const move = (from: string, status: string, result: string | null) =>
     [...sql.exec(
       "UPDATE card SET status = ?, decided_at = ?, result = ? WHERE id = ? AND status = ? RETURNING id",

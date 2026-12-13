@@ -213,7 +213,7 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
   if (res.status === 401 || res.status === 403 || res.status === 404) {
     await res.body?.cancel().catch(() => {});
     throw new ImportError(
-      "The repository wasn't found, or it is private. For a private repo: run `git bundle create repo.bundle --all` in it, upload repo.bundle with uploadLink (a company file), then importRepo with bundle."
+      "The repository wasn't found, or it is private. For a private repo: run `git bundle create repo.bundle --all` in it, upload repo.bundle with uploadLink (a company file), then createRepo with bundle."
     );
   }
   if (!res.ok || type !== "application/x-git-upload-pack-advertisement" || !res.body) {

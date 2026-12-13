@@ -87,7 +87,7 @@ ${hero({
     rows: [
       ["site", "deployApp", "Offertecalculator gebouwd", "Preview klaar", "ok"],
       ["domain", "setupDomain", "Op je eigen domein", "tools.jouwbedrijf.nl", "ok"],
-      ["user", "members", "Team uitgenodigd", "Per e-mail", "ok"]
+      ["user", "manageTeam", "Team uitgenodigd", "Per e-mail", "ok"]
     ],
     floats: floatsOf([
       ["pay", "Offertes"],

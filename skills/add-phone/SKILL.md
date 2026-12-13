@@ -12,7 +12,7 @@ Rules:
 - Ask before you buy anything: say the number and its monthly price, and wait for the founder's yes. A number costs money every month until it is released.
 - Only the founder's facts in config.js: their mobile, hours, greetings. Never make up a company address or registration details for paperwork.
 - Recording is off. Turn it on only when the founder asks; the app then tells every caller ("This call may be recorded"). Recording laws differ per country: the founder decides.
-- Phone needs the Company plan and credit in the usage wallet (`wallet`; `topUpLink` when it is low).
+- Phone needs the Company plan and credit in the usage wallet (`walletStatus`; `walletSettings topUp` when it is low).
 
 ## 1. The facts
 
@@ -20,15 +20,15 @@ Ask in one message: the founder's mobile number (with country code), the email f
 
 ## 2. Phone on, a number
 
-1. `phone` action "on". It sets up the company's phone account (billing, safe calling countries, the app key, a daily spend cap of $10; `phone` action "cap" changes it).
-2. `phoneNumber` action "search" (country, type, areaCode or contains). US local numbers need no paperwork. Other countries often do: `phoneCompliance` action "requirements" says what (for example a Dutch number: Twilio offers mobile ones (+31 97), not local; an address and a bundle with the business's name); see Paperwork below. When the search says a type isn't offered, use the type it names.
-3. Show the founder two or three numbers with the monthly price. With their yes: `phoneNumber` action "buy" with that number (no app yet).
+1. `setupPhone` action "on". It sets up the company's phone account (billing, safe calling countries, the app key, a daily spend cap of $10; `setupPhone` action "cap" changes it).
+2. `phoneStatus` action "search" (country, type, areaCode or contains). US local numbers need no paperwork. Other countries often do: `phoneStatus` action "requirements" says what (for example a Dutch number: Twilio offers mobile ones (+31 97), not local; an address and a bundle with the business's name); see Paperwork below. When the search says a type isn't offered, use the type it names.
+3. Show the founder two or three numbers with the monthly price. With their yes: `buyPhoneNumber` action "buy" with that number (no app yet).
 
 ## 3. The app
 
 1. Write the three files to apps/phone/ (`writeFile` each) and fill in config.js, with `number` the number just bought.
 2. `deployApp` "phone". `testApp` "/" (a 404 is right: the app has no public page) and check `appLogs` when something fails.
-3. `promoteApp` "phone" with the founder's yes, then `phoneNumber` action "assign" with the number and app "phone". Calls now reach the app.
+3. `promoteApp` "phone" with the founder's yes, then `setupPhone` action "assign" with the number and app "phone". Calls now reach the app.
 4. Ask the founder to call the number from another phone: it rings their mobile, they hear "Call for <company>, press 1", and the call connects. Let it ring out once to leave a voicemail: the transcript arrives by email within a minute or two.
 
 ## The founder's call log and "call me first"
@@ -43,7 +43,7 @@ SELECT kind, from_number, to_number, status, transcript, datetime(at_ms / 1000, 
 
 ## Paperwork
 
-`phoneCompliance` does it through Twilio; Twilio reviews in 1 to 3 days, and `phoneCompliance` action "status" shows where each step is. Ask the founder for every fact; never fill one in yourself.
+`setupPhone` does it through Twilio; Twilio reviews in 1 to 3 days, and `phoneStatus` action "paperwork" shows where each step is. Ask the founder for every fact; never fill one in yourself.
 
 - A number outside the US: "requirements" (country, type), then "address" (fields customerName, street, city, region, postalCode, country), "document" for each required document (fields.type from the requirements, fields.attributes; file: a PDF or photo the founder put in the company's files with `uploadLink`), then "bundle" (country, type, fields: the business's details, documents: the SIDs). Once approved, buy with bundleSid (and addressSid when asked).
 - Trusted caller ID on US calls: "profile" (the business and the person who represents it, with an address), then once approved "shaken".
@@ -53,4 +53,4 @@ SELECT kind, from_number, to_number, status, transcript, datetime(at_ms / 1000, 
 
 An AI receptionist that answers, takes a message or books a time (Twilio speech or a voice AI on the app) is planned, not in this template yet.
 
-To change hours, greetings or the mobile number: edit config.js, `deployApp`, `promoteApp` with the founder's yes. To stop: `phoneNumber` action "release" (with the founder's yes; the number is gone for good).
+To change hours, greetings or the mobile number: edit config.js, `deployApp`, `promoteApp` with the founder's yes. To stop: `buyPhoneNumber` action "release" (with the founder's yes; the number is gone for good).

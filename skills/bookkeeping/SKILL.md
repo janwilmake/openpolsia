@@ -19,12 +19,12 @@ Rules:
 ## 1. Build and test
 
 1. Ask in one message: who may open the books (their address from `whoami`; their accountant too, if they like), the currency of their Stripe balance (`stripeStatus` shows the revenue's currency), whether their sales prices include VAT and at what rate (or null), who gets the CSV on the 1st (they, and their accountant only with their yes), and the expense categories they want (defaults are fine).
-2. Write the three files to apps/books/ and fill in config.js. `deployApp` "books". `testApp` "/" gives a 303 to /auth/login. `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<an admin address>`: `appEmailLog` env preview shows the sign-in email. `runAppCron` app "books", name "stripe", env preview reads the test-mode payments; `runAppCron` name "monthly" sends last month's email with the CSV (in the preview to the founder).
+2. Write the three files to apps/books/ and fill in config.js. `deployApp` "books". `testApp` "/" gives a 303 to /auth/login. `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<an admin address>`: `appLogs emails` env preview shows the sign-in email. `runAppCron` app "books", name "stripe", env preview reads the test-mode payments; `runAppCron` name "monthly" sends last month's email with the CSV (in the preview to the founder).
 3. Show the founder the preview (they sign in with the link). With their yes: `promoteApp` "books", and give them the live address.
 
 ## 2. Expenses
 
-The founder adds them at <books>/m/<month> (date, supplier, what, category, the amount paid and the VAT on it). When they give you receipts in the chat, you add them the same way as a script, after showing the list and getting their yes: apps/books/scripts/expenses-<date>.sql, then `runAppScript` env preview, then env production (a restore point is made first). Amounts in cents, the date as YYYY-MM-DD, `vat` 0 when the receipt shows none:
+The founder adds them at <books>/m/<month> (date, supplier, what, category, the amount paid and the VAT on it). When they give you receipts in the chat, you add them the same way as a script, after showing the list and getting their yes: apps/books/scripts/expenses-<date>.sql, then `changeAppData script` env preview, then env production (a restore point is made first). Amounts in cents, the date as YYYY-MM-DD, `vat` 0 when the receipt shows none:
 
 ```sql
 INSERT INTO expense (date, supplier, description, category, amount, vat, currency, receipt, created_at, by) VALUES

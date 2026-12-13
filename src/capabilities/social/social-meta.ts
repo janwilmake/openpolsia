@@ -410,7 +410,7 @@ export function threadsLength(text: string): number {
 
 /** Why a text can't go on this network as it is, or null. */
 export function metaTooLong(n: MetaNetwork, text: string): string | null {
-  const fix = "Shorten the text (decideCard text) and approve again.";
+  const fix = "Shorten the text (decideApproval text) and approve again.";
   if (n === "threads") {
     const len = threadsLength(text);
     return len > 500 ? `Too long for Threads: ${len} of 500 characters (an emoji counts as its bytes). ${fix}` : null;
@@ -419,9 +419,9 @@ export function metaTooLong(n: MetaNetwork, text: string): string | null {
     const len = [...text].length;
     if (len > 2200) return `Too long for Instagram: ${len} of 2200 characters. ${fix}`;
     const tags = (text.match(/(^|\s)#[\p{L}\p{N}_]+/gu) || []).length;
-    if (tags > 30) return `Too many hashtags for Instagram: ${tags} of 30. Edit the text (decideCard text) and approve again.`;
+    if (tags > 30) return `Too many hashtags for Instagram: ${tags} of 30. Edit the text (decideApproval text) and approve again.`;
     const mentions = (text.match(/(^|\s)@[A-Za-z0-9._]+/g) || []).length;
-    if (mentions > 20) return `Too many @mentions for Instagram: ${mentions} of 20. Edit the text (decideCard text) and approve again.`;
+    if (mentions > 20) return `Too many @mentions for Instagram: ${mentions} of 20. Edit the text (decideApproval text) and approve again.`;
     return null;
   }
   return text.length > 63206 ? `Too long for Facebook: ${text.length} of 63206 characters. ${fix}` : null;
