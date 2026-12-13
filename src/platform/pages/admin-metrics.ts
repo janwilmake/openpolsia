@@ -390,7 +390,10 @@ export function retentionSection(r: RetentionReport | null): string {
   const max = Math.max(1, ...r.weeks.map((w) => w.doing + w.readOnly));
   const bar = (w: { doing: number; readOnly: number }) =>
     `<span class="bar" style="width:${Math.round((60 * w.doing) / max)}px"></span><span class="bar ro" style="width:${Math.round((60 * w.readOnly) / max)}px"></span>`;
+  // Newest first; the empty weeks from before the first one say nothing
+  const seen = r.weeks.reduce((last, w, i) => (w.doing || w.readOnly ? i : last), 0);
   const weeks = r.weeks
+    .slice(0, seen + 1)
     .map((w) => `<tr><td>${esc(w.week)}${w.partial ? " <small>(so far)</small>" : ""}</td><td><strong>${w.doing}</strong></td><td>${w.readOnly}</td><td>${w.doingCalls}</td><td>${bar(w)}</td></tr>`)
     .join("");
   const cohorts = r.cohorts
