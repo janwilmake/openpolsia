@@ -22,7 +22,7 @@ import {
   trafficDays
 } from "../capabilities/analytics/analytics";
 import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
-import { MAIL_RECORD_SQL, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordUnsubscribed } from "../capabilities/email/mail-record";
+import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
@@ -68,7 +68,7 @@ import type { McpAppCompany } from "../mcp/mcp-apps";
 import type { CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list-door";
-import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachSuppress, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
+import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachSuppress, readStop, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertAdmins, alertOwner } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
@@ -552,6 +552,12 @@ export class CompanyDO extends DurableObject<Env> {
     return { ok: true };
   }
 
+  /** A person (authenticated, not automated) wrote to the company. */
+  private countReply(address: string): void {
+    recordReplied(this.ctx.storage.sql, address);
+    this.copyMailSoon();
+  }
+
   private mailCopying = false;
   /** New email counts go to D1 (mail-record.ts): now when the last copy was
    *  five minutes ago, else by the alarm. */
@@ -685,6 +691,8 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     outreachSuppress(this.ctx.storage.sql, String(address), "optout");
     await this.blockForFounder(String(address), "optout");
+    recordUnsubscribed(this.ctx.storage.sql, "company", String(address));
+    this.copyMailSoon();
     return { ok: true };
   }
 
@@ -697,17 +705,13 @@ export class CompanyDO extends DurableObject<Env> {
     return { ok: true };
   }
 
-  /** Mail from an outreach correspondent that a routing rule forwarded or
-   *  dropped (inbound-mail.ts): heard, and a plain "no" blocks them. */
-  async outreachHeard(mail: { from_addr: string; subject: string; body: string; person: boolean }): Promise<{ ok: true }> {
+  /** Mail of a person that a routing rule forwarded or dropped
+   *  (inbound-mail.ts): a clear stop blocks them. */
+  async outreachHeard(mail: { from_addr: string; subject: string; body: string; contact?: string }): Promise<{ ok: true }> {
     await this.ensureInit();
-    const out = outreachHeard(this.ctx.storage.sql, {
-      from_addr: String(mail?.from_addr || ""),
-      subject: String(mail?.subject || "").slice(0, 1000),
-      body: String(mail?.body || "").slice(0, 20_000),
-      person: mail?.person === true
-    });
-    if (out.block) await this.blockForFounder(out.block.address, out.block.reason);
+    const block = readStop(this.ctx.storage.sql, { from_addr: String(mail?.from_addr || ""), subject: String(mail?.subject || "").slice(0, 1000), body: String(mail?.body || "").slice(0, 20_000) }, !!mail?.contact);
+    if (block) await this.blockForFounder(block.address, block.reason);
+    if (mail?.contact) this.countReply(String(mail.contact));
     return { ok: true };
   }
 
@@ -1344,6 +1348,7 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     sql.exec(MAIL_RECORD_SQL);
+    addReplyCounts(sql);
     this.ensureAnalyticsReady();
     // Company secrets (secrets.ts) and the company AI's old bash request
     // log (doc-store.ts; kept, nothing writes it now)
@@ -1875,13 +1880,14 @@ export class CompanyDO extends DurableObject<Env> {
         try {
           // A person who wrote, as the receiving server proved: known (outreach.ts)
           if (typeof body.contact === "string" && body.contact) recordContact(sql, body.contact, "mail", now);
-          // A reply to earlier outreach email: tagged; a plain "no"
-          // blocks that address for the company and the founder
-          const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply });
+          // A clear stop blocks that address for the company and the
+          // founder; a reply to earlier outreach email is tagged
+          const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply }, !!body.contact);
           if (r.block) await this.blockForFounder(r.block.address, r.block.reason);
         } catch (e) {
           console.error("outreach reply check failed", String(e).slice(0, 200));
         }
+        if (typeof body.contact === "string" && body.contact) this.countReply(body.contact);
       }
       return Response.json({ id, ...(copy ? { copy } : {}) });
     }
