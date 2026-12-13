@@ -131,7 +131,6 @@ const traffic = (companyId: string, at: number, visitors: number, signups: numbe
 // ---------- The company DO and Resend, faked ----------
 
 let overview: (id: string) => Promise<any> = async () => ({ apps: [{ name: "site", main: true, state: "live", address: "https://x.example", errors: 0 }], mailWaiting: 0, cards: 0 });
-let liveWebsite = false;
 let promoteFails = false;
 const COMPANY_DO = {
   idFromName: (n: string) => n,
@@ -144,7 +143,7 @@ const COMPANY_DO = {
     appWalletFinal: async () => ({ ok: true }),
     forgetPerson: async () => 0,
     mcpTools: async () => [],
-    mcpCall: async (_who: unknown, name: string) => ({ content: [{ type: "text", text: JSON.stringify(name === "whoami" ? { stage: { liveWebsite } } : { app: "site", live: true }) }], isError: promoteFails }),
+    mcpCall: async (_who: unknown, name: string) => ({ content: [{ type: "text", text: JSON.stringify(name === "whoami" ? { stage: {} } : { app: "site", live: true }) }], isError: promoteFails }),
     mcpAccountNote: async () => {},
     fetch: async () => Response.json({ ok: true })
   })
@@ -1134,31 +1133,41 @@ await test("on or not, from the runs alone: never, tried, on, stopped; only runs
   await skip("ann", T0, { days: 5 });
   await is("tried", T0 + 3 * DAY);
   // (the pause ends 20 hours before that morning: T0 + 4 days and 4 hours)
-  for (const [now, offer] of [[T0 + 3 * DAY, undefined], [T0 + 5 * DAY, undefined], [T0 + 6 * DAY, true]] as const) assert.equal((await ideasForAnswer(DB, "ann", true, now)).offer, offer);
+  for (const [now, offer] of [[T0 + 3 * DAY, undefined], [T0 + 5 * DAY, undefined], [T0 + 60 * DAY, undefined]] as const) assert.equal((await ideasForAnswer(DB, "ann", true, now)).offer, offer);
 });
 
-await test("offered by their own AI: once something is live, at most once a week, by one of two answers at once; never while it runs, after a no or a stop", async () => {
+await test("offered by their own AI: once something is built, three times at most (the next day, a week later), by one of two answers at once; never after a run, a no or a stop", async () => {
   reset();
-  const offer = async (now: number, live = true) => !!(await ideasForAnswer(DB, "ann", live, now)).offer;
+  const offer = async (now: number, built = true) => !!(await ideasForAnswer(DB, "ann", built, now)).offer;
   assert.equal(await offer(T0, false), false);
   assert.equal(q(`SELECT * FROM ideas_state`).length, 0, "not offered: nothing kept");
   assert.deepEqual((await Promise.all([offer(T0), offer(T0)])).sort(), [false, true]);
-  assert.equal(await offer(T0 + 6 * DAY), false);
+  assert.equal(await offer(T0 + DAY - 1), false);
+  assert.equal(await offer(T0 + DAY), true, "lost while they built: once more the next day");
+  assert.deepEqual(q(`SELECT first_offered_at AS a, offered_at AS b FROM ideas_state`), [{ a: iso(T0), b: iso(T0 + DAY) }]);
+  assert.equal(await offer(T0 + 7 * DAY), false);
+  assert.equal(await offer(T0 + 8 * DAY), true);
+  assert.equal(await offer(T0 + 300 * DAY), false, "three times, then never again");
+  // Not now, one email for tomorrow: a week's rest, not a day's
+  reset();
+  assert.equal(await offer(T0), true);
+  run(`INSERT INTO ideas_taste (user_id, send_at, grant_id, created_at) VALUES ('ann', ?, 'g_ann', ?)`, iso(T0 + DAY), iso(T0));
+  assert.equal(await offer(T0 + 2 * DAY), false);
   assert.equal(await offer(T0 + 7 * DAY), true);
-  assert.deepEqual(q(`SELECT first_offered_at AS a, offered_at AS b FROM ideas_state`), [{ a: iso(T0), b: iso(T0 + 7 * DAY) }]);
-  // Set up yesterday: the second run is still to come
-  ran("ann", T0 + 20 * DAY);
-  assert.equal(await offer(T0 + 21 * DAY), false);
-  assert.equal(await offer(T0 + 23 * DAY), true, "ran once, then never again");
-  ran("ann", T0 + 40 * DAY);
-  assert.equal(await offer(T0 + 40 * DAY), false, "on");
-  assert.equal(await offer(T0 + 50 * DAY), false, "was on, stopped");
+  // Tried: by itself, or the first one in the chat on their yes
+  for (const asked of [0, 1]) {
+    reset();
+    run(`INSERT INTO ideas_run (user_id, day, asked, at, grant_id) VALUES ('ann', ?, ?, ?, 'g_ann')`, iso(T0).slice(0, 10), asked, iso(T0));
+    assert.equal(await offer(T0 + 30 * DAY), false, `asked ${asked}`);
+    run(`INSERT INTO ideas_state (user_id, first_offered_at, offered_at) VALUES ('ann', ?1, ?1)`, iso(T0 - HOUR));
+    assert.equal(await offer(T0 + 30 * DAY), false, `offered before, asked ${asked}`);
+  }
   reset();
   await tool("ann", "setDailyIdeas", { on: false });
   assert.equal(await offer(T0 + 300 * DAY), false);
 });
 
-await test("over MCP: putting something live brings the offer, whoami the state; not for someone else's company, a failed call, or a website that isn't live", async () => {
+await test("over MCP: a first version brings the offer, going live and whoami too; not for someone else's company, a failed call, or with nothing built", async () => {
   reset();
   const connect = (grantId: string, letter: string) => {
     const token = "opat_" + letter.repeat(43);
@@ -1174,19 +1183,25 @@ await test("over MCP: putting something live brings the offer, whoami the state;
   run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('f1', 'gus', 'admin', 'fay', ?)`, iso(T0));
   const fay = connect("g_fay", "f");
   const gus = connect("g_gus", "g");
-  assert.deepEqual((await fay("whoami", { company: "f1" })).dailyIdeas, { state: "never" }, "nothing live yet");
+  assert.deepEqual((await fay("whoami", { company: "f1" })).dailyIdeas, { state: "never" }, "nothing built yet");
   promoteFails = true;
+  assert.equal((await fay("deployApp", { company: "f1", app: "site" })).dailyIdeas, undefined);
   assert.equal((await fay("promoteApp", { company: "f1", app: "site" })).dailyIdeas, undefined);
   promoteFails = false;
   assert.equal((await gus("promoteApp", { company: "f1", app: "site" })).dailyIdeas, undefined);
   assert.equal((await gus("whoami", { company: "f1" })).dailyIdeas, undefined);
   assert.deepEqual((await fay("promoteApp", { company: "f1", app: "site" })).dailyIdeas, { state: "never", offer: true });
   assert.equal((await fay("promoteApp", { company: "f1", app: "site" })).dailyIdeas, undefined, "offered already");
-  liveWebsite = true;
+  run(`DELETE FROM ideas_state WHERE user_id = 'fay'`);
+  assert.deepEqual((await fay("deployApp", { company: "f1", app: "site" })).dailyIdeas, { state: "never", offer: true }, "a preview is enough");
+  assert.equal((await fay("deployApp", { company: "f1", app: "site" })).dailyIdeas, undefined);
+  run(`INSERT INTO company_app (company_id, name, live) VALUES ('f1', 'site', -1)`);
   assert.deepEqual((await fay("whoami", { company: "f1" })).dailyIdeas, { state: "never" });
-  run(`UPDATE ideas_state SET offered_at = ? WHERE user_id = 'fay'`, iso(Date.now() - 8 * DAY));
+  run(`UPDATE ideas_state SET first_offered_at = ?1, offered_at = ?1 WHERE user_id = 'fay'`, iso(Date.now() - 2 * DAY));
+  assert.deepEqual((await fay("whoami", { company: "f1" })).dailyIdeas, { state: "never" }, "no website yet");
+  run(`UPDATE company_app SET live = 0 WHERE company_id = 'f1'`);
   assert.deepEqual((await fay("whoami", { company: "f1" })).dailyIdeas, { state: "never", offer: true });
-  liveWebsite = false;
+  run(`DELETE FROM company_app WHERE company_id = 'f1'`);
 });
 
 await test("an email in the last 20 hours: the run sends none and says from when, so their AI and the dashboard can say tomorrow or the day after", async () => {
@@ -1229,7 +1244,7 @@ await test("one email for tomorrow: sent once, that morning, with that morning's
   reset();
   mails = [];
   company("a3", "ann", "Gamma");
-  assert.match((await send("ann", [idea("a3")], T0, { when: "tomorrow" })).json.error, /something live/);
+  assert.match((await send("ann", [idea("a3")], T0, { when: "tomorrow" })).json.error, /built something here/);
   run(`INSERT INTO company_app (company_id, name, live) VALUES ('a3', 'site', 1), ('a3', 'shop', 0)`);
   const p = await send("ann", [idea("a3", { status: "<b>{visitors}</b> came by" })], T0, { when: "tomorrow" });
   assert.equal(p.json.planned, iso(Math.floor(T0 / DAY) * DAY + DAY + 8 * HOUR));
@@ -1252,7 +1267,7 @@ await test("one email for tomorrow: sent once, that morning, with that morning's
   assert.equal((await open(linkOf(m))).status, 302);
 });
 
-await test("one email for tomorrow: not when the routine is on or they stopped, also in the night; not about a company that went; not without something live that morning; tried again when it was refused, for half a day", async () => {
+await test("one email for tomorrow: not when the routine is on or they stopped, also in the night; not about a company that went; not without something built that morning; tried again when it was refused, for half a day", async () => {
   const plan = async () => {
     reset();
     mails = [];
@@ -1281,10 +1296,10 @@ await test("one email for tomorrow: not when the routine is on or they stopped, 
   run(`UPDATE "company" SET user_id = 'bob' WHERE id = 'a1'`);
   assert.equal(await sendTastes(env, morning), 0, "not theirs any more");
   run(`UPDATE "company" SET user_id = 'ann' WHERE id = 'a1'`);
-  // Nothing live any more that morning, someone else's doesn't count, or the address isn't confirmed
+  // Nothing there any more that morning, someone else's doesn't count, or the address isn't confirmed
   for (const [undo, redo] of [
-    [`UPDATE company_app SET live = 0`, `UPDATE company_app SET live = 1 WHERE name = 'site'`],
-    [`UPDATE company_app SET company_id = 'b1' WHERE name = 'site'`, `UPDATE company_app SET company_id = 'a3' WHERE name = 'site'`],
+    [`UPDATE company_app SET live = -1`, `UPDATE company_app SET live = (name = 'site')`],
+    [`UPDATE company_app SET company_id = 'b1'`, `UPDATE company_app SET company_id = 'a3'`],
     [`UPDATE "user" SET emailVerified = 0 WHERE id = 'ann'`, `UPDATE "user" SET emailVerified = 1 WHERE id = 'ann'`]
   ]) {
     await plan();
