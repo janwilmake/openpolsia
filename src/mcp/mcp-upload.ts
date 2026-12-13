@@ -35,8 +35,7 @@
 // the earlier versions of documents it changes, and with replace the
 // folder's documents that aren't in the upload, go to the trash as one
 // entry (restoring it undoes the upload's documents); a file it replaces
-// goes to the trash first. Documents moved away count toward the grant's
-// delete budget for the day; earlier versions have their own cap
+// goes to the trash first. Earlier versions have a cap a day
 // (MCP_VERSIONS_PER_DAY). Saved documents are marked as an outside agent's
 // (document_source): the company AI reads them as untrusted. The answer
 // lists saved and notSaved ({path, reason}) as justBash
@@ -48,11 +47,10 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "../platform/caps";
 import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
-import { deletesUnlocked, unlockAnswer } from "../platform/delete-unlock";
 import { b64url, sha256Hex } from "../platform/encode";
 import { MAX_IMAGE_BYTES, MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, toBase64, type FolderLimit, type NotSaved } from "../platform/doc-store";
 import { FilesError, ScopedFiles, trashedFileName } from "../capabilities/files/files";
-import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "../platform/trash";
+import { MAX_TRASH_DOCUMENTS, addTrash, trashReplaced, type Trashed } from "../platform/trash";
 import { chatAt, chatNote } from "../platform/chat-note";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf, liveGrant } from "./mcp-oauth";
@@ -169,8 +167,7 @@ export function uploadLinkTool(ctx: ToolContext) {
  *  earlier version goes to the trash, restoring it undoes the edit.
  *  Repeated edits of one document by one grant within an hour keep only
  *  the first earlier version (that entry), so the trash isn't flooded.
- *  Counted per grant and day (MCP_VERSIONS_PER_DAY), not from the delete
- *  budget. */
+ *  Counted per grant and day (MCP_VERSIONS_PER_DAY). */
 export async function keepEditVersion(sql: any, db: D1Database, grantId: string, existing: EditedDocument): Promise<KeptVersion> {
   const keep = await editVersion(sql, db, grantId, existing.id);
   return "error" in keep ? keep : keep.now(existing);
@@ -656,13 +653,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const filePlan = plan.filter((p): p is Extract<Planned, { to: "file" }> => p.to === "file");
 
   // 4. What goes to the trash, as one entry: the documents replace moves
-  // away (from this grant's delete budget for today: taken now, given back
-  // if nothing is saved) and the earlier versions of the documents it
-  // changes (their own cap, MCP_VERSIONS_PER_DAY: editing never blocks
-  // deleting)
-  // (unlocked by the founder for this connection: no count, delete-unlock.ts)
-  const unlocked = toTrash.length > 0 && (await deletesUnlocked(d.db, caller.grantId, d.companyId));
-  const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`, unlocked);
+  // away and the earlier versions of the documents it changes (at most
+  // MCP_VERSIONS_PER_DAY)
   // (the drop zone keeps them one by one in step 6)
   // (a document whose new version goes to files waits until that is stored)
   const asFile = new Set(filePlan.map((p) => p.title));
@@ -670,33 +662,13 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const leaving = toTrash.filter((r) => !asFile.has(r.title));
   let versions = u.dropZone ? [] : writes.filter((w) => w.old).map((w) => w.old!);
   let toTrashCount = toTrash.length + versions.length;
-  if (toTrash.length) {
-    const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
-    if (toTrash.length > max || !budget.take("documents", toTrash.length)) {
-      const overDay = toTrash.length <= MAX_TRASH_DOCUMENTS;
-      return {
-        status: 400,
-        takenAt,
-        body: {
-          error: `replace would move ${plural(toTrash.length, "document")} of ${folder}/ to the trash; this connection may delete ${Math.min(max, budget.left("documents"))} more today (at most ${DELETE_LIMITS.documents} a day). Nothing was saved. Upload without replace, delete with deleteDocuments in steps${overDay ? ", or give the founder the unlock link and upload again once they confirmed" : ""}.`,
-          notSaved,
-          ...(overDay ? { unlock: await unlockAnswer(d.db, { grantId: caller.grantId, companyId: d.companyId, origin: caller.origin }) } : {})
-        }
-      };
-    }
-  }
-  const giveBack = () => {
-    if (toTrash.length) budget.give("documents", toTrash.length);
-  };
   if (toTrashCount > MAX_TRASH_DOCUMENTS) {
-    giveBack();
     return { status: 400, takenAt, body: { error: `This upload would put ${toTrashCount} documents in the trash at once; at most ${MAX_TRASH_DOCUMENTS}. Nothing was saved. Upload in parts.`, notSaved } };
   }
 
   // 5. Today's bytes for the company (unpacked), and the earlier versions
   const total = writes.reduce((n, w) => n + w.p.bytes, 0) + filePlan.reduce((n, p) => n + p.data.byteLength, 0);
   if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(d.db, d.companyId))))) {
-    giveBack();
     return {
       status: 429,
       takenAt,
@@ -704,7 +676,6 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     };
   }
   if (versions.length && !(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, versions.length, MCP_VERSIONS_PER_DAY))) {
-    giveBack();
     return {
       status: 429,
       takenAt,
@@ -751,7 +722,6 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       `an outside agent's upload to ${folder ? folder + "/" : "the documents"}`
     );
     if ("error" in out) {
-      giveBack();
       return { status: 400, takenAt, body: { error: `Nothing was saved: ${out.error}`, notSaved } };
     }
     trashed = out.trashed;
@@ -854,7 +824,6 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     const out = trashReplaced(sql, { moved: gone.map((r) => r.id), versions: [], added: [] }, "mcp", `an outside agent's upload to ${folder}/`);
     if (!("error" in out)) trashed.push(...out.trashed);
   }
-  if (waiting.length > gone.length) budget.give("documents", waiting.length - gone.length);
   toTrash = [...leaving, ...gone];
 
   // 8. One note in the company chat (no name the agent chose, see mcp-tools.ts)
@@ -917,37 +886,25 @@ function runningNote(sql: any, noteId: string, folder: string, added: number): b
 }
 
 /** The drop zone's replace (uploadFiles {replace: true}), once before its
- *  first file: the folder's documents go to the trash as one entry, from
- *  the grant's delete budget, so the files that follow make the folder;
- *  restoring the entry puts them back and takes out the uploaded documents
- *  of the same names. Files (company or preview files) stay, as with
+ *  first file: the folder's documents go to the trash as one entry, so
+ *  the files that follow make the folder; restoring the entry puts them
+ *  back and takes out the uploaded documents of the same names. Files (company or preview files) stay, as with
  *  uploadLink's replace. Runs in the company DO. */
 export async function beginDropZone(d: McpDeps, caller: McpCaller, rawFolder: string): Promise<UploadAnswer> {
   const sql = d.sql;
   const folder = cleanFolder(rawFolder);
   const bad = uploadFolderError(folder, true);
   if (bad) return { status: 400, body: { error: bad } };
-  const unlocked = await deletesUnlocked(d.db, caller.grantId, d.companyId);
-  // (read after the await: nothing else runs in the DO between here and the move)
   const docs = [...sql.exec("SELECT id FROM document WHERE title >= ? AND title < ?", folder + "/", folder + "0")].map((r: any) => String(r.id));
   if (!docs.length) return { status: 200, body: { moved: 0 } };
-  const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`, unlocked);
-  const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
-  if (docs.length > max || !budget.take("documents", docs.length)) {
-    const overDay = docs.length <= MAX_TRASH_DOCUMENTS;
+  if (docs.length > MAX_TRASH_DOCUMENTS) {
     return {
       status: 400,
-      body: {
-        error: `replace would move ${plural(docs.length, "document")} of ${folder}/ to the trash; this connection may delete ${max} more today (at most ${DELETE_LIMITS.documents} a day, ${MAX_TRASH_DOCUMENTS} at once). Nothing was moved. Ask for a drop zone without replace${overDay ? ", or give the founder the unlock link and try again once they confirmed" : ""}.`,
-        ...(overDay ? { unlock: await unlockAnswer(d.db, { grantId: caller.grantId, companyId: d.companyId, origin: caller.origin }) } : {})
-      }
+      body: { error: `replace would move ${plural(docs.length, "document")} of ${folder}/ to the trash; one call takes at most ${MAX_TRASH_DOCUMENTS}. Nothing was moved. Delete them in parts with deleteDocuments, or ask for a drop zone without replace.` }
     };
   }
   const out = trashReplaced(sql, { moved: docs, versions: [], added: [] }, "mcp", `an outside agent's drop zone upload to ${folder}/`);
-  if ("error" in out) {
-    budget.give("documents", docs.length);
-    return { status: 400, body: { error: `Nothing was moved: ${out.error}` } };
-  }
+  if ("error" in out) return { status: 400, body: { error: `Nothing was moved: ${out.error}` } };
   if (chatNote(sql, `${MCP_NOTE_LABEL} moved ${plural(out.count, "document")} of ${noteValue(folder + "/")} to the trash: the drop zone in the founder's chat replaces the folder.`, "mcp")) {
     d.onDataChange?.("chat");
   }

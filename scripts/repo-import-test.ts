@@ -20,7 +20,7 @@ import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dro
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
-import { TRASH_SQL, DOCUMENT_TRASH, trashRow, type DeleteBudget } from "../src/platform/trash";
+import { TRASH_SQL, DOCUMENT_TRASH, trashRow } from "../src/platform/trash";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 
 /** The DO's sql.exec on Node's SQLite (rows, iterable) */
@@ -735,15 +735,14 @@ await test("commitFolder after a push: a document edited while the repo is read 
   assert.deepEqual(r.doc("README.md"), ["edited meanwhile"]);
 });
 
-await test("commitFolder after a push isn't held by the delete limit (what it replaces is in git); the tool reports the documents changed", async () => {
+await test("commitFolder after a push: what it replaces goes to the trash; the tool reports the documents changed", async () => {
   const r = await textRepo("budget");
   r.push("Change and remove", () => {
     writeFileSync(join(r.work, "src/index.js"), "export default { git: true };\n");
     git(r.work, ["rm", "-q", "run.sh"]);
   });
-  const none: DeleteBudget = { id: "b", left: () => 0, take: () => false, give: () => {} };
   const changes: string[] = [];
-  const tools = repoTools(r.ctx, (t) => changes.push(t), none) as Record<string, any>;
+  const tools = repoTools(r.ctx, (t) => changes.push(t)) as Record<string, any>;
   const c = await tools.commitFolder.execute({ repo: "text", message: "Snapshot" }, {} as any);
   assert.ok(!isErr(c) && c.fromGit.removed === 1 && c.fromGit.written === 1, JSON.stringify(c));
   assert.deepEqual(r.doc("run.sh"), []);

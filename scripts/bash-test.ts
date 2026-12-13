@@ -784,24 +784,14 @@ await test("a file's name that reads as our marker is shown without its <<< and 
 
 // ---------- Limits, access, logs ----------
 
-await test("the delete limits: 100 documents a day, the unlock link's mark, nothing saved over it", async () => {
+await test("no limit a day on deletes: 130 documents and 45 stored files go to the trash, and the undo brings all back", async () => {
   const c = company();
   for (let i = 0; i < 130; i++) c.doc(`d/${i}.md`);
-  const a = await c.bashWrite("echo x > new.md; rm -r d");
-  assert.match(a.error, /Nothing was saved: it deletes 130 documents.*Not deleted: one connection may delete at most 100 documents/);
-  assert.equal(Object.keys(c.all()).length, 130);
-  ok(await c.bashWrite("rm d/1*.md"));
-  const left = Object.keys(c.all()).length;
-  assert.equal(left, 130 - 41);
-  assert.match((await c.bashWrite("rm -r d")).error, /59 left today/);
-  // A failed save gives them back; a move or a change costs none
-  ok(await c.bashWrite("mv d e; sed -i s/text/TEXT/ e/*.md"));
-  c.after = () => {
-    c.after = null;
-    c.sql.exec("DELETE FROM document WHERE title = 'e/2.md'");
-  };
-  assert.ok((await c.bashWrite("rm e/2*.md")).error);
-  assert.match((await c.bashWrite("rm -r e")).error, /59 left today/);
+  for (let i = 0; i < 45; i++) await c.file(`z/${i}.bin`, BIN);
+  await undone(c, "rm -r d z", (a) => {
+    assert.equal(a.trashed[0].line, "bash: 175 deleted");
+    assert.deepEqual(c.all(), {});
+  });
 });
 
 await test("a free company's upload limit counts what bash writes", async () => {

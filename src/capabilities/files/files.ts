@@ -880,8 +880,6 @@ export interface FilesCaller {
   /** DELETE moves the file to the trash, and this records it (trash.ts);
    *  without it a DELETE is immediate */
   trash?: (f: TrashedFile) => { id: string; line: string; purgeAt: string };
-  /** Why another file may not be deleted now (a run's budget), or null */
-  trashAllowed?: () => string | null;
 }
 
 function scoped(env: FilesBindings, caller: { companyId: string; tier: FilesTier; onSize?: (delta: number) => void }, scope: FileScope): ScopedFiles {
@@ -1002,8 +1000,6 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
       if (t.folder) return json(400, { error: "Delete files one by one (give a file path)." });
       if (caller.trash) {
         if (!(await files.head(t.path))) return json(404, { error: `No file ${t.path}.` });
-        const refused = caller.trashAllowed?.();
-        if (refused) return json(429, { error: refused });
         const moved = await files.trash(t.path, crypto.randomUUID());
         if (!moved) return json(404, { error: `No file ${t.path}.` });
         const item = caller.trash(moved);

@@ -1081,7 +1081,7 @@ export class CompanyDO extends DurableObject<Env> {
       repos = listRepos(sql);
     } catch {}
     try {
-      trash = listTrash(sql).map((t) => ({ kind: t.kind, name: t.name, deletedAt: t.deletedAt, purgeAt: t.purgeAt }));
+      trash = listTrash(sql, 0, -1).map((t) => ({ kind: t.kind, name: t.name, deletedAt: t.deletedAt, purgeAt: t.purgeAt }));
     } catch {}
     try {
       secrets = listSecrets(sql).map((x) => x.name);
@@ -1394,8 +1394,6 @@ export class CompanyDO extends DurableObject<Env> {
       ["task", "scope", "TEXT"],
       // The last run's model, tokens and cost (JSON), for the admin API
       ["task", "run_usage", "TEXT"],
-      // The delete budget it shares with the run that made it (trash.ts)
-      ["task", "delete_budget", "TEXT"],
       // The address an app's email went out from (app-mail.ts)
       ["app_email", "from_addr", "TEXT"],
       ...REPO_COLUMN_MIGRATIONS,
