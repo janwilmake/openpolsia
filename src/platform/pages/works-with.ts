@@ -4,10 +4,10 @@
 // through brandText like the other guides (guides.ts), so firmkit.ai says
 // Firmkit; listed in the sitemap with them.
 import { COMPANIONS, gapsWithCompanions } from "../business-fit";
-import { appLd, esc, faqBlock, faqLd, page, section, urlFor, type FooterLinks } from "./site-kit";
+import { appLd, esc, faqBlock, faqLd, page, section, claudeAddUrl, type FooterLinks } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=works-with) */
-export const WORKS_WITH_ADD = `https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=${encodeURIComponent(urlFor("works-with"))}`;
+export const WORKS_WITH_ADD = esc(claudeAddUrl("works-with"));
 
 export function worksWithPage(footer: FooterLinks): string {
   const rows = gapsWithCompanions()

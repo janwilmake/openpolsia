@@ -8,14 +8,25 @@
 // page through brandText, so firmkit.ai shows Firmkit, its site and apps
 // domain (also in canonical, og: and JSON-LD addresses). Own links stay
 // relative. No external images or fonts: logos are inline SVG
-// (brand-icons.ts, Simple Icons, CC0) or monograms. Works with JS off:
+// (brand-icons.ts) or monograms. Works with JS off:
 // scripts only add the Copy buttons and the GitHub star count.
 
-import { SIMPLE_ICONS } from "./brand-icons";
+import { CLIENT_ICONS, SIMPLE_ICONS, VSCODE_SVG } from "./brand-icons";
 
 export const SITE = "https://openpolsia.com";
 export const MCP_URL = `${SITE}/mcp`;
 export const urlFor = (ref: string) => `${MCP_URL}?ref=${ref}`;
+/** Claude's own form, filled in (claude.com/docs/connectors/building/directory-vs-custom).
+ *  On an iPhone and an iPad the Claude app takes this address and shows no
+ *  form; Claude's apple-app-site-association leaves every address with this
+ *  ending to the browser (read 13 Dec 2026). Elsewhere it is an anchor that
+ *  names nothing, so a page that can't know the device carries it too. */
+export const IN_BROWSER = "#no_universal_links";
+export const claudeAddUrl = (ref = ""): string =>
+  `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=${encodeURIComponent(ref ? urlFor(ref) : MCP_URL)}${IN_BROWSER}`;
+/** A server entry for a one-click link: base64 of its JSON, for ?config=
+ *  (brandText renames inside it: brand.ts inConfig) */
+export const configFor = (ref: string): string => encodeURIComponent(btoa(JSON.stringify({ url: urlFor(ref) })));
 export const ONE_LINER = "The company MCP: your AI starts and runs a company with you.";
 
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -68,7 +79,8 @@ const LINE: Record<string, string> = {
 export const icon = (name: keyof typeof LINE | string, cls = "ico") =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${LINE[name] || LINE.check}</svg>`;
 
-/** A brand's logo: a Simple Icons path in its colour, or a monogram.
+/** A brand's logo: its path (brand-icons.ts) in its colour, or a monogram.
+ *  A black one takes the text's colour: black on a tile, light on dark.
  *  `mono` is [letters, background]; letters are white. */
 export interface LogoSpec {
   si?: string;
@@ -76,11 +88,14 @@ export interface LogoSpec {
   /** The logo's colour when the brand colour is too dark to see on dark tiles */
   hex?: string;
 }
+const VSCODE_SRC = `data:image/svg+xml,${VSCODE_SVG.replace(/"/g, "'").replace(/[#<>]/g, encodeURIComponent)}`;
 export function logo(l: LogoSpec, label = ""): string {
   const aria = label ? ` role="img" aria-label="${esc(label)}"` : ' aria-hidden="true"';
-  if (l.si && SIMPLE_ICONS[l.si]) {
-    const s = SIMPLE_ICONS[l.si];
-    return `<svg class="logo" viewBox="0 0 24 24"${aria} style="--lc:${l.hex || s.hex}"><path d="${s.path}"/></svg>`;
+  if (l.si === "vscode") return `<img class="logo" src="${VSCODE_SRC}" alt="${esc(label)}">`;
+  const s = l.si ? (SIMPLE_ICONS[l.si] ?? CLIENT_ICONS[l.si]) : null;
+  if (s) {
+    const hex = l.hex || s.hex;
+    return `<svg class="logo" viewBox="0 0 24 24"${aria} style="--lc:${hex === "#000000" ? "currentColor" : hex}"><path d="${s.path}"/></svg>`;
   }
   const [t, bg] = l.mono || ["?", "#555"];
   const k = [0.56, 0.56, 0.44, 0.34][Math.min(t.length, 3)];
@@ -276,7 +291,7 @@ export const LOGOS_CSS = `
 .logo{display:inline-block;width:24px;height:24px;fill:var(--lc,currentColor);flex:none}
 .logo.mono{display:inline-grid;place-items:center;border-radius:22%;background:var(--mb);color:#fff;container-type:size;font-family:var(--sans)}
 .logo.mono b{font-size:calc(var(--k) * 100cqw);font-weight:700;line-height:1;letter-spacing:-.03em}
-.tile{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(20,19,15,.08),0 4px 12px rgba(20,19,15,.08);flex:none}
+.tile{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:12px;background:#fff;color:#14130f;box-shadow:0 1px 2px rgba(20,19,15,.08),0 4px 12px rgba(20,19,15,.08);flex:none}
 .tile .logo{width:24px;height:24px}
 `;
 
@@ -287,6 +302,7 @@ ${LOGOS_CSS}/* sections */
 .sec{padding:84px 0 8px}
 .sec h1{font-size:clamp(34px,4.6vw,54px);line-height:1.06;max-width:20ch;margin-bottom:4px}
 .sec h2{font-size:clamp(28px,3.2vw,40px);line-height:1.1;max-width:22ch;text-wrap:balance}
+.plain h1+p:not(.sec-sub){margin-top:20px}.plain .term{margin:14px 0}.plain h2{font-size:28px;margin:44px 0 10px}.plain p+p,.plain .clients,.plain .clients+.note{margin-top:14px}
 .sec-sub{color:var(--muted);font-size:18px;line-height:1.5;margin-top:12px;max-width:40em}
 .grid{display:grid;gap:16px;margin-top:32px}
 .g2{grid-template-columns:repeat(2,minmax(0,1fr))}

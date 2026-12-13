@@ -4,7 +4,8 @@
 // (PR #157), the others on 6 Dec 2026 too (this file's PR; sources in the
 // PR description); Gemini (the app), Grok Bot and Dots on 12 Dec 2026, on
 // support.google.com, docs.grok.com and help.openai.com, not tried by us
-// yet. The order: the assistants most people know first. A client that can't sign in with OAuth to a remote
+// yet; all of them again on 13 Dec 2026, on paper only: which can be set up
+// on a phone (phone), and the shortest way in. The order: the assistants most people know first. A client that can't sign in with OAuth to a remote
 // server has no page here.
 //
 // Written naming OpenPolsia and openpolsia.com (brandText renames them on
@@ -12,7 +13,7 @@
 // cleanRef: [a-z0-9-], at most 32), so the funnel counts each page.
 
 import type { ClientUi, LogoSpec } from "./site-kit";
-import { copyBox, urlFor } from "./site-kit";
+import { claudeAddUrl, configFor, copyBox, esc, urlFor } from "./site-kit";
 
 /** What a founder asks for, and what OpenPolsia does for it (shared by
  *  every client page; each client brings its own prompt) */
@@ -42,6 +43,12 @@ export interface ClientGuide {
   /** Who makes it (the trademark line, the /agents table) */
   maker: string;
   logo: LogoSpec;
+  /** Can OpenPolsia be added on a phone ("iphone": there is no Android app)?
+   *  Not clear from its maker's pages: false. The start flow greys those out
+   *  on a phone (start-pages.ts). */
+  phone: boolean | "iphone";
+  /** Nothing shows that it can add us: not in the start flow, nor on /phone */
+  unproven?: true;
   /** The hero's gradient: light corner, middle, dark corner */
   colors: [string, string, string];
   ui: ClientUi;
@@ -59,7 +66,7 @@ export interface ClientGuide {
   auth: string;
   apps: Support;
   /** Step 1's card: a line and the box to copy */
-  connect: { text: string; label: string; box: string };
+  connect: { text: string; label: string; box: string; /** On a phone, when the steps differ there */ phone?: string };
   /** Step 3's exchange */
   ask: { prompt: string; reply: string; tools: string[] };
   /** The full steps (left) and the other ways and notes (right), HTML */
@@ -119,6 +126,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/claude",
     ref: "claude",
+    phone: true,
     name: "Claude",
     maker: "Anthropic",
     logo: { si: "claude" },
@@ -128,18 +136,18 @@ export const CLIENTS: ClientGuide[] = [
     description: "Add OpenPolsia to Claude as a custom connector: your website, email, own domain, Stripe and social posts, run from a chat. Web, desktop and mobile.",
     h1: "Start and run a company from Claude",
     bullets: ["One custom connector: web, desktop and mobile", "Website, email, domain, Stripe and social posts", "Views for the overview and your approvals"],
-    add: { label: "Add to Claude", href: `https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=${encUrl("claude")}` },
+    add: { label: "Add to Claude", href: esc(claudeAddUrl("claude")) },
     hint: "Free to start. The link fills in Claude's form; you confirm it there.",
     hero: { ask: "Start a company for my idea: dog walking in Utrecht. Put a landing page live.", slug: "pawsy", domain: "pawsy.nl" },
     line: "Web, desktop and mobile, as a custom connector. Views for the overview and approvals.",
     connects: "Custom connector (Customize → Connectors)",
     auth: "OAuth sign-in",
     apps: "yes",
-    connect: { text: "<strong>Customize → Connectors → + Add → Add custom connector</strong>. Paste the URL, <strong>Continue</strong>, <strong>Add</strong>.", label: "Connector URL", box: urlFor("claude") },
+    connect: { text: "The button fills in Claude's form: <strong>Continue</strong>, <strong>Confirm and add</strong>, <strong>Connect</strong>. By hand: <strong>Connectors → Add → Add custom connector</strong>.", label: "Connector URL", box: urlFor("claude") },
     ask: { prompt: FIRST_PROMPT.replace("[your idea]", "handmade candles"), reply: "Your company <b>Wick &amp; Co</b> is set up. The landing page is on a preview and tested; say yes and I put it live.", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
-        <li><strong>Customize → Connectors</strong>, then <strong>+ Add → Add custom connector</strong>.</li>
-        <li>Paste the URL, then <strong>Continue</strong> and <strong>Add</strong>.</li>
+        <li><strong>Add to Claude</strong>, then <strong>Continue</strong> and <strong>Confirm and add</strong>.</li>
+        <li>By hand: <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">claude.ai/customize/connectors</a> → <strong>Add → Add custom connector</strong>, paste the URL, <strong>Continue</strong>, <strong>Add</strong>.</li>
         <li><strong>Connect</strong>. ${signIn}</li>
         <li>${ALWAYS_ALLOW}</li>
         <li>In a chat: <strong>+ → Connectors</strong>, turn OpenPolsia on.</li>
@@ -148,7 +156,8 @@ export const CLIENTS: ClientGuide[] = [
       <p><strong>With Confirm in the chat on</strong> (your Account page): leave <code>confirmAction</code> on ask, that is safer. Always allow is for voice: your yes in the chat is then the only confirmation.</p>
       <p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors. Claude keeps asking before changes unless an Owner turns on <strong>Allow "Always allow" for connector tools</strong> in Organization settings.</p>
       <p class="note">The Free plan allows one custom connector. Claude Cowork uses the same connector: <a href="/claude-cowork">Cowork guide</a>.</p>
-      <p><strong>On your phone</strong>: add it once at claude.ai (in the phone's browser is fine). It then shows in the Claude app on iOS and Android, voice mode too. More: <a href="/phone">your phone</a>.</p>`,
+      <p><strong>On your phone</strong>: add it once in the phone's browser. It then shows in the Claude app on iOS and Android. On Android, does the button open the Claude app? Copy its link and paste it in your browser. More: <a href="/phone">your phone</a>.</p>
+      <p class="note">Voice mode uses your connectors too. Some people report that custom ones are missing there on an iPhone; typing works.</p>`,
     works: [
       ["Tools", "Every tool, in chats and in the Claude app's Code tab", "yes"],
       ["Views (MCP Apps)", "The company overview, the approvals waiting for you, a drop zone to upload files and folders", "yes"],
@@ -175,16 +184,17 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/chatgpt",
     ref: "chatgpt",
+    phone: false,
     name: "ChatGPT",
     maker: "OpenAI",
-    logo: { mono: ["GPT", "#10a37f"] },
+    logo: { si: "chatgpt" },
     colors: ["#5fe0b6", "#0f8a6a", "#05261e"],
     ui: UI.chatgpt,
     title: "OpenPolsia for ChatGPT: add the company MCP",
     description: "Add OpenPolsia to ChatGPT as a custom MCP server: your website, apps, email and own domain, built and run from a chat on chatgpt.com.",
     h1: "Build and run your company from ChatGPT",
     bullets: ["A custom MCP server on chatgpt.com", "Website, apps, email, domain and analytics", "Type @OpenPolsia in any chat"],
-    hint: "Free to start. ChatGPT on the web.",
+    hint: "Free to start. ChatGPT Business, Enterprise or Edu, on the web.",
     hero: { ask: "@OpenPolsia start a company for my idea: plant care tips. Put a landing page live.", slug: "leafy", domain: "leafy.io" },
     line: "A custom MCP server on chatgpt.com. No payments or billing tools.",
     connects: "Custom MCP server (chatgpt.com/plugins)",
@@ -195,10 +205,12 @@ export const CLIENTS: ClientGuide[] = [
     steps: `<ol>
         <li>Open <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener">chatgpt.com/plugins</a>, then <strong>+ → Add custom MCP server</strong>.</li>
         <li>Name: OpenPolsia. Server URL: the one in step 1. Authentication: <strong>OAuth</strong>.</li>
-        <li><strong>I understand and want to continue</strong>, then <strong>Create as a plugin</strong>. Install it. ${signIn}</li>
+        <li><strong>I understand and want to continue</strong>, then <strong>Create as a plugin</strong>. <strong>Connect</strong>. ${signIn}</li>
         <li>In a chat: type <code>@</code> and pick OpenPolsia.</li>
       </ol>`,
-    more: `<p>ChatGPT on the web. In a workspace, an admin must allow creating plugins with MCPs.</p>
+    more: `<p><strong>Plans</strong>: OpenAI names Business, Enterprise and Edu, where an admin adds it or allows it. It isn't clear about Plus and Pro. On another plan, <a href="/claude">Claude</a> works, also its free one.</p>
+      <p><strong>On your phone</strong>: it can't be added there ("web only", says OpenAI).</p>
+      <p><strong>Codex in the ChatGPT desktop app</strong> has its own list: <a href="/codex">Codex guide</a>.</p>
       <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code> and <code>billing</code>. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>`,
     works: [
       ["Tools", "Websites and apps, files, Git repos, email, domains, analytics, approvals", "yes"],
@@ -215,7 +227,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Mention @OpenPolsia, then ask. Payments are the one thing to do elsewhere.",
     faq: [
       ["Why no Stripe in ChatGPT?", 'The payment and billing tools (<code>stripeRead</code>, <code>stripeWrite</code>, <code>billing</code>) are left out in ChatGPT. Set up payments at <a href="/">openpolsia.com</a> or from Claude; everything else works.'],
-      ["Do I need a paid ChatGPT plan?", "You need custom MCP servers on chatgpt.com. In a workspace, an admin must allow creating plugins with MCPs."],
+      ["Do I need a paid ChatGPT plan?", "OpenAI names Business, Enterprise and Edu for custom MCP servers, with an admin's OK. It isn't clear about Plus and Pro."],
       ["How do I use it in a chat?", "Type <code>@</code>, pick OpenPolsia, then ask in plain words."],
       ["Is my company the same everywhere?", "Yes. One sign-in reaches all your companies, from ChatGPT, Claude or any other client."]
     ]
@@ -227,6 +239,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/gemini",
     ref: "gemini-app",
+    phone: true,
     name: "Gemini",
     maker: "Google",
     logo: { si: "googlegemini" },
@@ -242,12 +255,12 @@ export const CLIENTS: ClientGuide[] = [
     connects: "Custom app on gemini.google.com (US)",
     auth: "OAuth sign-in",
     apps: "no",
-    connect: { text: 'On <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>: <strong>Settings → Connected Apps → Add a custom app</strong>.', label: "MCP server URL", box: urlFor("gemini-app") },
+    connect: { text: 'On <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noopener">gemini.google.com/customize/connectors</a>: <strong>+ Custom</strong> (on a phone: <strong>+</strong>), then paste this.', label: "MCP server URL", box: urlFor("gemini-app") },
     ask: { prompt: "@OpenPolsia start a company for my idea: homemade dog treats. Put a landing page live.", reply: "Created <b>Good Boy</b> with a landing page and a pre-order form. The preview works on phone and desktop. Put it live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
-        <li>Open gemini.google.com in a browser, then <strong>Settings → Connected Apps</strong>.</li>
-        <li>Under <strong>Custom apps</strong>: <strong>Add a custom app</strong>. Paste the URL from step 1 and click <strong>Next</strong>.</li>
-        <li>${signIn}</li>
+        <li>Open <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noopener">gemini.google.com/customize/connectors</a> in a browser, then <strong>+ Custom</strong> (on a phone: <strong>+</strong>). Google's help has the older way: <strong>Settings → Connected Apps → Add a custom app</strong>.</li>
+        <li>Paste the URL from step 1 and click <strong>Next</strong>. Tick the box, <strong>Connect</strong>, <strong>Agree and continue</strong>.</li>
+        <li>${signIn} Then <strong>Connect</strong> once more to save it.</li>
         <li>In a chat, type <code>@</code> and pick OpenPolsia.</li>
       </ol>`,
     more: `<p><strong>On your phone</strong>: add it in the browser first. After that it's in the Gemini app too.</p>
@@ -267,7 +280,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Type @OpenPolsia, then ask in plain words.",
     faq: [
       ["I don't see Custom apps", "Google offers them to personal accounts in the US, for people of 18 and older, in English, with history on."],
-      ["Can I add it in the phone app?", "Not there. Add it at gemini.google.com in a browser; then it works in the phone app."],
+      ["Can I add it in the phone app?", "Not there. Add it at gemini.google.com in a browser, also your phone's; then it works in the phone app. Not in Gemini Live."],
       ["Does Gemini change things by itself?", "No. Google asks you to confirm every change."],
       ["I use Gemini in the terminal", 'See the <a href="/gemini-cli">Gemini CLI guide</a>.']
     ]
@@ -276,27 +289,28 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/grok",
     ref: "grok",
+    phone: true,
     name: "Grok",
     maker: "xAI",
-    logo: { mono: ["Gk", "#141414"] },
+    logo: { si: "grok" },
     colors: ["#b4bcc8", "#3a3f48", "#08080a"],
     ui: UI.grok,
     title: "OpenPolsia for Grok: a custom connector on grok.com",
     description: "Add OpenPolsia to Grok as a custom connector on grok.com, or to xAI's grok terminal app: your website, email, domain and Stripe, run from Grok.",
     h1: "Start and run a company from Grok",
-    bullets: ["A custom connector on grok.com", "Or one command in the grok terminal app", "Website, email, domain, Stripe and posts"],
+    bullets: ["A custom connector, on grok.com or in the app", "Or one command in the grok terminal app", "Website, email, domain, Stripe and posts"],
     hint: "Free to start. Business and Enterprise: an admin adds the connector first.",
     hero: { ask: "Start a company for my idea: vintage camera repairs. Put a landing page live.", slug: "shutterfix", domain: "shutterfix.co" },
     line: "grok.com/connectors → New Connector → Custom; or grok mcp add.",
     connects: "grok.com connectors, or grok mcp add",
     auth: "OAuth sign-in",
     apps: "no",
-    connect: { text: "Go to <strong>grok.com/connectors → New Connector → Custom</strong>, paste the URL and sign in.", label: "Connector URL", box: urlFor("grok") },
+    connect: { text: 'On <a href="https://grok.com/connectors" target="_blank" rel="noopener">grok.com/connectors</a>: <strong>New Connector → Custom</strong>. Name it, paste this, <strong>Add Connector</strong>, sign in.', label: "Server URL", box: urlFor("grok") },
     ask: { prompt: "Start a company for my idea: vintage camera repairs. Put a landing page live.", reply: "Created <b>Shutterfix</b> with a landing page and a repair request form. The preview passed its tests. Go live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
-        <li>Open <strong>grok.com/connectors</strong>, then <strong>New Connector → Custom</strong>. (Or in a chat: <strong>+ → Connectors → Add connector</strong>.)</li>
-        <li>Paste the URL from step 1 and complete the sign-in. ${signIn}</li>
-        <li>On iOS and Android it's under <strong>Settings → Connectors</strong>.</li>
+        <li>Open <a href="https://grok.com/connectors" target="_blank" rel="noopener">grok.com/connectors</a>, then <strong>New Connector → Custom</strong>.</li>
+        <li>Name: OpenPolsia. Server URL: the one in step 1. Then <strong>Add Connector</strong>. ${signIn}</li>
+        <li>In the Grok app on your phone: <strong>Settings → Connectors</strong>, at the bottom <strong>Custom Connector</strong>. Not there? Add it on a computer; your connectors are the same in the app.</li>
       </ol>`,
     more: `<p><strong>The grok terminal app</strong>:</p>
       ${copyBox("Terminal", "grok mcp add --transport http OpenPolsia \"" + urlFor("grok") + "\"")}
@@ -316,6 +330,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Ask Grok on the web, on your phone or in the terminal; it's the same company.",
     faq: [
       ["Where do I add it on grok.com?", "<strong>grok.com/connectors → New Connector → Custom</strong>, then paste the URL."],
+      ["Does it work on Grok's free plan?", "xAI says connectors are for all Grok users. It doesn't say whether that includes custom ones."],
       ["My workspace is on Grok Business", "An admin adds the connector (<strong>+ Add Connector → Other</strong>); then you connect your own account."],
       ["Is this the same as Grok Bot?", 'No. Grok Bot is xAI\'s always-on agent, with its own app: <a href="/grok-bot">Grok Bot guide</a>.'],
       ["What about Grok Build?", 'Grok Build is the new name of Cursor: <a href="/cursor">Cursor guide</a>.']
@@ -328,31 +343,34 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/grok-bot",
     ref: "grok-bot",
+    phone: true,
     name: "Grok Bot",
     maker: "xAI",
-    logo: { mono: ["GB", "#26292e"] },
+    logo: { si: "grok-bot" },
     colors: ["#c9ced6", "#4a515c", "#0b0c0e"],
     ui: UI.grokBot,
     title: "OpenPolsia for Grok Bot: your company, run by your Bot",
     description: "Add OpenPolsia to Grok Bot, xAI's always-on agent, as a custom connector: your Bot builds your website, answers customers and posts, and asks you first.",
     h1: "Let your Grok Bot run your company",
-    bullets: ["A custom connector in the Grok Bot app", "Works on a schedule, also when you're away", "Website, email, domain, Stripe and posts"],
+    bullets: ["Ask your Bot to add it, also on your phone", "Works on a schedule, also when you're away", "Website, email, domain, Stripe and posts"],
+    // docs.grok.com/grok-bot/deep-links: fills in the message, sends nothing
+    add: { label: "Ask your Grok Bot", href: `grokbot://app/v1/prompt?text=${encodeURIComponent(`Add this MCP server: ${urlFor("grok-bot")}`)}` },
     hint: "Free to start. Grok Bot comes with The X Subscription from Premium.",
     hero: { ask: "Start a company for my idea: custom phone cases. Put a landing page live.", slug: "casework", domain: "casework.shop" },
-    line: "Connect apps → Add a custom connector. The Bot also works while you're away.",
-    connects: "Custom connector in the Grok Bot app",
+    line: "Send your Bot the address. It also works while you're away.",
+    connects: "A message to your Bot, or Connect apps",
     auth: "OAuth sign-in",
     apps: "yes",
-    connect: { text: "In the Grok Bot desktop app: <strong>Connect apps → Add a custom connector</strong>. Type: <strong>Remote HTTPS</strong>.", label: "Server URL", box: urlFor("grok-bot") },
+    connect: { text: "Send this to your Bot. Tap <strong>Connect</strong> on its card and sign in. The button fills it in, when the app has a Bot already.", label: "Message", box: `Add this MCP server: ${urlFor("grok-bot")}` },
     ask: { prompt: "Start a company for my idea: custom phone cases. Put a landing page live.", reply: "<b>Casework</b> has a landing page with an order form. The preview passed its test. Shall I put it live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
-        <li>In the Grok Bot desktop app, open <strong>Connect apps</strong> in the sidebar, scroll down and choose <strong>Add a custom connector</strong>.</li>
-        <li>Name: OpenPolsia. Type: <strong>Remote HTTPS</strong>. Server URL: the one in step 1. Then <strong>Add plugin</strong>.</li>
-        <li>${signIn}</li>
+        <li>Send your Bot the message from step 1, on your phone or a computer.</li>
+        <li>Tap <strong>Connect</strong> on the card it shows, within about 10 minutes. ${signIn}</li>
+        <li>The tools are there from your next message.</li>
       </ol>`,
-    more: `<p><strong>Or ask your Bot</strong>: give it the URL and ask it to add the MCP server.</p>
+    more: `<p><strong>Or in the desktop app</strong>: <strong>Connect apps → Add a custom connector</strong> (at the bottom). Name: OpenPolsia. Type: <strong>Remote HTTPS</strong>. Server URL: <code>${urlFor("grok-bot")}</code>. Then <strong>Add plugin</strong>.</p>
       <p>After that you can reach your Bot from the desktop app, your phone, X Chat, Slack or Teams.</p>
-      <p class="note">Grok Bot is in Premium, Super and Ultra of The X Subscription, not in Free or Plus. Tagging @bot on X isn't available in the EU, the UK, Norway, Iceland, Liechtenstein and Australia. In a team, the admin's rules decide which connectors are allowed.</p>`,
+      <p class="note">Grok Bot is in Premium, Super and Ultra of The X Subscription, not in Free or Plus. People who still have SuperGrok or X Premium+ have it too. Tagging @bot on X isn't available in the EU, the UK, Norway, Iceland, Liechtenstein and Australia. In a team, the admin's rules decide which connectors are allowed.</p>`,
     works: [
       ["Tools", "Every tool; Grok Bot's Auto Review checks each action", "yes"],
       ["On a schedule", "Ask your Bot to look at your company every morning or every week", "yes"],
@@ -367,7 +385,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Ask it once, or tell it to do it every day.",
     faq: [
       ["Is Grok Bot the same as Grok?", 'No. Grok is the chat on grok.com (<a href="/grok">its guide</a>). Grok Bot is an agent with its own computer that keeps working when you\'re away.'],
-      ["Which plan has Grok Bot?", "Premium, Super or Ultra of The X Subscription. OpenPolsia itself is free to start."],
+      ["Which plan has Grok Bot?", "Premium, Super or Ultra of The X Subscription, and SuperGrok or X Premium+ if you still have it. OpenPolsia itself is free to start."],
       ["Can my Bot spend money or post without me?", "A live payment waits for your own click in OpenPolsia. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. With a saved card and auto-recharge or a monthly top-up, your Bot can buy a domain or a phone number within your limits. A post waits as a card, and your Bot is told to approve it only when you say so."]
     ]
   },
@@ -377,9 +395,10 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/dots",
     ref: "dots",
+    phone: false,
     name: "ChatGPT Dots",
     maker: "OpenAI",
-    logo: { mono: ["dot", "#0d0d0d"] },
+    logo: { si: "dots" },
     colors: ["#d9d9d9", "#5d5d5d", "#0d0d0d"],
     ui: UI.dots,
     title: "OpenPolsia for ChatGPT Dots: a dot for your company",
@@ -400,7 +419,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>Open <a href="https://chatgpt.com/dots" target="_blank" rel="noopener">chatgpt.com/dots</a> and ask your dot.</li>
       </ol>`,
     more: `<p>On your phone: your dot's profile, then <strong>Customize → Plugins</strong>.</p>
-      <p class="note">Plus and Pro have dots, but OpenAI lets only Business, Enterprise and Edu workspaces add a custom MCP server. On Plus or Pro, use <a href="/claude">Claude</a>, <a href="/grok">Grok</a> or <a href="/agents">another AI</a> for now. Payments aren't in ChatGPT: do those at <a href="/">openpolsia.com</a>.</p>`,
+      <p class="note">Plus and Pro have dots, but OpenAI names only Business, Enterprise and Edu for adding a custom MCP server. On Plus or Pro, use <a href="/claude">Claude</a>, <a href="/grok">Grok</a> or <a href="/agents">another AI</a> for now. Payments aren't in ChatGPT: do those at <a href="/">openpolsia.com</a>.</p>`,
     works: [
       ["Tools", "Websites and apps, files, email, domains, analytics, approvals", "yes"],
       ["Payments and billing", "Not inside ChatGPT, so not in a dot either: use openpolsia.com or Claude", "no"],
@@ -415,7 +434,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Message your dot like a colleague; it has the same tools as ChatGPT.",
     faq: [
       ["What is a dot?", "An assistant in ChatGPT with its own computer in the cloud. It keeps working after you close the chat."],
-      ["I have ChatGPT Plus. Can my dot use OpenPolsia?", "Not yet: OpenAI lets only Business, Enterprise and Edu workspaces add a custom MCP server."],
+      ["I have ChatGPT Plus. Can my dot use OpenPolsia?", "Probably not yet: OpenAI names only Business, Enterprise and Edu for adding a custom MCP server."],
       ["Do I connect it twice, for ChatGPT and for my dot?", 'No. They share the same plugins: <a href="/chatgpt">the ChatGPT guide</a> is the same connection.']
     ]
   },
@@ -423,6 +442,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/claude-code",
     ref: "claude-code",
+    phone: false,
     name: "Claude Code",
     maker: "Anthropic",
     logo: { si: "claude" },
@@ -444,6 +464,8 @@ export const CLIENTS: ClientGuide[] = [
       ${copyBox("Claude Code", "/plugin marketplace add firmkit-ai/firmkit-agent\n/plugin install firmkit@firmkit")}
       <p>Then run <code>/mcp</code>, pick the server and sign in. ${signIn}</p>`,
     more: `<p><strong>Or the connector only</strong>: the command in step 1. <code>--scope user</code> makes it work in every project. Then <code>/mcp</code> in Claude Code, pick OpenPolsia and sign in.</p>
+      <p><strong>For your whole Claude account</strong>, also on your phone (Pro, Max or Ultra, a recent Claude Code): run this and finish on the claude.ai page that opens.</p>
+      ${copyBox("Terminal", `claude mcp add --web OpenPolsia "${urlFor("claude-code")}"`)}
       <p class="note">No company yet? ${FIRST_PROMPT}</p>`,
     works: [
       ["Tools", "Every tool. Claude uploads and deploys straight from your folder, reads the logs and tests the app", "yes"],
@@ -469,6 +491,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/cursor",
     ref: "cursor",
+    phone: false,
     name: "Cursor",
     maker: "Anysphere",
     logo: { si: "cursor" },
@@ -477,18 +500,19 @@ export const CLIENTS: ClientGuide[] = [
     title: "OpenPolsia for Cursor: MCP server setup",
     description: "Add OpenPolsia to Cursor (now Grok Build) in mcp.json: hosting, a database, your own domain, email and Stripe for what you build.",
     h1: "Put what you build in Cursor live",
-    bullets: ["One entry in mcp.json", "Hosting, a database, domain, email and Stripe", "Views for the overview, approvals and uploads"],
-    hint: "Free to start. Cursor is now Grok Build; the setup is the same.",
+    bullets: ["One click, or one entry in mcp.json", "Hosting, a database, domain, email and Stripe", "Views for the overview, approvals and uploads"],
+    add: { label: "Add to Cursor", href: `cursor://anysphere.cursor-deeplink/mcp/install?name=OpenPolsia&amp;config=${configFor("cursor")}` },
+    hint: "Free to start. Cursor is now Grok Build; the link opens both.",
     hero: { ask: "Put this project live as my company's website and test it.", slug: "formflow", domain: "formflow.dev" },
-    line: "Cursor, now Grok Build: one entry in mcp.json.",
-    connects: "mcp.json",
+    line: "Cursor, now Grok Build: one click, or one entry in mcp.json.",
+    connects: "One click, or mcp.json",
     auth: "OAuth sign-in",
     apps: "yes",
-    connect: { text: "Add this to <code>~/.cursor/mcp.json</code> (every project) or <code>.cursor/mcp.json</code> (this project).", label: "~/.cursor/mcp.json", box: `{\n  "mcpServers": {\n    "OpenPolsia": {\n      "url": "${urlFor("cursor")}"\n    }\n  }\n}` },
+    connect: { text: "Click <strong>Add to Cursor</strong>, or add this to <code>~/.cursor/mcp.json</code> (every project) or <code>.cursor/mcp.json</code> (this project).", label: "~/.cursor/mcp.json", box: `{\n  "mcpServers": {\n    "OpenPolsia": {\n      "url": "${urlFor("cursor")}"\n    }\n  }\n}` },
     ask: { prompt: "Put this project live as my company's website and test it.", reply: "Built and deployed a preview. <code>testApp</code>: 200 on every page, no console errors. Shall I promote it?", tools: ["deployApp", "testApp", "appLogs"] },
     steps: `<ol>
-        <li>Open <code>~/.cursor/mcp.json</code> (every project) or <code>.cursor/mcp.json</code> (this project).</li>
-        <li>Add the entry from step 1 and save.</li>
+        <li>Click <strong>Add to Cursor</strong> and confirm it there.</li>
+        <li>Or by hand: add the entry from step 1 to <code>~/.cursor/mcp.json</code> (every project) or <code>.cursor/mcp.json</code> (this project), save, and restart the app.</li>
         <li>OpenPolsia shows on the <strong>Customize</strong> page, where you turn it on. ${signIn}</li>
       </ol>`,
     more: `<p>Cursor is now Grok Build: the same file, the same steps.</p><p class="note">No company yet? ${FIRST_PROMPT}</p>`,
@@ -515,9 +539,10 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/codex",
     ref: "codex",
+    phone: false,
     name: "Codex",
     maker: "OpenAI",
-    logo: { mono: ["Cx", "#1f2a5c"] },
+    logo: { si: "codex" },
     colors: ["#8aa8ff", "#3346c4", "#0b1238"],
     ui: UI.codex,
     title: "OpenPolsia for Codex: MCP server setup",
@@ -560,6 +585,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/gemini-cli",
     ref: "gemini",
+    phone: false,
     name: "Gemini CLI",
     maker: "Google",
     logo: { si: "googlegemini" },
@@ -584,7 +610,7 @@ export const CLIENTS: ClientGuide[] = [
     more: `<p><strong>Or the connector only</strong>:</p>
       ${copyBox("Terminal", "gemini mcp add --transport http OpenPolsia \"" + urlFor("gemini") + "\"")}
       <p>Then <code>/mcp auth OpenPolsia</code> in Gemini CLI.</p>
-      <p class="note">Gemini CLI was replaced by Antigravity CLI on 18 June 2026 for unpaid and Google One accounts. Installed the extension already? <code>agy plugin import gemini</code> brings it over.</p>`,
+      <p class="note">Since 18 June 2026 Gemini CLI takes Gemini Code Assist Standard or Enterprise, or a paid API key. Free, AI Pro and AI Ultra accounts moved to Antigravity CLI. Installed the extension already? <code>agy plugin import gemini</code> brings it over.</p>`,
     works: [
       ["Tools", "Every tool. Gemini deploys from your folder, reads the logs and tests the app", "yes"],
       ["Skills", "Six, with the extension", "yes"],
@@ -610,9 +636,10 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/vscode",
     ref: "vscode",
+    phone: false,
     name: "VS Code",
     maker: "Microsoft",
-    logo: { mono: ["VS", "#0078d4"] },
+    logo: { si: "vscode" },
     colors: ["#56b8ff", "#0065b3", "#061b36"],
     ui: UI.vscode,
     title: "OpenPolsia for VS Code: MCP server setup",
@@ -635,7 +662,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>In Copilot Chat, use the agent.</li>
       </ol>`,
     more: `<p>The same file is Copilot CLI's: set it up once for both (<a href="/copilot">Copilot guide</a>).</p>
-      <p class="note">VS Code's docs call the older <code>.vscode/mcp.json</code> (a <code>"servers"</code> key) deprecated, to be removed by February 2027: use the file above.</p>`,
+      <p class="note"><strong>Add to VS Code</strong> saves it in your VS Code profile. VS Code's docs want new setups in the file above, not in a profile or <code>.vscode/mcp.json</code>: the lasting way is step 2.</p>`,
     works: [
       ["Tools", "Every tool, in Copilot Chat's agent", "yes"],
       ["Views (MCP Apps)", "Experimental, on by default (chat.mcp.apps.enabled), shown in the chat. Turned off, the overview and approvals come as text", "part"]
@@ -651,13 +678,14 @@ export const CLIENTS: ClientGuide[] = [
       ["Which Copilot mode?", "The agent in Copilot Chat. It calls OpenPolsia's tools when your ask needs them."],
       ["Do the views work?", "Yes, as an experiment: <code>chat.mcp.apps.enabled</code> is on by default and views show in the chat. Turned off, the same answers come as text."],
       ["One project or all?", "<code>~/.copilot/mcp-config.json</code> for every workspace; <code>.mcp.json</code> at a workspace's root for that one."],
-      ["I have .vscode/mcp.json already", "VS Code's docs call it deprecated, to be removed by February 2027. Move the entry to <code>~/.copilot/mcp-config.json</code> under <code>\"mcpServers\"</code>."]
+      ["I have .vscode/mcp.json already", "VS Code's docs no longer use it for new setups. Move the entry to <code>~/.copilot/mcp-config.json</code> under <code>\"mcpServers\"</code>."]
     ]
   },
   // ---------------------------------------------------------- Claude Cowork
   {
     path: "/claude-cowork",
     ref: "claude-cowork",
+    phone: true,
     name: "Claude Cowork",
     maker: "Anthropic",
     logo: { si: "claude" },
@@ -667,7 +695,7 @@ export const CLIENTS: ClientGuide[] = [
     description: "Use OpenPolsia in Claude Cowork: the custom connector you add at claude.ai loads in Cowork at the start of each session. Website, email, Stripe, social.",
     h1: "Let Claude Cowork work on your company",
     bullets: ["The claude.ai connector, loaded in every Cowork session", "Website, email, domain, Stripe and social posts", "Interactive views for the overview and approvals"],
-    add: { label: "Add to Claude", href: `https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=${encUrl("claude-cowork")}` },
+    add: { label: "Add to Claude", href: esc(claudeAddUrl("claude-cowork")) },
     hint: "Cowork is on Claude's paid plans. The link fills in the connector form; you confirm it.",
     hero: { ask: "Go through this week: answer customer email, then draft a post about the new menu.", slug: "corner-bakery", domain: "cornerbakery.nl" },
     line: "The same custom connector as claude.ai, synced into each Cowork session.",
@@ -710,6 +738,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/copilot",
     ref: "copilot",
+    phone: false,
     name: "GitHub Copilot",
     maker: "GitHub",
     logo: { si: "githubcopilot" },
@@ -718,7 +747,7 @@ export const CLIENTS: ClientGuide[] = [
     title: "OpenPolsia for GitHub Copilot: CLI and VS Code agent",
     description: "Add OpenPolsia to GitHub Copilot: Copilot CLI and the VS Code agent share ~/.copilot/mcp-config.json. Hosting, domain, email and Stripe.",
     h1: "Ship from GitHub Copilot to a live company",
-    bullets: ["Copilot CLI: one command", "VS Code's agent reads the same config file", "Hosting, domain, email and Stripe"],
+    bullets: ["Copilot CLI: one command", "VS Code's agent and the Copilot app read the same setup", "Hosting, domain, email and Stripe"],
     hint: "Free to start. Copilot Business and Enterprise: an admin enables MCP servers first.",
     hero: { ask: "Deploy this repo as my company's website and test it.", slug: "shiplog", domain: "shiplog.dev" },
     line: "Copilot CLI and VS Code's agent, from ~/.copilot/mcp-config.json. Not the cloud agent.",
@@ -732,7 +761,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>A browser opens to sign in. ${signIn}</li>
         <li>Later, if it shows <strong>needs-auth</strong>: <code>/mcp auth OpenPolsia</code>.</li>
       </ol>`,
-    more: `<p>The file itself (VS Code's Copilot agent reads it too):</p>
+    more: `<p>The file itself (VS Code's Copilot agent and the GitHub Copilot desktop app use it too):</p>
       ${copyBox("~/.copilot/mcp-config.json", "{\n  \"mcpServers\": {\n    \"OpenPolsia\": {\n      \"type\": \"http\",\n      \"url\": \"" + urlFor("copilot") + "\",\n      \"tools\": [\"*\"]\n    }\n  }\n}")}
       <p class="note">Copilot Business and Enterprise: an admin turns on <strong>MCP servers in Copilot</strong> (Settings → Copilot → Policies). Copilot's cloud agent on github.com can't use OpenPolsia: it doesn't sign in to remote servers with OAuth.</p>`,
     works: [
@@ -758,6 +787,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/windsurf",
     ref: "windsurf",
+    phone: false,
     name: "Windsurf",
     maker: "Cognition",
     logo: { si: "windsurf", hex: "#0B100F" },
@@ -778,10 +808,10 @@ export const CLIENTS: ClientGuide[] = [
     steps: `<ol>
         <li>Add the entry from step 1 to <code>~/.config/devin/mcp_config.json</code>, or <code>.devin/mcp_config.json</code> for one project.</li>
         <li>Start a chat with <strong>Devin Local</strong>. You're asked to sign in when the server is first used. ${signIn}</li>
-        <li>Shows <strong>Needs authentication</strong> later? Click <strong>Authenticate</strong> under Customize → MCPs.</li>
+        <li>Shows <strong>Needs authentication</strong> later? Click <strong>Authenticate</strong> (or <strong>Re-authenticate</strong>) under Customize → MCPs.</li>
       </ol>`,
-    more: `<p>With the Devin CLI:</p>
-      ${copyBox("Terminal", "devin mcp add OpenPolsia \"" + urlFor("windsurf") + "\"\ndevin mcp login OpenPolsia")}
+    more: `<p>With the Devin CLI (<code>-s user</code>: for every folder, not only this one):</p>
+      ${copyBox("Terminal", "devin mcp add -s user OpenPolsia \"" + urlFor("windsurf") + "\"\ndevin mcp login OpenPolsia")}
       <p class="note">Windsurf was renamed Devin Desktop on 2 June 2026; Cascade is its legacy agent. Teams and Enterprise: an admin turns on <strong>Allow MCP</strong> (Team settings → MCP &amp; ACP); an allowlist blocks servers not on it.</p>`,
     works: [
       ["Tools", "Every tool, in Devin Local", "yes"],
@@ -807,6 +837,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/cline",
     ref: "cline",
+    phone: false,
     name: "Cline",
     maker: "Cline Bot Inc.",
     logo: { si: "cline" },
@@ -830,7 +861,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>Sign in when asked. ${signIn}</li>
       </ol>`,
     more: `<p>The Cline CLI:</p>
-      ${copyBox("Terminal", "cline mcp add OpenPolsia " + urlFor("cline") + " --transport http")}
+      ${copyBox("Terminal", "cline mcp add OpenPolsia " + urlFor("cline") + " --transport http --yes")}
       <p>Then <code>cline mcp</code> → <strong>Authorize OAuth</strong>. Or edit <code>cline_mcp_settings.json</code> (Configure tab → Configure MCP Servers):</p>
       ${copyBox("cline_mcp_settings.json", "{\n  \"mcpServers\": {\n    \"OpenPolsia\": {\n      \"type\": \"streamableHttp\",\n      \"url\": \"" + urlFor("cline") + "\"\n    }\n  }\n}")}
       <p class="note">Leave out <code>"type"</code> and Cline uses the old SSE transport: keep <code>streamableHttp</code>.</p>`,
@@ -857,6 +888,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/zed",
     ref: "zed",
+    phone: false,
     name: "Zed",
     maker: "Zed Industries",
     logo: { si: "zedindustries", hex: "#1348DC" },
@@ -903,9 +935,10 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/goose",
     ref: "goose",
+    phone: false,
     name: "goose",
     maker: "Agentic AI Foundation",
-    logo: { mono: ["g", "#1c1c1a"] },
+    logo: { si: "goose" },
     colors: ["#f5c97f", "#8a5a1f", "#221508"],
     ui: UI.goose,
     title: "OpenPolsia for goose: add the company extension",
@@ -925,6 +958,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>goose Desktop: <strong>Add to goose</strong> above, or sidebar → <strong>Extensions → Add custom extension</strong>.</li>
         <li>goose CLI: <code>goose configure</code> → <strong>Add Extension</strong> → <strong>Remote Extension (Streamable HTTP)</strong>, and paste the URL.</li>
         <li>goose gets its client ID on its own (no keys); sign in when the browser opens. ${signIn}</li>
+        <li>Start a new chat: the one that is open doesn't have it yet.</li>
       </ol>`,
     more: `<p>Or in <code>~/.config/goose/config.yaml</code>:</p>
       ${copyBox("config.yaml", "extensions:\n  openpolsia:\n    name: OpenPolsia\n    type: streamable_http\n    uri: " + urlFor("goose") + "\n    enabled: true\n    timeout: 300")}
@@ -951,6 +985,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/lm-studio",
     ref: "lm-studio",
+    phone: false,
     name: "LM Studio",
     maker: "Element Labs",
     logo: { si: "lmstudio" },
@@ -959,18 +994,19 @@ export const CLIENTS: ClientGuide[] = [
     title: "OpenPolsia for LM Studio: remote MCP with a local model",
     description: "Add OpenPolsia to LM Studio's mcp.json: a local model starts and runs your company, with hosting, domain, email and Stripe. OAuth in the browser.",
     h1: "Run a company with a local model in LM Studio",
-    bullets: ["One entry in mcp.json", "Sign in through the browser, no keys", "Hosting, domain, email and Stripe"],
+    bullets: ["One click, or one entry in mcp.json", "Sign in through the browser, no keys", "Hosting, domain, email and Stripe"],
+    add: { label: "Add to LM Studio", href: `https://lmstudio.ai/install-mcp?name=OpenPolsia&amp;config=${configFor("lm-studio")}` },
     hint: "Free to start. Remote servers need LM Studio 0.3.17 or later.",
     hero: { ask: "Start a company for my idea: an offline-first recipe app. Put a landing page live.", slug: "panfry", domain: "panfry.app" },
-    line: "One entry in mcp.json (Program tab); a local model drives it.",
-    connects: "mcp.json (Program → Install)",
+    line: "One click, or one entry in mcp.json (Program tab); a local model drives it.",
+    connects: "One click, or mcp.json",
     auth: "OAuth (browser)",
     apps: "no",
-    connect: { text: "<strong>Program</strong> tab (right sidebar) → <strong>Install → Edit mcp.json</strong>, add this, save.", label: "mcp.json", box: `{\n  "mcpServers": {\n    "OpenPolsia": {\n      "url": "${urlFor("lm-studio")}"\n    }\n  }\n}` },
+    connect: { text: "Click <strong>Add to LM Studio</strong>. Or: <strong>Program</strong> tab (right sidebar) → <strong>Install → Edit mcp.json</strong>, add this, save.", label: "mcp.json", box: `{\n  "mcpServers": {\n    "OpenPolsia": {\n      "url": "${urlFor("lm-studio")}"\n    }\n  }\n}` },
     ask: { prompt: "Start a company for my idea: an offline-first recipe app. Put a landing page live.", reply: "Created <b>Panfry</b> and a landing page on a preview. Want me to put it live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
-        <li>Open the <strong>Program</strong> tab in the right sidebar, then <strong>Install → Edit mcp.json</strong>.</li>
-        <li>Add the entry from step 1 and save.</li>
+        <li>Click <strong>Add to LM Studio</strong>: its page opens the app.</li>
+        <li>Or by hand: the <strong>Program</strong> tab in the right sidebar, <strong>Install → Edit mcp.json</strong>, add the entry from step 1 and save. Servers in it already? Add only what is inside <code>"mcpServers": { }</code>.</li>
         <li>A browser window opens to sign in. ${signIn}</li>
       </ol>`,
     more: `<p>Pick a model that is good at tool calls: OpenPolsia's tools do the work, the model decides which to call.</p>
@@ -997,6 +1033,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/raycast",
     ref: "raycast",
+    phone: "iphone",
     name: "Raycast",
     maker: "Raycast",
     logo: { si: "raycast" },
@@ -1012,12 +1049,12 @@ export const CLIENTS: ClientGuide[] = [
     connects: "Install MCP Server command",
     auth: "OAuth (Dynamic)",
     apps: "no",
-    connect: { text: "Open <strong>Install MCP Server</strong>. Transport <strong>HTTP</strong>, this URL, OAuth Type <strong>Dynamic</strong>, then <strong>Install MCP Server</strong> (⌘↵).", label: "Server URL", box: urlFor("raycast") },
+    connect: { text: "Open <strong>Install MCP Server</strong>. Transport <strong>HTTP</strong>, this URL, OAuth Type <strong>Dynamic</strong>, then <strong>Install MCP Server</strong> (⌘↵, on Windows Ctrl+Enter).", phone: "In the Raycast app: your avatar → <strong>AI → MCP Servers → +</strong>. Name it, paste this URL, OAuth Type <strong>Dynamic</strong>, <strong>Save</strong>, and sign in. MCP takes Raycast Pro.", label: "Server URL", box: urlFor("raycast") },
     ask: { prompt: "What's waiting for me today? Answer the customer emails.", reply: "2 emails need a reply and 1 post waits for approval. I drafted both replies; they're in your approvals.", tools: ["pendingApprovals", "listMail", "draftReply"] },
     steps: `<ol>
         <li>Search Raycast for <strong>Install MCP Server</strong> (or <strong>Manage MCP Servers → Install New Server</strong>).</li>
         <li>Name: OpenPolsia. Transport: <strong>HTTP</strong>. URL: the one in step 1. OAuth Type: <strong>Dynamic</strong>.</li>
-        <li><strong>Install MCP Server</strong> (⌘↵), then <strong>Sign In</strong> when Raycast asks. ${signIn}</li>
+        <li><strong>Install MCP Server</strong> (⌘↵, on Windows Ctrl+Enter), then <strong>Sign In</strong> when Raycast asks. ${signIn}</li>
       </ol>`,
     more: `<p><strong>On iPhone</strong>: Account avatar → <strong>AI → MCP Servers → +</strong>. Name, URL, OAuth Type, <strong>Save</strong>.</p>
       <p class="note">Raycast asks you to sign in before any of the tools show. Sign out with the <strong>Logout Server</strong> action. Enterprise organizations can limit members to the servers they push.</p>`,
@@ -1044,6 +1081,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/perplexity",
     ref: "perplexity",
+    phone: false,
     name: "Perplexity",
     maker: "Perplexity AI",
     logo: { si: "perplexity" },
@@ -1055,16 +1093,16 @@ export const CLIENTS: ClientGuide[] = [
     bullets: ["A custom remote connector, signed in with OAuth", "Research, then launch from the same chat", "Website, email, domain and Stripe"],
     hint: "Free to start. Custom connectors are on Perplexity's Pro, Max and Enterprise plans.",
     hero: { ask: "Research meal-prep services in Berlin, then put a landing page live for mine.", slug: "prepbox", domain: "prepbox.de" },
-    line: "Plugins → Add custom → Add MCP connector: Remote, OAuth, Streamable HTTP.",
+    line: "Plugins → Add custom → Add MCP connector: Remote.",
     connects: "Plugins → Add custom",
     auth: "OAuth sign-in",
     apps: "no",
-    connect: { text: "<strong>Plugins → Add custom → Add MCP connector</strong>, Remote. Under Advanced: <strong>OAuth</strong>, <strong>Streamable HTTP</strong>.", label: "MCP server URL", box: urlFor("perplexity") },
+    connect: { text: 'On <a href="https://www.perplexity.ai/computer/plugins" target="_blank" rel="noopener">perplexity.ai/computer/plugins</a>: <strong>Add custom → Add MCP connector</strong>, <strong>Remote</strong>.', label: "MCP server URL", box: urlFor("perplexity") },
     ask: { prompt: "Research meal-prep services in Berlin, then put a landing page live for mine.", reply: "Summed up the competitors and their prices. Your page leads with what sets you apart. Preview is up; put it live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
-        <li>Open <strong>Plugins</strong> in the sidebar, then <strong>Add custom → Add MCP connector</strong>. Choose <strong>Remote</strong>.</li>
-        <li>Name: OpenPolsia. MCP server URL: the one in step 1. Under <strong>Advanced</strong>: Authentication <strong>OAuth</strong>, Transport <strong>Streamable HTTP</strong>.</li>
-        <li>Tick the risk notice and <strong>Add</strong>. Select the connector card to sign in. ${signIn}</li>
+        <li>Open <a href="https://www.perplexity.ai/computer/plugins" target="_blank" rel="noopener">perplexity.ai/computer/plugins</a>, then <strong>Add custom → Add MCP connector</strong>. Choose <strong>Remote</strong>.</li>
+        <li>Name: OpenPolsia. MCP server URL: the one in step 1.</li>
+        <li>Tick the notice, <strong>Add as plugin</strong>, then <strong>Connect</strong>. ${signIn}</li>
         <li>In a chat: <strong>+ → Use a plugin</strong>, or @-mention it.</li>
       </ol>`,
     more: `<p>No client ID or secret: Perplexity registers itself. Connected once, it's connected for your account everywhere, also in Computer (type <strong>/</strong> and pick it).</p>
@@ -1091,6 +1129,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/le-chat",
     ref: "le-chat",
+    phone: false,
     name: "Le Chat",
     maker: "Mistral AI",
     logo: { si: "mistralai" },
@@ -1099,7 +1138,7 @@ export const CLIENTS: ClientGuide[] = [
     title: "OpenPolsia for Le Chat (Mistral Vibe): custom MCP connector",
     description: "Add OpenPolsia to Le Chat, now Mistral Vibe, as a custom MCP connector with OAuth 2.1: your website, email, domain and Stripe, run from Mistral's assistant.",
     h1: "Run your company from Le Chat",
-    bullets: ["Le Chat is now Mistral Vibe: one custom connector", "In Vibe Work on the web, or the Vibe CLI", "Website, email, domain and Stripe"],
+    bullets: ["Le Chat is now Mistral Vibe: one custom connector", "Add it on the web, or in the Vibe CLI", "Website, email, domain and Stripe"],
     hint: "Free to start. On Free, Pro and Student plans you are your own admin.",
     hero: { ask: "Start a company for my idea: French lessons over video. Put a landing page live.", slug: "parlons", domain: "parlons.fr" },
     line: "Now Mistral Vibe: Connectors → Add Connector → Custom MCP Connector.",
@@ -1112,11 +1151,10 @@ export const CLIENTS: ClientGuide[] = [
         <li>Open the <strong>Connectors</strong> page and click <strong>+ Add Connector</strong>.</li>
         <li>Tab <strong>Custom MCP Connector</strong>. Connector name: <code>OpenPolsia</code> (no spaces). Server URL: the one in step 1.</li>
         <li><strong>Connect</strong>, then sign in. ${signIn}</li>
-        <li>In a task: <strong>+</strong> or <strong>/</strong> → <strong>Tools</strong>, and turn OpenPolsia on.</li>
       </ol>`,
     more: `<p><strong>Vibe Code CLI</strong>: the browser opens to sign in; later <code>/mcp login OpenPolsia</code>.</p>
       ${copyBox("Terminal", "vibe mcp add OpenPolsia --url \"" + urlFor("le-chat") + "\"")}
-      <p class="note">Le Chat became Mistral Vibe (Vibe Work, still at chat.mistral.ai). Adding a connector takes an administrator; on Free, Pro and Student plans that's the account owner.</p>`,
+      <p class="note">Le Chat became Mistral Vibe (Vibe Work, still at chat.mistral.ai, also in the phone apps; Mistral doesn't say whether a custom connector works there). Adding a connector takes an administrator; on Free, Pro and Student plans that's the account owner.</p>`,
     works: [
       ["Tools", "Every tool, in Vibe Work and the Vibe CLI", "yes"],
       ["Sign-in", "OAuth 2.1 with dynamic client registration, detected on its own", "yes"],
@@ -1140,6 +1178,7 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/kimi",
     ref: "kimi",
+    phone: false,
     name: "Kimi Code",
     maker: "Moonshot AI",
     logo: { si: "kimi", hex: "#1f4fd8" },
@@ -1187,16 +1226,17 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/pally",
     ref: "pally",
+    phone: true,
     name: "Pally",
     maker: "Pally",
-    logo: { mono: ["Pa", "#2f6df6"] },
+    logo: { si: "pally" },
     colors: ["#bcd2ff", "#2f6df6", "#0a1f52"],
     ui: UI.pally,
     title: "OpenPolsia for Pally: run your company by text",
     description: "Text Pally one line to connect OpenPolsia, then run your company from iMessage, WhatsApp or Telegram: website, email, payments and your own domain.",
     h1: "Run your company by text, with Pally",
     bullets: ["Text one line to connect", "iMessage, WhatsApp and Telegram", "Website, email, domain and Stripe"],
-    hint: "Free to start. Pally asks before it sends, books or buys anything.",
+    hint: "Free to start, and so is Pally.",
     hero: { ask: "Start a company for my idea: sourdough bread delivery. Put a landing page live.", slug: "crumb", domain: "crumb.bakery" },
     line: "Text Pally the address; tap the sign-in link it sends.",
     connects: "A text to Pally with the address",
@@ -1205,8 +1245,8 @@ export const CLIENTS: ClientGuide[] = [
     connect: { text: "Text this to Pally:", label: "Message", box: `Connect the MCP server ${urlFor("pally")}` },
     ask: { prompt: "Start a company for my idea: sourdough bread delivery. Put a landing page live.", reply: "Done: Crumb has a landing page with an order form. Here's the preview. Put it live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
-        <li>Open your chat with Pally.</li>
-        <li>Send the message from step 1.</li>
+        <li>Open your chat with Pally. New to it? Start at <a href="https://pally.com" target="_blank" rel="noopener">pally.com</a>.</li>
+        <li>Send the message from step 1, and say yes to its warning.</li>
         <li>Tap the sign-in link Pally sends. ${signIn}</li>
         <li>Text what you want, for example: <em>${FIRST_PROMPT}</em></li>
       </ol>`,
@@ -1226,46 +1266,43 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Text it like you'd text a friend who runs your company.",
     faq: [
       ["Do I need a computer?", "No. Connect, sign in and run it all from your phone."],
-      ["Does it cost anything?", "OpenPolsia is free to start. Pally has its own plans."],
+      ["Does it cost anything?", "No: OpenPolsia is free to start, and Pally says it is free too, without a card. When it is full, new people wait on a list."],
       ["How do I disconnect?", "Ask Pally to disconnect OpenPolsia, or revoke the connection on your OpenPolsia account page."]
     ]
   },
-  // -------------------------------------- Instinct (texting, checked 7 Dec 2026)
-  // Read AI's guide (read.ai/resources/read-ai-to-instinct, seen 7 Dec 2026):
-  // "In Instinct, open your connected apps and add a new connection or MCP
-  // server", enter the URL, sign in. Instinct's own docs say nothing public;
-  // not yet tried with OpenPolsia. Invite-only.
+  // -------------------------------------- Instinct (texting, checked 13 Dec 2026)
+  // Instinct documents no way to add an MCP server of your own, and other
+  // makers report that there is none; Read AI's guide
+  // (read.ai/resources/read-ai-to-instinct) has one under Connected apps.
+  // Not tried. Invite-only. So the page says just that, and the start flow
+  // leaves it out (unproven).
   {
     path: "/instinct",
     ref: "instinct",
+    phone: false,
+    unproven: true,
     name: "Instinct",
     maker: "Instinct",
     logo: { mono: ["In", "#d4572a"] },
     colors: ["#f6c3a8", "#d4572a", "#3d1407"],
     ui: UI.instinct,
-    title: "OpenPolsia for Instinct: run your company from your assistant",
-    description: "Add OpenPolsia to Instinct under Connected apps, then run your company by text or call: website, email, payments and your own domain.",
-    h1: "Run your company with Instinct",
-    bullets: ["Add it once under Connected apps", "By text, iMessage, WhatsApp or a call", "Website, email, domain and Stripe"],
-    hint: "Free to start. Instinct is invite-only.",
+    title: "OpenPolsia for Instinct: what we know so far",
+    description: "Can Instinct run your company with OpenPolsia? Instinct doesn't document adding an MCP server of your own yet. What we know, and what to use until then.",
+    h1: "Can you use Instinct with OpenPolsia?",
+    bullets: ["Instinct documents no way to add it yet", "Poke and Pally do the same by text, today", "Website, email, domain and Stripe"],
+    hint: "Free to start. Instinct is invite-only, and we haven't tried this ourselves.",
     hero: { ask: "Start a company for my idea: weekend surf lessons. Put a landing page live.", slug: "swellday", domain: "swellday.com" },
-    line: "Connected apps → add an MCP server, paste the URL, sign in.",
-    connects: "Connected apps → MCP server",
-    auth: "OAuth sign-in",
+    line: "Not documented by Instinct yet.",
+    connects: "Not documented yet",
+    auth: "Not known",
     apps: "no",
-    connect: { text: "In Instinct, open <strong>Connected apps</strong> and add a new connection or <strong>MCP server</strong>. Paste this URL:", label: "Server URL", box: urlFor("instinct") },
+    connect: { text: "Does your Instinct account let you add an MCP server? Then this is the URL.", label: "Server URL", box: urlFor("instinct") },
     ask: { prompt: "Start a company for my idea: weekend surf lessons. Put a landing page live.", reply: "Swellday is set up with a booking form; the preview passed its tests. Put it live?", tools: ["createCompany", "deployApp", "testApp"] },
-    steps: `<ol>
-        <li>In Instinct, open <strong>Connected apps</strong>.</li>
-        <li>Add a new connection or MCP server and paste the URL from step 1.</li>
-        <li>Complete the sign-in. ${signIn}</li>
-        <li>Text Instinct what you want, for example: <em>${FIRST_PROMPT}</em></li>
-      </ol>`,
-    more: `<p class="note">These steps follow <a href="https://www.read.ai/resources/read-ai-to-instinct">Read AI's guide for Instinct</a>; Instinct's own help isn't public. Other ways on your phone: <a href="/phone">your phone</a>.</p>`,
+    steps: `<p>We can't say yes yet. Instinct has no public steps for adding an MCP server of your own. One other company's guide puts it under <strong>Connected apps</strong>; others report that the option isn't there.</p>
+      <p>To run your company by text today:</p>`,
+    more: `<p class="note">The guide: <a href="https://www.read.ai/resources/read-ai-to-instinct">Read AI's, for Instinct</a>. Does it work for you? <a href="mailto:support@firmkit.ai">Tell us</a>. Other ways on your phone: <a href="/phone">your phone</a>.</p>`,
     works: [
-      ["Tools", "Every tool, by text", "yes"],
-      ["Views (MCP Apps)", "Not in a text thread: the overview and approvals come as text and links", "no"],
-      ["Skills", "As the readSkill tool", "yes"]
+      ["Adding it", "Not documented by Instinct, not tried by us", "no"]
     ],
     uses: [
       { id: "landing", prompt: "Start a company for my idea: weekend surf lessons. Put a landing page live." },
@@ -1273,11 +1310,11 @@ export const CLIENTS: ClientGuide[] = [
       { id: "checkout", prompt: "Take €45 per lesson when they book." },
       { id: "inbox", prompt: "Any questions from customers? Draft the replies." }
     ],
-    usesSub: "Ask it like you ask Instinct anything else.",
+    usesSub: "Once it can be added. Until then, ask Poke or Pally.",
     faq: [
-      ["Do I need a computer?", "No. Add it under Connected apps and run it all from your phone."],
-      ["Does it cost anything?", "OpenPolsia is free to start. Instinct is invite-only for now."],
-      ["How do I disconnect?", "Remove it under Connected apps in Instinct, or revoke the connection on your OpenPolsia account."]
+      ["Did you try it?", "No. Instinct is invite-only."],
+      ["What can I text instead?", '<a href="/poke">Poke</a> and <a href="/pally">Pally</a>: both take OpenPolsia, on your phone.'],
+      ["How do I disconnect?", "Revoke the connection on your OpenPolsia account page."]
     ]
   },
   // -------------------------------------------- Poke (texting, checked 7 Dec 2026)
@@ -1287,30 +1324,32 @@ export const CLIENTS: ClientGuide[] = [
   {
     path: "/poke",
     ref: "poke",
+    phone: true,
     name: "Poke",
     maker: "The Interaction Company",
-    logo: { mono: ["Po", "#1b1b1d"] },
+    logo: { si: "poke" },
     colors: ["#9be7b0", "#1f8f45", "#06240f"],
     ui: UI.poke,
     title: "OpenPolsia for Poke: run your company by text",
-    description: "Add OpenPolsia to Poke in one tap, then run your company by iMessage, SMS or Telegram: website, email, payments and your own domain.",
+    description: "Add OpenPolsia to Poke in one tap, then run your company by iMessage, WhatsApp or Telegram: website, email, payments and your own domain.",
     h1: "Run your company by text, with Poke",
-    bullets: ["One tap: Add to Poke", "iMessage, SMS and Telegram", "Website, email, domain and Stripe"],
+    bullets: ["One tap: Add to Poke", "iMessage, WhatsApp and Telegram", "Website, email, domain and Stripe"],
     add: { label: "Add to Poke", href: `https://poke.com/integrations/new?name=OpenPolsia&amp;url=${encUrl("poke")}` },
-    hint: "Free to start. The link fills in Poke's form; you tap Create there.",
+    hint: "Free to start. The link fills in Poke's form; you need a Poke account first.",
     hero: { ask: "Start a company for my idea: plant care visits. Put a landing page live.", slug: "leafy", domain: "leafy.house" },
     line: "Add to Poke (a prefilled form), or the Start a Business recipe.",
-    connects: "poke.com/integrations/new",
+    connects: "One link: Add to Poke",
     auth: "OAuth sign-in",
     apps: "no",
     connect: { text: "Tap <strong>Add to Poke</strong> above, or paste the URL at <strong>poke.com/integrations/new</strong>.", label: "Server URL", box: urlFor("poke") },
     ask: { prompt: "Start a company for my idea: plant care visits. Put a landing page live.", reply: "Leafy is set up with a booking form. Preview tested; say yes and it goes live.", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
+        <li>New to Poke? Make an account first: <a href="https://poke.com/get-started" target="_blank" rel="noopener">poke.com/get-started</a>.</li>
         <li>Tap <strong>Add to Poke</strong> (or fill in the URL at poke.com/integrations/new).</li>
         <li>Tap <strong>Create Integration</strong>. ${signIn}</li>
         <li>Text Poke what you want, for example: <em>${FIRST_PROMPT}</em></li>
       </ol>`,
-    more: `<p><strong>The recipe</strong>: <a href="https://poke.com/r/JrxyMR-AX-t">Start a Business</a> adds OpenPolsia and walks you through your first company.</p>
+    more: `<p><strong>The recipe</strong>: <a href="https://poke.com/r/JrxyMR-AX-t">Start a Business</a> adds OpenPolsia and walks you through your first company. Poke first warns that it hasn't verified the recipe.</p>
       <p><strong>From a terminal</strong>:</p>
       ${copyBox("Terminal", "npx poke@latest mcp add " + urlFor("poke") + " -n OpenPolsia")}
       <p class="note">Other ways to use it on your phone: <a href="/phone">your phone</a>.</p>`,
@@ -1328,7 +1367,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Text it; it texts back when something needs you.",
     faq: [
       ["Do I need a computer?", "No. Add it, sign in and run it all from your phone."],
-      ["What does it cost?", "OpenPolsia is free to start. Poke has its own plans."],
+      ["What does it cost?", "OpenPolsia is free to start. Poke has a free plan, without a card."],
       ["What is the recipe?", "A ready-made setup in Poke: it adds OpenPolsia and starts with your idea."]
     ]
   }

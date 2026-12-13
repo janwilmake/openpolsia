@@ -4,14 +4,13 @@
 // one small script copies, notes the install click and waits for the
 // connection. Every text is in strings/; brand names come from the brand
 // (no brandText here: a page can show the visitor's own line).
-import { brandText, type Brand } from "../brand";
+import { brandText, inConfig, type Brand } from "../brand";
 import { ONBOARDING_TEXT_MAX } from "../onboarding";
 import { GOOGLE_G, MICROSOFT_LOGO } from "../../mcp/pages/mcp-consent";
 import { DEFAULT_LANG, LANG_MENU_CSS, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
-import { ADD_TO_CLAUDE_URL } from "./account-pages";
 import { PLAN_STEPS, type StartOffer, type StartPlan } from "../start-hooks";
 import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
-import { LOGOS_CSS, MARK, esc, icon, logo } from "./site-kit";
+import { IN_BROWSER, LOGOS_CSS, MARK, claudeAddUrl, esc, icon, logo } from "./site-kit";
 
 export interface StartView {
   brand: Brand;
@@ -19,6 +18,11 @@ export interface StartView {
   /** The page's inline script runs with it (CSP) */
   nonce: string;
   phone: boolean;
+  android?: boolean;
+  /** In the US (Gemini takes a server of your own only there) */
+  us?: boolean;
+  /** Opened inside X, Instagram, Facebook or LinkedIn */
+  inApp?: boolean;
   /** This page's address: the language menu's links */
   path: string;
   /** HTML under the button that gives the answer ("" without a draft site) */
@@ -46,14 +50,16 @@ export interface StartCompany {
   by?: string | null;
 }
 
-/** The big ones, in this order; the rest is under Other */
-const BIG = ["claude", "chatgpt", "claude-code", "cursor"] as const;
-/** Set up on a computer: an editor, a terminal, a desktop app, or a website that doesn't offer it on phones */
-const COMPUTER = new Set(["chatgpt", "claude-code", "cursor", "codex", "gemini", "vscode", "claude-cowork", "copilot", "windsurf", "cline", "zed", "goose", "lm-studio", "raycast", "kimi", "dots"]);
+/** First, on every device: a good phone app (or a text thread) that takes a
+ *  server of your own. Gemini's does only in the US. The rest is under Other. */
+const big = (v: StartView): string[] => ["claude", ...(v.us ? ["gemini-app"] : []), "grok", "poke", "pally"];
+/** Can this visitor add it here? */
+const worksHere = (v: StartView, c: ClientGuide): boolean => !v.phone || c.phone === true || (c.phone === "iphone" && !v.android);
 
 /** The connector's address; ref=start: this flow (mcp_grant.ref) */
 export const startMcpUrl = (brand: Brand) => `https://${brand.siteDomain}/mcp?ref=start`;
-export const startClaudeUrl = (brand: Brand) => `${brandText(ADD_TO_CLAUDE_URL, brand)}${encodeURIComponent("?ref=start")}`;
+/** Without the ending for iPhones on an Android phone (an iPad says it is a Mac) */
+export const startClaudeUrl = (brand: Brand, android = false) => brandText(claudeAddUrl("start"), brand).replace(android ? IN_BROWSER : "", "");
 export const startCursorUrl = (brand: Brand) =>
   `cursor://anysphere.cursor-deeplink/mcp/install?name=${encodeURIComponent(brand.name)}&config=${encodeURIComponent(btoa(JSON.stringify({ url: startMcpUrl(brand) })))}`;
 
@@ -73,7 +79,9 @@ h1{font:700 clamp(32px,6vw,46px)/1.12 var(--serif);letter-spacing:-1px;margin-bo
 .trees{display:block;width:100%;height:clamp(56px,11vh,110px);color:var(--forest);opacity:.16;flex:none}
 .opts{display:grid;gap:12px;list-style:none;padding:0}
 .opt{display:flex;align-items:center;gap:14px;width:100%;min-height:72px;padding:14px 20px;border:1px solid var(--rule);border-radius:16px;background:var(--card);color:inherit;font:600 19px/1.25 var(--sans);text-align:left;text-decoration:none;cursor:pointer;transition:border-color .15s,background-color .15s}
-.opt:hover{border-color:var(--forest);background:var(--leaf)}
+.opt:disabled{background:none;color:var(--muted);opacity:1;cursor:default}
+.opt:disabled .tile{filter:grayscale(1);opacity:.55;box-shadow:none}
+.opt:not(:disabled):hover{border-color:var(--forest);background:var(--leaf)}
 .opt>.ico{width:20px;height:20px;margin-left:auto;flex:none;color:var(--muted)}
 .opt small{display:block;font-size:14px;font-weight:400;color:var(--muted);margin-top:2px}
 .opt .tile{width:42px;height:42px;border-radius:11px;flex:none}
@@ -82,6 +90,8 @@ h1{font:700 clamp(32px,6vw,46px)/1.12 var(--serif);letter-spacing:-1px;margin-bo
 .few .opt{min-height:58px;padding:8px 12px;font-size:15px;gap:10px}
 .few .opt .tile{width:34px;height:34px;border-radius:9px}
 .few .opt .tile .logo{width:18px;height:18px}
+.few .opt small{font-size:13px;margin:0}
+.few+.note{margin-top:16px}
 label{display:block;color:var(--muted);font-size:15px;margin-bottom:8px}
 .line{width:100%;height:56px;padding:0 18px;border:1px solid var(--rule);border-radius:14px;background:var(--card);color:inherit;font:18px var(--sans)}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:54px;padding:12px 28px;border:0;border-radius:999px;background:var(--ink);color:var(--paper);font:600 18px var(--sans);text-decoration:none;cursor:pointer}
@@ -114,6 +124,7 @@ li{margin-bottom:8px}
 .copy{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--rule);border-radius:12px;background:var(--card);padding:8px 8px 8px 14px;margin:8px 0 16px}
 .copy code{flex:1;min-width:0;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px 0}
 .copy.say code{font:17px/1.45 var(--sans)}
+.copy.one code{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .copy button{flex:none;min-height:36px;padding:0 14px;border:1px solid var(--rule);border-radius:999px;background:transparent;color:inherit;font:600 14px var(--sans);cursor:pointer}
 .copy button:hover{border-color:var(--muted)}
 .as-link{border:0;background:none;padding:0;font:inherit;color:var(--forest);text-decoration:underline;cursor:pointer}
@@ -270,21 +281,23 @@ const joined = (v: StartView, s: Strings) => (v.joined ? `<p class="in">${icon("
 /** /start/ai: which AI. more: the ones under Other */
 export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }): string {
   const s = stringsOf(v.lang);
-  const hints: Record<(typeof BIG)[number], string> = { claude: s.ai.claude, chatgpt: s.ai.chatgpt, "claude-code": s.ai.claudeCode, cursor: s.ai.cursor };
-  const opt = (c: ClientGuide, hint = "") =>
-    `<li><button class="opt" name="ai" value="${c.ref}"><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}${hint ? `<small>${esc(hint)}</small>` : ""}</span>${o.more ? "" : icon("arrow")}</button></li>`;
+  const hints: Record<string, string> = { claude: s.ai.claude, "gemini-app": s.ai.gemini, grok: s.ai.grok, poke: s.ai.text, pally: s.ai.text };
+  const opt = (c: ClientGuide, hint = "", off = false) =>
+    `<li><button class="opt" name="ai" value="${c.ref}"${off ? " disabled" : ""}><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}${hint ? `<small>${esc(hint)}</small>` : ""}</span>${o.more ? "" : icon("arrow")}</button></li>`;
+  const first = big(v);
+  const rest = CLIENTS.filter((c) => !c.unproven && !first.includes(c.ref));
+  // On a phone: what works there, then the rest greyed out
+  const off = rest.filter((c) => !worksHere(v, c));
   const list = o.more
-    ? `<ul class="opts few">${CLIENTS.filter((c) => !(BIG as readonly string[]).includes(c.ref)).map((c) => opt(c)).join("")}</ul>`
-    : `<ul class="opts">${BIG.map((ref) => {
-        const c = CLIENTS.find((x) => x.ref === ref)!;
-        // On a phone: which ones need a computer (ChatGPT's plan first)
-        return opt(c, !v.phone || !COMPUTER.has(ref) ? hints[ref] : ref === "chatgpt" ? `${hints[ref]}. ${s.ai.computer}` : s.ai.computer);
-      }).join("")}<li><a class="opt" href="/start/ai?more=1">${esc(s.ai.other)}${icon("arrow")}</a></li></ul>`;
+    ? `<ul class="opts few">${rest.filter((c) => worksHere(v, c)).map((c) => opt(c, c.ref === "gemini-app" ? s.ai.us : "")).join("")}${off.map((c) => opt(c, s.ai.notOnPhone, true)).join("")}</ul>${
+        v.phone ? `<p class="note">${rich(s.ai.onComputer, { url: `${v.brand.siteDomain}/start` })}</p>` : ""
+      }`
+    : `<ul class="opts">${first.map((ref) => opt(CLIENTS.find((x) => x.ref === ref)!, hints[ref])).join("")}<li><a class="opt" href="/start/ai?more=1">${esc(s.ai.other)}${icon("arrow")}</a></li></ul>`;
   return shell(v, s.ai.title, `${o.draft ?? ""}${joined(v, s)}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
 }
 
-const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean } = {}) =>
-  `<div class="copy${o.say ? " say" : ""}"><code>${esc(text)}</code><button type="button" data-copy${o.install ? " data-install" : ""}>${esc(s.connect.copy)}</button></div>`;
+const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean; /** On one line, cut off: a long link */ one?: boolean } = {}) =>
+  `<div class="copy${o.say ? " say" : ""}${o.one ? " one" : ""}"><code>${esc(text)}</code><button type="button" data-copy${o.install ? " data-install" : ""}>${esc(s.connect.copy)}</button></div>`;
 
 /** The steps of one AI: as few as it needs */
 function steps(v: StartView, s: Strings, guide: ClientGuide): string {
@@ -293,25 +306,47 @@ function steps(v: StartView, s: Strings, guide: ClientGuide): string {
   const url = startMcpUrl(v.brand);
   const p = (text: string, cls = "") => `<p${cls ? ` class="${cls}"` : ""}>${rich(text, vars)}</p>`;
   const open = (href: string, label: string, tab = true) => `<p><a class="btn" href="${esc(href)}"${tab ? ' target="_blank" rel="noopener"' : ""} data-install>${esc(label)}</a></p>`;
-  if (v.phone && COMPUTER.has(guide.ref)) {
+  if (!worksHere(v, guide)) {
     return `${guide.ref === "chatgpt" ? p(c.chatgptNeeds) : ""}${p(c.computer)}${copyBox(s, `${v.brand.siteDomain}/start`)}
 <form method="post" action="/start/ai"><button class="btn plain" name="ai" value="claude">${esc(c.useClaude)}</button></form>`;
   }
   const address = `<p class="note">${esc(c.address)}</p>${copyBox(s, url)}`;
-  if (guide.ref === "claude") return `${open(startClaudeUrl(v.brand), c.claudeButton)}${p(c.claudeSteps)}${v.phone ? p(c.claudePhone, "note") : ""}${p(c.claudeNote, "note")}<details><summary>${esc(c.address)}</summary>${copyBox(s, url)}</details>`;
+  const list = (...items: string[]) => `<ol>${items.map((x) => `<li>${rich(x, vars)}</li>`).join("")}</ol>`;
+  const first = (href: string) => `<p class="note">${esc(fill(c.first, vars))} <a href="${href}" target="_blank" rel="noopener">${href.replace("https://", "")}</a></p>`;
+  // Copied before the app opens over this page
+  const copyThenOpen = (href: string) => `${p(c.copyFirst)}${copyBox(s, url)}${open(href, fill(s.done.open, vars))}`;
+  if (guide.ref === "claude" || guide.ref === "claude-cowork") {
+    const link = startClaudeUrl(v.brand, v.android);
+    const here = !v.phone ? "" : (v.android ? `${p(c.claudeLink, "note")}${copyBox(s, link, { one: true, install: true })}` : p(c.claudeAgain, "note")) + p(c.claudePhone, "note");
+    return `${open(link, fill(c.add, vars))}${p(c.claudeSteps)}${here}${p(c.claudeNote, "note")}<details><summary>${esc(c.address)}</summary>${copyBox(s, url)}</details>`;
+  }
+  if (guide.ref === "gemini-app") return `${p(c.geminiNeeds)}${copyThenOpen("https://gemini.google.com/customize/connectors")}${list(c.geminiAdd, c.geminiSave)}`;
+  if (guide.ref === "grok") return `${copyThenOpen("https://grok.com/connectors")}${list(v.phone ? c.grokApp : c.grokWeb, c.grokAdd)}${v.phone ? p(c.grokElse, "note") : ""}`;
+  if (guide.ref === "poke")
+    return `${open(`https://poke.com/integrations/new?name=${encodeURIComponent(v.brand.name)}&url=${encodeURIComponent(url)}`, fill(c.add, vars))}${p(c.pokeSteps)}${first("https://poke.com/get-started")}`;
+  if (guide.ref === "pally") return `${p(c.pallySay)}${copyBox(s, `Connect the MCP server ${url}`, { say: true, install: true })}${p(c.pallySteps)}${first("https://pally.com")}`;
   if (guide.ref === "chatgpt")
     return `${p(c.chatgptNeeds)}<form method="post" action="/start/ai"><p class="note">${esc(c.chatgptInstead)} <button class="as-link" name="ai" value="claude">${esc(c.useClaudeNow)}</button></p></form>
 ${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptStep1, vars)}</li><li>${rich(c.chatgptStep2, vars)}${copyBox(s, url)}</li><li>${rich(c.chatgptStep3, vars)}</li></ol>`;
   if (guide.ref === "claude-code")
     return `${p(c.terminal)}${copyBox(s, `claude mcp add --transport http --scope user ${v.brand.name} "${url}"\nclaude mcp login ${v.brand.name}`, { install: true })}${p(c.terminalNote, "note")}`;
   if (guide.ref === "cursor")
-    return `${open(startCursorUrl(v.brand), c.cursorButton, false)}${p(c.cursorSteps)}<details><summary>${esc(c.cursorFile)}</summary>${copyBox(s, JSON.stringify({ mcpServers: { [v.brand.name]: { url } } }, null, 2))}</details>`;
+    return `${open(startCursorUrl(v.brand), fill(c.add, vars), false)}${p(c.cursorSteps)}<details><summary>${esc(c.cursorFile)}</summary>${copyBox(s, JSON.stringify({ mcpServers: { [v.brand.name]: { url } } }, null, 2))}</details>`;
   // The rest: what its guide copies (clients.ts, our own fixed text), with this flow's ref
-  const ours = (t: string) => brandText(t, v.brand).replace(/(\/mcp\?ref=|%2Fmcp%3Fref%3D)[a-z0-9-]+/g, "$1start").replace("id=openpolsia", `id=${v.brand.id}`);
-  const add = guide.add ? `<p><a class="btn" href="${ours(guide.add.href)}" target="_blank" rel="noopener" data-install>${esc(guide.add.label)}</a></p>` : "";
+  const started = (t: string) => t.replace(/(\/mcp\?ref=|%2Fmcp%3Fref%3D)[a-z0-9-]+/g, "$1start");
+  const ours = (t: string) => inConfig(started(brandText(t, v.brand)), started).replace("id=openpolsia", `id=${v.brand.id}`);
+  const tab = guide.add?.href.startsWith("https:") ? ' target="_blank" rel="noopener"' : "";
+  const add = guide.add ? `<p><a class="btn" href="${ours(guide.add.href)}"${tab} data-install>${esc(guide.add.label)}</a></p>` : "";
   const english = v.lang === DEFAULT_LANG ? "" : p(c.english, "note");
-  return `${add}${english}<p lang="en">${ours(guide.connect.text)}</p>${guide.connect.box ? copyBox(s, ours(guide.connect.box), { install: !add }) : address}<p class="note"><a href="${guide.path}" target="_blank" rel="noopener">${esc(c.allSteps)}</a></p>`;
+  return `${add}${english}<p lang="en">${ours((v.phone && guide.connect.phone) || guide.connect.text)}</p>${guide.connect.box ? copyBox(s, ours(guide.connect.box), { install: !add }) : address}<p class="note"><a href="${guide.path}" target="_blank" rel="noopener">${esc(c.allSteps)}</a></p>`;
 }
+
+/** In the browser of X, Instagram, Facebook or LinkedIn nobody is signed in
+ *  to their AI: this page's address, for a real one (Pally needs none) */
+const realBrowser = (v: StartView, s: Strings, guide: ClientGuide) =>
+  v.inApp && worksHere(v, guide) && guide.ref !== "pally"
+    ? `<p>${rich(s.connect.inApp, { browser: v.android ? "Chrome" : "Safari" })}</p>${copyBox(s, `https://${v.brand.siteDomain}${v.path}`, { one: true })}`
+    : "";
 
 /** /start/connect/<ai>: its steps, then "Connected" by itself */
 export function connectPageHTML(v: StartView, o: { guide: ClientGuide; draft?: string }): string {
@@ -321,7 +356,7 @@ export function connectPageHTML(v: StartView, o: { guide: ClientGuide; draft?: s
     v,
     title,
     `${o.draft ?? ""}${joined(v, s)}<h1>${esc(title)}</h1>
-${steps(v, s, o.guide)}
+${realBrowser(v, s, o.guide)}${steps(v, s, o.guide)}
 <p class="wait" id="wait" role="status" data-ai="${o.guide.ref}" data-connected="${esc(s.connect.connected)}" data-stopped="${esc(s.connect.stopped)}"><i></i><span>${esc(s.connect.waiting)}</span><a href="/start/connect/${o.guide.ref}" id="check" hidden>${esc(s.connect.check)}</a><noscript><a href="/start/connect/${o.guide.ref}">${esc(s.connect.check)}</a></noscript></p>
 <p class="foot"><a href="/start/ai">${esc(s.connect.another)}</a></p>`,
     { script: copyScript(s) + WAIT_SCRIPT, wide: !!o.draft }
@@ -339,7 +374,7 @@ const planHTML = (s: Strings, plan: StartPlan | null) =>
  *  doesn't (decideCard), so it says only what Claude is told. */
 const allowHTML = (v: StartView, s: Strings, vars: Record<string, string>) =>
   `<section class="allow"><h2>${esc(s.done.allow)}</h2>
-<p><a class="btn plain less" href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">${esc(s.done.allowOpen)}</a></p><p>${rich(s.done.allowSteps, vars)}</p>${v.phone ? `<p class="note">${esc(s.connect.claudePhone)}</p>` : ""}
+<p><a class="btn plain less" href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">${esc(s.done.allowOpen)}</a></p><p>${rich(s.done.allowSteps, vars)}</p>${v.phone ? `<p class="note">${esc(s.done.allowPhone)}</p>` : ""}
 <p class="note">${esc(s.done.allowSafe)}</p></section>`;
 
 /** /start/done: connected; the first message, in the AI where a link can
@@ -358,7 +393,7 @@ export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name:
   if (c && !o.message) o = { ...o, message: fill(c.how === "grow" ? s.done.growThis : c.how === "surprise" ? s.done.newSurprise : s.done.newIdea, { ...vars, company: c.how === "surprise" ? c.slug : `"${c.name}" (${c.slug})` }) };
   const title = c?.made ? s.done.ready : fill(s.done.title, vars);
   const open = o.guide?.ref === "claude" ? `https://claude.ai/new${o.message ? "" : `?q=${encodeURIComponent(own)}`}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
-  const note = o.guide?.ref === "claude" ? s.done.claudeNote : o.guide?.ref === "chatgpt" ? s.done.chatgptNote : "";
+  const note = o.guide?.ref === "claude" ? s.done.claudeNote : o.guide?.ref === "chatgpt" || o.guide?.ref === "gemini-app" ? s.done.chatgptNote : "";
   const plan = planHTML(s, o.plan ?? null);
   return shell(
     v,

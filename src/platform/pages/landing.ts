@@ -10,8 +10,10 @@ import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath,
 import { CLIENTS } from "./clients";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
-/** The clients in the "Also works in" row, in this order; the rest are "+N" */
-const ALSO = ["/chatgpt", "/gemini", "/grok", "/cursor", "/claude-code", "/codex", "/copilot", "/perplexity"];
+/** The clients in the "Also works in" row, in the start flow's order: the
+ *  ones that work on a phone, then ChatGPT; no developer tools. The rest are
+ *  "+N" */
+const ALSO = ["/grok", "/poke", "/pally", "/gemini", "/grok-bot", "/raycast", "/chatgpt", "/perplexity"];
 
 /** The "Also works in" row's look, with the logos' (needs the page's
  *  --sans, --muted, --rule and --ink) */

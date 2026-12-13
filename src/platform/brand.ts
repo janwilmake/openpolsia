@@ -185,13 +185,24 @@ const enc = encodeURIComponent;
  */
 export function brandText(text: string, brand: Brand): string {
   if (brand.id === DEFAULT_BRAND.id || !text) return text;
-  return text
+  return inConfig(text, (json) => brandText(json, brand))
     .replace(/https%3A%2F%2Fopenpolsia\.com/gi, enc(`https://${brand.siteDomain}`))
     .replace(/Open(?:%20| )?Polsia(?![\w-])/g, (m) => (m.includes("%20") ? enc(brand.name) : brand.name))
     .replace(/(?<![\w.@-])openpolsia\.com(?![\w-])/g, brand.siteDomain)
     .replace(/(?<=@)openpolsia\.app(?![\w-])/g, brandMail(brand).companyMailDomain)
     .replace(/(?<![\w@-])openpolsia\.app(?![\w-])/g, brand.appsDomain);
 }
+
+/** One-click links of some clients (Cursor, LM Studio) carry the server's
+ *  entry as ?config=<base64 of its JSON>: `change` on the JSON inside each. */
+export const inConfig = (text: string, change: (json: string) => string): string =>
+  text.replace(/(?<=[?&;]config=)eyJ[\w+/]+(?:=|%3D)*/g, (all) => {
+    try {
+      return encodeURIComponent(btoa(change(atob(decodeURIComponent(all)))));
+    } catch {
+      return all;
+    }
+  });
 
 /** The site a link is on, for the text around it ("Opens a confirm page on
  *  firmkit.ai", "signed in to Firmkit"): its host and the brand whose site

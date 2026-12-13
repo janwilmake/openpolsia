@@ -22,7 +22,9 @@ import {
   ONE_LINER,
   SITE,
   appLd,
+  claudeAddUrl,
   copyBox,
+  esc,
   exchange,
   faqBlock,
   faqLd,
@@ -122,7 +124,26 @@ export function stepCards(c: ClientGuide, box: { label: string; text: string } =
     </div>`;
 }
 
+/** A client nothing shows can add us (clients.ts unproven): only what we
+ *  know, no steps, no mock and no "works with it" */
+function unprovenPage(c: ClientGuide): string {
+  const body = `
+  <section class="sec plain"><div class="wrap">
+    <h1>${c.h1}</h1>
+    ${c.steps}
+    ${clientCards(CLIENTS.filter((o) => o.path === "/poke" || o.path === "/pally"))}
+    <h2>Want to try it?</h2>
+    <p>${c.connect.text}</p>
+    ${copyBox(c.connect.label, c.connect.box)}
+    ${c.more}
+  </div></section>
+${section({ h2: "Questions", body: faqBlock(c.faq) })}
+  <div class="wrap"><p class="legal">${c.name} is a product of ${c.maker}. OpenPolsia is not affiliated with or endorsed by ${c.maker}.</p></div>`;
+  return page({ path: c.path, title: c.title, description: c.description, body, footer: FOOTER, ld: [appLd(c.path, c.description), faqLd(c.faq)] });
+}
+
 function clientPage(c: ClientGuide): string {
+  if (c.unproven) return unprovenPage(c);
   const chip = `${tile(c.logo, c.name)}<span>${c.name}</span><span class="plus">+</span><span class="us">${MARK}OpenPolsia</span>`;
   const faq = [...c.faq, ...SHARED_FAQ];
   const body = `
@@ -303,32 +324,37 @@ function featuresPage(): string {
   return page({ path: "/features", title: "What OpenPolsia gives your AI: website, email, domain, Stripe, social", description, body, footer: FOOTER, ld: [appLd("/features", description)] });
 }
 
-/** /phone: run it from a phone. Text it (Pally, Poke), talk to it (the
- *  Claude app, voice mode), or use an app (Gemini). Facts and sources:
- *  research/phone-assistants.md (7 Dec 2026). */
+/** /phone: run it from a phone. Text it (Poke, Pally), talk to it (the
+ *  Claude app), or use another app: the clients the start flow offers on a
+ *  phone (clients.ts phone). Facts and sources: research/phone-assistants.md
+ *  (7 Dec 2026), checked again on 13 Dec 2026. */
 function phonePage(): string {
   const faq: [string, string][] = [
     ["Do I need a computer?", "No. Connect it, sign in with Google and run it all from your phone."],
-    ["Which is easiest?", "Texting Pally, Poke or Instinct: one message, one tap or one URL, then you text what you want."],
+    ["Which is easiest?", "Poke: one tap fills in its form. Pally: you send it one message. Then you text what you want."],
+    ["Can I add it to ChatGPT on my phone?", "No. OpenAI says custom MCP servers are added on the web only, and only for Business, Enterprise and Edu for sure. Open OpenPolsia on a computer for that."],
     ["Is it the same company everywhere?", "Yes. One sign-in reaches all your companies, from your phone or a computer."]
   ];
+  const first = ["/poke", "/pally", "/claude"];
   const pick = (...paths: string[]) => paths.map((p) => CLIENTS.find((c) => c.path === p)).filter((c): c is ClientGuide => !!c);
   const body = `
-  <section class="sec"><div class="wrap">
+  <section class="sec plain"><div class="wrap">
     <h1>Run your company from your phone</h1>
     <p class="sec-sub">No computer needed. Pick how you like to talk to it.</p>
     <h2>Text it</h2>
-    <p>Pally, Poke or Instinct: iMessage, WhatsApp, SMS or Telegram.</p>
-    ${clientCards(pick("/pally", "/poke", "/instinct"))}
+    <p>Poke or Pally: iMessage, WhatsApp or Telegram.</p>
+    ${clientCards(pick("/poke", "/pally"))}
     <h2>Talk to it</h2>
-    <p>The Claude app: add the connector once at claude.ai, then it's in the iOS and Android app, voice mode too. The Free plan has one custom connector.</p>
+    <p>The Claude app: add it once in your phone's browser, then it's in the iOS and Android app. The Free plan has one custom connector. Some people report that voice mode on an iPhone misses custom connectors; typing works.</p>
+    <p><a class="btn btn-ink" href="${esc(claudeAddUrl("claude"))}" target="_blank" rel="noopener">Add to Claude</a></p>
     ${clientCards(pick("/claude"))}
     <h2>In another app</h2>
-    <p>The Gemini app: add it at gemini.google.com in your phone's browser (Settings → Connected Apps → add a custom app, paste the connector URL). US only, for now.</p>
-    <p class="note">Every other AI: <a href="/agents">all clients</a>. Rather talk it through? <a href="/call">A free 20-minute call with Jan</a>, who makes OpenPolsia.</p>
+    <p>Grok: in its app, under Settings → Connectors. Gemini: in your phone's browser, US only for now. Raycast: iPhone only, with Raycast Pro.</p>
+    ${clientCards(CLIENTS.filter((c) => c.phone && !first.includes(c.path)))}
+    <p class="note">Every other AI, ChatGPT too, is added on a computer: <a href="/agents">all clients</a>. Rather talk it through? <a href="/call">A free 20-minute call with Jan</a>, who makes OpenPolsia.</p>
   </div></section>
 ${section({ h2: "Questions", body: faqBlock(faq) })}`;
-  const description = "Run your company from your phone: text it through Pally or Poke, talk to it in the Claude app, or use Gemini. Website, email, payments and your own domain.";
+  const description = "Run your company from your phone: text it through Poke or Pally, talk to it in the Claude app, or use Grok or Gemini. Website, email, payments and your own domain.";
   return page({ path: "/phone", title: "OpenPolsia on your phone: run your company by text or voice", description, body, footer: FOOTER, ld: [appLd("/phone", description), faqLd(faq)] });
 }
 
