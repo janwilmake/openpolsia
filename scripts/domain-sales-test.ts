@@ -3195,7 +3195,7 @@ await test(`move kind domain (${address}, with ${other} sent on to it): every ad
   const mail = await move({});
   assert.ok(mail.error);
   assert.match(mail.body.error, /Email of acme runs on mybakery\.com/);
-  assert.match(mail.body.error, /move \{kind: "domain", name: "www\.mybakery\.com", from: "acme", to: "side"\}/);
+  assert.match(mail.body.error, /moveToCompany \{kind: "domain", name: "www\.mybakery\.com", from: "acme", to: "side"\}/);
   db.exec(`DELETE FROM mail_domain`);
   // "*" on it: refused too
   db.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('mybakery.com', 'c1', 't', '2026-01-01', '2026-01-01')`).run();
