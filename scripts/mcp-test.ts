@@ -154,6 +154,7 @@ import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, 
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { agentsPageHTML } from "../src/platform/pages/account-pages";
 import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp/mcp-upload";
+import { DELETE_META, DELETE_URI } from "../src/mcp/delete-company";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
@@ -4230,6 +4231,24 @@ await test("deleteCompany over MCP: the first call deletes nothing, the second w
   assert.deepEqual([r.json.deleted, r.json.company.name, r.json.undo.days, r.json.codeMinutes, r.json.boughtHere], [false, "Dog walking in Utrecht", 7, 15, undefined]);
   assert.ok(there(), "nothing deleted yet");
   assert.equal((await del({ company: "acme" })).isError, true, "not the founder's");
+  // The panel: a client that says it shows MCP apps (at initialize, or with
+  // the request) hears of it; the others get the same answer without it
+  const apps = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } };
+  const started = await rpc(g.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: apps, clientInfo: { name: "x", version: "1" } } });
+  const withApps = started.headers.get("mcp-session-id")!;
+  assert.match(withApps, /^mcps_ui_[A-Za-z0-9_-]{43}$/);
+  const answerOf = async (headers: Record<string, string>, _meta?: unknown) =>
+    ((await (await rpc(g.access_token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "deleteCompany", arguments: { company: made.id }, ...(_meta ? { _meta } : {}) } }, headers)).json()) as any).result;
+  const modernOn = (capabilities: unknown) => answerOf({ "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "deleteCompany" }, { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "x", version: "1" }, "io.modelcontextprotocol/clientCapabilities": capabilities });
+  const told = / The founder also has this list in a panel here, with Delete and Keep it: .*don't call deleteCompany for it and don't ask again\.$/;
+  for (const x of [await answerOf({ "mcp-session-id": withApps }), await modernOn(apps)]) {
+    const j = JSON.parse(x.content[0].text);
+    assert.match(j.note, told);
+    assert.deepEqual({ ...j, code: "", note: j.note.replace(told, "") }, { ...r.json, code: "" });
+    assert.ok(x._meta[DELETE_META].codeUntil > Date.now());
+  }
+  assert.equal(JSON.parse((await modernOn({})).content[0].text).note, r.json.note);
+  assert.doesNotMatch(r.json.note, /panel/);
   // The old link and its page are gone
   assert.equal((await call(ORIGIN + "/mcp/delete/opdl_" + "a".repeat(43), { headers: { cookie: four } })).status, 404);
   // Another connection of the same founder can't use the code
@@ -5511,12 +5530,12 @@ function runView(html: string) {
   return { sent, byId, fromHost: (m: unknown) => listeners.forEach((f) => f({ source: parent, data: m })) };
 }
 
-await test("MCP apps: initialize offers resources; resources/list and read give self-contained views (pendingApprovals, overview, uploadFiles) that do the handshake in the spec's order; the tools name them", async () => {
+await test("MCP apps: initialize offers resources; resources/list and read give self-contained views (pendingApprovals, overview, uploadFiles, deleteCompany) that do the handshake in the spec's order; the tools name them", async () => {
   const init = (await (await rpc(T, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } }, clientInfo: { name: "x", version: "1" } } })).json()) as any;
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
     // The approvals view shows a post card's video and images from the platform host
     const resourceDomains = r.uri === APPROVALS_URI ? [ORIGIN] : [];
@@ -5527,7 +5546,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     );
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
     const c = read.result.contents[0];
     assert.equal(c.uri, uri);
@@ -5560,7 +5579,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   // The handshake as the spec has it (and the SDK's App.connect): only
   // ui/initialize until the host answers, then ui/notifications/initialized,
   // then the sizes. Each view's script runs here against a fake host.
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI]) {
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
     const v = runView(text);
     await tick();

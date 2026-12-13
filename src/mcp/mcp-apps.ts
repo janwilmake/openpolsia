@@ -20,6 +20,8 @@
 //   paymentsSummary, storedDomainSummaries, getPlan).
 // - uploadFiles: a drop zone for files and folders from the founder's
 //   computer, for chats without a shell (mcp-upload-files.ts).
+// - deleteCompany (an account tool, mcp-account.ts): what goes, Delete and
+//   Keep it, then Undo (delete-company.ts). Only its view is here.
 //
 // The MCP Apps extension (io.modelcontextprotocol/ui, spec 2026-01-26:
 // github.com/modelcontextprotocol/ext-apps, specification/2026-01-26/
@@ -88,9 +90,16 @@ import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 import uploadHTML from "./mcp-apps/upload.html";
+import deleteCompanyHTML from "./mcp-apps/delete-company.html";
+import { DELETE_URI } from "./delete-company";
 import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
 
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
+/** Does the client say it shows views? (its capabilities) */
+export function showsApps(capabilities: any): boolean {
+  const ui = capabilities?.extensions?.["io.modelcontextprotocol/ui"];
+  return !!ui && typeof ui === "object" && (!Array.isArray(ui.mimeTypes) || ui.mimeTypes.includes(MCP_APP_MIME));
+}
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
 export const APPROVALS_URI = "ui://openpolsia/approvals-10.html";
@@ -123,7 +132,8 @@ const RETIRED_URIS: Record<string, string> = {
 const RESOURCES = [
   { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML, connect: false, media: true },
   { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML, connect: false, media: false },
-  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false }
+  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false },
+  { uri: DELETE_URI, name: "deleteCompany", title: "Delete company", description: "What goes, Delete or Keep it, and Undo", html: deleteCompanyHTML, connect: false, media: false }
 ];
 type ViewReach = { connect: boolean; media: boolean };
 
