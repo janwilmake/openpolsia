@@ -828,7 +828,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
           reject: { label: "Not now", does: "Closes the card." }
         });
       case APP_RESTORE_DB_ACTION:
-        if (p.undo === "rows") return a("Undo script", "Undo", "Puts back what the script changed in the app's live database: what was saved since stays.", { confirm: true });
+        if (p.undo === "rows") return a("Undo script", "Undo", "All or nothing: puts back everything the script changed in the app's live database, or changes nothing and says why.", { confirm: true });
         return a("Restore database", "Restore", "Puts the app's live database back to the restore point: everything saved since is lost.", { confirm: true });
       case APP_SCRIPT_NO_UNDO_ACTION:
         return a("Script without undo", "Allow", "Runs the script on the live database without a restore point.", { confirm: true });

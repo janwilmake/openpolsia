@@ -522,6 +522,14 @@ async function __scriptOp(ctx, env, op, request, raw) {
   ${/* The run's undo (null: none, as on preview), and the script's db.exec */ ""}
   let undo = null;
   const exec = (q, ...b) => (undo ? __undoExec(sql, undo, q, b) : sql.exec(q, ...b));
+  ${/* A JS script can catch the error of an OR ROLLBACK, which undid its whole
+     transaction (our mark too), and go on outside of one */ ""}
+  const mark = "${BACKUP_TABLE_PREFIX}mark";
+  let marked = false, lost = false, wentOn = false;
+  const scriptExec = (q, ...b) => {
+    if (lost) wentOn = true;
+    try { return exec(q, ...b); } catch (e) { lost = lost || (marked && !__exists(sql, mark)); throw e; }
+  };
   ${/* Rows changed by the script itself, not by its undo */ ""}
   const changed = (before, after) => after - before - (undo ? __undoOwn(sql, undo) : 0);
   const start = () => { if (body.backup) undo = __undoStart(sql, body.backup); else undo = null; return undo ? undo.points : __backupState(sql); };
@@ -531,7 +539,8 @@ async function __scriptOp(ctx, env, op, request, raw) {
       const point = __undoPoint(sql, String(body.backup || ""));
       if (body.read) {
         if (!point) throw new Error("NO_RESTORE_POINT: this run has no list of its rows (its restore point is gone, or a full copy).");
-        return json({ ok: true, ...__undoRead(sql, point, Number(body.read.from) || 0, Number(body.read.maxBytes) || 16000) });
+        const max = Number(body.read.maxBytes) || 16000;
+        return json({ ok: true, ...(body.read.value ? __undoReadValue(sql, point, body.read.value, max) : __undoRead(sql, point, Number(body.read.from) || 0, max)) });
       }
       out.restored = await __withoutKeys(ctx.storage, raw, () => point ? __undoRows(ctx.storage, point) : ctx.storage.transactionSync(() => __restore(sql, String(body.backup || ""))));
       out.ok = true;
@@ -559,9 +568,15 @@ async function __scriptOp(ctx, env, op, request, raw) {
       if (typeof ctx.storage.transaction !== "function") throw new Error("Transactions aren't available for this database.");
       await ctx.storage.transaction(async () => {
         const points = start();
+        try { sql.exec("CREATE TABLE IF NOT EXISTS " + mark + " (x)"); marked = true; } catch (e) {}
         const before = __changes(sql);
-        const db = new Proxy(sql, { get(t, p) { return p === "exec" ? exec : Reflect.get(t, p, t); } });
-        const value = await fn(db, env);
+        const db = new Proxy(sql, { get(t, p) { return p === "exec" ? scriptExec : Reflect.get(t, p, t); } });
+        let value;
+        try { value = await fn(db, env); } finally {
+          ${/* (The object can't answer after this: its reason to stop says it) */ ""}
+          if (wentOn && raw && raw.abort) raw.abort("WENT_ON: the script rolled its own work back and went on.");
+        }
+        try { sql.exec("DROP TABLE " + mark); } catch (e) {}
         const after = __changes(sql);
         out.rowsChanged = before === null || after === null ? 0 : changed(before, after);
         end(points);

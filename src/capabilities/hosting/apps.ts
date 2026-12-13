@@ -6285,7 +6285,7 @@ export class CompanyApps {
         kind: "decision",
         title: `Run ${path} on ${a.name === MAIN_APP ? "the website" : a.name} without a restore point?`,
         body:
-          `The AI wants to run the data script ${path} on the live database of ${a.name} without a restore point (too much data or too many changes for one). ` +
+          `The AI wants to run the data script ${path} on the live database of ${a.name} without a restore point (too much data or too many changes for one, or it deletes data that must be gone for good). ` +
           `It ran fine on the preview. If it goes wrong, OpenPolsia can't put the data back. Approve only if you agree with the change.`,
         payload: { app: a.name, script: path, _proof: proof, _action: APP_SCRIPT_NO_UNDO_ACTION }
       },
@@ -6308,7 +6308,10 @@ export class CompanyApps {
     const ok = data.ok === true;
     const rawError = ok ? null : String(data.error || "The script failed.");
     const noBackup = !!rawError && rawError.includes("NO_BACKUP:");
-    const error = rawError ? mask(rawError.replace(/^(?:Error: )?NO_BACKUP: /, "")).slice(0, 2000) : null;
+    // It caught the error of an OR ROLLBACK (app-runtime.ts): what it wrote
+    // after that may be there
+    const wentOn = rawError?.includes("WENT_ON:") ? "The script rolled its own work back and went on: check the data." : null;
+    const error = wentOn || (rawError ? mask(rawError.replace(/^(?:Error: )?NO_BACKUP: /, "")).slice(0, 2000) : null);
     const rowsChanged = ok ? Math.max(0, Number(data.rowsChanged) || 0) : 0;
     const consoleLines = logs.filter((l) => l.level !== "request");
     const output = consoleLines.length ? formatLogLines(consoleLines.map((l) => ({ at: new Date(l.at).toISOString(), level: l.level, status: null, text: l.text }))).slice(0, SCRIPT_LIMITS.outputChars) : null;
@@ -6326,9 +6329,9 @@ export class CompanyApps {
       id
     );
     await this.recordLogs(app, env, [
-      { at: Date.now(), level: ok ? "info" : "error", text: `Script ${path} ${ok ? `ran: ${rowsChanged} row${rowsChanged === 1 ? "" : "s"} changed` : "failed and was rolled back"} (${ms}ms, run ${id.slice(0, 8)})` }
+      { at: Date.now(), level: ok ? "info" : "error", text: `Script ${path} ${ok ? `ran: ${rowsChanged} row${rowsChanged === 1 ? "" : "s"} changed` : wentOn ? "failed; it rolled its own work back and went on" : "failed and was rolled back"} (${ms}ms, run ${id.slice(0, 8)})` }
     ]);
-    if (ok) this.invalidateSignups(app);
+    if (ok || wentOn) this.invalidateSignups(app);
     this.changed();
     const out: Record<string, unknown> = { ok, rowsChanged };
     if (ok && Number.isFinite(Number(data.statements))) out.statements = Number(data.statements);
@@ -6360,6 +6363,8 @@ export class CompanyApps {
             ? "Split the script first: fewer rows in each, and schema changes in one of their own."
             : `${app} runs on an older runtime, which can only copy the whole database: deploy and promote it again (deployApp, promoteApp), then run the script again.`
         } Only if that can't work, call runAppScript with withoutUndo: true; that asks the founder with a card first, and runs only once they approved.`
+      : wentOn
+        ? wentOn
       : !ok
         ? "Nothing was changed: the whole script was rolled back. Fix it (appLogs shows its console output) and run it on preview again."
         : env === "preview"
@@ -6395,8 +6400,9 @@ export class CompanyApps {
   }
 
   /** appScriptRuns with a run: each row of it as before the script, after it
-   *  and now, a page at a time (app-undo.ts __undoRead). */
-  async scriptRunRows(app: string, id: string, from = 0): Promise<Record<string, unknown>> {
+   *  and now, a page at a time; or one long value of a row, in parts
+   *  (app-undo.ts __undoRead, __undoReadValue). */
+  async scriptRunRows(app: string, id: string, o: { from?: number; table?: string; key?: Record<string, unknown>; column?: string; part?: number } = {}): Promise<Record<string, unknown>> {
     const a = this.app(String(app || ""));
     if (!a) return { error: noApp(app) };
     if (a.disabled_at) return { error: `${offLine(a)}.` };
@@ -6411,22 +6417,32 @@ export class CompanyApps {
     if (!v || !this.hasClass(v, obj)) return { error: "This app has no live database now." };
     if ((await this.tier()) !== "paid") return paywallError("database");
     const mask = await this.masker();
+    const value = o.table || o.column || o.key ? { table: String(o.table || ""), key: o.key || {}, column: String(o.column || ""), part: Math.max(1, Math.floor(Number(o.part) || 1)) } : undefined;
     try {
       const req = new Request("https://openpolsia.internal/__openpolsia/restore", {
         method: "POST",
         headers: { [OP_HEADER]: RESTORE_OP, "Content-Type": "application/json" },
-        body: JSON.stringify({ backup: run.backup_id, read: { from: Math.max(0, Math.floor(Number(from) || 0)), maxBytes: QUERY_MAX_BYTES } })
+        body: JSON.stringify({ backup: run.backup_id, read: { value, from: Math.max(0, Math.floor(Number(o.from) || 0)), maxBytes: QUERY_MAX_BYTES } })
       });
       const data = (await (await this.runWorker(a, "production", v, req, undefined, undefined, undefined, obj)).json()) as Record<string, any>;
       if (data.ok !== true) return { error: mask(String(data.error || "The app didn't answer.")).replace(/^Error: (NO_RESTORE_POINT: )?/, "").split("\n")[0].slice(0, 300) };
-      const rows = (mapStrings(data.rows, (t) => this.maskCutTail(mask(t))) as unknown[]).map((r) => JSON.stringify(r)).join("\n");
+      const which = { app: a.name, run: run.id, script: run.path };
+      const about = `of the app ${a.name}'s database, before and after ${run.path}`;
+      if (value) {
+        const [part, parts] = [Number(data.part), Number(data.parts)];
+        return {
+          ...which,
+          part: `${part} of ${parts}`,
+          ...(part < parts ? { next: `Call again with part ${part + 1}.` } : {}),
+          value: wrapUntrusted(`a value ${about}`, JSON.stringify(mapStrings(data.value, mask)))
+        };
+      }
+      const rows = (mapStrings(data.rows, mask) as unknown[]).map((r) => JSON.stringify(r)).join("\n");
       return {
-        app: a.name,
-        run: run.id,
-        script: run.path,
-        note: "Each row the script touched: before it (null: there was none), after it (null: deleted) and now. Of a changed row only the columns that differ. To correct the data, write a script (runAppScript).",
-        rows: wrapUntrusted(`rows of the app ${a.name}'s database, before and after ${run.path}`, rows),
-        ...(data.next ? { next: `More rows: call again with from ${Number(data.next)}.` } : {})
+        ...which,
+        ...(data.next ? { next: `More rows: call again with from ${Number(data.next)}.` } : {}),
+        note: "Each row the script touched: before it (null: there was none), after it (null: deleted) and now. Of a changed row only the columns that differ. A value too long to show has its size: read it in parts with table, key and column. To correct the data, write a script (runAppScript).",
+        rows: wrapUntrusted(`rows ${about}`, rows)
       };
     } catch (e) {
       return { error: mask(String((e as Error)?.message || e)).slice(0, 300) };

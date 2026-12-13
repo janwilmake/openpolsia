@@ -59,7 +59,7 @@ export class App extends DurableObject {
       const hasSeq = sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").toArray().length;
       out.seq = hasSeq ? sql.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name").toArray().map((s) => s.name + "=" + s.seq) : [];
       out.settings = [sql.exec("PRAGMA foreign_keys").one().foreign_keys, sql.exec("PRAGMA recursive_triggers").one().recursive_triggers];
-      out.broken = sql.exec("PRAGMA foreign_key_check").toArray().length;
+      try { out.broken = sql.exec("PRAGMA foreign_key_check").toArray().length; } catch (e) { out.broken = e.message; }
       out.tables = {};
       for (const t of sql.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND " + own + " ORDER BY name").toArray()) {
         if (/^CREATE VIRTUAL/i.test(t.sql)) continue;
@@ -132,7 +132,7 @@ const mf = new Miniflare({
 
 let nth = 0;
 const MAXED = { rows: { maxRows: BACKUP_LIMITS.rows.maxRows, maxBytes: BACKUP_LIMITS.rows.maxBytes }, maxBytes: BACKUP_LIMITS.maxBytes };
-type Read = { results: any[]; schema: string[]; own: string[]; seq: string[]; settings: number[]; broken: number; tables: Record<string, any> };
+type Read = { results: any[]; schema: string[]; own: string[]; seq: string[]; settings: number[]; broken: number | string; tables: Record<string, any> };
 /** An app's database */
 class Db {
   name = "db" + ++nth;
@@ -400,7 +400,7 @@ await test("limits: too many rows or bytes take a full copy of a small database,
   const many = await d.run("UPDATE n SET v = 'x'");
   assert.match(many.error, /NO_BACKUP: it changes more than 100 rows, so its undo needs a full copy of the data: the data is about/);
   assert.match((await d.run({ js: `export default async (db) => { try { db.exec("UPDATE n SET v = 'x'"); } catch (e) {} db.exec("SELECT 1"); }` })).error, /NO_BACKUP/, "caught by the script, not forgotten");
-  assert.match((await d.run({ js: `export default async (db) => { db.exec("SELECT 1; UPDATE n SET v = 'x'"); }` })).error, /NO_BACKUP: it changes more than 100 rows. Give each statement/);
+  assert.match((await d.run({ js: `export default async (db) => { db.exec("SELECT 1; UPDATE n SET v = 'x'"); }` })).error, /NO_BACKUP: it changes more than 100 rows, so its undo needs a full copy of the data/);
   assert.match((await d.run("ALTER TABLE n DROP COLUMN v")).error, /NO_BACKUP: it changes the schema \(ALTER TABLE\)/);
   same(before, await d.read());
   assert.equal((await d.run("UPDATE n SET v = 'x' WHERE i = 5")).backup.kind, "rows", "a small one still runs");
@@ -500,6 +500,67 @@ await test("each row the script added, changed or replaced is as it left it, or 
   await against(["CREATE TABLE n (id INTEGER PRIMARY KEY, v)", "WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 20) INSERT INTO n SELECT i, i FROM c"], "UPDATE n SET v = 0", ["UPDATE n SET v = 1 WHERE id > 8"], /12 rows of n \(9, 10, 11, 12, 13 and 7 more\) were changed or deleted/);
 });
 
+await test("what runs without an undo runs with one: several statements in one db.exec over the limit, a level of triggers too many, a foreign key without its index", async () => {
+  const js = (body: string) => ({ js: `export default async (db) => { ${body} }` });
+  const N = ["CREATE TABLE n (id INTEGER PRIMARY KEY, v)", "WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 500) INSERT INTO n SELECT i, i FROM c"];
+  const chain = (depth: number) => [...Array.from({ length: depth + 1 }, (_, i) => `CREATE TABLE a${i} (x)`), ...Array.from({ length: depth }, (_, i) => `CREATE TRIGGER r${i} AFTER INSERT ON a${i} BEGIN INSERT INTO a${i + 1} VALUES (new.x); END`)];
+  const tree = ["CREATE TABLE a0 (id INTEGER PRIMARY KEY)", ...Array.from({ length: 10 }, (_, i) => `CREATE TABLE a${i + 1} (id INTEGER PRIMARY KEY, p REFERENCES a${i} (id) ON DELETE CASCADE)`), ...Array.from({ length: 11 }, (_, i) => `INSERT INTO a${i} VALUES (1${i ? ", 1" : ""})`)];
+  const open = "const open = db.exec('SELECT * FROM n'); open.next();";
+  for (const [setup, script, kind] of [
+    [N, js("db.exec(\"UPDATE n SET v = 'x'; DELETE FROM n WHERE id = 1\")"), "full"],
+    [N, js("db.exec(\"UPDATE n SET v = 'first' WHERE id < 50\"); db.exec(\"CREATE TABLE made (a); INSERT INTO made VALUES (1); UPDATE n SET v = v || '!'; DELETE FROM n WHERE id = ?\", 1); db.exec('DELETE FROM n WHERE id = 3')"), "full"],
+    [N, js(open + "db.exec(\"DELETE FROM n WHERE id = 2; UPDATE n SET v = 'x'\"); return [...open].length"), "full"],
+    [N, js("db.exec(\"/*/ a; b */ UPDATE n SET v = 'x; y' WHERE id = 1; DELETE FROM n WHERE id = 2 -- ;\")"), "rows"],
+    [N, js("return db.exec(\"DELETE FROM n WHERE id = 2; UPDATE n SET v = 'x' WHERE id < 5 RETURNING id\").toArray()"), "rows"],
+    // Its own error: what came before it in the same db.exec stays, as without an undo
+    [N, js("try { db.exec(\"DELETE FROM n WHERE id = 2; INSERT INTO n VALUES (3, 'twice')\") } catch (e) { return e.message }"), "rows"],
+    [chain(9), "INSERT INTO a0 VALUES (1)", "rows"], [chain(10), "INSERT INTO a0 VALUES (1)", "full"], [chain(10), js("db.exec('INSERT INTO a3 VALUES (1); INSERT INTO a0 VALUES (2)')"), "full"],
+    [tree, "DELETE FROM a0", "full"],
+    [["CREATE TABLE p (id INTEGER PRIMARY KEY, code)", "CREATE TABLE c (id INTEGER PRIMARY KEY, p REFERENCES p (code))"], "INSERT INTO p VALUES (1, 'a')", "full"]
+  ] as [string[], string | { js: string }, "rows" | "full"][]) {
+    const d = await db(...setup), bare = await db(...setup), name = JSON.stringify(script);
+    d.limits = { rows: { maxRows: 100, maxBytes: 1e6 }, maxBytes: 1e6 };
+    const without = await bare.run(script, { backup: false });
+    assert.equal(without.ok, true, name + without.error);
+    const { run, after } = await roundTrip(d, script, kind);
+    same(await bare.read(), after, name);
+    assert.deepEqual([run.value, run.rowsChanged], [without.value, without.rowsChanged], name);
+  }
+  for (const script of ["INSERT INTO a0 VALUES (1)", js("db.exec('INSERT INTO a5 VALUES (1); INSERT INTO a0 VALUES (1)')")]) {
+    const d = await db(...chain(11)), was = await d.read();
+    assert.match((await d.run(script)).error, /^Error: triggers nested too deep/, "the script's own");
+    same(was, await d.read());
+  }
+});
+
+await test("a script that catches the error of an OR ROLLBACK: says if it went on after that, and leaves nothing of ours", async () => {
+  const setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, v UNIQUE)", "INSERT INTO t VALUES (1, 'a')"], roll = "db.exec(\"UPDATE t SET v = 'b'\"); ", bad = "db.exec(\"INSERT OR ROLLBACK INTO t VALUES (1, 'z')\");";
+  for (const backup of [true, false]) {
+    const d = await db(...setup), was = await d.read(), js = (body: string) => d.run({ js: `export default async (db) => { ${roll}${body} }` }, { backup });
+    assert.match((await js(`try { ${bad} } catch (e) {} try { db.exec("INSERT INTO t VALUES (9, 'z')"); } catch (e) {}`)).error, /^WENT_ON: /);
+    if (!backup) await d.app(["DELETE FROM t WHERE id = 9"]);
+    // Nothing written after it
+    for (const stop of [bad, `try { ${bad} } catch (e) {}`]) assert.doesNotMatch((await js(stop)).error, /WENT_ON/);
+    const now = await d.read();
+    same(was, now);
+    assert.ok(!now.own.some((o) => /mark|log|undo/.test(o)), String(now.own));
+    // An error that isn't one
+    const run = await js("try { db.exec(\"INSERT INTO t VALUES (1, 'z')\"); } catch (e) {} db.exec(\"INSERT INTO t VALUES (2, 'c')\")");
+    assert.deepEqual([run.ok, run.rowsChanged], [true, 2], run.error);
+    assert.ok(!(await d.read()).own.some((o) => /mark/.test(o)));
+  }
+});
+
+await test("without an undo (withoutUndo, for a deletion that must be final): nothing of it is kept", async () => {
+  const d = await db(...PEOPLE, "CREATE TABLE note (person REFERENCES people (id) ON DELETE CASCADE, text)", "INSERT INTO note VALUES (1, 'private')");
+  const was = (await d.read()).own;
+  for (const script of ["DELETE FROM people WHERE id = 1", { js: `export default async (db) => { db.exec("DELETE FROM people WHERE id = 2; DELETE FROM note"); }` }]) {
+    const run = await d.run(script, { backup: false });
+    assert.deepEqual([run.ok, run.backup], [true, undefined]);
+    assert.deepEqual((await d.read()).own, was);
+  }
+});
+
 await test("the keys and unique values the script freed are still free, or the undo is refused", async () => {
   for (const [setup, script, later, want] of [
     [PEOPLE, "DELETE FROM people WHERE id = 1", ["INSERT INTO people (email) VALUES ('a@x.io')"], /the key, or another unique value, of 1 row of people \(1\) is in use again/],
@@ -510,7 +571,7 @@ await test("the keys and unique values the script freed are still free, or the u
     [["CREATE TABLE e (id INTEGER PRIMARY KEY, n UNIQUE ON CONFLICT REPLACE)", "INSERT INTO e VALUES (1, 'a'), (2, 'b')"], "DELETE FROM e WHERE id = 1", ["INSERT INTO e VALUES (9, 'a')"], /of 1 row of e \(1\) is in use/],
     // The rowid doesn't matter in a table with a key of its own; without one it is the key
     [SUBS, "DELETE FROM subs WHERE email = 'b@x'", ["INSERT INTO subs VALUES ('c@x', 'new'), ('d@x', 'new')"], "undone"],
-    [["CREATE TABLE s (v, w)", "INSERT INTO s VALUES (1, 1), (2, 2)"], "DELETE FROM s WHERE v = 2", ["INSERT INTO s VALUES (3, 3)"], /the place of 1 row of s \(2\) is taken/],
+    [["CREATE TABLE s (v, w)", "INSERT INTO s VALUES (1, 1), (2, 2)"], "DELETE FROM s WHERE v = 2", ["INSERT INTO s VALUES (3, 3)"], /a new row took the place of 1 row of s \(2\)$/m],
     [["CREATE TABLE s (v, w)", "INSERT INTO s VALUES (1, 1), (2, 2)"], "DELETE FROM s WHERE v = 1; UPDATE s SET w = 5", ["INSERT INTO s VALUES (3, 3)"], "undone"],
     // NULLs in a unique key are no key
     [["CREATE TABLE u (a, b, v, UNIQUE (a, b))", "INSERT INTO u VALUES (NULL, 1, 'p'), (NULL, 1, 'q'), (1, 1, 'r')"], "UPDATE u SET v = v || '!'; DELETE FROM u WHERE v = 'q!'", ["INSERT INTO u VALUES (NULL, 1, 'new'), (NULL, 1, 'new')"], "undone"],
@@ -566,7 +627,13 @@ await test("the tables the script touched, and what is on them, are the same; no
     ["ALTER TABLE p ADD COLUMN x DEFAULT 4; ALTER TABLE p ADD COLUMN total AS (x * n); UPDATE p SET x = 9 WHERE id = 1", [], "undone"],
     ["ALTER TABLE p ADD COLUMN x TEXT DEFAULT 1.50; ALTER TABLE p ADD COLUMN y INTEGER NOT NULL DEFAULT '7'; ALTER TABLE p ADD COLUMN z DEFAULT x'00'", [], "undone"],
     ["ALTER TABLE p ADD COLUMN x DEFAULT 4", ["UPDATE p SET x = 5 WHERE id = 2"], /1 row of p \(2\) got a value in x, a column the script added/],
-    ["ALTER TABLE p ADD COLUMN x", ["UPDATE p SET x = 5 WHERE id = 2"], /1 row of p \(2\) got a value in x/]
+    ["ALTER TABLE p ADD COLUMN x", ["UPDATE p SET x = 5 WHERE id = 2"], /1 row of p \(2\) got a value in x/],
+    ["ALTER TABLE p ADD COLUMN x DEFAULT TRUE; ALTER TABLE p ADD COLUMN y DEFAULT null; ALTER TABLE p ADD COLUMN z DEFAULT -1; ALTER TABLE p ADD COLUMN zz DEFAULT (+2)", [], "undone"],
+    // SQLite takes a default without single quotes as text; a check of it reads a column
+    ["ALTER TABLE p ADD COLUMN state TEXT DEFAULT active", [], /the column state the script added to p can't be checked: its default active isn't in single quotes/],
+    ["ALTER TABLE p ADD COLUMN state TEXT DEFAULT \"email\"", [], /the column state the script added to p can't be checked: its default email isn't in single quotes/],
+    // SQLite takes no column out next to a view that doesn't work
+    ["ALTER TABLE p ADD COLUMN x", ["CREATE VIEW broken AS SELECT * FROM missing"], /the columns the script added to p can't be taken out again/]
   ] as [string, string[], RegExp | "undone"][]) await against(P, script, later, want);
   // (A new visitor's row without a value in it is fine)
   const d = await db(...P);
@@ -627,14 +694,14 @@ await test("a row put back has the parent it had: gone, or a newer one, refuses 
   // Its parent deleted since: also in a WITHOUT ROWID table, and next to an old orphan
   for (const end of ["", " WITHOUT ROWID"]) for (const orphan of [[], [["fk off"], "INSERT INTO m VALUES ('gone', 1)"]]) {
     const team = ["CREATE TABLE team (id TEXT PRIMARY KEY)", `CREATE TABLE m (t REFERENCES team (id), u, PRIMARY KEY (t, u))${end}`, "INSERT INTO team VALUES ('a'), ('b')", "INSERT INTO m VALUES ('a', 1), ('b', 1)", ...orphan, "PRAGMA foreign_keys = ON"];
-    await against(team, "DELETE FROM m WHERE t = 'b'", ["DELETE FROM team WHERE id = 'b'"], /the row of team that 1 row of m \(b \/ 1\) belongs to is gone, or is a newer one/);
+    await against(team, "DELETE FROM m WHERE t = 'b'", ["DELETE FROM team WHERE id = 'b'"], /1 row of m \(b \/ 1\) belongs to a row of team that is gone or was made anew/);
     // The script cleans up orphans: undone, they are back
     if (orphan.length) await against(team, "DELETE FROM m WHERE t NOT IN (SELECT id FROM team)", ["INSERT INTO team VALUES ('c')"], "undone");
   }
-  await against(C("INTEGER PRIMARY KEY AUTOINCREMENT"), "UPDATE o SET c = 1", ["DELETE FROM c WHERE id = 2"], /the row of c that 1 row of o \(1\) belongs to is gone/);
+  await against(C("INTEGER PRIMARY KEY AUTOINCREMENT"), "UPDATE o SET c = 1", ["DELETE FROM c WHERE id = 2"], /1 row of o \(1\) belongs to a row of c that is gone or was made anew/);
   // Its number given to a newer one: seen when that is higher than any of then
   await against([...C("INTEGER PRIMARY KEY"), ["fk off"], "INSERT INTO o VALUES (7, 3, 'lost')", "PRAGMA foreign_keys = ON"], "DELETE FROM o WHERE id = 7", ["INSERT INTO c (name) VALUES ('Cas')"], "undone");
-  await against(C("TEXT PRIMARY KEY"), "DELETE FROM o", ["DELETE FROM c WHERE id = '2'", "INSERT INTO c VALUES ('3', 'x'), ('2', 'Bob the second')"], /the row of c that 1 row of o \(1\) belongs to is gone, or is a newer one/);
+  await against(C("TEXT PRIMARY KEY"), "DELETE FROM o", ["DELETE FROM c WHERE id = '2'", "INSERT INTO c VALUES ('3', 'x'), ('2', 'Bob the second')"], /1 row of o \(1\) belongs to a row of c that is gone or was made anew/);
   await against(["CREATE TABLE c (id INTEGER PRIMARY KEY)", "CREATE TABLE o (id INTEGER PRIMARY KEY, c REFERENCES c (id))", "INSERT INTO c VALUES (9007199254740993)", "INSERT INTO o VALUES (1, 9007199254740993)"], "DELETE FROM o", [], "undone");
   // Parent and child deleted by the script come back together, next to new ones
   await against(C("TEXT PRIMARY KEY"), "DELETE FROM o; DELETE FROM c WHERE id = 2", ["INSERT INTO c VALUES ('3', 'new')", "INSERT INTO o VALUES (2, '3', 'new')"], "undone");
@@ -687,6 +754,67 @@ await test("the data from before the script, for a correcting one: key, before, 
   assert.equal((await s.changes(reload)).rows[0].now, "its table changed");
   const full = await d.run("ALTER TABLE big DROP COLUMN v");
   assert.match((await d.changes(full)).error, /NO_RESTORE_POINT: this run has no list of its rows/);
+});
+
+await test("the data from before: long values by their size, and in parts; compared whole; an answer is never over its size", async () => {
+  const MAX = 64 * 1024, A = "printf('%.*c', 70000, 'a')";
+  // All parts of a value, on each side
+  const whole = async (d: Db, run: any, table: string, key: any, column: string) => {
+    const sides: Record<string, any> = {};
+    for (let part = 1, parts = 1; part <= parts; part++) {
+      const out = await d.call({ [OP_HEADER]: RESTORE_OP }, { backup: run.backup.id, read: { value: { table, key, column, part }, maxBytes: MAX } });
+      assert.ok(out.ok, out.error);
+      assert.ok(JSON.stringify(out).length <= MAX, "a part fits");
+      parts = out.parts;
+      for (const [side, v] of Object.entries(out.value as Record<string, any>)) {
+        if (!v || typeof v !== "object" || "value" in v) { sides[side] = v; continue; }
+        sides[side] ??= { text: "", base64: [] };
+        if ("text" in v) { assert.ok(!/^[\udc00-\udfff]|[\ud800-\udbff]$/.test(v.text), "whole characters"); sides[side].text += v.text; }
+        else sides[side].base64.push(Buffer.from(v.base64, "base64"));
+      }
+    }
+    return sides;
+  };
+  const hash = (v: any) => (v?.base64?.length ? Buffer.concat(v.base64).toString("hex") : v?.text);
+  const d = await db("CREATE TABLE page (slug TEXT PRIMARY KEY, html, img)", `INSERT INTO page VALUES ('home', ${A} || 'x', zeroblob(50000)), ('help', ${A} || 'x', NULL)`);
+  const run = await d.run("UPDATE page SET html = replace(html, 'x', 'y'), img = CAST(hex(zeroblob(10000)) AS BLOB) WHERE slug = 'home'; DELETE FROM page WHERE slug = 'help'");
+  await d.app([`UPDATE page SET html = ${A} || 'z'`]);
+  assert.deepEqual((await d.changes(run, 0, MAX)).rows, [
+    { table: "page", key: { slug: "home" }, before: { html: "(text, 70001 characters: differs from after)", img: "(blob, 50000 bytes: differs from after)" }, after: { html: "(text, 70001 characters)", img: "(blob, 20000 bytes)" }, now: { html: "(text, 70001 characters: differs from after)", img: "(blob, 20000 bytes: same as after)" } },
+    { table: "page", key: { slug: "help" }, before: { slug: "help", html: "(text, 70001 characters)", img: null }, after: null, now: null }
+  ]);
+  const html = await whole(d, run, "page", { slug: "home" }, "html"), a = "a".repeat(70000);
+  assert.deepEqual([html.before.text === a + "x", html.after.text === a + "y", html.now.text === a + "z"], [true, true, true]);
+  const img = await whole(d, run, "page", { slug: "home" }, "img");
+  assert.deepEqual([hash(img.before) === "00".repeat(50000), hash(img.after) === "30".repeat(20000), img.now], [true, true, "as after"]);
+  assert.deepEqual(await whole(d, run, "page", { slug: "help" }, "img"), { before: { value: null }, after: null, now: null });
+  // Text that grows in JSON; characters of two halves
+  const odd = await db("CREATE TABLE o (id INTEGER PRIMARY KEY, v)", ["INSERT INTO o VALUES (1, ?), (2, ?)", "\u0001\"".repeat(40000), "x" + "\u{1f600}".repeat(40000)]);
+  const oddRun = await odd.run("DELETE FROM o");
+  assert.ok((await whole(odd, oddRun, "o", { id: 1 }, "v")).before.text === "\u0001\"".repeat(40000));
+  assert.ok((await whole(odd, oddRun, "o", { id: 2 }, "v")).before.text === "x" + "\u{1f600}".repeat(40000));
+  // Found by its key as the rows show it, whatever it is
+  const k = await db("CREATE TABLE k (id PRIMARY KEY, v)", "INSERT INTO k VALUES (9007199254740993, 'big'), (x'00ff', 'blob'), (1.5, 'real'), (NULL, 'null'), ('a b', 'text'), (7, 'int')", "CREATE TABLE bare (v)", "INSERT INTO bare VALUES ('r1'), ('r2')", "CREATE TABLE two (a, b, v, PRIMARY KEY (a, b)) WITHOUT ROWID", "INSERT INTO two VALUES ('a', 1, 'ab')");
+  const kRun = await k.run("DELETE FROM k; DELETE FROM bare; DELETE FROM two");
+  const all = (await k.changes(kRun)).rows;
+  assert.equal(all.length, 9);
+  for (const r of all) assert.equal((await whole(k, kRun, r.table, r.key, "v")).before.text, r.before.v, JSON.stringify(r.key));
+  for (const [value, error] of [[{ table: "none", key: { id: 7 }, column: "v" }, /touched no table none/], [{ table: "k", key: { id: 7 }, column: "x" }, /no column x of k/], [{ table: "k", key: {}, column: "v" }, /key must have id/], [{ table: "k", key: { id: 8 }, column: "v" }, /no such row of k/], [{ table: "k", key: { id: 7 }, column: "v", part: 2 }, /has 1 part\./]] as [any, RegExp][]) {
+    assert.match((await k.call({ [OP_HEADER]: RESTORE_OP }, { backup: kRun.backup.id, read: { value, maxBytes: MAX } })).error, error);
+  }
+  // One row over the size of an answer: changed, or deleted
+  const cols = Array.from({ length: 90 }, (_, i) => "c" + i);
+  for (const [n, script] of [[60000, `UPDATE t SET ${cols.slice(0, 20).map((c) => `${c} = ${c} || 'b'`).join(", ")}`], [20000, "DELETE FROM t"], [900, "DELETE FROM t"], [700, "DELETE FROM t"]] as [number, string][]) {
+    const w = await db(`CREATE TABLE t (id INTEGER PRIMARY KEY, ${cols.join(", ")})`, `INSERT INTO t VALUES (1, ${cols.map((_, i) => (n > 20000 && i >= 20 ? "1" : `printf('%.*c', ${n}, 'a')`)).join(", ")}), (2, ${cols.map(() => "2").join(", ")})`);
+    const page = await w.changes(await w.run(script), 0, MAX);
+    assert.ok(JSON.stringify(page.rows).length <= MAX + 100, `${n}: ${JSON.stringify(page.rows).length}`);
+    assert.equal(page.rows[0].before.c0, n === 700 ? "a".repeat(700) : `(text, ${n} characters${n === 60000 ? ": differs from after" : ""})`);
+  }
+  // The same in JSON, not in SQLite
+  const n = await db("CREATE TABLE n (id INTEGER PRIMARY KEY, v)", "INSERT INTO n VALUES (1, 1), (2, 1), (3, 9007199254740993), (4, 9e999), (5, 1)");
+  const types = await n.run("UPDATE n SET v = CASE id WHEN 1 THEN 1.0 WHEN 2 THEN '1' WHEN 3 THEN '9007199254740993' WHEN 5 THEN 2 END");
+  await n.app(["UPDATE n SET v = 2.0 WHERE id = 5"]);
+  assert.deepEqual((await n.changes(types)).rows.map((r: any) => [r.before.v, r.after.v, r.now.v ?? r.now]), [["integer 1", "real 1.0", "as after"], [1, "1", "as after"], ["integer 9007199254740993", "text '9007199254740993'", "as after"], ["9.0e+999", null, "as after"], ["integer 1", "integer 2", "real 2.0"]]);
 });
 
 await test("a refused undo changes no byte, also of ours, and works once its cause is gone; stopped halfway it is all or nothing; visitors write meanwhile", async () => {
@@ -911,7 +1039,7 @@ await test(`random scripts on random schemas: every table as before after the un
       // Stopped by the script's own fault, also without its undo: a deferred
       // foreign key it broke (SQLite misses some of those at the commit)
       const bare = await runEach(d, statements, { backup: false });
-      assert.ok(!bare.ok || (await d.read()).broken > 0, tell() + run.error);
+      assert.ok(!bare.ok || (await d.read()).broken, tell() + run.error);
       kinds.failed = (kinds.failed || 0) + 1;
       continue;
     }

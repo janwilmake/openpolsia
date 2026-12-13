@@ -13,11 +13,11 @@
 //      gone. Everything else stays as it is now.
 //
 // Not seen (UNDO_NOT_SEEN in app-scripts.ts, on the founder's card):
-//   - someone saved exactly the value the script had set;
+//   - someone changed something, and it ended exactly as the script left it;
 //   - something wasn't saved because of the script: its row or unique index
 //     was in the way, or the row to change was gone;
-//   - a number given out again: a row put back belongs to whoever has the
-//     number of its parent now. (Seen when that one's number is higher than
+//   - a number or key given out again: a row put back belongs to whoever has
+//     the number of its parent now. (Seen when that one's number is higher than
 //     any at the end of the script.)
 //   - rows that belong together without a declared foreign key.
 //
@@ -57,9 +57,17 @@ export const rowUndoSource = (list: string, prefix: string) => String.raw`const 
 const __UNDO_TRIGGER = "_openpolsia_undo_";
 ${/** REPLACE as a conflict rule (or statement), not the function */ ""}
 const __REPLACES = /\breplace\b(?!\s*\()/i;
+const __QUOTED = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60(?:[^\x60]|\x60\x60)*\x60|\[[^\]]*\]/g;
 ${/** SQL without its comments, and with q for each string and quoted name */ ""}
 function __bare(q) {
-  return String(q || "").replace(/--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60(?:[^\x60]|\x60\x60)*\x60|\[[^\]]*\]/g, (m) => (m[0] === "-" || m[0] === "/" ? " " : " q "));
+  return String(q || "").replace(__QUOTED, (m) => (m[0] === "-" || m[0] === "/" ? " " : " q "));
+}
+${/** The statements of one db.exec (none of them CREATE TRIGGER) */ ""}
+function __splitExec(q) {
+  const out = [];
+  let from = 0;
+  for (const m of (q + ";").matchAll(new RegExp(__QUOTED.source + "|;", "g"))) if (m[0] === ";") { out.push(q.slice(from, m.index)); from = m.index + 1; }
+  return out.filter((s) => __bare(s).trim());
 }
 ${/** It names a table of ours: not just in a value's text. ('...' is a name
  *  where SQL expects one: DELETE FROM '_openpolsia_x') */ ""}
@@ -235,11 +243,11 @@ function __unwatch(sql, undo) {
   for (const t of undo.tables) for (const x of ["i", "u", "d", "k"]) sql.exec("DROP TRIGGER IF EXISTS " + __q(__UNDO_TRIGGER + t.n + x));
 }
 function __lastLogged(sql, undo) { return Number(sql.exec("SELECT COALESCE(MAX(n), 0) AS n FROM " + __q(undo.log)).toArray()[0].n); }
-${/** What a statement (or several in one exec) means for the log: write, many,
- *  and why it can't be recorded (full) */ ""}
+${/** What a statement (or several in one exec) means for the log: write, and
+ *  why it can't be recorded (full) */ ""}
 function __undoLook(undo, q) {
   const parts = __bare(q).split(";").map((s) => s.trim()).filter(Boolean);
-  const out = { write: false, many: parts.length > 1, full: "" };
+  const out = { write: false, full: "" };
   for (const s of parts) {
     if (!/\b(insert|replace|update|delete|create|drop|alter|reindex|pragma)\b/i.test(s) || /^explain\b/i.test(s)) continue;
     if (/^pragma\b/i.test(s)) { if (/^pragma\s+\S*recursive_triggers\s*[=(]/i.test(s)) out.full = "it sets recursive_triggers"; continue; }
@@ -257,27 +265,39 @@ function __undoLook(undo, q) {
   }
   return out;
 }
-${/** The script's db.exec while its changes are recorded */ ""}
+${/** Why an error is the recording's, not the script's: the limit, or a bit more
+ *  (a level of triggers, bytes) than SQLite takes. "": the script's own. */ ""}
+function __undoWhy(e) {
+  const text = String((e && e.message) || e), ours = text.match(/NO_BACKUP: ([\s\S]*?)(?:: SQLITE_[\s\S]*)?$/);
+  if (ours) return ours[1];
+  return !text.includes("SQLITE_CONSTRAINT") && /\btoo (?:many|deep|big|large|long|complex)\b|foreign key mismatch|out of memory|stack overflow/.test(text) ? "an undo can't record it (" + text.split(": SQLITE_")[0] + ")" : "";
+}
+${/** The script's db.exec while its changes are recorded. A statement that can't
+ *  be recorded runs again after a full copy: it did nothing the first time.
+ *  (So each on its own. Not all in a savepoint: going back to it would end the
+ *  cursors the script is reading.) */ ""}
 function __undoExec(sql, undo, q, b) {
   if (undo.failed) throw undo.failed;
   if (undo.mode !== "rows") return sql.exec(q, ...b);
   const look = __undoLook(undo, q);
   if (look.full) { __undoFull(sql, undo, look.full); return sql.exec(q, ...b); }
+  const parts = look.write ? __splitExec(String(q)) : [];
+  if (parts.length > 1) {
+    for (const s of parts.slice(0, -1)) __undoExec(sql, undo, s, []).toArray();
+    return __undoExec(sql, undo, parts[parts.length - 1], b);
+  }
   const tally = () => sql.exec("SELECT total_changes() AS c, (SELECT MAX(n) FROM " + __q(undo.log) + ") AS n").toArray()[0];
   const was = look.write ? tally() : null;
   let cur;
   try {
     cur = sql.exec(q, ...b);
   } catch (e) {
-    ${/* SQLite counts what triggers wrote also when the statement is undone */ ""}
-    const is = was && tally();
+    ${/* SQLite counts what triggers wrote also when the statement is undone.
+       (No log: the script rolled back its own transaction) */ ""}
+    const is = was && __exists(sql, undo.log) ? tally() : null;
     if (is && is.n === was.n) undo.extra += Number(is.c) - Number(was.c);
-    ${/* Ours, not the script's: the limit, or one more level of triggers or
-       a few more bytes than SQLite takes. The statement did nothing. */ ""}
-    const m = String((e && e.message) || e).match(/NO_BACKUP: ([\s\S]*?)(?:: SQLITE_[\s\S]*)?$|(too many levels of trigger recursion|string or blob too big)/);
-    if (!m) throw e;
-    const why = m[1] || "an undo can't record it (" + m[2] + ")";
-    if (look.many) throw (undo.failed = new Error("NO_BACKUP: " + why + ". Give each statement its own db.exec, or change fewer rows per script."));
+    const why = is && __undoWhy(e);
+    if (!why) throw e;
     __undoFull(sql, undo, why);
     return sql.exec(q, ...b);
   }
@@ -556,6 +576,9 @@ function __undoCheckRows(sql, log, t) {
   ${/* (DEFAULT 1.50 in a TEXT column: '1.50' in the rows there already, '1.5'
      in a new one) */ ""}
   for (const c of t.added || []) {
+    ${/* (Without single quotes SQLite took the text itself; here it would be a
+       column) */ ""}
+    if (/^(?!x'|(?:null|true|false)$)[^\d'(+.-]/i.test(c.value || "")) throw __cant("the column " + __plain(c.name) + " the script added to " + __plain(t.name) + " can't be checked: its default " + __plain(c.value.replace(/["\x60[\]]/g, "")) + " isn't in single quotes");
     const filled = c.value === null ? "" : __rowsText(sql, t, true, others + " AND NOT (T." + __q(c.name) + " IS (" + c.value + ") OR CAST(T." + __q(c.name) + " AS TEXT) IS '" + c.value.replace(/'/g, "''") + "')");
     if (filled) throw __cant(filled + " got a value in " + __plain(c.name) + ", a column the script added");
   }
@@ -581,7 +604,7 @@ function __undoPutBack(sql, log, t) {
   const put = "INSERT OR ABORT INTO " + __q(t.name) + " (" + (rowid ? [t.rowid] : []).concat(cols.map(__q)).join(", ") + ") SELECT " + (rowid ? ["found"] : []).concat(cols.map((c) => __slot(t, c))).join(", ") + rows;
   const order = " ORDER BY found IS NULL, n";
   ${/* (A table without a key, and its rowid given out again) */ ""}
-  if (!t.key) { const taken = __rowsText(sql, t, false, rows + " AND found IS NULL"); if (taken) throw __cant("the place of " + taken + " is taken"); }
+  if (!t.key) { const taken = __rowsText(sql, t, false, rows + " AND found IS NULL"); if (taken) throw __cant((__one(taken) ? "a new row" : "new rows") + " took the place of " + taken); }
   try { sql.exec(put + order); return; } catch (e) { if (!/constraint/i.test(String(e && e.message))) throw e; }
   const taken = [];
   for (const r of sql.exec("SELECT n" + rows + order).toArray()) try { sql.exec(put + " AND n = ?", r.n); } catch (e) { taken.push(Number(r.n)); }
@@ -605,12 +628,12 @@ function __undoCheckParents(sql, point, t) {
       + " WHERE S.tbl = " + t.n + " AND S.side = 'before' AND New.n IS NULL AND instr(COALESCE(S.note, ''), 'orphan " + link.id + ";') = 0"
       + " AND " + __all(from.map((c) => "S." + c + " IS NOT NULL"))
       + " AND NOT EXISTS (SELECT 1 FROM " + __q(link.parent) + " AS P WHERE " + __isParent(link, t) + ofThen + ")");
-    if (rows) throw __cant("the row of " + __plain(link.parent) + " that " + rows + (__one(rows) ? " belongs" : " belong") + " to is gone, or is a newer one");
+    if (rows) throw __cant(rows + (__one(rows) ? " belongs" : " belong") + " to a row of " + __plain(link.parent) + " that is gone or was made anew");
   }
 }
 function __undoDropColumns(sql, t) {
   if (!t.added) return;
-  try { for (const c of t.added.slice().reverse()) sql.exec("ALTER TABLE " + __q(t.name) + " DROP COLUMN " + __q(c.name)); } catch (e) { throw __cant("the columns the script added to " + __plain(t.name) + " are in use"); }
+  try { for (const c of t.added.slice().reverse()) sql.exec("ALTER TABLE " + __q(t.name) + " DROP COLUMN " + __q(c.name)); } catch (e) { throw __cant("the columns the script added to " + __plain(t.name) + " can't be taken out again"); }
   if (sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", t.name).toArray()[0].sql !== t.sql) throw __cant("SQLite can't give the table " + __plain(t.name) + " back its old columns");
 }
 ${/** AUTOINCREMENT goes on from where it is; a script may have put it lower */ ""}
@@ -624,43 +647,121 @@ function __undoSequences(sql, point, touched) {
 
 // ---------- The data from before, for a correcting script ----------
 
-${/** The rows of a run, a page at a time: each as before the script, after it
- *  and now. Of a changed row only the columns that differ. `from`: where the
- *  page before ended. Values as a script would need them: a small blob as
- *  SQL, a number past 2^53 as text (JS would round it). */ ""}
-function __undoRead(sql, point, from, maxBytes) {
-  const log = __q(point.log), rows = [], text = JSON.stringify;
-  const shown = (v) => {
-    if (v instanceof ArrayBuffer) return v.byteLength > 1000 ? "(blob, " + v.byteLength + " bytes)" : "x'" + [...new Uint8Array(v)].map((b) => b.toString(16).padStart(2, "0")).join("") + "'";
-    return typeof v === "string" && v.length > maxBytes ? v.slice(0, maxBytes) + "... (" + v.length + " characters)" : v;
+${/** One row, as a list of these columns; null: there is none */ ""}
+function __oneRow(sql, columns, from) {
+  const row = sql.exec("SELECT " + columns.map((c, i) => c + " AS c" + i).join(", ") + " FROM " + from).toArray()[0];
+  return row ? columns.map((c, i) => row["c" + i]) : null;
+}
+${/** Row r of the log (n, side) with its other side, and as it is now: lists of
+ *  values by column, and which are the same as after the script. null: its
+ *  other side shows it already. */ ""}
+function __readRow(sql, point, t, r) {
+  const log = __q(point.log), key = t.key && !t.alias ? t.key.cols : null, of = (alias) => t.cols.map((c) => alias + "." + __slot(t, c));
+  const pair = key ? __all(key.map((c) => "Other." + __slot(t, c) + " = S." + __slot(t, c))) : "Other.id = S.id";
+  const other = __oneRow(sql, ["Other.n"], log + " AS S JOIN " + log + " AS Other ON Other.tbl = S.tbl AND Other.side = '" + (r.side === "before" ? "after" : "before") + "' AND " + pair + " WHERE S.n = " + r.n);
+  if (r.side === "after" && other) return null;
+  const [was, left] = r.side === "before" ? [r.n, other && other[0]] : [null, r.n];
+  ${/* (JSON has no number past 2^53, nor infinity: as SQL writes them) */ ""}
+  const value = (v) => "CASE WHEN typeof(" + v + ") = 'integer' AND " + v + " NOT BETWEEN -9007199254740991 AND 9007199254740991 OR typeof(" + v + ") = 'real' AND abs(" + v + ") = 9e999 THEN quote(" + v + ") ELSE " + v + " END";
+  const typed = (v) => "typeof(" + v + ") || ' ' || quote(" + v + ")";
+  const here = key ? __byKey(t, key, t.key.collate) : t.rowid ? "T." + t.rowid + " = S.id" : __byKey(t, t.pk);
+  const own = t.cols.map((c) => "T." + __q(c)), after = of("A"), logged = (n) => log + " AS A WHERE A.n = " + n;
+  const live = log + " AS S" + (left ? " JOIN " + log + " AS A ON A.n = " + left : "") + " JOIN " + __q(t.name) + " AS T ON " + here + " WHERE S.n = " + r.n;
+  const row = { before: was && __oneRow(sql, after.map(value), logged(was)), after: left && __oneRow(sql, after.map(value), logged(left)), now: null, changed: null, since: null };
+  if (was && left) row.changed = __oneRow(sql, of("S").map((c, i) => "NOT " + __same(c, after[i])), log + " AS S JOIN " + log + " AS A ON A.n = " + left + " WHERE S.n = " + was);
+  try {
+    row.now = __oneRow(sql, own.map(value), live);
+    if (row.now && left) row.since = __oneRow(sql, own.map((c, i) => "NOT " + __same(c, after[i])), live);
+  } catch (e) { row.now = "its table changed"; }
+  const id = __oneRow(sql, ["CAST(id AS TEXT)"], logged(r.n))[0];
+  row.key = t.key ? t.key.cols.map((c) => [c, (row.before || row.after)[t.cols.indexOf(c)]]) : [[t.rowid, id]];
+  ${/* 1 and 1.0, or 5 and '5', look the same in JSON: with their types then */ ""}
+  for (let i = 0; i < t.cols.length; i++) {
+    if (!(row.changed && row.changed[i] && row.before[i] === row.after[i]) && !(row.since && row.since[i] && row.now[i] === row.after[i])) continue;
+    if (was) row.before[i] = __oneRow(sql, [typed(after[i])], logged(was))[0];
+    row.after[i] = __oneRow(sql, [typed(after[i])], logged(left))[0];
+    if (row.since) row.now[i] = __oneRow(sql, [typed(own[i])], live)[0];
+  }
+  return row;
+}
+${/** A row as the answer has it. most: the longest value to show; of a longer
+ *  one, its size and if it differs. Of a changed row only what differs. */ ""}
+function __showRow(t, row, most) {
+  const show = (v, differs, max) => {
+    const blob = v instanceof ArrayBuffer;
+    if (!blob && (typeof v !== "string" || v.length <= max)) return v;
+    if (blob && v.byteLength <= Math.min(1000, max / 2)) return "x'" + [...new Uint8Array(v)].map((b) => b.toString(16).padStart(2, "0")).join("") + "'";
+    return "(" + (blob ? "blob, " + v.byteLength + " bytes" : "text, " + v.length + " characters") + (differs === undefined ? "" : differs ? ": differs from after" : ": same as after") + ")";
   };
+  const added = (t.added || []).map((c) => c.name);
+  const side = (values, differs, not) => {
+    if (!Array.isArray(values)) return values;
+    const out = {};
+    t.cols.forEach((c, i) => { if (!not.includes(c) && (!row.changed || row.changed[i] || (row.since && row.since[i]))) out[c] = show(values[i], differs ? !!differs[i] : undefined, most); });
+    return out;
+  };
+  const untouched = row.since && !row.since.some(Boolean);
+  return {
+    table: t.name, key: Object.fromEntries(row.key.map(([c, v]) => [c, show(v, undefined, 2000)])),
+    before: side(row.before, row.changed, added), after: side(row.after, null, []), now: untouched ? "as after" : side(row.now, row.since, [])
+  };
+}
+${/** The rows of a run, a page at a time: each as before the script, after it
+ *  and now. from: where the page before ended. A page is at most maxBytes (as
+ *  JSON): the values of one big row are made to fit. */ ""}
+function __undoRead(sql, point, from, maxBytes) {
+  const rows = [];
   let bytes = 0, next = null, last = 0;
-  for (const r of sql.exec("SELECT n, tbl, side FROM " + log + " WHERE side != 'child' AND n > ? ORDER BY n", from)) {
-    const t = point.tables.find((x) => x.n === Number(r.tbl)), key = t.key && !t.alias ? t.key.cols : null;
-    const value = (v) => "CASE WHEN typeof(" + v + ") = 'integer' AND " + v + " NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(" + v + " AS TEXT) ELSE " + v + " END";
-    const read = (column, join) => {
-      const row = sql.exec("SELECT " + t.cols.map((c, i) => value(column(c)) + " AS c" + i).join(", ") + " FROM " + log + " AS S" + join + " WHERE S.n = ?", r.n).toArray()[0];
-      return row ? Object.fromEntries(t.cols.map((c, i) => [c, shown(row["c" + i])])) : null;
-    };
-    const own = read((c) => "S." + __slot(t, c), "");
-    const pair = key ? __all(key.map((c) => "Other." + __slot(t, c) + " = S." + __slot(t, c))) : "Other.id = S.id";
-    const other = read((c) => "Other." + __slot(t, c), " JOIN " + log + " AS Other ON Other.tbl = S.tbl AND Other.side = '" + (r.side === "before" ? "after" : "before") + "' AND " + pair);
-    if (r.side === "after" && other) continue;
-    const [before, after] = r.side === "before" ? [own, other] : [null, own];
-    for (const c of t.added || []) if (before) delete before[c.name];
-    let now;
-    const here = key ? __byKey(t, key, t.key.collate) : t.rowid ? "T." + t.rowid + " = S.id" : __byKey(t, t.pk);
-    try { now = read((c) => "T." + __q(c), " JOIN " + __q(t.name) + " AS T ON " + here); } catch (e) { now = "its table changed"; }
-    ${/* Of a changed row: what the script changed, or someone since */ ""}
-    const differs = (c) => text(before[c]) !== text(after[c]) || (now && text(now[c]) !== text(after[c]));
-    const only = (row) => (before && after && row && typeof row === "object" ? Object.fromEntries(Object.entries(row).filter(([c]) => differs(c))) : row);
-    const id = t.key ? Object.fromEntries(t.key.cols.map((c) => [c, (before || after)[c]])) : { [t.rowid]: String(sql.exec("SELECT CAST(id AS TEXT) AS id FROM " + log + " WHERE n = ?", r.n).toArray()[0].id) };
-    const row = { table: t.name, key: id, before: only(before), after: only(after), now: after && text(now) === text(after) ? "as after" : only(now) };
-    bytes += text(row).length;
-    if (rows.length >= 200 || (rows.length && bytes > maxBytes)) { next = last; break; }
-    rows.push(row);
+  for (const r of sql.exec("SELECT n, tbl, side FROM " + __q(point.log) + " WHERE side != 'child' AND n > ? ORDER BY n", from)) {
+    const t = point.tables.find((x) => x.n === Number(r.tbl)), row = __readRow(sql, point, t, r);
+    if (!row) continue;
+    let shown, size;
+    for (let most = maxBytes; most > 20; most >>= 1) {
+      shown = __showRow(t, row, most);
+      size = JSON.stringify(shown).length;
+      if (size <= maxBytes) break;
+    }
+    if (rows.length && (rows.length >= 200 || bytes + size > maxBytes)) { next = last; break; }
+    rows.push(shown);
+    bytes += size;
     last = Number(r.n);
   }
-  return { rows, next };
+  return { next, rows };
+}
+${/** One value of such a row, however long: part 1, 2, ... of it before, after
+ *  and now. want: { table, key, column, part }, key as __undoRead gave it. */ ""}
+function __undoReadValue(sql, point, want, maxBytes) {
+  const t = point.tables.find((x) => x.name === want.table), i = t ? t.cols.indexOf(want.column) : -1;
+  if (i < 0) throw new Error(t ? "no column " + __plain(want.column) + " of " + __plain(t.name) + " in this run." : "this run touched no table " + __plain(want.table) + ".");
+  const names = t.key ? t.key.cols : [t.rowid], given = names.map((c) => (want.key || {})[c]);
+  if (given.includes(undefined)) throw new Error("key must have " + names.map(__plain).join(", ") + ", as the rows of this run show it.");
+  const key = names.map((c) => (t.key ? "S." + __slot(t, c) : "CAST(S.id AS TEXT)"));
+  const find = (columns, values) => sql.exec("SELECT n, side FROM " + __q(point.log) + " AS S WHERE tbl = " + t.n + " AND side != 'child' AND " + __all(columns.map((c) => c + " IS ?")) + " ORDER BY side != 'before' LIMIT 1", ...values).toArray()[0];
+  ${/* As it is; else as it was shown (a blob, a big number) */ ""}
+  const r = find(key, given) || find(key.map((c) => "CASE typeof(" + c + ") WHEN 'blob' THEN 'x''' || lower(hex(" + c + ")) || '''' ELSE CAST(" + c + " AS TEXT) END"), given.map((v) => (v === null ? null : String(v))));
+  const row = r && __readRow(sql, point, t, r);
+  if (!row) throw new Error("no such row of " + __plain(t.name) + " in this run.");
+  return __parts(row, i, Number(want.part) || 1, maxBytes);
+}
+${/** Part of a value on each side. A part is as long as fits three times in an
+ *  answer, and never ends inside a character. */ ""}
+function __parts(row, i, part, maxBytes) {
+  const sides = {};
+  for (const side of ["before", "after", "now"]) sides[side] = Array.isArray(row[side]) ? { value: row[side][i] } : row[side];
+  if (row.since && !row.since[i]) sides.now = "as after";
+  const long = Object.values(sides).filter((s) => s && (typeof s.value === "string" || s.value instanceof ArrayBuffer)).map((s) => s.value);
+  let size = maxBytes >> 2;
+  const at = (v, n) => (/[\udc00-\udfff]/.test(v.charAt(n * size)) ? n * size + 1 : n * size), text = (v, n) => v.slice(at(v, n), at(v, n + 1));
+  const bytes = () => size * 0.75, count = (v) => (typeof v === "string" ? v.length / size : v.byteLength / bytes());
+  const fits = () => long.every((v) => { for (let n = 0; typeof v === "string" && n * size < v.length; n++) if (JSON.stringify(text(v, n)).length > maxBytes * 0.3) return false; return true; });
+  while (size > 64 && !fits()) size >>= 1;
+  const parts = Math.max(1, ...long.map((v) => Math.ceil(count(v))));
+  if (!(part >= 1 && part <= parts)) throw new Error("that value has " + parts + (parts === 1 ? " part." : " parts."));
+  for (const s of Object.values(sides)) {
+    const v = s && s.value;
+    if (v instanceof ArrayBuffer) { delete s.value; s.bytes = v.byteLength; s.base64 = __b64e(v.slice((part - 1) * bytes(), part * bytes())); }
+    else if (typeof v === "string") { delete s.value; s.characters = v.length; s.text = text(v, part - 1); }
+  }
+  return { part, parts, value: sides };
 }
 `;
