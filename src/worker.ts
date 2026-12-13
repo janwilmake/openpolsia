@@ -120,7 +120,7 @@ import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
-import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
+import { GUIDE_PAGES, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
@@ -517,11 +517,11 @@ const worker = {
     // The brand site's robots.txt and sitemap.xml (pages/guides.ts): the
     // landing page, pricing, docs, terms, privacy and the guides, on this
     // brand's own host. Founders' apps have their own (app-seo.ts, above)
-    if (url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml") {
+    if (url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" || url.pathname === "/llms.txt") {
       const origin = `https://${brandOfHost(hostname).siteDomain}`;
-      const robots = url.pathname === "/robots.txt";
-      return new Response(robots ? robotsTxt(origin) : sitemapXml(origin), {
-        headers: { "Content-Type": robots ? "text/plain; charset=utf-8" : "application/xml; charset=utf-8", "Cache-Control": "public, max-age=3600" }
+      const xml = url.pathname === "/sitemap.xml";
+      return new Response(xml ? sitemapXml(origin) : url.pathname === "/llms.txt" ? llmsTxt(origin) : robotsTxt(origin), {
+        headers: { "Content-Type": xml ? "application/xml; charset=utf-8" : "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" }
       });
     }
 
