@@ -1001,7 +1001,8 @@ await test("countries are in one place only; only company-place.ts gives a hint,
   assert.deepEqual(codes.filter((c) => placeOf(c)).sort(), [...list].sort());
   const src = readdirSync(join(ROOT, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts")).map((f) => ({ f, s: readFileSync(join(ROOT, "src", f), "utf8") }));
   assert.deepEqual(src.filter(({ s }) => /COMPANY_DO[!?]?\.get\([^\n]*locationHint/.test(s)).map(({ f }) => f), ["platform/company-place.ts"]);
-  const inserts = src.filter(({ s }) => /INSERT INTO "company"/.test(s));
+  // (company-trash.ts puts a deleted one's row back: its object exists)
+  const inserts = src.filter(({ f, s }) => f !== "platform/company-trash.ts" && /INSERT INTO "company"/.test(s));
   assert.deepEqual(inserts.map(({ f }) => f).sort(), ["platform/admin.ts", "platform/companies.ts"]);
   for (const { f, s } of inserts) assert.match(s.slice(s.indexOf('INSERT INTO "company"')).match(/newCompanyObject\(|COMPANY_DO\.get\(/)![0], /newCompanyObject/, f);
 });
