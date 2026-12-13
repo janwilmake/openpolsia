@@ -3896,6 +3896,18 @@ export class CompanyApps {
     };
   }
 
+  /** Can the code of this version of an app reach money: "stripe" (charges
+   *  with the company's key) or "phone" (Twilio, paid from the wallet) in its
+   *  settings? Of the version itself, not of the file: its preview, its live
+   *  version, or the one rollback puts back (mcp-tools.ts: Muse's check). */
+  reachesMoney(name: string, which: "preview" | "production" | "previous"): boolean {
+    const a = this.app(name);
+    if (!a) return false;
+    const live = this.version(a.production_version);
+    const v = which === "preview" ? this.version(a.preview_version) : which === "production" ? live : live && this.previousLive(name, live);
+    return !!v && (!!this.stripeOf(v) || !!this.phoneOf(v));
+  }
+
   /** The live version before `cur` (what rollback puts back). */
   private previousLive(name: string, cur: VersionRow): VersionRow | undefined {
     return [...this.sql.exec("SELECT * FROM app_version WHERE app = ? AND env = 'production' AND created_at < ? ORDER BY created_at DESC LIMIT 1", name, cur.created_at)][0] as VersionRow | undefined;

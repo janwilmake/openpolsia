@@ -69,7 +69,7 @@ export const nl: Strings = {
     pokeSteps: "Daarna: *Create Integration*, log in en geef toestemming.",
     say: "Stuur dit naar {ai}:",
     museSteps: "Log daarna in en sta het toe.",
-    museMoney: "Betalingen en de wallet blijven op onze website.",
+    museMoney: "Gebruik voor betalingen een andere AI, zoals Claude.",
     pallySteps: "Zeg ja op de waarschuwing en tik op de inloglink.",
     terminal: "Plak dit in je terminal. Er opent een browser: log in en geef toestemming.",
     terminalNote: "Geen login-commando? Typ /mcp in Claude Code.",

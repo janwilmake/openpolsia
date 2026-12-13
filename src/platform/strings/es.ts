@@ -69,7 +69,7 @@ export const es: Strings = {
     pokeSteps: "Después: *Create Integration*, inicia sesión y da permiso.",
     say: "Envía esto a {ai}:",
     museSteps: "Luego inicia sesión y permítelo.",
-    museMoney: "Los pagos y el monedero se quedan en nuestra web.",
+    museMoney: "Para los pagos, usa otra IA, como Claude.",
     pallySteps: "Di que sí a su aviso y toca el enlace para iniciar sesión.",
     terminal: "Pega esto en tu terminal. Se abre el navegador: inicia sesión y da permiso.",
     terminalNote: "¿No existe el comando login? Escribe /mcp en Claude Code.",

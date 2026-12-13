@@ -15,6 +15,7 @@ import {
   GAPS,
   OTHER_TYPE,
   coveredOf,
+  coveredWithoutMoney,
   gapById,
   recordFit,
   recordHit,
@@ -53,7 +54,7 @@ export function gapView(gap: Gap) {
   };
 }
 
-const KINDS = "kind: recipe = you can build it here from the platform's tools (database, email from apps, Stripe, crons); platform = not here yet; elsewhere = needs the founder's own account at another service.";
+const KINDS = (muse: boolean) => `kind: recipe = you can build it here from the platform's tools (database, email from apps, ${muse ? "" : "Stripe, "}crons); platform = not here yet; elsewhere = needs the founder's own account at another service.`;
 
 export function businessFitTool(ctx: ToolContext) {
   return tool({
@@ -97,10 +98,10 @@ export function businessFitTool(ctx: ToolContext) {
       return {
         business: known ? known.name : "Other",
         ...(known ? { fit: `${known.fit}: ${FIT_TEXT[known.fit]}${known.fitNote ? ` (${known.fitNote})` : ""}` } : {}),
-        covered: coveredOf(known ?? null),
+        ...(ctx.mcp?.noMoney === "Muse" ? coveredWithoutMoney(known ?? null) : { covered: coveredOf(known ?? null) }),
         gaps: gaps.map(gapView),
         ...(known ? {} : { note: "No type fits, so no gaps are known yet: call with hit for the list of gaps." }),
-        kinds: KINDS,
+        kinds: KINDS(ctx.mcp?.noMoney === "Muse"),
         addAs,
         tell: `Tell the founder in 2-3 lines what ${brand} covers for this business, and for the gaps they need now which other MCP server to add next to ${brand} (a sign-up at that vendor; beta ones say so). Never say ${brand} covers a gap or when it will.`
       };

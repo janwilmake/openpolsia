@@ -813,7 +813,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("client pages: their own prompts and questions (no copy with the name swapped)", new Set(m.CLIENT_GUIDES.map((g) => g.h1)).size === m.CLIENT_GUIDES.length && new Set(m.CLIENT_GUIDES.map((g) => g.usesSub)).size === m.CLIENT_GUIDES.length && new Set(faqs).size > faqs.length * 0.85 && new Set(prompts).size > prompts.length * 0.75);
   check("/chatgpt: says stripeRead, stripeWrite and billing aren't there", /Not in ChatGPT: <code>stripeRead<\/code>, <code>stripeWrite<\/code> and <code>billing<\/code>/.test(m.GUIDE_PAGES["/chatgpt"]));
   const muse = m.GUIDE_PAGES["/muse"];
-  check("/muse: the message with its scope, where payments are, and no payment tool promised", muse.includes("Only its non-payment tools: websites, files and email.") && muse.includes("Payments and the wallet stay on our website.") && !/setupPayments|stripe/i.test(muse.split("<h1>")[1].split("</main>")[0]), muse.split("<h1>")[1].match(/.{40}(setupPayments|stripe).{20}/i)?.[0]);
+  check("/muse: the message with its scope, where payments are possible, and no payment tool promised", muse.includes("Only its non-payment tools: websites, files and email.") && muse.includes("For payments, use another AI such as Claude.") && !/setupPayments|stripe/i.test(muse.split("<h1>")[1].split("</main>")[0]), muse.split("<h1>")[1].match(/.{40}(setupPayments|stripe).{20}/i)?.[0]);
   check("/copilot: says the cloud agent can't use it", /cloud agent[^<]*can't use OpenPolsia/.test(m.GUIDE_PAGES["/copilot"]));
 
   // Capability pages

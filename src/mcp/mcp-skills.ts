@@ -146,6 +146,11 @@ export function parseFrontmatter(text: string): Record<string, string> | null {
   return out;
 }
 
+async function skillFile(uri: string, path: string, text: string): Promise<SkillFile> {
+  const bytes = new TextEncoder().encode(text);
+  return { uri, path, text, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) };
+}
+
 const built = new Map<BrandId, Promise<ServedSkill[]>>();
 
 /** The skills with their digests, in a brand (brand.ts: Firmkit's on
@@ -161,9 +166,7 @@ export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[
         if (!frontmatter || frontmatter.name !== name || !frontmatter.description) throw new Error(`skill ${name}: bad frontmatter`);
         const files = await Promise.all(
           Object.entries(sources).map(async ([path, source]) => {
-            const text = brandText(source, brand);
-            const bytes = new TextEncoder().encode(text);
-            return { uri: skillUri(name, path), path, text, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) };
+            return skillFile(skillUri(name, path), path, brandText(source, brand));
           })
         );
         return { name, uri: skillUri(name), frontmatter, files };
@@ -176,7 +179,21 @@ export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[
 }
 
 /** The skills a connection gets (mcp-no-money.ts hiddenSkill) */
-const skillsFor = async (brand: Brand, noMoney?: NoMoneyApp | null) => (await servedSkills(brand)).filter((s) => !hiddenSkill(noMoney, s.name));
+const skillsFor = async (brand: Brand, noMoney?: NoMoneyApp | null) => (noMoney === "Muse" ? museSkills(brand) : servedSkills(brand));
+
+/** Muse's: without the ones about money, and every file says what to leave
+ *  out (with its own digest), read as a resource or with readSkill. */
+const MUSE_LEAVE_OUT = "> In Muse: leave out the steps about payments, the wallet, ads and phone numbers. For those the founder uses another AI such as Claude; the wallet is on our website.\n\n";
+async function museSkills(brand: Brand): Promise<ServedSkill[]> {
+  const skills = (await servedSkills(brand)).filter((s) => !hiddenSkill("Muse", s.name));
+  return Promise.all(
+    skills.map(async (s) => ({
+      ...s,
+      // (after a SKILL.md's frontmatter, which stays first)
+      files: await Promise.all(s.files.map((f) => skillFile(f.uri, f.path, f.text.replace(/^(---\n[\s\S]*?\n---\n\s*)?/, (head) => head + MUSE_LEAVE_OUT))))
+    }))
+  );
+}
 
 const entry = (s: ServedSkill) => ({
   uri: s.uri,
@@ -243,7 +260,6 @@ export async function skillText(brand: Brand, skill?: string, file?: string, o: 
   return {
     skill,
     file: f.path,
-    ...(o.noMoney === "Muse" ? { money: `Leave out the steps about payments, the wallet, ads and phone numbers: those are on our website, ${o.origin}.` } : {}),
     text: f.text,
     ...(f.path === "SKILL.md" && others.length ? { files: others, filesNote: "When the instructions name one of these, read it with readSkill {skill, file}." } : {})
   };

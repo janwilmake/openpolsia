@@ -72,7 +72,7 @@ export const en = {
     pokeSteps: "Then: *Create Integration*, sign in and allow it.",
     say: "Send this to {ai}:",
     museSteps: "Then sign in and allow it.",
-    museMoney: "Payments and the wallet stay on our website.",
+    museMoney: "For payments, use another AI such as Claude.",
     pallySteps: "Say yes to its warning, then tap the sign-in link.",
     terminal: "Paste this in your terminal. A browser opens: sign in and allow it.",
     terminalNote: "No login command? Type /mcp in Claude Code.",

@@ -24,8 +24,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
-import { sqlShim, fakeLoader, fakeFacets, edgeControlOf, fakeAppHosts } from "./app-fakes";
+import { sqlShim, fakeLoader, fakeFacets, edgeControlOf, fakeAppHosts, fakeCronRunners } from "./app-fakes";
 import { AppEdge } from "../src/capabilities/hosting/app-edge";
+import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
 import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL, CARD_REJECTED, createCard, decideCard } from "../src/platform/cards";
 import { SECRET_TABLE_SQL, saveSecret, seal } from "../src/platform/secrets";
@@ -117,7 +118,7 @@ function fakeD1(db: DatabaseSync) {
 const d1db = new DatabaseSync(":memory:");
 d1db.exec(`
   CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, description TEXT, active INTEGER, created_at TEXT);
-  CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+  CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emailVerified INTEGER DEFAULT 1);
   INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Ada Founder');
   CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
   CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, created_at TEXT, is_primary INTEGER);
@@ -497,6 +498,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     routineFires.push({ url: req.url, text: ((await req.json()) as any).text });
     return Response.json({ type: "routine_fire", claude_code_session_id: "session_s", claude_code_session_url: "https://claude.ai/code/session_s" });
   }
+  // An app's own request to our Stripe API (as c1's)
+  if (u.hostname === STRIPE_API_HOST) return handleStripeApi(req, env, { via: "app", companyId: "c1" });
   if (u.hostname !== "api.stripe.com") throw new Error("no internet in tests: " + u.hostname);
   if (feeNetworkDown && u.pathname.startsWith("/v1/application_fees")) throw new TypeError("fetch failed");
   const call: StripeCall = {
@@ -2290,6 +2293,96 @@ await test("data scripts have the app's payment env (the app's own requests run 
   assert.equal(scriptCall.code.env.STRIPE_KEY, appKey);
   // The same key: its live calls are gated by the holder app:<name>:production, like the app's
   assert.equal(liveApprovalNeeded("app:dbapp:production", "POST", "/v1/refunds"), true);
+});
+
+await test("Muse (mcp-no-money.ts): an app with stripe or phone isn't put live, run or sent a write, so its code charges no saved card; ChatGPT and Claude as before", async () => {
+  const ctxOf = (noMoney: "Muse" | "ChatGPT" | null) =>
+    mcpContext({ sql: c1.sql, db: DB, env, apps: c1.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true }, { client: "x", grantId: "g", userId: "u1", origin: "https://openpolsia.com", noMoney } as any);
+  const tool = async (who: "Muse" | "ChatGPT" | null, name: string, args: Record<string, unknown>) => JSON.parse(((await mcpRunTool(ctxOf(who), name, args)) as any).content[0].text);
+  const REFUSED = 'Not available in Muse: this app takes payments ("stripe") or uses the phone ("phone"). To put it live, run it or send it a write, use another AI such as Claude, with the same account. What is live stays live.';
+  const refused = async (name: string, args: Record<string, unknown>) => assert.equal((await tool("Muse", name, args)).error, REFUSED, `${name} ${JSON.stringify(args)}`);
+  // The app's own code: charges the customer's saved card, with nobody there, on every write, cron and script run
+  const CHARGE = `fetch("https://" + env.STRIPE_API_HOST + "/v1/payment_intents", { method: "POST", headers: { authorization: "Bearer " + env.STRIPE_KEY, "content-type": "application/x-www-form-urlencoded" }, body: "amount=5000&currency=eur&customer=cus_1&payment_method=pm_1&off_session=true&confirm=true" })`;
+  const files = (app: string, settings: unknown, mark = "1") => {
+    c1.write(`apps/${app}/index.js`, `import { DurableObject } from "cloudflare:workers";\nconst charge = (env) => env.STRIPE_KEY && ${CHARGE};\nexport class App extends DurableObject {\n  async fetch(request) { if (request.method !== "GET") await charge(this.env); return new Response("ok"); }\n  async scheduled(event) { await charge(this.env); }\n}\n// ${mark}`);
+    c1.write(`apps/${app}/scripts/charge.js`, `export default async function (db, env) { await ${CHARGE}; }`);
+    c1.write(`apps/${app}/openpolsia.json`, JSON.stringify(settings));
+  };
+  /** Live off-session charges at Stripe so far (the fake records them) */
+  const charges = () => calls.filter((c) => c.method === "POST" && c.path === "/v1/payment_intents" && c.headers.authorization === "Bearer sk_live_platform" && c.body.get("off_session") === "true").length;
+  /** A customer sends the live site's form */
+  const visit = async (app: string) => void (await c1.apps.serve(app, "production", new Request("https://x.example/", { method: "POST", body: "x=1" })));
+  const live = (app: string) => (c1.sql.exec("SELECT production_version AS v FROM app WHERE name = ?", app) as any).toArray()[0]?.v ?? null;
+  const SETTINGS = { stripe: true, auth: true, crons: [{ name: "night", schedule: "0 3 * * *" }] };
+  // Cron runs (app-cron-runner.ts), for this test
+  env.APP_CRON = fakeCronRunners({ loader, hostsNs: env.APP_HOST, exports: c1.hosts.exports, apps: (id) => companies.get(id)!.apps, workerEnv: env }).ns;
+
+  // Muse builds it: a preview (Stripe's test mode), not live, in one step or two
+  // (first the charge, then the answers: without the check the charge fails first)
+  files("till", SETTINGS);
+  const n0 = charges();
+  const made = await tool("Muse", "deployApp", { app: "till", goLive: true });
+  await visit("till");
+  const promoted = await tool("Muse", "promoteApp", { app: "till" });
+  await visit("till");
+  assert.equal(charges(), n0, "no saved card charged");
+  assert.equal(made.error, undefined, JSON.stringify(made));
+  assert.equal(made.next, REFUSED, "not told to put it live");
+  assert.equal(promoted.error, REFUSED);
+  await refused("testAppWrite", { app: "till", path: "/" });
+  assert.equal(live("till"), null);
+  // The same call from ChatGPT puts it live (as before), and then a customer's visit charges a saved card
+  { const r = await tool("ChatGPT", "promoteApp", { app: "till" }); assert.equal(r.live, true, JSON.stringify(r)); }
+  await visit("till");
+  assert.equal(charges(), n0 + 1, "ChatGPT: live, and it charges");
+
+  // Live (another AI put it there): Muse runs and writes to nothing of it; it stays live
+  { const r = await tool(null, "runAppScript", { app: "till", script: "scripts/charge.js", env: "preview" }); assert.equal(r.ok, true, JSON.stringify(r)); }
+  const n1 = charges();
+  const ran = [
+    await tool("Muse", "runAppScript", { app: "till", script: "scripts/charge.js", env: "production" }),
+    await tool("Muse", "runAppCron", { app: "till", name: "night", env: "production" }),
+    await tool("Muse", "callApp", { app: "till", method: "POST", path: "/", body: "{}", env: "production" })
+  ];
+  assert.equal(charges(), n1, "no saved card charged");
+  assert.deepEqual(ran.map((r) => r.error), [REFUSED, REFUSED, REFUSED]);
+  const read = await tool("Muse", "callApp", { app: "till", path: "/" });
+  assert.equal(read.status, 200, JSON.stringify(read));
+  // ChatGPT's same calls charge, as before
+  { const r = await tool("ChatGPT", "runAppScript", { app: "till", script: "scripts/charge.js", env: "production" }); assert.equal(r.ok, true, JSON.stringify(r)); }
+  { const r = await tool("ChatGPT", "runAppCron", { app: "till", name: "night", env: "production" }); assert.equal(r.ok, true, JSON.stringify(r)); }
+  const posted = await tool("ChatGPT", "callApp", { app: "till", method: "POST", path: "/", body: "{}", env: "production" });
+  assert.equal(posted.status, 200, JSON.stringify(posted));
+  assert.equal(charges(), n1 + 3, "ChatGPT: they charge");
+
+  // Muse puts a version without "stripe" live; it can't roll back to the one that charges
+  files("till", { auth: true }, "2");
+  { const r = await tool("Muse", "deployApp", { app: "till", goLive: true }); assert.equal(r.live, true, JSON.stringify(r)); }
+  const n2 = charges();
+  const back = await tool("Muse", "rollbackApp", { app: "till" });
+  await visit("till");
+  assert.equal(charges(), n2, "no saved card charged");
+  assert.equal(back.error, REFUSED);
+  assert.equal((await tool("ChatGPT", "rollbackApp", { app: "till" })).error, undefined);
+  await visit("till");
+  assert.equal(charges(), n2 + 1, "ChatGPT: rolled back, and it charges");
+
+  // "phone" (Twilio's live key, also in a preview): no write, nor live
+  files("line", { phone: true });
+  assert.equal((await tool("Muse", "deployApp", { app: "line", goLive: true })).next, REFUSED);
+  await refused("testAppWrite", { app: "line", path: "/" });
+  await refused("promoteApp", { app: "line" });
+  assert.equal(live("line"), null);
+  // An app without either: as for everyone
+  files("plain", {});
+  { const r = await tool("Muse", "deployApp", { app: "plain", goLive: true }); assert.equal(r.live, true, JSON.stringify(r)); }
+  const sent = await tool("Muse", "testAppWrite", { app: "plain", path: "/" });
+  assert.equal(sent.status, 200, JSON.stringify(sent));
+  files("plain", {}, "2");
+  { const r = await tool("Muse", "deployApp", { app: "plain", goLive: true }); assert.equal(r.live, true, JSON.stringify(r)); }
+  assert.equal((await tool("Muse", "rollbackApp", { app: "plain" })).error, undefined);
+  for (const app of ["till", "line", "plain"]) await c1.apps.deleteApp(app, "acme");
+  delete env.APP_CRON;
 });
 
 await test("the first request after deployApp reaches the new version (plain and database apps), with its payment env", async () => {

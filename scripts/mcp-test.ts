@@ -4317,8 +4317,20 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; no t
   ];
   // (our wallet and ads are named only where the instructions say they are elsewhere)
   const MONEY = new RegExp(`\\b(${HIDDEN.filter((n) => !["phone", "ads", "wallet"].includes(n)).join("|")}|stripeRequest)\\b|wallet|top-up|buyUrl|/billing|stripe|saved card`, "i");
-  const REFUSED = `Not available in Muse: payments, the wallet, ads and phone numbers are on our website, ${ORIGIN}.`;
-  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const REFUSED = `Not available in Muse. Payments, ads and phone numbers: use another AI such as Claude, with the same account. The wallet and buying a domain: on our website, ${ORIGIN}.`;
+  const museId = (await register("Muse", [MUSE])).client_id;
+  const muse = await rawConnect(founder, museId, {}, MUSE);
+  // What the founder allows: nothing about payments on that page; Claude's as it was
+  const allowPage = async (id: string, back: string) => {
+    const params = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri: back, code_challenge: "a".repeat(43), code_challenge_method: "S256", resource: MCP_URL });
+    return (await call(`${ORIGIN}/oauth/authorize?${params}`, { headers: { cookie: founder } })).text();
+  };
+  const allow = await allowPage(museId, MUSE);
+  assert.match(allow, /Connect Muse/);
+  assert.match(allow, /For all your companies, it can:<\/p><ul class="can">(<li>[^<]+<\/li>){3}<\/ul>/);
+  assert.doesNotMatch(allow, /stripe|refund|charge|With your card/i);
+  assert.match(allow, /It gets no tools for payments, your wallet, ads or phone numbers\. Most of a deleted company can be restored for 7 days\./);
+  assert.match(await allowPage(stepClient, REDIRECT), /Take and refund Stripe payments.*Live Stripe charges and refunds/s);
   const claude = await rawConnect(founder, stepClient);
   const toolsOf = async (token: string) => ((await (await rpc(token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any).result.tools as any[];
   const raw = async (name: string, args: Record<string, unknown> = {}) => ((await (await rpc(muse.access_token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
@@ -4345,7 +4357,7 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; no t
     // Called anyway: one line, and nothing reaches the company
     const before = doCalls.length;
     for (const name of [...HIDDEN, "stripeRequest"]) assert.deepEqual(await raw(name, { action: "buy", path: "/v1/balance" }), { content: [{ type: "text", text: REFUSED }], isError: true, ...(await raw("wallet")).resultType ? { resultType: "complete" } : {} }, name);
-    for (const [name, args] of [["checkDomain", { name: "mybakery.com", buy: true }], ["domains", { action: "autoRenew", domain: "x.com", on: true }]] as const) assert.equal((await raw(name, args)).content[0].text, REFUSED, name);
+    for (const [name, args] of [["checkDomain", { name: "mybakery.com", buy: true }], ["domains", { action: "autoRenew", domain: "x.com", on: true }], ["move", { kind: "phone", name: "phone", from: "acme", to: "beta" }]] as const) assert.equal((await raw(name, args)).content[0].text, REFUSED, name);
     assert.equal(doCalls.length, before, "no company DO call");
     // The DO refuses them too, whatever the worker lets through
     const ctx = { sql: companies.c1.sql, db: DB, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp: { grantId: muse.grant, userId: "u1", origin: ORIGIN, noMoney: "Muse" } } as any;
@@ -4375,7 +4387,7 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; no t
     try {
       const open = await raw("pendingApprovals");
       assert.ok(open.structuredContent.cards.some((c: any) => c.id === "muse-plain") && !open.structuredContent.cards.some((c: any) => c.id === "muse-live"));
-      assert.match(open.content[0].text, new RegExp(`more about payments or ads: on our website, ${ORIGIN}\\.`));
+      assert.match(open.content[0].text, /more about payments or ads: not shown in Muse; another AI such as Claude shows them\./);
       assert.ok(!(await raw("listCards")).content[0].text.includes("muse-live"));
       for (const decision of ["approve", "reject"]) assert.match((await raw("decideCard", { id: "muse-live", decision })).content[0].text, /Not available in Muse/);
     } finally {
@@ -4386,7 +4398,23 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; no t
     freshMinute();
     assert.equal(JSON.parse((await raw("readSkill", { skill: "launch" })).content[0].text).error, REFUSED);
     assert.ok(!JSON.parse((await raw("readSkill")).content[0].text).skills.some((s: any) => ["launch", "run-ads", "bookkeeping", "add-phone"].includes(s.skill)));
-    assert.match(JSON.parse((await raw("readSkill", { skill: "grow" })).content[0].text).money, /^Leave out the steps about payments/);
+    const LEAVE = /^---\n[\s\S]*?\n---\n\s*> In Muse: leave out the steps about payments/;
+    assert.match(JSON.parse((await raw("readSkill", { skill: "grow" })).content[0].text).text, LEAVE);
+    // ... as resources too, in every file, with the digest of what is served
+    freshMinute();
+    const ask = async (token: string, method: string, params: unknown = {}) => ((await (await rpc(token, { jsonrpc: "2.0", id: 4, method, params })).json()) as any).result;
+    const skills = (await ask(muse.access_token, "skills/list")).skills as any[];
+    assert.ok(skills.length > 5);
+    for (const f of skills.slice(0, 4).flatMap((s) => s.resources)) {
+      const [file] = (await ask(muse.access_token, "resources/read", { uri: f.uri })).contents;
+      assert.match(file.text, f.uri.endsWith("/SKILL.md") ? LEAVE : /^> In Muse: leave out/, f.uri);
+      assert.deepEqual([f.size, f.digest], [Buffer.byteLength(file.text), "sha256:" + createHash("sha256").update(file.text).digest("hex")], f.uri);
+    }
+    assert.doesNotMatch((await ask(claude.access_token, "resources/read", { uri: "skill://grow/SKILL.md" })).contents[0].text, /In Muse/);
+    // What the platform covers: payments only with another AI
+    const fit = JSON.parse((await raw("businessFit", { type: "other" })).content[0].text);
+    assert.doesNotMatch(JSON.stringify([fit.covered, fit.kinds]), /stripe|payment|invoice/i);
+    assert.deepEqual(fit.notInMuse, ["Stripe payments: checkout, payment links, subscriptions: with another AI such as Claude, same account"]);
     // A tool that needs the card: where, not how to pay
     await withPlan("none", null, async () => {
       const a = JSON.parse((await raw("setupMailDomain", { domain: "acme-shop.com" })).content[0].text);

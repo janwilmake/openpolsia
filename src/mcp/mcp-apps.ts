@@ -994,7 +994,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
       const elsewhere = all.length - cards.length;
-      return answer(elsewhere ? `${text}\n\n${elsewhere} more about payments or ads: on our website, ${x.origin}.` : text, { company: { name: company.name }, cards: views }, editableMeta(cards));
+      return answer(elsewhere ? `${text}\n\n${elsewhere} more about payments or ads: not shown in Muse; another AI such as Claude shows them.` : text, { company: { name: company.name }, cards: views }, editableMeta(cards));
     }
     case "decideCard":
       return decide(x, company, a);

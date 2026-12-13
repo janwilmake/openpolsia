@@ -69,7 +69,7 @@ export const ptBr: Strings = {
     pokeSteps: "Depois: *Create Integration*, entre e permita o acesso.",
     say: "Envie isto para o {ai}:",
     museSteps: "Depois, entre e permita.",
-    museMoney: "Os pagamentos e a carteira ficam no nosso site.",
+    museMoney: "Para pagamentos, use outra IA, como o Claude.",
     pallySteps: "Diga sim ao aviso e toque no link para entrar.",
     terminal: "Cole isto no seu terminal. O navegador abre: entre e permita o acesso.",
     terminalNote: "Sem o comando login? Digite /mcp no Claude Code.",

@@ -26,7 +26,7 @@ import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
 import type { NoMoneyApp } from "./mcp-chatgpt";
-import { noMoneyRefusal } from "./mcp-no-money";
+import { appMoneyRefusal, noMoneyRefusal } from "./mcp-no-money";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -386,6 +386,20 @@ const text = (v: unknown, isError: boolean): McpCallAnswer => {
 /** Tools that change what an app's visitors get (app-region.ts). */
 const TOLD_TOOLS = new Set(["deployApp", "promoteApp", "rollbackApp", "setAppEnabled", "deleteApp", "deleteSecret", "moveSecret", "updateCompany"]);
 
+/** Which version of an app a call puts live (promoteApp, rollbackApp), runs
+ *  (runAppScript, runAppCron) or sends a write to (callApp with a write
+ *  method, testAppWrite), for Muse's check in mcpRunTool (mcp-no-money.ts
+ *  appMoneyRefusal); null for the rest. */
+function moneyVersionOf(name: string, a: Record<string, unknown>): "preview" | "production" | "previous" | null {
+  const env = a.env === "preview" ? "preview" : "production";
+  if (name === "promoteApp" || name === "testAppWrite") return "preview";
+  if (name === "rollbackApp") return "previous";
+  if (name === "runAppScript" || name === "runAppCron") return env;
+  if (name === "callApp" && String(a.method ?? "GET").toUpperCase() !== "GET") return env;
+  return null;
+}
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
 export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown): Promise<McpCallAnswer> {
   const tools = companyTools(ctx);
   if (!Object.prototype.hasOwnProperty.call(tools, name)) return { unknownTool: true };
@@ -409,8 +423,26 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     }
     input = v.value;
   }
+  // Muse: an app whose code reaches money isn't put live, run or written to
+  const appMoney = ctx.apps ? appMoneyRefusal(ctx.mcp?.noMoney) : null;
+  const a = (input ?? {}) as Record<string, unknown>;
+  const touched = appMoney ? moneyVersionOf(name, a) : null;
+  if (touched && ctx.apps!.reachesMoney(String(a.app ?? ""), touched)) return text({ error: appMoney }, true);
+  // (deployApp goLive: a preview first, then the same check as promoteApp)
+  const thenLive = !!appMoney && name === "deployApp" && a.goLive === true;
+  if (thenLive) input = { ...a, goLive: false };
   try {
-    const out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
+    let out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
+    if (appMoney && name === "deployApp" && isRecord(out) && typeof out.error !== "string") {
+      if (ctx.apps!.reachesMoney(String(a.app), "preview")) out = { ...out, next: appMoney };
+      else if (thenLive) {
+        const live = await tools.promoteApp?.execute?.({ app: a.app }, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
+        if (isRecord(live) && typeof live.error !== "string") {
+          out = { ...out, ...live, notLive: undefined };
+          input = a;
+        } else out = { ...out, notLive: isRecord(live) && typeof live.error === "string" ? live.error : "Not put live: call promoteApp." };
+      }
+    }
     // The tools' own way to fail: { error: "..." }
     const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
     // Seen by every visitor when this answers, or the answer says so

@@ -1241,10 +1241,10 @@ export const CLIENTS: ClientGuide[] = [
     colors: ["#b9d7ff", "#0064e0", "#04204a"],
     ui: UI.muse,
     title: "OpenPolsia for Muse: run your company from its app",
-    description: "Send Muse one message to connect OpenPolsia, then run your company from its app: website, files and email. Payments and the wallet stay on our website.",
+    description: "Send Muse one message to connect OpenPolsia, then run your company from its app: website, files and email. For payments, use another AI such as Claude.",
     h1: "Run your company with Muse",
     bullets: ["One message to connect", "Works in the app, on your phone", "Website, files and email"],
-    hint: "Free to start. Payments and the wallet stay on our website.",
+    hint: "Free to start. For payments, use another AI such as Claude.",
     hero: { ask: "Start a company for my idea: guided bike tours. Put a landing page live.", slug: "spoke", domain: "spoke.tours" },
     line: "Send Muse one message; sign in and allow it.",
     connects: "A message to Muse with the address",
@@ -1258,12 +1258,13 @@ export const CLIENTS: ClientGuide[] = [
         <li>${signIn}</li>
         <li>Ask for what you want, for example: <em>${FIRST_PROMPT}</em></li>
       </ol>`,
-    more: `<p>Muse sets up no connector that reaches payment accounts or a wallet. So it gets OpenPolsia without those tools: payments, the wallet, ads, phone numbers and buying a domain stay on our website.</p>
+    more: `<p>Muse sets up no connector that reaches payment accounts or a wallet. So it gets OpenPolsia without those tools, and an app that takes payments only gets a preview. For payments, ads and phone numbers, use another AI such as Claude, with the same account. The wallet and buying a domain are on our website.</p>
       <p>Meta offers Muse in the US, the UK and the EU, among others, for people of 18 and over.</p>
       <p class="note">Other ways to use it on your phone: <a href="/phone">your phone</a>.</p>`,
     works: [
       ["Tools", "Website, files, email and more; none about money", "yes"],
-      ["Payments and the wallet", "On our website", "no"],
+      ["Payments, ads and phone numbers", "With another AI, such as Claude", "no"],
+      ["The wallet, buying a domain", "On our website", "no"],
       ["Skills", "As the readSkill tool", "yes"]
     ],
     uses: [
@@ -1275,7 +1276,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Ask it in the app, between two other things.",
     faq: [
       ["Do I need a computer?", "No. Connect, sign in and run it from the Muse app."],
-      ["Why no payments?", "Muse doesn't set up connectors that reach payment accounts or a wallet. You handle those on our website, or with another AI."],
+      ["Why no payments?", "Muse doesn't set up connectors that reach payment accounts or a wallet. Use another AI such as Claude for those, with the same account."],
       ["How do I disconnect?", "Revoke the connection on your OpenPolsia account page."]
     ]
   },

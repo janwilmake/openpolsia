@@ -86,7 +86,7 @@ function capStrip(noMoney = false): string {
 const howItWorks = (noMoney = false) => `<div class="grid g3 hiw">
       <div class="card"><span class="cap-ic">${icon("plug")}</span><h3>One connector</h3><p>One URL gives your AI the website, email, domain, ${noMoney ? "" : "Stripe, "}social posts and files. Nothing to host yourself.</p></div>
       <div class="card"><span class="cap-ic">${icon("lock")}</span><h3>Sign in, no keys</h3><p>OAuth: you sign in with Google and allow the client. One connection reaches all your companies; revoke it any time.</p></div>
-      <div class="card"><span class="cap-ic">${icon("shield")}</span><h3>Your OK where it counts</h3><p>${noMoney ? "Deleting a company waits for your own click. Payments stay on our website." : "Live Stripe writes, ad campaigns and deleting a company wait for your own click."} Before it posts, your AI is told to ask you.</p></div>
+      <div class="card"><span class="cap-ic">${icon("shield")}</span><h3>Your OK where it counts</h3><p>${noMoney ? "Deleting a company waits for your own click. For payments, use another AI such as Claude." : "Live Stripe writes, ad campaigns and deleting a company wait for your own click."} Before it posts, your AI is told to ask you.</p></div>
     </div>`;
 
 function clientCards(list: ClientGuide[], here = ""): string {

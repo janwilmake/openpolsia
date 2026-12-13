@@ -46,12 +46,21 @@ const MUSE_HIDDEN_SKILLS = ["launch", "bookkeeping", "run-ads", "add-phone"];
 export const hiddenSkill = (app: NoMoneyApp | null | undefined, skill: string): boolean => app === "Muse" && MUSE_HIDDEN_SKILLS.includes(skill);
 
 /** The refusal of a call for this app, or null: a hidden tool, or the part
- *  of checkDomain and domains that pays (buy; auto-renew charges a year on). */
+ *  of checkDomain, domains and move that pays (buy; auto-renew charges a year
+ *  on; the phone takes its balance along). */
 export function noMoneyRefusal(app: NoMoneyApp | null | undefined, tool: string, args: Record<string, unknown>, origin: string): string | null {
-  const pays = app === "Muse" && ((tool === "checkDomain" && !!args.buy) || (tool === "domains" && args.action === "autoRenew"));
+  const pays = app === "Muse" && ((tool === "checkDomain" && !!args.buy) || (tool === "domains" && args.action === "autoRenew") || (tool === "move" && args.kind === "phone"));
   return !app || !(pays || hiddenFor(app, tool)) ? null : app === "Muse" ? museRefusal(origin) : chatGptRefusal(origin);
 }
-export const museRefusal = (origin: string) => `Not available in Muse: payments, the wallet, ads and phone numbers are on our website, ${origin}.`;
+/** Where it is instead: the wallet (/billing) and domains are pages of ours;
+ *  payments, ads and phone numbers are only in a connection with those tools */
+export const museRefusal = (origin: string) => `Not available in Muse. Payments, ads and phone numbers: use another AI such as Claude, with the same account. The wallet and buying a domain: on our website, ${origin}.`;
+/** An app's own code reaches money too: one with "stripe" or "phone" in the
+ *  settings of the version concerned isn't put live, run or sent a write over
+ *  this connection (the one check: mcp-tools.ts mcpRunTool). What is live
+ *  stays live. ChatGPT: null, as before. */
+export const appMoneyRefusal = (app: NoMoneyApp | null | undefined): string | null =>
+  app === "Muse" ? 'Not available in Muse: this app takes payments ("stripe") or uses the phone ("phone"). To put it live, run it or send it a write, use another AI such as Claude, with the same account. What is live stays live.' : null;
 
 /** What names money in our own texts */
 const MONEY = /wallet|top[- ]?up|tops up|\bbilling\b|stripe|setupPayments|live payments|auto-?recharge|auto-?charge|\b(saved|company's|the) card with\b|card gate|payment (keys|card)|buyUrl|\bbuy\b|\bpaid (plan|account)|\bpaying compan|\bthe plan\b|\b(ad|phone)(Balance|Campaign|Number|Compliance)\b|(?<!-)\bads\b|appUsage|revenue|\bprice\b.*%|monthly budget/i;
@@ -150,9 +159,9 @@ export function museAnswer(tool: string, answer: McpCallAnswer, origin: string):
   const o = (out.length ? walk(v) : v) as Record<string, unknown>;
   for (const k of OUR_WORDS) {
     const ours = (text: unknown) => {
-      if (typeof text !== "string" || !MONEY.test(text) || text === museRefusal(origin)) return text;
+      if (typeof text !== "string" || !MONEY.test(text) || text.startsWith("Not available in Muse")) return text;
       const left = museText(text);
-      return left ? `${left} The founder sees to the rest on our website, ${origin}.` : `This needs something the founder sets up on our website first: ${origin}.`;
+      return left ? `${left} The rest isn't available in Muse: the wallet and the card are on our website, ${origin}; payments, ads and phone numbers need another AI such as Claude.` : `This needs something the founder sets up on our website first: ${origin}.`;
     };
     if (o[k] !== undefined) o[k] = Array.isArray(o[k]) ? (o[k] as unknown[]).map(ours) : ours(o[k]);
   }
@@ -161,4 +170,4 @@ export function museAnswer(tool: string, answer: McpCallAnswer, origin: string):
 
 /** In Muse's instructions, in place of what others get about money */
 export const MUSE_MONEY_LINE = (origin: string) =>
-  `Money: this connection has no payment tools. Payments, the wallet, ads, phone numbers and buying a domain are on our website, ${origin}, where the founder signs in: when they ask for one, or a tool says it needs something set up there, say so in one line and go on with the rest. A skill's steps about them aren't for this connection.`;
+  `Money: this connection has no payment tools. For payments, ads and phone numbers the founder uses another AI such as Claude, with the same account; the wallet and buying a domain are on our website, ${origin}. When they ask for one, or a tool says it needs something set up there, say so in one line and go on with the rest. An app that takes payments or uses the phone isn't put live, run or sent a write here; a live one stays live.`;
