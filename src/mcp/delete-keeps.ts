@@ -1,7 +1,7 @@
 // What outlives a deleted company, or costs money: the domains bought here
-// and its phone numbers. Its delete page (mcp-account.ts confirmDelete: the
-// dashboard's page and deleteCompany's link) lists them and asks one thing
-// for all of them: move to another company of the founder, or delete too.
+// and its phone numbers. deleteCompany's first answer and the dashboard's
+// delete page (delete-company.ts) list them and ask one thing for all of
+// them: move to another company of the founder, or delete too.
 // - Moving (mcp-move.ts) runs before anything is deleted. All of it is
 //   checked first; what can't move stops the delete, with why. What moved
 //   before a stop stays moved, and the page then lists only the rest.
@@ -9,7 +9,7 @@
 //   email and "*" are the deleted company's and go with it.
 // - Deleting them: the domain's auto-renew off (it stays the founder's
 //   until its end: the domains tool, the dashboard), the phone closed at
-//   once, its last calls charged.
+//   once, its last calls charged. A restore brings no number back.
 import type { Env } from "../platform/types";
 import { formatPhone } from "../capabilities/phone/phone-format";
 import { closePhone, liveNumbers, type PhoneEnv } from "../capabilities/phone/phone";
@@ -39,7 +39,7 @@ export interface Keeps {
 }
 
 const some = (l: string[]) => (l.length > 3 ? `${l.slice(0, 2).join(", ")} and ${l.length - 2} more` : l.join(", ").replace(/, ([^,]*)$/, " and $1"));
-const keysOf = (k: Keeps) => [...k.domains.map((d) => d.domain), ...k.numbers.map((n) => n.number)];
+export const keysOf = (k: Pick<Keeps, "domains" | "numbers">) => [...k.domains.map((d) => d.domain), ...k.numbers.map((n) => n.number)];
 /** The day a domain ends without another renewal (one paid already still runs) */
 function endOf(d: RegRow): string | null {
   if (!d.expires_at) return null;
@@ -116,12 +116,14 @@ export function choiceView(k: Keeps, o: { f?: URLSearchParams; error?: string; d
   };
 }
 
+export const CHANGED = "This changed meanwhile.";
+
 /** Why the click can't go on (nothing was changed), or null. */
 export function choiceProblem(k: Keeps, f: URLSearchParams): string | null {
   const keys = keysOf(k);
   const seen = new Set((f.get("seen") ?? "").split(" "));
-  // Bought while the page was open
-  if (keys.some((x) => !seen.has(x))) return "This changed while the page was open.";
+  // Bought after the founder saw the list
+  if (keys.some((x) => !seen.has(x))) return CHANGED;
   if (!keys.length) return null;
   const busy = k.domains.find((d) => d.state !== "registered");
   if (busy) return `${busy.domain} is being registered: try again in a few minutes.`;
@@ -142,13 +144,14 @@ interface Stopped {
 
 /** The founder's choice, done before anything of the company is deleted.
  *  Stopped: what didn't go and why. lock: the delete's own, renewed between
- *  the steps; gone: another click took over. */
-export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; keeps: Keeps; f: URLSearchParams; lock: CompanyLock }): Promise<Stopped | { did?: string }> {
+ *  the steps; gone: another click took over. by: who moves them, for the
+ *  companies' activity. */
+export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; by: string; keeps: Keeps; f: URLSearchParams; lock: CompanyLock }): Promise<Stopped | { did?: string }> {
   const { keeps: k } = o;
   if (!keysOf(k).length) return {};
   if (o.f.get("with") === "move") {
     const to = o.f.get("to")!;
-    const mover: Mover = { grant: { user_id: o.userId, client_name: "the delete page" }, origin: o.origin };
+    const mover: Mover = { grant: { user_id: o.userId, client_name: o.by }, origin: o.origin };
     const toName = k.targets.find((t) => t.id === to)?.name ?? "";
     const move = async (a: { kind: string; name: string }, dryRun: boolean) => {
       const r = await runMoveTool(env, mover, { ...a, from: o.companyId, to, dryRun }, { onlyRegistration: true, lock: o.lock });
@@ -186,7 +189,7 @@ export async function doChoice(env: Env, o: { companyId: string; userId: string;
   return { did };
 }
 
-const BUSY = "Another click is deleting it.";
+const BUSY = "It is being deleted already.";
 
 /** After the choice: what came since, or didn't go (the delete stops). */
 export async function leftOver(env: Env, companyId: string, f: URLSearchParams): Promise<boolean> {

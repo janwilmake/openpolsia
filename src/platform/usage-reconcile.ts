@@ -641,6 +641,9 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
   return record(result);
 }
 
+/** Companies that exist, those in the trash included (company-trash.ts) */
+const COMPANIES = `(SELECT id FROM company UNION ALL SELECT company_id FROM company_trash)`;
+
 /** Old drift rows and runs, and object ids of companies that no longer
  *  exist, go after RECONCILE.keepDays. Best effort. */
 async function prune(db: D1Database, now: number) {
@@ -649,11 +652,11 @@ async function prune(db: D1Database, now: number) {
     .batch([
       db.prepare("DELETE FROM usage_drift WHERE day < ?").bind(before),
       db.prepare("DELETE FROM usage_reconcile_run WHERE started_at < ?").bind(before),
-      db.prepare("DELETE FROM app_host_object WHERE created_at < ? AND company_id NOT IN (SELECT id FROM company)").bind(before)
+      db.prepare(`DELETE FROM app_host_object WHERE created_at < ? AND company_id NOT IN ${COMPANIES}`).bind(before)
     ])
     .catch((e) => console.error("reconcile: prune failed", String(e).slice(0, 200)));
   await db
-    .prepare("DELETE FROM usage_reconcile_company WHERE company_id NOT IN (SELECT id FROM company)")
+    .prepare(`DELETE FROM usage_reconcile_company WHERE company_id NOT IN ${COMPANIES}`)
     .run()
     .catch((e) => console.error("reconcile: prune failed", String(e).slice(0, 200)));
 }

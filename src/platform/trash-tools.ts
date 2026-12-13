@@ -37,7 +37,7 @@ export function trashTools(
     }),
     restoreFromTrash: tool({
       description:
-        "Undo a deletion: put an app, file, repo or documents from the trash back as they were (an app with its data, files and domain; it serves again at once). Use the id from the delete result or listTrash.",
+        "Undo a deletion: put an app, file, repo or documents from the trash back as they were (an app with its data, files and domain; it serves again at once). Use the id from the delete result or listTrash. A deleted company too: its id from listCompanies (company:...).",
       inputSchema: z.object({ id: z.string().describe("Trash id") }),
       execute: async ({ id }) => {
         const out = await trash().restore(id);

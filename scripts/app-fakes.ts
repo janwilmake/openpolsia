@@ -746,6 +746,8 @@ export function fakeCompany(
     agentTrial?: () => Promise<boolean>;
     /** The app runtimes (runtimes/index.ts); default the platform's */
     runtimes?: RuntimeRegistry;
+    /** Its company is in the trash (company-trash.ts) */
+    inTrash?: () => boolean;
   } = {}
 ) {
   const db = new DatabaseSync(":memory:");
@@ -804,7 +806,8 @@ export function fakeCompany(
     onAppError: opts.onAppError,
     indexNow: opts.indexNow,
     agentTrial: opts.agentTrial,
-    runtimes: opts.runtimes
+    runtimes: opts.runtimes,
+    inTrash: opts.inTrash
   });
   let n = 0;
   const write = (title: string, content: string) => {

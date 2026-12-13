@@ -4,7 +4,7 @@ export { default as worker } from "./worker";
 // The company's object (company-do.ts): the dashboard, /mcp, approvals
 export { adsCardActions } from "./capabilities/ads/ads-tools";
 export { removeAppDomain } from "./capabilities/domains/domains";
-export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions } from "./capabilities/git/repos";
+export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks } from "./capabilities/git/repos";
 export { writeMeetNotes } from "./capabilities/meet/meet-notes";
 export { LINK_ONLY_ACTIONS, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
 export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/payments/stripe-tools";

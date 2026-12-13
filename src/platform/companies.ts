@@ -1,5 +1,5 @@
-// Making and deleting a company over MCP (mcp-account.ts: createCompany,
-// and deleteCompany's confirm link); the admin API deletes eval companies.
+// Making a company, and deleting one for good: at the end of its days in the
+// trash (company-trash.ts: what deleteCompany does), and with the account.
 import { endPayer } from "../capabilities/payments/payer";
 import { forgetCompanyParents } from "./company-tree";
 import { endCompanyAds } from "../capabilities/ads/ads";
@@ -124,43 +124,24 @@ export async function createCompanyRecord(
   return { id, name, slug, active: 1 };
 }
 
-/**
- * Delete a company and everything of it (the owner was checked by the
- * caller): outside agents forget it first, then the DO's data, its domains,
- * email domain and Stripe rows, the row, and its files in R2.
- */
-export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<unknown>) => void, company: Pick<Company, "id">, userId: string): Promise<void> {
-  const companyId = company.id;
+/** Its agents, triggers, ideas, social accounts and calls end (toTrash: a
+ *  deleted company that can come back, company-trash.ts). */
+export async function endConnections(env: Env, companyId: string, toTrash = false): Promise<void> {
   // Outside agents (MCP) stop working on it first
   await forgetMcpCompany(env.DB, companyId).catch((e) => console.log("mcp forget on company delete failed", String(e).slice(0, 120)));
   // ... and its events no longer start the founder's routines (their tokens go)
   await forgetRoutineTriggers(env.DB, companyId).catch((e) => console.log("routine triggers forget on company delete failed", String(e).slice(0, 120)));
-  // ... and its weekly review reminders
-  await forgetWeeklyReview(env.DB, companyId).catch((e) => console.log("weekly review forget on company delete failed", String(e).slice(0, 120)));
   // ... and the daily ideas about it: their links and codes stop working
   await forgetCompanyIdeas(env.DB, companyId).catch((e) => console.log("ideas forget on company delete failed", String(e).slice(0, 120)));
-  // ... and what its agent recorded about its business type and gaps
-  await forgetBusinessFit(env.DB, companyId).catch((e) => console.log("business fit forget on company delete failed", String(e).slice(0, 120)));
   // ... and its social accounts go (tokens revoked at the networks)
   await forgetSocialAccounts(env, companyId).catch((e) => console.log("social accounts forget on company delete failed", String(e).slice(0, 120)));
   // ... and its calls end, its own call presets and call rows go (its call
   // files go with its files below; meet-events.ts)
-  await forgetMeet(env, companyId).catch((e) => console.log("meet forget on company delete failed", String(e).slice(0, 120)));
-  // ... and its ads stop; the rest of its ad balance is refunded to the owner's cards once they closed (ads-balance.ts)
-  await endCompanyAds(env as any, companyId, "company deleted").catch((e) => console.log("ads end on company delete failed", String(e).slice(0, 120)));
+  await forgetMeet(env, companyId, toTrash).catch((e) => console.log("meet forget on company delete failed", String(e).slice(0, 120)));
+}
 
-  // Destroy the Durable Object's data: first what its apps used of the
-  // founder's wallet is booked (wallet.ts), then whatever it still holds
-  // goes back, so no hold stays reserved forever
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
-  try {
-    await (stub as unknown as { appWalletFinal(): Promise<unknown> }).appWalletFinal();
-  } catch (e) {
-    console.log("wallet final booking on company delete failed", String(e).slice(0, 120));
-  }
-  await closeCompanyWalletStatement(env.DB, companyId).run().catch((e: unknown) => console.log("wallet release on company delete failed", String(e).slice(0, 120)));
-  await stub.fetch(new Request("https://do/destroy", { method: "DELETE" }));
-
+/** Its own domains, email domain and Stripe rows go. */
+export async function releaseOutside(env: Env, companyId: string): Promise<void> {
   // Release its custom domains (Cloudflare custom hostnames + D1 rows)
   // (force: the rows go even if Cloudflare fails; the failure is logged)
   await removeCompanyDomains(env, companyId, true).catch((e) => console.log("custom domain release on company delete failed", String(e).slice(0, 120)));
@@ -168,6 +149,41 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await removeMailDomain(env, companyId, true).catch((e) => console.log("mail domain release on company delete failed", String(e).slice(0, 120)));
   // ... and its payment keys, test account and Stripe rows
   await removeCompanyStripe(env, companyId).catch((e) => console.log("stripe cleanup on company delete failed", String(e).slice(0, 120)));
+}
+
+/** Its ads stop, and the wallet pays nothing more for it. */
+export async function endMoney(env: Env, companyId: string, toTrash = false): Promise<void> {
+  // Its ads stop; the rest of its ad balance is refunded to the owner's cards once they closed (ads-balance.ts)
+  await endCompanyAds(env as any, companyId, "company deleted").catch((e) => console.log("ads end on company delete failed", String(e).slice(0, 120)));
+
+  // What its apps used of the founder's wallet is booked (wallet.ts), then
+  // whatever it still holds goes back, so no hold stays reserved forever
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
+  try {
+    await (stub as unknown as { appWalletFinal(toTrash: boolean): Promise<unknown> }).appWalletFinal(toTrash);
+  } catch (e) {
+    console.log("wallet final booking on company delete failed", String(e).slice(0, 120));
+  }
+  await closeCompanyWalletStatement(env.DB, companyId).run().catch((e: unknown) => console.log("wallet release on company delete failed", String(e).slice(0, 120)));
+}
+
+/**
+ * Delete a company and everything of it for good (the owner was checked by
+ * the caller): outside agents forget it first, then the DO's data, its
+ * domains, email domain and Stripe rows, the row, and its files in R2. Also
+ * one in the trash whose days are over (company-trash.ts).
+ */
+export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<unknown>) => void, company: Pick<Company, "id">, userId: string): Promise<void> {
+  const companyId = company.id;
+  await endConnections(env, companyId);
+  // ... and its weekly review reminders
+  await forgetWeeklyReview(env.DB, companyId).catch((e) => console.log("weekly review forget on company delete failed", String(e).slice(0, 120)));
+  // ... and what its agent recorded about its business type and gaps
+  await forgetBusinessFit(env.DB, companyId).catch((e) => console.log("business fit forget on company delete failed", String(e).slice(0, 120)));
+  await endMoney(env, companyId);
+  // Destroy the Durable Object's data
+  await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/destroy", { method: "DELETE" }));
+  await releaseOutside(env, companyId);
 
   // ... and who in the team paid for it: told it ended (payer.ts)
   await endPayer(env, companyId, "deleted", { tell: false }).catch((e) => console.log("payer end on company delete failed", String(e).slice(0, 120)));
@@ -179,7 +195,10 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await forgetAudit(env.DB, companyId).catch((e) => console.log("audit forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
   await clearIdentity(env.DB, companyId);
-  await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).run();
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId),
+    env.DB.prepare(`DELETE FROM company_trash WHERE company_id = ? AND user_id = ?`).bind(companyId, userId)
+  ]);
 
   // Its files in R2 go too, only now that the company row is gone: queued
   // in D1 first, so the cron finishes what this doesn't (files.ts)

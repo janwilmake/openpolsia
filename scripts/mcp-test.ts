@@ -152,7 +152,7 @@ import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
 import { mcpInstructions, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
 import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
-import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp/mcp-account";
+import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { agentsPageHTML } from "../src/platform/pages/account-pages";
 import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp/mcp-upload";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
@@ -311,6 +311,7 @@ for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_histo
 for (const m of ["0030_company_usage", "0055_wallet", "0094_pricing_v3", "0095_monthly_topup"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
+main.exec(readFileSync(join(ROOT, "migrations/0132_company_trash.sql"), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -461,6 +462,11 @@ const COMPANY_DO = {
       return out;
     },
     mcpAccountNote: async (what: string) => void accountNotes.push({ company: id, what }),
+    // Deleting a company (delete-company-test.ts has the real object)
+    deleteFacts: async () => ({ apps: [], repos: [], documents: 0, signups: 0, subscribers: 0 }),
+    appWalletFinal: async () => ({ ok: true }),
+    trashOn: async () => {},
+    trashOff: async () => {},
     // The MCP apps' side of the DO (company-do.ts: the same functions)
     // As company-do.ts: no company AI task from a decision over MCP
     mcpFounderCard: async (company: any, cardId: string, op: "decide" | "edit", input: any) => founderCard(mcpFounderDeps(founderDeps(id, company)), cardId, op, input),
@@ -4222,101 +4228,57 @@ await test("connectionToken: a one-use link; the founder clicks Create (same-ori
   await revokeGrant(DB, g.grant);
 });
 
-await test("deleteCompany: only a confirm link; the signed-in founder it was made for clicks it (same-origin POST), once, within 15 minutes", async () => {
-  // What the page asks about (delete-keeps.ts; scripts/delete-company-test.ts checks it), for this test
-  const tables = () => new Set(q(`SELECT name FROM sqlite_master WHERE type = 'table'`).map((t: any) => t.name));
+await test("deleteCompany over MCP: the first call deletes nothing, the second with its code does; the chat can bring it back, with no company left", async () => {
+  // What a delete reads and writes (scripts/delete-company-test.ts checks it), for this test
+  const tables = (type = "table") => new Set(q(`SELECT name FROM sqlite_master WHERE type = ?`, type).map((t: any) => t.name));
   const had = tables();
-  for (const [t, m] of [["domain_registration", "0065_domain_sales"], ["phone_number", "0080_phone"]]) if (!had.has(t)) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  for (const [t, m] of [["company_member", "0072_members"], ["domain_registration", "0065_domain_sales"], ["phone_number", "0080_phone"], ["ad_campaign", "0081_ads"], ["ad_profile", "0083_ads_balance"], ["company_repo", "0096_company_repo"], ["stripe_shared_company", "0115_stripe_owner_account"], ["company_payer", "0122_company_payer"]])
+    if (!had.has(t)) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const g = await rawConnect(four, stepClient);
   const s = (await initSession(g.access_token)).sid;
   assert.equal(await workingOn(g.access_token, s), made.id);
-  const notes = accountNotes.length;
-  const r = await sessionTool(g.access_token, s, "deleteCompany", { company: made.slug });
+  const there = (id = made.id) => q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, id)[0].n === 1;
+  const del = (args: Record<string, unknown>) => sessionTool(g.access_token, s, "deleteCompany", args);
+  const r = await del({ company: made.slug });
   assert.equal(r.isError, false, JSON.stringify(r.json));
-  assert.equal(DELETE_LINK_TTL_MS, 15 * 60_000);
-  assert.equal(r.json.boughtHere, undefined);
-  assert.doesNotMatch(r.json.note, /bought here/);
-  assert.equal(r.json.expiresInMinutes, 15);
-  const link: string = r.json.url;
-  assert.match(link, /^https:\/\/openpolsia\.com\/mcp\/delete\/opdl_[A-Za-z0-9_-]{43}$/);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, made.id)[0].n, 1, "nothing deleted yet");
-  assert.match(accountNotes.slice(notes)[0].what, /asked to delete this company/);
-  assert.equal((await sessionTool(g.access_token, s, "deleteCompany", { company: "acme" })).isError, true, "not the founder's");
-
-  // Signed out: to Google first; another account: refused
-  const out = await call(link);
-  assert.equal(out.status, 302);
-  assert.equal(new URL((await viaGoogle(out)).headers.get("location")!).host, "accounts.google.com");
-  const stranger = await call(link, { headers: { cookie: three } });
-  assert.equal(stranger.status, 404);
-  assert.doesNotMatch(await stranger.text(), /Dog walking/);
-  // The founder's page: what goes, that it can't be undone, one button
-  const page = await call(link, { headers: { cookie: four } });
-  assert.equal(page.status, 200);
-  assert.equal(page.headers.get("x-frame-options"), "DENY");
-  const html = await page.text();
-  assert.match(html, /<button type="submit" class="primary">Delete Dog walking in Utrecht<\/button>/);
-  assert.match(html, /Type <strong>Dog walking in Utrecht<\/strong> to confirm<input name="confirm" required/);
-  assert.match(html, /can't be undone/);
-  assert.match(html, /documents, emails, tasks, chat, apps/);
-  // The agent can't click it: no cookie, a cross-site post, another user
-  assert.equal((await call(link, { method: "POST", headers: { authorization: `Bearer ${g.access_token}` } })).status, 401);
-  assert.equal((await call(link, { method: "POST", headers: { cookie: four, "sec-fetch-site": "cross-site" } })).status, 403);
-  assert.equal((await call(link, { method: "POST", headers: sameSite(three) })).status, 404);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, made.id)[0].n, 1, "still there");
-  // The name must be typed: wrong or missing keeps the link and the company
-  const typed = (name: string | null) =>
-    call(link, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: name === null ? "" : form({ confirm: name }) });
-  for (const wrong of [null, "", "Dog walking", "Dog walking in Utrecht!", "x".repeat(3000)]) {
-    const r = await typed(wrong);
-    assert.equal(r.status, 400, String(wrong));
-    assert.match(await r.text(), /isn't the company's name\. Nothing was deleted/);
-  }
-  assert.equal(q(`SELECT used_at FROM mcp_delete_link WHERE company_id = ?`, made.id)[0].used_at, null, "the link stays usable");
-  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, made.id)[0].n, 1, "still there");
-  const fetches = doFetches.length;
-  const done = await typed("  dog WALKING in utrecht ");
-  assert.equal(done.status, 200);
-  assert.match(await done.text(), /Deleted Dog walking in Utrecht/);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, made.id)[0].n, 0, "deleted");
-  assert.ok(doFetches.slice(fetches).some((f) => f.company === made.id && f.path === "/destroy"), "the DO's data wiped, as the dashboard does");
-  const twice = await typed("Dog walking in Utrecht");
-  assert.equal(twice.status, 410);
-  assert.match(await twice.text(), /used already/);
-  assert.equal((await call(link, { headers: { cookie: four } })).status, 410);
-  // The session falls back: the founder has no company left
-  assert.equal(await workingOn(g.access_token, s), null);
-
-  // Expired after 15 minutes
-  addCompany("k1", "u4", "keeper", "Keeper");
-  // It has a bought domain and a number: the agent tells that the founder chooses on the page
-  main.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_k', 'keeper.example', 'k1', 'u4', 1, 'registered', 1, 1, 1, '{}', '', '', '')`).run();
-  main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES ('PNk', 'k1', '+14155550177', 'US', 'local', 1, '2099-01-01', '', '')`).run();
-  const r2 = await sessionTool(g.access_token, s, "deleteCompany", { company: "keeper" });
-  assert.deepEqual(r2.json.boughtHere, ["keeper.example", "+14155550177"]);
-  assert.match(r2.json.note, /keeper\.example, \+14155550177: bought here\. On the page the founder chooses: move to another company of theirs, or delete too\./);
-  main.exec(`DELETE FROM domain_registration WHERE id = 'dr_k'; DELETE FROM phone_number WHERE sid = 'PNk'`);
-  main.prepare(`UPDATE mcp_delete_link SET expires_at = ? WHERE used_at IS NULL`).run(Date.now() - 1);
-  const late = await call(r2.json.url, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: form({ confirm: "Keeper" }) });
-  assert.equal(late.status, 410);
-  assert.match(await late.text(), /expired/);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = 'k1'`)[0].n, 1, "kept");
+  assert.deepEqual([r.json.deleted, r.json.company.name, r.json.undo.days, r.json.codeMinutes, r.json.boughtHere], [false, "Dog walking in Utrecht", 7, 15, undefined]);
+  assert.ok(there(), "nothing deleted yet");
+  assert.equal((await del({ company: "acme" })).isError, true, "not the founder's");
+  // The old link and its page are gone
   assert.equal((await call(ORIGIN + "/mcp/delete/opdl_" + "a".repeat(43), { headers: { cookie: four } })).status, 404);
-  // The connection that made a link is revoked: the link stops
-  const r3 = await sessionTool(g.access_token, s, "deleteCompany", { company: "keeper" });
-  await revokeGrant(DB, g.grant);
-  const page3 = await call(r3.json.url, { headers: { cookie: four } });
-  assert.equal(page3.status, 410);
-  assert.match(await page3.text(), /disconnected/);
-  const post3 = await call(r3.json.url, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: form({ confirm: "Keeper" }) });
-  assert.equal(post3.status, 410);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = 'k1'`)[0].n, 1, "kept");
-  assert.equal(q(`SELECT used_at FROM mcp_delete_link WHERE grant_id = ? AND used_at IS NULL AND expires_at > ?`, g.grant, Date.now()).length, 1, "not used");
+  // Another connection of the same founder can't use the code
+  const g2 = await rawConnect(four, stepClient);
+  const s2 = (await initSession(g2.access_token)).sid;
+  assert.match((await sessionTool(g2.access_token, s2, "deleteCompany", { company: made.id, code: r.json.code })).json.error, /This code doesn't work/);
+  assert.ok(there());
+  const done = await del({ company: made.id, code: r.json.code });
+  assert.equal(done.isError, false, JSON.stringify(done.json));
+  assert.equal(done.json.deleted, true);
+  assert.ok(!there());
+  // The founder has no company left: the list has it, and the same chat restores it
+  assert.equal(await workingOn(g.access_token, s), null);
+  const { deleted } = (await sessionTool(g.access_token, s, "listCompanies")).json;
+  assert.deepEqual(deleted, [{ id: "company:" + made.id, name: "Dog walking in Utrecht", restoreUntil: done.json.restoreUntil }]);
+  const other = await rawConnect(three, stepClient);
+  const s3 = (await initSession(other.access_token)).sid;
+  assert.match((await sessionTool(other.access_token, s3, "restoreFromTrash", { id: deleted[0].id })).json.error, /No deleted company of yours/);
+  const back = await sessionTool(g.access_token, s, "restoreFromTrash", { id: deleted[0].id });
+  assert.equal(back.isError, false, JSON.stringify(back.json));
+  assert.deepEqual(back.json.restored, { id: made.id, name: "Dog walking in Utrecht", slug: made.slug });
+  assert.ok(there());
+  assert.equal(await workingOn(g.access_token, s), made.id, "the chat is on it again");
+  assert.equal((await sessionTool(g.access_token, s, "listCompanies")).json.deleted, undefined);
+  // For the checks after this one: gone, and one other company
+  const again = await del({ company: made.id });
+  assert.equal((await del({ company: made.id, code: again.json.code })).isError, false);
+  main.exec(`DELETE FROM company_trash`);
+  addCompany("k1", "u4", "keeper", "Keeper");
+  // The cron drops old codes
+  main.prepare(`UPDATE company_delete_code SET expires_at = 1`).run();
   await pruneMcpAuth(DB);
-  main.prepare(`UPDATE mcp_delete_link SET expires_at = 1`).run();
-  await pruneMcpAuth(DB);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_delete_link`)[0].n, 0, "the cron drops old links");
-  await revokeGrant(DB, g.grant);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_delete_code`)[0].n, 0);
+  for (const x of [g, g2, other]) await revokeGrant(DB, x.grant);
+  for (const t of tables("trigger")) if (String(t).startsWith("stripe_shared_")) main.exec(`DROP TRIGGER ${t}`);
   for (const t of tables()) if (!had.has(t)) main.exec(`DROP TABLE ${t}`);
 });
 

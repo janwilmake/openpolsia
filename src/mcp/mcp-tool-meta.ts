@@ -47,7 +47,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   listConnections: read("List Connections"),
   revokeConnection: destructive("Revoke Connection", true),
   connectionToken: write("Connection Token Link", false),
-  // Only a confirm link: the founder deletes
+  // The first call only lists and gives a code
   deleteCompany: destructive("Delete Company", false),
   // Emails the founder a download link (never to the agent)
   exportAccount: write("Export Account Data", false, true),

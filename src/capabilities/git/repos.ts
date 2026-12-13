@@ -2224,6 +2224,17 @@ export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: U
 
 // ---------- Company deleted ----------
 
+/** The company goes to the trash: every clone and push link stops, the
+ *  repos stay. Throws when one didn't (it is tried again). */
+export async function revokeAllRepoLinks(sql: any, artifacts?: Artifacts): Promise<void> {
+  sql.exec("DELETE FROM repo_proxy_token");
+  if (!artifacts) return;
+  const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
+  const out = await Promise.allSettled(rows.map((r) => revokeReadTokens(artifacts, r.artifact_name, new Set(), true)));
+  const bad = out.find((o) => o.status === "rejected");
+  if (bad) throw (bad as PromiseRejectedResult).reason;
+}
+
 export async function deleteAllRepos(sql: any, artifacts?: Artifacts) {
   const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
   if (artifacts) {

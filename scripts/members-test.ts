@@ -182,6 +182,8 @@ const COMPANY_DO = {
     teamNote: async (text: string) => void notes.push({ company: id, text }),
     teamOwner: async (email: string) => void owners.push({ company: id, email }),
     appWalletFinal: async () => void walletFinals.push(id),
+    trashOn: async () => {},
+    trashOff: async () => {},
     // Cards (decideCard): what cards[id] holds; deciding records it
     mcpAppData: async (_c: any, what: string) => (what === "cards" ? { cards: (cards[id] || []).filter((c) => c.status === "pending") } : {}),
     mcpFounderCard: async (_c: any, cardId: string, op: string, input: any, by?: string) => {
@@ -539,7 +541,6 @@ await test("a member: the owner's account tools refuse Acme (plan, deleting, wal
   assert.match((await tool(bob.token, "activateCompany", { company: "acme" })).data.error, /^Only the owner of "Acme" can make it active/);
   assert.match((await tool(bob.token, "deleteCompany", { company: "acme" })).data.error, /^Only the owner of "Acme" can delete it/);
   assert.equal((await tool(bob.token, "setWalletCap", { company: "acme", usd: 10 })).isError, true);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_delete_link`)[0].n, 0);
   assert.match((await tool(bob.token, "members", { action: "invite", email: "eve@example.com", company: "acme" })).data.error, /Only an admin or the owner can invite/);
   const list = await tool(bob.token, "members", { action: "list", company: "acme" });
   assert.equal(list.data.you, "member");
@@ -1864,6 +1865,8 @@ await test("the dashboard's bin: only in the rows of companies they own; its pag
   // What the dashboard reads (move-test.ts has its checks)
   for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0096_company_repo", "0110_domain_hostnames", "0080_phone"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   main.exec(`ALTER TABLE company_repo ADD COLUMN app TEXT`); // 0107 (its other column is here already)
+  // ... and deleting writes
+  for (const m of ["0026_mail_domain", "0064_mail_domains", "0115_stripe_owner_account", "0122_company_payer", "0083_ads_balance", "0132_company_trash"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const add = (id: string, name: string) => {
     main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'u60', ?, ?, 'describe', ?)`).run(id, name, id, nowIso);
     main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES (?, 'u61', 'admin', 'u60', ?)`).run(id, nowIso);
@@ -1893,7 +1896,7 @@ await test("the dashboard's bin: only in the rows of companies they own; its pag
   assert.equal(got.headers.get("x-frame-options"), "DENY");
   const html = await got.text();
   assert.match(html, /<form method="post" action="\/dashboard\/c60\/delete">/);
-  assert.match(html, /can't be undone/);
+  assert.match(html, /You can undo this for 7 days/);
   assert.doesNotMatch(html, /Your agent/);
   assert.equal((await call(page + "?confirm=" + encodeURIComponent('Bin & "Co"'), { headers: { cookie: owner } })).status, 200);
   assert.equal((await call(page, { method: "DELETE", headers: { cookie: owner, "sec-fetch-site": "same-origin" } })).status, 405);
@@ -1943,12 +1946,22 @@ await test("the dashboard's bin: only in the rows of companies they own; its pag
   const finals = walletFinals.length;
   const done = await click(owner, ' bin & "CO" ');
   assert.equal(done.status, 303);
-  assert.equal(done.headers.get("location"), "/dashboard?deleted=1");
+  assert.equal(done.headers.get("location"), "/dashboard/c60/delete", "where the undo is");
   assert.ok(!there(), "deleted");
-  assert.deepEqual(walletFinals.slice(finals), ["c60"], "as deleteCompany's link does (companies.ts)");
-  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c60'`)[0].n, 0);
+  assert.deepEqual(walletFinals.slice(finals), ["c60"], "as deleteCompany does (company-trash.ts)");
+  for (const c of [owner, admin, member]) assert.doesNotMatch(await rows(c), /Bin &amp;/, "in nobody's list");
+  // The undo: the owner's only, from our own page
+  const undo = (cookie: string, site = "same-origin") => call(page, { method: "POST", headers: { cookie, ...FORM, "sec-fetch-site": site }, body: "undo=1" });
+  assert.match(await (await call(page, { headers: { cookie: owner } })).text(), /You can undo this until/);
+  assert.equal((await undo(owner, "cross-site")).status, 403);
+  for (const c of [admin, member, stranger]) assert.deepEqual([(await call(page, { headers: { cookie: c } })).status, (await undo(c)).status], [404, 404]);
+  assert.match(await (await undo(owner)).text(), /is back/);
+  assert.ok(there());
+  assert.match(await rows(member), /Bin &amp;/, "in the team's lists again");
+  assert.equal((await click(owner)).status, 303);
   assert.match(await (await call(ORIGIN + "/dashboard?deleted=1", { headers: { cookie: owner } })).text(), /<p class="notice">Company deleted\.<\/p>/);
-  assert.equal((await click(owner)).status, 404, "a second click");
+  assert.equal((await click(owner)).status, 200, "a second click: the same page");
+  assert.ok(!there());
 });
 
 await test("a deleted company's team, invites and transfer go", async () => {
