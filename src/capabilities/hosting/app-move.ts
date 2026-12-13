@@ -17,6 +17,10 @@
 // copyAppFilesPage). Crons, vars, the KV/R2 bindings and the email, sign-in
 // and payment settings are part of the versions' files.
 //
+// Under another name there (MoveAs), also inside one company (a rename):
+// the old company hands every row out under the new name, the rest is the
+// same move: the old copy keeps the old name, in the trash.
+//
 // The order (mcp-move.ts): plan and checks on both sides; the new app made,
 // turned off ("move"); rows, secrets and a first pass of the files copied;
 // the old app's objects frozen read-only (AppHost.freeze: requests still
@@ -121,7 +125,16 @@ export interface MovePort {
   afterEnable(name: string): void;
   scriptBusy(name: string): boolean;
   filesCleanupPending(name: string): Promise<boolean>;
-  mainApp: string;
+}
+
+/** The app's name and folder where it goes (often the same). tag: ends its
+ *  versions' ids there, so they never meet the ones its old copy keeps in
+ *  the same company's trash, nor a running sandbox of a copy an earlier
+ *  try put there (apps.ts sandboxId). */
+export interface MoveAs {
+  name: string;
+  folder: string;
+  tag: string;
 }
 
 /** A secret on its way to the new company, sealed for it: the company's,
@@ -159,6 +172,8 @@ export interface MoveOutPlan {
    *  copied, and stay here too */
   folderShared: boolean;
   signups: number;
+  /** People on the company's newsletter list who joined on this app */
+  subscribers: number;
   payments: boolean;
   email: boolean;
   auth: boolean;
@@ -225,7 +240,6 @@ export class MoveOut {
 
   /** What would move, or why it can't. */
   plan(name: string): MoveOutPlan | Err {
-    if (name === this.p.mainApp) return err(`"${name}" is the company's website: it can't move to another company. Move its domain instead (kind "domain"), or deploy a website there from the same files.`);
     const a = this.p.app(name);
     if (!a) {
       const t = inTrash(this.p.sql, "app", name);
@@ -260,6 +274,7 @@ export class MoveOut {
     try {
       signups = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM static_signup WHERE app = ?", name)][0] as any).n) || 0;
     } catch {}
+    const subscribers = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM list_subscriber WHERE app = ? AND env = 'production' AND status != 'unsubscribed'", name)][0] as any).n) || 0;
     let repos: string[] = [];
     try {
       repos = ([...this.p.sql.exec("SELECT name, folder FROM repo ORDER BY name")] as { name: string; folder: string }[])
@@ -282,6 +297,7 @@ export class MoveOut {
       documents,
       folderShared,
       signups,
+      subscribers,
       payments,
       email,
       auth,
@@ -321,15 +337,23 @@ export class MoveOut {
   }
 
   /** The app row and one page of its rows (versions, files, documents,
-   *  sign-ups, analytics), as JSON text. cursor: [table index, rowid]. */
-  rowsPage(name: string, incarnation: string, cursor: [number, number] | null): string | Err {
+   *  sign-ups, analytics), as JSON text. cursor: [table index, rowid].
+   *  Each as it is there (as). */
+  rowsPage(name: string, incarnation: string, cursor: [number, number] | null, as: MoveAs): string | Err {
     const a = this.p.app(name);
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
     let [t, after] = cursor || [0, 0];
     const out: { app?: MoveAppRow; rows: { table: RowTable; rows: Record<string, unknown>[] }[]; cursor: [number, number] | null } = { rows: [], cursor: null };
-    if (!cursor) out.app = a;
+    const id = (v: unknown) => (v ? `${String(v).slice(0, 36)}-${as.tag}` : null);
+    if (!cursor) out.app = { ...a, name: as.name, folder: as.folder, preview_version: id(a.preview_version), production_version: id(a.production_version) };
     let bytes = 0;
     const prefix = a.folder + "/";
+    const there = (table: RowTable, row: Record<string, unknown>) => {
+      if (table === "app_version") return { ...row, id: id(row.id), source_version: id(row.source_version), app: as.name };
+      if (table === "app_file") return { ...row, version_id: id(row.version_id) };
+      if (table === "document") return { ...row, title: as.folder + "/" + String(row.title).slice(prefix.length) };
+      return { ...row, app: as.name };
+    };
     while (t < ROW_TABLES.length && bytes < MOVE_LIMITS.pageBytes) {
       const table = ROW_TABLES[t];
       const where =
@@ -348,7 +372,7 @@ export class MoveOut {
       const page: Record<string, unknown>[] = [];
       for (const r of list) {
         const { _move_rid, ...row } = r;
-        page.push(row);
+        page.push(there(table, row));
         after = Number(_move_rid);
         bytes += JSON.stringify(row).length;
         if (bytes >= MOVE_LIMITS.pageBytes) break;
@@ -367,8 +391,8 @@ export class MoveOut {
    *  (secrets.ts resolveSecrets), sealed for the new company at the same
    *  level (app: true for the app's own; never in the clear outside this
    *  DO). Missing ones are named; the owner's account secrets (account)
-   *  aren't copied: they stay in the account. */
-  async secrets(names: string[], toCompanyId: string, app: string): Promise<{ sealed: MoveSecret[]; missing: string[]; account: string[] } | Err> {
+   *  aren't copied: they stay in the account. as: the app's name there. */
+  async secrets(names: string[], toCompanyId: string, app: string, as: string): Promise<{ sealed: MoveSecret[]; missing: string[]; account: string[] } | Err> {
     const secret = this.p.authSecret();
     if (!secret) return err("Secrets aren't available right now.");
     const companyId = await this.p.companyId();
@@ -385,7 +409,8 @@ export class MoveOut {
       }
       const value = r ? await openAt(secret, r.level, companyId, null, name, r.value_enc) : null;
       if (value === null) missing.push(name);
-      else sealed.push({ name, sealed: (await sealAt(secret, r!.level, toCompanyId, null, name, value))!, ...(r!.level === "company" ? {} : { app: true }) });
+      else if (r!.level === "company") sealed.push({ name, sealed: (await sealAt(secret, "company", toCompanyId, null, name, value))! });
+      else sealed.push({ name, sealed: (await sealAt(secret, appLevel(as), toCompanyId, null, name, value))!, app: true });
     }
     return { sealed, missing, account };
   }
@@ -455,13 +480,16 @@ export class MoveOut {
 
   /** The switch, on this side: the app goes to the trash (as deleteApp,
    *  with where it went), its folder's documents too unless another app
-   *  uses them. The trash keeps everything 7 days. */
+   *  uses them. The trash keeps everything 7 days. renamed: the app is in
+   *  this company still, under that name: what is the company's own follows
+   *  (the repos of its folder, the newsletter list's app). */
   async finish(
     name: string,
     incarnation: string,
     to: { slug: string; name: string },
     signupsAfter: number,
-    fingerprint: string
+    fingerprint: string,
+    renamed?: { name: string; folder: string }
   ): Promise<{ trashId: string; documentsTrashId?: string; lateRows: string } | Err> {
     const a = this.p.app(name);
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
@@ -472,6 +500,10 @@ export class MoveOut {
     this.p.takeOut(a);
     // Its own secrets are the new company's now (kept masked here a while)
     forgetAppSecrets(this.p.sql, name);
+    if (renamed) {
+      this.p.sql.exec("UPDATE list_subscriber SET app = ? WHERE app = ?", renamed.name, name);
+      if (!("error" in plan) && plan.repos.length && !plan.folderShared) this.p.sql.exec("UPDATE repo SET folder = ? WHERE folder = ?", renamed.folder, a.folder);
+    }
     const item = addTrash(this.p.sql, { kind: "app", name, data: { row: a, liveUrl: null, movedTo: to.slug }, by: "move" });
     // Sign-ups saved after its rows were copied (none come after this: the
     // app is out), for the new company too
@@ -521,7 +553,7 @@ async function objectRequest(p: MovePort, a: MoveAppRow, v: MoveVersionRow, o: {
 export class MoveIn {
   constructor(private p: MovePort) {}
 
-  private cameIn(a: MoveAppRow): { from_company: string; from_incarnation: string; at: number } | undefined {
+  private cameIn(a: MoveAppRow): { from_company: string; from_app: string | null; from_incarnation: string; at: number } | undefined {
     return [...this.p.sql.exec("SELECT * FROM app_move_in WHERE app = ? AND incarnation = ?", a.name, a.created_at)][0] as any;
   }
 
@@ -549,7 +581,7 @@ export class MoveIn {
       const { COMPANY_DO, DB } = this.p.env;
       const there = async () => {
         if (!(await DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(m.from_company).first())) return false;
-        const r = await COMPANY_DO.get(COMPANY_DO.idFromName(m.from_company)).moveStep(m.from_company, "outHas", { name, incarnation: m.from_incarnation });
+        const r = await COMPANY_DO.get(COMPANY_DO.idFromName(m.from_company)).moveStep(m.from_company, "outHas", { name: m.from_app || name, incarnation: m.from_incarnation });
         if (typeof r?.here !== "boolean") throw new Error(String(r?.error || "no answer"));
         return r.here as boolean;
       };
@@ -577,8 +609,10 @@ export class MoveIn {
 
   /** Whether the app can come here: a free name (no app, nothing in the
    *  trash under it, no documents in its folder), the plan and the limits,
-   *  and no secret of the same name with another value. */
-  async check(plan: MoveOutPlan, sealed: MoveSecret[]): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | (Err & { taken?: true })> {
+   *  and no secret of the same name with another value. plan: with its name
+   *  and folder here; renamed: it is in this company already, under another
+   *  name (its place counts once); taken: another name would do. */
+  async check(plan: MoveOutPlan, sealed: MoveSecret[], renamed = false): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | (Err & { taken?: true })> {
     const name = plan.name;
     const there = this.p.app(name);
     if (there && !this.stale(there)) {
@@ -593,16 +627,16 @@ export class MoveIn {
       };
     }
     const t = inTrash(this.p.sql, "app", name);
-    if (t) return err(`An app named "${name}" is in the target company's trash (until ${t.purge_at.slice(0, 10)}). Restore and delete it for good there, or wait until it is purged.`);
+    if (t) return { ...err(`An app named "${name}" is in the target company's trash: the name is free again on ${t.purge_at.slice(0, 10)}.`), taken: true };
     if (await this.p.filesCleanupPending(name)) return err(`The files of an earlier app named "${name}" are still being deleted in the target company. Try again in a few minutes.`);
     const prefix = plan.folder + "/";
     const docs = there ? 0 : Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
-    if (docs) return err(`The target company already has ${docs} document${docs === 1 ? "" : "s"} in ${plan.folder}/. Moves never mix folders: move or delete those there first.`);
+    if (docs) return { ...err(`The target company already has ${docs} document${docs === 1 ? "" : "s"} in ${plan.folder}/. Moves never mix folders: move or delete those there first.`), taken: true };
     const tier = await this.p.tier();
     if (plan.worker && tier !== "paid") return err(`${name} runs worker code, which needs the founder's saved card with a monthly top-up or auto-recharge in the target company (its owner has none). Add one first (whoami autoCharge says how), then move.`);
-    const count = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", this.p.mainApp)][0] as any).n) || 0;
+    const count = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM app")][0] as any).n) || 0;
     const max = this.p.maxApps(tier);
-    if (count >= max) return err(`The target company has ${count} apps, its plan's most (${max}). Delete one there first.`);
+    if (!renamed && count >= max) return err(`The target company has ${count} apps, its plan's most (${max}). Delete one there first.`);
     const extra = plan.objects.filter((o) => !(o.cls === MAIN_CLASS && o.name === MAIN_OBJECT)).length;
     if (extra) {
       const have = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM app_object WHERE NOT (cls = ? AND name = ?)", MAIN_CLASS, MAIN_OBJECT)][0] as any).n) || 0;
@@ -754,7 +788,7 @@ export class MoveIn {
    *  constructors run again), the app turns on (unless it came turned off:
    *  then it stays off, the founder's). Its crons and alarms are set, but
    *  wait until the old copy is put away (done, waits). */
-  async enable(name: string, off: boolean, alarms: { env: AppEnv; cls: string; name: string; at: number }[], source: { company: string; incarnation: string }): Promise<{ ok: true } | Err> {
+  async enable(name: string, off: boolean, alarms: { env: AppEnv; cls: string; name: string; at: number }[], source: { company: string; app: string; incarnation: string }): Promise<{ ok: true } | Err> {
     const a = this.p.app(name);
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const companyId = await this.p.companyId();
@@ -773,10 +807,11 @@ export class MoveIn {
     if (off) this.p.sql.exec("UPDATE app SET disabled_reason = NULL, disabled_by = 'founder' WHERE name = ?", name);
     else this.p.sql.exec("UPDATE app SET disabled_at = NULL, disabled_reason = NULL, disabled_by = NULL WHERE name = ?", name);
     this.p.sql.exec(
-      "INSERT OR REPLACE INTO app_move_in (app, incarnation, from_company, from_incarnation, at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO app_move_in (app, incarnation, from_company, from_app, from_incarnation, at) VALUES (?, ?, ?, ?, ?, ?)",
       name,
       a.created_at,
       source.company,
+      source.app,
       source.incarnation,
       Date.now()
     );

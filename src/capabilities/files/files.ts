@@ -1379,10 +1379,10 @@ export async function appFilesSize(env: FilesBindings, companyId: string, app: s
  *  operation of the platform, checked against the quota before it starts. */
 export async function copyAppFilesPage(
   env: FilesBindings,
-  o: { from: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
+  o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
 ): Promise<{ copied: number; bytes: number; cursor: string | null }> {
   if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
-  const fromPrefix = cleanupPrefix(o.from, o.app);
+  const fromPrefix = cleanupPrefix(o.from, o.fromApp);
   const toPrefix = cleanupPrefix(o.to, o.app);
   const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { cursor: o.cursor } : {}) });
   let copied = 0;

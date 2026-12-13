@@ -213,11 +213,15 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
       }
       assert.match(out.error, /needs? a saved card with a monthly top-up or auto-recharge\. Without a card, make it a static app \(index\.html, without index\.js\): a form that posts to \/signup still saves sign-ups/);
     }
-    // More apps than the free plan's one (db counts already)
+    // More apps than the free plan's two (db counts already, and the website)
+    for (const p of ["index.js", "openpolsia.json"]) co.sql.exec("DELETE FROM document WHERE title = ?", `apps/site/${p}`);
+    co.write("apps/site/index.html", "<h1>1</h1>");
+    const site = await call("deployApp", { app: "site" });
+    assert.equal(site.error, undefined, String(site.error));
     co.write("apps/second/index.html", "<h1>2</h1>");
     const more = await call("deployApp", { app: "second" });
     assert.equal(more.paywall, "more_apps");
-    assert.match(more.error, /This plan allows 1 app besides the website .* or add a card with auto-recharge \(up to 500 apps\)\./);
+    assert.match(more.error, /This plan allows 2 apps .* or add a card with auto-recharge \(up to 500 apps\)\./);
     // Repos: 2 on the free plan
     for (const n of ["r1", "r2"]) co.sql.exec("INSERT INTO repo (name, artifact_name, created_at) VALUES (?, ?, ?)", n, n, new Date().toISOString());
     const repo = await call("createRepo", { name: "r3" });

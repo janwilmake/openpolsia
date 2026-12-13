@@ -561,8 +561,9 @@ async function releaseBareDomains(env: Env, primaryHostname: string) {
 
 /** Remove every hostname of one app environment from Cloudflare and D1
  *  (the app is deleted). One hostname: releaseDomain. */
-export async function removeAppDomain(env: Env, companyId: string, target: DomainTarget, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function removeAppDomain(env: Env, companyId: string, target: DomainTarget, force = false, before?: string): Promise<{ ok: true } | { ok: false; error: string }> {
   for (const row of await getTargetDomains(env, companyId, target)) {
+    if (before && row.created_at > before) continue;
     const r = await releaseDomain(env, row, force);
     if (!r.ok) return r;
   }

@@ -1184,7 +1184,7 @@ async function subdomainsNote(db: D1Database, companyId: string): Promise<string
   const { results } = await db.prepare(`SELECT DISTINCT zone FROM custom_domain WHERE company_id = ? AND zone IS NOT NULL`).bind(companyId).all<{ zone: string }>();
   const without = (results || []).map((r) => r.zone).filter((z) => !w.some((x) => x.zone === z));
   const out: string[] = [];
-  if (live.length) out.push(`"*" works on ${live.join(", ")}: assignDomain puts an app (not the website) on a subdomain there; without asking only the live version of a new app the founder approved, then tell the founder.`);
+  if (live.length) out.push(`"*" works on ${live.join(", ")}: assignDomain puts an app on a subdomain there; without asking only the live version of a new app the founder approved, then tell the founder.`);
   if (pending.length) out.push(`"*" is ticked on ${pending.join(", ")} but its record isn't working yet (the domain page shows it).`);
   if (without.length) out.push(`No "*" on ${without.join(", ")}: for subdomains there, ask the founder to tick "*" on the domain page (one time).`);
   return out.length ? out.join(" ") : undefined;
@@ -1249,11 +1249,9 @@ function dashboardUrl(env: Env, row: DomainRow): string {
 /** An address under the company's own live "*" (shop.example.com, its
  *  preview too), however it was connected: the AI puts apps there by itself
  *  and says so in the chat, so it gets no "is live" email of its own (20
- *  apps would be 20 emails). The zone itself, www.<zone> and the website's
- *  addresses keep theirs; another company's "*", or one that isn't live,
- *  changes nothing. */
-export async function underOwnLiveWildcard(db: D1Database, row: Pick<DomainRow, "hostname" | "company_id" | "app_name">): Promise<boolean> {
-  if ((row.app_name || MAIN_APP) === MAIN_APP) return false;
+ *  apps would be 20 emails). The zone itself and www.<zone> keep theirs;
+ *  another company's "*", or one that isn't live, changes nothing. */
+export async function underOwnLiveWildcard(db: D1Database, row: Pick<DomainRow, "hostname" | "company_id">): Promise<boolean> {
   const host = row.hostname.toLowerCase();
   return (await companyWildcards(db, row.company_id)).some((w) => wildcardLive(w) && host.endsWith("." + w.zone) && host !== "www." + w.zone);
 }

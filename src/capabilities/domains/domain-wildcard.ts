@@ -74,8 +74,6 @@ const CHECK_MIN_MS = 20_000;
 const LIVE_RECHECK_MS = 60 * 60_000;
 /** "*" whose record was never seen this long after it was ticked: dropped */
 export const WILDCARD_GIVE_UP_MS = 14 * DAY;
-/** The app whose domains assignDomain never touches: the website (MAIN_APP) */
-const WEBSITE = "site";
 
 export interface WildcardRow {
   zone: string;
@@ -470,7 +468,7 @@ export async function checkPendingWildcards(env: Env, now = Date.now()): Promise
 type Assign = { ok: true; hostname: string; app: string; env: "production" | "preview"; live: boolean; main: string } | { ok: false; error: string };
 
 /**
- * Put an app environment (never the website's) on a subdomain of a zone
+ * Put an app environment on a subdomain of a zone
  * with "*" (e.g. shop.example.com): the same connect as the domain page
  * (connectDomain: added next to the addresses the app has, never another
  * company's hostname), only when "*" is live for this company, the name is
@@ -492,13 +490,6 @@ export async function assignSubdomain(
   const page = opts.dashboardUrl ? ` (${opts.dashboardUrl})` : "";
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error };
-  // The website: setupDomain does both versions
-  if (app === WEBSITE) {
-    return {
-      ok: false,
-      error: domainEnv === "preview" ? `For the website use setupDomain {domain: "${n.hostname}", env: "preview"}.` : `For the website use setupDomain {domain: "${n.hostname}"}, on the founder's word (env: "preview" for its preview).`,
-    };
-  }
   const hostname = n.hostname;
   const mine = await companyWildcards(env.DB, companyId);
   const w = mine.filter((x) => hostname.endsWith("." + x.zone)).sort((a, b) => b.zone.length - a.zone.length)[0];

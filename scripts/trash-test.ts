@@ -275,8 +275,34 @@ await test("apps: deleteApp needs no card: offline at once, its data, versions a
     const again = await c.apps.deploy({ name: "shop" }, "acme");
     assert.match(String(again.error), /is in the trash/);
     assert.match(String((await c.apps.deleteApp("shop", "acme")).error), /already in the trash/);
-    assert.match(String((await c.apps.deleteApp("site", "acme")).error), /website can't be deleted/);
     void trash;
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("apps: the website too: in the trash its address says Not live yet, its name is taken, and it comes back; purged, an address connected since is kept", async () => {
+  const { c, trash } = await appCompany();
+  try {
+    c.write("apps/site/index.html", "<h1>home</h1>");
+    assert.equal((await c.apps.deploy({ name: "site", goLive: true }, "acme")).error, undefined);
+    const home = async () => (await c.apps.serveForCompany({ app: "site", env: "production", via: "subdomain" }, new Request("https://acme.openpolsia.app/"))).text();
+    assert.match(await home(), /home/);
+    const out = await c.apps.deleteApp("site", "acme");
+    assert.equal(out.error, undefined, String(out.error));
+    assert.match(await home(), /Not live yet/);
+    assert.match(String((await c.apps.deploy({ name: "site" }, "acme")).error), /is in the trash/);
+    const back = (await trash().restore(String(out.trashId))) as any;
+    assert.equal(back.restored, "app site", JSON.stringify(back));
+    assert.match(await home(), /home/);
+    const again = await c.apps.deleteApp("site", "acme");
+    let since: string | undefined;
+    (c.apps as any).o.onAppDeleted = (_: string, at?: string) => (since = at);
+    const row = trashRow(c.sql, String(again.trashId))!;
+    assert.ok("purged" in (await trash().purge(row.id)));
+    assert.equal(since, row.deleted_at);
+    assert.equal((await c.apps.deploy({ name: "site", goLive: true }, "acme")).error, undefined, "its name is free again");
+    assert.match(await home(), /home/);
   } finally {
     c.cleanup();
   }

@@ -220,8 +220,8 @@ export class CompanyDO extends DurableObject<Env> {
       onImportQueued: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
       },
-      onAppDeleted: (name) => {
-        this.releaseAppDomains(name);
+      onAppDeleted: (name, deletedAt) => {
+        this.releaseAppDomains(name, deletedAt);
         // Its payment keys stop working (stripe-apps.ts)
         this.ctx.waitUntil(this.apps.stripe.revokeApp(name).catch((e) => console.error("app payment keys revoke failed", String(e).slice(0, 200))));
         // Its files (both environments) in R2, in the background; queued in
@@ -253,15 +253,17 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** A deleted app's custom domains (Cloudflare hostnames and D1 rows), in
-   *  the background; force: the rows go even when Cloudflare fails. */
-  private releaseAppDomains(name: string) {
+   *  the background; force: the rows go even when Cloudflare fails. Not one
+   *  connected after it was deleted (the next website's: its domain can be
+   *  there before it is). */
+  private releaseAppDomains(name: string, deletedAt?: string) {
     this.ctx.waitUntil(
       (async () => {
         const companyId = (await this.ctx.storage.get("companyId")) as string;
         if (!companyId) return;
         const { removeAppDomain } = await late();
         for (const env of ["production", "preview"] as const) {
-          await removeAppDomain(this.env, companyId, { app: name, env }, true);
+          await removeAppDomain(this.env, companyId, { app: name, env }, true, deletedAt);
         }
       })().catch((e) => console.error("app domain release failed", String(e).slice(0, 200)))
     );
