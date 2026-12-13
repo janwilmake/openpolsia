@@ -14,7 +14,7 @@
 // client (its name, where it sends people back) is escaped, and a name the
 // app chose itself is marked as unchecked: what the founder can trust is
 // where the access goes (the redirect host).
-import { brandText, type Brand } from "../../platform/brand";
+import type { Brand } from "../../platform/brand";
 import type { Onboarding } from "../../platform/onboarding";
 import { line, shell, type AnswerError } from "../../platform/pages/start-pages";
 import { esc, icon } from "../../platform/pages/site-kit";
@@ -91,7 +91,11 @@ export const ACCESS_ITEMS = [
   "Store keys your apps use, without seeing them",
   "Show your numbers and what waits for your approval"
 ];
-export const ACCESS_NOTE = "Live payments and refunds wait for your approval. Paying OpenPolsia, changing your plan and deleting a company always take your click.";
+/** What limits it, only what is always so: the approval is a click, or a yes
+ *  in the chat with the founder's own switch (confirm-in-chat.ts); purchases
+ *  on the saved card: agent-spend.ts; what a restore doesn't bring back:
+ *  company-trash.ts notBack. */
+export const ACCESS_NOTE = ["Its live Stripe charges and refunds wait for your approval. With your card saved, it can buy within your spending limits.", "Most of a deleted company can be restored for 7 days."];
 /** Under the buttons: the terms' own conditions (terms: 18 or older;
  *  research/promises-check.md). Relative links: the page is on the brand's
  *  own site. */
@@ -117,7 +121,7 @@ export interface ConsentView {
   back?: { hidden: Hidden; ask: Ask } | null;
 }
 
-/** brand: the host's (brand.ts): only the fixed text is in it; the
+/** brand: the host's (brand.ts), for the name at the top; the
  *  request (hidden fields, the client, where it goes back) never changes. */
 export function consentPageHTML(v: ConsentView, brand: Brand): string {
   const host = esc(v.redirectHost);
@@ -136,7 +140,7 @@ ${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</
 ${v.error ? `<div class="box" role="alert">${esc(v.error)}</div>` : ""}
 <p>${esc(ACCESS_INTRO)}</p>${list(ACCESS_SHORT)}
 <details><summary>Everything it can do</summary>${list(ACCESS_ITEMS)}</details>
-<p class="note">${esc(brandText(ACCESS_NOTE, brand))}</p>
+<p class="note">${ACCESS_NOTE.map(esc).join("<br>")}</p>
 ${formHTML({ ...v.hidden, ...answer }, `<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
 <p class="agree">${CONSENT_AGREE_HTML}</p>
 ${v.back ? formHTML({ ...v.back.hidden, ...askFields(v.back.ask) }, `<p class="foot"><button name="step" value="back">${esc(stringsOf(DEFAULT_LANG).start.back)}</button></p>`) : ""}`,

@@ -784,7 +784,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.match(html, /<details><summary>Everything it can do<\/summary><ul class="can"><li>Start companies and switch between them<\/li>/);
   assert.doesNotMatch(html, /<script|name="step"|name="page"/, "nothing but Allow and Cancel");
   assert.match(html, /<li>Take payments with Stripe, and refund them<\/li>/);
-  assert.match(html, /Live payments and refunds wait for your approval\. Paying OpenPolsia, changing your plan and deleting a company always take your click\./);
+  assert.match(html, /Its live Stripe charges and refunds wait for your approval\. With your card saved, it can buy within your spending limits\.<br>Most of a deleted company can be restored for 7 days\./);
   assert.doesNotMatch(html, /dashboard|company AI|Needs you/);
   assert.doesNotMatch(html, /name="preset"/, "no access level to pick");
 
@@ -8029,7 +8029,7 @@ await test("Firmkit: consent on firmkit.cc never rewrites the request (a redirec
   assert.equal(fields.resource, FK_MCP);
   assert.ok(html.includes("Connect OpenPolsia helper (openpolsia.app)"), "the client's own name, as it is");
   assert.match(html, /<strong>agent\.example\.com<\/strong>/);
-  assert.match(html, /Paying Firmkit/, "the page's own text in Firmkit");
+  assert.match(html, /<a class="brand" href="\/">[\s\S]*?<span>Firmkit<\/span>/, "the page's own name is Firmkit");
   const res = await call(FK + "/oauth/consent", { method: "POST", headers: { ...sameSite(nine), ...FORM }, body: form({ ...fields, decision: "allow" }) });
   assert.equal(res.status, 302);
   const to = new URL(res.headers.get("location")!);
