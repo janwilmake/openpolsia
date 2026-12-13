@@ -1047,9 +1047,9 @@ export async function pruneMcpCalls(db: D1Database): Promise<void> {
 }
 
 /** /admin/metrics: calls a day by tool, and grants made and revoked a day
- *  (last 30 days). */
-export async function mcpMetrics(db: D1Database) {
-  const since = new Date(Date.now() - 30 * 86400_000).toISOString();
+ *  (the last `period` days). */
+export async function mcpMetrics(db: D1Database, period = 30) {
+  const since = new Date(Date.now() - period * 86400_000).toISOString();
   const [calls, made, revoked] = await Promise.all([
     db
       .prepare(`SELECT substr(at, 1, 10) AS day, tool, COUNT(*) AS calls, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS errors FROM mcp_call WHERE at >= ? GROUP BY day, tool ORDER BY day DESC, calls DESC`)

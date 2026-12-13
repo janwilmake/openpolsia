@@ -4401,10 +4401,9 @@ await test("the flat fee's start: only FEE_FLAT_FROM (empty, not a time or befor
   }
 });
 
-await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the plan's price as Stripe has it for /admin/metrics, the switch's exact time; /admin/metrics checks the price; the owner hears of new over-charges once a day", async () => {
+await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the plan's price as Stripe has it, the switch's exact time; the owner hears of new over-charges once a day", async () => {
   const { planPriceCheck, forgetPlanPrice, PLAN_PRICE_TIMEOUT_MS } = await import("../src/capabilities/payments/stripe");
   const { renderPricePage, priceTexts } = await import("../src/platform/pages/price-pages");
-  const { pricingWarningsHTML } = await import("../src/platform/pages/admin-metrics");
   const { feeOverRateAlert } = await import("../src/capabilities/payments/fee");
   const pricing = readFileSync(join(ROOT, "public/pricing.html"), "utf8");
   const terms = readFileSync(join(ROOT, "public/terms.html"), "utf8");
@@ -4412,17 +4411,13 @@ await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the 
   const price = (unit: number, tax: string | null = "exclusive") => async (id: string) => ({ id, currency: "usd", unit_amount: unit, recurring: { interval: "month", interval_count: 1 }, tax_behavior: tax }) as any;
   try {
     env.STRIPE_PRICE_COMPANY = "price_plan";
-    // Still the $50 price: /admin/metrics warns
+    // Still the $50 price
     forgetPlanPrice();
     let check = await planPriceCheck(env, price(5000, null));
     assert.deepEqual(check, { id: "price_plan", monthlyUsdCents: 5000, taxBehavior: null, ok: false });
     let page = await renderPricePage("/pricing", pricing, env);
     assert.ok(!/per company \/ month/.test(page), "no plan price on /pricing");
     assert.ok(!page.includes("{{") && !/VAT/.test(page), "no VAT while STRIPE_TAX is off");
-    const warn = pricingWarningsHTML({ price: check, priceConfigured: true, flatProblem: "FEE_FLAT_FROM (soon) isn't a time", tax: false });
-    assert.match(warn, /is \$50\.00 a month, not \$20/);
-    assert.match(warn, /tax behavior is unspecified, not exclusive \(needed before STRIPE_TAX goes on\)/);
-    assert.match(warn, /FEE_FLAT_FROM \(soon\) isn.t a time: the brackets still apply, and the pages say them/);
     // The $20 price, tax on: reverse charge said; no warning
     forgetPlanPrice();
     check = await planPriceCheck(env, price(2000));
@@ -4430,8 +4425,6 @@ await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the 
     env.STRIPE_TAX = "1";
     page = await renderPricePage("/pricing", pricing, env);
     assert.match(page, /reverse charge/);
-    assert.equal(pricingWarningsHTML({ price: check, priceConfigured: true, flatProblem: null, tax: true }), "");
-    assert.match(pricingWarningsHTML({ price: null, priceConfigured: true, flatProblem: null, tax: true }), /couldn't be read/);
     // Stripe unreachable after a good read: the last price stays (never a guess)
     forgetPlanPrice();
     await planPriceCheck(env, price(5000));

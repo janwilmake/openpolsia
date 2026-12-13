@@ -104,6 +104,10 @@ export const BRANDS: Record<BrandId, Brand> = {
 export const DEFAULT_BRAND: Brand = BRANDS.openpolsia;
 export const ALL_BRANDS: Brand[] = Object.values(BRANDS);
 
+/** A number per brand, all 0 to start with */
+export type PerBrand = Record<BrandId, number>;
+export const perBrand = (): PerBrand => Object.fromEntries(ALL_BRANDS.map((b) => [b.id, 0])) as PerBrand;
+
 /** A stored brand (user.brand, company.brand): NULL or unknown is OpenPolsia. */
 export function brandOf(id: string | null | undefined): Brand {
   return Object.prototype.hasOwnProperty.call(BRANDS, String(id)) ? BRANDS[id as BrandId] : DEFAULT_BRAND;

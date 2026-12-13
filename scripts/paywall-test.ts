@@ -21,7 +21,6 @@ import { join } from "node:path";
 import { PAYWALL_FEATURES, PAYWALL_WHY, cardHint, expandPaywall, paywall, paywallError, paywallOf, planState, recordFunnel, trialEndsIn, trialUsedOf } from "../src/platform/paywall";
 import { CARD_HOW } from "../src/platform/pricing";
 import { backfillTrialFunnel, median, trialFunnel } from "../src/platform/trial-funnel";
-import { trialFunnelSection } from "../src/platform/pages/admin-metrics";
 import { STATIC_SIGNUP_LIMITS, handleStaticSignup, readStaticSignups, storeStaticSignup, visitorNet, type StaticSignup } from "../src/capabilities/hosting/static-signups";
 import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
 import { REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
@@ -306,12 +305,6 @@ await test("trialFunnel: steps per ?ref and client, rates of the step before, me
     { feature: "payments", founders: 1, hits: 1, trialAfter: 1 }
   ]);
   assert.deepEqual(r.trials, { started: 3, paid: 1, cancelled: 1, open: 1, endedUnpaid: 0 });
-  // The admin section: counts only, no founder named
-  const html = trialFunnelSection(r);
-  assert.match(html, /Free → trial → paid \(30 days\)/);
-  assert.match(html, /paywall → trial 6 h, connected → trial 13 h, trial → paid 3 d/);
-  assert.doesNotMatch(html, /u1|u2|@/);
-  assert.match(trialFunnelSection(null), /migration 0063/);
   assert.equal(median([]), null);
   assert.equal(median([3, 1, 2, 10]), 2.5);
 });

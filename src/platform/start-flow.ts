@@ -39,13 +39,13 @@
 import { late } from "../late";
 import type { Auth } from "./auth";
 import type { Env } from "./types";
-import { DEFAULT_BRAND, brandOfHost, type Brand } from "./brand";
+import { DEFAULT_BRAND, brandOf, brandOfHost, perBrand, type Brand, type BrandId, type PerBrand } from "./brand";
 import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { ONBOARDING_TTL_MS, hasNoCompany, noOpenInvite, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, waitingChoice, type Onboarding } from "./onboarding";
 import { recordFunnel } from "./paywall";
 import { signInRedirect } from "./sign-in";
-import { withFirstTouch } from "./signup-source";
+import { sourceOfView, withFirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { notEvalUser } from "./evals";
 import { whyOfMember } from "./invite-why";
@@ -222,12 +222,13 @@ export function landingLang(request: Request, url: URL): Lang {
   return humanAgent(request) ? langOf(request) : DEFAULT_LANG;
 }
 
-/** The landing page was opened (not from one of our own pages). */
+/** The landing page was opened (not from one of our own pages). Kept: the
+ *  kind of site that linked here (Google, GitHub, X …), no address. */
 export function countLanding(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, lang: Lang): void {
   if (!humanPage(request)) return;
   const from = request.headers.get("referer");
   if (from && URL.canParse(from) && new URL(from).host === url.host) return;
-  ctx.waitUntil(countStart(env.DB, "seen", { brand: brandOfHost(url.hostname), lang }));
+  ctx.waitUntil(countStart(env.DB, "seen", { detail: sourceOfView(request, url), brand: brandOfHost(url.hostname), lang }));
 }
 
 // ---------- The routes ----------
@@ -573,12 +574,20 @@ async function startApi(request: Request, env: Env, ctx: Pick<ExecutionContext, 
 export const START_STEPS = ["seen", "start", "choice", "signin", "signedUp", "ai", "install", "connected", "firstCall", "built"] as const;
 export type StartStepName = (typeof START_STEPS)[number];
 type Counts = Record<StartStepName, number>;
+/** The funnel itself, in order (startFunnel().funnel) */
+export const FUNNEL_STEPS = ["start", "choice", "signedIn", "ai", "install", "connected", "firstCall", "routine"] as const;
+export type FunnelStepName = (typeof FUNNEL_STEPS)[number];
 /** "Built something": a company made or changed, or a deploy */
 export const BUILT_TOOLS = ["createCompany", "updateCompany", "deployApp", "promoteApp", "commitFolder", "writeFile", "editFile", "bashWrite", "uploadFiles"];
 
 export interface StartFunnelReport {
   days: number;
   since: string;
+  /** Get started to the daily routine. The first two are browsers; from
+   *  signedIn on, people who came in through /start in the period (not the
+   *  invited), each at the furthest step they reached: a later step counts
+   *  as the ones before it, also when its click wasn't seen */
+  funnel: { step: FunnelStepName; n: number; byBrand: PerBrand }[];
   total: Counts;
   /** Newest day first */
   perDay: ({ day: string } & Counts)[];
@@ -590,12 +599,29 @@ export interface StartFunnelReport {
   details: { step: string; detail: string; n: number }[];
 }
 
-/** The steps of the last `days` days. Before sign-in: totals. From sign-up
+/** The last `days` whole UTC days, the one of `now` included: two periods in
+ *  a row share none. */
+export function periodOf(days: number, now: number): { since: string; until: string } {
+  const end = (Math.floor(now / 86400_000) + 1) * 86400_000;
+  return { since: new Date(end - days * 86400_000).toISOString(), until: new Date(end).toISOString() };
+}
+
+/** The steps of the last `days` days (UTC days, the one of `now` included, so
+ *  two periods in a row share none). Before sign-in: totals. From sign-up
  *  on: people (no eval users) who came through /start, each once per step,
- *  on the day they first reached it. The tool calls go back 30 days. */
-export async function startFunnel(db: D1Database, days = 30, now = Date.now()): Promise<StartFunnelReport> {
-  const since = new Date(now - days * 86400_000).toISOString();
+ *  on the day they first reached it. The tool calls go back 30 days.
+ *  leaveOut: the owner's addresses (adminEmails), lowercase. */
+export async function startFunnel(db: D1Database, days = 30, now = Date.now(), leaveOut: string[] = []): Promise<StartFunnelReport> {
+  const { since, until } = periodOf(days, now);
   const all = async <T>(sql: string, ...b: unknown[]) => (await db.prepare(sql).bind(...b).all<T>()).results ?? [];
+  const out = new Set(leaveOut.length ? (await all<{ id: string }>(`SELECT id FROM "user" WHERE LOWER(email) IN (${leaveOut.map(() => "?").join(", ")})`, ...leaveOut)).map((u) => u.id) : []);
+  const reached = new Map<string, { at: number; brand: BrandId }>();
+  const reach = (user: string, step: FunnelStepName) => {
+    const r = reached.get(user);
+    if (r) r.at = Math.max(r.at, FUNNEL_STEPS.indexOf(step));
+  };
+  for (const f of await all<{ user_id: string; brand: string | null }>(`SELECT user_id, brand FROM start_flow WHERE started_at >= ?1 AND started_at < ?2 AND COALESCE(method, '') <> '${INVITED}' AND ${notEvalUser("user_id")}`, since, until))
+    if (!out.has(f.user_id)) reached.set(f.user_id, { at: FUNNEL_STEPS.indexOf("signedIn"), brand: brandOf(f.brand).id });
   const perDay = new Map<string, Counts>();
   const zero = () => Object.fromEntries(START_STEPS.map((s) => [s, 0])) as Counts;
   const total = zero();
@@ -604,22 +630,27 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     perDay.get(day)![step] += n;
     total[step] += n;
   };
-  const counts = await all<{ day: string; step: StartStepName; detail: string; n: number }>(`SELECT day, step, detail, SUM(n) AS n FROM start_count WHERE day >= ? GROUP BY day, step, detail`, since.slice(0, 10));
+  const counts = await all<{ day: string; step: StartStepName; detail: string; brand: string; n: number }>(`SELECT day, step, detail, brand, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? GROUP BY day, step, detail, brand`, since.slice(0, 10), until.slice(0, 10));
   const details = new Map<string, number>();
+  const browsers = { start: perBrand(), choice: perBrand() };
   for (const c of counts) {
     if (!START_STEPS.includes(c.step)) continue;
     add(c.day, c.step, Number(c.n));
-    if (c.detail) details.set(`${c.step}\n${c.detail}`, (details.get(`${c.step}\n${c.detail}`) ?? 0) + Number(c.n));
+    if (c.step === "start" || c.step === "choice") browsers[c.step][brandOf(c.brand).id] += Number(c.n);
+    // (where views come from: ways-in.ts, brandReport)
+    if (c.detail && c.step !== "seen") details.set(`${c.step}\n${c.detail}`, (details.get(`${c.step}\n${c.detail}`) ?? 0) + Number(c.n));
   }
   const langs = new Map<string, { seen: number; signedUp: number }>();
   const langRow = (l: string) => langs.get(l) ?? langs.set(l, { seen: 0, signedUp: 0 }).get(l)!;
-  for (const r of await all<{ lang: string; n: number }>(`SELECT lang, SUM(n) AS n FROM start_count WHERE day >= ? AND step = 'seen' GROUP BY lang`, since.slice(0, 10))) langRow(r.lang).seen = Number(r.n);
+  for (const r of await all<{ lang: string; n: number }>(`SELECT lang, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? AND step = 'seen' GROUP BY lang`, since.slice(0, 10), until.slice(0, 10))) langRow(r.lang).seen = Number(r.n);
   // New accounts: made within the hour before they reached /start
-  for (const r of await all<{ day: string; lang: string }>(
-    `SELECT substr(f.started_at, 1, 10) AS day, f.lang FROM start_flow f JOIN "user" u ON u.id = f.user_id
-      WHERE f.started_at >= ?1 AND COALESCE(f.method, '') <> '${INVITED}' AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
-    since
+  for (const r of await all<{ user_id: string; day: string; lang: string }>(
+    `SELECT f.user_id, substr(f.started_at, 1, 10) AS day, f.lang FROM start_flow f JOIN "user" u ON u.id = f.user_id
+      WHERE f.started_at >= ?1 AND f.started_at < ?2 AND COALESCE(f.method, '') <> '${INVITED}' AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
+    since,
+    until
   )) {
+    if (out.has(r.user_id)) continue;
     add(r.day, "signedUp");
     langRow(r.lang).signedUp++;
   }
@@ -632,20 +663,26 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     add(day, step);
   };
   for (const e of await all<{ user_id: string; kind: string; feature: string; first_at: string }>(
-    `SELECT user_id, kind, feature, first_at FROM funnel_event WHERE kind IN ('start_ai', 'start_install') AND first_at >= ?1 AND ${notEvalUser("user_id")} ORDER BY first_at`,
-    since
+    `SELECT user_id, kind, feature, first_at FROM funnel_event WHERE kind IN ('start_ai', 'start_install') AND first_at >= ?1 AND first_at < ?2 AND ${notEvalUser("user_id")} ORDER BY first_at`,
+    since,
+    until
   )) {
+    if (out.has(e.user_id)) continue;
+    reach(e.user_id, e.kind === "start_ai" ? "ai" : "install");
     const name = guideOf(e.feature)?.name ?? e.feature;
     aiRow(name)[e.kind === "start_ai" ? "chosen" : "install"].add(e.user_id);
     first(e.first_at.slice(0, 10), e.kind === "start_ai" ? "ai" : "install", e.user_id);
   }
   for (const g of await all<Grant & { user_id: string; call_at: string | null; built_at: string | null }>(
-    `SELECT g.user_id, g.client_id, g.client_name, g.created_at, (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id) AS call_at,
-            (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id AND c.ok = 1 AND c.tool IN (${BUILT_TOOLS.map((t) => `'${t}'`).join(", ")})) AS built_at
+    `SELECT g.user_id, g.client_id, g.client_name, g.created_at, (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id AND c.at < ?2) AS call_at,
+            (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id AND c.at < ?2 AND c.ok = 1 AND c.tool IN (${BUILT_TOOLS.map((t) => `'${t}'`).join(", ")})) AS built_at
        FROM mcp_grant g JOIN start_flow f ON f.user_id = g.user_id AND g.created_at >= f.started_at
-      WHERE g.created_at >= ?1 AND ${notEvalUser("g.user_id")} ORDER BY g.created_at`,
-    since
+      WHERE g.created_at >= ?1 AND g.created_at < ?2 AND ${notEvalUser("g.user_id")} ORDER BY g.created_at`,
+    since,
+    until
   )) {
+    if (out.has(g.user_id)) continue;
+    reach(g.user_id, g.call_at ? "firstCall" : "connected");
     const row = aiRow(guideOfGrant(g)?.name ?? clientOf(g));
     row.connected.add(g.user_id);
     first(g.created_at.slice(0, 10), "connected", g.user_id);
@@ -656,9 +693,18 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     row.built.add(g.user_id);
     first(g.built_at.slice(0, 10), "built", g.user_id);
   }
+  // The routine's first run by itself: nothing tells us before that that it was made
+  for (const r of await all<{ user_id: string }>(`SELECT DISTINCT r.user_id FROM ideas_run r JOIN start_flow f ON f.user_id = r.user_id WHERE f.started_at >= ?1 AND r.at < ?2 AND r.asked = 0`, since, until).catch(() => [])) reach(r.user_id, "routine");
+  const people = [...reached.values()];
   return {
     days,
     since,
+    funnel: FUNNEL_STEPS.map((step, i) => {
+      if (step === "start" || step === "choice") return { step, n: total[step], byBrand: browsers[step] };
+      const byBrand = perBrand();
+      for (const p of people) if (p.at >= i) byBrand[p.brand]++;
+      return { step, n: people.filter((p) => p.at >= i).length, byBrand };
+    }),
     total,
     perDay: [...perDay].map(([day, c]) => ({ day, ...c })).sort((a, b) => b.day.localeCompare(a.day)),
     byAi: [...byAi].map(([ai, s]) => ({ ai, chosen: s.chosen.size, install: s.install.size, connected: s.connected.size, firstCall: s.firstCall.size, built: s.built.size })).sort((a, b) => b.chosen - a.chosen || b.connected - a.connected || a.ai.localeCompare(b.ai)),

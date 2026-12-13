@@ -452,7 +452,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/start-funnel" && method === "GET") {
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
-    return json(await startFunnel(env.DB, days));
+    return json(await startFunnel(env.DB, days, Date.now(), adminEmails(env)));
   }
   // "Jan builds your first version": the companies Jan is in, each with its
   // first message; POST <company id>/ready emails the founder, GET .../preview its address and version, POST .../live {version} puts that live, .../claude

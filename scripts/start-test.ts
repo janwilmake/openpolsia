@@ -24,7 +24,9 @@ import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
-import { startFunnelSection } from "../src/platform/pages/admin-metrics";
+import { brandSection, funnelSection, moneyByWeek, moneySection, startFunnelSection, waysSection } from "../src/platform/pages/admin-metrics";
+import { brandReport, waysIn } from "../src/platform/ways-in";
+import { sourceName } from "../src/platform/signup-source";
 import { pendingOnboarding } from "../src/platform/onboarding";
 import { createCompanyRecord } from "../src/platform/companies";
 import { placeOf } from "../src/platform/company-place";
@@ -1034,9 +1036,10 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   const cols = q(`PRAGMA table_info(mcp_call)`).map((c) => c.name);
   assert.ok(cols.includes("grant_id"));
   main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, ok, ms) VALUES (?, '', ?, 'Claude', 'whoami', 1, 5)`).run(new Date().toISOString(), g);
-  assert.deepEqual([count("seen"), count("start"), count("choice", "idea"), count("signin", "email")], [1, 1, 1, 1]);
+  assert.deepEqual([count("seen", "Typed in or not sent"), count("start"), count("choice", "idea"), count("signin", "email")], [1, 1, 1, 1]);
   const r = await startFunnel(DB, 30);
   assert.deepEqual(r.total, { seen: 1, start: 1, choice: 1, signin: 1, signedUp: 1, ai: 1, install: 1, connected: 1, firstCall: 1, built: 0 });
+  assert.deepEqual(r.funnel.map((f) => [f.step, f.n]), [["start", 1], ["choice", 1], ["signedIn", 1], ["ai", 1], ["install", 1], ["connected", 1], ["firstCall", 1], ["routine", 0]]);
   assert.equal(r.perDay.length, 1);
   assert.deepEqual(r.langs, [{ lang: "en", seen: 1, signedUp: 1 }]);
   assert.deepEqual(r.byAi, [
@@ -1053,7 +1056,99 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   const built = await startFunnel(DB, 30);
   assert.deepEqual([built.total.firstCall, built.total.built, built.byAi[0].built], [1, 1, 1]);
   assert.deepEqual(BUILT_TOOLS.filter((t) => !TOOL_META[t] || TOOL_META[t].annotations.readOnlyHint), []);
+  // The routine: only a run by itself. A later step counts as the ones
+  // before it; the invited and the owner don't count
+  const ran = main.prepare(`INSERT INTO ideas_run (user_id, day, asked, at, grant_id) VALUES (?, ?, ?, ?, ?)`);
+  const tea = userId("tea@example.com");
+  ran.run(tea, "2026-12-01", 1, new Date().toISOString(), g);
+  const steps = async (leaveOut?: string[]) => (await startFunnel(DB, 30, Date.now(), leaveOut)).funnel.map((f) => f.n);
+  assert.deepEqual(await steps(), [1, 1, 1, 1, 1, 1, 1, 0]);
+  ran.run(tea, "2026-12-02", 0, new Date().toISOString(), g);
+  assert.deepEqual(await steps(), [1, 1, 1, 1, 1, 1, 1, 1]);
+  const missed = main.prepare(`SELECT * FROM funnel_event WHERE user_id = ? AND kind = 'start_install'`).all(tea).length;
+  assert.ok(missed);
+  main.prepare(`DELETE FROM funnel_event WHERE user_id = ? AND kind = 'start_install'`).run(tea);
+  assert.deepEqual(await steps(), [1, 1, 1, 1, 1, 1, 1, 1], "connected without a click we saw");
+  assert.deepEqual(await steps(["tea@example.com"]), [1, 1, 0, 0, 0, 0, 0, 0], "the owner");
+  main.prepare(`UPDATE start_flow SET method = 'invite' WHERE user_id = ?`).run(tea);
+  assert.deepEqual((await steps()).slice(2), [0, 0, 0, 0, 0, 0], "invited");
+  main.prepare(`UPDATE start_flow SET method = 'idea' WHERE user_id = ?`).run(tea);
+  // A week next to the one before: no day in both, and only what was reached by its end
+  const DAY = 86400_000;
+  const week = async (now: number) => (await startFunnel(DB, 7, now)).funnel.map((f) => f.n);
+  assert.deepEqual(await week(Date.now()), [1, 1, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(await week(Date.now() - 7 * DAY), [0, 0, 0, 0, 0, 0, 0, 0]);
+  const started = q(`SELECT started_at AS s FROM start_flow WHERE user_id = '${tea}'`)[0].s;
+  main.prepare(`UPDATE start_flow SET started_at = ? WHERE user_id = ?`).run(new Date(Date.now() - 8 * DAY).toISOString(), tea);
+  assert.deepEqual((await week(Date.now() - 7 * DAY)).slice(2), [1, 0, 0, 0, 0, 0], "the rest came a week later");
+  main.prepare(`UPDATE start_flow SET started_at = ? WHERE user_id = ?`).run(started, tea);
+  assert.ok(funnelSection(r, r).includes("30 days before"));
+  const bars = funnelSection(r);
+  assert.ok(bars.indexOf("Get started") < bars.indexOf("Form filled in") && bars.indexOf("First message") < bars.indexOf("<td>Routine") && !bars.includes("tea@") && funnelSection(null).includes("0118"));
   assert.ok(startFunnelSection(r).includes("<td>Claude</td><td>1</td>") && startFunnelSection(null).includes("0118"));
+});
+
+await test("ways in: an invite counts new people only, at the furthest step they reached; straight from the AI only without Get started or an invite; each brand apart; the kind of site a view came from", async () => {
+  assert.deepEqual([sourceName("www.google.nl"), sourceName("t.co"), sourceName("github.com"), sourceName("news.ycombinator.com"), sourceName("claude.ai"), sourceName("example.org"), sourceName("", "twitter"), sourceName(null)], ["Google", "X", "GitHub", "Hacker News", "AI chat", "Other sites", "X", "Typed in or not sent"]);
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, createdAt TEXT, brand TEXT);
+    CREATE TABLE company (id TEXT PRIMARY KEY, brand TEXT);
+    CREATE TABLE eval_company (id TEXT PRIMARY KEY);
+    CREATE TABLE company_invite (id TEXT, company_id TEXT, email TEXT, created_at TEXT, accepted_at INTEGER, accepted_by TEXT, revoked_at INTEGER);
+    CREATE TABLE signup_source (user_id TEXT PRIMARY KEY, referrer_host TEXT, utm_source TEXT, mcp_client TEXT);
+    CREATE TABLE start_flow (user_id TEXT PRIMARY KEY, method TEXT);
+    CREATE TABLE start_count (day TEXT, step TEXT, detail TEXT, brand TEXT, lang TEXT, n INTEGER);
+    CREATE TABLE funnel_event (user_id TEXT, kind TEXT, first_at TEXT);
+    CREATE TABLE mcp_grant (id TEXT, user_id TEXT, created_at TEXT);
+    CREATE TABLE mcp_call (grant_id TEXT, at TEXT);
+    CREATE TABLE ideas_run (user_id TEXT, asked INTEGER, at TEXT);`);
+  const now = Date.parse("2026-12-13T12:00:00Z");
+  const at = "2026-12-12T10:00:00.000Z";
+  db.exec(`INSERT INTO company VALUES ('fk', 'firmkit'), ('op', NULL);
+    INSERT INTO "user" VALUES ('old', 'old@example.com', '2026-01-01T00:00:00.000Z', NULL), ('ann', 'ann@example.com', '${at}', 'firmkit'), ('bob', 'bob@example.com', '${at}', 'openpolsia'), ('cat', 'cat@example.com', '${at}', 'firmkit'), ('dan', 'dan@example.com', '${at}', NULL);
+    INSERT INTO company_invite VALUES ('i1', 'fk', 'ann@example.com', '${at}', ${Date.parse(at) + 1000}, 'ann', NULL), ('i2', 'fk', 'old@example.com', '${at}', NULL, NULL, NULL), ('i3', 'op', 'nobody@example.com', '${at}', NULL, NULL, NULL), ('i4', 'op', 'gone@example.com', '${at}', NULL, NULL, 1);
+    INSERT INTO mcp_grant VALUES ('g1', 'ann', '${at}'), ('g2', 'bob', '${at}');
+    INSERT INTO mcp_call VALUES ('g1', '${at}');
+    INSERT INTO signup_source VALUES ('bob', NULL, NULL, 'Claude'), ('cat', NULL, NULL, 'Claude'), ('dan', 'www.google.com', NULL, NULL);
+    INSERT INTO start_flow VALUES ('cat', 'idea');
+    INSERT INTO start_count VALUES ('2026-12-12', 'seen', 'Google', 'firmkit', 'en', 3), ('2026-12-12', 'seen', 'X', 'openpolsia', 'en', 2);`);
+  const w = await waysIn(d1(db), 7, now);
+  assert.deepEqual(w.invite.map((s) => s.n), [2, 1, 1, 1, 1, 1, 0], "the one who had an account and the revoked one left out; the step without a click counts");
+  assert.deepEqual(w.invite[0].byBrand, { openpolsia: 1, firmkit: 1 });
+  assert.deepEqual(w.direct.map((s) => s.n), [1, 1, 0, 0], "Get started and invited left out");
+  assert.deepEqual((await waysIn(d1(db), 7, now, ["ann@example.com"])).invite.map((s) => s.n).slice(0, 2), [1, 0], "the owner");
+  const b = await brandReport(d1(db), 7, now);
+  assert.deepEqual(b.weeks[0], { week: "2026-12-07", views: { openpolsia: 2, firmkit: 3 }, signups: { openpolsia: 2, firmkit: 2 }, connected: { openpolsia: 1, firmkit: 1 } });
+  const row = (s: string) => b.sources.find((x) => x.source === s);
+  assert.deepEqual([row("Invite")?.signups, row("Straight from their AI")?.signups, row("Google")?.signups, row("X")?.views], [{ openpolsia: 0, firmkit: 1 }, { openpolsia: 1, firmkit: 1 }, { openpolsia: 1, firmkit: 0 }, { openpolsia: 2, firmkit: 0 }]);
+  assert.ok(b.weeks.slice(1).every((x) => x.views === null) && brandSection(b).includes("Firmkit") && waysSection(w).includes("By invite") && !waysSection(w).includes("@"));
+});
+
+await test("money per week: paid into wallets and used from them apart, credit we gave in neither; the fee per currency, live only; the old plan", async () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, createdAt TEXT)`);
+  for (const m of ["0008_usage_metrics", "0009_usage_quantity", "0028_stripe_revenue", "0035_stripe_fee_refunded", "0055_wallet"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  const at = "2026-12-05T10:00:00.000Z";
+  db.prepare(`INSERT INTO "user" VALUES ('u1', 'a@example.com', ?), ('u2', 'b@trial.invalid', ?)`).run(at, at);
+  const row = db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', ?, ?, ?, ?)`);
+  ([["topup", 20], ["monthly", 50], ["refund", -5], ["card_bonus", 5], ["adjustment", 1], ["spend", -2], ["phone", -3.5], ["domain", -12], ["domain", 2]] as [string, number][]).forEach(([kind, usd], i) => row.run(kind, usd * 1e6, `r${i}`, at));
+  const charge = db.prepare(`INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, fee, fee_refunded, created_at, updated_at) VALUES (?, 'c', ?, ?, 1000, ?, ?, ?, '')`);
+  charge.run("c1", "live", "eur", 100, 20, at);
+  charge.run("c2", "live", "usd", 50, 0, at);
+  charge.run("c3", "test", "usd", 999, 0, at);
+  // (5 December 2026 is a Saturday: the week of Monday 30 November)
+  db.prepare(`INSERT INTO revenue_event (id, created_at, amount_usd, kind) VALUES ('i1', '2026-11-29T23:59:59.000Z', 50, 'subscription')`).run();
+  db.prepare(`INSERT INTO usage_event (id, created_at, kind, cost_usd) VALUES ('e1', ?, 'chat', 1.5)`).run(at);
+  db.exec(`CREATE TABLE usage_drift (company_id TEXT, day TEXT, metric TEXT, ours REAL, cloud REAL, settled INTEGER);
+    INSERT INTO usage_drift VALUES ('c', '2026-12-05', 'cost_usd', 1, 2, 1), ('c', '2026-12-05', 'requests', 9, 9, 1), ('d', '2026-12-07', 'cost_usd', 1, 0.25, 0), ('d', '2026-11-22', 'cost_usd', 7, 7, 1)`);
+  const rows = await moneyByWeek(d1(db), Date.parse("2026-12-13T23:59:00Z"), 3);
+  assert.deepEqual(rows, [
+    { week: "2026-12-07", plan: 0, walletIn: 0, walletUsed: 0, fee: "", cost: 0.25, signups: 0 },
+    { week: "2026-11-30", plan: 0, walletIn: 65, walletUsed: 15.5, fee: "€0.80 · $0.50", cost: 3.5, signups: 1 },
+    { week: "2026-11-23", plan: 50, walletIn: 0, walletUsed: 0, fee: "", cost: 0, signups: 0 }
+  ]);
+  assert.equal((await moneyByWeek(d1(db), Date.parse("2026-12-14T00:00:00Z"), 1))[0].week, "2026-12-14", "Monday");
+  assert.ok(moneySection(rows, 12).includes("Still on the old plan: 12.") && !moneySection(rows, 0).includes("Still on") && moneySection(null, null).includes("Not available"));
 });
 
 await test("a new company's object is asked for first with a hint near its founder; no country, no hint", async () => {
