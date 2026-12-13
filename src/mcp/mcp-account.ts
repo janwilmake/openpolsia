@@ -83,8 +83,8 @@ import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
-import { CONFIRM_TOOL } from "../platform/confirm-switch";
-import { runConfirmTool } from "./confirm-in-chat";
+import { CONFIRM_TOOL, INVITES_TOOL } from "../platform/confirm-switch";
+import { runConfirmTool, runInvitesTool } from "./confirm-in-chat";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { choiceView, readKeeps } from "./delete-keeps";
@@ -421,6 +421,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   ...WALLET_TOOLS,
   // The founder's yes in the chat for what waits for them (confirm-in-chat.ts)
   CONFIRM_TOOL,
+  INVITES_TOOL,
   // The company's team: members, invites, ownership transfer (mcp-members.ts)
   MEMBERS_TOOL,
   // The domains bought or moved here, across the founder's companies (mcp-domains.ts)
@@ -546,6 +547,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   }
   if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
   if (name === CONFIRM_TOOL.name) return runConfirmTool(env, ctx, state, a);
+  if (name === INVITES_TOOL.name) return runInvitesTool(env, ctx, state);
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
   if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
   if (FOUNDER_TOOL_NAMES.includes(name)) return runFounderTool(db, { userId, origin: state.origin }, name, a);

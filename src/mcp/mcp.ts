@@ -183,7 +183,7 @@ const MONEY_LINE = (chatgpt: boolean) =>
     : "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's saved card with a monthly top-up or auto-recharge (whoami autoCharge). Once, early: ask briefly what they want done and their budget a month, then propose a monthly top-up that fits (wallet monthlyTopUp \"propose\" with amount, $50 without a view): the founder's click starts it, saves the card ($5 bonus on the first card) and adds the amount each month; you may lower, pause or stop it, never start or raise it. Or topUpLink with saveCard: true, then autoRecharge on. With it you may buy a domain (checkDomain buy) or a phone number on the card without a link, within the founder's limits (whoami autoCharge); each purchase emails a receipt; above a limit or when the card is refused you get a link for the founder instead. You can never raise a limit: setWalletCap gives a confirm link the founder clicks. whoami billing says when the card was declined or a limit is near: tell the founder in one line, with the link. A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall.";
 
 /** The founder's yes in the chat (confirm-in-chat.ts): not for ChatGPT, nor a trial. */
-const CONFIRM_LINE = `"${CONFIRM_LABEL}" is the founder's own switch on their Account page, off unless they turned it on; you can't. With it on, an answer that gives them a link also has confirmInChat: what happens, and a code. Then you tell them exactly that and ask, and after their own yes in this chat confirmAction does it, also where a text says it needs their click. That is also the one way a secret's value may pass through you (the link stays the safer one). No confirmInChat in the answer: the link is the only way. confirmAction without a code shows the companies and teams that wait for them to accept.`;
+const CONFIRM_LINE = `"${CONFIRM_LABEL}" is the founder's own switch on their Account page, off unless they turned it on; you can't. With it on, an answer that gives them a link also has confirmInChat: what happens, and a code. Then you tell them exactly that and ask, and after their own yes in this chat confirmAction does it, also where a text says it needs their click. That is also the one way a secret's value may pass through you (the link stays the safer one). No confirmInChat in the answer: the link is the only way. listInvites shows the companies and teams that wait for them to accept.`;
 
 /** Once, to a founder new in the Claude app (mcp-clients.ts newInClaude):
  *  Claude asks before every tool call until they change it there. */
@@ -330,7 +330,8 @@ const listFor = (lists: Record<string, string[]>, tool: string): string[] | null
 
 /** The arguments in short for the log: secrets masked, long text cut. */
 export function argsSummary(args: unknown, tool = ""): string {
-  const SECRET = /secret|token|password|passwd|api[_-]?key|authorization|cookie|credential|private/i;
+  // (value: a secret's, also when it is sent to the wrong tool)
+  const SECRET = /secret|token|password|passwd|api[_-]?key|authorization|cookie|credential|private|^value$/i;
   const masked = listFor(MASKED_ARGS, tool) || [];
   const logged = listFor(LOGGED_ARGS, tool);
   const hide = (k: string) => masked.includes(k) || (!!logged && !logged.includes(k));
@@ -380,7 +381,7 @@ function logArgs(tool: string, args: unknown, answer: McpCallAnswer): unknown {
  *  masked too (an echoed value may be a secret or a person's details).
  *  `thrown`: our own exception, when the call threw. */
 const ERROR_MAX = 300;
-export function errorSummary(answer: McpCallAnswer, tool = "", thrown?: string): string {
+export function errorSummary(answer: McpCallAnswer, tool = "", thrown?: string, value?: unknown): string {
   let msg = "";
   if ("unknownTool" in answer) msg = "Unknown tool";
   else {
@@ -397,6 +398,8 @@ export function errorSummary(answer: McpCallAnswer, tool = "", thrown?: string):
   // command makes can be text out of another file
   if (isBash(tool)) msg = msg.replace(/(the command was stopped|this command would|the command couldn't read|can't save)[^]*/, "$1");
   if (thrown) msg += ` (thrown: ${thrown})`;
+  // An argument called value, said back
+  if (typeof value === "string" && value.length > 3) msg = msg.split(value).join("***");
   return redactError(msg, !!listFor(MASKED_ARGS, tool));
 }
 
@@ -896,7 +899,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
           args: argsSummary(logArgs(name, askedArgs, answer), asked),
           ok,
           ms: Date.now() - started,
-          error: ok ? null : errorSummary(answer, asked, thrown)
+          error: ok ? null : errorSummary(answer, asked, thrown, (askedArgs as Record<string, unknown> | null)?.value)
         })
       );
       ctx.waitUntil(

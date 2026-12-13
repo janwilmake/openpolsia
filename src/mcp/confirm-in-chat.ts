@@ -31,7 +31,7 @@ import type { Env } from "../platform/types";
 import { type Auth } from "../platform/auth";
 import { recordAudit } from "../platform/audit";
 import { companyBrand, linkSite } from "../platform/brand";
-import { reserveDailyLimit } from "../platform/caps";
+import { capDay, releaseDailyAmount, reserveDailyAmount, reserveDailyLimit } from "../platform/caps";
 import { wrapUntrusted } from "../platform/cards";
 import { completeIdentity } from "../platform/company-identity";
 import { CONFIRM_LABEL, CONFIRM_MINUTES, isOn, tellFounder } from "../platform/confirm-switch";
@@ -43,7 +43,7 @@ import { secretValueError } from "../platform/secrets";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard } from "../capabilities/domains/domain-sales";
 import { makeRepoPublic } from "../capabilities/git/repos-host";
 import { OVER_PURCHASE_LIMIT, spendLimits, usdText } from "../capabilities/payments/agent-spend";
-import { LIVE_STATUSES, MONTHLY_TERMS, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
+import { LIVE_STATUSES, MONTHLY_TERMS, linkHasTrial, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
 import { APPROVAL_LINK_PATH, approvalLinkHash, approvalPage } from "../capabilities/payments/stripe-approval-link";
 import { stripeTaxOn } from "../capabilities/payments/stripe-tax";
 import { WALLET, walletSettings } from "../capabilities/payments/wallet";
@@ -61,13 +61,18 @@ const CODE_MS = CONFIRM_MINUTES * 60_000;
 const CODE = /^[A-Za-z0-9_-]{8}$/;
 const CODES_PER_DAY = 200;
 const TOP_UPS_PER_DAY = 10;
+const TOP_UP_CENTS_PER_DAY = 250_00;
+/** Today's top-ups in the chat, in cents (daily_cap) */
+const topUpKey = (userId: string) => `confirm_topup_cents:${userId}`;
 
 /** What a code stands for: a link by its hash, or the exact values. */
 type PageAct = { k: "approve" | "wallet" | "invite" | "transfer"; hash: string };
 type Act =
   | PageAct
   | { k: "secret"; hash: string }
-  | { k: "monthly" | "topup"; cents: number }
+  | { k: "monthly"; cents: number }
+  // session: the link's own Checkout page, closed before the card is charged
+  | { k: "topup"; cents: number; session: string }
   | { k: "domain"; company: string; domain: string; years: number; cents: number }
   | { k: "phone"; company: string; args: Record<string, string>; cents: number }
   | { k: "repo"; company: string; repo: string };
@@ -97,6 +102,8 @@ interface Done {
   text: string;
   /** Stripe's page, when the card needs the founder after all */
   url?: string;
+  /** Stripe gave no clear answer yet */
+  pending?: boolean;
 }
 
 async function whoOf(db: D1Database, grant: Grant, origin: string): Promise<Who | null> {
@@ -108,22 +115,27 @@ async function whoOf(db: D1Database, grant: Grant, origin: string): Promise<Who 
 
 const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, "&");
 const mainOf = (html: string) => html.match(/<main>([^]*)<\/main>/)?.[1] ?? "";
+/** One line: a name or a note can't start a line of its own. */
+const flat = (s: unknown) => String(s ?? "").replace(/[\s\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim();
+/** Where a box to tick was (no text has it: flat) */
+const BOX = "\u0001";
 
 /** The page's words as plain lines: every box to tick starts with "They
- *  confirm:", without its buttons. */
+ *  confirm:" and no other line does (a note could say it), without its
+ *  buttons. */
 export function pageText(html: string, origin: string): string {
   return decode(
-    mainOf(html)
+    flat(mainOf(html))
       .replace(/<div class="actions">[^]*?<\/div>/g, "")
       .replace(/<p class="can"><a href="\/dashboard">[^]*?<\/p>/g, "")
-      .replace(/<input type="checkbox"[^>]*>/g, "\nThey confirm: ")
+      .replace(/<input type="checkbox"[^>]*>/g, "\n" + BOX)
       .replace(/<a [^>]*?href="([^"]*)"[^>]*>([^]*?)<\/a>/g, (_, href: string, t: string) => `${t} (${href.startsWith("/") ? origin : ""}${href})`)
       .replace(/<li[^>]*>/g, "\n- ")
       .replace(/<(?:h1|p|div|ul|br)\b[^>]*>/g, "\n")
       .replace(/<[^>]*>/g, "")
   )
     .split("\n")
-    .map((l) => l.replace(/\s+/g, " ").trim())
+    .map((l) => (l.trim().startsWith(BOX) ? `They confirm: ${flat(l)}` : /^[^\p{L}]*they\s+confirm/iu.test(flat(l)) ? `Text: "${flat(l)}"` : flat(l)))
     .filter((l) => l && l !== "-")
     .join("\n");
 }
@@ -194,12 +206,13 @@ async function look(x: X, a: Act): Promise<Look | null> {
     case "secret": {
       const s = await secretLinkView(env.DB, a.hash);
       if (!s || s.grantId !== who.grant.id || s.userId !== who.id) return null;
-      return { company: s.companyId, shown: `Save the secret ${s.name} for ${s.companyName}${s.level ? ` (level: ${s.level})` : ""}.${s.replaces ? " It replaces the value there is now." : ""}` };
+      return { company: s.companyId, shown: `Save the secret ${flat(s.name)} for ${flat(s.companyName)}${s.level ? ` (level: ${s.level})` : ""}.${s.replaces ? " It replaces the value there is now." : ""}` };
     }
     case "monthly": {
       const [had, w] = await Promise.all([monthlyOf(env.DB, who.id), walletSettings(env.DB, who.id)]);
       const live = !!had && (LIVE_STATUSES as readonly string[]).includes(had.status);
-      if (!live && !w.paymentMethod) return null;
+      // (with a trial on the link: only the link, the chat charges at once)
+      if (!live && (!w.paymentMethod || (await linkHasTrial(env.DB, who.id)))) return null;
       const usd = usdText(a.cents);
       return {
         company: null,
@@ -209,9 +222,10 @@ async function look(x: X, a: Act): Promise<Look | null> {
       };
     }
     case "topup": {
-      const w = await walletSettings(env.DB, who.id);
-      if (!w.paymentMethod) return null;
-      return { company: null, shown: `Charge ${usdText(a.cents)}${stripeTaxOn(env) ? " plus VAT where due" : ""} to the saved card (${w.card || "card"}) now, as credit in the usage wallet.\n${CREDIT_TERMS(linkSite(who.origin).brand)}` };
+      const [w, today] = await Promise.all([walletSettings(env.DB, who.id), env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), topUpKey(who.id)).first<{ n: number }>()]);
+      // Above the day's most: only the link
+      if (!w.paymentMethod || (today?.n ?? 0) + a.cents > TOP_UP_CENTS_PER_DAY) return null;
+      return { company: null, shown: `Charge ${usdText(a.cents)}${stripeTaxOn(env) ? " plus VAT where due" : ""} to the saved card (${w.card || "card"}) now, as credit in the usage wallet. The payment link stops working then.\n${CREDIT_TERMS(linkSite(who.origin).brand)}` };
     }
     case "domain": {
       const [c, id, card, limits] = await Promise.all([ownCompany(x, a.company), completeIdentity(env.DB, a.company), savedCard(env, who.id), spendLimits(env.DB, who.id)]);
@@ -219,8 +233,8 @@ async function look(x: X, a: Act): Promise<Look | null> {
       return {
         company: c.id,
         shown: [
-          `Buy ${a.domain} for ${c.name}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${card.label} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
-          `In the name of ${[id.name, id.organization].filter(Boolean).join(", ")}. Not refundable once registered.`,
+          `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(card.label)} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
+          `In the name of ${[id.name, id.organization].map(flat).filter(Boolean).join(", ")}. Not refundable once registered.`,
           `It renews every year, charged ${DOMAIN_SALES.renewDays} days before it ends, until auto-renew is turned off.`,
           `They confirm: I agree to Cloudflare's Domain Registration Agreement (${DRA_URL}) and have read the registrants' benefits and responsibilities (${REGISTRANT_RIGHTS_URL}).`
         ].join("\n")
@@ -228,11 +242,11 @@ async function look(x: X, a: Act): Promise<Look | null> {
     }
     case "phone": {
       const [c, limits] = await Promise.all([ownCompany(x, a.company), spendLimits(env.DB, who.id)]);
-      return c && { company: c.id, shown: `Buy the phone number ${a.args.number} for ${c.name}: ${usdText(a.cents)} for the first month and again every month, from the usage wallet (the saved card adds credit when it is short). That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.` };
+      return c && { company: c.id, shown: `Buy the phone number ${flat(a.args.number)} for ${flat(c.name)}: ${usdText(a.cents)} for the first month and again every month, from the usage wallet (the saved card adds credit when it is short). That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.` };
     }
     case "repo": {
       const c = await companyWithRole<{ id: string; name: string; slug: string }>(env.DB, a.company, who.id, "admin", "c.id, c.name, c.slug");
-      return c && { company: c.id, shown: `Make the repo ${a.repo} public: anyone can read and copy all of ${c.name}'s documents, with their whole history.` };
+      return c && { company: c.id, shown: `Make the repo ${a.repo} public: anyone can read and copy all of ${flat(c.name)}'s documents, with their whole history.` };
     }
   }
   return null;
@@ -258,13 +272,22 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
       if (!(await reserveDailyLimit(env.DB, `billing_monthly:${who.id}`, 10))) return { ok: false, text: "Limit: 10 changes a day. Try again tomorrow (UTC)." };
       const out = await setMonthlyByFounder(env, who, a.cents, { origin: who.origin, brand, customer: () => walletStripe.customer(env, who.id, who.email) });
       if (!out.ok) return { ok: false, text: out.error };
-      return out.redirect ? { ok: false, text: "The card needs the founder: they finish it on Stripe's page.", url: out.redirect } : { ok: true, text: out.text };
+      return out.redirect ? { ok: false, text: "The card needs the founder: they finish it on Stripe's page.", url: out.redirect } : { ok: true, text: out.text, pending: out.pending };
     }
     case "topup": {
       if (!(await reserveDailyLimit(env.DB, `confirm_topup:${who.id}`, TOP_UPS_PER_DAY))) return { ok: false, text: `Limit: ${TOP_UPS_PER_DAY} top-ups a day in the chat. The link still works.` };
+      const day = capDay();
+      if (!(await reserveDailyAmount(env.DB, topUpKey(who.id), a.cents, TOP_UP_CENTS_PER_DAY, day))) return { ok: false, text: `Limit: ${usdText(TOP_UP_CENTS_PER_DAY)} of top-ups a day in the chat. The link still works.` };
+      const notCharged = () => releaseDailyAmount(env.DB, topUpKey(who.id), a.cents, day);
+      // The link first: closed, it can't be paid too. Not closed: it may be paid
+      if (!(await walletStripe.closeSession(env, a.session).catch(() => false))) {
+        await notCharged();
+        return { ok: false, text: "The payment link was paid already, or it couldn't be closed. The card wasn't charged for this yes. Check with wallet whether the credit is in before you ask the founder again." };
+      }
       const out = await topUpOnCard(env, who.id, a.cents, `topup-${key}`);
       if (out === "charged") return { ok: true, text: `${usdText(a.cents)} of credit is in the wallet.` };
-      if (out === "pending") return { ok: true, text: "Stripe is confirming the payment: wallet shows the credit when it is in. Don't ask for it again now." };
+      if (out === "pending") return { ok: true, pending: true, text: "Stripe is confirming the payment: wallet shows the credit when it is in. Don't ask for it again now." };
+      await notCharged();
       const customer = await walletStripe.customer(env, who.id, who.email);
       return { ok: false, text: "The card needs the founder: they pay on Stripe's page.", url: await walletStripe.topUpSession(env, { customer, cents: a.cents, userId: who.id, saveCard: true, returnUrl: who.origin + "/dashboard", brand }) };
     }
@@ -327,7 +350,11 @@ async function actsOf(tool: string, args: Record<string, any>, answer: Extract<M
   const cents = (u: unknown) => Math.round(Number(u) * 100);
   const within = (c: number, min: number, max: number) => Number.isInteger(c) && c >= min * 100 && c <= max * 100;
   if (tool === "wallet") return args.monthlyTopUp === "propose" && v.url && within(cents(v.amountUsd), MONTHLY.min, MONTHLY.max) ? [{ k: "monthly", cents: cents(v.amountUsd) }] : [];
-  if (tool === "topUpLink") return v.url && within(cents(v.amountUsd), WALLET.topUpMin, WALLET.topUpMax) ? [{ k: "topup", cents: cents(v.amountUsd) }] : [];
+  if (tool === "topUpLink") {
+    // (Stripe's address of the page has its session's id)
+    const session = String(v.url || "").match(/\/(cs_(?:test|live)_[A-Za-z0-9]+)(?![A-Za-z0-9_])/)?.[1];
+    return session && within(cents(v.amountUsd), WALLET.topUpMin, WALLET.topUpMax) ? [{ k: "topup", cents: cents(v.amountUsd), session }] : [];
+  }
   if (!company) return [];
   if (tool === "checkDomain") {
     const over = v.bought === false ? String(v.why || "").match(OVER_PURCHASE_LIMIT) : null;
@@ -346,15 +373,19 @@ async function actsOf(tool: string, args: Record<string, any>, answer: Extract<M
 
 const codeHash = (code: string, grantId: string) => sha256Hex(`confirm-chat:${grantId}:${code}`);
 
-/** A code for an action, or null when the day's are used up. */
+/** A code for an action, or null when the day's are used up (invites, that
+ *  anyone can send them, apart) or the switch just went off. */
 async function codeFor(x: X, a: Act, seen: Look, now = Date.now()): Promise<string | null> {
   const { who, env } = x;
-  if (!(await reserveDailyLimit(env.DB, `confirm_codes:${who.grant.id}`, CODES_PER_DAY))) return null;
+  if (!(await reserveDailyLimit(env.DB, `confirm_codes${a.k === "invite" || a.k === "transfer" ? "_invites" : ""}:${who.grant.id}`, CODES_PER_DAY))) return null;
   const code = b64url(crypto.getRandomValues(new Uint8Array(6)));
-  await env.DB.prepare(`INSERT INTO confirm_chat_code (code_hash, grant_id, user_id, company_id, action, shown, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+  const made = await env.DB.prepare(
+    `INSERT INTO confirm_chat_code (code_hash, grant_id, user_id, company_id, action, shown, created_at, expires_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM confirm_in_chat WHERE user_id = ?3 AND off_at IS NULL)`
+  )
     .bind(await codeHash(code, who.grant.id), who.grant.id, who.id, seen.company, JSON.stringify(a), seen.shown, new Date(now).toISOString(), now + CODE_MS)
     .run();
-  return code;
+  return made.meta.changes ? code : null;
 }
 
 /** Names and texts in it can be someone else's: marked, as elsewhere. */
@@ -398,7 +429,23 @@ export async function offerConfirm(env: Env, ctx: ExecutionContext, o: { grant: 
 
 const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
 const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
-const BAD_CODE = "This code doesn't work: it was used, it ran out, or it is another connection's. Nothing was done. Ask again with the tool that gave it, and ask the founder again.";
+const BAD_CODE = "This code doesn't work: it ran out, was never given, or is another connection's. This call did nothing. Ask again with the tool that gave it, and ask the founder again.";
+/** Where the AI sees whether it was done. */
+const CHECK: Record<Act["k"], string> = {
+  approve: "listCards (and stripeRead, or ads for a campaign)",
+  wallet: "wallet",
+  monthly: "wallet",
+  topup: "wallet",
+  secret: "listSecrets",
+  invite: "listCompanies",
+  transfer: "listCompanies",
+  domain: "domains",
+  phone: "phone",
+  repo: "listRepos"
+};
+/** A code used before: by a call whose answer got lost, maybe. */
+const usedUp = (k: Act["k"], at: number) =>
+  fail(`This code was used at ${new Date(at).toISOString().slice(0, 19).replace("T", " ")} UTC, so what the founder said yes to may have been done. This call did nothing more. Check with ${CHECK[k]} and tell them what you find, before anything else.`);
 const UNREAD = "This couldn't be checked just now. Nothing was done: try again in a minute, or give the founder the link.";
 
 export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant: Grant; origin: string; chatgpt?: boolean }, args: Record<string, any>): Promise<McpCallAnswer> {
@@ -407,7 +454,8 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
   let act: Act;
   let seen: Look;
   let hash: string;
-  const value = args.value === undefined || args.value === null ? null : String(args.value).trim();
+  const given = args.value !== undefined && args.value !== null;
+  const value = typeof args.value === "string" ? args.value.trim() : null;
   try {
     // Off: nothing more is read
     if (!(await isOn(env.DB, o.grant.user_id))) return fail(`"${CONFIRM_LABEL}" is off: the founder uses the link, or turns it on themselves at ${o.origin}/account.`);
@@ -415,15 +463,18 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     if (!grant || grant.user_id !== o.grant.user_id || !who) return fail(BAD_CODE);
     x = { env, ctx, who };
     const code = String(args.code ?? "").trim();
-    if (!code) return value === null ? await waitingForThem(x) : fail("value goes with the code from uploadSecretLink. Nothing was saved.");
+    if (!code) return fail("Give code: it comes in confirmInChat, with the answer that gives the founder a link (an invite: listInvites). Nothing was done.");
     hash = await codeHash(code, grant.id);
     const row = CODE.test(code)
-      ? await env.DB.prepare(`SELECT company_id, action, shown FROM confirm_chat_code WHERE code_hash = ? AND grant_id = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`).bind(hash, grant.id, who.id, Date.now()).first<{ company_id: string | null; action: string; shown: string }>()
+      ? await env.DB.prepare(`SELECT company_id, action, shown, expires_at, used_at FROM confirm_chat_code WHERE code_hash = ? AND grant_id = ? AND user_id = ?`).bind(hash, grant.id, who.id).first<{ company_id: string | null; action: string; shown: string; expires_at: number; used_at: number | null }>()
       : null;
     if (!row) return fail(BAD_CODE);
     act = JSON.parse(row.action) as Act;
+    if (row.used_at) return usedUp(act.k, row.used_at);
+    if (row.expires_at <= Date.now()) return fail(BAD_CODE);
     // (a code stays usable after these two)
-    if ((act.k === "secret") !== (value !== null)) return fail(act.k === "secret" ? "Give value too: the secret itself. Nothing was saved." : "value is only for a secret's code. Nothing was done.");
+    if (given && value === null) return fail("value is the secret itself, as text. Nothing was saved.");
+    if ((act.k === "secret") !== given) return fail(act.k === "secret" ? "Give value too: the secret itself. Nothing was saved." : "value is only for a secret's code. Nothing was done.");
     const bad = act.k === "secret" ? secretValueError(value!) : null;
     if (bad) return fail(`${bad} Nothing was saved.`);
     const now = await look(x, act);
@@ -435,8 +486,17 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     )
       .bind(Date.now(), hash, grant.id, who.id)
       .first();
-    if (!used) return fail(BAD_CODE);
-    if (!same) return fail(now ? "It changed since the founder was asked. Nothing was done: ask again with the tool that gave the code." : "It isn't waiting any more, or only its page can do it now. Nothing was done.");
+    if (!used) {
+      const by = await env.DB.prepare(`SELECT used_at FROM confirm_chat_code WHERE code_hash = ?`).bind(hash).first<{ used_at: number | null }>();
+      return by?.used_at ? usedUp(act.k, by.used_at) : fail(BAD_CODE);
+    }
+    if (!same) {
+      return fail(
+        now
+          ? "It changed since the founder was asked. Nothing was done: ask again with the tool that gave the code."
+          : `It isn't waiting any more (done on its page, maybe), or only its page can do it now. This call did nothing. Check with ${CHECK[act.k]} before you ask the founder again.`
+      );
+    }
     seen = now!;
   } catch (e) {
     console.error("confirm in chat: not checked", String((e as Error)?.name || "error").slice(0, 60));
@@ -451,7 +511,7 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     // (never the message for a secret: it could hold the value)
     console.error("confirm in chat failed", act.k, act.k === "secret" ? "" : String((e as Error)?.message || e).slice(0, 160));
     unsure = true;
-    done = { ok: false, text: "Something went wrong on our side, and it may have been done: check before you ask the founder again." };
+    done = { ok: false, text: `Something went wrong on our side, and it may have been done: check with ${CHECK[act.k]} before you ask the founder again.` };
   }
   const { who } = x;
   const first = seen.shown.split("\n")[0];
@@ -463,17 +523,32 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     tellFounder(
       env,
       who.id,
-      `Confirmed in the chat${done.ok ? "" : unsure ? " (please check)" : ", not done"}: ${first}`,
+      `Confirmed in the chat${done.pending ? " (being confirmed)" : done.ok ? "" : unsure ? " (please check)" : ", not done"}: ${first}`,
       [`Confirmed through ${clientLabel(who.grant.client_name)}, with your yes in the chat, on ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC:`, "", seen.shown, "", `Result: ${done.text.replace(/\n+/g, " ")}`],
       `confirm-done:${hash}`
     )
   );
   if (!done.ok) return fail(unsure ? done.text : marked(done.text), done.url ? { url: done.url, note: "Give the founder this link. Nothing was charged here." } : {});
-  return answer({ done: true, result: marked(done.text), note: "Tell the founder the result. They also get an email about it." });
+  return answer({ ...(done.pending ? { confirming: true } : { done: true }), result: marked(done.text), note: "Tell the founder the result. They also get an email about it." });
 }
 
+// ---------- listInvites ----------
+
 /** Companies handed to this user and teams they are invited to, by their
- *  own verified address: each with its code, or why it can't be accepted here. */
+ *  own verified address: each with its code, or why it can't be accepted
+ *  here. Its own tool: confirmAction does things, this only reads. */
+export async function runInvitesTool(env: Env, ctx: ExecutionContext, o: { grant: Grant; origin: string; chatgpt?: boolean }): Promise<McpCallAnswer> {
+  if (o.chatgpt || !mayConfirm(o.grant)) return fail("Not with this connection: the founder opens the link in their email.");
+  try {
+    if (!(await isOn(env.DB, o.grant.user_id))) return fail(`"${CONFIRM_LABEL}" is off: the founder opens the link in their email, or turns it on themselves at ${o.origin}/account.`);
+    const who = await whoOf(env.DB, o.grant, o.origin);
+    return who ? await waitingForThem({ env, ctx, who }) : fail(UNREAD);
+  } catch (e) {
+    console.error("confirm in chat: invites not read", String((e as Error)?.message || e).slice(0, 160));
+    return fail(UNREAD);
+  }
+}
+
 async function waitingForThem(x: X): Promise<McpCallAnswer> {
   const { who, env } = x;
   const now = Date.now();
@@ -497,5 +572,5 @@ async function waitingForThem(x: X): Promise<McpCallAnswer> {
       if (res.status !== 303) actions.push({ what: marked(pageText(await res.text(), who.origin)) });
     }
   }
-  return actions.length ? answer({ confirmInChat: { note: `${ASK()} One without a code can't be accepted in the chat yet: what says why.`, actions } }) : answer({ waiting: [], note: "No company or team waits for the founder to accept. For anything else, the code comes with the answer that gives a link." });
+  return actions.length ? answer({ confirmInChat: { note: `${ASK()} One without a code can't be accepted in the chat yet: what says why.`, actions } }) : answer({ waiting: [], note: "No company or team waits for the founder to accept." });
 }

@@ -30,7 +30,7 @@ import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from ".
 import { WALLET, companyCap, expiringView, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "./agent-spend";
-import { changeMonthly, firstChargeAt, monthlyOf, monthlyView } from "./monthly-topup";
+import { changeMonthly, linkHasTrial, monthlyOf, monthlyView } from "./monthly-topup";
 import { MONTHLY } from "../../platform/pricing";
 import { expiryRule } from "./credit-lots";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
@@ -288,9 +288,7 @@ async function monthlyTool(env: Env, c: WalletCaller, a: Record<string, any>): P
     // Whole dollars (the link and the billing page take those)
     const usd = Math.max(MONTHLY.min, Math.min(MONTHLY.max, Math.round(cents! / 100)));
     const url = `${c.origin}/billing?monthly=${usd}`;
-    // The link's trial (monthlyLinkCheckout): Checkout needs 48 hours
-    const firstAt = live ? null : await firstChargeAt(env.DB, c.userId);
-    const trial = !!firstAt && firstAt > Date.now() + 49 * 3600_000;
+    const trial = !live && (await linkHasTrial(env.DB, c.userId));
     return answer({
       url,
       amountUsd: usd,

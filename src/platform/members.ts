@@ -177,6 +177,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   deleteCompany: "self",
   exportAccount: "self",
   confirmAction: "self",
+  listInvites: "self",
   deleteAccount: "self",
   wallet: "self",
   topUpLink: "self",

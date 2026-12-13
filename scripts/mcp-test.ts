@@ -640,7 +640,7 @@ const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
 const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "setReplyCopy", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
-const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains", "move", "dailyIdeas", "sendIdeas", "startIdea", "setDailyIdeas", "founderIntro", "saveFounderIntro", "confirmAction"];
+const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains", "move", "dailyIdeas", "sendIdeas", "startIdea", "setDailyIdeas", "founderIntro", "saveFounderIntro", "confirmAction", "listInvites"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
 const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
@@ -905,7 +905,7 @@ await test("every tools/call is logged (secrets masked) and the grant shows as u
     argsSummary({ mode: "live", method: "POST", path: "/v1/customers?email=jane@x.com", body: { payment_intent: "pi_1" }, idempotencyKey: "k" }, "stripeRequest"),
     '{"mode":"live","method":"POST","path":"/v1/customers?…","body":"***","idempotencyKey":"***"}'
   );
-  assert.equal(argsSummary({ value: "shown" }, "writeFile"), '{"value":"shown"}', "only those tools' fields");
+  assert.equal(argsSummary({ value: "hidden", Value: 1, deep: { value: "x" }, values: "shown" }, "writeFile"), '{"value":"***","Value":"***","deep":{"value":"***"},"values":"shown"}', "an argument called value: for every tool");
   assert.equal(argsSummary({ apiKey: "sk_live_123", token: "x", nested: { password: "p" }, sql: "SELECT 1" }), '{"apiKey":"***","token":"***","nested":{"password":"***"},"sql":"SELECT 1"}');
   assert.ok(argsSummary({ text: "x".repeat(5000) }).length <= 301);
   const grants = await listCompanyGrants(DB, "c1");
@@ -4051,7 +4051,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(!isChatGptClient(grant, hints as any), grant.client_name);
   }
 
-  const HIDDEN = ["autoRecharge", "billing", "confirmAction", "setWalletCap", "stripeRead", "stripeWrite", "topUpLink", "wallet"];
+  const HIDDEN = ["autoRecharge", "billing", "confirmAction", "listInvites", "setWalletCap", "stripeRead", "stripeWrite", "topUpLink", "wallet"];
   const MENTIONS = /\b(stripeRead|stripeWrite|stripeRequest|billing)\b|checkout\.stripe\.com|billing\.stripe\.com/;
   // Tool texts: testApp and testAppWrite may say what a working checkout in
   // the founder's own app answers (a 303 to checkout.stripe.com)

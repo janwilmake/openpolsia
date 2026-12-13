@@ -138,6 +138,12 @@ export const walletStripe = {
     const session = await stripe.checkout.sessions.create(topUpSessionParams(env, o));
     return session.url!;
   },
+  /** Close an open Checkout page, so it can't be paid any more. Not open
+   *  (paid, or closed before): Stripe's error. */
+  async closeSession(env: WalletEnv, id: string): Promise<boolean> {
+    const stripe = (await late()).getStripe(env as Env);
+    return (await stripe.checkout.sessions.expire(id)).status === "expired";
+  },
   /** VAT on a recharge of `cents` (exclusive, the SaaS tax code) for the
    *  customer's saved address and tax ids, or with `country` (no address
    *  saved) for the card's country. Throws Stripe's error (e.g.
@@ -275,7 +281,7 @@ export const RECHARGE_BACKOFF_MS = 15 * 60_000;
 
 /** Whether a Stripe error means the saved card can't be charged (declined,
  *  needs authentication, detached or gone): auto-recharge goes off. */
-function cardUnusable(err: { type?: string; code?: string; param?: string }): boolean {
+export function cardUnusable(err: { type?: string; code?: string; param?: string }): boolean {
   if (err?.type === "StripeCardError") return true;
   if (["authentication_required", "card_declined", "expired_card", "payment_method_unactivated", "payment_method_not_available", "payment_intent_payment_attempt_failed"].includes(String(err?.code))) return true;
   // The payment method itself is missing, detached or of another customer

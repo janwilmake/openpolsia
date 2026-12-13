@@ -144,7 +144,8 @@ export const CLIENTS: ClientGuide[] = [
         <li>${ALWAYS_ALLOW}</li>
         <li>In a chat: <strong>+ → Connectors</strong>, turn OpenPolsia on.</li>
       </ol>`,
-    more: `<p><strong>With Always allow</strong>: live payments and refunds, ad campaigns and deleting a company still wait for your click. Email goes out at once. Before it posts, Claude is told to ask you.</p>
+    more: `<p><strong>With Always allow</strong>: live payments and refunds and ad campaigns still wait for your click, unless you turned on Confirm in the chat. Before it deletes a company or posts, Claude is told to ask you. Email goes out at once.</p>
+      <p><strong>With Confirm in the chat on</strong> (your Account page): leave <code>confirmAction</code> on ask, that is safer. Always allow is for voice: your yes in the chat is then the only confirmation.</p>
       <p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors. Claude keeps asking before changes unless an Owner turns on <strong>Allow "Always allow" for connector tools</strong> in Organization settings.</p>
       <p class="note">The Free plan allows one custom connector. Claude Cowork uses the same connector: <a href="/claude-cowork">Cowork guide</a>.</p>
       <p><strong>On your phone</strong>: add it once at claude.ai (in the phone's browser is fine). It then shows in the Claude app on iOS and Android, voice mode too. More: <a href="/phone">your phone</a>.</p>`,
