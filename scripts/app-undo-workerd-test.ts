@@ -635,6 +635,7 @@ await test("a row put back has the parent it had: gone, or a newer one, refuses 
   // Its number given to a newer one: seen when that is higher than any of then
   await against([...C("INTEGER PRIMARY KEY"), ["fk off"], "INSERT INTO o VALUES (7, 3, 'lost')", "PRAGMA foreign_keys = ON"], "DELETE FROM o WHERE id = 7", ["INSERT INTO c (name) VALUES ('Cas')"], "undone");
   await against(C("TEXT PRIMARY KEY"), "DELETE FROM o", ["DELETE FROM c WHERE id = '2'", "INSERT INTO c VALUES ('3', 'x'), ('2', 'Bob the second')"], /the row of c that 1 row of o \(1\) belongs to is gone, or is a newer one/);
+  await against(["CREATE TABLE c (id INTEGER PRIMARY KEY)", "CREATE TABLE o (id INTEGER PRIMARY KEY, c REFERENCES c (id))", "INSERT INTO c VALUES (9007199254740993)", "INSERT INTO o VALUES (1, 9007199254740993)"], "DELETE FROM o", [], "undone");
   // Parent and child deleted by the script come back together, next to new ones
   await against(C("TEXT PRIMARY KEY"), "DELETE FROM o; DELETE FROM c WHERE id = 2", ["INSERT INTO c VALUES ('3', 'new')", "INSERT INTO o VALUES (2, '3', 'new')"], "undone");
 });
@@ -650,6 +651,7 @@ await test("what it can't see (on the card): the same value, what wasn't saved b
   };
   await unseen(["CREATE TABLE u (id INTEGER PRIMARY KEY, news)", "INSERT INTO u VALUES (1, 1), (2, 1)"], "UPDATE u SET news = 0", ["UPDATE u SET news = 0 WHERE id = 2"], "SELECT id, news FROM u", ["1 1", "2 1"], ["1 1", "2 0"]);
   await unseen(["CREATE TABLE s (email TEXT PRIMARY KEY, src DEFAULT 'web')"], "INSERT INTO s (email) VALUES ('a@x'), ('b@x')", ["INSERT OR IGNORE INTO s (email) VALUES ('a@x')"], "SELECT email FROM s", [], ["a@x"]);
+  await unseen(["CREATE TABLE s (id INTEGER PRIMARY KEY, email)", "INSERT INTO s VALUES (1, 'a@x')"], "CREATE UNIQUE INDEX one ON s (email)", ["INSERT OR IGNORE INTO s VALUES (2, 'a@x')"], "SELECT id FROM s", ["1"], ["1", "2"]);
   await unseen(["CREATE TABLE c (id INTEGER PRIMARY KEY, name TEXT)", "CREATE TABLE o (id INTEGER PRIMARY KEY, c REFERENCES c (id) ON DELETE CASCADE)", "INSERT INTO c VALUES (1, 'Ann'), (2, 'Bob')", "INSERT INTO o VALUES (1, 2)"], "DELETE FROM o WHERE id = 1", ["DELETE FROM c WHERE id = 2", "INSERT INTO c (name) VALUES ('Cas')"], "SELECT o.id, name FROM o JOIN c ON c.id = o.c", ["1 Cas"], []);
 });
 
@@ -966,7 +968,7 @@ function family(r: Rnd): { sql: string[]; tables: Kin[]; counted: string | null 
 }
 /** A write by id. Each value is new, so it is nobody else's; `hits`: the rows
  *  it names (its own, and the parent it wants) */
-interface Write { sql: string; hits: string[]; counts?: boolean; from?: string; ddl?: string }
+interface Write { sql: string; hits: string[]; counts?: boolean; from?: string; ddl?: string; stopped?: boolean }
 let values = 0;
 const fresh = (who: string) => `'${who}${++values}'`;
 function rowWrite(r: Rnd, t: Kin, who: string): Write {
@@ -1068,7 +1070,8 @@ for (const order of ["one script", "two scripts, the newest undone first", "two 
         if (r.chance(0.06)) { const t = r.pick(tables).name; w = { sql: r.pick([`ALTER TABLE "${t}" ADD COLUMN later${++values}`, `CREATE INDEX later${++values} ON "${t}" (c)`, `CREATE VIEW later${++values} AS SELECT * FROM "${t}"`]), hits: [], ddl: t }; }
         writes.push(w);
         log.push("/* visitors */ " + w.sql);
-        for (const x of [d, never]) await x.app([w.sql], true);
+        const [here, there] = [await d.app([w.sql], true), await never.app([w.sql], true)] as any[];
+        w.stopped = !!here[0]?.error && !there[0]?.error;
       }
     };
     let failed = false;
@@ -1100,7 +1103,7 @@ for (const order of ["one script", "two scripts, the newest undone first", "two 
     let related = false;
     for (const w of writes) {
       const of = rowsOf(w);
-      if ([...of].some((k) => touched.has(k))) for (const k of of) near.add(k);
+      if (w.stopped || [...of].some((k) => touched.has(k))) for (const k of of) near.add(k);
       related ||= near.size > 0 || !!w.ddl || !!place(w) || [...of].some((k) => moved.has(k) || kin.has(k));
     }
     let refusals = 0;

@@ -1,5 +1,5 @@
 // Frozen app runtime r35: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 883992d1), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of b243ba48), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r35 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/hosting/app-undo.ts
@@ -408,7 +408,9 @@ function __undoFamily(sql, undo) {
     if (rowid) {
       const now = "SELECT MAX(" + rowid + ") AS id FROM " + __q(link.parent);
       const deleted = "SELECT MAX(id) FROM " + log + " WHERE side = 'before' AND tbl = " + (parent ? parent.n : -1);
-      link.highest = Number(sql.exec("SELECT COALESCE(MAX(id), 0) AS n FROM (" + now + " UNION ALL " + deleted + ")").toArray()[0].n);
+      ${/* (As text: JS would round a big one) */
+""}
+      link.highest = sql.exec("SELECT CAST(COALESCE(MAX(id), 0) AS TEXT) AS id FROM (" + now + " UNION ALL " + deleted + ")").toArray()[0].id;
     }
     (child.parents = child.parents || []).push(Object.assign(link, { rowid }));
   }
@@ -421,10 +423,10 @@ ${/** The rows of child that belong to a row of parent the script added, or to a
 ""}
 function __newChildren(link, parent, child, log) {
   const ofParent = __all(link.to.map((c, i) => "P." + __q(c) + " = " + link.bare[i] + "T." + __q(link.from[i])));
-  const isLeft = parent.rowid ? "P." + parent.rowid + " = New.found" : "New.found IS NOT NULL AND " + __all(parent.pk.map((c) => "P." + __q(c) + " = New." + __slot(parent, c)));
+  const isNew = parent.rowid ? "P." + parent.rowid + " = New.found" : "New.found IS NOT NULL AND " + __all(parent.pk.map((c) => "P." + __q(c) + " = New." + __slot(parent, c)));
   const sameKey = __all(link.to.map((c) => __same("New." + __slot(parent, c), "Old." + __slot(parent, c))));
   return " FROM " + __q(link.child) + " AS T JOIN " + __q(link.parent) + " AS P ON " + ofParent
-    + " JOIN " + __q(log) + " AS New ON New.tbl = " + parent.n + " AND New.side = 'after' AND " + isLeft
+    + " JOIN " + __q(log) + " AS New ON New.tbl = " + parent.n + " AND New.side = 'after' AND " + isNew
     + " LEFT JOIN " + __q(log) + " AS Old ON Old.tbl = New.tbl AND Old.side = 'before' AND Old.id = New.id"
     + " WHERE (New.note IS 'other' OR NOT " + sameKey + ")" + (child ? " AND NOT " + __inLog(child, log, "'after', 'child'") : "");
 }

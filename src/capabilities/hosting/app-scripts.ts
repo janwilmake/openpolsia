@@ -262,7 +262,7 @@ export interface ScriptUndo {
 /** What an undo by row can't see (app-undo.ts), for the founder's card */
 export const UNDO_NOT_SEEN = [
   "someone saved exactly the value the script had set",
-  "something wasn't saved because of the script: its row was in the way, or the row to change was gone",
+  "something wasn't saved because of the script: its row or unique index was in the way, or the row to change was gone",
   "a number was given out again: a row put back can then belong to someone else",
   "rows belong together in a way the app's database doesn't declare (no foreign key)"
 ];
