@@ -73,7 +73,7 @@ import {
 } from "./mcp-account";
 import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
 import { FILES_EXTENSION, SAVE_FILE, fileTransfersOn, loggedFiles, saveFileCall, saveFileTool, showsSaveFile, type SaveFileOutcome, type SaveFileStub } from "./mcp-file-transfer";
-import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, type SkillsAnswer } from "./mcp-skills";
+import { SKILLS_EXTENSION, readSkillResource, skillResources, skillText, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
@@ -809,6 +809,11 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           if (name === "whoami") rememberStage(target.id, nextSkillOf(answer));
           // A trial's whoami says so, with the claim link
           if (name === "whoami" && trialInfo) answer = withFields(answer, { trial: trialInfo });
+        } else if (name === "readSkill") {
+          // No company yet: start-my-business is the guide to the first one
+          skillUse("tool");
+          const out = await skillText(brand, callArgs.skill as string | undefined, callArgs.file as string | undefined);
+          answer = { content: [{ type: "text", text: JSON.stringify(out, null, 1) }], isError: "error" in out };
         } else answer = companyTool ? noCompanyAnswer() : { unknownTool: true };
       } catch (e) {
         thrown = String((e as Error)?.message || e).slice(0, 200);
