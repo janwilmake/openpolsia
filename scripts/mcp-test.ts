@@ -4996,7 +4996,7 @@ await test("restoreAppDb: still only a founder card (as for the AI), once per ru
   assert.equal(card.kind, "decision");
   assert.equal(card.status, "pending", "nothing restored: the founder decides");
   assert.equal(JSON.parse(card.payload).run, "run-0123456789");
-  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) asked you to put the live database of `blog` back to before run `run-0123456…` (a card).)");
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) asked you to undo the script run `run-0123456…` on the live database of `blog` (a card).)");
   const again = await s7("restoreAppDb", { app: "blog", run: "run-0123456789" });
   assert.match(again.json.error, /already waiting/);
   companies.c2.sql.exec("INSERT INTO app_script_run (id, app, env, path, hash, started_at, finished_at, ok, backup_id) VALUES ('run-c2c2c2c2c2', 'blog', 'production', 'scripts/x.sql', 'h', ?, ?, 1, 'b2')", new Date().toISOString(), new Date().toISOString());

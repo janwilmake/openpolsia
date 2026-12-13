@@ -26,19 +26,25 @@
 // Preview first: a production run needs a successful preview run, within
 // PROOF_DAYS, of the same proof (proofHash: kind, path and content, and for
 // JS also the app version it imports from). Every run is recorded
-// (app_script_run). Undo: a production run first makes a restore point
-// inside the app's database (copies of its tables, up to
-// BACKUP_LIMITS.maxBytes of data, the newest BACKUP_LIMITS.keep kept for
-// BACKUP_LIMITS.maxAgeDays); the script may not touch restore points (they
-// are checked after it, in the same transaction); restoreAppDb asks the
-// founder (a card) to put it back. Without a restore point (too much data)
-// a production run needs a founder card (APP_SCRIPT_NO_UNDO_ACTION) for
-// that exact proof. Not in a restore point: the runtime's own _cf_* tables
-// (e.g. _cf_KV, the KV API) and the implicit rowid of tables without an
-// INTEGER PRIMARY KEY (rows come back with new rowids). Durable Object
-// point-in-time recovery isn't used: it is documented for a whole Durable
-// Object, not for one facet's database, and the company DO's own data must
-// never be rolled back with an app's.
+// (app_script_run). Undo: a production run leaves a restore point inside the
+// app's database, the newest BACKUP_LIMITS.keep kept for
+// BACKUP_LIMITS.maxAgeDays. For a script of plain statements only (one INSERT
+// ... VALUES, UPDATE or DELETE per db.exec: the list is in app-undo.ts) that
+// is the rows it changed: its cost follows the change, not the database, and
+// the undo is all or nothing: refused when one of those rows was changed
+// since; what others saved elsewhere stays. Any other script, or one that
+// changes more than BACKUP_LIMITS.rows, gets a copy of every table instead (up
+// to BACKUP_LIMITS.maxBytes of data), and its undo puts the whole database
+// back. The script may not touch restore
+// points (they are checked after it, in the same transaction); restoreAppDb
+// asks the founder (a card) to undo the run. When neither can be made, a
+// production run needs a founder card (APP_SCRIPT_NO_UNDO_ACTION) for that
+// exact proof. An app on a runtime before ROW_UNDO_RUNTIME has only the
+// full copy until it is deployed again. Not undone: the runtime's own _cf_*
+// tables (e.g. _cf_KV, the KV API). Durable Object point-in-time recovery
+// isn't used: it is documented for a whole Durable Object, not for one
+// facet's database, and the company DO's own data must never be rolled back
+// with an app's.
 //
 // Its imports (encode.ts, app-runtime.ts) import nothing but types, so the
 // tests can run it in Node.
@@ -64,8 +70,11 @@ export const SCRIPT_LIMITS = {
 export const PROOF_DAYS = 7;
 
 export const BACKUP_LIMITS = {
-  /** Data (sum of column sizes in bytes) a restore point may hold */
+  /** Data (sum of column sizes in bytes) a full copy may hold */
   maxBytes: 8 * 1024 * 1024,
+  /** What a run recorded by row may change (app-undo.ts): rows, counted
+   *  each time one is changed, and their bytes as they were */
+  rows: { maxRows: 20_000, maxBytes: 8 * 1024 * 1024 },
   /** Restore points kept per database (the newest) */
   keep: 2,
   maxAgeDays: 7
@@ -237,6 +246,64 @@ export interface ScriptRunRow {
   restored_at: string | null;
   proof: string | null;
   approval_card: string | null;
+  /** ScriptUndo as JSON; NULL: a full copy, from before there was another */
+  undo?: string | null;
+}
+
+/** What undoing a run does: what it changed goes back, or nothing ("rows"), or
+ *  the whole database does ("full"). */
+export interface ScriptUndo {
+  kind: "rows" | "full";
+  /** Rows the script added, changed or deleted */
+  rows?: number;
+}
+
+/** What an undo by row can't see (app-undo.ts), for the founder's card */
+export const UNDO_NOT_SEEN = [
+  "someone changed something, and it ended exactly as the script had left it",
+  "something wasn't saved because of the script: its row was in the way, or the row to change was gone",
+  "a number or key was given out again: a row put back can then belong to someone else",
+  "rows belong together in a way the app's database doesn't declare (no foreign key)"
+];
+
+/** Why a JS script's changes aren't recorded by row (its restore point is a
+ *  copy of the whole database), or "": it reads what recording them changes.
+ *  `source`: its own code, and the app's when it imports that. */
+export function cantRecord(source: string): string {
+  const what = source.match(/\b(?:rowsWritten|rowsRead|databaseSize)\b/);
+  return what ? `the script or the code it imports reads ${what[0]}${what[0] === "rowsWritten" ? " (SELECT changes() AS n right after the statement gives the rows it changed)" : ""}` : "";
+}
+
+/** What the sandbox says about rows (their keys too), safe in a sentence */
+const plain = (s: unknown, max: number) => String(s).replace(/[^\p{L}\p{N} .,:;'"()@+_#/-]/gu, "?").slice(0, max);
+
+/** The undo a run reported (app-runtime.ts __scriptOp), to store */
+export function undoOf(backup: any): ScriptUndo {
+  if (backup?.kind !== "rows") return { kind: "full" };
+  return { kind: "rows", rows: Math.max(0, Number(backup.rows) || 0) };
+}
+
+export function storedUndo(r: Pick<ScriptRunRow, "undo">): ScriptUndo {
+  try {
+    const u = JSON.parse(r.undo || "null");
+    if (u?.kind === "rows") return u;
+  } catch {}
+  return { kind: "full" };
+}
+
+const countRows = (n: number) => `${n} row${n === 1 ? "" : "s"}`;
+
+/** What the undo did, for the founder and the AI. `r`: __undoRows's report,
+ *  or __restore's of a full copy. */
+export function undoneText(path: string, startedAt: string, r: any): string {
+  const at = `${startedAt.slice(0, 16).replace("T", " ")} UTC`;
+  if (r?.kind !== "rows") return `Put back to before ${path} ran (${at}): ${Number(r?.tables) || 0} tables, ${Number(r?.rows) || 0} rows.`;
+  return `Undid ${path} (${at}): as before the script.`;
+}
+
+/** Why an undo changed nothing (`what` changed since: from app-undo.ts). */
+export function refusedText(path: string, what: string, run: string): string {
+  return `Nothing was changed. Since ${path} ran, ${plain(what, 1500)}, so it can't be undone as a whole. The data from before the script is still there: your AI can read it (appScriptRuns, run ${run.slice(0, 8)}) and write a script that corrects it.`;
 }
 
 /** A run as the AI and the dashboard see it (no output: that is untrusted
@@ -257,6 +324,7 @@ export function runView(r: ScriptRunRow, now = Date.now()) {
     error: r.error,
     by: r.who,
     restorePoint: !!r.backup_id,
+    ...(r.backup_id ? { undo: storedUndo(r).kind } : {}),
     restoredAt: r.restored_at
   };
 }

@@ -404,7 +404,7 @@ export function fakeFacets() {
               storage: guarded(storage, life),
               id: { toString: () => "facet:" + name },
               waitUntil: (p: Promise<unknown>) => void later.push(Promise.resolve(p).catch(() => {})),
-              abort() {},
+              abort: (reason?: string) => (running.delete(name), life.kill(new Error(reason || "aborted"))),
               blockConcurrencyWhile: (fn: () => any) => {
                 const p = (async () => fn())();
                 blocks.push(p.catch(() => {}));

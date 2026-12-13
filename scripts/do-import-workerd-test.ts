@@ -48,7 +48,7 @@ export class D extends DurableObject {
     }
     if (kind === "backup" || kind === "restore") {
       try {
-        return json({ ok: true, out: this.ctx.storage.transactionSync(() => (kind === "backup" ? __backup(sql, args) : __restore(sql, args.id))) });
+        return json({ ok: true, out: this.ctx.storage.transactionSync(() => (kind === "backup" ? __undoStart(sql, args).full : __restore(sql, args.id))) });
       } catch (e) {
         return json({ ok: false, error: String(e && e.message) });
       }
