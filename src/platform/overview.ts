@@ -329,6 +329,22 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
   return treeOrder(list, parents).map(({ item, depth }) => ({ ...item, depth }));
 }
 
+/** Domains bought here whose company the user deleted: theirs until they end. */
+export async function looseDomains(db: D1Database, userId: string): Promise<{ domain: string; ends: string | null }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT r.domain, substr(r.expires_at, 1, 10) AS ends FROM domain_registration r
+        WHERE r.user_id = ? AND r.state = 'registered' AND r.sandbox = 0 AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.id = r.company_id) ORDER BY r.domain LIMIT 50`
+    )
+    .bind(userId)
+    .all<{ domain: string; ends: string | null }>()
+    .catch((e) => {
+      console.error("loose domains not read", String(e).slice(0, 200));
+      return { results: [] as { domain: string; ends: string | null }[] };
+    });
+  return results || [];
+}
+
 /** One company of the user's (any role), with its own and parked domains and repos; null when it isn't theirs. */
 export async function companyOverview(db: D1Database, userId: string, companyId: string, site?: string): Promise<OverviewCompany | null> {
   if (!companyId) return null;

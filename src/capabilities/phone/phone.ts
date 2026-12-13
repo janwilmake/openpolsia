@@ -201,6 +201,12 @@ export async function phoneAccount(db: D1Database, companyId: string): Promise<P
   return db.prepare(`SELECT ${ACCOUNT_COLS} FROM phone_account a WHERE a.company_id = ?`).bind(companyId).first<PhoneAccountRow>();
 }
 
+/** The open account with this SID, whichever company has it (a request that
+ *  still names the company it moved from: phone-hook.ts). */
+export async function phoneAccountBySid(db: D1Database, sid: string): Promise<PhoneAccountRow | null> {
+  return db.prepare(`SELECT ${ACCOUNT_COLS} FROM phone_account a WHERE a.account_sid = ? AND a.status != 'closed'`).bind(sid).first<PhoneAccountRow>();
+}
+
 export async function liveNumbers(db: D1Database, companyId: string): Promise<PhoneNumberRow[]> {
   const { results } = await db.prepare(`SELECT * FROM phone_number WHERE company_id = ? AND released_at IS NULL ORDER BY created_at`).bind(companyId).all<PhoneNumberRow>();
   return results ?? [];
@@ -314,8 +320,10 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
         // One made before whose answer was lost: found by its name (under
         // either brand: a company's brand may differ from when it was made),
         // not made twice
-        const name = `${(await companyBrand(env.DB, companyId)).name} company ${companyId}`.slice(0, 64);
+        const name = await subaccountName(env, companyId);
         a = await findSubaccount(owner, companyId);
+        // (one that moved to another company may still have this one's name)
+        if (a && (await env.DB.prepare(`SELECT 1 AS x FROM phone_account WHERE account_sid = ?`).bind(a.sid).first())) a = null;
         if (!a) a = await twilio(owner, "POST", `${TWILIO_HOSTS.api}/Accounts.json`, { FriendlyName: name });
         if (!/^AC[0-9a-f]{32}$/.test(String(a?.sid))) throw new TwilioError(500, null, "Twilio made no subaccount.");
       } catch (e) {
@@ -361,6 +369,15 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
     return { ok: false, error: `Setting up phone stopped: ${String((e as Error)?.message || e).slice(0, 300)} Try again; it continues where it stopped.` };
   }
   return { ok: true, row: (await phoneAccount(env.DB, companyId))! };
+}
+
+const subaccountName = async (env: PhoneEnv, companyId: string) => `${(await companyBrand(env.DB, companyId)).name} company ${companyId}`.slice(0, 64);
+
+/** The subaccount's name at Twilio, as the company that has it now (a move). */
+export async function nameSubaccount(env: PhoneEnv, companyId: string): Promise<void> {
+  const owner = accountsCreds(env);
+  const row = await phoneAccount(env.DB, companyId);
+  if (owner && row?.account_sid) await twilio(owner, "POST", `${acct(row.account_sid)}.json`, { FriendlyName: await subaccountName(env, companyId) });
 }
 
 /** The company's subaccount at Twilio (not closed), by its SID or by the
@@ -466,19 +483,20 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
   return { ok: true };
 }
 
+const triggerUrl = async (env: PhoneEnv, companyId: string) => `${await phoneOrigin(env, companyId)}/api/phone/${encodeURIComponent(companyId)}/_trigger`;
+
 /** The daily usage trigger at the cap: Twilio calls us when today's spend
  *  reaches it (phone-hook.ts suspends after checking). Twilio counts its
  *  own prices, the cap ours (with the mark-up): the trigger at the cap less
  *  the mark-up, rounded up to the cent, so a trigger that fires always
  *  finds our spend at the cap (at most about a cent past it). */
 async function createCapTrigger(env: PhoneEnv, creds: TwilioCreds, companyId: string, capCents: number): Promise<string> {
-  const origin = await phoneOrigin(env, companyId);
   const t = await twilio(creds, "POST", `${acct(creds.user)}/Usage/Triggers.json`, {
     UsageCategory: "totalprice",
     TriggerBy: "price",
     TriggerValue: (Math.ceil((capCents * 10_000) / (10_000 + PHONE_MARKUP_BPS)) / 100).toFixed(2),
     Recurring: "daily",
-    CallbackUrl: `${origin}/api/phone/${encodeURIComponent(companyId)}/_trigger`,
+    CallbackUrl: await triggerUrl(env, companyId),
     CallbackMethod: "POST",
     FriendlyName: "daily spend cap"
   });
@@ -943,6 +961,19 @@ export async function assignNumber(env: PhoneEnv, companyId: string, o: { number
   return { ok: true as const, number: row.number, app: o.app || null };
 }
 
+/** After a move (phone-move.ts): every number and the cap's trigger at the
+ *  addresses of the company that has them now. */
+export async function pointAtCompany(env: PhoneEnv, companyId: string, app: string | null, routes: PhoneAppSettings | null, now = Date.now()): Promise<void> {
+  const a = await activeAccount(env, companyId);
+  if ("error" in a) throw new Error(a.error);
+  const to = routes ? app : null;
+  for (const n of await liveNumbers(env.DB, companyId)) {
+    const r = await assignNumber(env, companyId, { number: n.number, app: to, routes }, now);
+    if (!r.ok) throw new Error(r.error);
+  }
+  if (a.row.trigger_sid) await twilio(a.creds, "POST", `${acct(a.creds.user)}/Usage/Triggers/${a.row.trigger_sid}.json`, { CallbackUrl: await triggerUrl(env, companyId), CallbackMethod: "POST" });
+}
+
 /** Release a number at Twilio (no refund of the month). */
 export async function releaseNumber(env: PhoneEnv, companyId: string, number: unknown, now = Date.now()) {
   const row = await ownNumber(env, companyId, number);
@@ -1001,7 +1032,14 @@ export async function chargeDay(env: PhoneEnv, row: PhoneAccountRow, creds: Twil
   const prev = await env.DB.prepare(`SELECT charged_micros FROM phone_usage_day WHERE company_id = ? AND day = ?`).bind(row.company_id, day).first<{ charged_micros: number }>();
   const charged = Number(prev?.charged_micros) || 0;
   if (cost <= charged) return 0;
-  await env.DB.prepare(`INSERT OR IGNORE INTO phone_usage_day (company_id, day, charged_micros, updated_at) VALUES (?, ?, 0, ?)`).bind(row.company_id, day, nowIso(now)).run();
+  // Only while the account is still this company's: one that moved to
+  // another meanwhile (phone-move.ts) took its days along
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO phone_usage_day (company_id, day, charged_micros, updated_at)
+     SELECT company_id, ?2, 0, ?3 FROM phone_account WHERE company_id = ?1 AND account_sid = ?4`
+  )
+    .bind(row.company_id, day, nowIso(now), row.account_sid)
+    .run();
   // One batch: the ledger row only while the day still says what was read
   // (a compare-and-set), then the day moved on; a rerun books nothing. The
   // ref names the subaccount: one opened again after a close starts its

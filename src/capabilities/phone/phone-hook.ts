@@ -13,12 +13,16 @@
 // (apps.ts deliverPhone), and the app's answer (TwiML) goes back to Twilio.
 // A request whose signature doesn't check is refused (403), except the
 // trigger: it only makes the platform read today's spend from Twilio itself.
+// A phone that moved to another company (phone-move.ts) keeps getting
+// requests at the old company's addresses (a call that runs, a number not
+// pointed again yet): the account they name is looked up, checked with its
+// own token, and answered by the company that has it now.
 // An app that makes calls itself gives Twilio env.PHONE_URL + "/its/path"
 // as the call's Url, StatusCallback and the like; relative TwiML URLs
 // ("gathered", not "/gathered") resolve under the same address.
 import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/apps";
-import { phoneAccount, subAuthToken, capReached, type PhoneEnv } from "./phone";
+import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { validTwilioRequest } from "./twilio";
 
 export const PHONE_HOOK_PREFIX = "/api/phone/";
@@ -51,16 +55,30 @@ async function readCapped(request: Request, max: number): Promise<string | null>
   return new TextDecoder().decode(all);
 }
 
+/** The account a request is for: the address's company's, or the one the
+ *  request names when that is another (it moved). The signature is checked
+ *  after this, with the account's own token. */
+async function accountOf(db: D1Database, companyId: string, sid: string | null): Promise<PhoneAccountRow | null> {
+  const row = await phoneAccount(db, companyId);
+  const own = row?.account_sid && row.status !== "closed" ? row : null;
+  if (own && (!sid || sid === own.account_sid)) return own;
+  return (sid && /^AC[0-9a-f]{32}$/.test(sid) ? await phoneAccountBySid(db, sid) : null) ?? own;
+}
+const sidIn = (url: URL, contentType: string, body: string) =>
+  /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body).get("AccountSid") : url.searchParams.get("AccountSid");
+
 export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
   const url = new URL(request.url);
   const parts = url.pathname.slice(PHONE_HOOK_PREFIX.length).split("/");
-  const companyId = decodeURIComponent(parts[0] || "");
-  if (!/^[A-Za-z0-9_-]{1,80}$/.test(companyId)) return new Response("Not found", { status: 404 });
+  const named = decodeURIComponent(parts[0] || "");
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(named)) return new Response("Not found", { status: 404 });
   if (request.method !== "POST" && request.method !== "GET") return new Response("Method not allowed", { status: 405 });
   // The daily cap's trigger: whoever calls, only a check of Twilio's own
   // numbers (capReached: at most once in 5 minutes per company)
   if (parts[1] === "_trigger" && parts.length === 2) {
-    waitUntil(capReached(env as PhoneEnv, companyId).catch((e) => console.error("phone: cap check failed", String(e).slice(0, 200))));
+    const body = request.method === "POST" ? (await readCapped(request, MAX_BODY).catch(() => null)) ?? "" : "";
+    const row = await accountOf(env.DB, named, sidIn(url, request.headers.get("content-type") || "", body));
+    if (row) waitUntil(capReached(env as PhoneEnv, row.company_id).catch((e) => console.error("phone: cap check failed", String(e).slice(0, 200))));
     return new Response(null, { status: 204 });
   }
   // No signature: refused before any work
@@ -70,9 +88,10 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   if (len > MAX_BODY) return new Response("Too large", { status: 413 });
   const body = request.method === "POST" ? await readCapped(request, MAX_BODY) : "";
   if (body === null) return new Response("Too large", { status: 413 });
-  const row = await phoneAccount(env.DB, companyId);
-  if (!row || !row.account_sid || row.status === "closed") return new Response("Not found", { status: 404 });
   const contentType = request.headers.get("content-type") || "";
+  const row = await accountOf(env.DB, named, sidIn(url, contentType, body));
+  if (!row) return new Response("Not found", { status: 404 });
+  const companyId = row.company_id;
   const token = await subAuthToken(env as PhoneEnv, row);
   const signed = !!token && (await validTwilioRequest(token, request.url, signature, contentType, body));
   if (!signed) return new Response("Bad signature", { status: 403 });
@@ -94,20 +113,37 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const query = new URLSearchParams(url.search);
   query.delete("bodySHA256");
   const q = query.toString();
-  let out: { status: number; contentType: string; body: string; error?: string };
+  const deliver = (to: string) => deliverTo(env, to, { app, env: envPart === "live" ? "production" : "preview", method: request.method, path: "/" + rest, query: q, contentType, body });
+  let out = await deliver(companyId);
+  // The app moves to another company with its number right now (its data only
+  // reads for some seconds, or it is there already): Twilio waits 15
+  // seconds, so asked again, where the account is by then
+  for (let i = 0, at = companyId; i < PHONE_RETRY.times && (out.moving || out.status === 404); i++) {
+    const now = await phoneAccountBySid(env.DB, row.account_sid!);
+    if (!now || (now.company_id === at && !out.moving)) break;
+    if (now.company_id === at) await new Promise((r) => setTimeout(r, PHONE_RETRY.waitMs));
+    out = await deliver((at = now.company_id));
+  }
+  if (out.error) console.log("phone: delivery", companyId, app, out.status, out.error.slice(0, 200));
+  const status = out.status >= 200 && out.status < 600 ? out.status : 502;
+  return new Response(status === 204 || status === 304 ? null : out.body, { status, headers: { "content-type": out.contentType || "text/xml; charset=utf-8", "cache-control": "no-store" } });
+}
+
+/** A request again while its app moves (tests set waitMs 0) */
+export const PHONE_RETRY = { times: 5, waitMs: 1500 };
+
+type Delivered = { status: number; contentType: string; body: string; error?: string; moving?: boolean };
+async function deliverTo(env: Env, companyId: string, request: Record<string, unknown>): Promise<Delivered> {
   try {
     const res = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(
       new Request("https://do/phone/deliver", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ app, env: envPart === "live" ? "production" : "preview", method: request.method, path: "/" + rest, query: q, contentType, body })
+        body: JSON.stringify(request)
       })
     );
-    out = res.ok ? await res.json() : { status: 502, contentType: "text/plain", body: "", error: `company answered ${res.status}` };
+    return res.ok ? await res.json() : { status: 502, contentType: "text/plain", body: "", error: `company answered ${res.status}` };
   } catch (e) {
-    out = { status: 502, contentType: "text/plain", body: "", error: String((e as Error)?.message || e).slice(0, 200) };
+    return { status: 502, contentType: "text/plain", body: "", error: String((e as Error)?.message || e).slice(0, 200) };
   }
-  if (out.error) console.log("phone: delivery", companyId, app, out.status, out.error.slice(0, 200));
-  const status = out.status >= 200 && out.status < 600 ? out.status : 502;
-  return new Response(status === 204 || status === 304 ? null : out.body, { status, headers: { "content-type": out.contentType || "text/xml; charset=utf-8", "cache-control": "no-store" } });
 }

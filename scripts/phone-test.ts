@@ -659,7 +659,10 @@ await test("the hook: Twilio's signature with the subaccount's token, the accoun
   assert.equal((await hook("/api/phone/c1/phone/live/phone/voice", params, "wrong-token")).status, 403);
   assert.equal((await hook("/api/phone/c1/phone/live/phone/voice", params, SUB_TOKEN, "")).status, 403);
   assert.equal((await hook("/api/phone/c1/phone/live/phone/voice", { ...params, AccountSid: "AC" + "f".repeat(32) })).status, 403, "another account");
-  assert.equal((await hook("/api/phone/c9/phone/live/phone/voice", params)).status, 404);
+  assert.equal((await hook("/api/phone/c9/phone/live/phone/voice", { ...params, AccountSid: "AC" + "f".repeat(32) })).status, 404, "nobody's");
+  // Another address with this account (it moved here): its own company answers, and only with its own token
+  assert.equal((await hook("/api/phone/c9/phone/live/phone/voice", params)).status, 200);
+  assert.equal((await hook("/api/phone/c9/phone/live/phone/voice", params, "wrong-token")).status, 403);
   assert.equal((await hook("/api/phone/c1/phone/test/phone/voice", params)).status, 404);
   assert.match(await (await hook("/api/phone/c1/_none/live/voice", params)).text(), /not taking calls/);
   // The trigger: no signature needed, but it only reads Twilio's own number

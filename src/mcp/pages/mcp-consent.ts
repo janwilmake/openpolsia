@@ -55,6 +55,14 @@ const STYLE = `
   #ob-surprise:checked ~ label.line .l-idea, #ob-existing:checked ~ label.line .l-idea { display: none; }
   #ob-surprise:checked ~ label.line .l-surprise, #ob-existing:checked ~ label.line .l-existing { display: inline; }
   fieldset.start .note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .keep { border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px 10px; margin: 0 0 16px; font-size: 14px; min-width: 0; }
+  .keep legend { font-weight: 600; padding: 0 4px; }
+  .keep ul { list-style: none; margin: 0 0 8px; padding: 0 0 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  .keep .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 4px 0; }
+  .keep .pick input { margin: 0; }
+  .keep select { flex: 1; min-width: 0; max-width: 100%; font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; }
+  .keep .note { flex-basis: 100%; margin: 0 0 0 21px; color: var(--muted); font-size: 13px; }
+  .keep > .note { margin: 4px 0 0; }
   .stack { display: flex; flex-direction: column; gap: 8px; margin: 0 0 16px; }
   main > h1 + form, main > h1 + .box { margin-top: 20px; }
   .stack button { width: 100%; padding: 10px 16px; }
@@ -158,10 +166,47 @@ ${v.onboarding !== undefined ? onboardingHTML(v.onboarding) : ""}
  *  on the brand's own site. */
 export const CONSENT_AGREE_HTML = 'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>, and confirm you are 18 or older.';
 
+/** What the company has that outlives it (delete-keeps.ts): one choice for
+ *  all of it, nothing chosen yet; and a line about its Stripe account. */
+export interface DeleteChoiceView {
+  /** "domain and phone number"; with no items: none */
+  title: string;
+  items: string[];
+  moveHint: string;
+  deleteLabel: string;
+  deleteHint: string;
+  targets: { id: string; name: string }[];
+  notes: string[];
+  /** What this page shows, sent back with the click */
+  seen: string;
+  stripe: boolean;
+  error?: string;
+  with: string;
+  to: string;
+}
+
+function choiceHTML(v: DeleteChoiceView): string {
+  if (!v.items.length) return "";
+  const note = (t: string) => (t ? `<p class="note">${escapeHtml(t)}</p>` : "");
+  const on = (is: boolean, word: string) => (is ? ` ${word}` : "");
+  // One way only: a box to tick. Two: neither is chosen yet
+  const type = v.targets.length ? "radio" : "checkbox";
+  const move = v.targets.length
+    ? `<div class="pick"><input type="radio" id="keep-move" name="with" value="move" required${on(v.with === "move", "checked")}><label for="keep-move">Move to</label><select name="to" aria-label="Move to">${v.targets
+        .map((t) => `<option value="${escapeHtml(t.id)}"${on(t.id === v.to, "selected")}>${escapeHtml(t.name)}</option>`)
+        .join("")}</select>${note(v.moveHint)}</div>`
+    : "";
+  return `<fieldset class="keep"><legend>Its ${escapeHtml(v.title)}</legend>
+<ul>${v.items.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>
+${move}<div class="pick"><input type="${type}" id="keep-delete" name="with" value="delete" required${on(v.with === "delete", "checked")}><label for="keep-delete">${escapeHtml(v.deleteLabel)}</label>${note(v.deleteHint)}</div>
+${v.notes.map(note).join("")}<input type="hidden" name="seen" value="${escapeHtml(v.seen)}"></fieldset>
+`;
+}
+
 /** A company's confirm page (mcp-account.ts): the signed-in founder clicks
  *  "Delete <name>" (a POST to the same address). byAgent: deleteCompany's
  *  link, which says who asked and what goes; from the dashboard: short. */
-export function deleteConfirmPageHTML(companyName: string, action: string, wrongName = false, brand: Brand = DEFAULT_BRAND, byAgent = true): string {
+export function deleteConfirmPageHTML(companyName: string, action: string, wrongName = false, brand: Brand = DEFAULT_BRAND, byAgent = true, choice: DeleteChoiceView | null = null): string {
   const name = escapeHtml(companyName);
   return page(
     `Delete ${companyName}`,
@@ -169,9 +214,9 @@ export function deleteConfirmPageHTML(companyName: string, action: string, wrong
 ${byAgent ? `<p class="muted">Your agent asked to delete this company.</p>
 <ul class="gone"><li>Its documents, emails, tasks, chat, apps and their data, repos, files and secrets</li><li>Its website and app addresses, own domains and email domain</li><li>Its Stripe connection on ${escapeHtml(brand.name)}</li></ul>
 ` : ""}<div class="box">This can't be undone.</div>
-<form method="post" action="${escapeHtml(action)}">
-<label class="type">Type <strong>${name}</strong> to confirm<input name="confirm" required autocomplete="off" spellcheck="false" maxlength="200"></label>
-${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was deleted.</p>` : ""}
+${choice?.stripe ? `<p class="can">Live Stripe subscriptions keep charging: cancel them in your own Stripe.</p>` : ""}<form method="post" action="${escapeHtml(action)}">
+${choice ? choiceHTML(choice) : ""}<label class="type">Type <strong>${name}</strong> to confirm<input name="confirm" required autocomplete="off" spellcheck="false"></label>
+${choice?.error ? `<p class="wrong">${escapeHtml(choice.error)} Nothing was deleted.</p>` : ""}${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was deleted.</p>` : ""}
 <div class="actions"><button type="submit" class="primary">Delete ${name}</button></div>
 </form>
 <p class="can"><a href="/dashboard">Keep it</a></p>`

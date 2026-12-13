@@ -67,7 +67,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // Domains bought or moved here (mcp-domains.ts): DNS records, auto-renew
   // (off: the domain ends), moves between companies, transfer out
   domains: destructive("Domains", false, true),
-  // One domain, app or repo to another company of the founder's (mcp-move.ts)
+  // One domain, app, repo or the phone to another company of the founder's (mcp-move.ts)
   move: destructive("Move", false, true),
 
   // The daily ideas (platform/ideas/). Email only to the founder's own

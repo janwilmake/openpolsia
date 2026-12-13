@@ -1,0 +1,199 @@
+// What outlives a deleted company, or costs money: the domains bought here
+// and its phone numbers. Its delete page (mcp-account.ts confirmDelete: the
+// dashboard's page and deleteCompany's link) lists them and asks one thing
+// for all of them: move to another company of the founder, or delete too.
+// - Moving (mcp-move.ts) runs before anything is deleted. All of it is
+//   checked first; what can't move stops the delete, with why. What moved
+//   before a stop stays moved, and the page then lists only the rest.
+// - A domain goes as a registration (renewal, DNS zone): its addresses,
+//   email and "*" are the deleted company's and go with it.
+// - Deleting them: the domain's auto-renew off (it stays the founder's
+//   until its end: the domains tool, the dashboard), the phone closed at
+//   once, its last calls charged.
+import type { Env } from "../platform/types";
+import { formatPhone } from "../capabilities/phone/phone-format";
+import { closePhone, liveNumbers, type PhoneEnv } from "../capabilities/phone/phone";
+import { PHONE_TAKEN_SQL, phoneStuck } from "../capabilities/phone/phone-move";
+import { setDomainAutoRenew } from "../capabilities/domains/domain-manage";
+import { connectRuns, type RegRow } from "../capabilities/domains/domain-sales";
+import { getAccount } from "../capabilities/payments/stripe-connect";
+import { effectiveParents, placementRows } from "../platform/company-tree";
+import { answered, runMoveTool, type Mover } from "./mcp-move";
+import type { DeleteChoiceView } from "./pages/mcp-consent";
+
+interface Co {
+  id: string;
+  name: string;
+}
+
+export interface Keeps {
+  domains: RegRow[];
+  numbers: { number: string; country: string; app: string | null }[];
+  /** Where they may go: the founder's other companies, the parent first */
+  targets: Co[];
+  /** Why not (all of) the others */
+  notes: string[];
+  /** Live payments: the founder's own Stripe account goes on */
+  stripe: boolean;
+}
+
+const some = (l: string[]) => (l.length > 3 ? `${l.slice(0, 2).join(", ")} and ${l.length - 2} more` : l.join(", ").replace(/, ([^,]*)$/, " and $1"));
+const keysOf = (k: Keeps) => [...k.domains.map((d) => d.domain), ...k.numbers.map((n) => n.number)];
+/** The day a domain ends without another renewal (one paid already still runs) */
+function endOf(d: RegRow): string | null {
+  if (!d.expires_at) return null;
+  const end = new Date(d.expires_at);
+  if (renewalPaid(d)) end.setUTCFullYear(end.getUTCFullYear() + 1);
+  return end.toISOString().slice(0, 10);
+}
+const renewalPaid = (d: RegRow) => !!d.expires_at && d.renewal_paid_for === d.expires_at;
+
+/** The company's bought domains (being registered too) and live numbers. */
+export async function keepsOf(db: D1Database, companyId: string): Promise<Pick<Keeps, "domains" | "numbers">> {
+  const [{ results }, numbers] = await Promise.all([
+    db.prepare(`SELECT * FROM domain_registration WHERE company_id = ? AND sandbox = 0 AND state IN ('paid', 'registering', 'registered') ORDER BY domain`).bind(companyId).all<RegRow>(),
+    liveNumbers(db, companyId)
+  ]);
+  return { domains: results || [], numbers };
+}
+
+export async function readKeeps(env: Env, companyId: string, userId: string): Promise<Keeps> {
+  const db = env.DB;
+  const [had, live] = await Promise.all([keepsOf(db, companyId), getAccount(db, companyId, "live")]);
+  const out: Keeps = { ...had, targets: [], notes: [], stripe: !!live?.charges_enabled };
+  if (!keysOf(out).length) return out;
+  const { results } = await db
+    .prepare(`SELECT c.id, c.name, EXISTS (SELECT 1 FROM phone_account p WHERE p.company_id = c.id AND ${PHONE_TAKEN_SQL}) AS phone FROM "company" c WHERE c.user_id = ?1 AND c.id != ?2 ORDER BY LOWER(c.name), c.id`)
+    .bind(userId, companyId)
+    .all<Co & { phone: number }>();
+  const others = results || [];
+  if (!others.length) return out;
+  const onlyDomain = out.domains.length ? ` Your AI can move only the ${out.domains.length === 1 ? "domain" : "domains"}.` : "";
+  const stuck = out.numbers.length ? await phoneStuck(env as PhoneEnv, companyId) : null;
+  if (stuck) {
+    out.notes.push(`The ${out.numbers.length === 1 ? "number" : "numbers"} can't move now: ${stuck}.${onlyDomain}`);
+    return out;
+  }
+  // A company has one phone: where there is one already, ours can't go
+  const taken = out.numbers.length ? others.filter((c) => c.phone) : [];
+  out.targets = others.filter((c) => !taken.includes(c)).map((c) => ({ id: c.id, name: c.name }));
+  if (taken.length) out.notes.push(`Not to ${some(taken.map((c) => c.name))}: phone is on there already.${out.targets.length ? "" : onlyDomain}`);
+  const parent = effectiveParents(await placementRows(db, userId), new Set([companyId, ...others.map((c) => c.id)])).get(companyId);
+  out.targets.sort((a, b) => Number(b.id === parent) - Number(a.id === parent));
+  return out;
+}
+
+/** For the page (null: nothing to say, the page as it always was). */
+export function choiceView(k: Keeps, o: { f?: URLSearchParams; error?: string } = {}): DeleteChoiceView | null {
+  const keys = keysOf(k);
+  if (!keys.length && !k.stripe && !o.error) return null;
+  const [d, n] = [k.domains.length, k.numbers.length];
+  const ends = k.domains.map((r) => ({ domain: r.domain, end: endOf(r) }));
+  return {
+    title: [d ? (d === 1 ? "domain" : "domains") : "", n ? (n === 1 ? "phone number" : "phone numbers") : ""].filter(Boolean).join(" and "),
+    items: [...k.domains.map((r) => r.domain), ...k.numbers.map((x) => formatPhone(x.number, x.country))],
+    moveHint: k.numbers.some((x) => x.app) ? "With the app that answers the calls." : "",
+    deleteLabel: keys.length === 1 ? "Delete it too" : "Delete them too",
+    deleteHint: [
+      n ? (n === 1 ? "The number is gone for good." : "The numbers are gone for good.") : "",
+      ...ends.map((e) => `${e.domain} isn't renewed and ends on ${e.end ?? "its date"}.`),
+      d ? `Until then your AI can get ${d === 1 ? "its transfer code" : "their transfer codes"}.` : ""
+    ]
+      .filter(Boolean)
+      .join(" "),
+    targets: k.targets,
+    notes: k.notes,
+    seen: keys.join(" "),
+    stripe: k.stripe,
+    error: o.error,
+    with: o.f?.get("with") ?? "",
+    to: o.f?.get("to") ?? ""
+  };
+}
+
+/** Why the click can't go on (nothing was changed), or null. */
+export function choiceProblem(k: Keeps, f: URLSearchParams): string | null {
+  const keys = keysOf(k);
+  const seen = new Set((f.get("seen") ?? "").split(" "));
+  // Bought while the page was open
+  if (keys.some((x) => !seen.has(x))) return "This changed while the page was open.";
+  if (!keys.length) return null;
+  const busy = k.domains.find((d) => d.state !== "registered");
+  if (busy) return `${busy.domain} is being registered: try again in a few minutes.`;
+  // Put on its app right now (it would make addresses for a company that is gone)
+  const running = k.domains.find((d) => connectRuns(d));
+  if (running) return `${running.domain} is being set up: try again in a few minutes.`;
+  const choice = f.get("with");
+  if (choice === "delete") return null;
+  if (choice !== "move" || !k.targets.length) return `Choose what happens to ${keys.length === 1 ? "it" : "them"}.`;
+  return k.targets.some((t) => t.id === f.get("to")) ? null : "Choose where to move it.";
+}
+
+/** The founder's choice, done before anything of the company is deleted.
+ *  An error: what didn't go and why. between: called between the steps. */
+export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; keeps: Keeps; f: URLSearchParams; between: () => Promise<unknown> }): Promise<string | null> {
+  const { keeps: k } = o;
+  if (!keysOf(k).length) return null;
+  if (o.f.get("with") === "move") {
+    const to = o.f.get("to")!;
+    const mover: Mover = { grant: { user_id: o.userId, client_name: "the delete page" }, origin: o.origin };
+    const move = async (a: { kind: string; name: string }, dryRun: boolean) => {
+      const r = await runMoveTool(env, mover, { ...a, from: o.companyId, to, dryRun }, { onlyRegistration: true });
+      return "isError" in r && r.isError ? String(answered(r).error) : null;
+    };
+    const all = [
+      // The phone first: its app may take its own addresses on the domain along
+      ...(k.numbers.length ? [{ kind: "phone", name: k.numbers[0].number, what: some(k.numbers.map((n) => formatPhone(n.number, n.country))) }] : []),
+      ...k.domains.map((d) => ({ kind: "domain", name: d.domain, what: d.domain }))
+    ];
+    for (const dryRun of [true, false]) {
+      for (const { what, ...a } of all) {
+        await o.between();
+        const why = await move(a, dryRun);
+        if (why) return `${what} didn't move: ${why}`;
+      }
+    }
+    return null;
+  }
+  // The phone first: only Twilio can refuse here
+  if (k.numbers.length) {
+    await closePhone(env as PhoneEnv, o.companyId, "company deleted");
+    if ((await liveNumbers(env.DB, o.companyId)).length) return `${some(k.numbers.map((n) => formatPhone(n.number, n.country)))}: the phone company didn't close it. Try again in a few minutes.`;
+  }
+  for (const d of k.domains) {
+    // This year's renewal paid already: Cloudflare carries it out, and the
+    // next one finds no company (domain-sales.ts runDomainRenewals)
+    if (renewalPaid(d)) continue;
+    const r = await setDomainAutoRenew(env, d, false, o.origin);
+    if (!r.ok) return `${d.domain}: ${r.error}`;
+  }
+  return null;
+}
+
+/** After the choice: what came since, or didn't go (the delete stops). */
+export async function leftOver(env: Env, companyId: string, f: URLSearchParams): Promise<boolean> {
+  const now = await keepsOf(env.DB, companyId);
+  const seen = new Set((f.get("seen") ?? "").split(" "));
+  return now.numbers.length > 0 || now.domains.some((d) => f.get("with") !== "delete" || !seen.has(d.domain));
+}
+
+// ---------- One delete at a time ----------
+
+/** A delete that stopped without a word is taken over after this long */
+const LOCK_MS = 10 * 60_000;
+
+/** One delete of a company at a time: a row of daily_cap (n: when), under a
+ *  "day" its daily prune never reaches. null: another click runs. */
+export async function deleteLock(db: D1Database, companyId: string): Promise<{ renew: () => Promise<unknown>; release: () => Promise<unknown> } | null> {
+  const kind = `company_delete:${companyId}`;
+  const now = Date.now();
+  const got = await db
+    .prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock', ?1, ?2) ON CONFLICT (day, kind) DO UPDATE SET n = excluded.n WHERE daily_cap.n < ?3 RETURNING n`)
+    .bind(kind, now, now - LOCK_MS)
+    .first();
+  if (!got) return null;
+  return {
+    renew: () => db.prepare(`UPDATE daily_cap SET n = ? WHERE day = 'lock' AND kind = ?`).bind(Date.now(), kind).run(),
+    release: () => db.prepare(`DELETE FROM daily_cap WHERE day = 'lock' AND kind = ?`).bind(kind).run()
+  };
+}

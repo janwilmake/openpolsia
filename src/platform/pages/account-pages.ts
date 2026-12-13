@@ -150,6 +150,7 @@ h2{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color
 .cta svg{width:15px;height:15px}
 .cta.big{font-size:17px;padding:14px 26px}
 .hint,.muted{color:var(--muted);font-size:14px}
+.card.loose{margin-top:16px}
 .pill{font:600 11.5px var(--sans);letter-spacing:.2px;border-radius:999px;padding:2px 9px;background:var(--forest);color:var(--paper);white-space:nowrap}
 .pill.off{background:var(--rule);color:var(--ink)}
 button{font:600 13px var(--sans);border-radius:999px;padding:5px 12px;cursor:pointer;border:1px solid var(--rule);background:transparent;color:var(--ink);white-space:nowrap}
@@ -483,14 +484,20 @@ const addToClaude = (brand: Brand, big = false) =>
   `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
 /** /dashboard: every company of the founder's, one row each. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: Omit<RoutinesButton, "companies"> }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: Omit<RoutinesButton, "companies">; loose?: { domain: string; ends: string | null }[] }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
+  // Bought for a company that was deleted: nowhere else to see
+  const loose = i.loose?.length
+    ? `<div class="card loose"><h2>Domains without a company</h2><ul class="rows">${i.loose
+        .map((d) => `<li><span class="name">${escapeHtml(d.domain)}</span><span class="end">${d.ends ? `ends ${escapeHtml(d.ends)}` : ""}</span></li>`)
+        .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
+    : "";
   const body = n
     ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton({ ...i.routines, companies: n }, brand) : ""}${addToClaude(brand)}</div></div>
-${i.routines ? ROUTINES_LINE : ""}<div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>`
+${i.routines ? ROUTINES_LINE : ""}<div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
-<div class="empty"><span class="muted">None yet.</span><a class="cta big" href="/start">Get started</a></div>`;
+<div class="empty"><span class="muted">None yet.</span><a class="cta big" href="/start">Get started</a></div>${loose}`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n && i.routines ? ROUTINES_SCRIPT : ""] });
 }
 

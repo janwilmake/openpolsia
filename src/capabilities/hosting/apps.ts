@@ -5577,15 +5577,17 @@ export class CompanyApps {
    * phone-hook.ts) to an app environment's path, signed with the app's
    * PHONE_SECRET (x-phone-signature), through the same door as webhook
    * deliveries. The app's answer (TwiML, mostly) goes back to Twilio: its
-   * status, type and body (at most 256 KB), within 12 seconds.
+   * status, type and body (at most 256 KB), within 12 seconds. moving: it
+   * failed while the app moves to another company (phone-hook.ts asks again).
    */
   async deliverPhone(
     name: string,
     env: AppEnv,
     req: { method: string; path: string; query: string; contentType: string; body: string },
     slug: string
-  ): Promise<{ status: number; contentType: string; body: string; error?: string }> {
-    const fail = (error: string, status = 502) => ({ status, contentType: "text/plain; charset=utf-8", body: "", error });
+  ): Promise<{ status: number; contentType: string; body: string; error?: string; moving?: true }> {
+    const moving = () => (this.moveOut.isMoving(name) ? { moving: true as const } : {});
+    const fail = (error: string, status = 502) => ({ status, contentType: "text/plain; charset=utf-8", body: "", error, ...(status >= 500 ? moving() : {}) });
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.disabled_at) return fail("The app doesn't exist or is turned off.", 404);
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
@@ -5616,7 +5618,7 @@ export class CompanyApps {
       ]).finally(() => clearTimeout(timer));
       const buf = new Uint8Array(await res.arrayBuffer());
       if (buf.byteLength > 256 * 1024) return fail("The app's answer is larger than 256 KB.");
-      return { status: res.status, contentType: res.headers.get("content-type") || "text/xml", body: new TextDecoder().decode(buf) };
+      return { status: res.status, contentType: res.headers.get("content-type") || "text/xml", body: new TextDecoder().decode(buf), ...(res.status >= 500 ? moving() : {}) };
     } catch (e) {
       return fail((await this.masker())(String((e as Error)?.message || e)).slice(0, 300));
     }

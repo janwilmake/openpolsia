@@ -10,7 +10,7 @@ import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from ".
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
-import { accountOverview, companyOverview } from "./platform/overview";
+import { accountOverview, companyOverview, looseDomains } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
 import { appsBrandOf, brandOfHost, brandText, faviconResponse, formerSiteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
@@ -898,14 +898,15 @@ const worker = {
         }
         return html(companyPageHTML({ ...page, company, secrets, team, pay }));
       }
-      const [companies, clients] = await Promise.all([
+      const [companies, loose, clients] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
+        looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
           console.error("connected clients not read", String(e).slice(0, 120));
           return null;
         })
       ]);
-      return html(dashboardHTML({ ...page, companies, ...(clients ? { routines: { clients, lang: langOf(request), phone: isPhone(request) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, loose, ...(clients ? { routines: { clients, lang: langOf(request), phone: isPhone(request) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same

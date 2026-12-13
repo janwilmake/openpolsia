@@ -401,8 +401,8 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     const many = await sessionCookie("u30");
     const before = doFetches.length;
     const { html } = await page("/dashboard", many);
-    // (the MCP calls' read, overview-numbers.ts, names the companies too: not one of these)
-    const overview = reads.filter((s) => /custom_domain|company_repo|FROM "company" c WHERE/.test(s) && !/FROM mcp_call/.test(s));
+    // (the MCP calls' read, overview-numbers.ts, and looseDomains name the companies too: not these)
+    const overview = reads.filter((s) => /custom_domain|company_repo|FROM "company" c WHERE/.test(s) && !/FROM mcp_call|FROM domain_registration r\s+WHERE r\.user_id/.test(s));
     assert.equal(overview.length, 2, overview.join("\n"));
     assert.equal(doFetches.length, before, "no company DO call");
     assert.match(html, /<h1>Companies<small>31<\/small><\/h1>/);

@@ -79,6 +79,9 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     // The apps here and what they serve (a domain's move checks its target app)
     case "appsState":
       return read(apps.moveTargets((Array.isArray(a.names) ? a.names : []).map(s)));
+    // The apps here that answer calls (a phone's move points its numbers at one)
+    case "phoneApps":
+      return read(apps.phoneApps());
     // A repo (repos.ts)
     case "repoSource":
       return read(await repoMoveSource(await d.repoCtx(), s(a.name)));
