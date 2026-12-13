@@ -678,6 +678,24 @@ await test("copies are written again while they are read, and go with their app 
     assert.deepEqual(t.rows(), []);
   }));
 
+await test("the company in the trash: the regions and copies go; back: served again", () =>
+  run({}, async (t) => {
+    await t.deploy("api", { "index.js": WORKER("v1") });
+    const was = await t.isolate("NL").text("api");
+    await t.settle();
+    assert.ok(t.region("c1:weur").storage.size > 0 && t.kv.keys("c/").length > 0);
+    let off = true;
+    (t.c.apps as any).o.inTrash = () => off;
+    t.c.apps.toTrash();
+    await t.settle();
+    assert.equal(t.kv.keys("c/").length, 0);
+    assert.equal(t.region("c1:weur").storage.size, 0);
+    off = false;
+    t.c.apps.fromTrash();
+    await t.settle();
+    assert.equal(await t.isolate("NL").text("api"), was);
+  }));
+
 await test("an app with a database: its AppHost reads the code's copy", () =>
   run({}, async (t) => {
     await t.deploy("db", { "index.js": `import { DurableObject } from "cloudflare:workers"; export class App extends DurableObject { fetch() { return new Response("db"); } }` });

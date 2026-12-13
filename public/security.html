@@ -117,7 +117,7 @@
     </div>
 
     <h2>Security</h2>
-    <p class="updated">Last updated: <!--if:w-->12 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
+    <p class="updated">Last updated: <!--if:w-->13 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3 id="data">Where data lives</h3>
     <table>
@@ -140,13 +140,13 @@
 
     <h3 id="backups">Backups and restore</h3>
     <table>
-      <tr><td>Trash</td><td>Deleted apps, files, repos and documents: 7 days (<code>restoreFromTrash</code>)</td></tr>
+      <tr><td>Trash</td><td>Deleted apps, files, repos, documents and companies: 7 days (<code>restoreFromTrash</code>)</td></tr>
       <tr><td>App databases</td><td>A restore point before each live script run; the last 2, up to 7 days (<code>restoreAppDb</code>, the founder approves)</td></tr>
       <tr><td>Git repos</td><td>Every committed version (<code>repoHistory</code>, <code>restoreFromRepo</code>)</td></tr>
       <tr><td>Platform database</td><td>Cloudflare D1 Time Travel: any minute of the last 30 days (by us)</td></tr>
       <tr><td>Company databases</td><td>Cloudflare keeps 30 days of point-in-time history. No restore tool of ours yet</td></tr>
       <tr><td>Files</td><td>No copy beyond the trash</td></tr>
-      <tr><td>Deleted company</td><td>Gone at once, can't be undone. Providers' backups clear within about 30 days</td></tr>
+      <tr><td>Deleted company</td><td>Stops at once, can be restored for 7 days, then deleted. Providers' backups clear within about 30 days</td></tr>
     </table>
 
     <h3 id="access">Access</h3>
@@ -177,7 +177,7 @@
       <tr><td>Live refunds</td><td>At most 3 a day per company and about €500 a day per currency</td></tr>
       <tr><td>Usage wallet</td><td>A monthly cap per company. Raising it takes the founder's confirm link</td></tr>
       <tr><td>Ads</td><td>Each campaign approved on a card; caps and a kill switch</td></tr>
-      <tr><td>Deleting a company</td><td>A confirm link: the founder types its name</td></tr>
+      <tr><td>Deleting a company</td><td>The AI must ask the founder first, or the founder types its name on the dashboard. We email the owner each time; 7 days to undo</td></tr>
     </table>
 
     <h3 id="source">Open source</h3>

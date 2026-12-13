@@ -355,6 +355,8 @@ interface PushHost {
   filesIds(app: string): string[];
   alarmWithin(ms: number): Promise<void>;
   waitUntil(p: Promise<unknown>): void;
+  /** The company is in the trash: no region has anything of it */
+  off?(): boolean;
 }
 
 type Key = { app: string; env: AppEnv };
@@ -482,7 +484,7 @@ export class RegionPush {
     while (this.again) {
       this.again = false;
       const owed = this.owed();
-      if (!nearOn(this.o.env, companyId)) {
+      if (!nearOn(this.o.env, companyId) || this.o.off?.()) {
         if (owed) await this.retryLater();
         for (const r of this.rows<Key & { code: string }>("SELECT app, env, code FROM app_near WHERE code IS NOT NULL")) this.replaced(r, null);
         await Promise.all(this.regions().map((region) => this.forgotten(companyId, region)));

@@ -1122,7 +1122,7 @@ export async function pruneMcpAuth(db: D1Database): Promise<void> {
     .prepare(`DELETE FROM mcp_session WHERE last_used_at < ? OR grant_id IN (SELECT id FROM mcp_grant WHERE revoked_at IS NOT NULL)`)
     .bind(new Date(now - SESSION_IDLE_MS).toISOString())
     .run();
-  await db.prepare(`DELETE FROM mcp_delete_link WHERE expires_at < ?`).bind(now - 86400_000).run();
+  await db.prepare(`DELETE FROM company_delete_code WHERE expires_at < ?`).bind(now - 86400_000).run();
   await db.prepare(`DELETE FROM mcp_token_link WHERE expires_at < ?`).bind(now - 86400_000).run().catch(() => {});
   await db
     .prepare(`DELETE FROM mcp_client WHERE kind = 'dcr' AND created_at < ? AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.client_id = mcp_client.client_id)`)

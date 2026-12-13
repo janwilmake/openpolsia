@@ -140,7 +140,7 @@ await test("/dpa on both brands: controller and processor, the party named as /t
       assert.ok(html.includes('href="/security#subprocessors"'));
       assert.ok(html.includes("at least 30 days before we add or replace one"));
       assert.ok(html.includes("within 48 hours after we become aware of a breach"));
-      assert.ok(html.includes("we delete its end-user data at once"));
+      assert.ok(/we stop using its end-user data at once, keep it for 7 days so you can restore the company, and then delete it\./.test(html));
       assert.ok(html.includes("through documentation"));
       assert.ok(html.includes("EU Standard Contractual Clauses"));
       assert.doesNotMatch(html, /\{\{|<!--\/?if:/);

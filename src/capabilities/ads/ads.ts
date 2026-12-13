@@ -1213,11 +1213,13 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
     const sent = await sendApprovalEmail(env as any, { approvalId: row.approval_id, companyId: row.company_id, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
     if (sent) await launchCampaign(launchEnv, row.company_id, row.id, now).catch(() => {});
   }
-  // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them
+  // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them.
+  // And what should have stopped when the service ended and didn't (also when the service goes on since: a restored company)
   const { results: orphaned } = await env.DB.prepare(
-    `SELECT a.*, CASE WHEN p.ended_at IS NOT NULL THEN 'ended' ELSE 'transfer' END AS why FROM ad_campaign a LEFT JOIN "company" c ON c.id = a.company_id LEFT JOIN ad_profile p ON p.company_id = a.company_id
+    `SELECT a.*, CASE WHEN p.ended_at IS NOT NULL OR a.pause_reason = 'ended' THEN 'ended' ELSE 'transfer' END AS why FROM ad_campaign a LEFT JOIN "company" c ON c.id = a.company_id LEFT JOIN ad_profile p ON p.company_id = a.company_id
       WHERE (a.status = 'approved' AND a.reserved_micros > 0 AND a.user_id IS NOT NULL AND (c.user_id IS NULL OR a.user_id != c.user_id))
          OR (p.ended_at IS NOT NULL AND a.status IN ('approved', 'active', 'paused'))
+         OR (a.pause_reason = 'ended' AND a.status IN ('active', 'paused'))
       LIMIT 50`
   ).all<CampaignRow & { why: string }>();
   for (const row of orphaned ?? []) await stopCampaign(env, row, row.why, now).catch((e) => console.error("ads: orphaned reservation not released", row.id, String((e as Error)?.message || e).slice(0, 200)));

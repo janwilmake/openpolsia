@@ -112,7 +112,7 @@ function freshDb() {
     INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u1', 'cus_ada', 'active'), ('u2', NULL, 'active');
     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01'), ('g2', 'u2', 'c3', 'full', 'cl', 'Claude', '2026-01-01');
   `);
-  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0132_company_trash.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8").split("-- The confirm links")[0]);
   return { db, d1: fakeD1(db) };
 }
 

@@ -580,7 +580,8 @@ export async function writeTranscripts(d: MeetEventDeps): Promise<void> {
   const until = (d.now || Date.now)() + AI_RUN_MS;
   for (const kind of ["transcript", "summary"] as const) {
     const { results } = await d.env.DB
-      .prepare("SELECT * FROM meet_file WHERE status = 'pending' AND kind = ? AND (next_at IS NULL OR next_at <= ?) ORDER BY created_at LIMIT 30")
+      // (a company in the trash: not written out, unless it comes back)
+      .prepare(`SELECT * FROM meet_file WHERE status = 'pending' AND kind = ? AND (next_at IS NULL OR next_at <= ?) AND company_id NOT IN (SELECT company_id FROM company_trash) ORDER BY created_at LIMIT 30`)
       .bind(kind, new Date((d.now || Date.now)()).toISOString())
       .all<any>();
     const waiting = [...(results || [])];
@@ -907,8 +908,8 @@ export async function deleteExpiredFiles(d: MeetEventDeps): Promise<number> {
 // ---------- A deleted company ----------
 
 /** Its calls end, its own presets go, and its rows (its files go with the
- *  company's own prefix in R2, files.ts). */
-export async function forgetMeet(env: Env, companyId: string): Promise<void> {
+ *  company's own prefix in R2, files.ts). toTrash: only the calls end. */
+export async function forgetMeet(env: Env, companyId: string, toTrash = false): Promise<void> {
   const db = env.DB;
   const rtk = rtkClient(env);
   if (rtk) {
@@ -924,9 +925,11 @@ export async function forgetMeet(env: Env, companyId: string): Promise<void> {
       .all<{ id: string }>()
       .catch(() => ({ results: [] as { id: string }[] }));
     for (const r of meetings.results || []) await rtk("PATCH", `/meetings/${r.id}`, { status: "INACTIVE" }).catch(() => null);
+    if (toTrash) return;
     const presets = await db.prepare("SELECT preset_id FROM meet_preset WHERE company_id = ?").bind(companyId).all<{ preset_id: string }>().catch(() => ({ results: [] as { preset_id: string }[] }));
     for (const r of presets.results || []) await rtk("DELETE", `/presets/${r.preset_id}`).catch(() => null);
   }
+  if (toTrash) return;
   for (const t of ["meet_event", "meet_file", "meet_presence", "meet_session", "meet_recording", "meet_participant", "meet_preset", "meet_meeting"]) {
     await db.prepare(`DELETE FROM ${t} WHERE company_id = ?`).bind(companyId).run().catch((e) => console.log(`meet forget ${t} failed`, String(e).slice(0, 120)));
   }
