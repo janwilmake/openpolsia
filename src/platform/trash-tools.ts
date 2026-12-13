@@ -1,29 +1,26 @@
 // The agent's tools for the trash (trash.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, TRASH_DAYS, trashDocuments, type CompanyTrash, type DeleteBudget } from "./trash";
+import { MAX_TRASH_DOCUMENTS, TRASH_DAYS, trashDocuments, type CompanyTrash } from "./trash";
 
 export function trashTools(
   trash: () => CompanyTrash,
   sql: any,
   onChange?: (type: string) => void,
-  docChanged?: (...titles: string[]) => void,
-  /** This run's deletes so far (see DELETE_LIMITS) */
-  budget?: DeleteBudget
+  docChanged?: (...titles: string[]) => void
 ) {
   return {
     deleteDocuments: tool({
       description:
-        `Delete documents: by path (as listFiles shows them), by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. At most ${DELETE_LIMITS.documents} per run.`,
+        `Delete documents: by path (as listFiles shows them), by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. At most ${MAX_TRASH_DOCUMENTS} in one call.`,
       inputSchema: z.object({
         paths: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe('Document paths, e.g. ["posts/test-image.png"]'),
         ids: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe("Document ids"),
         folder: z.string().optional().describe("Delete every document in this folder, e.g. apps/old-app")
       }),
       execute: async ({ paths, ids, folder }) => {
-        const out = trashDocuments(sql, { ids, folder, paths }, "ai", { max: budget?.left("documents") });
+        const out = trashDocuments(sql, { ids, folder, paths }, "ai");
         if ("error" in out) return out;
-        budget?.take("documents", out.count);
         docChanged?.(...out.deleted);
         onChange?.("document");
         onChange?.("trash");
@@ -32,8 +29,13 @@ export function trashTools(
     }),
     listTrash: tool({
       description: `What is in the trash (deleted apps, files, repos, documents, and what a bashWrite command changed), newest first, with the id to restore it and when it is deleted for good (${TRASH_DAYS} days after deleting).`,
-      inputSchema: z.object({}),
-      execute: async () => ({ trash: trash().list() })
+      inputSchema: z.object({ skip: z.number().int().min(0).default(0).describe("For older ones: how many of the newest to leave out") }),
+      execute: async ({ skip }) => {
+        const { trash: items, older, total } = trash().list(skip);
+        // (a restored entry leaves the list, so skip would pass over others)
+        const more = [older ? `${older} more, deleted earlier: listTrash {skip: ${skip + items.length}}.` : "", total > items.length ? "After restoring, call again without skip." : ""].filter(Boolean).join(" ");
+        return { total, trash: items, ...(more ? { more } : {}) };
+      }
     }),
     restoreFromTrash: tool({
       description:

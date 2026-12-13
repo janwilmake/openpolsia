@@ -6,7 +6,7 @@ Each www app below only redirects (openpolsia.json `{"redirect": "https://x"}`; 
 
 1. `move` www.x onto the app that has x, inside the company (same Cloudflare hostname, no gap; it joins as a non-main address, x stays main). Dry run first.
 2. After ~10 s (the edge keeps a host's target 10 s): `curl -sI https://www.x/` shows `301` and `location: https://x/`. Hosts marked *not live yet* answer nothing until their DNS is done; skip the curl there.
-3. `deleteApp` the www app (to the trash for 7 days). A connection deletes 3 apps a day: past that the answer has a one-time unlock link for that company (Jan opens it signed in, Confirm, 30 min). So do a company's moves first, then its deletes in one go.
+3. `deleteApp` the www app (to the trash for 7 days).
 
 Fallback if `move` refuses: `removeDomain {"company":C,"hostname":"www.x"}` from the www app, then `setupDomain {"company":C,"app":MAIN,"domain":"www.x","www":true,"bare":false}` (a short gap while the hostname is made again).
 

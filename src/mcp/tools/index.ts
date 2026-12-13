@@ -16,7 +16,6 @@
 // own, mcp-apps.ts), and setting a secret's value in a call.
 import { appTools } from "../../capabilities/hosting/apps-tools";
 import { repoTools } from "../../capabilities/git/repos";
-import { newDeleteBudget, spendDeletes, DELETE_LIMITS, type DeleteBudget } from "../../platform/trash";
 import { stripeTools, stripeReadTool, stripeWriteTool, type StripeToolsContext } from "../../capabilities/payments/stripe-tools";
 import { makeApprovalLink } from "../../capabilities/payments/stripe-approval-link";
 import { uploadLinkTool } from "../mcp-upload";
@@ -138,44 +137,37 @@ export const MCP_TOOL_NAMES = [
 /** Every company tool, in the order tools/list shows them. */
 export function companyTools(ctx: ToolContext): Record<string, any> {
   const sql = ctx.sql;
-  // What these calls may still delete (DELETE_LIMITS; MCP: one budget per
-  // grant and UTC day, see mcp-tools.ts)
-  const deleteBudget = newDeleteBudget(sql, ctx.deleteBudgetId, ctx.deletesUnlocked);
   const docs = documentTools(ctx);
   const info = companyInfoTools(ctx);
   // Repo pages in answers: on the site the agent connected to (repos.ts repoPageUrl)
   const repoCtx = { ...ctx, site: linkSite(ctx.mcp?.origin).brand.siteDomain };
-  const all: Record<string, any> = limitDeletes(
-    {
-      // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
-      ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen) : {}),
-      readFile: docs.readFile,
-      writeFile: docs.writeFile,
-      editFile: docs.editFile,
-      // bash, bashWrite: one shell command over all files (capabilities/shell)
-      ...bashTools(ctx),
-      listSecrets: info.listSecrets,
-      listTasks: info.listTasks,
-      // sendMail, readMail, listMail, proposeCard, listCards, draftReply, markNoReply
-      ...mailTools(ctx),
-      checkDomain: info.checkDomain,
-      assignDomain: info.assignDomain,
-      getAnalytics: info.getAnalytics,
-      updateCompany: info.updateCompany,
-      // Git repos: createRepo, importRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, repoPushLink, setRepoPublic, deleteRepo
-      ...repoTools(repoCtx, ctx.onDataChange, deleteBudget),
-      // The trash: deleteDocuments, listTrash, restoreFromTrash (trash.ts)
-      ...trashTools(
-        () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: repoCtx, slug: () => ctx.companySlug, transact: ctx.transact }),
-        sql,
-        ctx.onDataChange,
-        () => {},
-        deleteBudget
-      ),
-      ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: true })
-    },
-    deleteBudget
-  );
+  const all: Record<string, any> = {
+    // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
+    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen) : {}),
+    readFile: docs.readFile,
+    writeFile: docs.writeFile,
+    editFile: docs.editFile,
+    // bash, bashWrite: one shell command over all files (capabilities/shell)
+    ...bashTools(ctx),
+    listSecrets: info.listSecrets,
+    listTasks: info.listTasks,
+    // sendMail, readMail, listMail, proposeCard, listCards, draftReply, markNoReply
+    ...mailTools(ctx),
+    checkDomain: info.checkDomain,
+    assignDomain: info.assignDomain,
+    getAnalytics: info.getAnalytics,
+    updateCompany: info.updateCompany,
+    // Git repos: createRepo, importRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, repoPushLink, setRepoPublic, deleteRepo
+    ...repoTools(repoCtx, ctx.onDataChange),
+    // The trash: deleteDocuments, listTrash, restoreFromTrash (trash.ts)
+    ...trashTools(
+      () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: repoCtx, slug: () => ctx.companySlug, transact: ctx.transact }),
+      sql,
+      ctx.onDataChange,
+      () => {}
+    ),
+    ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: true })
+  };
   const keep: readonly string[] = MCP_TOOL_NAMES;
   // Stripe's API (MCP only): one context, one sender (stripe-tools.ts)
   const stripeApi: StripeToolsContext = {
@@ -259,26 +251,3 @@ export function toolNames(): string[] {
   } as ToolContext;
   return Object.keys(companyTools(ctx)).sort();
 }
-
-/** deleteApp and deleteRepo within the budget (DELETE_LIMITS): an agent
- *  that read something hostile can't delete everything. */
-function limitDeletes<T extends Record<string, any>>(tools: T, budget: DeleteBudget): T {
-  const wrap = (name: string, kind: "apps" | "repos") => {
-    const t = tools[name];
-    if (!t?.execute) return;
-    (tools as any)[name] = {
-      ...t,
-      description: `${t.description} At most ${DELETE_LIMITS[kind]} a day (UTC) per connection.`,
-      execute: async (input: unknown, opts: unknown) => {
-        if (budget.left(kind) <= 0) return { error: spendDeletes(budget, kind) };
-        const out = await t.execute(input, opts);
-        if (out && !out.error) spendDeletes(budget, kind);
-        return out;
-      }
-    };
-  };
-  wrap("deleteApp", "apps");
-  wrap("deleteRepo", "repos");
-  return tools;
-}
-

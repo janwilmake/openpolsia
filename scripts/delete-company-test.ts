@@ -1366,11 +1366,6 @@ await test("a code: one use, 15 minutes, for this company and this connection; a
   assert.deepEqual(w.trashed, ["c1"], "once, above");
 }));
 
-await test("at most 20 first calls a day for a connection", using(undefined, async (w) => {
-  for (let i = 0; i < 20; i++) assert.equal((await w.del()).error, null);
-  assert.match((await w.del()).error!, /20 a day.*Nothing was deleted/);
-}));
-
 await test("the company changed between the calls: refused with the new list and a new code; new sign-ups and documents don't count", using(undefined, async (w) => {
   const { code } = (await w.del()).body;
   w.domain("new.example.com");
@@ -1939,19 +1934,40 @@ await test("panel: a Delete without an answer: Keep it says it may still finish,
 
 await test("panel: a delete that runs in another tab: the AI hears that, not that nothing was deleted; a move that fails: the reason in the panel only, no name to the AI", using({ c1: "Acme", c2: EVIL }, async (w) => {
   const { raw, tools } = panelTools(w);
-  const lock = (await lockCompany(w.env.DB, "c1", "delete")) as CompanyLock;
+  let lock!: CompanyLock;
   const busy = await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {
     tools,
     act: async (p) => {
       await shows(p, "Keep it", "Delete Acme");
+      lock = (await lockCompany(w.env.DB, "c1", "delete")) as CompanyLock;
       p.click("Delete Acme");
       await until("running", () => /It is being deleted already\./.test(p.text()));
-      await shows(p, "Keep it", "Delete Acme");
-      p.click("Keep it");
       await shows(p, "Check again");
     }
   });
-  await lock.release();
+  // Opened while it runs: listCompanies says so, and the panel asks nothing
+  const companies = async () => JSON.parse((await raw("listCompanies", {})).content[0].text).companies;
+  assert.deepEqual((await companies()).map((c: any) => [c.id, c.deleting]).sort(), [["c1", true], ["c2", undefined]]);
+  const opened = await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {
+    tools,
+    act: async (p) => {
+      await shows(p, "Check again");
+      assert.match(p.text(), /^Not sure.*The delete may still finish\./);
+      p.click("Check again");
+      await shows(p, "Check again");
+      // That delete failed: the list is back, and Keep it is Kept
+      await lock.release();
+      p.click("Check again");
+      await shows(p, "Keep it", "Delete Acme");
+      p.click("Keep it");
+      await until("kept", () => /^Kept/.test(p.text()));
+    }
+  });
+  assert.equal(toldOf(opened).length, 1);
+  assert.match(toldOf(opened)[0], /chose Keep it for the company c1\. Nothing was deleted/);
+  // One that fell silent doesn't count
+  w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c1', 'delete x', ?)`, Date.now() - 6 * 60_000);
+  assert.ok((await companies()).every((c: any) => !c.deleting));
   assert.match(toldOf(busy)[0], /^In the delete panel: the company c1 is being deleted\. /);
   assert.ok(toldOf(busy).every((t) => !/not deleted|Nothing was deleted/.test(t)));
   w.domain("acme.example.com");

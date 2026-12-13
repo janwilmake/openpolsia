@@ -10,7 +10,7 @@ import { MAX_SAVED_DOC_BYTES, documentSource, markMcpDocuments, newTitleError, M
 import { wrapDocument } from "../../platform/cards";
 import { imageBytes, imageSummary, isBase64Title, isImageTitle } from "../../capabilities/files/images";
 import { editVersion, type KeptVersion } from "../mcp-upload";
-import { newDeleteBudget, trashDocuments } from "../../platform/trash";
+import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
 
@@ -102,10 +102,8 @@ export function documentTools(ctx: ToolContext) {
     const olderCopies = (keep: string) => {
       const ids = ([...sql.exec("SELECT id FROM document WHERE title = ? AND id != ?", title, keep)] as { id: string }[]).map((r) => String(r.id));
       if (!ids.length) return {};
-      const budget = newDeleteBudget(sql, ctx.deleteBudgetId, ctx.deletesUnlocked);
-      const out = trashDocuments(sql, { ids }, ctx.mcp ? "mcp" : "ai", { name: `${ids.length} older ${ids.length === 1 ? "copy" : "copies"} of ${title}`, max: budget.left("documents") });
+      const out = trashDocuments(sql, { ids }, ctx.mcp ? "mcp" : "ai", { name: `${ids.length} older ${ids.length === 1 ? "copy" : "copies"} of ${title}` });
       if ("error" in out) return { olderCopies: { ids, note: `Other documents have this path too (${ids.join(", ")}); a deploy uses the newest. deleteFile them by id when they're not needed.` } };
-      budget.take("documents", out.count);
       ctx.onDataChange?.("trash");
       return { olderCopies: { ids, trashed: out.trashed, note: `${ids.length === 1 ? "An older copy" : `${ids.length} older copies`} at this path went to the trash, so this one is the one deployed: restoreFromTrash {id: "${out.trashed[0].id}"} puts ${ids.length === 1 ? "it" : "them"} back.` } };
     };

@@ -110,6 +110,10 @@ let nextId = 1;
 let cfZones: { id: string; name: string; status: string; name_servers: string[] }[] = [];
 let cfRecords: { id: string; type: string; name: string; content: string; proxied?: boolean; meta?: { read_only?: boolean; origin_worker_id?: string } }[] = [];
 let resendFails = false;
+/** Custom hostnames Cloudflare refuses to create */
+const failHostname = new Set<string>();
+/** Runs while Cloudflare makes a custom hostname (something else happens meanwhile) */
+let whileMaking: (() => void) | null = null;
 /** Names whose CNAME creation fails (to test putting the old record back) */
 const failCreate = new Set<string>();
 /** Names whose CNAME creation fails with this message (Cloudflare's own words) */
@@ -190,6 +194,8 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   if (saas) {
     if (method === "POST") {
       const b = JSON.parse(body);
+      if (failHostname.has(b.hostname)) return j({ success: false, errors: [{ code: 1000, message: "internal error" }] }, 500);
+      whileMaking?.();
       const id = "ch" + nextId++;
       hostnames.set(id, { hostname: b.hostname, status: "pending", ssl: "pending_validation", method: b.ssl?.method });
       const v: any = cfView(id);
@@ -1269,20 +1275,56 @@ async function reviewRegressions() {
   const form = win.renderDomainPanel({ id: "dpx", company: "c1", app: "site", env: "production", status: null, eligible: true, copy: {}, seq: 0, ticks: ["bare", "www", "preview", "wildcard"], typed: "shop.example.com" });
   ok(form.includes(">shop.example.com<") && form.includes("preview-shop.example.com") && /data-dp-tickrow="www" style="display:none"/.test(form), "the form names shop.example.com and hides www");
 
-  console.log("\n# B4: the AI never takes an address away");
+  console.log("\n# B4: replace: the app's main address, also one the founder set up; never another app's or company's");
   fresh();
   await setup("c1", { domain: "example.com", www: true, wildcard: true });
   wildcardDns = true;
   await check("c1");
-  let a = await assignSubdomain(env, "c1", "site", "production", "new.example.com", { replace: true });
-  ok(!a.ok && /founder/.test(a.error) && !!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'www.example.com'`).get(), "the website: never, not even with replace (www.example.com stays)");
-  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, zone, created_at, updated_at) VALUES ('booking.example.com', 'c1', 'shop', 'production', 't', '${now()}', 'example.com', '${now()}', '${now()}')`);
+  const has = (h: string) => (sqlite.prepare(`SELECT app_name, is_primary FROM custom_domain WHERE hostname = ?`).get(h) as any) || null;
+  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, zone, created_at, updated_at, is_primary) VALUES ('booking.example.com', 'c1', 'shop', 'production', 't', '${now()}', 'example.com', '${now()}', '${now()}', 1)`);
+  sqlite.exec(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, created_at, updated_at) VALUES ('alias.example.com', 'booking.example.com', 'c1', '${now()}', '${now()}')`);
+  // Refused: the app keeps its address
+  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at) VALUES ('theirs.example.com', 'c2', 'shop', 'production', 't', '${now()}', '${now()}', '${now()}')`);
+  for (const [h, why] of [["www.example.com", /connected to your website/], ["theirs.example.com", /another company/]] as const) {
+    const no = await assignSubdomain(env, "c1", "shop", "production", h, { replace: true });
+    ok(!no.ok && why.test(no.error) && !!has(h) && !!has("booking.example.com")?.is_primary, `${h} isn't this app's: refused, shop keeps booking.example.com (${!no.ok && no.error})`);
+  }
+  ok(has("www.example.com")?.app_name === "site", "the website keeps www.example.com");
+  // Cloudflare doesn't make the new one: the old one stays and serves
+  failHostname.add("store.example.com");
+  let a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
+  failHostname.clear();
+  ok(
+    a.ok && a.main === "booking.example.com" && /^Nothing: booking\.example\.com stays the main address/.test(a.replaced || "") && has("booking.example.com")?.is_primary === 1 && has("store.example.com")?.is_primary === null,
+    "the new address isn't made at Cloudflare: the old one stays, as the main one (" + (a.ok && a.replaced) + ")"
+  );
+  // It moved while Cloudflare made the new one: it stays, with what sends visitors on to it
+  for (const [to, back, what] of [
+    ["company_id = 'c2'", "company_id = 'c1'", "another company"],
+    ["app_name = 'blog'", "app_name = 'shop'", "another app"],
+    ["env = 'preview'", "env = 'production'", "the preview"],
+  ]) {
+    sqlite.exec(`DELETE FROM custom_domain WHERE hostname = 'store.example.com'`);
+    whileMaking = () => sqlite.exec(`UPDATE custom_domain SET ${to} WHERE hostname = 'booking.example.com'`);
+    a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
+    whileMaking = null;
+    ok(
+      a.ok && a.main === "store.example.com" && a.replaced === "booking.example.com moved meanwhile: it stays where it is now." && !!has("booking.example.com") && !!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'alias.example.com'`).get(),
+      `the old one moved to ${what} meanwhile: not removed (${a.ok ? a.replaced : a.error})`
+    );
+    sqlite.exec(`DELETE FROM custom_domain WHERE hostname = 'store.example.com'`);
+    sqlite.exec(`UPDATE custom_domain SET ${back}, is_primary = 1 WHERE hostname = 'booking.example.com'`);
+  }
   a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
-  ok(!a.ok && /decision card/.test(a.error) && !!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'booking.example.com'`).get(), "an address the founder set up: not replaced, even with replace");
-  sqlite.exec(`DELETE FROM custom_domain WHERE hostname = 'booking.example.com'`);
-  ok((await assignSubdomain(env, "c1", "shop", "production", "shop.example.com")).ok, "an address assignDomain made...");
-  a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
-  ok(a.ok, "...can be moved with replace");
+  ok(
+    a.ok && a.main === "store.example.com" && !has("booking.example.com") && !sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'alias.example.com'`).get() &&
+      a.replaced === 'It replaced booking.example.com and alias.example.com: visitors there now get an error page, no redirect. The new address can take a few minutes before it works. setupDomain {app: "shop", domain: "booking.example.com", primary: true} puts booking.example.com back as the main address.',
+    "one the founder set up: replaced, and the answer says what went and how it comes back (" + (a.ok ? a.replaced : a.error) + ")"
+  );
+  const again = await setupDomain(env, "c1", "shop", "booking.example.com", { www: true, bare: true }, { primary: true });
+  ok(again.ok && !again.errors.length && !!has("booking.example.com")?.is_primary && !!(sqlite.prepare(`SELECT verified_at FROM custom_domain WHERE hostname = 'booking.example.com'`).get() as any).verified_at && !!has("store.example.com"), "that call puts it back as the main address, with no proof to give");
+  a = await assignSubdomain(env, "c1", "shop", "production", "shop.example.com");
+  ok(a.ok && a.main === "booking.example.com" && a.replaced === undefined, "without replace: added next to it");
 
   console.log("\n# M5: a * seen once survives a DNS hiccup; one never seen is dropped");
   fresh();

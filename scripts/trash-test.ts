@@ -14,7 +14,7 @@
 // - one company never sees, restores or purges another's
 // - a purge never touches a live app of the same name; a restore is one
 //   step with its trash row; a deploy that raced a delete deploys nothing;
-//   no delete during a database move; delete limits per budget; a Git
+//   no delete during a database move; no limit a day; a Git
 //   restore's Undo
 // - no delete card is left
 // Runs against fakes: Node's SQLite for the Durable Objects and D1, an
@@ -23,7 +23,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashRow, listTrash, inTrash, newDeleteBudget, spendDeletes, addTrash, type Trashed } from "../src/platform/trash";
+import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashRow, listTrash, inTrash, MAX_TRASH_DOCUMENTS, TRASH_PAGE, addTrash, type Trashed } from "../src/platform/trash";
 import { trashTools } from "../src/platform/trash-tools";
 import { companyTools } from "../src/mcp/tools";
 import { fileTrashHandler, trashFileKey, handleFilesApi, trashedFileName, FILES_API_PATH } from "../src/capabilities/files/files";
@@ -35,7 +35,6 @@ import { CARD_TABLE_SQL, createCard } from "../src/platform/cards";
 import { SECRET_TABLE_SQL, saveSecret } from "../src/platform/secrets";
 import { sqlShim, fakeCompany } from "./app-fakes";
 import { mcpRunTool } from "../src/mcp/mcp-tools";
-import { handleDeleteUnlockLink } from "../src/platform/delete-unlock";
 import { forgetPaidAccounts, PAID_CEILING } from "../src/platform/paid-limits";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 
@@ -555,50 +554,118 @@ await test("apps: a restore names its custom domain only when it is still connec
   }
 });
 
-await test("one budget deletes at most 3 apps, 1 repo, 100 documents and 20 files; past that the tool refuses and says to ask the founder", async () => {
-  const { c } = await appCompany();
+await test("no limit a day: one connection deletes 5 apps, 3 repos, 600 documents and 25 files, each past what was the day's limit; all of it is in the trash for 7 days and comes back", async () => {
+  const { c, trash } = await appCompany();
   try {
-    for (const n of ["a1", "a2", "a3", "a4"]) {
-      c.write(`apps/${n}/index.html`, "<h1>x</h1>");
+    const names = ["a1", "a2", "a3", "a4", "a5"];
+    for (const n of names) {
+      c.write(`apps/${n}/index.html`, `<h1>${n}</h1>`);
       assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
     }
-    const tools = companyTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps }) as any;
-    assert.match(tools.deleteApp.description, /At most 3 a day \(UTC\) per connection/);
-    for (const n of ["a1", "a2", "a3"]) assert.equal((await tools.deleteApp.execute({ app: n }, {})).error, undefined);
-    const fourth = await tools.deleteApp.execute({ app: "a4" }, {});
-    assert.match(fourth.error, /at most 3 apps a day \(UTC\).*after 00:00 UTC/);
-    assert.ok(c.apps.hasApp("a4"), "not deleted");
-    // A failed delete doesn't use the budget
-    const fresh = companyTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps }) as any;
-    for (let i = 0; i < 4; i++) assert.match((await fresh.deleteApp.execute({ app: "nope" }, {})).error, /No app/);
-    assert.equal((await fresh.deleteApp.execute({ app: "a4" }, {})).error, undefined, "a new budget");
-    assert.match(fresh.deleteRepo.description, /At most 1 a day \(UTC\) per connection/);
+    const ctx: any = { sql: c.sql, db: {}, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps, mcp: { grantId: "g1", userId: "u1", origin: "https://openpolsia.com" } };
+    const tools = companyTools(ctx) as any;
+    for (const t of ["deleteApp", "deleteRepo", "deleteDocuments", "deleteFile"]) assert.doesNotMatch(tools[t].description, /a day|per run|unlock/i, t);
+    const ids: string[] = [];
+    for (const n of names) {
+      const out = JSON.parse((await mcpRunTool(ctx, "deleteApp", { app: n }) as any).content[0].text);
+      assert.equal(out.error, undefined, n);
+      ids.push(out.trashId);
+    }
+    for (const id of ids) {
+      assert.ok(Date.parse(trashRow(c.sql, id)!.purge_at) > Date.now() + (TRASH_DAYS - 0.01) * 86400_000);
+      assert.equal(((await trash().restore(id)) as any).error, undefined);
+    }
+    for (const n of names) assert.ok(c.apps.hasApp(n), n);
   } finally {
     c.cleanup();
   }
-  // Documents: 100 per budget
-  const sql = doSql();
-  for (let i = 0; i < 101; i++) doc(sql, `x${i}`, `notes/${String(i).padStart(3, "0")}.md`);
-  const budget = newDeleteBudget();
-  const tools = trashTools(() => new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) }), sql, undefined, undefined, budget) as any;
-  assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /101 documents.*at most 100/);
-  assert.equal(titles(sql).length, 101, "nothing deleted");
-  assert.equal((await tools.deleteDocuments.execute({ ids: ["x0", "x1"] })).deleted.length, 2);
-  assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /98 left today/);
-  // Files: 20 per budget, through the files API
-  const r2 = new FakeR2();
-  const fb = newDeleteBudget();
-  const fc = filesCompany("c1", r2, d1(), () => spendDeletes(fb, "files"));
-  for (let i = 0; i < 21; i++) r2.objects.set(`c1/files/f${i}.txt`, { bytes: new TextEncoder().encode("x") });
-  let ok = 0;
-  let last = "";
-  for (let i = 0; i < 21; i++) {
-    last = (await fc.api("DELETE", `/f${i}.txt`)).text;
-    if (/"trashed"/.test(last)) ok++;
+  // Repos
+  const r = repoCompany("c1");
+  for (const n of ["two", "three"]) r.sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at) VALUES (?, ?, ?, 'https://artifacts.example/x.git', ?)", n, `c1--${n}`, `apps/${n}`, new Date().toISOString());
+  for (const n of ["shop", "two", "three"]) {
+    const out = await (repoTools(r.ctx) as any).deleteRepo.execute({ repo: n });
+    assert.equal(out.error, undefined, n);
+    assert.equal(((await r.trash().restore(out.trashId)) as any).restored, `repo ${n}`);
   }
-  assert.equal(ok, 20, last);
-  assert.match(last, /at most 20 files/);
-  assert.ok(r2.objects.has("c1/files/f20.txt"), "the 21st stays");
+  // Documents: the most in one call is refused whole, nothing half done
+  const sql = doSql();
+  for (let i = 0; i < 600; i++) doc(sql, `x${i}`, `notes/${i < 300 ? "a" : "b"}/${i}.md`);
+  const all = titles(sql);
+  const bin = new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) });
+  const docTools = trashTools(() => bin, sql) as any;
+  assert.match((await docTools.deleteDocuments.execute({ folder: "notes" })).error, /600 documents; at most 500 in one call\. Nothing was deleted/);
+  assert.equal(titles(sql).length, 600);
+  for (const folder of ["notes/a", "notes/b"]) assert.equal((await docTools.deleteDocuments.execute({ folder })).count, 300);
+  assert.equal(titles(sql).length, 0);
+  for (const t of bin.list().trash) assert.equal(((await bin.restore(t.id)) as any).error, undefined);
+  assert.deepEqual(titles(sql), all);
+  // Files
+  const fc = filesCompany("c1", new FakeR2(), d1());
+  for (let i = 0; i < 25; i++) assert.equal((await fc.api("PUT", `/f${i}.txt`, `file ${i}`)).status, 200);
+  for (let i = 0; i < 25; i++) assert.equal((await fc.api("DELETE", `/f${i}.txt`)).status, 200);
+  assert.equal((await fc.api("GET", "/f24.txt")).status, 404);
+  for (const t of fc.trash().list().trash) assert.equal(((await fc.trash().restore(t.id)) as any).error, undefined);
+  for (let i = 0; i < 25; i++) assert.equal((await fc.api("GET", `/f${i}.txt`)).text, `file ${i}`);
+});
+
+await test("the trash drops nothing when it is full of entries: all stay until their 7 days are over, and listTrash pages to the oldest", async () => {
+  const sql = doSql();
+  const n = TRASH_PAGE + 30;
+  for (let i = 0; i < n; i++) {
+    doc(sql, `d${i}`, `n/${i}.md`);
+    assert.ok(!("error" in trashDocuments(sql, { ids: [`d${i}`] })));
+  }
+  const bin = new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) });
+  const { listTrash: tool } = trashTools(() => bin, sql) as any;
+  const first = await tool.execute({ skip: 0 });
+  assert.equal(first.trash.length, TRASH_PAGE);
+  assert.equal(first.total, n);
+  assert.equal(first.more, "30 more, deleted earlier: listTrash {skip: 200}. After restoring, call again without skip.");
+  const rest = await tool.execute({ skip: TRASH_PAGE });
+  assert.equal(rest.trash.length, 30);
+  assert.deepEqual([rest.total, rest.more], [n, "After restoring, call again without skip."]);
+  assert.equal(new Set([...first.trash, ...rest.trash].map((t: any) => t.id)).size, n);
+  assert.equal(listTrash(sql, 0, -1).length, n, "the export has all");
+  assert.equal(await bin.purgeDue(), 0, "nothing is due");
+  assert.equal(((await bin.restore(rest.trash[29].id)) as any).error, undefined);
+});
+
+await test("restoring everything, as listTrash says: restore the page, call again without skip, until the total is 0", async () => {
+  const sql = doSql();
+  const n = 2 * TRASH_PAGE + 50;
+  for (let i = 0; i < n; i++) {
+    doc(sql, `d${i}`, `n/${i}.md`);
+    trashDocuments(sql, { ids: [`d${i}`] });
+  }
+  const bin = new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) });
+  const { listTrash: tool } = trashTools(() => bin, sql) as any;
+  const totals: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const page = await tool.execute({ skip: 0 });
+    totals.push(page.total);
+    if (!page.total) {
+      assert.equal(page.more, undefined);
+      break;
+    }
+    for (const t of page.trash) assert.equal(((await bin.restore(t.id)) as any).error, undefined);
+  }
+  assert.deepEqual(totals, [n, n - TRASH_PAGE, n - 2 * TRASH_PAGE, 0]);
+  assert.equal(titles(sql).length, n);
+});
+
+await test("an undo isn't held by the most documents in one call: a full entry whose paths were all written again still comes back", async () => {
+  const sql = doSql();
+  const n = MAX_TRASH_DOCUMENTS;
+  for (let i = 0; i < n; i++) doc(sql, `old${i}`, `f/${i}.md`, "old");
+  const added = Array.from({ length: n }, (_, i) => `new${i}`);
+  const t = trashDocuments(sql, { folder: "f" }, "mcp", { name: `${n} documents replaced by an upload`, replace: true, added }) as any;
+  for (let i = 0; i < n; i++) doc(sql, `new${i}`, `g/${i}.md`, "new");
+  for (let i = 0; i < n; i++) doc(sql, `again${i}`, `f/${i}.md`, "written again");
+  const bin = new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) });
+  const back = (await bin.restore(t.trashed[0].id)) as any;
+  assert.equal(back.error, undefined);
+  assert.equal(sql.exec("SELECT COUNT(*) AS n FROM document WHERE content = 'old'").toArray()[0].n, n);
+  assert.equal(sql.exec("SELECT COUNT(*) AS n FROM trash_document WHERE trash_id = ?", back.trashed[0].id).toArray()[0].n, 2 * n, "what it replaced is in the trash");
 });
 
 await test("a Git restore's replaced and removed documents are one trash entry: its Undo puts them back and removes what the restore wrote", async () => {
@@ -616,22 +683,6 @@ await test("a Git restore's replaced and removed documents are one trash entry: 
   assert.match(back.restored, /from before the restore/);
   assert.deepEqual(titles(sql), ["Mission", "apps/shop/extra.html", "apps/shop/index.html"]);
   assert.equal(sql.exec("SELECT content FROM document WHERE title = 'apps/shop/index.html'").toArray()[0].content, "old index");
-});
-
-await test("the document limit counts every document of a call (not only the titles it lists); a Git restore's documents count too", async () => {
-  const sql = doSql();
-  for (let i = 0; i < 160; i++) doc(sql, "d" + i, `f/a${String(i).padStart(3, "0")}`);
-  const budget = newDeleteBudget();
-  const tools = trashTools(() => new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) }), sql, undefined, undefined, budget) as any;
-  const ids = (from: number, n: number) => Array.from({ length: n }, (_, i) => "d" + (from + i));
-  const a = await tools.deleteDocuments.execute({ ids: ids(0, 100) });
-  assert.equal(a.count, 100);
-  assert.equal(a.deleted.length, 50, "the answer lists 50 titles");
-  const b = await tools.deleteDocuments.execute({ ids: ids(100, 50) });
-  assert.match(b.error, /at most 100 documents/, "a run can't delete more than 100");
-  assert.equal(titles(sql).length, 60);
-  // restoreFromRepo takes from the same budget (repos.ts, restoreRow)
-  assert.match(String(spendDeletes(budget, "documents", 1)), /at most 100 documents/);
 });
 
 await test("undoing a Git restore keeps what was written or changed since in the trash, with its own Undo", async () => {
@@ -672,7 +723,7 @@ await test("a deploy and a delete of the same app at the same time: exactly one 
 // ---------- Files ----------
 
 /** A company's files API in its DO, as mcp-files.ts calls it */
-function filesCompany(companyId: string, r2: FakeR2, db: any, trashAllowed?: () => string | null) {
+function filesCompany(companyId: string, r2: FakeR2, db: any) {
   const sql = doSql();
   const env = { FILES: r2 as any, DB: db, BETTER_AUTH_SECRET: "test" } as any;
   const trashed: Trashed[] = [];
@@ -683,7 +734,6 @@ function filesCompany(companyId: string, r2: FakeR2, db: any, trashAllowed?: () 
         companyId,
         tier: "paid",
         hasApp: (n) => n === "shop",
-        trashAllowed,
         trash: (f) => {
           const item = addTrash(sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType } });
           trashed.push(item);
@@ -870,73 +920,6 @@ await test("no card approves a deletion: deleteApp and deleteRepo make none, and
     assert.ok(!("delete_app" in c.apps.cardActions()) && !("promote_app" in c.apps.cardActions()));
     // The app cards that exist (a newsletter send is approved by its card too); none deletes or promotes
     assert.deepEqual(Object.keys(c.apps.cardActions()).sort(), ["allow_script_without_undo", "newsletter_send", "newsletter_send:rejected", "restore_app_db"]);
-  } finally {
-    c.cleanup();
-  }
-});
-
-await test("the delete limit's unlock link: blocked after 3, the owner's confirm unlocks this connection for 30 minutes, then blocked again; never for a member or another company's owner", async () => {
-  const db = d1(
-    `CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
-     CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, created_at TEXT);
-     ${readFileSync("migrations/0013_daily_caps.sql", "utf8")}
-     ${readFileSync("migrations/0038_mcp.sql", "utf8")}
-     ${readFileSync("migrations/0050_mcp_grant_ref.sql", "utf8")}
-     ${readFileSync("migrations/0072_members.sql", "utf8")}
-     ${readFileSync("migrations/0102_delete_unlock.sql", "utf8")}
-     INSERT INTO "user" (id, email, name) VALUES ('u1', 'owner@example.com', 'O'), ('u2', 'other@example.com', 'X'), ('u3', 'member@example.com', 'M'), ('u4', 'admin@example.com', 'A');
-     INSERT INTO "company" (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', '2026-01-01'), ('c2', 'u2', 'Other', 'other', '2026-01-01');
-     INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u3', 'member', '2026-01-01'), ('c1', 'u4', 'admin', '2026-01-01');
-     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01');`
-  );
-  const { c } = await appCompany("c1");
-  try {
-    for (const n of ["a1", "a2", "a3", "a4", "a5"]) {
-      c.write(`apps/${n}/index.html`, "<h1>x</h1>");
-      assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
-    }
-    const ctx: any = { sql: c.sql, db, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps, deleteBudgetId: "mcp:g1:today", mcp: { grantId: "g1", userId: "u1", origin: "https://openpolsia.com" } };
-    const del = async (name: string) => JSON.parse((await mcpRunTool(ctx, "deleteApp", { app: name }) as any).content[0].text);
-    for (const n of ["a1", "a2", "a3"]) assert.equal((await del(n)).error, undefined);
-    const blocked = await del("a4");
-    assert.match(blocked.error, /at most 3 apps a day/);
-    assert.ok(c.apps.hasApp("a4"), "not deleted");
-    const url = new URL(blocked.unlock.link);
-    assert.match(url.pathname, /^\/mcp\/unlock-deletes\/opdu_/);
-    assert.match(blocked.unlock.note, /can't open it yourself/);
-    const as = (user: string | null, method = "GET", body?: string) => {
-      const auth: any = { api: { getSession: async () => (user ? { user: { id: user, email: `${user}@example.com` } } : null) } };
-      return handleDeleteUnlockLink(new Request(url, { method, body, headers: body ? { "content-type": "application/x-www-form-urlencoded" } : {} }), { DB: db } as any, url, auth);
-    };
-    // A member, another company's owner: no link for them; signed out: not on POST
-    assert.equal((await as("u3")).status, 404, "a member");
-    assert.equal((await as("u2")).status, 404, "another company's owner");
-    assert.equal((await as("u2", "POST", "decision=confirm")).status, 404);
-    assert.equal((await as(null, "POST", "decision=confirm")).status, 401);
-    assert.match((await del("a4")).error, /at most 3 apps/, "still blocked: nobody confirmed");
-    // The owner: one line, then Confirm
-    const page = await as("u1");
-    assert.equal(page.status, 200);
-    const html = await page.text();
-    assert.match(html, /delete apps, repos, documents and files in Acme beyond its daily limit/);
-    assert.match(html, /Connection: Claude\./);
-    assert.equal((await as("u1", "POST", "decision=confirm")).status, 200);
-    assert.equal((await as("u1", "POST", "decision=confirm")).status, 410, "one use");
-    assert.equal((await del("a4")).error, undefined, "unlocked: deleted");
-    assert.ok(!c.apps.hasApp("a4") && inTrash(c.sql, "app", "a4"), "to the trash");
-    // Another connection isn't unlocked
-    assert.match(JSON.parse((await mcpRunTool({ ...ctx, deleteBudgetId: "mcp:g9:today", mcp: { ...ctx.mcp, grantId: "g9" } }, "deleteApp", { app: "nope" }) as any).content[0].text).error, /No app/);
-    // 30 minutes later: the day's count again, and a new link (an admin may confirm it)
-    db.raw.prepare(`UPDATE delete_unlock SET unlocked_until = ? WHERE grant_id = 'g1'`).run(Date.now() - 1);
-    const again = await del("a5");
-    assert.match(again.error, /at most 3 apps a day/);
-    assert.ok(c.apps.hasApp("a5"));
-    const url2 = new URL(again.unlock.link);
-    const admin: any = { api: { getSession: async () => ({ user: { id: "u4", email: "admin@example.com" } }) } };
-    assert.equal((await handleDeleteUnlockLink(new Request(url2), { DB: db } as any, url2, admin)).status, 200, "an admin may");
-    // A link past its hour
-    db.raw.prepare(`UPDATE delete_unlock SET expires_at = ? WHERE used_at IS NULL`).run(Date.now() - 1);
-    assert.equal((await handleDeleteUnlockLink(new Request(url2), { DB: db } as any, url2, admin)).status, 410, "expired");
   } finally {
     c.cleanup();
   }

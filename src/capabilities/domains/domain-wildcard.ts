@@ -55,11 +55,14 @@ import {
   newToken,
   normalizeHostname,
   releaseDomain,
+  setPrimary,
+  targetOf,
   txtName,
   txtValue,
   type CustomDomainRow,
 } from "./domains";
 import { cnamesToUs, findZone, hasTxt } from "./domain-dns";
+import { catchallTarget } from "./host-routes";
 import { detectProvider, nameField, PROVIDERS, targetValue, type ProviderKey, type RecordRow } from "./domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
@@ -464,8 +467,9 @@ export async function checkPendingWildcards(env: Env, now = Date.now()): Promise
 
 // --- The AI's assignDomain tool ---
 
-/** main: the app environment's main address now (hostname itself, or the one it had) */
-type Assign = { ok: true; hostname: string; app: string; env: "production" | "preview"; live: boolean; main: string } | { ok: false; error: string };
+/** main: the app environment's main address now (hostname itself, or the one
+ *  it had). replaced: what `replace` did, for the founder. */
+type Assign = { ok: true; hostname: string; app: string; env: "production" | "preview"; live: boolean; main: string; replaced?: string } | { ok: false; error: string };
 
 /**
  * Put an app environment on a subdomain of a zone
@@ -474,9 +478,9 @@ type Assign = { ok: true; hostname: string; app: string; env: "production" | "pr
  * company's hostname), only when "*" is live for this company, the name is
  * a CNAME to us now (an own record at that name wins over "*"), and the
  * name needs no TXT proof. The app's main address stays (the new one is
- * main only when it has none); `replace` makes the new one main instead of
- * a main address assignDomain made itself (released); one the founder set
- * up is the founder's to change. At most ASSIGN_DAILY_LIMIT a day per
+ * main only when it has none); `replace` makes the new one main and
+ * releases the one it had, also one the founder set up (the answer says how
+ * it comes back). At most ASSIGN_DAILY_LIMIT a day per
  * company.
  */
 export async function assignSubdomain(
@@ -509,12 +513,9 @@ export async function assignSubdomain(
   if (!wildcardLive(live)) {
     return { ok: false, error: `*.${w.zone} isn't set up yet: ${live.verified_at ? "its record doesn't reach us yet" : "the ownership record (TXT) isn't there yet"}. The domain page${page} shows what's needed.` };
   }
-  // Its main address: stays, unless replace (only one assignDomain made)
+  // Its main address: stays, unless replace
   const current = await getTargetDomain(env, companyId, { app, env: domainEnv });
   const replacing = !!opts.replace && !!current && current.hostname !== hostname;
-  if (replacing && (current as { setup_method?: string | null }).setup_method !== "wildcard") {
-    return { ok: false, error: `${app}${domainEnv === "preview" ? " (preview)" : ""} has the main address ${current!.hostname}, which the founder set up: only the founder changes it. Leave replace out to add ${hostname} next to it, or propose the change in a decision card.` };
-  }
   const taken = await getDomainByHostname(env, hostname);
   if (taken && taken.company_id !== companyId) return { ok: false, error: `${hostname} is in use by another company.` };
   if (!taken && (await needsOwnershipProof(env, hostname, companyId))) {
@@ -533,7 +534,7 @@ export async function assignSubdomain(
     return { ok: false, error: `That's ${paidCeiling(ASSIGN_DAILY_LIMIT, paid)} new addresses today, the most a day. Try again tomorrow, or let the founder connect it on the domain page${page}.${paid ? "" : payLifts(null, false, true)}` };
   }
   const giveBack = () => env.DB.prepare(`UPDATE daily_cap SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0`).bind(day, capKey).run();
-  const r = await connectDomain(env, companyId, hostname, { app, env: domainEnv }, { replace: replacing }).catch(async (e) => {
+  const r = await connectDomain(env, companyId, hostname, { app, env: domainEnv }, { primary: replacing }).catch(async (e) => {
     if (counts) await giveBack();
     throw e;
   });
@@ -546,6 +547,33 @@ export async function assignSubdomain(
     .bind(w.zone, provider, hostname, companyId)
     .run();
   const row = r.row;
+  // The old one goes last: when the new one isn't made, the app keeps it
+  const replaced = replacing ? await releaseReplaced(env, current!, row, w.zone) : undefined;
   const main = (await getTargetDomain(env, companyId, { app, env: domainEnv }))?.hostname || hostname;
-  return { ok: true, hostname, app, env: domainEnv, live: !!row && row.status === "active" && row.ssl_status === "active", main };
+  return { ok: true, hostname, app, env: domainEnv, live: !!row && row.status === "active" && row.ssl_status === "active", main, ...(replaced ? { replaced } : {}) };
+}
+
+/** assignDomain's replace: the main address the app had goes, with the bare
+ *  domain (or www) that sent its visitors on to it. What happened, what
+ *  their visitors see and how to put it back, in words. */
+async function releaseReplaced(env: Env, old: CustomDomainRow, now: CustomDomainRow | null, zone: string): Promise<string> {
+  const host = old.hostname;
+  const { results } = await env.DB.prepare(`SELECT hostname FROM domain_alias WHERE primary_hostname = ?`).bind(host).all<{ hostname: string }>();
+  const twin = (results || []).map((a) => a.hostname);
+  // Read again: DNS and Cloudflare took a while, and it may have moved
+  const row = await getDomainByHostname(env, host);
+  if (!row) return `${host} was removed meanwhile.`;
+  const [was, is] = [targetOf(old), targetOf(row)];
+  if (row.company_id !== old.company_id || is.app !== was.app || is.env !== was.env) return `${host} moved meanwhile: it stays where it is now.`;
+  if (!now?.cf_id) {
+    await setPrimary(env.DB, row);
+    return `Nothing: ${host} stays the main address, the new one isn't made yet. Try again in a few minutes.`;
+  }
+  const r = await releaseDomain(env, row, false);
+  if (!r.ok) return `${host} still serves the app too: it couldn't be removed (${r.error}). removeDomain ${host} takes it away.`;
+  const all = await catchallTarget(env.DB, host).catch(() => null);
+  // www and the bare domain: only the one it had
+  const only = twin.length ? "" : host === zone ? ", www: false" : host === "www." + zone ? ", bare: false" : "";
+  const back = `setupDomain {app: "${old.app_name || "site"}", domain: "${host}"${old.env === "preview" ? ', env: "preview"' : only}, primary: true}`;
+  return `It replaced ${[host, ...twin].join(" and ")}: visitors there now ${all ? `get ${all.app}, the catch-all's app` : "get an error page, no redirect"}. The new address can take a few minutes before it works. ${back} puts ${host} back as the main address.`;
 }

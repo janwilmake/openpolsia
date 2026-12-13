@@ -89,6 +89,7 @@ import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { choiceView, readKeeps } from "./delete-keeps";
 import { DELETE_META, DELETE_URI, deleteCompanyCall, deleteForOwner } from "./delete-company";
+import { beingDeleted } from "../platform/company-lock";
 import { COMPANY_TRASH_PREFIX, notBack, restoreCompany, trashedCompanies } from "../platform/company-trash";
 import { TRASH_DAYS } from "../platform/trash";
 import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder-intro";
@@ -584,6 +585,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       // Each with the caller's role; their own first
       const all = await companiesOf(db, userId);
       const trash = isBoundGrant(state.grant) ? [] : await trashedCompanies(db, userId).catch(() => []);
+      const deleting = await beingDeleted(db).catch(() => new Set<string>());
       // Without a session and with more than one: this chat works on none
       const current = !state.sessionHash && !isBoundGrant(state.grant) && all.length > 1 ? null : state.company;
       // Where the founder put each one (company-tree.ts): the parent's slug
@@ -596,6 +598,8 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
           ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
           active: true,
           current: c.id === current?.id,
+          // A delete of it runs now (company-lock.ts)
+          ...(deleting.has(c.id) ? { deleting: true } : {}),
           // Someone else's company: the caller's role there (members)
           ...(c.role !== "owner" ? { role: c.role } : {})
         })),

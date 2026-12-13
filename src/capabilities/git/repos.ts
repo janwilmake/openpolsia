@@ -51,7 +51,7 @@ import { MAX_SAVED_DOC_BYTES, strictUtf8 } from "../../platform/doc-store";
 import { companyAddress } from "../../platform/hosts";
 import { DEFAULT_BRAND, companyBrand } from "../../platform/brand";
 import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
-import { addTrash, inTrash, trashData, trashDocuments, trashReplaced, spendDeletes, MAX_TRASH_DOCUMENTS, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "../../platform/trash";
+import { addTrash, inTrash, trashData, trashDocuments, trashReplaced, MAX_TRASH_DOCUMENTS, TRASH_DAYS, type TrashHandler, type Trashed } from "../../platform/trash";
 import { reserveDailyCount, releaseDailyCount } from "../email/mail";
 import { reserveDailyCap } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
@@ -1304,13 +1304,13 @@ function cardRoom(sql: any): Err | null {
 /** restoreFromRepo: put a repo's folder back to an earlier commit, now.
  *  The current version is committed first, so this can be undone the
  *  same way (restoring to that commit). */
-export async function restoreFromRepo(ctx: RepoCtx, input: { repo: string; commit: string }, budget?: DeleteBudget): Promise<{ restored: string; undo?: string; trashed?: Trashed[] } | Err> {
+export async function restoreFromRepo(ctx: RepoCtx, input: { repo: string; commit: string }): Promise<{ restored: string; undo?: string; trashed?: Trashed[] } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const row = getRow(ctx.sql, input.repo);
   if (!row) return fail(`No repo named "${input.repo}".`);
   const hash = String(input.commit || "").trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(hash)) return fail("commit must be a full 40-character commit hash from repoHistory.");
-  const out = await serialized(row.artifact_name, () => restoreRow(ctx, row.name, hash, budget));
+  const out = await serialized(row.artifact_name, () => restoreRow(ctx, row.name, hash));
   if ("error" in out) return out;
   return {
     restored: out.summary,
@@ -1374,7 +1374,7 @@ export function repoCardActions(ctx: RepoCtx): CardActions {
   };
 }
 
-async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: DeleteBudget): Promise<{ summary: string; before?: string; trashed?: Trashed[] } | Err> {
+async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ summary: string; before?: string; trashed?: Trashed[] } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const sql = ctx.sql;
   // The branch's head now, as commitFolder reads it
@@ -1464,7 +1464,7 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
   const moved = changedSince(sql, row.folder, state);
   if (moved.length) return fail(`Didn't restore: the documents changed meanwhile (${moved.slice(0, 5).join(", ")}${moved.length > 5 ? ", …" : ""}). Try again.`);
   const remove = new Set([...folderTitles(sql, row.folder).keys()].filter((path) => !wanted.has(path)));
-  const w = writeFolder(ctx, row, contents, remove, `restoring ${row.name} to ${short}`, budget);
+  const w = writeFolder(ctx, row, contents, remove, `restoring ${row.name} to ${short}`);
   if ("error" in w) return fail(`Didn't restore: ${w.error}`);
   const { written, removed, trashed } = w;
   // Same step as the writes: the documents are the restore, on top of the
@@ -1487,15 +1487,13 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
  *  documents at `remove` (paths). What it replaces or removes goes to the
  *  trash first, as one entry whose restore undoes this (also when it only
  *  adds: the entry then holds no documents, its restore removes the added
- *  ones). With a budget, what it replaces counts like deleting documents.
- *  No await: one atomic step. */
+ *  ones). No await: one atomic step. */
 function writeFolder(
   ctx: RepoCtx,
   row: RepoRow,
   contents: Map<string, Uint8Array>,
   remove: Set<string>,
-  why: string,
-  budget?: DeleteBudget
+  why: string
 ): { written: number; removed: number; ids: string[]; trashed?: Trashed[] } | Err {
   const sql = ctx.sql;
   const dec = new TextDecoder();
@@ -1518,8 +1516,6 @@ function writeFolder(
   const ids: string[] = [];
   for (const title of replaced) for (const d of [...sql.exec("SELECT id FROM document WHERE title = ?", title)] as any[]) ids.push(String(d.id));
   let trashed: Trashed[] | undefined;
-  const refused = ids.length ? spendDeletes(budget, "documents", ids.length) : null;
-  if (refused) return fail(`it would replace or remove ${ids.length} documents. ${refused}`);
   if (ids.length) {
     const t = trashDocuments(sql, { ids }, "ai", {
       name: `${ids.length} document${ids.length === 1 ? "" : "s"} replaced by ${why}`,
@@ -2248,7 +2244,7 @@ export async function deleteAllRepos(sql: any, artifacts?: Artifacts) {
 
 // ---------- For the AI ----------
 
-export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budget?: DeleteBudget) {
+export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
   return {
     createRepo: tool({
       description:
@@ -2331,7 +2327,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
         commit: z.string().describe("Full commit hash from repoHistory")
       }),
       execute: async ({ repo, commit }) => {
-        const out = await restoreFromRepo(ctx, { repo, commit }, budget);
+        const out = await restoreFromRepo(ctx, { repo, commit });
         if (!("error" in out)) {
           onChange?.("document");
           onChange?.("repo");

@@ -5,7 +5,7 @@
 // only). The worker has already checked the token, the grant and that the
 // user still owns the company.
 //
-// Deletes: one budget per grant and UTC day (DELETE_LIMITS of trash.ts).
+// Deletes go to the trash for 7 days (trash.ts), without a limit a day.
 // Every write that worked adds a note to the company's internal log ("An
 // outside agent (MCP) deployed `blog` to preview", chat-note.ts), for
 // OpenPolsia support. A note never holds a secret's value or a Stripe
@@ -25,8 +25,6 @@ import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
-import { DELETE_LIMIT_MARK } from "../platform/trash";
-import { deletesUnlocked, unlockAnswer } from "../platform/delete-unlock";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -139,7 +137,6 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     mailDryRun: d.mailDryRun,
     paidSubscriber: d.paid,
     runBy: `mcp:${caller.client}`.slice(0, 120),
-    deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
     mcp: {
       grantId: caller.grantId,
       userId: caller.userId,
@@ -411,13 +408,6 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     const out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
     // The tools' own way to fail: { error: "..." }
     const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
-    // A delete limit (trash.ts; nothing was deleted): unlocked by the
-    // founder for this connection, the call again without the count; else
-    // the one-time unlock link for the founder (delete-unlock.ts)
-    if (failed && ctx.mcp && !ctx.deletesUnlocked && DELETE_LIMIT_MARK.test(String((out as { error: string }).error))) {
-      if (await deletesUnlocked(ctx.db, ctx.mcp.grantId, ctx.companyId)) return mcpRunTool({ ...ctx, deletesUnlocked: true }, name, args);
-      (out as Record<string, unknown>).unlock = await unlockAnswer(ctx.db, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, origin: ctx.mcp.origin });
-    }
     // Seen by every visitor when this answers, or the answer says so
     const late = !failed && TOLD_TOOLS.has(name) ? await ctx.apps?.near.told() : null;
     if (late && out && typeof out === "object") (out as Record<string, unknown>).visitors = late;

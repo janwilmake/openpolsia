@@ -35,7 +35,7 @@
 // GETs there go to the new one (formerSiteRedirect). What stays on it
 // (worker.ts FORMER_SITE_KEPT): /mcp and its OAuth server (its own issuer:
 // tokens are bound to <issuer>/mcp), the /mcp/... links in MCP answers
-// (approve, delete, secret, wallet, unlock), /connect/ links, the sign-in
+// (approve, delete, secret, wallet), /connect/ links, the sign-in
 // callbacks registered at Google and Microsoft, emailed sign-in links,
 // webhooks, the API, the admin, /app-auth/, /trial. Every other page a
 // firmkit.cc connection links to (the dashboard, /billing, /invite,

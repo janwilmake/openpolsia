@@ -40,8 +40,6 @@ export interface Planned {
   plan: Plan;
   report: Report;
   refused: NotSaved[];
-  /** From the delete budget */
-  deletes: { documents: number; files: number };
   /** Earlier versions that go to the trash */
   versions: number;
   /** New bytes: written or copied */
@@ -305,14 +303,10 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
     else report.created.push(path);
   }
 
-  const deletes = { documents: 0, files: 0 };
   for (const ref of deleted) {
     const e = entries[ref];
     remove(ref);
-    if (e.at.kind === "document") {
-      deletes.documents++;
-      leaves.push(e.at.title);
-    } else deletes.files++;
+    if (e.at.kind === "document") leaves.push(e.at.title);
     report.deleted.push(e.path);
   }
   report.deleted.sort();
@@ -331,7 +325,7 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
   if (docs > MAX_CHANGES) no("(all)", `it changes ${docs} documents; one command can change ${MAX_CHANGES}: do it in parts`);
   if (steps > MAX_FILE_STEPS) no("(all)", `it changes ${steps} stored files; one command can change ${MAX_FILE_STEPS}: do it in parts`);
   if (fileBytes > MAX_FILE_STEP_BYTES) no("(all)", `it moves or copies ${sizeText(fileBytes)} of stored files; one command can do ${MAX_FILE_STEP_BYTES / MB} MB: do it in parts`);
-  return { plan, report, refused, deletes, versions, bytes, olderCopies };
+  return { plan, report, refused, versions, bytes, olderCopies };
 }
 
 /** The shown path of a place (for tests and messages) */
