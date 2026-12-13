@@ -1238,6 +1238,8 @@ await test(`random: a recorded script does what it did without (r34): its result
       count(is.ok ? is.backup.kind : "failed");
       assert.deepEqual([is.ok, is.error, is.value, is.rowsChanged], [was.ok, was.error, was.value, was.rowsChanged], tell("the script"));
       for (const k of ["schema", "tables", "seq", "broken", "settings"] as const) assert.deepEqual(reads[0][k], reads[1][k], tell(k));
+      // (A database that doubles its rows each time: workerd gives out at 100,000s of changes, on r34 too)
+      if (Object.values(reads[0].tables).some((t: any) => Object.keys(t.rows).length > 5000)) break;
     }
   }
   console.log("     " + JSON.stringify(kinds));
