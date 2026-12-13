@@ -2101,7 +2101,7 @@ await test("company identity: the domains page edits and deletes it; updateCompa
   assert.equal((await tools.updateCompany.execute({ clearIdentity: true })).identityCleared, true);
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity`)[0].n, 0);
   const src = readFileSync(join(ROOT, "src/platform/companies.ts"), "utf8");
-  assert.match(src, /await clearIdentity\(env\.DB, companyId\);\s*await env\.DB\.prepare\(`DELETE FROM "company"/);
+  assert.match(src, /await clearIdentity\(env\.DB, companyId\);\s*await env\.DB\.batch\(\[\s*env\.DB\.prepare\(`DELETE FROM "company"/);
 });
 
 /** A company with saved details, a first domain paid with pm_card (the saved card), and the price of `next`. */

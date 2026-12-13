@@ -368,7 +368,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
         ]
       });
     }
-    if (url.pathname.endsWith("/campaigns:mutate")) return Response.json({ results: [{}] });
+    if (url.pathname.endsWith("/campaigns:mutate")) return net.failMutate ? Response.json({ error: { message: "down" } }, { status: 503 }) : Response.json({ results: [{}] });
     return Response.json({ error: { message: "unknown" } }, { status: 404 });
   }
   if (url.hostname === "graph.facebook.com") {
@@ -733,6 +733,26 @@ await test("a network that refuses keeps the reservation once, a retry goes on; 
   assert.ok(s.ok);
   assert.equal((s as any).row.status, "closed");
   assert.equal(balance(d.db), 500);
+});
+
+await test("the company deleted while the network refuses the stop, then restored before the next tick: the tick still stops the campaign", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { ADS_LIVE: "1" });
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  net.failMutate = true;
+  assert.equal(await endCompanyAds(e, "c1", "company deleted"), 0);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason, c.live], ["active", "ended", 1]);
+  // As a restore does (company-trash.ts)
+  d.db.exec(`UPDATE ad_profile SET ended_at = NULL, ended_reason = NULL`);
+  net.failMutate = false;
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["stopped", "ended"]);
+  const ops = calls.filter((x) => x.url.pathname.endsWith("/campaigns:mutate")).map((x) => JSON.parse(x.body).operations[0]);
+  assert.equal(ops.at(-1).update.status, "PAUSED");
 });
 
 // ---------- Live: on, numbers, fee, cap, kill switch, close ----------

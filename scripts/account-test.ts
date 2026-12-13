@@ -99,7 +99,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -533,13 +533,24 @@ await test("a domain checkout still open blocks; one that ran out doesn't", asyn
 await test("a run cut off: the hourly cron finishes it", async () => {
   addUser("u4", "cut@example.com");
   addCompany("c4", "u4", "Cut Co", "cut-co");
+  // Deleted yesterday: listed, and gone for good with the account (company-trash.ts)
+  const trash = (id: string, user: string, name: string) =>
+    run(`INSERT INTO company_trash (company_id, user_id, name, company, deleted_at, purge_at, ended_at) VALUES (?, ?, ?, '{}', ?, '2999-01-01', ?)`, id, user, name, nowIso, nowIso);
+  trash("c4t", "u4", "Binned Co");
+  // ... and one of someone else's in the trash where they were in the team: theirs stays, without them
+  trash("c5t", "u2", "Dave's old one");
+  run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c5t', 'u4', 'member', 'u2', ?)`, nowIso);
+  assert.deepEqual((await deletionPlan(env, "u4"))!.companies.map((c: any) => c.name).sort(), ["Binned Co", "Cut Co"]);
   run(`INSERT INTO account_deletion (user_id, brand, started_at) VALUES ('u4', 'openpolsia', ?)`, new Date(Date.now() - 3600_000).toISOString());
   const again = await deleteAccount(env, "u4", () => {});
   assert.equal(again.ok, false, "a second click while it runs");
   assert.equal(again.partial, true);
   assert.equal(await finishAccountDeletions(env, () => {}), 1);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE id = 'u4'`)[0].n, 0);
-  assert.ok(destroyed.includes("c4"));
+  assert.ok(destroyed.includes("c4") && destroyed.includes("c4t") && !destroyed.includes("c5t"));
+  assert.deepEqual(q(`SELECT company_id FROM company_trash`), [{ company_id: "c5t" }]);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c5t'`)[0].n, 0);
+  assert.ok(forgotten.some((f) => f.company === "c5t" && f.email === "cut@example.com"));
   assert.ok(q(`SELECT done_at FROM account_deletion WHERE user_id = 'u4'`)[0].done_at);
 });
 

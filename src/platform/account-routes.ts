@@ -2,7 +2,7 @@
 // in, same-origin POSTs: worker.ts isCrossSiteWrite), the export's download
 // link and the deletion's confirm link: both emailed to the account's
 // address, and both opened signed in as that account (the founder's browser
-// session, as deleteCompany's link).
+// session).
 import { type Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import type { Env } from "./types";

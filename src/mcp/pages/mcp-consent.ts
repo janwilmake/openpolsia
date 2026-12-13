@@ -5,7 +5,7 @@
 // one access level (full, decision of 6 December 2026), said in one line.
 // A founder with no company yet also gets "Your first company" in the same
 // form (onboarding.ts): optional, stored only when they click Allow.
-// The confirm pages of deleteCompany, of a live Stripe request and of an app's live Stripe rule
+// A company's delete page and its undo, and the confirm pages of a live Stripe request and of an app's live Stripe rule
 // (stripe-approval-link.ts) are here too. No script; the form
 // posts to /oauth/consent (same-origin only, see isCrossSiteWrite in
 // worker.ts). Everything from the client (its name, where it sends people
@@ -206,23 +206,33 @@ ${v.notes.map(note).join("")}<input type="hidden" name="seen" value="${escapeHtm
 `;
 }
 
-/** A company's confirm page (mcp-account.ts): the signed-in founder clicks
- *  "Delete <name>" (a POST to the same address). byAgent: deleteCompany's
- *  link, which says who asked and what goes; from the dashboard: short. */
-export function deleteConfirmPageHTML(companyName: string, action: string, wrongName = false, brand: Brand = DEFAULT_BRAND, byAgent = true, choice: DeleteChoiceView | null = null): string {
+/** A company's delete page (mcp-account.ts): the signed-in founder types
+ *  its name and clicks "Delete <name>" (a POST to the same address).
+ *  notBack: what an undo doesn't bring back. */
+export function deleteConfirmPageHTML(companyName: string, action: string, v: { wrongName?: boolean; choice?: DeleteChoiceView | null; notBack?: string[] } = {}): string {
   const name = escapeHtml(companyName);
+  const { choice } = v;
   return page(
     `Delete ${companyName}`,
     `<h1>Delete ${name}?</h1>
-${byAgent ? `<p class="muted">Your agent asked to delete this company.</p>
-<ul class="gone"><li>Its documents, emails, tasks, chat, apps and their data, repos, files and secrets</li><li>Its website and app addresses${choice?.domains ? "" : ", own domains"} and email domain</li><li>Its Stripe connection on ${escapeHtml(brand.name)}</li></ul>
-` : ""}<div class="box">This can't be undone.</div>
+<div class="box">You can undo this for 7 days.${v.notBack?.length ? ` Not back then: ${escapeHtml(v.notBack.join("; "))}.` : ""}</div>
 ${choice?.stripe ? `<p class="can">Live Stripe subscriptions keep charging: cancel them in your own Stripe.</p>` : ""}<form method="post" action="${escapeHtml(action)}">
 ${choice ? choiceHTML(choice) : ""}<label class="type">Type <strong>${name}</strong> to confirm<input name="confirm" required autocomplete="off" spellcheck="false"></label>
-${choice?.error ? `<p class="wrong">${escapeHtml(choice.error)}</p>` : ""}${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was deleted.</p>` : ""}
+${choice?.error ? `<p class="wrong">${escapeHtml(choice.error)}</p>` : ""}${v.wrongName ? `<p class="wrong">That isn't the company's name. Nothing was deleted.</p>` : ""}
 <div class="actions"><button type="submit" class="primary">Delete ${name}</button></div>
 </form>
 <p class="can"><a href="/dashboard">Keep it</a></p>`
+  );
+}
+
+/** The same address once it is deleted: the undo. */
+export function deletedPageHTML(companyName: string, until: string, action: string, notBack: string[] = []): string {
+  return page(
+    `Deleted ${companyName}`,
+    `<h1>Deleted ${escapeHtml(companyName)}</h1>
+<p class="muted">You can undo this until ${escapeHtml(until)}.${notBack.length ? ` Not back then: ${escapeHtml(notBack.join("; "))}.` : ""}</p>
+<form method="post" action="${escapeHtml(action)}"><input type="hidden" name="undo" value="1"><div class="actions"><button type="submit">Undo</button></div></form>
+<p class="can"><a href="/dashboard">Dashboard</a></p>`
   );
 }
 

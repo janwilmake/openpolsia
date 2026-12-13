@@ -55,6 +55,7 @@ function d1() {
   raw.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
   raw.exec(readFileSync(join(ROOT, "migrations/0078_meet.sql"), "utf8"));
   raw.exec(readFileSync(join(ROOT, "migrations/0114_meet_transcripts.sql"), "utf8"));
+  raw.exec(readFileSync(join(ROOT, "migrations/0132_company_trash.sql"), "utf8").split("-- The confirm links")[0]);
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
     first: async <T = any>() => ((raw.prepare(q).get(...args) as T) ?? null),

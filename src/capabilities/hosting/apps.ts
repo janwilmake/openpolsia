@@ -1551,6 +1551,8 @@ export interface AppsHostOptions {
   sql: any;
   state: DurableObjectState;
   env: Env;
+  /** The company is deleted, and for 7 days it can come back (company-trash.ts) */
+  inTrash?: () => boolean;
   companyId: () => Promise<string>;
   /** The owner has an active trial or paid subscription */
   isPaid: () => Promise<boolean>;
@@ -1812,7 +1814,8 @@ export class CompanyApps {
       file: (filesId, path) => this.fileContent(filesId, path),
       filesIds: (app) => ([...this.sql.exec("SELECT DISTINCT COALESCE(source_version, id) AS id FROM app_version WHERE app = ?", app)] as { id: string }[]).map((r) => r.id),
       alarmWithin: (ms) => this.alarmWithin(ms),
-      waitUntil: (p) => this.o.state?.waitUntil?.(p)
+      waitUntil: (p) => this.o.state?.waitUntil?.(p),
+      off: () => !!this.o.inTrash?.()
     });
     this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
     const port = this.movePort();
@@ -2159,11 +2162,12 @@ export class CompanyApps {
 
   /** The company is being deleted: every open month's wallet use booked
    *  now, and the months closed (their holds go back). Throws when D1
-   *  fails (the caller releases the holds anyway). */
-  async walletFinal(): Promise<void> {
+   *  fails (the caller releases the holds anyway). toTrash: booked only,
+   *  the months close with the company's row (company-trash.ts). */
+  async walletFinal(toTrash = false): Promise<void> {
     const now = Date.now();
     this.usage.markupFrom = usageMarkupStart(this.o.env);
-    await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), 0, true);
+    await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), 0, true, toTrash);
   }
 
   /** The admin's override: a month's Cloudflare numbers set aside (they no
@@ -4227,6 +4231,27 @@ export class CompanyApps {
       this.sql.exec("DELETE FROM app_file WHERE version_id = ?", r.id);
       this.sql.exec("DELETE FROM app_version WHERE id = ?", r.id);
     }
+  }
+
+  /** The company goes to the trash (company-do.ts trashOn): what runs
+   *  stops, its data stays. The regions forget its apps. */
+  toTrash(now = Date.now()) {
+    this.usage.integrate(now);
+    this.stopCronRuns("The company was deleted.");
+    for (const a of [...this.sql.exec("SELECT * FROM app")] as AppRow[]) this.abortHosts(a);
+    this.recordsChanged();
+  }
+
+  /** ... and back (trashOff): crons start at their next time, and the days
+   *  in the trash aren't counted as storage. */
+  fromTrash(now = Date.now()) {
+    this.sql.exec("DELETE FROM app_object_sweep WHERE op = 'stop' AND EXISTS (SELECT 1 FROM app a WHERE a.name = app_object_sweep.app AND a.created_at = incarnation)");
+    this.usage.skipStorage(now);
+    for (const { name } of [...this.sql.exec("SELECT name FROM app")] as { name: string }[]) {
+      this.syncCrons(name, { restart: true }, now);
+      this.invalidateSignups(name);
+    }
+    this.recordsChanged();
   }
 
   /** The company was deleted (destroyAll) while this instance lives on: a

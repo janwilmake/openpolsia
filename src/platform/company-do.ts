@@ -158,6 +158,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql: this.ctx.storage.sql,
       state: this.ctx,
       env: this.env,
+      inTrash: () => this.inTrash(),
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
       isPaid: () => this.isTrialOrPaid(),
       planIncluded: () => this.planIncluded(),
@@ -298,9 +299,66 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Whether this DO has apps at all. A deleted company's DO is wiped
    *  (/destroy): the edge's checks must not bring it back (ensureInit would
-   *  make its tables again), so without the app table nothing is served. */
-  private hasApps(): boolean {
+   *  make its tables again), so without the app table nothing is served.
+   *  One in the trash answers the same; alsoTrashed: look at its data. */
+  private hasApps(alsoTrashed = false): boolean {
+    if (!alsoTrashed && this.inTrash()) return false;
     return this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app'").toArray().length > 0;
+  }
+
+  // --- A company in the trash (company-trash.ts): for 7 days this object
+  // answers as a wiped one, with its data still here. Only who must not get
+  // email any more is still written down ---
+
+  private trashed?: boolean;
+  private inTrash(): boolean {
+    return (this.trashed ??= this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'company_trashed'").toArray().length > 0);
+  }
+
+  /** Into the trash (after appWalletFinal): crons, objects and alarms stop,
+   *  the regions forget its apps, its repos' links end. Can run again. */
+  async trashOn(): Promise<void> {
+    await this.ensureInit(true);
+    this.flushAnalytics();
+    this.apps.writeHeld();
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS company_trashed (id INTEGER PRIMARY KEY)");
+    this.trashed = true;
+    this.apps.toTrash();
+    await (await late()).revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+  }
+
+  /** Back, under this slug. Can run again. */
+  async trashOff(slug: string): Promise<void> {
+    await this.ctx.storage.put("companySlug", slug);
+    // (trashOn never got here)
+    if (!this.inTrash()) return;
+    // (first: a newer release may have added tables and columns)
+    await this.ensureInit(true);
+    this.ctx.storage.sql.exec("DROP TABLE company_trashed");
+    this.trashed = false;
+    this.apps.fromTrash();
+    await this.ensureAlarm();
+    this.ctx.waitUntil(this.apps.payerChanged().catch((e) => console.error("wallet not read after the restore", String(e).slice(0, 200))));
+  }
+
+  /** What a delete takes along that only this object knows. */
+  async deleteFacts(): Promise<{ apps: { name: string; live: boolean }[]; repos: string[]; documents: number; signups: number; subscribers: number }> {
+    await this.ensureInit();
+    const count = (q: string) => Number(([...this.ctx.storage.sql.exec(q)][0] as { n: number } | undefined)?.n) || 0;
+    const apps = this.apps.list(await this.storedSlug());
+    let signups = 0;
+    for (const a of apps) if (a.production) signups += (await this.apps.signupSummary(a.name).catch(() => null))?.total ?? 0;
+    let subscribers = 0;
+    try {
+      subscribers = count("SELECT COUNT(*) AS n FROM list_subscriber");
+    } catch {}
+    return {
+      apps: apps.map((a) => ({ name: a.name, live: !!a.production })),
+      repos: ([...this.ctx.storage.sql.exec("SELECT name FROM repo ORDER BY name")] as unknown as { name: string }[]).map((r) => r.name),
+      documents: count("SELECT COUNT(*) AS n FROM document"),
+      signups,
+      subscribers
+    };
   }
 
   /** The record of one app environment, or "unchanged" for this stamp. */
@@ -398,6 +456,8 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The current spec of an object, for its alarm (null: do nothing). */
   async appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string; ms?: number } | { gone: string }> {
+    // (in the trash: its alarm waits, a restore brings it back)
+    if (this.inTrash()) return { wait: "The company was deleted." };
     if (!this.hasApps()) return { gone: "This company has no apps." };
     await this.ensureInit();
     return this.apps.hostSpec(String(app), this.envOf(env), String(cls), String(name), String(incarnation));
@@ -490,10 +550,12 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The company is being deleted (companies.ts): what its apps used of the
-   *  owner's wallet is booked for the last time, and its months close. */
-  async appWalletFinal(): Promise<{ ok: true }> {
+   *  owner's wallet is booked for the last time, and its months close.
+   *  toTrash: what a restore in the same month needs is kept. */
+  async appWalletFinal(toTrash = false): Promise<{ ok: true }> {
+    if (this.inTrash()) return { ok: true };
     await this.ensureInit();
-    await this.apps.walletFinal();
+    await this.apps.walletFinal(toTrash);
     return { ok: true };
   }
 
@@ -536,8 +598,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async appMailEvent(ev: AppMailEvent): Promise<{ ok: true }> {
-    if (!this.hasApps()) return { ok: true };
-    await this.ensureInit();
+    if (!this.hasApps(true)) return { ok: true };
+    await this.ensureInit(true);
     const out = this.apps.appMailEvent({ ...ev, env: this.envOf(ev?.env) });
     this.copyMailSoon();
     return out;
@@ -587,8 +649,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async appMailSuppress(address: string, reason: SuppressReason): Promise<{ ok: true }> {
-    if (!this.hasApps()) return { ok: true };
-    await this.ensureInit();
+    if (!this.hasApps(true)) return { ok: true };
+    await this.ensureInit(true);
     const r: SuppressReason[] = ["bounced", "complained", "suppressed", "unsubscribed"];
     if (reason === "unsubscribed") {
       recordUnsubscribed(this.ctx.storage.sql, "app", String(address));
@@ -614,8 +676,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async listUnsubscribe(email: string): Promise<{ ok: true }> {
-    if (!this.hasApps()) return { ok: true };
-    await this.ensureInit();
+    if (!this.hasApps(true)) return { ok: true };
+    await this.ensureInit(true);
     recordUnsubscribed(this.ctx.storage.sql, "newsletter", String(email));
     this.copyMailSoon();
     return this.apps.newsletter.unsubscribe(String(email));
@@ -673,7 +735,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A bounce, suppression or complaint of one of the company's emails. */
   async outreachEvent(ev: OutreachEvent): Promise<{ ok: true }> {
-    await this.ensureInit();
+    await this.ensureInit(true);
     const type = ev?.type === "complained" || ev?.type === "suppressed" ? ev.type : "bounced";
     const out = outreachEvent(this.ctx.storage.sql, {
       type,
@@ -688,7 +750,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The opt-out link: the company (and the founder's other companies)
    *  never write to the address again. */
   async outreachOptOut(address: string): Promise<{ ok: true }> {
-    await this.ensureInit();
+    await this.ensureInit(true);
     outreachSuppress(this.ctx.storage.sql, String(address), "optout");
     await this.blockForFounder(String(address), "optout");
     recordUnsubscribed(this.ctx.storage.sql, "company", String(address));
@@ -1027,8 +1089,8 @@ export class CompanyDO extends DurableObject<Env> {
   /** Someone who was in the team deleted their account (account.ts): the
    *  cards they proposed or decided name "deleted account" instead. */
   async forgetPerson(email: string): Promise<number> {
-    if (!this.hasApps()) return 0;
-    await this.ensureInit();
+    if (!this.hasApps(true)) return 0;
+    await this.ensureInit(true);
     const e = String(email || "").trim().toLowerCase();
     if (!e) return 0;
     const sql = this.ctx.storage.sql;
@@ -1304,8 +1366,10 @@ export class CompanyDO extends DurableObject<Env> {
       });
   }
 
-  /** Set up the tables and recover from restarts. */
-  private async ensureInit() {
+  /** Set up the tables and recover from restarts. A company in the trash
+   *  (inTrash) refuses, except who says it is meant. */
+  private async ensureInit(alsoTrashed = false) {
+    if (!alsoTrashed && this.inTrash()) throw new Error("This company was deleted.");
     if (this.initialized) {
       if (!this.alarmsChecked) await this.scheduleDueAlarm();
       return;
@@ -1584,13 +1648,15 @@ export class CompanyDO extends DurableObject<Env> {
       await this.keepOnlySweep();
       return Response.json({ ok: true });
     }
-    await this.ensureInit();
+    const destroy = url.pathname === "/destroy" && request.method === "DELETE";
+    if (this.inTrash() && !destroy) return Response.json({ error: "This company was deleted." }, { status: 410 });
+    await this.ensureInit(destroy);
     // Counted visits are written before anything (the admin API, the MCP
     // tools) reads numbers; serving doesn't wait for it
     if (url.pathname !== "/app-serve" && this.analyticsBuffer.size) this.flushAnalytics();
 
     // DELETE /destroy — wipe all DO data
-    if (url.pathname === "/destroy" && request.method === "DELETE") {
+    if (destroy) {
       // What is in the trash goes first (apps' objects and repos live
       // outside this DO)
       await (await this.trash()).purgeAll();
@@ -2250,6 +2316,12 @@ export class CompanyDO extends DurableObject<Env> {
   async alarm() {
     // Before ensureInit, which would make a deleted company's tables again
     if (await this.wipeDestroyed()) return;
+    // In the trash: only what still has to stop
+    if (this.inTrash()) {
+      await this.apps.sweepObjects();
+      this.apps.near.retry();
+      return;
+    }
     // A fresh instance's ensureInit leaves the cron alarm to this handler
     // (it would set a past one: the cron that is due right now)
     this.inAlarm = true;

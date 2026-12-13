@@ -35,7 +35,7 @@ Plan of 6 December 2026. OpenPolsia becomes one thing: an MCP server that a foun
 | Make a company active (plan covers N companies, one swap a day) | `activateCompany` |
 | Subscribe, billing portal, change the number of companies | `billing`: returns a Stripe Checkout or billing portal link |
 | Stripe verification for live payments | `setupPayments` returns Stripe's own onboarding link (not a card) |
-| Delete a company (`/destroy`) | `deleteCompany`: returns a confirm link, so deleting needs one click from the founder |
+| Delete a company (`/destroy`) | `deleteCompany`, twice: the first call lists what goes and gives a code, the second deletes after the founder's yes in the chat; 7 days to undo (`restoreFromTrash`) |
 | MCP connections list and revoke (agents panel) | `listConnections`, `revokeConnection` |
 | Documents, trash, repos | Existing tools (`readFile`, `uploadLink`, `listTrash`, repo tools) |
 | Uploading files and folders from the founder's computer | **uploadFiles** MCP app: a drop zone in the chat (`src/mcp-upload-files.ts`, `PUT /mcp/upload-files/<path>` with a 60-minute token only the view sees); `uploadLink` and curl where there is a shell |

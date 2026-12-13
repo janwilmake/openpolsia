@@ -20,7 +20,7 @@
 // Deletion. Asked the same two ways, but what comes back is never a link:
 // a confirm link (/account/delete/<token>, one use, DELETE_LINK_TTL_MS) goes
 // to the account's own address only, and works only signed in as that
-// account (the founder's browser session, as deleteCompany's link), so an
+// account (the founder's browser session), so an
 // agent (or whoever holds its token, or reads the founder's mail) can't
 // delete the account. The page shows what goes and what blocks it; the
 // founder types their email address and clicks (a same-origin POST,
@@ -35,7 +35,8 @@
 //  3. every connection revoked (agents stop at once);
 //  4. others' companies left as the members tool's remove does (their
 //     social accounts disconnected, a note to the team), invites to them gone;
-//  5. each own company deleted as deleteCompany does (companies.ts), its
+//  5. each own company deleted for good (companies.ts), those in the trash
+//     (company-trash.ts) too, its
 //     phone closed first so its last calls are charged before the refund;
 //  6. their email in others' companies' activity replaced by "deleted account";
 //  7. the rows about them (tool-call log, sessions, sign-in, signup source,
@@ -215,12 +216,15 @@ export interface DeletionPlan {
   notices: string[];
 }
 
+/** The user's own companies, those in the trash too (company-trash.ts) */
+const OWN = `(SELECT id, name, created_at FROM "company" WHERE user_id = ?1 UNION ALL SELECT company_id, name, deleted_at FROM company_trash WHERE user_id = ?1)`;
+
 export async function deletionPlan(env: Env, userId: string): Promise<DeletionPlan | null> {
   const db = env.DB;
   const u = await userOf(db, userId);
   if (!u) return null;
   const brand = brandOf(u.brand);
-  const companies = await rows<{ id: string; name: string }>(db, `SELECT id, name FROM "company" WHERE user_id = ? ORDER BY created_at`, userId);
+  const companies = await rows<{ id: string; name: string }>(db, `SELECT id, name FROM ${OWN} ORDER BY created_at`, userId);
   const teams = await rows<{ id: string; name: string; role: string }>(
     db,
     `SELECT c.id, c.name, m.role FROM company_member m JOIN "company" c ON c.id = m.company_id WHERE m.user_id = ?1 AND c.user_id != ?1 ORDER BY c.name`,
@@ -257,12 +261,12 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
 
   for (const r of await rows<{ company_id: string; n: number }>(
     db,
-    `SELECT company_id, COUNT(*) AS n FROM ad_campaign WHERE company_id IN (SELECT id FROM "company" WHERE user_id = ?) AND status IN ${OPEN_CAMPAIGN} GROUP BY company_id`,
+    `SELECT company_id, COUNT(*) AS n FROM ad_campaign WHERE company_id IN (SELECT id FROM ${OWN}) AND status IN ${OPEN_CAMPAIGN} GROUP BY company_id`,
     userId
   )) {
     blockers.push(`${nameOf(r.company_id)}: ${r.n} ad campaign${r.n === 1 ? " is" : "s are"} still running or waiting for final numbers. Stop ${r.n === 1 ? "it" : "them"} (ask your AI) and wait until closed, about a day.`);
   }
-  for (const r of await rows<{ company_id: string }>(db, `SELECT company_id FROM ad_profile WHERE frozen_at IS NOT NULL AND company_id IN (SELECT id FROM "company" WHERE user_id = ?)`, userId)) {
+  for (const r of await rows<{ company_id: string }>(db, `SELECT company_id FROM ad_profile WHERE frozen_at IS NOT NULL AND company_id IN (SELECT id FROM ${OWN})`, userId)) {
     blockers.push(`${nameOf(r.company_id)}: its ad balance is frozen. Email ${SUPPORT}.`);
   }
   if (await one(db, `SELECT 1 AS x FROM ad_sanction_hit WHERE user_id = ? AND status IN ('open', 'confirmed') LIMIT 1`, userId)) {
@@ -418,6 +422,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       asked: await rows(db, `SELECT created_at, shown, used_at FROM confirm_chat_code WHERE user_id = ? ORDER BY created_at`, userId)
     },
     companies,
+    // Deleted in the last 7 days: restore one to have its data here (company-trash.ts)
+    deletedCompanies: await rows(db, `SELECT name, deleted_at, purge_at FROM company_trash WHERE user_id = ? ORDER BY deleted_at`, userId),
     memberships: await rows(
       db,
       `SELECT c.name AS company, m.role, m.created_at FROM company_member m JOIN "company" c ON c.id = m.company_id WHERE m.user_id = ?1 AND c.user_id != ?1`,
@@ -629,8 +635,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   // 3. Every connection: agents stop now
   for (const g of await rows<{ id: string }>(db, `SELECT id FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL`, userId)) await revokeGrant(db, g.id);
 
-  // 4. Others' companies: left, as the members tool's remove (their social accounts go)
-  const teams = await rows<{ id: string }>(db, `SELECT c.id FROM company_member m JOIN "company" c ON c.id = m.company_id WHERE m.user_id = ?1 AND c.user_id != ?1`, userId);
+  // 4. Others' companies: left, as the members tool's remove (their social accounts go); those in the trash too
+  const teams = await rows<{ id: string }>(db, `SELECT company_id AS id FROM company_member WHERE user_id = ?1 AND company_id NOT IN (SELECT id FROM ${OWN})`, userId);
   // (whole addresses only, any case: never part of another address)
   const email = u.email.toLowerCase();
   const exact = new RegExp(`(?<![\\w.+-])${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "gi");
@@ -657,8 +663,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   await tryRun(db, `UPDATE company_invite SET why = NULL, task = NULL WHERE accepted_by = ?`, userId);
   await tryRun(db, `DELETE FROM company_transfer WHERE to_user = ?`, userId);
 
-  // 5. Own companies, each as deleteCompany does; the phone closed first (its last calls charged)
-  const owned = await rows<{ id: string }>(db, `SELECT id FROM "company" WHERE user_id = ?`, userId);
+  // 5. Own companies, for good, those in the trash too; the phone closed first (its last calls charged)
+  const owned = await rows<{ id: string }>(db, `SELECT id FROM ${OWN}`, userId);
   const failed: string[] = [];
   let deleted = 0;
   for (const c of owned) {
@@ -696,7 +702,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM routine_trigger WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_secret_link WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_code WHERE user_id = ?`,
-    `DELETE FROM mcp_delete_link WHERE user_id = ?`,
+    `DELETE FROM company_delete_code WHERE user_id = ?`,
     `DELETE FROM mcp_token_link WHERE user_id = ?`,
     `DELETE FROM wallet_confirm_link WHERE user_id = ?`,
     `DELETE FROM stripe_approval_link WHERE user_id = ?`,

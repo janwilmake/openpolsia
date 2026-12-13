@@ -33,14 +33,11 @@
 // slots, plan.ts NO_SLOTS), billing (a link to Stripe's billing portal:
 // invoices, an old subscription still running), the usage wallet (wallet,
 // topUpLink, setWalletCap, autoRecharge: wallet-tools.ts), listConnections and revokeConnection
-// (the user's grants), and deleteCompany, which only makes a one-use
-// confirm link (15 minutes) for the founder: GET /mcp/delete/<token> shows
-// "Delete <name>" to the signed-in founder it was made for, and the POST
-// (same-origin only, worker.ts; the founder types the company's name, the
-// grant that made the link must still be live) deletes it (companies.ts).
-// The agent can't use the link itself: it needs the founder's browser
-// session. The dashboard's bin has the same page without a link to ask for:
-// /dashboard/<id>/delete (handleDeletePage), the owner only.
+// (the user's grants), and deleteCompany: two calls, the founder's yes in
+// the chat between them (delete-company.ts). The dashboard's bin has a page
+// for it: /dashboard/<id>/delete (handleDeletePage), the owner only. Both
+// put the company in the trash for 7 days (platform/company-trash.ts):
+// listCompanies shows it there, restoreFromTrash brings it back.
 //
 // /billing (handleBillingPage): the founder's stable billing address, the
 // one the agent gives when the founder asks about billing (the billing
@@ -56,7 +53,7 @@ import { type Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { reserveDailyLimit } from "../platform/caps";
 import { payLifts } from "../platform/paid-limits";
-import { NEW_COMPANIES_PER_DAY, createCompanyRecord, deleteCompanyEverything, mayMakeCompany } from "../platform/companies";
+import { NEW_COMPANIES_PER_DAY, createCompanyRecord, mayMakeCompany } from "../platform/companies";
 import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
 import { connectionApp } from "./mcp-clients";
@@ -70,7 +67,7 @@ import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, wall
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
 import { MONTHLY } from "../platform/pricing";
 import { createOrGetCustomer, createPortalSession } from "../capabilities/payments/stripe";
-import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
+import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, deletedPageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl } from "./mcp-chatgpt";
 import { BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
@@ -90,24 +87,21 @@ import { CONFIRM_TOOL } from "../platform/confirm-switch";
 import { runConfirmTool } from "./confirm-in-chat";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
-import { choiceProblem, choiceView, doChoice, keepsOf, leftOver, readKeeps } from "./delete-keeps";
-import { lockCompany, type LockFor } from "../platform/company-lock";
+import { choiceView, readKeeps } from "./delete-keeps";
+import { deleteCompanyCall, deleteForOwner } from "./delete-company";
+import { COMPANY_TRASH_PREFIX, notBack, restoreCompany, trashedCompanies } from "../platform/company-trash";
+import { TRASH_DAYS } from "../platform/trash";
 import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
 import { planState } from "../platform/paywall";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
-export const DELETE_LINK_PATH = "/mcp/delete/";
-export const DELETE_LINK_TTL_MS = 15 * 60_000;
 /** A company's own delete page, the bin on the dashboard (account-pages.ts) */
 export const DELETE_PAGE = /^\/dashboard\/([^/]+)\/delete$/;
 /** New sessions per grant and day (more: answered without a session) */
 const SESSIONS_PER_DAY = 500;
-/** deleteCompany links per grant and day */
-const DELETE_LINKS_PER_DAY = 20;
 const SESSION_ID = /^mcps_[A-Za-z0-9_-]{43}$/;
-const DELETE_TOKEN = /^opdl_[A-Za-z0-9_-]{43}$/;
 /** connectionToken: the one-use link to make a connection token */
 export const TOKEN_LINK_PATH = "/mcp/token/";
 const TOKEN_LINK_TTL_MS = 15 * 60_000;
@@ -395,8 +389,18 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "deleteCompany",
-    description: `Ask to delete one of the founder's companies (slug or id). Nothing is deleted here: the answer is a confirm link for the founder, one use, ${DELETE_LINK_TTL_MS / 60_000} minutes. They open it signed in to OpenPolsia, type the company's name and click Delete. It can't be undone: its documents, apps and their data, repos, files, secrets, domains and email go. A domain or phone number bought here: the founder chooses on that page, move to another company of theirs or delete too (boughtHere lists them).`,
-    inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
+    description: `Delete one of the founder's companies (slug or id), in two calls. The first, without code, deletes nothing: it answers what would go, what can't come back, and a code. Show the founder that list and ask; after their own yes in this chat, call again with the code (15 minutes, one use). A domain or phone number bought here: the founder also chooses, boughtHere "move" (with moveTo) or "delete". It stops at once and is kept ${TRASH_DAYS} days: restoreFromTrash brings it back.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        company: { type: "string", description: "Slug or id" },
+        code: { type: "string", description: "From the first call's answer, after the founder said yes to it" },
+        boughtHere: { type: "string", enum: ["move", "delete"], description: "The founder's choice, when the first answer has boughtHere" },
+        moveTo: { type: "string", description: "With boughtHere move: the id of the company it goes to" }
+      },
+      required: ["company"],
+      additionalProperties: false
+    }
   },
   {
     name: "connectionToken",
@@ -410,7 +414,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "deleteAccount",
-    description: `When the founder asks to delete their whole account. Nothing is deleted here: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes); they open it signed in, type their email address and click Delete. That deletes every company they own as deleteCompany does, takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years. blockers: what stops it now (a running ad campaign, a failed payment): help the founder clear those first. Suggest exportAccount before.`,
+    description: `When the founder asks to delete their whole account. Nothing is deleted here: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes); they open it signed in, type their email address and click Delete. That deletes every company they own for good (no 7 days to undo), takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years. blockers: what stops it now (a running ad campaign, a failed payment): help the founder clear those first. Suggest exportAccount before.`,
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   // The usage wallet (wallet-tools.ts)
@@ -571,6 +575,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       const plan = await getPlan(env, userId);
       // Each with the caller's role; their own first
       const all = await companiesOf(db, userId);
+      const trash = isBoundGrant(state.grant) ? [] : await trashedCompanies(db, userId).catch(() => []);
       // Without a session and with more than one: this chat works on none
       const current = !state.sessionHash && !isBoundGrant(state.grant) && all.length > 1 ? null : state.company;
       // Where the founder put each one (company-tree.ts): the parent's slug
@@ -588,6 +593,8 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
         })),
         plan: await v3Plan(env, userId, plan.subscribed),
         workingOn: current ? current.slug : null,
+        // Their own deleted ones: restoreFromTrash {id} brings one back
+        ...(trash.length ? { deleted: trash } : {}),
         ...(state.company && !current ? { companyArgument: "Pass company (id or slug) to every company tool call: this chat has no MCP session, and a call without it is refused." } : {})
       });
     }
@@ -755,33 +762,14 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
     case "deleteCompany": {
       const c = await ownedOrRefusal(db, userId, a.company, "delete it");
       if (isAnswer(c)) return c;
-      if (!(await reserveDailyLimit(db, `mcp_delete_link:${state.grant.id}`, DELETE_LINKS_PER_DAY))) {
-        return fail(`Limit: ${DELETE_LINKS_PER_DAY} delete links a day. Try again tomorrow (UTC).`);
-      }
-      const token = randomToken("opdl_");
-      const now = Date.now();
-      await db
-        .prepare(`INSERT INTO mcp_delete_link (token_hash, grant_id, user_id, company_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
-        .bind(await hashOf("delete", token), state.grant.id, userId, c.id, new Date(now).toISOString(), now + DELETE_LINK_TTL_MS)
-        .run();
-      const has = await keepsOf(db, c.id);
-      const keeps = [...has.domains.map((d) => d.domain), ...has.numbers.map((n) => n.number)];
-      await note(env, c.id, `asked to delete this company: a confirm link waits for your click (${DELETE_LINK_TTL_MS / 60_000} minutes)`);
-      return answer({
-        url: state.origin + DELETE_LINK_PATH + token,
-        company: companyView(c),
-        expiresInMinutes: DELETE_LINK_TTL_MS / 60_000,
-        ...(keeps.length ? { boughtHere: keeps } : {}),
-        note: `Give the founder this link. Nothing is deleted until they open it, signed in, type the company's name and click Delete. It works once.${
-          keeps.length ? ` ${keeps.join(", ")}: bought here. On the page the founder chooses: move to another company of theirs, or delete too. Tell them.` : ""
-        }`
-      });
+      const out = await deleteCompanyCall(env, waitUntil, { userId, grantId: state.grant.id, client: state.grant.client_name, origin: state.origin }, c, a);
+      return "error" in out ? fail(String(out.error)) : answer(out);
     }
   }
   return null;
 }
 
-// ---------- The delete link ----------
+// ---------- The dashboard's delete page ----------
 
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
 
@@ -791,135 +779,60 @@ const DELETE_BODY_MAX = 100_000;
 /** The company's name as the founder types it: case and outer spaces don't count. */
 const sameName = (typed: string, name: string) => typed.trim().toLowerCase() === name.trim().toLowerCase();
 
-/** The one confirm page and its click, for the agent's link and the
- *  dashboard's page. A GET shows the form and changes nothing. A POST
+/** /dashboard/<company id>/delete: the owner deletes it in the browser, and
+ *  puts it back there for 7 days. A fixed address, so an email can link to
+ *  it. Same-origin POSTs only (worker.ts). A GET changes nothing; a POST
  *  deletes when the name is typed right and the founder chose what happens
- *  to its bought domains and numbers (delete-keeps.ts: done first; what
- *  fails there stops the delete). Whose company it is, and what it has, is
- *  read after the body arrived, so a handover or a purchase meanwhile
- *  counts; the owner once more right before the delete (a move can take
- *  minutes). One click at a time, and never while something moves in or out
- *  of the company (company-lock.ts). claim: the link's one use, taken last;
- *  a Response refuses. */
-async function confirmDelete(
-  request: Request,
-  env: Env,
-  ctx: Pick<ExecutionContext, "waitUntil">,
-  url: URL,
-  o: { companyId: string; userId: string; byAgent: boolean; gone: () => Response; claim?: () => Promise<Response | null>; done: (name: string) => Response }
-): Promise<Response> {
-  const post = request.method === "POST";
-  const body = post ? await request.text().catch(() => "") : "";
-  const owned = () => env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(o.companyId, o.userId).first<Company>();
-  const company = await owned();
-  if (!company) return o.gone();
-  const f = new URLSearchParams(body.length <= DELETE_BODY_MAX ? body : "");
-  const form = async (status = 200, v: { wrongName?: boolean; error?: string; did?: string } = {}) =>
-    new Response(
-      deleteConfirmPageHTML(company.name, url.pathname, v.wrongName, brandOfHost(url.hostname), o.byAgent, choiceView(await readKeeps(env, company.id, o.userId), { f, error: v.error, did: v.did })),
-      { status, headers: CONSENT_HEADERS }
-    );
-  if (!post) return form();
-  if (!sameName(f.get("confirm") ?? "", company.name)) return form(400, { wrongName: true });
-  const busy = (by: LockFor) =>
-    by === "delete" ? pageOf("Deleting", `${company.name} is being deleted already.`, 409) : pageOf("Not now", `Something is moving in or out of ${company.name}. Nothing was deleted. Try again in a few minutes.`, 409);
-  const lock = await lockCompany(env.DB, company.id, "delete");
-  if ("busy" in lock) return busy(lock.busy);
-  const work = async () => {
-    try {
-      // (the click before this one may have finished it)
-      if (!(await owned())) return o.gone();
-      const keeps = await readKeeps(env, company.id, o.userId);
-      const error = choiceProblem(keeps, f);
-      if (error) return await form(409, { error });
-      const out = await doChoice(env, { companyId: company.id, userId: o.userId, origin: url.origin, keeps, f, lock });
-      // Handed over meanwhile: the new owner's, whatever else happened
-      if (!(await owned())) return o.gone();
-      if ("error" in out) return await form(409, out);
-      if (await leftOver(env, company.id, f)) return await form(409, { error: "This changed while the page was open.", did: out.did });
-      if (!(await lock.renew())) return busy("delete");
-      const refused = await o.claim?.();
-      if (refused) return refused;
-      if (!(await owned())) return o.gone();
-      await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, o.userId);
-      return o.done(company.name);
-    } finally {
-      await lock.release();
-    }
-  };
-  // A browser that goes away leaves it about 30 seconds more: enough for a
-  // domain, or an app with little data. A longer copy stops then. Nothing
-  // is lost: the company is still here (its delete comes last), the app's
-  // writes work again by themselves (app-move.ts MOVE_LIMITS), the lock
-  // runs out, and a later click clears the half copy and does it again
-  const running = work();
-  ctx.waitUntil(running.then(() => {}, () => {}));
-  return running;
-}
-
-/** /dashboard/<company id>/delete: the owner deletes it in the browser. A
- *  fixed address, so an email can link to it. Same-origin POSTs only
- *  (worker.ts). Anyone but the owner gets what an unknown company gets. */
+ *  to its bought domains and numbers (delete-company.ts deleteForOwner).
+ *  Anyone but the owner gets what an unknown company gets. */
 export async function handleDeletePage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the page in your browser.", 405);
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return signInRedirect(request, url.pathname);
-  return confirmDelete(request, env, ctx, url, {
-    companyId: DELETE_PAGE.exec(url.pathname)?.[1] ?? "",
-    userId: session.user.id,
-    byAgent: false,
-    gone: () => pageOf("Not found", "This company was deleted already, or it isn't yours.", 404),
-    done: () => new Response(null, { status: 303, headers: { Location: "/dashboard?deleted=1", "Cache-Control": "no-store" } })
-  });
+  const userId = session.user.id;
+  const companyId = DELETE_PAGE.exec(url.pathname)?.[1] ?? "";
+  const post = request.method === "POST";
+  const body = post ? await request.text().catch(() => "") : "";
+  const f = new URLSearchParams(body.length <= DELETE_BODY_MAX ? body : "");
+  const to = (path: string) => new Response(null, { status: 303, headers: { Location: path, "Cache-Control": "no-store" } });
+  const gone = () => pageOf("Not found", "This company was deleted already, or it isn't yours.", 404);
+  // Its owner is read after the body arrived: a handover meanwhile counts
+  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).first<Company>();
+  if (!company) {
+    const t = (await trashedCompanies(env.DB, userId)).find((x) => x.id === COMPANY_TRASH_PREFIX + companyId);
+    if (!t) return gone();
+    if (!post || f.get("undo") !== "1") return new Response(deletedPageHTML(t.name, t.restoreUntil.slice(0, 10), url.pathname, t.notBack), { headers: CONSENT_HEADERS });
+    const back = await restoreCompany(env, companyId, userId, "page");
+    if ("error" in back) return pageOf("Not now", back.error, 409);
+    return pageOf(`${back.company.name} is back`, restoredText(back));
+  }
+  const form = async (status = 200, v: { wrongName?: boolean; error?: string; did?: string } = {}) =>
+    new Response(
+      deleteConfirmPageHTML(company.name, url.pathname, { wrongName: v.wrongName, choice: choiceView(await readKeeps(env, companyId, userId), { f, error: v.error, did: v.did }), notBack: await notBack(env.DB, companyId) }),
+      { status, headers: CONSENT_HEADERS }
+    );
+  if (!post) return form();
+  if (!sameName(f.get("confirm") ?? "", company.name)) return form(400, { wrongName: true });
+  const out = await deleteForOwner(env, (p) => ctx.waitUntil(p), { companyId, userId, origin: url.origin, by: "the delete page", via: "page", f });
+  if ("gone" in out) return gone();
+  if ("busy" in out) {
+    return out.busy === "delete" ? pageOf("Deleting", `${company.name} is being deleted already.`, 409) : pageOf("Not now", `Something is moving in or out of ${company.name}. Nothing was deleted. Try again in a few minutes.`, 409);
+  }
+  // Deleted: this address now has the undo
+  return "error" in out ? form(409, out) : to(url.pathname);
 }
 
-/** GET /mcp/delete/<token>: the confirm page for the signed-in founder it
- *  was made for. POST: the click, with the company's name typed; the link
- *  is used then (one use). The connection that made the link must still be
- *  live: a revoked agent's links stop. */
-export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
-  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
-  const token = url.pathname.slice(DELETE_LINK_PATH.length);
-  if (!DELETE_TOKEN.test(token)) return pageOf("Unknown link", "This delete link doesn't exist. Ask your agent for a new one.", 404);
-  const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) {
-    if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-    return signInRedirect(request, url.pathname);
-  }
-  const userId = session.user.id;
-  const hash = await hashOf("delete", token);
-  const now = Date.now();
-  const why = async () => {
-    const row = await env.DB.prepare(`SELECT user_id, expires_at, used_at FROM mcp_delete_link WHERE token_hash = ?`)
-      .bind(hash)
-      .first<{ user_id: string; expires_at: number; used_at: number | null }>();
-    if (!row || row.user_id !== userId) return pageOf("Unknown link", "This delete link doesn't exist, or it is for another account.", 404);
-    if (row.used_at) return pageOf("Link used", "This delete link was used already: each works once.", 410);
-    return pageOf("Link expired", `Delete links work ${DELETE_LINK_TTL_MS / 60_000} minutes. Ask your agent for a new one.`, 410);
-  };
+/** What the founder still has to do after a restore. */
+const restoredText = (r: { company: { slug: string }; slugWas?: string; again: string[] }) =>
+  [r.slugWas ? `Its name ${r.slugWas} was taken meanwhile: it is now ${r.company.slug}, also in its web and email address.` : "", r.again.length ? `Not back: ${r.again.join("; ")}.` : ""].filter(Boolean).join(" ") || "Everything is as it was.";
 
-  const link = await env.DB.prepare(`SELECT grant_id, company_id FROM mcp_delete_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`)
-    .bind(hash, userId, now)
-    .first<{ grant_id: string; company_id: string }>();
-  if (!link) return why();
-  const grant = await liveGrant(env.DB, link.grant_id);
-  if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
-  return confirmDelete(request, env, ctx, url, {
-    companyId: link.company_id,
-    userId,
-    byAgent: true,
-    gone: () => pageOf("Already gone", "This company was deleted already, or it isn't yours.", 404),
-    // The click uses the link up (a wrong name doesn't), only for the founder it was made for
-    claim: async () => {
-      const used = await env.DB.prepare(
-        `UPDATE mcp_delete_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING company_id`
-      )
-        .bind(now, hash, userId)
-        .first<{ company_id: string }>();
-      return used ? null : why();
-    },
-    done: (name) => pageOf(`Deleted ${name}`, "The company and everything of it are gone.")
-  });
+/** restoreFromTrash for a deleted company (mcp.ts: without a company, since
+ *  it is in none): the owner's own connection only. */
+export async function restoreCompanyCall(env: Env, grant: Grant, id: string): Promise<McpCallAnswer> {
+  if (isBoundGrant(grant) || isEvalGrant(grant)) return fail("This connection can't restore a company.");
+  const r = await restoreCompany(env, id.slice(COMPANY_TRASH_PREFIX.length), grant.user_id, grant.client_name);
+  if ("error" in r) return fail(r.error);
+  return answer({ restored: r.company, ...(r.again.length ? { notBack: r.again } : {}), note: `${restoredText(r)} Tell the founder.` });
 }
 
 // ---------- The connection-token link ----------

@@ -39,6 +39,7 @@ function fakeD1() {
   db.exec(readFileSync(join(process.cwd(), "migrations/0030_company_usage.sql"), "utf8"));
   db.exec(readFileSync(join(process.cwd(), "migrations/0031_usage_reconcile.sql"), "utf8"));
   db.exec(readFileSync(join(process.cwd(), "migrations/0033_reconcile_company.sql"), "utf8"));
+  db.exec(readFileSync(join(process.cwd(), "migrations/0132_company_trash.sql"), "utf8").split("-- The confirm links")[0]);
   db.exec("CREATE TABLE company (id TEXT PRIMARY KEY, name TEXT)");
   const stmt = (q: string, args: unknown[] = []) => ({
     bind: (...a: unknown[]) => stmt(q, a),
