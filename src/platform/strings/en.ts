@@ -32,7 +32,8 @@ export const en = {
     empty: "Write one line first.",
     long: "At most 500 characters.",
     many: "That's many new companies for one day. Go on tomorrow, or from your dashboard.",
-    back: "Back"
+    back: "Back",
+    skip: "Skip"
   },
   ai: {
     title: "Which AI do you use?",

@@ -29,7 +29,8 @@ export const de: Strings = {
     empty: "Schreib zuerst eine Zeile.",
     long: "Höchstens 500 Zeichen.",
     many: "Das sind viele neue Firmen an einem Tag. Mach morgen weiter oder in deinem Dashboard.",
-    back: "Zurück"
+    back: "Zurück",
+    skip: "Überspringen"
   },
   ai: {
     title: "Welche KI nutzt du?",
