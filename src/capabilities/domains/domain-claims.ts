@@ -131,6 +131,32 @@ export async function releaseClaims(env: Env, b: Bought, o: { until: string; aga
   return failed || left ? { ok: false, error: failed || "claims on it keep coming" } : { ok: true };
 }
 
+/** What companies of other owners have on the domain or a name under it.
+ *  (A query each: D1 takes at most 5 in one UNION.) */
+export async function claimsLeft(db: D1Database, b: { domain: string; company_id: string }): Promise<{ company_id: string; name: string }[]> {
+  const from = async (table: string, column: string, what: string) => {
+    const { results } = await db
+      .prepare(
+        `SELECT ${column} AS name, company_id FROM ${table} WHERE (${column} = ?1 OR substr(${column}, -length(?2)) = ?2)
+         AND company_id NOT IN (SELECT id FROM "company" WHERE id = ?3 OR user_id = (SELECT user_id FROM "company" WHERE id = ?3)) ORDER BY 1 LIMIT 20`
+      )
+      .bind(b.domain, "." + b.domain, b.company_id)
+      .all<{ name: string; company_id: string }>();
+    return (results || []).map((r) => ({ company_id: r.company_id, name: what + r.name }));
+  };
+  return (
+    await Promise.all([
+      from("custom_domain", "hostname", ""),
+      from("domain_alias", "hostname", ""),
+      from("domain_wildcard", "zone", "*."),
+      from("domain_catchall", "zone", "the catch-all of "),
+      from("mail_domain", "domain", "email on "),
+      from("owned_zone", "zone", "the DNS of "),
+      from("dns_move", "zone", "a DNS move of ")
+    ])
+  ).flat();
+}
+
 /** One of these names is an address, or goes to one, of another company. */
 export async function heldByOther(db: D1Database, names: string[], companyId: string): Promise<boolean> {
   const list = names.map((_, i) => `?${i + 2}`).join(", ");

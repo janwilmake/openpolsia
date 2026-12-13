@@ -158,13 +158,17 @@ interface FakeCf {
   /** Called before a custom hostname is made, and before a registration is answered */
   onHostname: ((hostname: string) => Promise<void>) | null;
   onRegister: (() => Promise<void>) | null;
+  /** The registration as answered to POST has no created_at */
+  noDate: boolean;
+  /** Called before a DNS record is made (with its name) */
+  onRecord: ((name: string) => Promise<void> | void) | null;
   /** DELETE /domains/{id} at Resend: what was asked; resendFails answers 500 */
   resendDeleted: string[];
   resendFails: boolean;
 }
 let cf: FakeCf;
 function resetCf() {
-  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), domains: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] }, releaseFails: false, refused: new Set(), onHostname: null, onRegister: null, resendDeleted: [], resendFails: false };
+  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), domains: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] }, releaseFails: false, refused: new Set(), onHostname: null, onRegister: null, noDate: false, onRecord: null, resendDeleted: [], resendFails: false };
 }
 const REG_ACCOUNT = "acc_reg";
 const SRC_TOKEN = "src_token_0123456789abcdef";
@@ -261,7 +265,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
         cf.prices.set(d, { registrable: false });
         return r;
       };
-      if (cf.register === "201") return cfJson({ state: "succeeded", completed: true, context: { domain_name: d, registration: done() } }, 201);
+      if (cf.register === "201") return cfJson({ state: "succeeded", completed: true, context: { domain_name: d, registration: { ...done(), ...(cf.noDate ? { created_at: undefined } : {}) } } }, 201);
       if (cf.register === "202") return cfJson({ state: "in_progress", completed: false, context: { domain_name: d } }, 202);
       if (cf.register === "failed") return cfJson({ state: "failed", completed: true, error: { code: "x", message: "the registry said no" } }, 201);
       if (cf.register === "400") return cfJson(null, 400, [{ code: 1001, message: "contacts.registrant.phone is invalid" }]);
@@ -310,6 +314,11 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const list = cf.dns.get(dr[1]) || [];
     if (method === "GET") return cfJson(list);
     if (method === "POST") {
+      const then = cf.onRecord;
+      cf.onRecord = null;
+      await then?.(body.name);
+      const there = cf.dns.get(dr[1]) || [];
+      if (body.type === "CNAME" && there.some((r) => r.type === "CNAME" && r.name === body.name)) return cfJson(null, 400, [{ code: 81058, message: "An identical record already exists." }]);
       const rec = { id: "rec_" + (list.length + 1) + "_" + Math.random().toString(36).slice(2, 6), ...body };
       list.push(rec);
       cf.dns.set(dr[1], list);
@@ -3435,7 +3444,7 @@ await test("a release that fails halfway: no records, the founder and the owner 
   const row = await registered(db, env, "mybakery.com", 300);
   assert.equal(row.state, "registered");
   assert.equal(row.connected_at, null);
-  assert.equal(row.connect_error, "Another company here still has it set up.");
+  assert.equal(regView(row).connectProblem, "Another company here still has it set up.");
   assert.deepEqual(cnames(), [], "no record while another company holds a name");
   assert.ok(held(db).some((h) => h === "c2 www.mybakery.com" || h.startsWith("c2 mybakery.com")));
   assert.ok(!held(db).some((h) => h === "c2 *.mybakery.com"), "what could go went");
@@ -3650,6 +3659,132 @@ await test("the buying company handed over: a new claim by the old owner's other
   db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
   await add(env, "c3", "late.mybakery.com");
   assert.ok(provenAt(db, "late.mybakery.com"));
+});
+
+const MIN = 60_000;
+const reads = () => cf.calls.filter((c) => c.method === "GET" && /\/registrations\/mybakery\.com$/.test(c.path)).length;
+const leftAlerts = () => emails.filter((m) => m.to === "owner@op.example" && /still has something on it/.test(m.subject));
+
+await test("the registration's date: asked for when the first answer lacks it; unusable, and another company keeps a name under the domain: the owner hears which", async () => {
+  const a = withOthers();
+  await add(a.env, "c2", "shop.mybakery.com");
+  cf.noDate = true;
+  assert.ok((await registered(a.db, a.env, "mybakery.com", 300)).connected_at);
+  assert.equal(reads(), 1);
+  assert.deepEqual([held(a.db), leftAlerts().length], [BUYERS, 0], "the date was there the second time");
+
+  const b = withOthers();
+  await add(b.env, "c2", "shop.mybakery.com");
+  await CLAIMS[4][1](b.env, b.db, "c2");
+  await add(b.env, "c3", "blog.mybakery.com");
+  cf.noDate = true;
+  cf.getFails = true;
+  assert.ok((await registered(b.db, b.env, "mybakery.com", 300)).connected_at);
+  assert.deepEqual(held(b.db), [...BUYERS, "c2 mail mybakery.com", "c2 shop.mybakery.com", "c3 blog.mybakery.com"]);
+  assert.equal(leftAlerts().length, 1);
+  const said = leftAlerts()[0].html!;
+  assert.match(said, /shop\.mybakery\.com \(company c2\), email on mybakery\.com \(company c2\)/);
+  assert.doesNotMatch(said, /blog/, "the same owner's");
+});
+
+await test("the job can't read the registration: nothing done that time, the next time it goes on", async () => {
+  const { db, env } = withOthers();
+  await add(env, "c2", "shop.mybakery.com");
+  cf.releaseFails = true;
+  await registered(db, env, "mybakery.com", 300);
+  cf.releaseFails = false;
+  cf.getFails = true;
+  await domainSalesTick(env, Date.now() + 10 * MIN);
+  assert.deepEqual([held(db), cnames()], [["c2 shop.mybakery.com"], []]);
+  assert.equal(reg(db, "mybakery.com")!.connected_at, null);
+  assert.equal(regView(reg(db, "mybakery.com")!).connectProblem, "Another company here still has it set up.", "the reason stays");
+  cf.getFails = false;
+  await domainSalesTick(env, Date.now() + 30 * MIN);
+  assert.ok(reg(db, "mybakery.com")!.connected_at);
+  assert.deepEqual(held(db), BUYERS);
+});
+
+await test("the job never acts for a registration that moved to another company since, also when it moves while the job works", async () => {
+  for (const keepsError of [true, false]) {
+    const { db, env } = withOthers();
+    await add(env, "c2", "shop.mybakery.com");
+    cf.releaseFails = true;
+    await registered(db, env, "mybakery.com", 300);
+    cf.releaseFails = false;
+    // With addresses the move keeps connect_error; without, its own connect writes one
+    db.exec(`UPDATE domain_registration SET company_id = 'c3'`);
+    if (!keepsError) {
+      db.exec(`UPDATE domain_registration SET connect_error = NULL`);
+      cf.dns.set("z_mybakery_com", [{ id: "r1", type: "A", name: "mybakery.com", content: "192.0.2.1" }]);
+      cf.zones.set("mybakery.com", "z_mybakery_com");
+      assert.equal((await connectBought(env, reg(db, "mybakery.com")!)).ok, false);
+      cf.dns.set("z_mybakery_com", []);
+    }
+    const before = cf.calls.length;
+    for (const m of [10, 30, 60]) await domainSalesTick(env, Date.now() + m * MIN);
+    assert.equal(cf.calls.length, before, "nothing asked or made");
+    assert.deepEqual(held(db), ["c2 shop.mybakery.com"]);
+    assert.equal(regView(reg(db, "mybakery.com")!).connectProblem, keepsError ? undefined : "mybakery.com already has a DNS record.");
+  }
+  // During the work: no record is made, and the move's row stays as it is
+  const { db, env } = withOthers();
+  cf.onHostname = async () => void db.exec(`UPDATE domain_registration SET company_id = 'c3', connect_error = NULL`);
+  await registered(db, env, "mybakery.com", 300);
+  const row = reg(db, "mybakery.com")!;
+  assert.deepEqual([row.company_id, row.connected_at, row.connect_error, cnames()], ["c3", null, null, []]);
+});
+
+await test("a purchase cut off right after it was registered: the job connects it, once the turn is old", async () => {
+  const { db, env } = withOthers();
+  const base = env.DB;
+  let cut = true;
+  // The work stops, and so does writing why: nothing but the mark is left
+  env.DB = {
+    ...base,
+    prepare: (sql: string) => {
+      if (cut && /domain_history SET last_company_id|SET connect_error = /.test(sql)) throw new Error("cut off");
+      return base.prepare(sql);
+    }
+  };
+  cf.prices.set("mybakery.com", { registrable: true, reg: "10.00", ren: "11.00" });
+  await route(env, "POST", "/api/company/c1/registrations/checkout", FORM);
+  await pay(env, db, "mybakery.com").catch(() => null);
+  cut = false;
+  const row = reg(db, "mybakery.com")!;
+  assert.deepEqual([row.state, row.connected_at], ["registered", null]);
+  assert.equal(regView(row).connectProblem, "It is being set up now.");
+  assert.equal(regView(row, Date.now() + 60 * MIN).connectProblem, "It isn't set up yet.");
+  await domainSalesTick(env, Date.now() + 10 * MIN);
+  assert.equal(reg(db, "mybakery.com")!.connected_at, null, "its turn may still be running");
+  await domainSalesTick(env, Date.now() + 16 * MIN);
+  const done = reg(db, "mybakery.com")!;
+  assert.ok(done.connected_at);
+  assert.equal(done.connect_error, null);
+  assert.deepEqual([held(db), cnames()], [BUYERS, ["mybakery.com", "www.mybakery.com"]]);
+});
+
+await test("two jobs at once: one works on a domain; a record that is there already as it should be is fine", async () => {
+  const { db, env } = withOthers();
+  await add(env, "c2", "www.mybakery.com");
+  cf.releaseFails = true;
+  await registered(db, env, "mybakery.com", 300);
+  cf.releaseFails = false;
+  const before = reads();
+  await Promise.all([1, 2, 3].map(() => domainSalesTick(env, Date.now() + 10 * MIN)));
+  assert.equal(reads() - before, 1, "one took the turn");
+  assert.ok(reg(db, "mybakery.com")!.connected_at);
+  assert.deepEqual([held(db), cnames()], [BUYERS, ["mybakery.com", "www.mybakery.com"]]);
+  assert.equal(activity(db, "c2").length, 1);
+
+  // The record made by something else right before ours
+  for (const [content, ok] of [["fallback.openpolsia.com", true], ["elsewhere.example", false]] as const) {
+    const b = withOthers();
+    cf.onRecord = (name) => void cf.dns.get("z_mybakery_com")!.push({ id: "x", type: "CNAME", name, content });
+    const row = await registered(b.db, b.env, "mybakery.com", 300);
+    assert.equal(!!row.connected_at, ok, content);
+    assert.deepEqual(cnames(), ok ? ["mybakery.com", "www.mybakery.com"] : ["mybakery.com"]);
+    if (!ok) assert.match(regView(row).connectProblem!, /refused the DNS record for mybakery\.com/);
+  }
 });
 
 await test("the purchase's email and checkDomain name www only when it works", async () => {
