@@ -639,7 +639,7 @@ await test("company numbers: this month only (UTC), one read per kind for all co
   }
 });
 
-await test("/dashboard: visitors (with the trend), sign-ups, revenue, cost (its parts in the title) and phones on the company's line; money for the owner only; a company with nothing: no line", async () => {
+await test("/dashboard: visitors (with the trend), forms sent, revenue, cost (its parts in the title) and phones on the company's line; money for the owner only; a company with nothing: no line", async () => {
   clearNumbers();
   const m = monthOf(Date.now());
   try {
@@ -656,7 +656,7 @@ await test("/dashboard: visitors (with the trend), sign-ups, revenue, cost (its 
     };
     const k1 = row(html, "k1");
     assert.match(k1, /<span title="Visitors this month, up on the same days last month"><svg[^>]*>[\s\S]*?<\/svg>1,234<span class="up">↑<\/span><\/span>/);
-    assert.match(k1, /<span title="Sign-ups this month"><svg[^>]*>[\s\S]*?<\/svg>3<\/span>/);
+    assert.match(k1, /<span title="Forms sent this month, log-ins and spam included"><svg[^>]*>[\s\S]*?<\/svg>3<\/span>/);
     assert.match(k1, /<span class="rev" title="Revenue this month"><svg[^>]*>[\s\S]*?<\/svg>€40\.00<\/span>/);
     assert.match(k1, /<span title="Cost this month: Phone \$2\.00 · Apps and AI \$1\.50"><svg[^>]*>[\s\S]*?<\/svg>\$3\.50<\/span>/);
     assert.match(k1, /<span title="Phone"><svg[^>]*>[\s\S]*?<\/svg>\+31 20 123 4567<\/span>/);

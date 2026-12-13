@@ -127,15 +127,15 @@ export const fr: Strings = {
     confirm: "En tant que {email}.",
     signsOut: "Vous êtes connecté en tant que {email} : ce compte sera déconnecté."
   },
-  routines: {
-    one: "Mets en place mes routines {brand} pour développer mon entreprise.",
-    many: "Mets en place mes routines {brand} pour développer mon entreprise, pour toutes mes entreprises."
-  },
   ideas: {
+    turnOnMessage: "Active mes idées du jour de {brand}.",
+    turnOn: "Activer les idées du jour",
+    everyDay: "Les recevoir chaque jour",
     active: "Dernière activité : {when}",
-    visitors: "visiteurs {n} (avant : {before})",
-    signups: "inscriptions {n} (avant : {before})",
-    revenue: "revenus {n} (avant : {before})",
+    visitors: "visiteurs {n}",
+    signups: "formulaires envoyés {n}",
+    revenue: "revenus {n}",
+    was: " (avant : {before})",
     week: "7 jours : ",
     message: "Faisons cette idée de {brand} : {title} ({code})",
     remove: "Supprimer {company}",

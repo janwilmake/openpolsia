@@ -344,7 +344,7 @@ const allowHTML = (v: StartView, s: Strings, vars: Record<string, string>) =>
 /** /start/done: connected; the first message, in the AI where a link can
  *  carry it. message: the draft's own (it can hold the company's name, so
  *  it is only copied, never put in a link). */
-export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; plan?: StartPlan | null; draft?: string; /** Their new company, or the one of theirs they named */ company?: StartCompany | null }): string {
+export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; plan?: StartPlan | null; draft?: string; /** Their new company, or the one of theirs they named */ company?: StartCompany | null; /** Something of theirs is live and daily ideas are off: the link that turns them on */ ideas?: string | null }): string {
   const s = stringsOf(v.lang);
   const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
   const own = fill(o.grow ? s.done.firstGrow : s.done.firstNew, vars);
@@ -366,7 +366,7 @@ export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name:
 ${c?.task && theirs ? `<p class="note">${esc(fill(s.done.joinBy, { by: c.by || c.name }))}</p>` : ""}
 ${o.guide?.ref === "claude" || o.guide?.ref === "claude-cowork" ? allowHTML(v, s, vars) : ""}<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
-${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
+${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.ideas ? `<p><a class="btn plain less" href="${esc(o.ideas)}" target="_blank" rel="noopener">${esc(s.ideas.turnOn)}</a></p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
 <p class="foot"><a href="/dashboard${c ? `/${esc(c.id)}` : ""}">${esc(s.done.dashboard)}</a>${c ? `<a href="/start/ai">${esc(s.connect.another)}</a>` : ""}</p>`,
     { script: copyScript(s), wide: !!o.draft, both: !!plan }
   );

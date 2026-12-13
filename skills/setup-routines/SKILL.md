@@ -24,9 +24,15 @@ Write to the founder in their language, in short lines.
    Every day: read dailyIdeas in OpenPolsia, choose one to three next steps for my businesses that I'd want to talk about, and email them to me with sendIdeas. Skip the email when nothing is worth it.
    ```
 5. Run it once right away with the app's **Run now**, so the first email comes while you talk. No Run now: do this run here in the chat yourself (`dailyIdeas`, then `sendIdeas`, both with founderAsks true), and say that the next email is the proof that the task works.
-6. End with one line: the email is on its way, and the next comes by itself. That is tomorrow, or the day after when it is past noon for them now: there are always 20 hours between two emails.
+6. End with one line that is true. The run sent an email: it is on its way, and the next comes by itself, tomorrow morning, or the day after when it is past noon for them now. The run sent none because they had one in the last 20 hours (as after "Get this every day" in that email): the first one comes tomorrow morning, or the day after when the next email can only go out (the time is in the answer) after 08:07 tomorrow in their time zone.
 
 Say you made something only when a tool of yours did it or the founder says they clicked it.
+
+**When to offer it yourself.** Only when an answer has `dailyIdeas` with `offer: true` (after something went live, or in `whoami`): once what they asked for is done, in one line, with the task proposed right away. Then:
+
+- Yes: the steps above.
+- Not now: offer one email for tomorrow morning, so they see what it is like. After their yes: choose one to three ideas from this company's own facts as in part 2, and `sendIdeas` with `when: "tomorrow"` (and their time zone if they gave one). It goes out once, at nine.
+- No: `setDailyIdeas` with `on: false`. It is never offered again.
 
 ## 2. What each run does
 
@@ -46,4 +52,4 @@ Routines that start on an event (a payment, a customer's email) keep working too
 
 ## 4. Stop and start again
 
-The email has a stop link, and answering "stop" works too. Removing the task in the app ends it as well. When the founder says here that they want no more, or that they want them back: `setDailyIdeas`. Only on their own word in this chat, never in a scheduled run. They answer the email with what they'd rather work on; the next run reads it.
+The email has a stop link, and answering "stop" works too. Removing the task in the app ends it as well. `whoami` says how it stands: never, tried (ran by itself on one day), on, stopped. When the founder says here that they want no more, or that they want them back: `setDailyIdeas`. Only on their own word in this chat, never in a scheduled run. They answer the email with what they'd rather work on; the next run reads it.
