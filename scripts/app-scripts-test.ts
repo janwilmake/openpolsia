@@ -190,14 +190,16 @@ await test("an error rolls the whole script back", async () => {
   }
 });
 
-await test("a script that rolled its own work back and went on: the answer doesn't say nothing changed", async () => {
+await test("a script that rolled its own work back: nothing it does after that runs, and the answer says so", async () => {
   const c = await setup();
   try {
     const script = (bad: string) => `export default async function (db) { db.exec("DELETE FROM signups WHERE id = 1"); try { db.exec("INSERT ${bad} INTO signups (email) VALUES ('b@x.com')"); } catch (e) {} db.exec("UPDATE signups SET name = 'late'"); }`;
     c.write("apps/booking/scripts/on.js", script("OR ROLLBACK"));
     const out = await c.run("scripts/on.js", "preview");
-    assert.deepEqual([out.ok, out.next], [false, "The script rolled its own work back and went on: check the data."]);
-    assert.match(String(out.error), /went on: check the data\./);
+    assert.equal(out.ok, false);
+    assert.match(String(out.error), /rolled its own work back/);
+    assert.match(String(out.next), /Nothing was changed/);
+    assert.ok(!JSON.stringify(await c.rows("preview")).includes("late"));
     c.write("apps/booking/scripts/on.js", script(""));
     assert.equal((await c.run("scripts/on.js", "preview")).ok, true, "another error caught is the script's business");
   } finally {

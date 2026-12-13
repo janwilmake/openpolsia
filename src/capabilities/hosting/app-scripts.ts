@@ -32,9 +32,11 @@
 // changed (app-undo.ts): its cost follows the change, not the database, and
 // the undo is all or nothing: refused when one of those rows was changed
 // since; what others saved elsewhere stays. A script that changes more
-// than BACKUP_LIMITS.rows, or the schema other than by adding to it, gets a
-// copy of every table instead (up to BACKUP_LIMITS.maxBytes of data), and
-// its undo puts the whole database back. The script may not touch restore
+// than BACKUP_LIMITS.rows, or does more than plain statements (several in
+// one db.exec, REPLACE, another change of the schema than adding to it, a
+// statement that fails: __undoLook), gets a copy of every table instead (up
+// to BACKUP_LIMITS.maxBytes of data), and its undo puts the whole database
+// back. The script may not touch restore
 // points (they are checked after it, in the same transaction); restoreAppDb
 // asks the founder (a card) to undo the run. When neither can be made, a
 // production run needs a founder card (APP_SCRIPT_NO_UNDO_ACTION) for that
@@ -266,6 +268,14 @@ export const UNDO_NOT_SEEN = [
   "a number or key was given out again: a row put back can then belong to someone else",
   "rows belong together in a way the app's database doesn't declare (no foreign key)"
 ];
+
+/** Why a JS script's changes aren't recorded by row (its restore point is a
+ *  copy of the whole database), or "": it reads what recording them changes.
+ *  `source`: its own code, and the app's when it imports that. */
+export function cantRecord(source: string): string {
+  const what = source.match(/\b(?:rowsWritten|rowsRead|databaseSize)\b/);
+  return what ? `the script or the code it imports reads ${what[0]}` : "";
+}
 
 /** Names from an app's database, safe to put in a sentence */
 export function dbNames(list: unknown, max = 10): string[] {

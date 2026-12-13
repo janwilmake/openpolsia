@@ -352,6 +352,7 @@ import {
   PROOF_DAYS,
   runView,
   storedUndo,
+  cantRecord,
   undoOf,
   refusedText,
   undoneText,
@@ -4286,6 +4287,12 @@ export class CompanyApps {
 
   /** Per version (versions never change): its file paths, server modules
    *  and exported classes. Keyed by where the files are (filesId). */
+  /** The app's code that reads SQLite's counters (cantRecord) */
+  private countersIn(v: VersionRow): string[] {
+    const reads = ["rowsWritten", "rowsRead", "databaseSize"].map((x) => `instr(content, '${x}')`).join(" OR ");
+    return ([...this.sql.exec(`SELECT content FROM app_file WHERE version_id = ? AND (${reads}) LIMIT 1`, v.source_version || v.id)] as { content: string }[]).map((r) => r.content);
+  }
+
   /** Every file path of a version, built modules included. */
   private versionPaths(v: VersionRow): string[] {
     return ([...this.sql.exec("SELECT path FROM app_file WHERE version_id = ?", v.source_version || v.id)] as { path: string }[]).map((r) => r.path);
@@ -6175,12 +6182,14 @@ export class CompanyApps {
       objTag
     );
     this.pruneRuns(a.name);
+    const why = p.kind === "js" && env === "production" && !approvalCard ? cantRecord(/\bimport\b/.test(content) ? [content, ...this.countersIn(v)].join("\n") : content) : "";
     const backup =
       env === "production" && !approvalCard
         ? {
             id: id.replace(/-/g, "").slice(0, 16),
             maxBytes: BACKUP_LIMITS.maxBytes,
-            rows: BACKUP_LIMITS.rows,
+            rows: why ? null : BACKUP_LIMITS.rows,
+            why,
             dbLimit: APP_OBJECT_LIMITS[tier].soft,
             keep: BACKUP_LIMITS.keep,
             maxAgeMs: BACKUP_LIMITS.maxAgeDays * 86400_000,
@@ -6308,10 +6317,7 @@ export class CompanyApps {
     const ok = data.ok === true;
     const rawError = ok ? null : String(data.error || "The script failed.");
     const noBackup = !!rawError && rawError.includes("NO_BACKUP:");
-    // It caught the error of an OR ROLLBACK (app-runtime.ts): what it wrote
-    // after that may be there
-    const wentOn = rawError?.includes("WENT_ON:") ? "The script rolled its own work back and went on: check the data." : null;
-    const error = wentOn || (rawError ? mask(rawError.replace(/^(?:Error: )?NO_BACKUP: /, "")).slice(0, 2000) : null);
+    const error = rawError ? mask(rawError.replace(/^(?:Error: )?NO_BACKUP: /, "")).slice(0, 2000) : null;
     const rowsChanged = ok ? Math.max(0, Number(data.rowsChanged) || 0) : 0;
     const consoleLines = logs.filter((l) => l.level !== "request");
     const output = consoleLines.length ? formatLogLines(consoleLines.map((l) => ({ at: new Date(l.at).toISOString(), level: l.level, status: null, text: l.text }))).slice(0, SCRIPT_LIMITS.outputChars) : null;
@@ -6329,9 +6335,9 @@ export class CompanyApps {
       id
     );
     await this.recordLogs(app, env, [
-      { at: Date.now(), level: ok ? "info" : "error", text: `Script ${path} ${ok ? `ran: ${rowsChanged} row${rowsChanged === 1 ? "" : "s"} changed` : wentOn ? "failed; it rolled its own work back and went on" : "failed and was rolled back"} (${ms}ms, run ${id.slice(0, 8)})` }
+      { at: Date.now(), level: ok ? "info" : "error", text: `Script ${path} ${ok ? `ran: ${rowsChanged} row${rowsChanged === 1 ? "" : "s"} changed` : "failed and was rolled back"} (${ms}ms, run ${id.slice(0, 8)})` }
     ]);
-    if (ok || wentOn) this.invalidateSignups(app);
+    if (ok) this.invalidateSignups(app);
     this.changed();
     const out: Record<string, unknown> = { ok, rowsChanged };
     if (ok && Number.isFinite(Number(data.statements))) out.statements = Number(data.statements);
@@ -6360,11 +6366,9 @@ export class CompanyApps {
     out.next = noBackup
       ? `Nothing ran: no restore point could be made. ${
           undoesRows
-            ? "Split the script first: fewer rows in each, and schema changes in one of their own."
+            ? "Split the script first (or fix the statement that failed): one plain statement per db.exec (texts as parameters), fewer rows in each, and schema changes in one of their own."
             : `${app} runs on an older runtime, which can only copy the whole database: deploy and promote it again (deployApp, promoteApp), then run the script again.`
         } Only if that can't work, call runAppScript with withoutUndo: true; that asks the founder with a card first, and runs only once they approved.`
-      : wentOn
-        ? wentOn
       : !ok
         ? "Nothing was changed: the whole script was rolled back. Fix it (appLogs shows its console output) and run it on preview again."
         : env === "preview"

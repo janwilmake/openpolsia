@@ -412,7 +412,7 @@ function __pruneBackups(sql, b) {
 ${/** A full copy. objs, seq: the schema and counters before the script; from:
  *  a SELECT of a table's rows before it (null: as they are); why: the
  *  reason the rows aren't recorded one by one. */ ""}
-function __backup(sql, b, { objs, seq, why, from }) {
+function __backup(sql, b, { objs, seq, size, why, from }) {
   const no = (text) => new Error("NO_BACKUP: " + (why ? why + ", so its undo needs a full copy of the data: " : "") + text);
   if (objs.some((o) => /^\\s*CREATE\\s+VIRTUAL\\s+TABLE/i.test(o.sql))) throw no("this database has a virtual table (full-text search), which a restore point can't hold.");
   let bytes = 0;
@@ -428,8 +428,6 @@ function __backup(sql, b, { objs, seq, why, from }) {
     bytes += __dataBytes(sql, o.name, o.cols, from && from(o));
   }
   if (bytes > b.maxBytes) throw no("the data is about " + __mb(bytes) + "; restore points are made up to " + __mb(b.maxBytes) + ".");
-  let size = 0;
-  try { size = sql.databaseSize; } catch (e) {}
   if (b.dbLimit && size + bytes > b.dbLimit) throw no("the database is " + __mb(size) + "; a restore point of " + __mb(bytes) + " would take it past its limit of " + __mb(b.dbLimit) + ".");
   let i = 0;
   for (const o of objs) {
@@ -448,11 +446,12 @@ function __backup(sql, b, { objs, seq, why, from }) {
   return { id: b.id, tables: i, bytes };
 }
 const __TOUCHED = "The script changed or removed restore points (_openpolsia_* tables). Leave them alone; nothing was changed.";
-${/** The restore points as they are now: each copy and its row count. */ ""}
+${/** The restore points as they are now: their list, each copy and its row count. */ ""}
 function __backupState(sql) {
   if (!__exists(sql, "${BACKUP_LIST_TABLE}")) return [];
   const out = [];
-  for (const row of sql.exec("SELECT id, objects FROM ${BACKUP_LIST_TABLE} ORDER BY id").toArray()) {
+  for (const row of sql.exec("SELECT id, objects, seq FROM ${BACKUP_LIST_TABLE} ORDER BY id").toArray()) {
+    out.push(row.id + row.seq + row.objects);
     let objs = [];
     try { objs = JSON.parse(row.objects); } catch (e) {}
     for (const o of objs) if (o.copy) out.push(row.id + ":" + o.copy + ":" + (__exists(sql, o.copy) ? __count(sql, o.copy) : "gone"));
@@ -523,12 +522,16 @@ async function __scriptOp(ctx, env, op, request, raw) {
   let undo = null;
   const exec = (q, ...b) => (undo ? __undoExec(sql, undo, q, b) : sql.exec(q, ...b));
   ${/* A JS script can catch the error of an OR ROLLBACK, which undid its whole
-     transaction (our mark too), and go on outside of one */ ""}
-  const mark = "${BACKUP_TABLE_PREFIX}mark";
-  let marked = false, lost = false, wentOn = false;
+     transaction (our mark too). Nothing runs after that, outside of one */ ""}
+  const mark = "${BACKUP_TABLE_PREFIX}mark", rolledBack = "The script rolled its own work back (ROLLBACK).";
+  let risky = false, lost = false;
+  const unmark = () => { try { sql.exec("DROP TABLE IF EXISTS " + mark); } catch (e) {} };
   const scriptExec = (q, ...b) => {
-    if (lost) wentOn = true;
-    try { return exec(q, ...b); } catch (e) { lost = lost || (marked && !__exists(sql, mark)); throw e; }
+    if (lost) throw new Error(rolledBack);
+    risky = risky || /\\brollback\\b/i.test(String(q));
+    if (!risky) return exec(q, ...b);
+    sql.exec("CREATE TABLE IF NOT EXISTS " + mark + " (x)");
+    try { return exec(q, ...b); } catch (e) { lost = !__exists(sql, mark); throw e; } finally { unmark(); }
   };
   ${/* Rows changed by the script itself, not by its undo */ ""}
   const changed = (before, after) => after - before - (undo ? __undoOwn(sql, undo) : 0);
@@ -568,15 +571,15 @@ async function __scriptOp(ctx, env, op, request, raw) {
       if (typeof ctx.storage.transaction !== "function") throw new Error("Transactions aren't available for this database.");
       await ctx.storage.transaction(async () => {
         const points = start();
-        try { sql.exec("CREATE TABLE IF NOT EXISTS " + mark + " (x)"); marked = true; } catch (e) {}
+        risky = __userObjects(sql).some((o) => /\\brollback\\b/i.test(o.sql));
         const before = __changes(sql);
         const db = new Proxy(sql, { get(t, p) { return p === "exec" ? scriptExec : Reflect.get(t, p, t); } });
         let value;
         try { value = await fn(db, env); } finally {
           ${/* (The object can't answer after this: its reason to stop says it) */ ""}
-          if (wentOn && raw && raw.abort) raw.abort("WENT_ON: the script rolled its own work back and went on.");
+          if (lost && raw && raw.abort) raw.abort(rolledBack);
         }
-        try { sql.exec("DROP TABLE " + mark); } catch (e) {}
+        if (risky) unmark();
         const after = __changes(sql);
         out.rowsChanged = before === null || after === null ? 0 : changed(before, after);
         end(points);
@@ -603,7 +606,6 @@ async function __scriptOp(ctx, env, op, request, raw) {
     out.error = text.slice(0, 3000);
     try { __push("error", "Script failed (rolled back): " + text.slice(0, 1500)); } catch (x) {}
   }
-  try { __undoEnd(sql, undo); } catch (e) {}
   return json(out);
 }
 `;
