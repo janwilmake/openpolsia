@@ -761,13 +761,17 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       try {
         const m = p.title.match(/^apps\/([^/]+)\/(.+)$/);
         if (p.title.startsWith("apps/") && !m) throw new FilesError(400, "a file directly in apps/ can't be stored: put it in an app's folder");
+        // (an app that isn't there yet gets its files before its first deploy)
+        const trashedApp = () => !!m && !!d.apps?.appTrashed(m[1]);
+        if (trashedApp()) throw new FilesError(409, `the app ${m![1]} is in the trash: restore the app first`);
         const files = new ScopedFiles({
           bucket,
           db: d.db,
           companyId: d.companyId,
           tier,
           scope: m ? { kind: "app", app: m[1], env: "preview" } : { kind: "company" },
-          onSize: (delta) => d.apps?.noteFilesDelta(delta)
+          onSize: (delta) => d.apps?.noteFilesDelta(delta),
+          appGone: trashedApp
         });
         const path = m ? m[2] : p.title;
         const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app (copyFile to apps/${m[1]}/production/${m[2]} puts it there)` : `company files (${p.why}): listFiles, fileLink`;

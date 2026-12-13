@@ -428,12 +428,16 @@ export async function keepAccountMasks(sql: any, authSecret: string, companyId: 
 
 /** An app is gone for good (purged, or moved to another company): its own
  *  secrets go, kept masked (company_secret_retired) for RETIRED_MASK_DAYS,
- *  so a later app of that name never gets them. */
-export function forgetAppSecrets(sql: any, app: string, before = "9"): void {
+ *  so a later app of that name never gets them. Only those changed until
+ *  `before`, or made exactly at `madeAt` (a move's, app-move.ts): the
+ *  others aren't this app's. */
+export function forgetAppSecrets(sql: any, app: string, o: { before?: string; madeAt?: string } = {}): void {
   const now = new Date().toISOString();
-  for (const r of rowsOf(sql, "SELECT name FROM app_secret WHERE app = ? AND updated_at <= ?", app, before)) retire(sql, String(r.name), now, app);
+  const which = `app = ? AND updated_at <= ?${o.madeAt ? " AND created_at = ?" : ""}`;
+  const args = [app, o.before ?? "9", ...(o.madeAt ? [o.madeAt] : [])];
+  for (const r of rowsOf(sql, `SELECT name FROM app_secret WHERE ${which}`, ...args)) retire(sql, String(r.name), now, app);
   try {
-    sql.exec("DELETE FROM app_secret WHERE app = ? AND updated_at <= ?", app, before);
+    sql.exec(`DELETE FROM app_secret WHERE ${which}`, ...args);
   } catch {}
 }
 

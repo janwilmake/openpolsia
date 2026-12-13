@@ -78,7 +78,7 @@ export function companyTrash(o: { sql: any; env?: Env; companyId: string; apps?:
   return new CompanyTrash(sql, {
     document: DOCUMENT_TRASH(sql),
     ...(o.apps ? { app: o.apps.trashHandler(o.slug) } : {}),
-    ...(o.env ? { file: fileTrashHandler(o.env, o.companyId, (name) => !!o.apps?.hasApp(name) || !!inTrash(sql, "app", name)) } : {}),
+    ...(o.env ? { file: fileTrashHandler(o.env, o.companyId, (name) => !!o.apps?.hasApp(name) || (!!inTrash(sql, "app", name) && "trashed")) } : {}),
     repo: repoTrashHandler(o.repo),
     command: commandTrashHandler({ sql, db: (o.repo.db ?? o.env?.DB) as D1Database, env: o.env, companyId: o.companyId, apps: o.apps, paidSubscriber: o.repo.paidSubscriber, transact: o.transact })
   });
