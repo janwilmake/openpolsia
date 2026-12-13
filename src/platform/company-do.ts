@@ -1372,7 +1372,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "reply_to", "TEXT"],
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
       ["email", "origin", "TEXT"],
-      // An answer to earlier outreach email: reply | said_no (outreach.ts)
+      // An answer to mail with the link to stop or earlier outreach email: reply | said_no (outreach.ts)
       ["email", "outreach", "TEXT"],
       // What the receiving server said about an inbound email (SPF, DKIM, DMARC)
       ["email", "auth", "TEXT"],
@@ -1875,7 +1875,7 @@ export class CompanyDO extends DurableObject<Env> {
         try {
           // A person who wrote, as the receiving server proved: known (outreach.ts)
           if (typeof body.contact === "string" && body.contact) recordContact(sql, body.contact, "mail", now);
-          // A reply to earlier outreach email: tagged; a plain "no"
+          // A reply to mail with the link to stop, or to earlier outreach: tagged; a plain "no"
           // blocks that address for the company and the founder
           const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply });
           if (r.block) await this.blockForFounder(r.block.address, r.block.reason);

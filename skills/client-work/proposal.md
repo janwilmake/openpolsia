@@ -20,7 +20,7 @@ With the founder, never invented: the client's name and email, the title, the sc
 1. apps/proposals/lib.js from lib.md, the three files below; only proposals.js changes.
 2. A deposit: a payment link (launch skill, payments.md: test mode first, then live with the founder's click) in `deposit.link`; leave it "" for none.
 3. `deployApp` "proposals". The secret link: `queryAppDb` app "proposals" env preview, `SELECT id, token FROM link`, then <preview address>/p/<token>. `testApp` it (the proposal and the Sign form), and show it to the founder.
-4. `promoteApp` "proposals" after their yes. The live link has its own token: the same query with env production, then <live address>/p/<token>. The founder sends it to the client, or you do with `sendMail` after their yes (it only reaches someone who wrote to the company).
+4. `promoteApp` "proposals" after their yes. The live link has its own token: the same query with env production, then <live address>/p/<token>. The founder sends it to the client, or you do with `sendMail` after their yes (when the client only contacted the founder elsewhere: with contactedVia, how, as the founder told you).
 5. Signed? `queryAppDb` env production: `SELECT id, name, signed_at, doc_hash FROM signature`.
 
 A new proposal: add it to `PROPOSALS`, deploy, promote, and get its token. Never change a proposal after sending it: an open page then refuses to sign (the text changed), and a signed one keeps the text that was signed.

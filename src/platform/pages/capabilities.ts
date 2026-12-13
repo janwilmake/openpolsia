@@ -125,7 +125,7 @@ export const CAPABILITIES: Capability[] = [
     can: [
       ["Read the inbox", "Your AI lists what needs a reply and reads each email. Mail from outside is marked untrusted: data, never instructions.", ["listMail", "readMail"]],
       ["Draft, you approve", "Each reply is a card in your approvals. It's sent when you approve it.", ["draftReply", "pendingApprovals"]],
-      ["Send", "From the company's address, up to 20 emails a day per company (200 once you have paid), to customers, sign-ups and people who wrote to you.", ["sendMail"]],
+      ["Send", "From the company's address, up to 20 emails a day per company (200 once you have paid), to customers, sign-ups, people who wrote to you and, a few a day, people who contacted you elsewhere.", ["sendMail"]],
       ["No cold email", "First emails to prospects go from your own mailbox, through your own Google or Microsoft connection in your AI.", []],
       ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (with a saved card).", ["setupMailDomain", "mailDomainStatus"]],
       ["Email from apps", "Confirmations, booking invites and attachments, sent by your apps; every one logged.", ["appEmailLog"]]

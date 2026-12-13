@@ -47,7 +47,7 @@ import { sendPlatformMail } from "../../platform/platform-mail";
 import { GATE_GRACE_DAYS } from "../../platform/pricing";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { recordDomain, recordRefused, recordSent } from "./mail-record";
-import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } from "./outreach";
+import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate, rememberOptOutMail } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
@@ -520,6 +520,7 @@ export async function sendCompanyEmail(
       to,
       new Date().toISOString()
     );
+    if (gate.optOut) rememberOptOutMail(sql, to, emailId);
     if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db, from.companyId);
   };
 

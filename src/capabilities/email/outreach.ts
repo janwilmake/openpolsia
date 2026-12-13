@@ -51,12 +51,12 @@
 //   unsubscribed.
 // - Anyone else: refused.
 //
-// What earlier outreach email (until December 2026) leaves: its answers are
-// still tagged (email.outreach "reply") and a plain "no" to it still blocks
-// (outreach_sent, kept keepDays), its opt-out links still work, and its late
-// bounces and complaints still block the address and count for the breaker.
-// The AI marks any other "no" with markNoReply saidNo (a prompt rule in
-// answer-email).
+// Answers to mail with the link to stop (a sign-up, contacted elsewhere), and
+// to outreach email from before December 2026, are tagged (email.outreach
+// "reply") and a plain "no" blocks (outreach_sent, kept keepDays). That
+// older email's opt-out links still work, and its late bounces and complaints
+// still block the address and count for the breaker. The AI marks any other
+// "no" with markNoReply saidNo (a prompt rule in answer-email).
 
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
@@ -69,8 +69,9 @@ import { breakerTripped, countMailStat, pruneMailStat } from "./app-mail";
 /** Why a first email or a follow-up to a stranger doesn't go out */
 export const COLD_MAIL_REFUSAL =
   "Not sent: email to someone who never wrote to the company, signed up or bought goes from your own mailbox, through your own Google or Microsoft connection in your AI.";
-/** ... and what to do when they contacted the founder elsewhere */
-const COLD_REFUSAL = `${COLD_MAIL_REFUSAL} If this person contacted the founder elsewhere (WhatsApp, a call, an app), use sendMail with contactedVia to say how; if you don't know, ask the founder.`;
+/** ... and what the AI does when they contacted the founder elsewhere
+ *  (sendMail's answer only) */
+export const CONTACTED_VIA_HINT = "If this person contacted the founder elsewhere (WhatsApp, a call, an app), use sendMail with contactedVia to say how; if you don't know, ask the founder.";
 
 /** Mail to people who seem to have written or signed up, without proof */
 export const UNPROVEN_LIMITS = {
@@ -93,7 +94,7 @@ export const ELSEWHERE_LIMITS = {
 } as const;
 
 export const OUTREACH_LIMITS = {
-  /** Earlier outreach emails are remembered this long (their answers are tagged) */
+  /** Mail whose answer is read for a "no" (outreach_sent) is remembered this long */
   keepDays: 400,
   /** A hard bounce stays on the platform list this long (complaints stay) */
   platformBounceDays: 365
@@ -141,8 +142,8 @@ export const OUTREACH_SQL = [
   `CREATE INDEX IF NOT EXISTS mail_contact_by_ref ON mail_contact (ref)`,
   // An answer to earlier outreach email that didn't reach the inbox
   // (forwarded or dropped by a routing rule, inbound-mail.ts): when, and
-  // whether a person wrote it, so only their first reply is read for a
-  // plain "no" (outreachHeard). Its text isn't kept
+  // whether a person wrote it (and more than a plain "no"), so only their
+  // first reply is read for a "no" (outreachHeard). Its text isn't kept
   `CREATE TABLE IF NOT EXISTS outreach_heard (
     address TEXT NOT NULL,
     at TEXT NOT NULL,
@@ -260,13 +261,14 @@ function mailDomains(key: string): string[] {
 }
 
 /** Inbound mail a person wrote from this address key (authenticated or not;
- *  never automated mail such as auto-replies), newest first: its id and
- *  time. By key, so a dot or +tag variant counts. "A person wrote" is
- *  email.person, set when it arrived (needs_reply changes once answered). */
+ *  never automated mail such as auto-replies, nor a plain "no"), newest
+ *  first: its id and time. By key, so a dot or +tag variant counts. "A
+ *  person wrote" is email.person, set when it arrived (needs_reply changes
+ *  once answered). */
 function inboundFrom(sql: any, key: string): { id: string; at: string }[] {
   const out: { id: string; at: string }[] = [];
   for (const d of mailDomains(key)) {
-    for (const r of maybe(sql, "SELECT id, from_addr, created_at FROM email WHERE COALESCE(origin, '') != 'sent' AND person = 1 AND instr(lower(from_addr), ?) > 0 ORDER BY created_at DESC LIMIT 200", `@${d}`)) {
+    for (const r of maybe(sql, "SELECT id, from_addr, created_at FROM email WHERE COALESCE(origin, '') != 'sent' AND person = 1 AND COALESCE(outreach, '') != 'said_no' AND instr(lower(from_addr), ?) > 0 ORDER BY created_at DESC LIMIT 200", `@${d}`)) {
       if (addressKey(singleAddress(String(r.from_addr || "")) || "") === key) out.push({ id: String(r.id), at: String(r.created_at || "") });
     }
   }
@@ -517,7 +519,7 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
   const unproven = known ? null : unprovenBecause(sql, key, how.replyTo, left) || (how.callGuest ? "guest" : !left && how.contactedVia?.trim() ? "elsewhere" : null);
   if (!known && !unproven) {
     if (left) return { error: `Not sent: ${to} unsubscribed from this company's email. Once they write to the company, it can answer.` };
-    return { error: COLD_REFUSAL };
+    return { error: COLD_MAIL_REFUSAL };
   }
 
   // Known only from a payment, or not proven: the platform's list counts
@@ -675,10 +677,17 @@ export function saysNo(subject: string, body: string): boolean {
   return NO_REPLIES.includes(norm(first));
 }
 
+/** An email with the link to stop went out (mail.ts): its answer is read for
+ *  a plain "no" (outreachInbound, outreachHeard). */
+export function rememberOptOutMail(sql: any, to: string, emailId: string) {
+  ensureOutreach(sql);
+  sql.exec("INSERT INTO outreach_sent (address, at, email_id) VALUES (?, ?, ?)", addressKey(to), Date.now(), emailId);
+}
+
 /** An inbound email just stored (company DO, POST /emails): when it comes
- *  from an address the company sent outreach to, it is tagged "reply"; the
- *  first reply after a first contact that is a plain no (needs_reply: a
- *  person wrote it) blocks the address and is tagged "said_no". It stays in
+ *  from an address the company sent such mail (or earlier outreach) to, it
+ *  is tagged "reply"; the first reply after it that is a plain no
+ *  (needs_reply: a person wrote it) blocks the address and is tagged "said_no". It stays in
  *  the waiting list either way (a lead is never hidden). Returns the tag (or
  *  null) and the block for the founder. */
 export function outreachInbound(
@@ -691,7 +700,8 @@ export function outreachInbound(
   const key = addressKey(from);
   const sent = [...sql.exec("SELECT MAX(at) AS at FROM outreach_sent WHERE address = ? AND status != 'sending'", key)][0] as { at: number | null } | undefined;
   if (!sent?.at) return { tag: null };
-  // Only their first reply since that first contact is read for a "no"
+  // Only their first reply since that email is read for a "no" (a "no"
+  // sent again after a "no" is one too)
   const since = new Date(sent.at).toISOString();
   const earlier = inboundFrom(sql, key).some((m) => m.id !== email.id && m.at >= since);
   const no = email.needs_reply && !earlier && saysNo(email.subject, email.body);
@@ -722,8 +732,8 @@ export function outreachHeard(
   const since = new Date(sent.at).toISOString();
   const earlier =
     inboundFrom(sql, key).some((m) => m.at >= since) || [...sql.exec("SELECT 1 AS ok FROM outreach_heard WHERE address = ? AND person = 1 AND at >= ? LIMIT 1", key, since)].length > 0;
-  sql.exec("INSERT INTO outreach_heard (address, at, person) VALUES (?, ?, ?)", key, now, mail.person ? 1 : 0);
   const no = mail.person && !earlier && saysNo(mail.subject, mail.body);
+  sql.exec("INSERT INTO outreach_heard (address, at, person) VALUES (?, ?, ?)", key, now, mail.person && !no ? 1 : 0);
   if (!no) return { heard: true };
   outreachSuppress(sql, from, "no");
   return { heard: true, block: { address: from, reason: "no" } };
