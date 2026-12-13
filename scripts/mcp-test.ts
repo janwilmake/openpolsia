@@ -5115,6 +5115,33 @@ await test("domainSteps and removeDomain: c1's addresses with the steps, DNS, \"
   main.prepare(`DELETE FROM domain_wildcard`).run();
 });
 
+await test("domainSteps and removeDomain on a domain bought here: the bare domain is the address, www (wwwAddress) goes to it; removing www leaves the address", async () => {
+  const at = new Date().toISOString();
+  // The columns of a purchase that count here (the tables of selling domains are domain-sales-test.ts's)
+  main.exec(`CREATE TABLE domain_registration (domain TEXT, company_id TEXT, state TEXT, sandbox INTEGER, imported_at TEXT, connected_at TEXT, registered_at TEXT, zone_id TEXT)`);
+  main.prepare(`INSERT INTO domain_registration (domain, company_id, state, sandbox, connected_at) VALUES ('bare-shop.com', 'c1', 'registered', 0, ?)`).run(at);
+  main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, created_at, updated_at, is_primary) VALUES ('bare-shop.com', 'c1', 'tok', 'site', 'production', 'bare-shop.com', 'cloudflare', ?1, ?1, 1)`).run(at);
+  main.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, created_at, updated_at) VALUES ('www.bare-shop.com', 'bare-shop.com', 'c1', ?1, ?1)`).run(at);
+  const address = async (domain: string) => (await s7("domainSteps", { domain })).json.addresses;
+  await withNet(async () => {
+    await withPlan("active", 1, async () => {
+      const [a, ...more] = await address("www.bare-shop.com");
+      assert.equal(more.length, 0);
+      assert.equal(a.hostname, "bare-shop.com");
+      assert.equal(a.bareDomain, undefined);
+      assert.deepEqual([a.wwwAddress.hostname, a.wwwAddress.added, a.wwwAddress.live], ["www.bare-shop.com", true, false]);
+      assert.match(a.wwwAddress.note, /We set up www\.bare-shop\.com/);
+      const rm = await s7("removeDomain", { hostname: "www.bare-shop.com" });
+      assert.deepEqual([rm.json.what, rm.json.stillUsed], ["www address", "bare-shop.com"]);
+      const [b] = await address("bare-shop.com");
+      assert.equal(b.hostname, "bare-shop.com");
+      assert.deepEqual(b.wwwAddress, { hostname: "www.bare-shop.com", added: false, live: false });
+    });
+  });
+  main.prepare(`DELETE FROM custom_domain`).run();
+  main.exec(`DROP TABLE domain_registration`);
+});
+
 await test("email on the company's domain: set up (records), change the address, status, remove; another company's domain refused and never shown", async () => {
   const at = new Date().toISOString();
   main.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, status, receiving, created_at, resend_domain_id) VALUES ('c2', 'other-co.com', 'hi', 'verified', 1, ?, 'rd_c2')`).run(at);

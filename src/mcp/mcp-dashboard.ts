@@ -34,7 +34,7 @@ import { z } from "zod/v4";
 import { companyPassesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
 import { addRecordCall, ownDns } from "../capabilities/domains/domain-own-dns";
-import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, liveHere, previewHere, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
+import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, liveHere, otherAddress, previewHere, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { moveText } from "../capabilities/domains/domain-move";
 import { releaseDomain } from "../capabilities/domains/domains";
@@ -135,7 +135,7 @@ function addressView(s: DomainStatus, links: { cloudflare?: string; share?: stri
     status: s.live ? "live" : s.stageLabel,
     provider: s.provider.name,
     problem: s.problem || undefined,
-    bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, note: s.bare.note || undefined } : undefined,
+    ...otherAddress(s, { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, note: s.bare.note || undefined }),
     // Still serving a site elsewhere: move without downtime (records first, then the switch)
     steps: s.live ? undefined : s.move ? moveText(s.hostname, s.move, s.guide.labels, s.guide.proxy) : guideText(s.guide),
     dns: s.live || s.move || !s.diagnosis ? undefined : diagnosisText(s.diagnosis),
@@ -153,7 +153,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   const origin = ctx.mcp?.origin || "https://openpolsia.com";
   const cf = cloudflareConnectAvailable(env) && eligible;
   // Its addresses: the hostname itself, every address in the zone, or the
-  // www address of a bare domain
+  // address that www or the bare domain redirects to
   const { results } = await ctx.db
     .prepare(`SELECT * FROM custom_domain WHERE company_id = ?1 AND (hostname = ?2 OR zone = ?2 OR hostname IN (SELECT primary_hostname FROM domain_alias WHERE hostname = ?2 AND company_id = ?1)) ORDER BY created_at`)
     .bind(ctx.companyId, host)
@@ -186,7 +186,13 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
         dns: undefined,
         problem: undefined,
         status: s.live ? v.status : boughtSettling(s.hostname, bought.at, !!row.active_at),
-        bareDomain: v.bareDomain && { ...v.bareDomain, note: v.bareDomain.live ? undefined : boughtSettling(v.bareDomain.hostname || s.hostname, bought.at) }
+        // (Not used: nothing is being set up)
+        ...otherAddress(s, {
+          hostname: s.bare.hostname,
+          added: s.bare.added,
+          live: s.bare.live,
+          note: s.bare.live ? undefined : !s.bare.added ? s.bare.note || undefined : boughtSettling(s.bare.hostname || s.hostname, bought.at)
+        })
       });
       continue;
     }
@@ -333,7 +339,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     domainSteps: tool({
       description:
-        "The domain page for one of the company's own domains, as text: each address on it (app, live or not, what is wrong), the records to add at the domain's provider (steps), what DNS shows now, the bare domain, \"*\" and email on it, and a Connect with Cloudflare link when the domain is at Cloudflare. Use it after setupDomain and whenever the founder asks how to connect a domain or why it isn't live.",
+        "The domain page for one of the company's own domains, as text: each address on it (app, live or not, what is wrong), the records to add at the domain's provider (steps), what DNS shows now, the other one of www and the bare domain (bareDomain or wwwAddress: it redirects to the address), \"*\" and email on it, and a Connect with Cloudflare link when the domain is at Cloudflare. Use it after setupDomain and whenever the founder asks how to connect a domain or why it isn't live.",
       inputSchema: z.object({
         domain: z.string().optional().describe("e.g. example.com or www.example.com; leave out when the company has one domain"),
         share: z.boolean().default(false).describe("Also a link with only the steps, for whoever manages the domain")
@@ -351,7 +357,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupDomain: tool({
       description:
-        "Connect the company's own domain to an app, as the founder's domain page does (Company plan, active company): www.example.com, the bare example.com, preview.example.com (the app's preview), \"*\" (assignDomain then puts apps on subdomains by itself) and email (website only: hello@example.com). Each part on its own; a subdomain typed (shop.example.com) is that address. env: \"preview\" puts the app's preview on exactly the subdomain typed (test.example.com) and sets up nothing else: no www, bare domain or email; whoever has that address sees the preview. An app can have several addresses, as a Cloudflare Worker has several custom domains: a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect: e.g. api.example.com for webhooks next to example.com); the first is its main address (links, emails; the others name it as canonical), primary: true makes this one main; removeDomain removes one. www.example.com and example.com on one app: a page load on the one that isn't main goes on to the main one (301), anything else is served there; never a separate www app. A domain that should only send visitors to another site: an app whose openpolsia.json is {\"redirect\": \"https://example.com\"}, with the domain connected to it. Answers with the steps (domainSteps): the founder adds the records at the provider. When the domain's DNS is here (bought here, or firmkitDns active) nobody goes to a provider: we make the record of a preview (env preview) ourselves, and the records of the others go in with the domains tool.",
+        "Connect the company's own domain to an app, as the founder's domain page does (Company plan, active company): www.example.com, the bare example.com, preview.example.com (the app's preview), \"*\" (assignDomain then puts apps on subdomains by itself) and email (website only: hello@example.com). Each part on its own; a subdomain typed (shop.example.com) is that address. env: \"preview\" puts the app's preview on exactly the subdomain typed (test.example.com) and sets up nothing else: no www, bare domain or email; whoever has that address sees the preview. An app can have several addresses, as a Cloudflare Worker has several custom domains: a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect: e.g. api.example.com for webhooks next to example.com); the first is its main address (links, emails; the others name it as canonical), primary: true makes this one main; removeDomain removes one. www.example.com and example.com on one app: a page load on the one that isn't main goes on to the main one (301), anything else is served there; never a separate www app. A domain bought here is set up on example.com, with www.example.com redirecting to it; a domain from elsewhere on www.example.com, with example.com redirecting. To choose www for a bought one, on the founder's word: domain www.example.com (already redirecting? removeDomain www.example.com first), primary: true. A domain that should only send visitors to another site: an app whose openpolsia.json is {\"redirect\": \"https://example.com\"}, with the domain connected to it. Answers with the steps (domainSteps): the founder adds the records at the provider. When the domain's DNS is here (bought here, or firmkitDns active) nobody goes to a provider: we make the record of a preview (env preview) ourselves, and the records of the others go in with the domains tool.",
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name ("site" is the website)'),
         domain: z.string().describe("e.g. example.com, or shop.example.com for an app"),
@@ -360,7 +366,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
           .default("production")
           .describe("production (the live version, default), or preview: the app's preview on exactly the subdomain in domain, e.g. test.example.com (not example.com or www); www, bare, preview, wildcard and email don't count then"),
         www: z.boolean().default(true),
-        bare: z.boolean().default(true).describe("example.com itself (redirects to www when www is ticked)"),
+        bare: z.boolean().default(true).describe("example.com itself. With www: one redirects to the other (example.com to www; www to example.com for a domain bought here)"),
         preview: z.boolean().default(false).describe("Also the preview, on a name we pick: preview.example.com (preview-shop.example.com next to shop.example.com). For a name of your own: env preview"),
         wildcard: z.boolean().default(false).describe('"*": apps on subdomains without a step for the founder'),
         email: z.boolean().default(false).describe("Email on the domain (website only); setupMailDomain does the same with a chosen address"),
@@ -397,7 +403,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     removeDomain: tool({
       description:
-        "Remove an address the company's own domain gives an app, as the domain page's Remove does: an address (www.example.com: the app keeps its other addresses, the oldest becoming main when this was the main one; with none left it goes back to its openpolsia.app address), only the bare domain (example.com of a www address), or \"*\" (*.example.com: apps already on subdomains keep them; it also stops the catch-all, assignDomain's *.example.com). Right away, no trash: setupDomain connects it again.",
+        "Remove an address the company's own domain gives an app, as the domain page's Remove does: an address (www.example.com: the app keeps its other addresses, the oldest becoming main when this was the main one; with none left it goes back to its openpolsia.app address), only the one that redirects (example.com of a www address, or www.example.com of a bare one), or \"*\" (*.example.com: apps already on subdomains keep them; it also stops the catch-all, assignDomain's *.example.com). Right away, no trash: setupDomain connects it again.",
       inputSchema: z.object({ hostname: z.string().describe("www.example.com, example.com, or *.example.com") }),
       execute: async ({ hostname }) => {
         if (!ctx.env) return noEnv;
@@ -442,7 +448,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
           const a = await getAlias(ctx.db, alias.primary_hostname);
           const r = a ? await releaseAlias(ctx.env, a, false) : { ok: true as const };
           if (!r.ok) return { error: "Couldn't remove the domain: " + r.error };
-          return done({ removed: h, what: "bare domain", stillUsed: alias.primary_hostname });
+          return done({ removed: h, what: h.startsWith("www.") ? "www address" : "bare domain", stillUsed: alias.primary_hostname });
         }
         return { error: `${h} isn't one of this company's domains (domainSteps shows them).` };
       }

@@ -1,6 +1,6 @@
 // The own-domain panels of the domain page (/dashboard/:id/domain?app=, see
-// domain-page.ts): "Your address" (production: www, with the bare domain
-// together) and "Preview address (optional)" (e.g. preview.example.com, the
+// domain-page.ts): "Your address" (production: www with the bare domain,
+// or for a domain bought here the bare domain with www) and "Preview address (optional)" (e.g. preview.example.com, the
 // latest preview version). The dashboard's app card only shows one line per
 // domain (apps-card.ts) and links here.
 //
@@ -9,7 +9,8 @@
 // the page with one function (renderDomainPanel). Panels are keyed by
 // (company, app, env).
 //
-// What a panel does: connect (www by default, the bare domain with it), the
+// What a panel does: connect (www by default, the bare domain with it; the
+// other way round for a domain bought here: domain-setup.ts bareIsMain), the
 // short steps for the founder's DNS provider with the records in one table
 // (copy buttons), "Connect with Cloudflare" when the domain is there, live
 // checks every 30 s (60 s after 10 minutes) while it isn't live, one line
@@ -367,20 +368,21 @@ export const DOMAIN_PANEL_SCRIPT = `
     if (w) w.style.display = t.sub ? 'none' : '';
   }
 
-  /** The bare domain (example.com without www): one line, never a step of its own */
+  /** The other one of www and the bare domain: one line, never a step of its own */
   function bareLine(p, d, stepsShown) {
     var b = d.bare, a = d.guide && d.guide.apex;
     if (!b || !b.possible || !b.hostname) return '';
+    var name = e(b.hostname) + (isWww(b.hostname) ? '' : ' (without www)');
     if (b.added) {
       var ac = d.diagnosis && d.diagnosis.apex;
       var state = b.live ? '<span class="dp-ok">sends visitors to ' + e(d.hostname) + ' ✓</span>'
         : ac && ac.check && ac.check.ok ? 'record found, securing the connection…' : 'waiting for its record';
-      return '<div class="dp-line">' + e(b.hostname) + ' (without www): ' + state + ' <button type="button" class="dp-link" data-dp="bare-remove">Stop using it</button></div>'
+      return '<div class="dp-line">' + name + ': ' + state + ' <button type="button" class="dp-link" data-dp="bare-remove">Stop using it</button></div>'
         + (!b.live && ac && ac.check && !ac.check.ok && ac.check.line ? '<div class="dp-problem">' + e(ac.check.line) + '</div>' : '');
     }
     if (b.note) return '<div class="dp-line dp-muted">' + e(b.note) + '</div>';
     if (a && a.records && a.records.length) {
-      return '<div class="dp-line dp-muted">' + e(b.hostname) + ' (without www) is not used. <button type="button" class="dp-link" data-dp="bare-add"' + (p.busy ? ' disabled' : '') + '>Use it too</button></div>';
+      return '<div class="dp-line dp-muted">' + name + ' is not used. <button type="button" class="dp-link" data-dp="bare-add"' + (p.busy ? ' disabled' : '') + '>Use it too</button></div>';
     }
     // Forwarding, or nothing the provider can do: in the steps while they show, else one line
     return a && a.text && !stepsShown ? '<div class="dp-line dp-muted">' + e(a.text) + '</div>' : '';
@@ -440,6 +442,8 @@ export const DOMAIN_PANEL_SCRIPT = `
     html += '<button type="button" class="dp-link" data-dp="remove">Remove</button></div>';
     return html + msg(p);
   }
+
+  function isWww(h) { return String(h || '').indexOf('www.') === 0; }
 
   function msg(p) { return p.msg ? '<div class="dp-err">' + e(p.msg) + '</div>' : ''; }
 
@@ -582,7 +586,8 @@ export const DOMAIN_PANEL_SCRIPT = `
     }
     if (what === 'bare-add') return run('POST', api(p) + '/bare', null, function(data) { setStatus(p, data); });
     if (what === 'bare-remove') {
-      if (!confirm('Stop using ' + (p.status && p.status.bare.hostname) + '? Visitors who type it without www won\\'t arrive anymore.')) return;
+      var other = p.status && p.status.bare.hostname;
+      if (!confirm('Stop using ' + other + '? Visitors who type it with' + (isWww(other) ? '' : 'out') + ' www won\\'t arrive anymore.')) return;
       return run('DELETE', api(p) + '/bare', null, function(data) { setStatus(p, data); });
     }
     if (what === 'share') return run('POST', api(p) + '/share', null, function(data) { p.share = { url: data.url, text: data.text }; });

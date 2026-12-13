@@ -9,7 +9,9 @@
 // tool, and the migration on rows from before it. x and www.x on one app:
 // a page load on the one that isn't main goes on to the main one (301),
 // any other method is served; setupDomain adds www.x next to x and x next
-// to www.x; a bare domain sent on to www (domain_alias) stays as it was.
+// to www.x; a bare domain sent on to www (domain_alias) stays as it was. A
+// domain bought here: x is the address and www.x is sent on to it, unless
+// www was asked for or connected before.
 // Nothing live: Cloudflare's API is faked (any other request fails the
 // test); Node's SQLite stands in for D1, with every migration applied;
 // worker apps run in the fake loader (scripts/app-fakes.ts).
@@ -22,7 +24,9 @@ import { DatabaseSync } from "node:sqlite";
 import "../src/late-part";
 import worker from "../src/worker";
 import { connectDomain, getTargetDomain, getTargetDomains, releaseDomain, removeAppDomain } from "../src/capabilities/domains/domains";
-import { connectAppDomain, setupDomain } from "../src/capabilities/domains/domain-setup";
+import { addAlias, checkDomainForAi, checkPendingDomains, connectAppDomain, domainStatus, getAlias, releaseAlias, setupDomain, storedDomainStatuses } from "../src/capabilities/domains/domain-setup";
+import { getRow } from "../src/capabilities/domains/host-routes";
+import { buildGuide, guideText } from "../src/capabilities/domains/domain-guide";
 import { activeOwnDomains, ownDomainHosts } from "../src/capabilities/hosting/app-address";
 import { runMoveTool } from "../src/mcp/mcp-move";
 import { appEdge } from "../src/capabilities/hosting/app-edge";
@@ -95,7 +99,7 @@ const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(.
 
 // ---------- Cloudflare for SaaS, faked: every hostname active at once ----------
 
-const cf = { hostnames: new Map<string, string>(), calls: [] as string[], n: 0 };
+const cf = { hostnames: new Map<string, string>(), calls: [] as string[], n: 0, /** Not served anymore */ blocked: new Set<string>() };
 const CF_ZONES = new Set(["twin-co.com", "wwwfirst-co.com", "alias-co.com"]);
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const req = new Request(input as any, init);
@@ -112,7 +116,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   cf.calls.push(`${req.method} ${path}`);
   const m = path.match(/^\/zones\/z_saas\/custom_hostnames(?:\/([^/]+))?$/);
   if (!m) return Response.json({ success: false, errors: [{ code: 7000, message: "No route" }] }, { status: 404 });
-  const view = (id: string) => ({ id, hostname: cf.hostnames.get(id), status: "active", ssl: { status: "active", method: "http" } });
+  const view = (id: string) => ({ id, hostname: cf.hostnames.get(id), status: cf.blocked.has(cf.hostnames.get(id)!) ? "blocked" : "active", ssl: { status: "active", method: "http" } });
   if (req.method === "POST") {
     const body = (await req.json()) as { hostname: string };
     const id = `ch_${++cf.n}`;
@@ -459,6 +463,233 @@ await test("setupDomain env preview: exactly the subdomain typed shows the previ
     "shop.twin-co.com c3 shop production",
     "www.twin-co.com c3 site production"
   ]);
+});
+
+/** Bought here, or moved in (imported_at), by c1 */
+function owned(db: DatabaseSync, domain: string, o: { imported?: boolean; state?: string; company?: string } = {}) {
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at, imported_at)
+     VALUES (?, ?, ?, 'u1', 'voice', 1, ?, 0, 1000, 1000, 1100, '{}', ?, ?, ?, ?)`
+  ).run("reg_" + domain, domain, o.company || "c1", o.state || "registered", now, now, now, o.imported ? now : null);
+}
+const setUp = (db: DatabaseSync) => ({
+  rows: q(db, `SELECT hostname, is_primary FROM custom_domain ORDER BY hostname`).map((r) => `${r.hostname}${r.is_primary ? " main" : ""}`),
+  aliases: q(db, `SELECT hostname, primary_hostname FROM domain_alias ORDER BY hostname`).map((r) => `${r.hostname} -> ${r.primary_hostname}`)
+});
+const TICKS = { www: true, bare: true };
+
+await test("a domain bought here: x is the address and www.x goes to it (302, every method, path and query kept; http is the zone's); a padlock for each; again, or after www.x was stopped, the same", async () => {
+  const { db, d1 } = freshDb();
+  const { c, env } = await liveVoice(d1);
+  try {
+    owned(db, "bought-co.com");
+    const r: any = await setupDomain(env, "c1", "voice", "bought-co.com", TICKS);
+    assert.deepEqual([r.ok, r.errors], [true, []], JSON.stringify(r));
+    const want = { rows: ["bought-co.com main"], aliases: ["www.bought-co.com -> bought-co.com"] };
+    assert.deepEqual(setUp(db), want);
+    // Its record reaches us (connectBought says so): www.x gets its own hostname at Cloudflare
+    assert.equal((await addAlias(env, (await getRow(d1, "bought-co.com"))!, { verified: true, pointed: true })).ok, true);
+    assert.deepEqual([...cf.hostnames.values()].filter((h) => h.endsWith("bought-co.com")).sort(), ["bought-co.com", "www.bought-co.com"]);
+    db.exec(`UPDATE custom_domain SET verified_at = created_at; UPDATE domain_alias SET verified_at = created_at, status = 'active', ssl_status = 'active', active_at = created_at`);
+    forgetHosts();
+    assert.equal((await hit("https://bought-co.com/p?q=1", {}, env)).status, 200);
+    for (const method of ["GET", "HEAD", "POST", "PUT"]) {
+      const to = await hit("https://www.bought-co.com/p/q?r=1&s=2", { method, body: method[0] === "P" ? "x" : undefined }, env);
+      assert.equal(to.status, 302, method);
+      assert.equal(to.headers.get("location"), "https://bought-co.com/p/q?r=1&s=2", method);
+      assert.equal(to.headers.get("cache-control"), "no-store");
+    }
+    assert.equal(((await setupDomain(env, "c1", "voice", "bought-co.com", TICKS)) as any).errors.length, 0);
+    assert.deepEqual(setUp(db), want, "again: nothing changes");
+    // www.x stopped: offered again, and back
+    const row = (await getRow(d1, "bought-co.com"))!;
+    await releaseAlias(env, (await getAlias(d1, "bought-co.com"))!, true);
+    const off = (await storedDomainStatuses(d1, "c1"))[0].bare;
+    assert.deepEqual([off.possible, off.hostname, off.added], [true, "www.bought-co.com", false]);
+    assert.equal((await addAlias(env, row)).ok, true);
+    assert.deepEqual(setUp(db), want);
+    // The 15-minute checks keep it
+    await checkPendingDomains(env);
+    assert.deepEqual(setUp(db), want);
+    // The address removed: www.x goes with it
+    assert.equal((await releaseDomain(env, (await getRow(d1, "bought-co.com"))!, false)).ok, true);
+    assert.deepEqual(setUp(db), { rows: [], aliases: [] });
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("domains bought and connected before: x sent on to www.x, and x and www.x both connected, answer as they did, also after the domain is set up again and after the 15-minute checks", async () => {
+  const { db, d1 } = freshDb();
+  const { c, env } = await liveVoice(d1);
+  try {
+    const old = new Date(Date.now() - 2 * 3600_000).toISOString();
+    for (const zone of ["alias-co.com", "twin-co.com"]) owned(db, zone);
+    for (const h of ["www.alias-co.com", "www.twin-co.com", "twin-co.com"]) assert.equal((await connect(env, "c1", h, { app: "voice", env: "production" })).ok, true);
+    cf.hostnames.set("ch_old", "alias-co.com");
+    db.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, cf_id, status, ssl_status, active_at, created_at, updated_at) VALUES ('alias-co.com', 'www.alias-co.com', 'c1', ?1, 'ch_old', 'active', 'active', ?1, ?1, ?1)`).run(old);
+    db.exec(`UPDATE custom_domain SET verified_at = created_at, active_at = created_at, zone = REPLACE(hostname, 'www.', '')`);
+    const before = setUp(db);
+    const main = (db.prepare(`SELECT hostname FROM custom_domain WHERE is_primary = 1`).get() as any).hostname;
+    assert.equal(main, "www.alias-co.com");
+    const answers = async () => {
+      forgetHosts();
+      const out: unknown[] = [];
+      for (const host of ["alias-co.com", "www.alias-co.com", "twin-co.com", "www.twin-co.com"])
+        for (const method of ["GET", "POST"]) {
+          const r = await hit(`https://${host}/p?q=1`, { method, body: method === "POST" ? "x" : undefined }, env);
+          out.push(`${method} ${host} ${r.status} ${r.headers.get("location") || ""}`.trim());
+        }
+      return out;
+    };
+    const want = [
+      "GET alias-co.com 302 https://www.alias-co.com/p?q=1",
+      "POST alias-co.com 302 https://www.alias-co.com/p?q=1",
+      "GET www.alias-co.com 200",
+      "POST www.alias-co.com 200",
+      "GET twin-co.com 200",
+      "POST twin-co.com 200",
+      "GET www.twin-co.com 200",
+      "POST www.twin-co.com 200"
+    ];
+    assert.deepEqual(await answers(), want);
+    await checkPendingDomains(env);
+    for (const zone of ["alias-co.com", "twin-co.com"]) await setupDomain(env, "c1", "voice", zone, TICKS);
+    assert.deepEqual(setUp(db), before);
+    assert.deepEqual(await answers(), want);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("the 15-minute checks with www.x sent on to a bare x: one that stopped being served is seen (no redirect anymore), one whose x is gone is dropped", async () => {
+  const { db, d1 } = freshDb();
+  const { c, env } = await liveVoice(d1);
+  try {
+    owned(db, "check-co.com");
+    await setupDomain(env, "c1", "voice", "check-co.com", TICKS);
+    await addAlias(env, (await getRow(d1, "check-co.com"))!, { verified: true, pointed: true });
+    const old = new Date(Date.now() - 2 * 3600_000).toISOString();
+    db.prepare(`UPDATE custom_domain SET verified_at = created_at, active_at = created_at`).run();
+    db.prepare(`UPDATE domain_alias SET verified_at = created_at, status = 'active', ssl_status = 'active', active_at = ?1, updated_at = ?1`).run(old);
+    assert.equal((await hit("https://www.check-co.com/", {}, env)).status, 302);
+    cf.blocked.add("www.check-co.com");
+    await checkPendingDomains(env);
+    assert.equal(q(db, `SELECT status FROM domain_alias`)[0].status, "blocked");
+    forgetHosts();
+    assert.equal((await hit("https://www.check-co.com/", {}, env)).status, 404);
+    db.exec(`DELETE FROM custom_domain`);
+    await checkPendingDomains(env);
+    assert.deepEqual(setUp(db), { rows: [], aliases: [] });
+  } finally {
+    cf.blocked.clear();
+    c.cleanup();
+  }
+});
+
+await test("a domain bought here, www asked for: www.x typed is the address and x goes to it; only x, only www; x first, then www.x as main (removeDomain, setupDomain)", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const clear = () => db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias`);
+  owned(db, "twin-co.com");
+  await setupDomain(env, "c1", "voice", "www.twin-co.com", TICKS);
+  assert.deepEqual(setUp(db), { rows: ["www.twin-co.com main"], aliases: ["twin-co.com -> www.twin-co.com"] });
+  // Connected on www already: the domain typed without it leaves it so
+  await setupDomain(env, "c1", "voice", "twin-co.com", TICKS);
+  await connectAppDomain(env, "c1", "voice", "production", "twin-co.com", { replace: true });
+  assert.deepEqual(setUp(db), { rows: ["www.twin-co.com main"], aliases: ["twin-co.com -> www.twin-co.com"] });
+  clear();
+  await setupDomain(env, "c1", "voice", "twin-co.com", { bare: true });
+  assert.deepEqual(setUp(db), { rows: ["twin-co.com main"], aliases: [] });
+  // One part alone again: the other one stays, and stops only when unticked
+  const both = { rows: ["twin-co.com main"], aliases: ["www.twin-co.com -> twin-co.com"] };
+  await setupDomain(env, "c1", "voice", "twin-co.com", TICKS);
+  assert.deepEqual(setUp(db), both);
+  await setupDomain(env, "c1", "voice", "twin-co.com", { bare: true });
+  assert.deepEqual(setUp(db), both, "www isn't named: it stays");
+  await setupDomain(env, "c1", "voice", "twin-co.com", { bare: true, www: false });
+  assert.deepEqual(setUp(db), { rows: ["twin-co.com main"], aliases: [] }, "www unticked");
+  clear();
+  await setupDomain(env, "c1", "voice", "www.twin-co.com", TICKS);
+  await setupDomain(env, "c1", "voice", "www.twin-co.com", { www: true });
+  assert.deepEqual(setUp(db).aliases, ["twin-co.com -> www.twin-co.com"], "the bare domain isn't named: it stays");
+  await setupDomain(env, "c1", "voice", "www.twin-co.com", { www: true, bare: false });
+  assert.deepEqual(setUp(db).aliases, [], "the bare domain unticked");
+  clear();
+  await setupDomain(env, "c1", "voice", "twin-co.com", { www: true });
+  assert.deepEqual(setUp(db), { rows: ["www.twin-co.com main"], aliases: [] });
+  clear();
+  // The domain page's Connect
+  assert.equal((await connectAppDomain(env, "c1", "voice", "production", "twin-co.com", { replace: true })).ok, true);
+  assert.deepEqual(setUp(db), { rows: ["twin-co.com main"], aliases: ["www.twin-co.com -> twin-co.com"] });
+  // To www later
+  const no: any = await setupDomain(env, "c1", "voice", "www.twin-co.com", TICKS, { primary: true });
+  assert.match(no.errors.join(" "), /www\.twin-co\.com already sends visitors to twin-co\.com\. Stop using it there first/);
+  await releaseAlias(env, (await getAlias(d1, "twin-co.com"))!, false);
+  assert.deepEqual(((await setupDomain(env, "c1", "voice", "www.twin-co.com", TICKS, { primary: true })) as any).errors, []);
+  assert.deepEqual(setUp(db), { rows: ["twin-co.com", "www.twin-co.com main"], aliases: [] });
+});
+
+await test("only the address of a domain bought here moved to another company: www stopped there is offered again, and set up again", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  owned(db, "twin-co.com");
+  await setupDomain(env, "c1", "voice", "twin-co.com", TICKS);
+  // What the move tool does (domain-manage.ts): the rows and their history go, the registration stays
+  db.exec(`UPDATE custom_domain SET company_id = 'c3', app_name = 'site'; UPDATE domain_alias SET company_id = 'c3'; UPDATE domain_history SET last_company_id = 'c3'`);
+  await releaseAlias(env, (await getAlias(d1, "twin-co.com"))!, false);
+  const b = (await domainStatus(env, (await getRow(d1, "twin-co.com"))!))!.bare;
+  assert.deepEqual([b.possible, b.added, b.hostname], [true, false, "www.twin-co.com"]);
+  await setupDomain(env, "c3", "site", "twin-co.com", TICKS);
+  assert.deepEqual(setUp(db), { rows: ["twin-co.com main"], aliases: ["www.twin-co.com -> twin-co.com"] });
+});
+
+await test("every other domain keeps www: registered elsewhere, moved in, its DNS here only, a purchase that isn't done, bought by another company; a bare address from before isn't offered www", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const now = new Date().toISOString();
+  const cases: [string, () => void][] = [
+    ["registered elsewhere", () => {}],
+    ["moved in", () => owned(db, "twin-co.com", { imported: true })],
+    ["DNS here", () => db.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('twin-co.com', 'c1', 'platform', 'z1', 'admin', ?)`).run(now)],
+    ["being registered", () => owned(db, "twin-co.com", { state: "registering" })],
+    ["another founder's", () => owned(db, "twin-co.com", { company: "c2" })]
+  ];
+  for (const [what, make] of cases) {
+    db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias; DELETE FROM domain_registration; DELETE FROM owned_zone; DELETE FROM domain_history`);
+    make();
+    await setupDomain(env, "c1", "voice", "twin-co.com", TICKS);
+    assert.deepEqual(setUp(db), { rows: ["www.twin-co.com main"], aliases: ["twin-co.com -> www.twin-co.com"] }, what);
+    db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias`);
+    await setupDomain(env, "c1", "voice", "twin-co.com", { bare: true });
+    const row = (await getRow(d1, "twin-co.com"))!;
+    assert.equal((await domainStatus(env, row))!.bare.possible, false, what);
+    const r: any = await addAlias(env, row);
+    assert.deepEqual([r.ok, r.status], [false, 400], what);
+  }
+});
+
+await test("what the founder and their AI read for a bare address with www: the records for both in one table, www's own state (wwwAddress), never \"the bare domain\"", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  owned(db, "twin-co.com");
+  await setupDomain(env, "c1", "voice", "twin-co.com", TICKS);
+  db.exec(`UPDATE domain_alias SET status = 'pending', ssl_status = 'pending_validation'`);
+  const s = (await domainStatus(env, (await getRow(d1, "twin-co.com"))!, { forceDns: true }))!;
+  assert.deepEqual([s.hostname, s.bare.possible, s.bare.hostname, s.bare.added, s.bare.live, s.bare.mode], ["twin-co.com", true, "www.twin-co.com", true, false, "www"]);
+  assert.deepEqual(s.guide.table.filter((r) => r.type !== "TXT").map((r) => r.fqdn), ["twin-co.com", "www.twin-co.com"]);
+  assert.deepEqual(s.guide.table.find((r) => r.fqdn === "www.twin-co.com"), { type: "CNAME", name: "www", value: "fallback.openpolsia.com", fqdn: "www.twin-co.com" });
+  assert.deepEqual([s.diagnosis!.apex!.hostname, s.diagnosis!.apex!.ok], ["www.twin-co.com", false]);
+  assert.match(JSON.stringify(s.diagnosis!.apex!.check), /www\.twin-co\.com/);
+  assert.doesNotMatch(JSON.stringify(s.diagnosis!.apex), /CNAME record for @|without www/);
+  const ai: any = await checkDomainForAi(d1, "c1", "voice");
+  assert.deepEqual([ai.wwwAddress.hostname, ai.wwwAddress.added, ai.bareDomain], ["www.twin-co.com", true, undefined]);
+  // The guide of a www address is the one it always was, at every provider
+  for (const provider of ["cloudflare", "namecheap", "godaddy", "other"] as const) {
+    const o = { hostname: "www.twin-co.com", zone: "twin-co.com", provider };
+    assert.equal(guideText(buildGuide({ ...o, www: true })), guideText(buildGuide(o)), provider);
+  }
 });
 
 // The move tool's half in the company DOs: only what the domain kind asks

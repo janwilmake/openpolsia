@@ -186,7 +186,7 @@ export interface HostnameMove {
 export interface DomainMovePlan {
   name: string;
   hostnames: HostnameMove[];
-  /** Bare domains that redirect to a moving address (domain_alias) */
+  /** Bare domains (or www) that redirect to a moving address (domain_alias) */
   aliases: string[];
   /** The registration (bought or moved here), when the name is one */
   registration: RegRow | null;
@@ -222,7 +222,7 @@ export async function planDomainMove(
     targetApps: (names: string[]) => Promise<Record<string, { preview: boolean; production: boolean; off: boolean } | "pending" | null>>;
     /** Only the addresses of this app (an app's move withDomains) */
     ofApp?: string;
-    /** One address (or a bare domain's www address), never a registration
+    /** One address (or the one it redirects to), never a registration
      *  with every address on it: a move to another app of the same company */
     onlyAddress?: boolean;
   }
@@ -252,12 +252,18 @@ export async function planDomainMove(
       const like = "%." + name;
       const mail = await all<{ domain: string }>(`SELECT domain FROM mail_domain WHERE company_id = ? AND (domain = ? OR domain LIKE ?) AND status != 'failed'`, o.from.id, name, like);
       rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?) ORDER BY hostname`, o.from.id, name, like);
-      const byAddress = rows.map((r) => `move {kind: "domain", name: "${r.hostname}", from: "${o.from.slug}", to: "${o.to.slug}"}`);
+      // The domain's own name means all of it: its address alone moves by the
+      // name that redirects to it (www.example.com, below)
+      const www = await db.prepare(`SELECT hostname FROM domain_alias WHERE primary_hostname = ? AND company_id = ?`).bind(name, o.from.id).first<{ hostname: string }>();
+      const byAddress = rows
+        .map((r) => (r.hostname === name ? www?.hostname : r.hostname))
+        .filter(Boolean)
+        .map((h) => `move {kind: "domain", name: "${h}", from: "${o.from.slug}", to: "${o.to.slug}"}`);
       if (mail.length) {
         return {
           error:
             `Email of ${o.from.slug} runs on ${mail.map((m) => m.domain).join(", ")}: the company's email moves with its own setup, so ${name} can't move while it is there. ` +
-            (rows.length ? `Keep the registration in ${o.from.slug} and move only its addresses (no downtime): ${byAddress.join("; ")}. ` : "") +
+            (byAddress.length ? `Keep the registration in ${o.from.slug} and move only its addresses (no downtime): ${byAddress.join("; ")}. ` : "") +
             `Or remove the email in ${o.from.slug} first (removeMailDomain), move ${name}, then setupMailDomain in ${o.to.slug}.`
         };
       }
@@ -266,7 +272,7 @@ export async function planDomainMove(
         return {
           error:
             `"*.${wild[0].zone}" of ${o.from.slug} runs on ${name} (every app address under it): "*" belongs to one company, so ${name} can't move with it. ` +
-            (rows.length ? `Move single addresses instead: ${byAddress.join("; ")}. ` : "") +
+            (byAddress.length ? `Move single addresses instead: ${byAddress.join("; ")}. ` : "") +
             `Or remove *.${wild[0].zone} in ${o.from.slug} first (removeDomain), move ${name}, and add "*" again in ${o.to.slug}.`
         };
       }
@@ -274,7 +280,7 @@ export async function planDomainMove(
       const row = await db.prepare(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(name, o.from.id).first<(typeof rows)[number]>();
       if (row) rows = [row];
       else {
-        // A bare domain that redirects to an address: that address moves (with it)
+        // A bare domain (or www) that redirects to an address: that address moves (with it)
         const alias = await db.prepare(`SELECT primary_hostname FROM domain_alias WHERE hostname = ? AND company_id = ?`).bind(name, o.from.id).first<{ primary_hostname: string }>();
         const primary = alias
           ? await db.prepare(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(alias.primary_hostname, o.from.id).first<(typeof rows)[number]>()

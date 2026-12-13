@@ -27,7 +27,8 @@
 //        the end like any bought domain (no card yet: the owner adds one on
 //        the domains page; until AUTO_RENEW_OFF_DAYS before the end, then
 //        auto-renew goes off, as for a domain handed over). With app, put on
-//        that app (www and the bare domain); without, it is parked in the
+//        that app (www, with the bare domain sent on to it: it may run on www
+//        elsewhere already); without, it is parked in the
 //        company.
 //   POST /admin/api/domains/edge-deploy, /zone-grant; GET /catchalls: the
 //        catch-all's edge worker and zones (domain-catchall.ts)
