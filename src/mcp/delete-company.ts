@@ -12,7 +12,6 @@
 import type { Env } from "../platform/types";
 import { b64url, sha256Hex } from "../platform/encode";
 import { lockCompany, type LockFor } from "../platform/company-lock";
-import { reserveDailyLimit } from "../platform/caps";
 import { COMPANY_TRASH_PREFIX, notBack, trashCompany } from "../platform/company-trash";
 import { TRASH_DAYS } from "../platform/trash";
 import { formatPhone } from "../capabilities/phone/phone-format";
@@ -118,8 +117,6 @@ async function tellOwner(env: Env, o: { companyId: string; userId: string; name:
 // ---------- deleteCompany ----------
 
 const CODE_MS = 15 * 60_000;
-/** First calls per connection and day */
-const ASKS_PER_DAY = 20;
 const CODE = /^[A-Za-z0-9_-]{8}$/;
 
 interface Co {
@@ -180,7 +177,6 @@ const codeHash = (code: string, grantId: string) => sha256Hex(`mcp-delete-code:$
 
 /** The first call's answer (first: why it is shown again). */
 async function ask(env: Env, who: DeleteCaller, c: Co, first?: string): Promise<Record<string, unknown>> {
-  if (!(await reserveDailyLimit(env.DB, `mcp_delete_company:${who.grantId}`, ASKS_PER_DAY))) return { error: `Limit: ${ASKS_PER_DAY} a day. Try again tomorrow (UTC). Nothing was deleted.` };
   const { goes, again, keeps, mark } = await whatGoes(env, c, who.userId);
   const code = b64url(crypto.getRandomValues(new Uint8Array(6)));
   await env.DB.prepare(`INSERT INTO company_delete_code (code_hash, grant_id, user_id, company_id, shown, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)

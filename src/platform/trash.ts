@@ -32,7 +32,8 @@
 export const TRASH_DAYS = 7;
 /** A purge that failed is tried again after this long. */
 const PURGE_RETRY_MS = 60 * 60_000;
-/** Documents one deleteDocuments call may take. */
+/** Documents one call may put in the trash (one entry, in one step). No
+ *  limit on how much is deleted in a day: all of it can come back. */
 export const MAX_TRASH_DOCUMENTS = 500;
 
 export const TRASH_KINDS = ["app", "file", "repo", "document", "command"] as const;
@@ -50,14 +51,6 @@ export const TRASH_SQL = `
   );
   CREATE INDEX IF NOT EXISTS trash_by_purge ON trash (purge_at);
   CREATE INDEX IF NOT EXISTS trash_by_name ON trash (kind, name);
-  CREATE TABLE IF NOT EXISTS delete_budget (
-    id TEXT PRIMARY KEY,
-    apps INTEGER NOT NULL,
-    repos INTEGER NOT NULL,
-    documents INTEGER NOT NULL,
-    files INTEGER NOT NULL,
-    created_at TEXT NOT NULL
-  );
   CREATE TABLE IF NOT EXISTS trash_document (
     trash_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -94,94 +87,6 @@ export function trashLine(kind: TrashKind, name: string): string {
   if (kind === "command") return name;
   if (kind === "document" && /^\d+ documents? replaced by /.test(name)) return `Replaced ${name.replace(" replaced by ", " by ")}`;
   return kind === "document" && /^\d+ documents\b/.test(name) ? `Deleted ${name}` : `Deleted ${kind} ${name}`;
-}
-
-/** What one run (a chat turn, a task) may delete before it has to ask the
- *  founder in chat: a run that read something hostile can't empty the
- *  company. Tasks a run creates share its budget (task.delete_budget), so
- *  making tasks doesn't make more; a budget row is dropped after
- *  BUDGET_KEEP_DAYS (a routine made by a run then starts afresh). */
-export const DELETE_LIMITS = { apps: 3, repos: 1, documents: 100, files: 20 } as const;
-export type DeleteKind = keyof typeof DELETE_LIMITS;
-const BUDGET_KEEP_DAYS = 30;
-export interface DeleteBudget {
-  /** Its row in delete_budget (tasks made by the run carry it) */
-  id: string;
-  left(kind: DeleteKind): number;
-  /** Take n; false (nothing taken) when fewer are left */
-  take(kind: DeleteKind, n: number): boolean;
-  /** Give back n taken for something that then didn't happen */
-  give(kind: DeleteKind, n: number): void;
-}
-/** A budget: kept in the DO's delete_budget when `sql` is given (shared by
- *  every run with that id), else in memory. `unlocked`: the founder
- *  confirmed an unlock link for this connection (delete-unlock.ts): no
- *  count for now. */
-export function newDeleteBudget(sql?: any, id: string = crypto.randomUUID(), unlocked = false): DeleteBudget {
-  if (unlocked) return { id, left: () => Number.MAX_SAFE_INTEGER, take: () => true, give: () => {} };
-  const mem: Record<DeleteKind, number> = { ...DELETE_LIMITS };
-  let stored = !!sql;
-  let made = false;
-  const row = (): Record<DeleteKind, number> | null => {
-    if (!stored) return null;
-    try {
-      if (!made) {
-        made = true;
-        const now = Date.now();
-        sql.exec("DELETE FROM delete_budget WHERE created_at < ?", new Date(now - BUDGET_KEEP_DAYS * 86400_000).toISOString());
-        sql.exec(
-          "INSERT OR IGNORE INTO delete_budget (id, apps, repos, documents, files, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          id, DELETE_LIMITS.apps, DELETE_LIMITS.repos, DELETE_LIMITS.documents, DELETE_LIMITS.files, new Date(now).toISOString()
-        );
-      }
-      const r = [...sql.exec("SELECT apps, repos, documents, files FROM delete_budget WHERE id = ?", id)][0] as Record<DeleteKind, number> | undefined;
-      if (r) return r;
-    } catch {}
-    // No table here (a test, a stub): in memory
-    stored = false;
-    return null;
-  };
-  return {
-    id,
-    left: (kind) => Number((row() || mem)[kind]) || 0,
-    take(kind, n) {
-      if (row()) {
-        try {
-          return [...sql.exec(`UPDATE delete_budget SET ${kind} = ${kind} - ? WHERE id = ? AND ${kind} >= ? RETURNING id`, n, id, n)].length > 0;
-        } catch {
-          return false;
-        }
-      }
-      if (mem[kind] < n) return false;
-      mem[kind] -= n;
-      return true;
-    },
-    give(kind, n) {
-      if (row()) {
-        try {
-          sql.exec(`UPDATE delete_budget SET ${kind} = MIN(${kind} + ?, ?) WHERE id = ?`, n, DELETE_LIMITS[kind], id);
-        } catch {}
-        return;
-      }
-      mem[kind] = Math.min(mem[kind] + n, DELETE_LIMITS[kind]);
-    }
-  };
-}
-const KIND_WORDS: Record<DeleteKind, string> = { apps: "apps", repos: "repo", documents: "documents", files: "files" };
-/** Why `n` more of a kind may not be deleted in this run (it takes them
- *  from the budget when they may), or null. */
-/** A delete limit's refusal (limitMessage), as an answer carries it:
- *  nothing was deleted (mcp-tools.ts runs the call again when the founder
- *  unlocked deletes, or adds the unlock link) */
-export const DELETE_LIMIT_MARK = /Not deleted: one connection may delete at most/;
-export function spendDeletes(budget: DeleteBudget | undefined, kind: DeleteKind, n = 1): string | null {
-  if (!budget || budget.take(kind, n)) return null;
-  return limitMessage(kind, budget.left(kind));
-}
-/** The budget is per MCP connection and UTC day (mcp-tools.ts,
- *  deleteBudgetId): a new message doesn't renew it, the next day does. */
-function limitMessage(kind: DeleteKind, left: number): string {
-  return `Not deleted: one connection may delete at most ${DELETE_LIMITS[kind]} ${KIND_WORDS[kind]} a day (UTC)${left < DELETE_LIMITS[kind] ? `; ${left} left today` : ""}. More can go after 00:00 UTC, or once the founder confirms an unlock link: tell the founder what is still to delete, and don't try again before then.`;
 }
 
 export function trashRow(sql: any, id: string): TrashRow | undefined {
@@ -239,8 +144,12 @@ export interface TrashView {
   purgeAt: string;
 }
 
-export function listTrash(sql: any): TrashView[] {
-  return ([...sql.exec("SELECT id, kind, name, deleted_by, deleted_at, purge_at FROM trash ORDER BY deleted_at DESC LIMIT 200")] as TrashRow[]).map((r) => ({
+/** Entries listTrash shows at once */
+export const TRASH_PAGE = 200;
+
+/** Newest first, after the newest `skip`. limit -1: all of them. */
+export function listTrash(sql: any, skip = 0, limit = TRASH_PAGE): TrashView[] {
+  return ([...sql.exec("SELECT id, kind, name, deleted_by, deleted_at, purge_at FROM trash ORDER BY deleted_at DESC, id LIMIT ? OFFSET ?", limit, skip)] as TrashRow[]).map((r) => ({
     id: r.id,
     kind: r.kind,
     name: r.name,
@@ -274,8 +183,11 @@ export class CompanyTrash {
     private handlers: TrashHandlers
   ) {}
 
-  list(): TrashView[] {
-    return listTrash(this.sql);
+  /** A page, how many entries are older than it, and how many there are */
+  list(skip = 0): { trash: TrashView[]; older: number; total: number } {
+    const trash = listTrash(this.sql, skip);
+    const total = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM trash")][0] as { n: number }).n);
+    return { trash, older: Math.max(0, total - skip - trash.length), total };
   }
 
   /** Put one deletion back. The trash row goes only when it worked. */
@@ -387,8 +299,8 @@ export function trashDocuments(
      *  removes the ones in `added` (an undo of a Git restore) */
     replace?: boolean;
     added?: string[];
-    /** At most this many (a run's budget) */
-    max?: number;
+    /** More than MAX_TRASH_DOCUMENTS too: an undo, or its entry couldn't come back */
+    all?: boolean;
   } = {}
 ): { trashed: Trashed[]; count: number; deleted: string[]; restoreUntil: string; missing?: string[] } | { error: string } {
   const ids = [...new Set((input.ids || []).map((s) => String(s || "").trim()).filter(Boolean))];
@@ -412,8 +324,7 @@ export function trashDocuments(
     for (const d of [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title >= ? AND title < ?", folder + "/", folder + "0")] as any[]) rows.set(d.id, d);
   }
   if (!rows.size) return { error: folder ? `No documents in ${folder}/${missing.length ? ` and no document ${missing.join(", ")}` : ""}.` : `No document ${missing.join(", ")} (listFiles shows a folder's documents).` };
-  if (rows.size > MAX_TRASH_DOCUMENTS) return { error: `That is ${rows.size} documents; delete at most ${MAX_TRASH_DOCUMENTS} at once.` };
-  if (opts.max !== undefined && rows.size > opts.max) return { error: `That is ${rows.size} documents. ${limitMessage("documents", opts.max)}` };
+  if (rows.size > MAX_TRASH_DOCUMENTS && !opts.all) return { error: `That is ${rows.size} documents; at most ${MAX_TRASH_DOCUMENTS} in one call. Nothing was deleted.` };
   const docs = [...rows.values()].sort((a, b) => (a.title < b.title ? -1 : 1));
   const titles = docs.map((d) => String(d.title));
   const name = opts.name || (docs.length === 1 ? titles[0] : `${docs.length} documents${folder ? ` in ${folder}/` : ""}`);
@@ -517,7 +428,8 @@ export const DOCUMENT_TRASH: (sql: any) => TrashHandler = (sql) => ({
         const t = trashDocuments(sql, { ids: [...remove] }, "ai", {
           name: `${remove.size} document${remove.size === 1 ? "" : "s"} replaced by the undo of ${what}`,
           replace: true,
-          added: [...back]
+          added: [...back],
+          all: true
         });
         if ("error" in t) return { error: `Not undone: ${t.error}` };
         inverse = t.trashed;

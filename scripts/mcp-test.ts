@@ -29,8 +29,7 @@
 // the tar reader (pax, GNU long names, ustar prefix). From the review: no
 // task from MCP (cards of origin mcp that only the founder decides),
 // routing by size before decoding, earlier versions of documents and files
-// kept in the trash within the delete budget (given back when nothing is
-// saved), app files in the preview only, notes with a fixed label and code
+// kept in the trash, app files in the preview only, notes with a fixed label and code
 // spans, bad ?path= values, two PUTs racing for one link.
 // One access level (6 December 2026): the "mcp" scope's exact tool list,
 // for free companies too (each tool's own plan checks apply); old Read and
@@ -117,7 +116,7 @@
 // tampered or expired token and a revoked grant 401, another founder's
 // company 403, traversal and bad encoding refused (not counted); the caps
 // per file, per drop zone and per company day; replace's begin once, before
-// the first file, within the delete budget, undone by restoring.
+// the first file, undone by restoring.
 // Firmkit (brand.ts): OAuth on firmkit.cc (metadata, issuer, sign-in back
 // there, tokens, codes and refresh tokens bound to their host's /mcp); MCP
 // there in Firmkit (serverInfo, instructions, tools, skills with digests of
@@ -275,7 +274,6 @@ main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 // migration's backfill INSERT reads revenue_event, not made here)
 for (const st of readFileSync(join(ROOT, "migrations/0063_trial_funnel.sql"), "utf8").split(";")) if (/\b(ALTER|CREATE)\b/.test(st) && !/\bINSERT\b/.test(st)) main.exec(st);
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
-main.exec(readFileSync(join(ROOT, "migrations/0102_delete_unlock.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0091_mcp_call_error.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0075_mcp_refresh_grace.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
@@ -385,7 +383,7 @@ function fakeDO(id: string, slug: string, name: string, brand?: string | null) {
   // The DO's chat and tasks (company-do.ts makes them in ensureInit)
   co.sql.exec("CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT, run_id TEXT)");
   co.sql.exec("CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, created_at TEXT NOT NULL, reply_to TEXT, needs_reply INTEGER NOT NULL DEFAULT 0, origin TEXT)");
-  co.sql.exec("CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo', recurrence TEXT, source TEXT, scope TEXT, created_at TEXT NOT NULL, delete_budget TEXT, paused INTEGER NOT NULL DEFAULT 0)");
+  co.sql.exec("CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo', recurrence TEXT, source TEXT, scope TEXT, created_at TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0)");
   companies[id] = co;
   (co as any).meta = { slug, name };
   return co;
@@ -1919,7 +1917,7 @@ await test("no MCP path makes a task: proposeCard cards are the agent's (origin 
   assert.equal(tasks(), before, "no task");
 });
 
-await test("documents an upload or writeFile changes keep their earlier version in the trash (one entry), within the delete budget", async () => {
+await test("documents an upload or writeFile changes keep their earlier version in the trash (one entry)", async () => {
   companies.c1.write("notes/plan.md", "v1");
   companies.c1.write("notes/keep.md", "same");
   const res = await put(await uploadLink(build.access_token, { folder: "notes" }), tgz(tarEntry("plan.md", "v2"), tarEntry("keep.md", "same"), tarEntry("new.md", "n")));
@@ -1961,36 +1959,32 @@ await test("documents an upload or writeFile changes keep their earlier version 
   assert.equal(back.result.isError, false, back.result.content[0].text);
   assert.deepEqual(([...companies.c1.sql.exec("SELECT content FROM document WHERE title = 'notes/plan.md'")] as any[]).map((r) => r.content), ["v1"]);
 
-  // Earlier versions don't use the delete budget: with none left, edits and uploads over documents still work
-  const budgetId = `mcp:${build.grant}:${new Date().toISOString().slice(0, 10)}`;
-  companies.c1.sql.exec("UPDATE delete_budget SET documents = 0 WHERE id = ?", budgetId);
   const doc2 = c1Doc("notes/plan.md");
-  const ok = await callTool(build.access_token, "writeFile", { id: doc2.id, title: "notes/plan.md", content: "v4" });
-  assert.equal(ok.result.isError, false, ok.result.content[0].text);
-  const up = await put(await uploadLink(build.access_token, { folder: "notes" }), tgz(tarEntry("plan.md", "v5")));
-  assert.equal(up.status, 200);
+  assert.equal((await callTool(build.access_token, "writeFile", { id: doc2.id, title: "notes/plan.md", content: "v4" })).result.isError, false);
+  assert.equal((await put(await uploadLink(build.access_token, { folder: "notes" }), tgz(tarEntry("plan.md", "v5")))).status, 200);
   assert.equal(c1Doc("notes/plan.md").content, "v5");
-  assert.equal(([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents, 0);
-  // ... but replace moving documents away does
-  const rep = await put(await uploadLink(build.access_token, { folder: "notes", replace: true }), tgz(tarEntry("plan.md", "v5")));
-  assert.equal(rep.status, 400);
-  const repBody = (await rep.json()) as any;
-  assert.match(repBody.error, /may delete 0 more today.*Nothing was saved.*unlock link/);
-  assert.ok(c1Doc("notes/keep.md"), "nothing moved");
-  // ... with the founder's unlock link (delete-unlock.ts); once confirmed, a replace moves them
-  assert.match(repBody.unlock.link, /\/mcp\/unlock-deletes\/opdu_/);
-  assert.equal((await put(await uploadLink(build.access_token, { folder: "scratch" }), tgz(tarEntry("old.md", "o")))).status, 200);
-  main.prepare(`UPDATE delete_unlock SET used_at = ?1, unlocked_until = ?1 + 1800000 WHERE grant_id = ?2`).run(Date.now(), build.grant);
-  try {
-    const unlockedRep = await put(await uploadLink(build.access_token, { folder: "scratch", replace: true }), tgz(tarEntry("new.md", "n")));
-    assert.equal(unlockedRep.status, 200, await unlockedRep.clone().text());
-    assert.ok(!([...companies.c1.sql.exec("SELECT 1 FROM document WHERE title = 'scratch/old.md'")] as any[]).length, "moved to the trash");
-    assert.equal(([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents, 0, "not counted");
-  } finally {
-    main.prepare(`DELETE FROM delete_unlock WHERE grant_id = ?`).run(build.grant);
-  }
+  // No limit a day: a replace moves 120 documents away, one restore puts them back
+  const many = Array.from({ length: 120 }, (_, i) => `n${i}.md`);
+  assert.equal((await put(await uploadLink(build.access_token, { folder: "scratch" }), tgz(...many.map((p) => tarEntry(p, p))))).status, 200);
+  const rep = await put(await uploadLink(build.access_token, { folder: "scratch", replace: true }), tgz(tarEntry("only.md", "o")));
+  assert.equal(rep.status, 200, await rep.clone().text());
+  const scratch = () => ([...companies.c1.sql.exec("SELECT title FROM document WHERE title LIKE 'scratch/%'")] as any[]).length;
+  assert.equal(scratch(), 1);
+  const repBack = await callTool(build.access_token, "restoreFromTrash", { id: ((await rep.json()) as any).trashed[0].id });
+  assert.equal(repBack.result.isError, false, repBack.result.content[0].text);
+  assert.equal(scratch(), 120);
+  // More than one call takes: refused whole
+  for (let i = 0; i < 390; i++) companies.c1.write(`scratch/m${i}.md`, "m");
+  const over = await put(await uploadLink(build.access_token, { folder: "scratch", replace: true }), tgz(tarEntry("only.md", "o")));
+  assert.equal(over.status, 400);
+  assert.match(((await over.json()) as any).error, /510 documents in the trash at once; at most 500\. Nothing was saved/);
+  assert.equal(scratch(), 510, "nothing moved");
+  companies.c1.sql.exec("DELETE FROM document WHERE title LIKE 'scratch/%'");
 
-  // Their own cap: 1,000 a day per grant
+  // An old unlock link of the delete limit that is gone: not found
+  assert.equal((await call(`https://openpolsia.com/mcp/unlock-deletes/opdu_${"a".repeat(43)}`)).status, 404);
+
+  // Earlier versions: 1,000 a day per grant
   const day = new Date().toISOString().slice(0, 10);
   main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(day, `mcp_versions:${build.grant}`, MCP_VERSIONS_PER_DAY);
   const keep = c1Doc("notes/keep.md");
@@ -2004,14 +1998,6 @@ await test("documents an upload or writeFile changes keep their earlier version 
   assert.equal((await put((await uploadLink(build.access_token, { folder: "notes" })) + "?path=other.md", enc("o"))).status, 200);
   main.prepare(`DELETE FROM daily_cap WHERE kind = ?`).run(`mcp_versions:${build.grant}`);
 
-  // The delete budget is taken before the await of the daily cap and given back when it refuses
-  companies.c1.sql.exec("UPDATE delete_budget SET documents = 5 WHERE id = ?", budgetId);
-  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY);
-  const capped = await put(await uploadLink(build.access_token, { folder: "notes", replace: true }), tgz(tarEntry("plan.md", "v6")));
-  assert.equal(capped.status, 429);
-  assert.equal(([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents, 5, "given back");
-  main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
-  companies.c1.sql.exec("UPDATE delete_budget SET documents = 100 WHERE id = ?", budgetId);
 });
 
 await test("bash over MCP: it changes the files; the call log and the activity have what it changed, never the command or what it printed", async () => {
@@ -4984,7 +4970,7 @@ await test("restoreAppDb: still only a founder card (as for the AI), once per ru
   assert.match((await s7("restoreAppDb", { app: "blog", run: "run-c2c2c2c2c2" })).json.error, /No script run/);
 });
 
-await test("listRepos and deleteRepo: c1's repos only; into the trash, one a day per connection (the AI's budget), with a note", async () => {
+await test("listRepos and deleteRepo: c1's repos only; into the trash, with a note; another one the same day too, and both come back", async () => {
   for (const id of ["c1", "c2"]) {
     companies[id].sql.exec(REPO_TABLE_SQL);
     companies[id].sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
@@ -5004,8 +4990,10 @@ await test("listRepos and deleteRepo: c1's repos only; into the trash, one a day
   assert.equal(lastC1Note(), "(Note: An outside agent (MCP) deleted the repo `shop-code` (in the trash).)");
   assert.ok(JSON.stringify((await s7("listTrash")).json).includes(del.json.trashId), "listTrash shows it");
   const second = await s7("deleteRepo", { repo: "blog-code" });
-  assert.equal(second.isError, true, "one repo a day per connection");
-  assert.equal([...companies.c1.sql.exec("SELECT name FROM repo")].length, 1, "blog-code stays");
+  assert.equal(second.isError, false, JSON.stringify(second.json));
+  assert.equal([...companies.c1.sql.exec("SELECT name FROM repo")].length, 0);
+  for (const d of [del, second]) assert.equal((await s7("restoreFromTrash", { id: d.json.trashId })).isError, false);
+  assert.equal([...companies.c1.sql.exec("SELECT name FROM repo")].length, 2, "both are back");
   assert.equal([...companies.c2.sql.exec("SELECT name FROM repo")].length, 1, "c2's repo untouched");
 });
 
@@ -6609,27 +6597,18 @@ await test("replace: begin moves the folder's documents to the trash once (one e
   assert.equal(undo.result.isError, false, undo.result.content[0].text);
   assert.deepEqual(([...companies.c1.sql.exec("SELECT content FROM document WHERE title LIKE 'apps/rep/%' ORDER BY title")] as any[]).map((x) => x.content), ["old a", "old b"]);
 
-  // From the delete budget: none left, nothing moved, and it can be tried again
+  // More documents than one call takes: nothing moved, and it can be tried again
+  for (let i = 0; i < 500; i++) companies.c1.write(`apps/rep/x${i}.html`, "x");
   const r2 = await dropZone({ folder: "apps/rep", replace: true });
-  const budgetId = `mcp:${dz.grant}:${new Date().toISOString().slice(0, 10)}`;
-  const was = ([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents;
-  companies.c1.sql.exec("UPDATE delete_budget SET documents = 0 WHERE id = ?", budgetId);
   const refused = await dzBegin(r2.token);
   assert.equal(refused.status, 400);
-  const refusedBody = (await refused.json()) as any;
-  assert.match(refusedBody.error, /may delete 0 more today.*Nothing was moved/);
-  assert.match(refusedBody.unlock.link, /\/mcp\/unlock-deletes\/opdu_/, "the founder's unlock link");
+  assert.match(((await refused.json()) as any).error, /would move 502 documents.*at most 500\. Nothing was moved/);
   assert.ok(c1Doc("apps/rep/a.html"));
   assert.equal(dzRow(r2.token).begun_at, null, "not used up");
-  // Unlocked by the founder: it moves them, without the count
-  main.prepare(`UPDATE delete_unlock SET used_at = ?1, unlocked_until = ?1 + 1800000 WHERE grant_id = ?2`).run(Date.now(), dz.grant);
-  try {
-    assert.equal((await dzBegin(r2.token)).status, 200);
-    assert.equal(([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents, 0, "not counted");
-  } finally {
-    main.prepare(`DELETE FROM delete_unlock WHERE grant_id = ?`).run(dz.grant);
-    companies.c1.sql.exec("UPDATE delete_budget SET documents = ? WHERE id = ?", was, budgetId);
-  }
+  // Past what was the day's limit (100): all to the trash
+  companies.c1.sql.exec("DELETE FROM document WHERE title LIKE 'apps/rep/x3%'");
+  assert.equal((await dzBegin(r2.token)).status, 200);
+  assert.equal(c1Doc("apps/rep/a.html"), undefined);
 
   // A clearing that never finished (the request died between the claim
   // and its end): within CLEARING_STALE_MS files wait; after it, it counts

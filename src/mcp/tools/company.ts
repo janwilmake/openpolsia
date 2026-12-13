@@ -139,7 +139,7 @@ export function companyInfoTools(ctx: ToolContext) {
         app: z.string().describe('App name ("site" is the website)'),
         hostname: z.string().describe("The full address, e.g. shop.example.com; *.example.com for the catch-all"),
         env: z.enum(["production", "preview"]).default("production").describe("production (the live app, default) or its preview address"),
-        replace: z.boolean().default(false).describe("Make this the app's main address instead of one assignDomain gave it before (that one is removed): only after the founder said yes")
+        replace: z.boolean().default(false).describe("Make this the app's main address instead of the one it has. That one is removed, without a redirect: only after the founder said yes; the answer says how to put it back")
       }),
       execute: async ({ app, hostname, env, replace }) => {
         if (!ctx.env) return { error: "Domains can't be changed from here." };
@@ -170,6 +170,7 @@ export function companyInfoTools(ctx: ToolContext) {
           app: r.app,
           env: r.env,
           ...(r.main !== r.hostname ? { mainAddress: r.main } : {}),
+          ...(r.replaced ? { replaced: r.replaced } : {}),
           note:
             (r.live ? `https://${r.hostname} is live.` : `https://${r.hostname} is being secured (padlock), usually a few minutes; check with checkDomain.`) +
             (r.main !== r.hostname

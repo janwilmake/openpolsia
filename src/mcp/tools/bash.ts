@@ -29,7 +29,6 @@ import { MAX_READ_FILES, MAX_READ_FILE_BYTES, MAX_TREE_FILES, companyTree, readL
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { MCP_DOC_SOURCE, MEET_DOC_SOURCE, type NotSaved } from "../../platform/doc-store";
 import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
-import { newDeleteBudget, spendDeletes } from "../../platform/trash";
 import { oneLine, type ToolContext } from "./context";
 
 const MAX_COMMAND = 100_000;
@@ -182,7 +181,7 @@ async function run(ctx: ToolContext, command: string, save: boolean): Promise<Re
     const [r] = await reader([ref]);
     return "error" in r ? r.error : r.bytes;
   });
-  const { plan, report, deletes, versions, bytes } = planned;
+  const { plan, report, versions, bytes } = planned;
   // "can't save": the log ends there (mcp.ts errorSummary), before the name
   const cantSave = ({ path, reason }: NotSaved) => `${path === "(all)" ? "" : `can't save ${path}: `}${reason}.`;
   if (planned.refused.length) return nothing(cantSave(planned.refused[0]), planned.refused);
@@ -190,18 +189,8 @@ async function run(ctx: ToolContext, command: string, save: boolean): Promise<Re
   if (!changes) return answer;
 
   // The limits of the other tools: taken now, given back when nothing is saved
-  const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId, ctx.deletesUnlocked);
   const back: (() => unknown)[] = [];
   const giveBack = () => Promise.all(back.map((b) => b()));
-  for (const kind of ["documents", "files"] as const) {
-    if (!deletes[kind]) continue;
-    const over = spendDeletes(budget, kind, deletes[kind]);
-    if (over) {
-      await giveBack();
-      return nothing(`it deletes ${count(deletes[kind], kind === "files" ? "stored file" : "document")}. ${over}`);
-    }
-    back.push(() => budget.give(kind, deletes[kind]));
-  }
   const day = capDay();
   const reserve = async (key: string, amount: number, limit: number) => {
     if (!amount) return true;

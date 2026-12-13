@@ -8,15 +8,14 @@
 // images as documents (the company DO), larger or binary ones as files, so
 // the AI sees one folder of both. listFiles lists a folder's documents
 // (path, id, kind, size) with its files; deleteFile deletes a document at
-// the path when no file is there (into the trash, from the delete budget,
-// as deleteDocuments); copyFile copies a document to another document path
-// (its earlier version to the trash, as writeFile), or into an app's files.
+// the path when no file is there (into the trash, as deleteDocuments);
+// copyFile copies a document to another document path (its earlier version
+// to the trash, as writeFile), or into an app's files.
 //
 // listFiles, copyFile and deleteFile run the files API of the AI's bash
 // (handleFilesApi) in the company DO, so the paths, limits and daily
-// operations are the same. deleteFile moves the file to the trash (as the
-// AI's delete does, not the dashboard's immediate one): restoreFromTrash
-// undoes it, and it counts toward the grant's delete budget for the day.
+// operations are the same. deleteFile moves the file to the trash:
+// restoreFromTrash undoes it.
 //
 // copyFile: the one way into a live app's files from outside. Uploads land
 // in an app's preview files and promoteApp copies no files (the live
@@ -36,7 +35,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { appFilesSize, fileQuotaBytes, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
-import { addTrash, newDeleteBudget, spendDeletes, trashDocuments } from "../platform/trash";
+import { addTrash, trashDocuments } from "../platform/trash";
 import { companyWithRole } from "../platform/members";
 import { markMcpDocuments, newTitleError } from "../platform/doc-store";
 import { base64Bytes, imageContentType, isBase64Title, isImageTitle } from "../capabilities/files/images";
@@ -88,7 +87,6 @@ export async function makeFileLink(secret: string, origin: string, data: LinkDat
 /** The files API in the company DO, for one MCP call. */
 function filesApi(ctx: ToolContext, method: string, path: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) {
   const env = ctx.env!;
-  const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId, ctx.deletesUnlocked);
   return handleFilesApi(
     env,
     {
@@ -97,7 +95,6 @@ function filesApi(ctx: ToolContext, method: string, path: string, headers?: Reco
       hasApp: (name) => !!ctx.apps?.hasApp(name),
       onChange: () => ctx.onDataChange?.("files"),
       onSize: (delta) => ctx.apps?.noteFilesDelta(delta),
-      trashAllowed: () => spendDeletes(budget, "files"),
       trash: (f) => {
         const item = addTrash(ctx.sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType } });
         ctx.onDataChange?.("trash");
@@ -256,7 +253,7 @@ export function mcpFileTools(ctx: ToolContext) {
         const there = await filesApi(ctx, "HEAD", apiPath(f));
         if (there.status === 404) return { error: `No file ${f}.` };
         if (!there.ok) return { error: await apiError(there, "Couldn't find the file.") };
-        // A file at the target: to the trash first (deleteFile's way, counted the same)
+        // A file at the target: to the trash first (deleteFile's way)
         let trashed: { id: string; line: string }[] | undefined;
         const old = await filesApi(ctx, "HEAD", apiPath(t));
         if (old.ok) {
@@ -302,10 +299,8 @@ export function mcpFileTools(ctx: ToolContext) {
           return { error: "error" in target ? target.error : target.folder ? "Give a file or document, not a folder (deleteDocuments takes a folder)." : `No file or document ${p} (listFiles shows a folder).` };
         }
         // The document(s) at the path, into the trash as deleteDocuments does
-        const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId, ctx.deletesUnlocked);
-        const out = trashDocuments(ctx.sql, { ids: docs.map((d) => d.id) }, ctx.mcp ? "mcp" : "ai", { max: budget.left("documents") });
+        const out = trashDocuments(ctx.sql, { ids: docs.map((d) => d.id) }, ctx.mcp ? "mcp" : "ai");
         if ("error" in out) return out;
-        budget.take("documents", out.count);
         ctx.onDataChange?.("document");
         ctx.onDataChange?.("trash");
         return {
