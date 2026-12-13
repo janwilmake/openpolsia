@@ -716,7 +716,7 @@ export class CompanyDO extends DurableObject<Env> {
     const title = "Your company's email is paused";
     const line = `Email from your apps, newsletters and email to sign-ups stopped: ${reason} Answers to people who wrote still go. This protects the delivery of your email and everyone's on OpenPolsia.`;
     const next =
-      "Check that your forms only email the person who filled them in, with what they asked for (a confirmation, a receipt), and that a bot can't type in other people's addresses. In Claude, ask Open Polsia to show the app email log (appEmailLog). Once it is fixed, write to OpenPolsia and we turn it back on.";
+      "Check that your forms only email the person who filled them in, with what they asked for (a confirmation, a receipt), and that a bot can't type in other people's addresses. In Claude, ask Open Polsia to show the app email log (appLogs emails). Once it is fixed, write to OpenPolsia and we turn it back on.";
     try {
       asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
@@ -1602,7 +1602,7 @@ export class CompanyDO extends DurableObject<Env> {
       "",
       ...shown.flatMap((f) => [...(one ? [] : [`- ${f.title}`]), f.error, ""]),
       ...(failures.length > shown.length ? [`And ${failures.length - shown.length} more.`, ""] : []),
-      `${one ? "It waits" : "They wait"} in your approvals again: in Claude, ask Open Polsia for your approvals (pendingApprovals) to check and post ${one ? "it" : "them"}.`,
+      `${one ? "It waits" : "They wait"} in your approvals again: in Claude, ask Open Polsia for your approvals (listApprovals) to check and post ${one ? "it" : "them"}.`,
       "",
       "OpenPolsia"
     ].join("\n");

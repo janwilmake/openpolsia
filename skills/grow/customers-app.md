@@ -6,7 +6,7 @@ The third file of the customer list (customers.md has the steps and the other th
 
 ```js
 // The customer list: a row per person (by email) from Stripe payments (the
-// "stripe" cron and Refresh), people added here and imports (runAppScript).
+// "stripe" cron and Refresh), people added here and imports (changeAppData script).
 // Notes, the last contact, the next step and its date; the Due view, a CSV,
 // and the Monday email ("digest" cron). Only config.admins sign in.
 import { DurableObject } from "cloudflare:workers";

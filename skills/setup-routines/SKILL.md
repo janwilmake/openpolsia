@@ -12,7 +12,7 @@ Write to the founder in their language, in short lines.
 ## 1. Turn it on
 
 1. `whoami`: `connection.app` is the app you are. Read its part of clients.md now. When this app can't run it, say the one sentence from its part, offer what does work, and stop.
-2. Look at your own list of scheduled tasks, when you can see it. One that names `dailyIdeas` is there already: say so, and never make a second. When they stopped the emails earlier, `setDailyIdeas` turns them on again: asking you to turn them on is their word.
+2. Look at your own list of scheduled tasks, when you can see it. One that names `dailyIdeas` is there already: say so, and never make a second. When they stopped the emails earlier, `saveProfile dailyIdeas` turns them on again: asking you to turn them on is their word.
 3. Ask for one yes, like this:
 
    > Every morning I look at what happened in your companies and email you one to three next steps. Click one and we start on it. I change nothing by myself. OK?
@@ -32,7 +32,7 @@ Say you made something only when a tool of yours did it or the founder says they
 
 - Yes: the steps above.
 - Not now: offer one email for tomorrow morning, so they see what it is like. After their yes: choose one to three ideas from this company's own facts as in part 2, and `sendIdeas` with `when: "tomorrow"` (and their time zone if they gave one). It goes out once, at nine.
-- No: `setDailyIdeas` with `on: false`. It is never offered again.
+- No: `saveProfile dailyIdeas` with `on: false`. It is never offered again.
 
 ## 2. What each run does
 
@@ -48,8 +48,8 @@ It knows only what is in OpenPolsia: what was done there, the numbers, and what 
 
 There used to be more: "OpenPolsia weekly", "OpenPolsia daily", and per company "OpenPolsia growth (<slug>)", "weekly review (<slug>)", "email (<slug>)" and "ads (<slug>)". They still work. When you see them in your list of scheduled tasks, offer once to remove them: daily ideas replaces them and uses less of their plan. On yes, after the new one works, remove them, or say where the founder does (clients.md). Leave every other task alone.
 
-Routines that start on an event (a payment, a customer's email) keep working too: `listRoutineTriggers` shows them, `deleteRoutineTrigger` stops one.
+Routines that start on an event (a payment, a customer's email) keep working too. To stop one, the founder deletes or pauses that routine in Claude, where they made it.
 
 ## 4. Stop and start again
 
-The email has a stop link, and answering "stop" works too. Removing the task in the app ends it as well. `whoami` says how it stands: never, tried (ran by itself on one day), on, stopped. When the founder says here that they want no more, or that they want them back: `setDailyIdeas`. Only on their own word in this chat, never in a scheduled run. They answer the email with what they'd rather work on; the next run reads it.
+The email has a stop link, and answering "stop" works too. Removing the task in the app ends it as well. `whoami` says how it stands: never, tried (ran by itself on one day), on, stopped. When the founder says here that they want no more, or that they want them back: `saveProfile dailyIdeas`. Only on their own word in this chat, never in a scheduled run. They answer the email with what they'd rather work on; the next run reads it.

@@ -832,7 +832,7 @@ export async function moveSecret(m: MoveSecretInput): Promise<{ name: string; fr
   let alreadyThere = false;
   if (there !== null) {
     if ((await openAt(m.authSecret, m.to, m.companyId, m.ownerId, name, there)) !== value) {
-      return { error: `${levelText(m.to)} has a secret ${name} with another value: it is never overwritten. Delete it there first (deleteSecret), or keep both (the most specific level wins).` };
+      return { error: `${levelText(m.to)} has a secret ${name} with another value: it is never overwritten. Delete it there first (manageSecret delete), or keep both (the most specific level wins).` };
     }
     alreadyThere = true;
   } else {

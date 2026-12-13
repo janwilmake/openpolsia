@@ -527,7 +527,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
     // The registrant: the company's saved details (updateCompany identity), or the form on the page once
     registrant: saved ? "saved: the page shows them with one Buy button" : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
     registrantChoice:
-      "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the registrar emails the client to confirm their address, and the domain comes along when the company is handed over to them (members invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant).",
+      "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the registrar emails the client to confirm their address, and the domain comes along when the company is handed over to them (manageTeam invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant).",
     note:
       `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept Cloudflare's registration agreement and pay. Nothing is bought until they pay. ` +
       `Price: ${MARGIN_TEXT}, one price a year; not refundable once registered. Renews yearly: ${pricingV3BillingOn(env) ? "paid from the company owner's wallet" : "their card is charged"} ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
@@ -966,9 +966,9 @@ export async function agentBuyDomain(
     yes: o.yes
   });
   if (!r.ok) return { error: r.error };
-  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, note: "Charged to the founder's saved card; a receipt was emailed. It is registered and put on the website by itself in a few minutes (checkDomain with name shows it)." };
+  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, note: "Charged to the founder's saved card; a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it)." };
   if (r.fallback) return { bought: false, url: r.url, why: (r as { error?: string }).error || "The founder pays on this page.", note: "Nothing was charged. Give the founder this link (Stripe's page) and say why in one line." };
-  return { bought: o.domain, charged: "pending", status: r.url, note: "The payment is being confirmed by Stripe: checkDomain with name shows when it is registered." };
+  return { bought: o.domain, charged: "pending", status: r.url, note: "The payment is being confirmed by Stripe: domainStatus price shows when it is registered." };
 }
 
 /** The same purchase form sent again: paid or settled, its page; a
@@ -1440,7 +1440,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
       `It is registered in your name at Cloudflare, Inc. until ${day(done.expires_at) || "next year"}.`,
       "Cloudflare (the registrar) emails you to confirm your email address: click its link within 15 days, or the domain is suspended.",
       connected?.ok
-        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`}${connected.other ? " now, with and without www" : " now"}: that takes minutes. Your AI can check it (checkDomain).`
+        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`}${connected.other ? " now, with and without www" : " now"}: that takes minutes. Your AI can check it (domainStatus).`
         : connected
           ? `It isn't on your website yet: ${connected.error} We try again every 15 minutes for a day. After that, ask your AI to set it up (setupDomain).`
           : "",
@@ -1684,7 +1684,7 @@ export async function refundPurchase(env: Env, row: RegRow, why: string, opts: {
     [
       `We couldn't register ${failed.domain}: ${why}.`,
       refunded ? `Your payment of ${usd(refundedCents)} is refunded: it shows on your card within a few days.` : failed.sandbox ? "" : "Your payment will be refunded; we'll email you when it is.",
-      "Ask your AI to check another name (checkDomain)."
+      "Ask your AI to check another name (domainStatus price)."
     ].filter(Boolean),
     `domain-failed-${failed.id}${refunded ? "-refunded" : ""}`
   );
@@ -2774,7 +2774,7 @@ async function platformUse(env: Env, row: Pick<RegRow, "domain" | "company_id">)
  *  here), or null. */
 function neededFor(rec: Pick<DnsRecord, "type" | "name" | "content"> & { id?: string; proxied?: boolean }, use: { hosts: Set<string>; mail: MailRecord[]; catchall?: string }): string | null {
   const name = rec.name.toLowerCase();
-  if (use.catchall && name.startsWith("*.") && (rec.id === use.catchall || (use.catchall === name && rec.proxied))) return "sends every subdomain to its app (the catch-all: removeDomain *." + name.slice(2) + " stops it)";
+  if (use.catchall && name.startsWith("*.") && (rec.id === use.catchall || (use.catchall === name && rec.proxied))) return "sends every subdomain to its app (the catch-all: setupDomain remove *." + name.slice(2) + " stops it)";
   if (rec.type === "CNAME" && rec.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET && use.hosts.has(name)) return `keeps ${name} on its app`;
   if (rec.type === "TXT" && /^_(openpolsia|cf-custom-hostname)\./.test(name) && use.hosts.size) return "proves the domain for its app addresses";
   const m = use.mail.find((w) => w.type === rec.type && w.fqdn.toLowerCase() === name && (rec.type === "TXT" ? txtText(rec.content) === txtText(w.value) : rec.content.toLowerCase().replace(/\.$/, "") === w.value.toLowerCase().replace(/\.$/, "")));
@@ -2851,7 +2851,7 @@ async function changeable(env: Env, row: DnsRow, id: string): Promise<{ rec: Sho
   if ("error" in list) return list;
   const rec = list.records.find((r) => r.id === id);
   if (!rec) return { error: "No such record (dns lists them with their id)." };
-  if (rec.neededFor) return { error: `That record is needed: it ${rec.neededFor}. Remove that use first (removeDomain, removeMailDomain), then the record.` };
+  if (rec.neededFor) return { error: `That record is needed: it ${rec.neededFor}. Remove that use first (setupDomain remove, setupEmail removeDomain), then the record.` };
   if (rec.meta?.read_only) return { error: "Cloudflare keeps that record itself (read-only)." };
   return { rec };
 }

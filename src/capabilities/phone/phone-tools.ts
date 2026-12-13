@@ -65,7 +65,7 @@ export function phoneTools(ctx: ToolContext) {
         contains: z.string().optional().describe("search: digits the number contains"),
         number: z.string().optional().describe("buy, assign, release: the number, like +14155550123"),
         app: z.string().optional().describe("buy, assign: the app (its live version has \"phone\" in openpolsia.json); leave out for none"),
-        addressSid: z.string().optional().describe("buy: an address (phoneCompliance address), when the number needs one"),
+        addressSid: z.string().optional().describe("buy: an address (setupPhone address), when the number needs one"),
         bundleSid: z.string().optional().describe("buy: an approved regulatory bundle, when the country needs one")
       }),
       execute: async (a) => {

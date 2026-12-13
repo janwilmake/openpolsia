@@ -12,7 +12,7 @@ With the founder: who may edit (their email addresses), and which blocks: a shor
 
 1. In each page, put `{{name}}` where a block goes: `<h1>{{headline}}</h1>`, `<p>{{hours}}</p>`, `<img src="{{photo}}" alt="The shop">`. Text is shown as typed (no HTML; line breaks kept).
 2. apps/site/lib.js from lib.md, apps/site/index.js below (change only the lines above `IMAGE_TYPES`), and `"email": true` and `"auth": true` in apps/site/openpolsia.json (keep what is already there).
-3. `deployApp` "site", `testApp` "/" (the blocks show their text) and "/admin" (a 303 to /auth/login), `testAppWrite` POST /auth/email with an editor's address: the sign-in email reaches the founder (in the preview every email does; `appEmailLog` env preview).
+3. `deployApp` "site", `testApp` "/" (the blocks show their text) and "/admin" (a 303 to /auth/login), `testAppWrite` POST /auth/email with an editor's address: the sign-in email reaches the founder (in the preview every email does; `appLogs emails` env preview).
 4. Show the founder the preview; `promoteApp` "site" after their yes. Tell them: the client edits at <site>/admin; edits in the preview stay in the preview.
 
 ## apps/site/index.js
@@ -115,6 +115,6 @@ CREATE TABLE IF NOT EXISTS cms_history (id INTEGER PRIMARY KEY, key TEXT NOT NUL
 ## Later
 
 - A new block: add it to `BLOCKS` and the page, deploy, promote. A block taken out of `BLOCKS` keeps its rows but no longer shows.
-- What changed: `queryAppDb` app "site" env production, `SELECT key, value, at, by FROM cms_history ORDER BY id DESC LIMIT 20`. To put an old text back: a scripts/undo.sql with an `UPDATE cms_block SET value = ... WHERE key = ...` and `runAppScript` (preview first, then production).
+- What changed: `queryAppDb` app "site" env production, `SELECT key, value, at, by FROM cms_history ORDER BY id DESC LIMIT 20`. To put an old text back: a scripts/undo.sql with an `UPDATE cms_block SET value = ... WHERE key = ...` and `changeAppData script` (preview first, then production).
 - Another editor: add the address to `EDITORS`, deploy, promote.
 - An editor leaves: take the address out of `EDITORS`, deploy, promote (they are out at the next request). A lost laptop or a shared session: `setAppEnabled` app "site", enabled true, signOutUsers "production" signs every editor out; they sign in again.

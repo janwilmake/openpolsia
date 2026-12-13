@@ -226,11 +226,11 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     out.repoCloneLink = {
       ...t,
       description:
-        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token; setRepoPublic makes a repo public.',
+        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token; manageRepo visibility makes a repo public.',
       execute: async (input: { for?: string }, opts: unknown) =>
         input?.for === "founder"
           ? t.execute(input, opts)
-          : { error: `It works only for "founder" here: a link for a customer isn't made over this connection. The founder clones it and shares a copy, or, when the founder wants the code public, setRepoPublic.` }
+          : { error: `It works only for "founder" here: a link for a customer isn't made over this connection. The founder clones it and shares a copy, or, when the founder wants the code public, manageRepo visibility.` }
     };
   }
   return out;

@@ -105,7 +105,7 @@ export function pinterestTooLong(text: string, payload: Record<string, unknown>)
   if (!media.length) return "A Pin needs an image: payload.media, a JPEG or PNG (listFiles, or an uploaded image).";
   if (media.length > 1) return "A Pin here takes one image: propose it again with one in payload.media.";
   if ([...pinTitle(text, payload)].length > 100) return "Pinterest's title takes 100 characters: shorten payload.title or the text's first line.";
-  if ([...text].length > 500) return `Too long for Pinterest: ${[...text].length} of 500 characters. Shorten the text (decideCard text) and approve again.`;
+  if ([...text].length > 500) return `Too long for Pinterest: ${[...text].length} of 500 characters. Shorten the text (decideApproval text) and approve again.`;
   return null;
 }
 

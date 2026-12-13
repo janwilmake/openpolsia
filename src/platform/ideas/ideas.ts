@@ -272,7 +272,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
   const asks = a.founderAsks === true;
   const today = utcDay(now);
   const [state, since, emailed] = await Promise.all([stateOf(db, userId), lastRunOf(db, userId, now), lastEmailOf(db, userId, now)]);
-  const stopped = state?.stopped_at ? { stopped: state.stopped_at, means: `The founder stopped these emails: none go out until they turn them on again${asks ? " (setDailyIdeas)" : ""}.` } : null;
+  const stopped = state?.stopped_at ? { stopped: state.stopped_at, means: `The founder stopped these emails: none go out until they turn them on again${asks ? " (saveProfile dailyIdeas)" : ""}.` } : null;
   if (stopped && !asks) return answer(stopped);
   if (emailed && !asks) return answer({ emailedRecently: true, nextEmailFrom: iso(Date.parse(emailed) + EVERY_MS), means: "An email went out in the last 20 hours: no second one." });
   // A pause ends early when the founder came back to an email since
@@ -450,7 +450,7 @@ async function sendIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>,
   const learned = oneLine(a.learned);
   if (learned.length > LEARNED_MAX) return fail(`learned: at most ${LEARNED_MAX} characters.`);
   const state = await stateOf(db, userId);
-  if (state?.stopped_at) return fail(`The founder stopped these emails: nothing was sent.${asked ? " Only when they say in this chat that they want them again: setDailyIdeas." : ""}`);
+  if (state?.stopped_at) return fail(`The founder stopped these emails: nothing was sent.${asked ? " Only when they say in this chat that they want them again: saveProfile dailyIdeas." : ""}`);
   const skip = oneLine(a.skip).slice(0, 200);
   if (skip) {
     if (a.ideas !== undefined) return fail("Either ideas or skip, not both. Nothing was sent.");

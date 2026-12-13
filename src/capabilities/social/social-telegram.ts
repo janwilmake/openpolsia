@@ -80,7 +80,7 @@ export function telegramTooLong(text: string, payload: Record<string, unknown>):
   const media = mediaOf(payload);
   if (media.length > 1) return "A Telegram post here takes one image or video: propose it again with one in payload.media.";
   const max = media.length ? 1024 : 4096;
-  return text.length > max ? `Too long for Telegram: ${text.length} of ${max} characters${media.length ? " (a caption)" : ""}. Shorten the text (decideCard text) and approve again.` : null;
+  return text.length > max ? `Too long for Telegram: ${text.length} of ${max} characters${media.length ? " (a caption)" : ""}. Shorten the text (decideApproval text) and approve again.` : null;
 }
 
 /** Why Telegram refused (its error_code), in our words. */

@@ -94,7 +94,7 @@ export function moreMissing(channel: string, payload: Record<string, unknown>): 
   if (channel === "youtube") {
     if (!payload.video) return "A YouTube post needs a video: payload.video, the path of a company file (listFiles).";
     if (!youtubeSettingsOf(payload.youtube).privacyStatus) {
-      return 'YouTube needs the founder\'s choice of who can see it (there is no default): ask them, then decideCard with youtube.privacyStatus "public", "unlisted" or "private".';
+      return 'YouTube needs the founder\'s choice of who can see it (there is no default): ask them, then decideApproval with youtube.privacyStatus "public", "unlisted" or "private".';
     }
   }
   return null;

@@ -816,7 +816,7 @@ export class CompanyList {
         subject,
         preview: this.preview(n),
         recipients: this.recipients(id).length,
-        next: "sendToList {id, test: true} sends a test to the founder's own address; once they like it, sendToList {id} puts it in their approvals."
+        next: "sendNewsletter test {id} sends a test to the founder's own address; once they like it, sendNewsletter send {id} puts it in their approvals."
       }
     };
   }
@@ -885,7 +885,7 @@ export class CompanyList {
       to: f.founderEmail,
       subject: `[Test] ${r.subject}`,
       recipients: this.recipients(id).length,
-      next: "Ask the founder to read the test (links, the footer, how it looks on their phone). Then sendToList {id} puts it in their approvals; it goes out only when they approve it."
+      next: "Ask the founder to read the test (links, the footer, how it looks on their phone). Then sendNewsletter send {id} puts it in their approvals; it goes out only when they approve it."
     };
   }
 
@@ -922,10 +922,10 @@ export class CompanyList {
     // From here on synchronous
     const n = this.get(id);
     if (!n) return { error: `No newsletter ${id} (listSubscribers shows them).` };
-    if (n.status === "waiting") return { error: "Its card already waits for the founder (pendingApprovals)." };
-    if (n.status === "sending") return { error: "It is being sent now (sendToList {id, stop: true} stops it)." };
+    if (n.status === "waiting") return { error: "Its card already waits for the founder (listApprovals)." };
+    if (n.status === "sending") return { error: "It is being sent now (sendNewsletter stop {id} stops it)." };
     if (n.status === "sent" && !this.recipients(id).length) return { error: "It was sent to everyone on the list. Draft a new one for a next newsletter." };
-    if (n.test_hash !== n.hash) return { error: "Send a test to the founder first: sendToList {id, test: true}. Then let them read it, and call sendToList {id} again." };
+    if (n.test_hash !== n.hash) return { error: "Send a test to the founder first: sendNewsletter test {id}. Then let them read it, and call sendNewsletter send {id} again." };
     if (!f.postal) return { error: "Every newsletter shows the company's postal address (the law asks for it): set it first with updateCompany postalAddress." };
     const p = this.h.paused();
     if (p) return { error: `The company's email is paused: ${p.reason}` };
@@ -952,9 +952,9 @@ export class CompanyList {
       card: out.card.id,
       recipients: count,
       ...(slice ? { firstSlice: slice } : {}),
-      ...(later ? { later, laterNote: `A company's first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}. The other ${later} wait: once this one is out, sendToList {id} again makes a card for them.` } : {}),
+      ...(later ? { later, laterNote: `A company's first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}. The other ${later} wait: once this one is out, sendNewsletter send {id} again makes a card for them.` } : {}),
       waiting: true,
-      note: `Nothing is sent yet: the card waits in the founder's approvals (pendingApprovals); it goes out only when they approve it there.${slice ? ` Then ${slice} first, and the rest ${wait} minutes later if they don't bounce or complain.` : ""}`
+      note: `Nothing is sent yet: the card waits in the founder's approvals (listApprovals); it goes out only when they approve it there.${slice ? ` Then ${slice} first, and the rest ${wait} minutes later if they don't bounce or complain.` : ""}`
     };
   }
 
@@ -966,7 +966,7 @@ export class CompanyList {
     if (n.status === "waiting") return { error: "It isn't sending: its card waits for the founder (they reject it to drop it)." };
     if (n.status !== "sending") return { error: `It isn't being sent (it is ${n.status}).` };
     this.stop(id, `Stopped by the founder after ${n.run_sent} of this send.`, now);
-    return { stopped: true, sent: Number(n.run_sent) || 0, note: "Nothing more goes out. sendToList {id} again makes a card for the rest." };
+    return { stopped: true, sent: Number(n.run_sent) || 0, note: "Nothing more goes out. sendNewsletter send {id} again makes a card for the rest." };
   }
 
   /** The founder-only card actions (decideCard's actions). */
@@ -992,7 +992,7 @@ export class CompanyList {
     const id = String(p.newsletter || "");
     const n = this.get(id);
     if (!n || n.status !== "waiting") return { error: "This newsletter isn't waiting to be sent anymore.", close: true };
-    if (n.hash !== p.hash) return { error: "The newsletter changed after this card was made: sendToList again.", close: true };
+    if (n.hash !== p.hash) return { error: "The newsletter changed after this card was made: sendNewsletter send again.", close: true };
     let why: string | null;
     try {
       why = await this.blocked(now);
@@ -1069,7 +1069,7 @@ export class CompanyList {
       createCard(this.sql, this.h.site(f?.slug || ""), {
         kind: "other",
         title: `Newsletter stopped: ${n.subject}`.slice(0, 120),
-        body: `It went to ${n.run_sent} subscribers only: ${r.reason} The rest didn't get it. Addresses that bounced or complained are off the list.${r.severe ? " Your apps' email is paused too." : ""} Check where the sign-ups come from (listSubscribers) before sending the rest (sendToList again, then your approval).`
+        body: `It went to ${n.run_sent} subscribers only: ${r.reason} The rest didn't get it. Addresses that bounced or complained are off the list.${r.severe ? " Your apps' email is paused too." : ""} Check where the sign-ups come from (listSubscribers) before sending the rest (sendNewsletter send again, then your approval).`
       });
     } catch (e) {
       console.error("newsletter stop card failed", String(e).slice(0, 200));
@@ -1130,7 +1130,7 @@ export class CompanyList {
     } catch {
       return this.later(id, again, "Waiting: the sending limits couldn't be checked.");
     }
-    if (why) return this.stop(id, `Stopped: ${why}. sendToList again sends the rest, after a new approval.`, now);
+    if (why) return this.stop(id, `Stopped: ${why}. sendNewsletter send again sends the rest, after a new approval.`, now);
     const f = await this.facts().catch(() => null);
     if (!f) return this.later(id, again, "Waiting: the company couldn't be read.");
     const postal = n.postal || f.postal;
@@ -1225,7 +1225,7 @@ export class CompanyList {
         await giveBack(picked.length);
         const failures = Number(n.failures || 0) + 1;
         console.log("newsletter batch refused", r.failed.slice(0, 200));
-        if (failures >= L.failuresBeforeStop) return this.stop(id, `Stopped: the sending service refused ${failures} times (${r.failed.slice(0, 200)}). sendToList again sends the rest.`, now);
+        if (failures >= L.failuresBeforeStop) return this.stop(id, `Stopped: the sending service refused ${failures} times (${r.failed.slice(0, 200)}). sendNewsletter send again sends the rest.`, now);
         return this.later(id, now + L.tickMs * failures, `Retrying: the sending service refused (${r.failed.slice(0, 200)}).`, failures);
       }
       outcomes = r.outcomes;

@@ -98,11 +98,11 @@ export async function ownerGate(db: D1Database, userId: string): Promise<boolean
 
 /** How to pass the gate, in one line for the agent. */
 export const CARD_HOW =
-  "Ask the founder once, briefly: what they want done (site, apps, phone number, ads, emails) and their budget a month. Then propose a monthly top-up that fits (wallet monthlyTopUp \"propose\" with amount; $50 when they have no view): the link goes straight to Stripe's checkout, where they confirm; it saves the card, adds a $5 bonus on their first card and the amount each month (the first charge as propose's note says). Or: topUpLink with saveCard: true, then autoRecharge on: true. Usage above the free allowance is paid from the wallet at cost + 10%.";
+  "Ask the founder once, briefly: what they want done (site, apps, phone number, ads, emails) and their budget a month. Then propose a monthly top-up that fits (walletSettings monthlyTopUp with step \"propose\" and amount; $50 when they have no view): the link goes straight to Stripe's checkout, where they confirm; it saves the card, adds a $5 bonus on their first card and the amount each month (the first charge as propose's note says). Or: walletSettings topUp with saveCard: true, then walletSettings autoRecharge on: true. Usage above the free allowance is paid from the wallet at cost + 10%.";
 /** Why the gate exists, in one line. */
 export const CARD_WHY = "Companies are free; a saved card (with a monthly top-up or auto-recharge) keeps abuse out of what costs money or risks shared reputation.";
 /** The gate in words, inside a refusal ("Phone needs …"). */
-export const CARD_GATE = "a saved card with a monthly top-up or auto-recharge (wallet monthlyTopUp \"propose\", or topUpLink with saveCard: true, then autoRecharge on: true)";
+export const CARD_GATE = "a saved card with a monthly top-up or auto-recharge (walletSettings monthlyTopUp with step \"propose\", or walletSettings topUp with saveCard: true, then walletSettings autoRecharge on: true)";
 
 /** What needs the gate, in words. */
 export const PAID_THINGS = "apps with code, a phone number, ads, a domain bought here or email on its own domain";

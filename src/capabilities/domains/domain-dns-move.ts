@@ -299,7 +299,7 @@ export async function alertIfMovedLapse(env: Env, hostname: string, status: stri
     await alertAdmins(
       env,
       `${hostname} stopped working after its DNS moved here`,
-      `<p>${esc(hostname)} (company ${esc(m.company_id)}) is not served by Cloudflare (${esc(status)}) since ${esc(m.zone)}'s DNS moved to Firmkit DNS. Compare its records with the domains tool (dns) and the domain page's steps.</p>`
+      `<p>${esc(hostname)} (company ${esc(m.company_id)}) is not served by Cloudflare (${esc(status)}) since ${esc(m.zone)}'s DNS moved to Firmkit DNS. Compare its records with your AI (domainStatus records) and the domain page's steps.</p>`
     );
   } catch (e) {
     console.log("moved lapse alert failed", String(e).slice(0, 120));
@@ -408,7 +408,7 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
     copied: added,
     ...(failed.length || scan.skipped.length ? { notCopied: [...scan.skipped, ...failed] } : {}),
     ...(scan.unreachable.length ? { warning: `These DNS lookups didn't answer, so nothing was copied for them: ${scan.unreachable.slice(0, 20).join(", ")}${scan.unreachable.length > 20 ? ", ..." : ""}. Check them at the current DNS before switching.`, notLookedUp: scan.unreachable } : {}),
-    check: `Only the records public DNS shows for usual names were copied (${added.length}). Before switching, compare with the records at the current DNS provider: anything else (other subdomains, SRV, CAA) can be added with the domains tool (addRecord) before or after the move.`
+    check: `Only the records public DNS shows for usual names were copied (${added.length}). Before switching, compare with the records at the current DNS provider: anything else (other subdomains, SRV, CAA) can be added by your AI (setupDomain addRecord) before or after the move.`
   };
 }
 
@@ -446,7 +446,7 @@ async function remindFounder(env: Env, row: TickRow, now: number): Promise<void>
     `If they aren't changed by ${ends}, the move is cancelled. Nothing changes for the domain then: it keeps the DNS it has now.`,
     "If you changed them already, there is nothing to do: it can take up to 48 hours to show, and the move waits for it.",
     "",
-    `Your AI can check it for you (domainSteps ${row.zone}).`
+    `Your AI can check it for you (domainStatus steps ${row.zone}).`
   ];
   await sendPlatformEmail(
     env.RESEND_API_KEY,

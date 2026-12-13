@@ -10,7 +10,7 @@ Needs a worker app (the trial or the Company plan). For the website, "site" beco
 
 1. apps/<app>/lib.js from lib.md; apps/<app>/review.js and apps/<app>/review-bar.js below (change only `REVIEW`); `"email": true` in openpolsia.json.
 2. index.js: the one below for an app that only serves its pages. An app that has an index.js already (the CMS, a shop) gets the two marked lines: the review routes first, the box on each page it serves.
-3. `deployApp`, then `testApp` "/" (the page ends with the review-bar.js script tag) and `testAppWrite` POST /_review/comment, contentType application/json, body {"name": "Test", "page": "/", "text": "A test comment"}: {"ok": true}, and an email to the founder (`appEmailLog` env preview).
+3. `deployApp`, then `testApp` "/" (the page ends with the review-bar.js script tag) and `testAppWrite` POST /_review/comment, contentType application/json, body {"name": "Test", "page": "/", "text": "A test comment"}: {"ok": true}, and an email to the founder (`appLogs emails` env preview).
 4. Give the founder the preview address to send to the client, with one line on how it works.
 
 ## 2. Read the review

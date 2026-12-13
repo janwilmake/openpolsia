@@ -903,7 +903,7 @@ export async function beginDropZone(d: McpDeps, caller: McpCaller, rawFolder: st
   if (docs.length > MAX_TRASH_DOCUMENTS) {
     return {
       status: 400,
-      body: { error: `replace would move ${plural(docs.length, "document")} of ${folder}/ to the trash; one call takes at most ${MAX_TRASH_DOCUMENTS}. Nothing was moved. Delete them in parts with deleteDocuments, or ask for a drop zone without replace.` }
+      body: { error: `replace would move ${plural(docs.length, "document")} of ${folder}/ to the trash; one call takes at most ${MAX_TRASH_DOCUMENTS}. Nothing was moved. Delete them in parts with deleteFile, or ask for a drop zone without replace.` }
     };
   }
   const out = trashReplaced(sql, { moved: docs, versions: [], added: [] }, "mcp", `an outside agent's drop zone upload to ${folder}/`);

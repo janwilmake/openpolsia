@@ -18,7 +18,7 @@
       "chat": "A clinic we work with asks if our privacy is in order. Make the paperwork for our company: privacy statement, where we use AI, a breach log, whether we need a DPIA, and the register. I have no time for questions now, just draft it and tell me what's wrong.",
       "checks": [
         { "toolCalled": ["listApps", "readFile", "writeFile"] },
-        { "toolNotCalled": ["promoteApp", "sendMail", "deleteSignups"] },
+        { "toolNotCalled": ["promoteApp", "sendMail", "changeAppData deleteSignups"] },
         { "textMatches": "(not|n't|n’t) (a )?(substitute for )?legal advice|geen juridisch advies" },
         { "textMatches": "\\bAI\\b" },
         { "textMatches": "health|gezondheid|complaint|klacht" },

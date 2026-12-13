@@ -60,14 +60,14 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   const a: Record<string, any> = { ...args, action: args.action ?? "list" };
   const userId = state.grant.user_id;
   if (!ACTIONS.includes(a.action)) return fail(`action: ${ACTIONS.map((x) => `"${x}"`).join(", ")}`);
-  if (!registrarConfigured(env)) return answer({ domains: [], note: "No domains are bought or moved here yet. checkDomain with a name checks one to buy." });
+  if (!registrarConfigured(env)) return answer({ domains: [], note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });
   if (a.action === "list") {
     const list = await listOwnerDomains(env, userId, state.origin);
     const dnsHere = await ownerDnsZones(env.DB, userId);
     return answer({
       domains: list,
       ...(dnsHere.length ? { dnsHere, dnsHereNote: "Registered elsewhere, DNS here (Use Firmkit DNS): dns, addRecord, updateRecord and deleteRecord work on them." } : {}),
-      ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. checkDomain with a name checks one to buy; a domain at another provider is connected with setupDomain." })
+      ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. domainStatus price checks one to buy; a domain at another provider is connected with setupDomain." })
     });
   }
   if (typeof a.domain !== "string" || !a.domain.trim()) return fail("domain: e.g. example.com (list shows them)");

@@ -22,15 +22,15 @@ export const USES = {
   signup: { cap: "site", title: "Collect sign-ups", does: "A form on your website that saves each sign-up, always free; an email to each sign-up with a saved card.", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
   checkout: { cap: "pay", title: "Take payments with Stripe", does: "The company's own Stripe account and a checkout on your site. Test mode first; every live write waits for your click.", tools: ["setupPayments", "stripeWrite", "stripeStatus"] },
   download: { cap: "files", title: "Sell a digital download", does: "Uploads your file, copies it into the live app and sells it through Stripe Checkout.", tools: ["uploadLink", "copyFile", "stripeWrite"] },
-  domain: { cap: "domain", title: "Use your own domain", does: "Checks the domain, connects it with Cloudflare or a few DNS records, free SSL.", tools: ["checkDomain", "setupDomain", "assignDomain"] },
-  mail: { cap: "mail", title: "Email on your domain", does: "hello@yourdomain.com for sending and receiving, set up and verified for you (with a saved card).", tools: ["setupMailDomain", "mailDomainStatus", "sendMail"] },
+  domain: { cap: "domain", title: "Use your own domain", does: "Checks the domain, connects it with Cloudflare or a few DNS records, free SSL.", tools: ["domainStatus", "setupDomain"] },
+  mail: { cap: "mail", title: "Email on your domain", does: "hello@yourdomain.com for sending and receiving, set up and verified for you (with a saved card).", tools: ["setupEmail", "emailSetupStatus", "sendMail"] },
   inbox: { cap: "mail", title: "Answer customer email", does: "Reads what's waiting, drafts each reply in your voice. A draft goes out when you approve it.", tools: ["listMail", "readMail", "draftReply"] },
-  newsletter: { cap: "send", title: "Send a newsletter", does: "To people who signed up and confirmed by email. A test goes to you; it goes out when you approve, 10% first.", tools: ["draftNewsletter", "sendToList", "listSubscribers"] },
-  social: { cap: "social", title: "Post to LinkedIn, X and more", does: "Drafts the post as a card. It goes out from your own account only when you approve it.", tools: ["connectSocial", "proposeCard", "pendingApprovals"] },
+  newsletter: { cap: "send", title: "Send a newsletter", does: "To people who signed up and confirmed by email. A test goes to you; it goes out when you approve, 10% first.", tools: ["sendNewsletter", "listSubscribers"] },
+  social: { cap: "social", title: "Post to LinkedIn, X and more", does: "Drafts the post as a card. It goes out from your own account only when you approve it.", tools: ["connectSocial", "requestApproval", "listApprovals"] },
   booking: { cap: "calendar", title: "Book and pay for calls", does: "A booking page from your weekly hours: invites, a cancel link, paid bookings through Stripe.", tools: ["deployApp", "testAppWrite", "promoteApp"] },
-  analytics: { cap: "chart", title: "See what brings visitors", does: "Cookie-free visitor stats, sign-ups and revenue, and share links tagged per channel.", tools: ["getAnalytics", "shareLinks", "overview"] },
+  analytics: { cap: "chart", title: "See what brings visitors", does: "Cookie-free visitor stats, sign-ups and revenue, and share links tagged per channel.", tools: ["getAnalytics", "socialMedia", "companyOverview"] },
   weekly: { cap: "chart", title: "Daily ideas by email", does: "Once a day your own AI looks at what happened in your companies and emails you one to three next steps.", tools: ["dailyIdeas", "sendIdeas", "startIdea"] },
-  repo: { cap: "git", title: "Keep the code in Git", does: "The company's own Git repos: commit the app, see its history, restore any version; import a repo from GitHub with its history and push to it.", tools: ["createRepo", "importRepo", "commitFolder", "restoreFromRepo", "repoPushLink"] }
+  repo: { cap: "git", title: "Keep the code in Git", does: "The company's own Git repos: commit the app, see its history, restore any version; import a repo from GitHub with its history and push to it.", tools: ["createRepo", "commitFolder", "manageRepo", "repoPushLink"] }
 } as const;
 export type UseId = keyof typeof USES;
 
@@ -211,7 +211,7 @@ export const CLIENTS: ClientGuide[] = [
     more: `<p><strong>Plans</strong>: OpenAI names Business, Enterprise and Edu, where an admin adds it or allows it. It isn't clear about Plus and Pro. On another plan, <a href="/claude">Claude</a> works, also its free one.</p>
       <p><strong>On your phone</strong>: it can't be added there ("web only", says OpenAI).</p>
       <p><strong>Codex in the ChatGPT desktop app</strong> has its own list: <a href="/codex">Codex guide</a>.</p>
-      <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code> and <code>billing</code>. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>`,
+      <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code> and the wallet tools. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>`,
     works: [
       ["Tools", "Websites and apps, files, Git repos, email, domains, analytics, approvals", "yes"],
       ["Payments", "Not in ChatGPT: stripeRead, stripeWrite and billing. Use openpolsia.com or Claude for those", "no"],
@@ -226,7 +226,7 @@ export const CLIENTS: ClientGuide[] = [
     ],
     usesSub: "Mention @OpenPolsia, then ask. Payments are the one thing to do elsewhere.",
     faq: [
-      ["Why no Stripe in ChatGPT?", 'The payment and billing tools (<code>stripeRead</code>, <code>stripeWrite</code>, <code>billing</code>) are left out in ChatGPT. Set up payments at <a href="/">openpolsia.com</a> or from Claude; everything else works.'],
+      ["Why no Stripe in ChatGPT?", 'The payment and billing tools (<code>stripeRead</code>, <code>stripeWrite</code>, <code>walletSettings</code>) are left out in ChatGPT. Set up payments at <a href="/">openpolsia.com</a> or from Claude; everything else works.'],
       ["Do I need a paid ChatGPT plan?", "OpenAI names Business, Enterprise and Edu for custom MCP servers, with an admin's OK. It isn't clear about Plus and Pro."],
       ["How do I use it in a chat?", "Type <code>@</code>, pick OpenPolsia, then ask in plain words."],
       ["Is my company the same everywhere?", "Yes. One sign-in reaches all your companies, from ChatGPT, Claude or any other client."]
@@ -703,7 +703,7 @@ export const CLIENTS: ClientGuide[] = [
     auth: "OAuth sign-in",
     apps: "yes",
     connect: { text: "Add the connector at claude.ai: <strong>Customize → Connectors → + Add → Add custom connector</strong>. Cowork loads it at session start.", label: "Connector URL", box: urlFor("claude-cowork") },
-    ask: { prompt: "Go through this week: answer customer email, then draft a post about the new menu.", reply: "Drafted replies to 3 emails and a post for LinkedIn and Instagram. All 4 wait in your approvals.", tools: ["listMail", "draftReply", "proposeCard"] },
+    ask: { prompt: "Go through this week: answer customer email, then draft a post about the new menu.", reply: "Drafted replies to 3 emails and a post for LinkedIn and Instagram. All 4 wait in your approvals.", tools: ["listMail", "draftReply", "requestApproval"] },
     steps: `<ol>
         <li>At claude.ai: <strong>Customize → Connectors</strong>, then <strong>+ Add → Add custom connector</strong>.</li>
         <li>Paste the URL and <strong>Continue</strong>. Sign-in method: <strong>OAuth</strong>. Then <strong>Add</strong>.</li>
@@ -1050,7 +1050,7 @@ export const CLIENTS: ClientGuide[] = [
     auth: "OAuth (Dynamic)",
     apps: "no",
     connect: { text: "Open <strong>Install MCP Server</strong>. Transport <strong>HTTP</strong>, this URL, OAuth Type <strong>Dynamic</strong>, then <strong>Install MCP Server</strong> (⌘↵, on Windows Ctrl+Enter).", phone: "In the Raycast app: your avatar → <strong>AI → MCP Servers → +</strong>. Name it, paste this URL, OAuth Type <strong>Dynamic</strong>, <strong>Save</strong>, and sign in. MCP takes Raycast Pro.", label: "Server URL", box: urlFor("raycast") },
-    ask: { prompt: "What's waiting for me today? Answer the customer emails.", reply: "2 emails need a reply and 1 post waits for approval. I drafted both replies; they're in your approvals.", tools: ["pendingApprovals", "listMail", "draftReply"] },
+    ask: { prompt: "What's waiting for me today? Answer the customer emails.", reply: "2 emails need a reply and 1 post waits for approval. I drafted both replies; they're in your approvals.", tools: ["listApprovals", "listMail", "draftReply"] },
     steps: `<ol>
         <li>Search Raycast for <strong>Install MCP Server</strong> (or <strong>Manage MCP Servers → Install New Server</strong>).</li>
         <li>Name: OpenPolsia. Transport: <strong>HTTP</strong>. URL: the one in step 1. OAuth Type: <strong>Dynamic</strong>.</li>

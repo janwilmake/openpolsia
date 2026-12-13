@@ -27,15 +27,15 @@ The form must post to /signup (start-my-business, signup-form.md), on a static s
 - Turnstile: `listSubscribers` shows `turnstile.siteKey` when it is on; put it in `data-sitekey`. On the company's own domain leave the widget out (it only works on the apps domain). Without a site key, leave out the div and the script. A missing check never loses the sign-up: only the newsletter waits.
 - A ticked box: OpenPolsia emails a confirmation link from the company address (now, or a few minutes later when a limit is reached). Only those who click it are on the list. The visitor sees "Check your inbox and confirm your subscription (the email may take a few minutes)."
 
-Test after `deployApp`: `testAppWrite` POST /signup with `email=test%40example.com&newsletter=yes`. In the preview the confirmation goes to the founder only (`appEmailLog` env preview shows it).
+Test after `deployApp`: `testAppWrite` POST /signup with `email=test%40example.com&newsletter=yes`. In the preview the confirmation goes to the founder only (`appLogs emails` env preview shows it).
 
 ## 3. Write, test, send
 
 1. `listSubscribers`: how many confirmed, from which sources. At ~20 confirmed it is worth a launch email.
-2. `draftNewsletter` with a subject and a Markdown body: one message, short, plain words, one link to the website (it gets ?ref=newsletter). No {{placeholders}} and no html: everyone gets the same text. The footer and Unsubscribe are added.
-3. `sendToList` {id, test: true}: a test to the founder's own address. Ask them to read it on their phone: links, the footer, anything that looks off.
-4. `sendToList` {id}: a card in their approvals with the subject, the number of subscribers and the start of the text. It goes out only when they approve it (the approvals view, or `decideCard` on their word).
-5. It goes to about 10% first (at most 200), and to the rest 30 minutes later only if those don't bounce or complain; otherwise it stops and the founder gets a card saying why. A company's first newsletter goes to at most 500: `sendToList` {id} again once it is out makes a card for the others. `sendToList` {id, stop: true} stops a send.
+2. `sendNewsletter draft` with a subject and a Markdown body: one message, short, plain words, one link to the website (it gets ?ref=newsletter). No {{placeholders}} and no html: everyone gets the same text. The footer and Unsubscribe are added.
+3. `sendNewsletter test` {id}: a test to the founder's own address. Ask them to read it on their phone: links, the footer, anything that looks off.
+4. `sendNewsletter send` {id}: a card in their approvals with the subject, the number of subscribers and the start of the text. It goes out only when they approve it (the approvals view, or `decideApproval` on their word).
+5. It goes to about 10% first (at most 200), and to the rest 30 minutes later only if those don't bounce or complain; otherwise it stops and the founder gets a card saying why. A company's first newsletter goes to at most 500: `sendNewsletter send` {id} again once it is out makes a card for the others. `sendNewsletter stop` {id} stops a send.
 6. Later: `listSubscribers` shows what was sent and what still waits. Note it in the Growth log.
 
 Limits: paid companies 5,000 a day (2,500 in the first week), free 100 (50); about 100 a minute. Many bounces or spam complaints stop the newsletter (and, when really bad, the apps' email), so only ever write to people who asked.

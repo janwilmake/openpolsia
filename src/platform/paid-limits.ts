@@ -50,11 +50,11 @@ export const paidCeiling = (limit: number, paid: boolean): number => (paid ? lim
 export const payLifts = (origin?: string | null, chatgpt = false, raises: boolean | number = false): string => {
   if (chatgpt) return "";
   const does = raises ? `raises this limit ${raises === true ? PAID_CEILING : raises}×` : "lifts this limit";
-  return origin ? ` Paying ${does} (a wallet top-up, topUpLink, or the billing page: ${billingUrl(origin)}).` : ` Paying (a wallet top-up or the plan) ${does}.`;
+  return origin ? ` Paying ${does} (a wallet top-up, walletSettings topUp, or the billing page: ${billingUrl(origin)}).` : ` Paying (a wallet top-up or the plan) ${does}.`;
 };
 /** Any payLifts line, for a refusal made where the client isn't known:
  *  withoutPayLines takes them out of a ChatGPT connection's answer (mcp.ts) */
-const PAY_LINE = / Paying (?:\(a wallet top-up or the plan\) )?(?:lifts this limit|raises this limit \d+(?:\.\d+)?×)(?: \(a wallet top-up, topUpLink, or the billing page: [^)\s"\\]*\))?\./g;
+const PAY_LINE = / Paying (?:\(a wallet top-up or the plan\) )?(?:lifts this limit|raises this limit \d+(?:\.\d+)?×)(?: \(a wallet top-up, walletSettings topUp, or the billing page: [^)\s"\\]*\))?\./g;
 export function withoutPayLines<T>(answer: T): T {
   const text = JSON.stringify(answer);
   return text.includes(" Paying ") ? (JSON.parse(text.replace(PAY_LINE, "")) as T) : answer;

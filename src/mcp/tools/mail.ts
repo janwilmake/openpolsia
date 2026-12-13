@@ -23,7 +23,7 @@ export function mailTools(ctx: ToolContext) {
   return {
     sendMail: tool({
       description:
-        "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address. " +
+        "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; emailSetupStatus lists them). Daily limit per company, whatever the address. " +
         `Only to people who wrote to the company, signed up on its site, bought from it, are in its team, or contacted the founder elsewhere (contactedVia; at most ${ELSEWHERE_LIMITS.daily} a day). No cold email: a first email or a follow-up to anyone else is refused; write it for the founder to send from their own mailbox, through their own Google or Microsoft connection in this chat (don't send it through an app's email instead). To a sign-up or with contactedVia OpenPolsia adds a link to stop. ` +
         "A reply to a copy (listMail copy) is refused: OpenPolsia can't send as that mailbox.",
       inputSchema: z.object({
@@ -104,7 +104,7 @@ export function mailTools(ctx: ToolContext) {
 
     proposeCard: tool({
       description:
-        "Put something the founder must do or decide in their approvals as a card (pendingApprovals): a post to publish, an offer or price, a decision. A reply to a customer email: draftReply. Keep it short and ready to use. A post is never posted by this call: only the founder's approval posts it, from the accounts connected with connectSocial. " +
+        "Put something the founder must do or decide in their approvals as a card (listApprovals): a post to publish, an offer or price, a decision. A reply to a customer email: draftReply. Keep it short and ready to use. A post is never posted by this call: only the founder's approval posts it, from the accounts connected with connectSocial. " +
         "Per network: X 280 characters, Bluesky 300, Threads 500, Mastodon the server's limit (usually 500), LinkedIn (profile or company page) 3,000, Instagram 2,200 and always an image or video (payload.media), a Facebook Page text or one photo, " +
         "YouTube a video (payload.video; description 5,000 bytes; the founder chooses youtube.privacyStatus), Reddit a title (300) and the subreddit the founder names, Pinterest one image (500 characters), Telegram 4,096 (1,024 with media), Discord 2,000.",
       inputSchema: z.object({
@@ -131,7 +131,7 @@ export function mailTools(ctx: ToolContext) {
               .array(z.string())
               .optional()
               .describe(
-                `post: where it goes: networks (${POST_CHANNELS.join(", ")}: the founder's own account there) and/or accounts by id from listSocialAccounts (e.g. linkedin:3fa9c2d1e0: a colleague's, or another of the founder's). Default all networks but tiktok, youtube, pinterest, telegram and discord (those only when named; instagram only with media). On approval it is posted where an account is connected; the rest get links for the founder (Instagram, linkedin_page, mastodon and discord have none). A colleague's account: they get an email to approve it (or the founder approves)`
+                `post: where it goes: networks (${POST_CHANNELS.join(", ")}: the founder's own account there) and/or accounts by id from socialMedia accounts (e.g. linkedin:3fa9c2d1e0: a colleague's, or another of the founder's). Default all networks but tiktok, youtube, pinterest, telegram and discord (those only when named; instagram only with media). On approval it is posted where an account is connected; the rest get links for the founder (Instagram, linkedin_page, mastodon and discord have none). A colleague's account: they get an email to approve it (or the founder approves)`
               ),
             video: z.string().optional().describe("post on tiktok or youtube: the video, a company file's path as listFiles gives it (MP4, MOV or WebM; text is its caption or description)"),
             youtube: z
@@ -141,7 +141,7 @@ export function mailTools(ctx: ToolContext) {
                 madeForKids: z.boolean().optional().describe("Made for kids: only as the founder says")
               })
               .optional()
-              .describe("post on youtube: the founder's choices, asked first. Missing choices: decideCard youtube"),
+              .describe("post on youtube: the founder's choices, asked first. Missing choices: decideApproval youtube"),
             reddit: z
               .object({
                 subreddit: z.string().optional().describe('The subreddit the founder named, e.g. "SaaS" (they read its rules; many ban self-promotion or AI-written posts). Without one Reddit stays a link'),
@@ -164,7 +164,7 @@ export function mailTools(ctx: ToolContext) {
               .describe("post: a reply posted right after it (e.g. the link), on X, Bluesky, Threads and Mastodon; a comment on LinkedIn, a LinkedIn page (and a Facebook Page that allows it); elsewhere it joins the text"),
             tiktok: z
               .object({
-                privacy_level: z.enum(TIKTOK_PRIVACY).optional().describe("Who can see it: the founder's choice from the options listSocialAccounts shows for TikTok (no default: never choose it yourself)"),
+                privacy_level: z.enum(TIKTOK_PRIVACY).optional().describe("Who can see it: the founder's choice from the options socialMedia accounts shows for TikTok (no default: never choose it yourself)"),
                 allow_comment: z.boolean().optional().describe("Comments on: only if the founder turns them on"),
                 allow_duet: z.boolean().optional().describe("Duets on: only if the founder turns them on"),
                 allow_stitch: z.boolean().optional().describe("Stitches on: only if the founder turns them on"),
@@ -174,7 +174,7 @@ export function mailTools(ctx: ToolContext) {
               })
               .optional()
               .describe(
-                "post on tiktok: TikTok's settings, each as the founder said: ask them first (TikTok requires their own choice). Before they approve, show them the video (fileLink) and tell them: By posting, you agree to TikTok's Music Usage Confirmation. Missing choices: decideCard tiktok"
+                "post on tiktok: TikTok's settings, each as the founder said: ask them first (TikTok requires their own choice). Before they approve, show them the video (fileLink) and tell them: By posting, you agree to TikTok's Music Usage Confirmation. Missing choices: decideApproval tiktok"
               )
           })
           .passthrough()
@@ -198,7 +198,7 @@ export function mailTools(ctx: ToolContext) {
               ...(sent.emailed.length ? { approvalEmailed: sent.emailed } : {}),
               ...(sent.unconfirmed.length ? { emailNotConfirmed: sent.unconfirmed, confirmNote: "Their email isn't confirmed yet: no post goes there until they use the invite email's link (it lists this post for them); the founder can approve meanwhile." } : {}),
               ...(sent.notEmailed.length ? { notEmailed: sent.notEmailed, note: "Not emailed (no email, or the day's limit): the founder approves those." } : {}),
-              ...(sent.unknown.length ? { unknownAccounts: sent.unknown, warning: "No connected account has these ids (listSocialAccounts): they stay links unless fixed (decideCard edit can't change channels: propose a new card)." } : {})
+              ...(sent.unknown.length ? { unknownAccounts: sent.unknown, warning: "No connected account has these ids (socialMedia accounts): they stay links unless fixed (decideApproval edit can't change channels: propose a new card)." } : {})
             };
           }
         }
@@ -231,7 +231,7 @@ export function mailTools(ctx: ToolContext) {
 
     draftReply: tool({
       description:
-        "Draft a reply to a customer email that waits for one (needs_reply in listMail). It becomes an email_reply card in pendingApprovals; the founder edits and sends it. It goes out from the address the customer wrote to when that is on one of the company's verified own email domains, else from the default address. Not for a copy (listMail copy): the answer says what to do instead.",
+        "Draft a reply to a customer email that waits for one (needs_reply in listMail). It becomes an email_reply card in listApprovals; the founder edits and sends it. It goes out from the address the customer wrote to when that is on one of the company's verified own email domains, else from the default address. Not for a copy (listMail copy): the answer says what to do instead.",
       inputSchema: z.object({
         emailId: z.string().describe("Id of the email you answer"),
         body: z.string().describe("The full draft reply (plain text). Leave a clear placeholder for anything you can't answer from the website or documents."),

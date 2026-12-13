@@ -570,7 +570,7 @@ async function releaseReplaced(env: Env, old: CustomDomainRow, now: CustomDomain
     return `Nothing: ${host} stays the main address, the new one isn't made yet. Try again in a few minutes.`;
   }
   const r = await releaseDomain(env, row, false);
-  if (!r.ok) return `${host} still serves the app too: it couldn't be removed (${r.error}). removeDomain ${host} takes it away.`;
+  if (!r.ok) return `${host} still serves the app too: it couldn't be removed (${r.error}). setupDomain remove ${host} takes it away.`;
   const all = await catchallTarget(env.DB, host).catch(() => null);
   // www and the bare domain: only the one it had
   const only = twin.length ? "" : host === zone ? ", www: false" : host === "www." + zone ? ", bare: false" : "";

@@ -8,7 +8,7 @@ Part of the phone app template (SKILL.md of this skill). Each block is one file 
 // The phone line's settings. Change them with the founder, then deployApp.
 export default {
   company: "Acme Studio", // the founder hears "Call for Acme Studio" when they pick up
-  number: "+15005550006", // the company's number (phoneNumber buy)
+  number: "+15005550006", // the company's number (buyPhoneNumber)
   forwardTo: "+31612345678", // the founder's mobile, with country code
   ownerEmail: "", // voicemails and texts are emailed here
   timeZone: "Europe/Amsterdam", // the founder's time zone (IANA name)

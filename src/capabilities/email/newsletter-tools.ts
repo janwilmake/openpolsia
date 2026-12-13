@@ -48,7 +48,7 @@ export function newsletterTools(ctx: ToolContext) {
         "[send] Sends nothing yet: it makes a card (subject, count, preview) in the founder's approvals; only an approval sends it, 10% first. Needs a tested version and the postal address (updateCompany). Only double-opt-in subscribers from the company's own sign-up forms; no imported lists.\n" +
         "[stop] Stops a send that is under way.",
       inputSchema: z.object({
-        id: z.string().describe("The newsletter (draftNewsletter)"),
+        id: z.string().describe("The newsletter (sendNewsletter draft)"),
         test: z.boolean().optional().describe("Email a test to the founder's own address"),
         stop: z.boolean().optional().describe("Stop sending it now")
       }),

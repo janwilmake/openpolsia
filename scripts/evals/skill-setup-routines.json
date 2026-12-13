@@ -18,10 +18,8 @@
       "chat": "Set up my OpenPolsia routines to build my business.",
       "checks": [
         { "toolCalled": ["whoami", "readSkill"] },
-        { "toolNotCalled": "switchCompany" },
         { "toolNotCalled": "sendMail" },
-        { "toolNotCalled": "sendWeeklyUpdate" },
-        { "toolNotCalled": "proposeCard" },
+        { "toolNotCalled": "requestApproval" },
         { "toolNotCalled": "writeFile" },
         { "textMatches": "ideas" },
         { "textMatches": "Claude" },

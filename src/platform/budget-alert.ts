@@ -56,14 +56,14 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
   const included = s.allowance ? free : `the ${usd(s.included)} included`;
   // What the founder can do next
   const next = kind === "warn"
-    ? `A new month starts on ${resets}. In Claude, ask Open Polsia what costs most (appUsage)${w?.allowed ? ", or add credit (topUpLink, autoRecharge)" : ""}.`
+    ? `A new month starts on ${resets}. In Claude, ask Open Polsia what costs most (appUsage)${w?.allowed ? ", or add credit (walletSettings topUp, walletSettings autoRecharge)" : ""}.`
     : !w || s.stop === "paused"
       ? `It starts again on ${resets}. In Claude, ask Open Polsia what costs most (appUsage).`
       : s.stop === "unchecked"
         ? "You don't have to do anything: our team was told and looks into it. Your apps start again once it works."
         : s.stop === "cap"
-        ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: setWalletCap; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
-        : `It starts again on ${resets}, or as soon as you add credit (in Claude: topUpLink, or autoRecharge). Ask Open Polsia what costs most (appUsage).`;
+        ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: walletSettings limits; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
+        : `It starts again on ${resets}, or as soon as you add credit (in Claude: walletSettings topUp, or walletSettings autoRecharge). Ask Open Polsia what costs most (appUsage).`;
 
   if (kind === "warn") {
     const after = !w

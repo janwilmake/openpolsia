@@ -81,7 +81,7 @@ The payments line rests on #135: live Stripe writes wait for the founder's confi
 
 **Auth:** OAuth 2.1, authorization code with PKCE (S256 only). Dynamic client registration (RFC 7591) and client ID metadata documents. Refresh tokens rotate (access 1 hour, refresh 30 days). Resource indicators (RFC 8707), RFC 9207 `iss` in the redirect. Metadata at `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`. One scope, `full`. Redirect URIs: any https URI, plus http loopback with any port. Sign-in: Google.
 
-**Transport:** Streamable HTTP, `https://firmkit.cc/mcp`. MCP Apps: `overview`, `pendingApprovals` (`text/html;profile=mcp-app`).
+**Transport:** Streamable HTTP, `https://firmkit.cc/mcp`. MCP Apps: `companyOverview`, `listApprovals` (`text/html;profile=mcp-app`).
 
 **Pricing:** Free plan. Company plan US$50 per company per month, 3-day trial. A fee on sales: 10% of each payment, at least €0.30 (Stripe fees included). The founder's own Claude or ChatGPT plan is separate.
 
@@ -108,10 +108,10 @@ The payments line rests on #135: live Stripe writes wait for the founder's confi
 | (negative) How does Stripe Connect work in general? | none | An answer without tools |
 
 **Screenshots** (Claude MCP Apps: 3 to 5 PNG, at least 1000 px wide, cropped to the app's answer, no prompt in the image; the prompt goes in its own field). From the demo company:
-1. `overview` after "Show me my company at a glance".
-2. `pendingApprovals` with an email reply card, after "What needs my approval?".
-3. `pendingApprovals` with a post card.
-4. Optional: `overview` with revenue and an own domain.
+1. `companyOverview` after "Show me my company at a glance".
+2. `listApprovals` with an email reply card, after "What needs my approval?".
+3. `listApprovals` with a post card.
+4. Optional: `companyOverview` with revenue and an own domain.
 
 ChatGPT has no screenshot field but needs a demo video URL (the five positive cases, recorded).
 

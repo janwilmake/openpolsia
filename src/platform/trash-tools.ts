@@ -33,13 +33,13 @@ export function trashTools(
       execute: async ({ skip }) => {
         const { trash: items, older, total } = trash().list(skip);
         // (a restored entry leaves the list, so skip would pass over others)
-        const more = [older ? `${older} more, deleted earlier: listTrash {skip: ${skip + items.length}}.` : "", total > items.length ? "After restoring, call again without skip." : ""].filter(Boolean).join(" ");
+        const more = [older ? `${older} more, deleted earlier: listFiles with trash: true {skip: ${skip + items.length}}.` : "", total > items.length ? "After restoring, call again without skip." : ""].filter(Boolean).join(" ");
         return { total, trash: items, ...(more ? { more } : {}) };
       }
     }),
     restoreFromTrash: tool({
       description:
-        "Undo a deletion: put an app, file, repo or documents from the trash back as they were (an app with its data, files and domain; it serves again at once). Use the id from the delete result or listTrash. A deleted company too: its id from listCompanies (company:...).",
+        "Undo a deletion: put an app, file, repo or documents from the trash back as they were (an app with its data, files and domain; it serves again at once). Use the id from the delete result or listFiles with trash: true. A deleted company too: its id from listCompanies (company:...).",
       inputSchema: z.object({ id: z.string().describe("Trash id") }),
       execute: async ({ id }) => {
         const out = await trash().restore(id);

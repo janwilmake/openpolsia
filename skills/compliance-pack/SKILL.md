@@ -22,7 +22,7 @@ Rules:
 1. `whoami` (the company, its documents) and `listApps`. `readFile` the Business Profile and any document this skill wrote before: update that one, keep what the founder filled in.
 2. Each app: `listFiles`, then `readFile` its openpolsia.json. The features say which providers are used: "ai", "auth", "email", "meet", "phone", "stripe". Then its pages and code: every form field, every script, font, map, video or pixel from another domain, every request to an outside service, every cookie. For "ai": which model, what goes in, who sees the answer.
 3. Each app with a database: `queryAppDb` (production) for the tables and columns (SELECT name, sql FROM sqlite_master WHERE type = 'table'), and the oldest row's date of each table about people. That shows how long data is really kept.
-4. `stripeStatus` (payments on?), `members` (how many people have access), `listSocialAccounts` and `listSecrets` (names of outside services; never values).
+4. `stripeStatus` (payments on?), `team` (how many people have access), `socialMedia accounts` and `listSecrets` (names of outside services; never values).
 
 ## 2. Ask what you can't see
 
@@ -57,7 +57,7 @@ Tell the founder in a few lines: what is drafted, what you found that needs fixi
 
 ## When data leaked
 
-Don't start with paperwork. Stop the leak first (`setAppEnabled` turns an app off, `rollbackApp` puts an older version back, `deleteSecret` and a new key at the provider). Keep the logs: `appLogs` goes back only days, so save what matters in the Breach log now. Then follow the steps on top of the Breach log. The founder decides and reports; you draft. Never write to customers or an authority without their yes.
+Don't start with paperwork. Stop the leak first (`setAppEnabled` turns an app off, `rollbackApp` puts an older version back, `manageSecret delete` and a new key at the provider). Keep the logs: `appLogs` goes back only days, so save what matters in the Breach log now. Then follow the steps on top of the Breach log. The founder decides and reports; you draft. Never write to customers or an authority without their yes.
 
 ## Keep it true
 

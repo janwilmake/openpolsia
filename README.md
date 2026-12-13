@@ -22,7 +22,7 @@ Check every feature against these. When two of them conflict, say so and choose 
 
 - **Moving in is easy.** The founder's AI can hold our MCP and the old tool's MCP (or API, or export) in the same chat. It reads the site, the customer list, the products and the posts from the other SaaS, and rebuilds them here. A migration is a chat, not a project.
 - **What we don't do, another MCP does.** `businessFit` tells the founder early what Firmkit covers and which official MCP server to add for the rest (`/works-with`). The founder keeps working in the same chat.
-- **One meeting can be enough.** Starting needs almost no sign-ins (principle 4), so an idea from a conversation can be a live business before the meeting ends. Make it for someone else, then hand it over (`members` → transfer): the person it's for needs zero sign-ins until they take it. Agencies, friends and advisors can start businesses for others.
+- **One meeting can be enough.** Starting needs almost no sign-ins (principle 4), so an idea from a conversation can be a live business before the meeting ends. Make it for someone else, then hand it over (`manageTeam` → transfer): the person it's for needs zero sign-ins until they take it. Agencies, friends and advisors can start businesses for others.
 
 ### Platform or recipe
 
@@ -44,7 +44,7 @@ Skills are how recipes ship: instructions the founder's AI reads, next to our to
 3. **Every recipe has an eval** that builds it from a plain request and checks it works, so it goes right every time, not once.
 4. **Short.** The AI reads a skill each time it uses it; every line costs.
 
-A recipe adds no MCP tool. `shareLinks` is the one small exception today (it only builds `?ref` links); it moves into the launch skill when we trim the tool list.
+A recipe adds no MCP tool. `socialMedia shareLinks` is the one small exception today (it only builds `?ref` links); it moves into the launch skill when we trim the tool list.
 
 What is left, by owner: [TODO.md](TODO.md). Who it's for and how we talk about it: [POSITIONING.md](POSITIONING.md).
 

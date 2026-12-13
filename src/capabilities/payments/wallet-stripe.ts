@@ -277,7 +277,7 @@ export async function walletCheck(env: WalletEnv, userId: string, now = Date.now
     [
       `Your OpenPolsia wallet has ${money(left)} available. It pays what your apps use above the included amount.`,
       "When it is empty, apps that need it pause (visitors see a \"paused for this month\" page) until you add credit or the month ends. Your websites' pages and files stay online.",
-      "In Claude, ask OpenPolsia for a top-up link (topUpLink), or to turn on auto-recharge (autoRecharge)."
+      "In Claude, ask OpenPolsia for a top-up link (walletSettings topUp), or to turn on auto-recharge (walletSettings autoRecharge)."
     ],
     `wallet-low-${userId}-${month}`
   );
@@ -468,7 +468,7 @@ export async function rechargeFailed(env: WalletEnv, userId: string, ref: string
     "Auto-recharge failed: it is off now",
     [
       `We couldn't charge your saved card ${money(Number(off.cents) / 100)} for your usage wallet (${String(reason).slice(0, 60)}). Auto-recharge is off now, so it won't try again.`,
-      "Apps that need the wallet pause when it is empty. In Claude, ask OpenPolsia for a top-up link (topUpLink); turn auto-recharge on again with autoRecharge."
+      "Apps that need the wallet pause when it is empty. In Claude, ask OpenPolsia for a top-up link (walletSettings topUp); turn auto-recharge on again with walletSettings autoRecharge."
     ],
     `wallet-recharge-failed-${ref}`
   );

@@ -42,7 +42,7 @@ export function callAppTool(ctx: ToolContext) {
     execute: async ({ app, method, path, body, contentType, env }) => {
       if (!ctx.apps) return { error: "Apps aren't available here." };
       const userId = ctx.mcp?.userId;
-      if (!userId) return { error: "callApp acts as the person whose connection calls; this call has none." };
+      if (!userId) return { error: "useAppAsFounder acts as the person whose connection calls; this call has none." };
       const me = await ctx.db
         .prepare(`SELECT email, name, emailVerified FROM "user" WHERE id = ?`)
         .bind(userId)
@@ -56,9 +56,9 @@ export function callAppTool(ctx: ToolContext) {
       const paid = await isPaidCompany(ctx.db, ctx.companyId);
       const minute = new Date().toISOString().slice(11, 16);
       const perMinute = burstLimit(CALL_APP_LIMITS.perMinute, paid);
-      if (!(await reserveDailyLimit(ctx.db, `call_app_min:${ctx.companyId}:${minute}`, perMinute))) return { error: `Limit: ${perMinute} callApp calls a minute per company. Wait a minute.` };
+      if (!(await reserveDailyLimit(ctx.db, `call_app_min:${ctx.companyId}:${minute}`, perMinute))) return { error: `Limit: ${perMinute} useAppAsFounder calls a minute per company. Wait a minute.` };
       if (!(await reserveDailyLimit(ctx.db, `call_app:${ctx.companyId}`, dailyLimit(CALL_APP_LIMITS.perDay, paid)))) {
-        return { error: `Limit: ${CALL_APP_LIMITS.perDay} callApp calls a day per company (UTC). Paying lifts it; runAppScript does bulk changes.` };
+        return { error: `Limit: ${CALL_APP_LIMITS.perDay} useAppAsFounder calls a day per company (UTC). Paying lifts it; changeAppData script does bulk changes.` };
       }
       const out = await ctx.apps.callAs(
         { name: app, env, method, path, body: sending ? body : undefined, contentType: sending ? contentType || "application/json" : undefined },

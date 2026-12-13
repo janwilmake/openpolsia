@@ -162,7 +162,7 @@
       if (was) { mode = "back"; return; }
       // Deleted and restored since this list was made: its code is used
       var asked = codeUntil && list ? codeUntil - list.codeMinutes * 60000 : 0;
-      return (asked ? callTool("members", { action: "activity", company: co.id, did: "company.restore" }) : Promise.resolve(null)).then(function (y) {
+      return (asked ? callTool("team", { action: "activity", company: co.id, did: "company.restore" }) : Promise.resolve(null)).then(function (y) {
         var back = y && (y.d.activity || []).some(function (a) { return Date.parse(String(a.at).replace(" ", "T") + "Z") + 999 >= asked; });
         mode = back ? "back" : codeUntil > Date.now() ? "ask" : "here";
       }, function () { mode = codeUntil > Date.now() ? "ask" : "here"; });

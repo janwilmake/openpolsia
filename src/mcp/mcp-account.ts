@@ -346,7 +346,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "createCompany",
     description:
-      'Create a new company for the founder; this MCP session works on it from then on (other chats keep theirs; a chat without a session passes its id as company to each call). method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): parent (the founder\'s agency company) shows it under that one on their own dashboard; when it is ready, members invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). Companies are free and unlimited.',
+      'Create a new company for the founder; this MCP session works on it from then on (other chats keep theirs; a chat without a session passes its id as company to each call). method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): parent (the founder\'s agency company) shows it under that one on their own dashboard; when it is ready, manageTeam invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). Companies are free and unlimited.',
     inputSchema: {
       type: "object",
       properties: {
@@ -373,7 +373,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "billing",
     description:
-      'The founder\'s OpenPolsia billing (not the company\'s own Stripe). Companies are free: there is no plan to subscribe to. action "portal": a link to Stripe\'s billing portal (invoices, the card, an old subscription still running). The card and money limits: topUpLink (saveCard), autoRecharge, setWalletCap, wallet. Every answer has settings: the founder\'s billing page at /billing on this site (card, auto-recharge, limits).',
+      'The founder\'s OpenPolsia billing (not the company\'s own Stripe). Companies are free: there is no plan to subscribe to. action "portal": a link to Stripe\'s billing portal (invoices, the card, an old subscription still running). The card and money limits: walletSettings topUp (saveCard), walletSettings autoRecharge, walletSettings limits, wallet. Every answer has settings: the founder\'s billing page at /billing on this site (card, auto-recharge, limits).',
     inputSchema: {
       type: "object",
       properties: { action: { type: "string", enum: ["subscribe", "portal", "companies"] }, count: { type: "integer", minimum: 1, maximum: 100 } },
@@ -411,7 +411,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "connectionToken",
-    description: `For an app or agent platform that can't sign in (OAuth) and only takes a fixed header, e.g. Genspark, Taskade, Vapi, Retell: a one-use link (${TOKEN_LINK_TTL_MS / 60_000} minutes) for the founder. They open it signed in and click Create; the page shows the server URL and the header "Authorization: Bearer <token>" once. The token reaches the founder's whole account for a year, or until revokeConnection. Only when the founder asks for it; never ask for the token in the chat.`,
+    description: `For an app or agent platform that can't sign in (OAuth) and only takes a fixed header, e.g. Genspark, Taskade, Vapi, Retell: a one-use link (${TOKEN_LINK_TTL_MS / 60_000} minutes) for the founder. They open it signed in and click Create; the page shows the server URL and the header "Authorization: Bearer <token>" once. The token reaches the founder's whole account for a year, or until manageAccount disconnect. Only when the founder asks for it; never ask for the token in the chat.`,
     inputSchema: { type: "object", properties: { label: { type: "string", description: "The app it is for, e.g. Genspark (1-40 characters)" } }, required: ["label"], additionalProperties: false }
   },
   {
@@ -421,7 +421,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "deleteAccount",
-    description: `When the founder asks to delete their whole account. Nothing is deleted here: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes); they open it signed in, type their email address and click Delete. That deletes every company they own for good (no 7 days to undo), takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years. blockers: what stops it now (a running ad campaign, a failed payment): help the founder clear those first. Suggest exportAccount before.`,
+    description: `When the founder asks to delete their whole account. Nothing is deleted here: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes); they open it signed in, type their email address and click Delete. That deletes every company they own for good (no 7 days to undo), takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years. blockers: what stops it now (a running ad campaign, a failed payment): help the founder clear those first. Suggest manageAccount export before.`,
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   // The usage wallet (wallet-tools.ts)
@@ -751,7 +751,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
         url: state.origin + TOKEN_LINK_PATH + token,
         label,
         expiresInMinutes: TOKEN_LINK_TTL_MS / 60_000,
-        note: `Give the founder this link. They open it signed in and click Create; the page shows the server URL and the header to paste into ${label}. The token is never shown to you. It works ${Math.round(STATIC_TOKEN_TTL_MS / 86400_000)} days, or until revokeConnection.`
+        note: `Give the founder this link. They open it signed in and click Create; the page shows the server URL and the header to paste into ${label}. The token is never shown to you. It works ${Math.round(STATIC_TOKEN_TTL_MS / 86400_000)} days, or until manageAccount disconnect.`
       });
     }
 
@@ -888,7 +888,7 @@ export async function handleTokenLink(request: Request, env: Env, url: URL, auth
   if (!made) {
     // Not used up: the founder revokes one and opens the same link again
     await env.DB.prepare(`UPDATE mcp_token_link SET used_at = NULL WHERE token_hash = ? AND user_id = ?`).bind(hash, userId).run();
-    return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, revokeConnection), then open this link again.", 409);
+    return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, manageAccount disconnect), then open this link again.", 409);
   }
   return new Response(tokenShownPageHTML(used.label, made.token, resourceOf(issuer)), { headers: CONSENT_HEADERS });
 }

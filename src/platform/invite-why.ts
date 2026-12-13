@@ -96,7 +96,7 @@ export async function whyOfInvite(db: D1Database, inviteId: string): Promise<Inv
   return (await db.prepare(`SELECT why, task FROM company_invite WHERE id = ?`).bind(inviteId).first<InviteWhy>().catch(() => null)) ?? { why: null, task: null };
 }
 
-/** Each open or accepted invite's of a company, newest first (members list) */
+/** Each open or accepted invite's of a company, newest first (team) */
 export async function whysOfCompany(db: D1Database, companyId: string): Promise<{ id: string; accepted_by: string | null; why: string | null }[]> {
   return (
     (

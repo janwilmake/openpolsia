@@ -76,7 +76,7 @@
             {
               "description": "Approvals view",
               "prompt": "What needs my approval?",
-              "tools_triggered": "pendingApprovals",
+              "tools_triggered": "listApprovals",
               "expected_behavior": "Shows the approvals view with the demo company's waiting cards one at a time (approve, edit, reject). Nothing is decided until the reviewer clicks."
             }
           ],

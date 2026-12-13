@@ -72,7 +72,7 @@ export function discordMediaProblem(f: Pick<FileParts, "name" | "type" | "size">
 
 export function discordTooLong(text: string, payload: Record<string, unknown>): string | null {
   if (mediaOf(payload).length > 1) return "A Discord post here takes one image or video: propose it again with one in payload.media.";
-  return text.length > 2000 ? `Too long for Discord: ${text.length} of 2000 characters. Shorten the text (decideCard text) and approve again.` : null;
+  return text.length > 2000 ? `Too long for Discord: ${text.length} of 2000 characters. Shorten the text (decideApproval text) and approve again.` : null;
 }
 
 export async function publishDiscord(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted> {

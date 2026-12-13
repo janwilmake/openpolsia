@@ -545,7 +545,7 @@ async function importInto(
       page: repoPageUrl(ctx.companySlug, name, ctx.site),
       note:
         `Imported with its history; it opens on ${branch}. Keep pushing to it with git: repoPushLink. ` +
-        `The documents don't change: restoreFromRepo puts a commit's files into ${row?.folder || "the folder"} if the AI should edit them there (then commitFolder works on it again).`
+        `The documents don't change: manageRepo restoreFiles puts a commit's files into ${row?.folder || "the folder"} if the AI should edit them there (then commitFolder works on it again).`
     };
   } catch (e) {
     await source?.pack.cancel().catch(() => {});
@@ -805,7 +805,7 @@ function outOfSyncError(row: RepoRow, head: string, why?: string, restorable = t
       `The branch ${branchOf(row)} has commits that ${docs} don't have (${head.slice(0, 7)}, from an import or a git push)` +
       (why ? `, and commitFolder can't bring them into the documents: ${why}. ` : `, so commitFolder would undo them. `) +
       (restorable
-        ? `Keep working with git (repoPushLink). Or, only if ${docs} have no changes since that push worth keeping, put that commit's files into them with restoreFromRepo {repo: "${row.name}", commit: "${head}"} (what it replaces goes to the trash), then edit and commitFolder.`
+        ? `Keep working with git (repoPushLink). Or, only if ${docs} have no changes since that push worth keeping, put that commit's files into them with manageRepo restoreFiles {repo: "${row.name}", commit: "${head}"} (what it replaces goes to the trash), then edit and commitFolder.`
         : "Keep working on this repo with git (repoPushLink)."),
     ...(why ? {} : { outOfSync: true as const })
   };
@@ -1309,7 +1309,7 @@ export async function restoreFromRepo(ctx: RepoCtx, input: { repo: string; commi
   const row = getRow(ctx.sql, input.repo);
   if (!row) return fail(`No repo named "${input.repo}".`);
   const hash = String(input.commit || "").trim().toLowerCase();
-  if (!/^[0-9a-f]{40}$/.test(hash)) return fail("commit must be a full 40-character commit hash from repoHistory.");
+  if (!/^[0-9a-f]{40}$/.test(hash)) return fail("commit must be a full 40-character commit hash from listRepos history.");
   const out = await serialized(row.artifact_name, () => restoreRow(ctx, row.name, hash));
   if ("error" in out) return out;
   return {
@@ -1342,7 +1342,7 @@ export function proposeCloneLink(ctx: RepoCtx, input: { repo: string; customer: 
     `${customer} gets a link to download the code of ${row.name} (${row.folder || "all files"}). It only allows reading and works for ${days} day${days === 1 ? "" : "s"}. The link is shown to you when you approve; send it only to them.`,
     { repo: row.name, customer, days, _action: REPO_CLONE_LINK_ACTION }
   );
-  return { card, note: "The founder creates the link from pendingApprovals and sends it to the customer themselves. You don't get the link." };
+  return { card, note: "The founder creates the link from listApprovals and sends it to the customer themselves. You don't get the link." };
 }
 
 export interface CloneLink {
@@ -2005,7 +2005,7 @@ export async function trashRepo(ctx: RepoCtx, input: { repo: string }, by = "ai"
       restoreUntil: item.purgeAt,
       note:
         `In the trash until ${item.purgeAt.slice(0, 10)} with its whole history; restoreFromTrash {id: "${item.id}"} brings it back. Its page and clone links stopped${linksLeft ? " (some links may work a little longer)" : ""}. ` +
-        "The documents it mirrored are unchanged (deleteDocuments deletes those)."
+        "The documents it mirrored are unchanged (deleteFile deletes those)."
     };
   });
 }
@@ -2248,7 +2248,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
   return {
     createRepo: tool({
       description:
-        "Create a Git repository that mirrors one folder of the company's files (or all files when folder is empty). Use it for software the company delivers, e.g. one repo per customer. Nothing is committed yet: call commitFolder after. To bring an existing repo with its history (from GitHub etc.), use importRepo instead.",
+        "Create a Git repository that mirrors one folder of the company's files (or all files when folder is empty). Use it for software the company delivers, e.g. one repo per customer. Nothing is committed yet: call commitFolder after. To bring an existing repo with its history (from GitHub etc.), use createRepo instead.",
       inputSchema: z.object({
         name: z.string().describe("Short repo name, e.g. 'booking-app' or 'acme-site' (letters, digits, dashes; max 25)"),
         folder: z.string().optional().describe("Document folder it mirrors, e.g. 'apps/booking' or 'apps/site'. Empty: all files")
@@ -2269,7 +2269,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
         name: z.string().describe("Short repo name, e.g. 'shop' (letters, digits, dashes; max 25)"),
         url: z.string().optional().describe("Public https address of the repository"),
         bundle: z.string().optional().describe("Path of an uploaded git bundle in the company files, e.g. 'imports/shop.bundle'"),
-        folder: z.string().optional().describe("Document folder restoreFromRepo writes its files to (default repos/<name>)")
+        folder: z.string().optional().describe("Document folder manageRepo restoreFiles writes its files to (default repos/<name>)")
       }),
       execute: async (input) => {
         const out = await importRepo(ctx, input);
@@ -2281,7 +2281,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
     repoPushLink: tool({
       description:
         "A short-lived write URL for `git push` to a repo from the founder's shell (all branches and tags, like any Git remote). The URL holds a token: use it in commands, never in files or messages. " +
-        "The repo page and repoHistory show what was pushed; commitFolder won't overwrite pushed commits.",
+        "The repo page and listRepos history show what was pushed; commitFolder won't overwrite pushed commits.",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
         hours: z.number().int().min(1).max(MAX_PUSH_LINK_HOURS).optional().describe(`Hours the URL works (default 1, max ${MAX_PUSH_LINK_HOURS})`)
@@ -2324,7 +2324,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
         "The documents it replaces or removes go to the trash as one entry: restoreFromTrash with the returned id undoes the restore.",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
-        commit: z.string().describe("Full commit hash from repoHistory")
+        commit: z.string().describe("Full commit hash from listRepos history")
       }),
       execute: async ({ repo, commit }) => {
         const out = await restoreFromRepo(ctx, { repo, commit });
@@ -2379,7 +2379,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
 
     repoCloneLink: tool({
       description:
-        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token; setRepoPublic makes a repo public.",
+        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token; manageRepo visibility makes a repo public.",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
         for: z.enum(["founder", "customer"]).default("founder").describe("Who the link is for"),

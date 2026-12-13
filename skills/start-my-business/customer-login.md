@@ -47,7 +47,7 @@ That is the whole login: /auth/login is a ready sign-in page (Google, Microsoft,
 
 ## Who may do what
 
-`user.team` is the person's role in this company on Firmkit: "owner", "admin", "member", or null for everyone else. It is read live on each request, so removing someone from the team (`members`) counts at once.
+`user.team` is the person's role in this company on Firmkit: "owner", "admin", "member", or null for everyone else. It is read live on each request, so removing someone from the team (`manageTeam`) counts at once.
 
 - **Customer app with an admin panel**: everyone signs in; the admin pages check the team.
   ```js
@@ -68,7 +68,7 @@ The sign-in pages in the company's look: give `brand` too, the line from the "Br
 - The user's email is always verified (accounts with an unverified address are refused). **Key the customer's data by user.email**, not by user.id: someone who signs in with Google one day and by email the next has the same email, but not the same id.
 - A POST, PUT or DELETE counts as signed in only when it comes from the app's own pages (other apps on the same apps domain can't act for the customer). Keep forms and fetch calls on the same site.
 - The routes are under /auth/; other /auth/ paths stay the app's own.
-- `callApp` (you, as the founder) comes in signed in: handleAuth checks it and `allowed`, and getUser returns the founder with via "agent" and their own team role, also for a POST. Call handleAuth first on every request, as above.
+- `useAppAsFounder` (you, as the founder) comes in signed in: handleAuth checks it and `allowed`, and getUser returns the founder with via "agent" and their own team role, also for a POST. Call handleAuth first on every request, as above.
 
 ## The customer's data
 
@@ -76,8 +76,8 @@ Keep what belongs to each customer in the app's own database (`class App`, as in
 
 ## Test
 
-1. `deployApp`, then `testApp` /auth/login: the sign-in page. `testApp` can't sign in with Google or Microsoft itself: give the founder the preview address and ask them to sign in once; `callApp` shows what getUser gives the founder (team "owner").
-2. `testAppWrite` POST /auth/email with email=<the founder's address> (contentType application/x-www-form-urlencoded). In the preview the email goes to the founder; `appEmailLog` shows it with the link.
+1. `deployApp`, then `testApp` /auth/login: the sign-in page. `testApp` can't sign in with Google or Microsoft itself: give the founder the preview address and ask them to sign in once; `useAppAsFounder` shows what getUser gives the founder (team "owner").
+2. `testAppWrite` POST /auth/email with email=<the founder's address> (contentType application/x-www-form-urlencoded). In the preview the email goes to the founder; `appLogs emails` shows it with the link.
 3. `promoteApp` once the founder says it can go live.
 
 To sign everyone out (a lost laptop, a client who left): `setAppEnabled` with enabled true and signOutUsers "production" (or "preview"). Every session and unused link of that app stops working.

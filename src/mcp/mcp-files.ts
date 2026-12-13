@@ -296,7 +296,7 @@ export function mcpFileTools(ctx: ToolContext) {
         }
         if (!docs.length) {
           if (!ctx.env?.FILES) return { error: `No document ${p} (listFiles shows a folder).` };
-          return { error: "error" in target ? target.error : target.folder ? "Give a file or document, not a folder (deleteDocuments takes a folder)." : `No file or document ${p} (listFiles shows a folder).` };
+          return { error: "error" in target ? target.error : target.folder ? "Give a file or document, not a folder (deleteFile takes a folder)." : `No file or document ${p} (listFiles shows a folder).` };
         }
         // The document(s) at the path, into the trash as deleteDocuments does
         const out = trashDocuments(ctx.sql, { ids: docs.map((d) => d.id) }, ctx.mcp ? "mcp" : "ai");

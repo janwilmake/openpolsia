@@ -175,7 +175,7 @@ export async function setMailRoute(
 ): Promise<({ ok: true; rule: string; action: RouteAction; forwardTo?: string; confirmation?: string }) | Fail> {
   const domain = typeof input.domain === "string" ? input.domain.trim().toLowerCase().replace(/^www\./, "") : "";
   const row = domain ? await getMailDomain(env.DB, companyId, domain) : null;
-  if (!row || row.status === "failed") return { ok: false, error: `${domain || "That"} isn't one of this company's email domains (mailDomainStatus lists them).`, status: 404 };
+  if (!row || row.status === "failed") return { ok: false, error: `${domain || "That"} isn't one of this company's email domains (emailSetupStatus lists them).`, status: 404 };
   const key = routeKey(input.address, row.domain);
   if ("error" in key) return { ok: false, error: key.error, status: 400 };
   const action = String(input.action || "").toLowerCase();
@@ -183,7 +183,7 @@ export async function setMailRoute(
   let forwardTo: string | null = null;
   if (action === "forward") {
     // Only once the domain is proven (verified): a confirmation email names it
-    if (row.status !== "verified") return { ok: false, error: `${row.domain} isn't verified yet: forwards can be set once it is (mailDomainStatus).`, status: 409 };
+    if (row.status !== "verified") return { ok: false, error: `${row.domain} isn't verified yet: forwards can be set once it is (emailSetupStatus).`, status: 409 };
     forwardTo = singleAddress(typeof input.forwardTo === "string" ? input.forwardTo : "");
     if (!forwardTo || forwardTo.length > 254 || !/^[\x21-\x7e]+$/.test(forwardTo)) return { ok: false, error: "forward needs forwardTo: one outside email address.", status: 400 };
     const fd = forwardTo.slice(forwardTo.lastIndexOf("@") + 1);

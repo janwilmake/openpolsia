@@ -59,7 +59,7 @@ export function companyInfoTools(ctx: ToolContext) {
     listSecrets: tool({
       description:
         "List the secrets (API keys) apps here can get, never a value: each with its level (\"account\": the owner's own, for every company they own; \"company\"; \"app:<name>\": one app's), its date and the apps that get it from there; and per app, the level each name it lists comes from (missing: none). " +
-        'A worker app names the ones it needs in its openpolsia.json ({"secrets": ["NAME"]}) and reads env.NAME; the same name may be on several levels, the most specific wins (app > company > account). uploadSecretLink adds or replaces one, moveSecret moves or copies one to another level.',
+        'A worker app names the ones it needs in its openpolsia.json ({"secrets": ["NAME"]}) and reads env.NAME; the same name may be on several levels, the most specific wins (app > company > account). uploadSecretLink adds or replaces one, manageSecret move moves or copies one to another level.',
       inputSchema: z.object({}),
       execute: async () => {
         const account = await accountOf(ctx);
@@ -75,7 +75,7 @@ export function companyInfoTools(ctx: ToolContext) {
           ...(apps.length ? { apps: apps.map((a) => ({ app: a.app, secrets: Object.fromEntries(Object.entries(a.secrets).map(([n, l]) => [n, l ?? "missing"])) })) } : {}),
           accountSecrets: account.on
             ? `on: the owner's account secrets reach this company's apps${account.shared ? " (the owner turned them on here)" : " (the owner made it and nobody else was ever in it)"}`
-            : `off: others are or were in this company (or it changed owner), so the owner's account secrets don't reach its apps${owner ? '. Turn them on here with updateCompany {"accountSecrets": true} (then everyone who can deploy here can read the ones an app lists), or copy one here with moveSecret' : ""}`,
+            : `off: others are or were in this company (or it changed owner), so the owner's account secrets don't reach its apps${owner ? '. Turn them on here with updateCompany {"accountSecrets": true} (then everyone who can deploy here can read the ones an app lists), or copy one here with manageSecret move' : ""}`,
           howTo: 'In a worker app: apps/<app>/openpolsia.json {"secrets": ["NAME"]}, then env.NAME.',
           note: "A key that isn't here: uploadSecretLink (a one-time link where the founder pastes it). Never ask for a key in the chat, never print or store one."
         };
@@ -135,8 +135,8 @@ export function companyInfoTools(ctx: ToolContext) {
 
     assignDomain: tool({
       description:
-        'Put an app on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (domainSteps says whether it is). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. An app can have several addresses (e.g. example.com and api.example.com): a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect); its first address stays its main one (links; its openpolsia.app address redirects there once it is secured, within minutes). Without "*" on that domain it says so: then ask the founder whether to add it (setupDomain wildcard, then the records they add at the provider). ' +
-        'Catch-all: hostname "*.example.com" sends EVERY subdomain of a domain bought or moved here (anything.example.com, one level deep only: not a.b.example.com, not www, not example.com itself) to this app\'s live version, at once; an address given to an app of its own still goes there. The app reads which subdomain was asked from request.url or the Host header. Only on the founder\'s word; again with another app switches it; removeDomain "*.example.com" stops it.',
+        'Put an app on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (domainStatus steps says whether it is). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. An app can have several addresses (e.g. example.com and api.example.com): a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect); its first address stays its main one (links; its openpolsia.app address redirects there once it is secured, within minutes). Without "*" on that domain it says so: then ask the founder whether to add it (setupDomain wildcard, then the records they add at the provider). ' +
+        'Catch-all: hostname "*.example.com" sends EVERY subdomain of a domain bought or moved here (anything.example.com, one level deep only: not a.b.example.com, not www, not example.com itself) to this app\'s live version, at once; an address given to an app of its own still goes there. The app reads which subdomain was asked from request.url or the Host header. Only on the founder\'s word; again with another app switches it; setupDomain remove "*.example.com" stops it.',
       inputSchema: z.object({
         app: z.string().describe('App name ("site" is the website)'),
         hostname: z.string().describe("The full address, e.g. shop.example.com; *.example.com for the catch-all"),
@@ -158,7 +158,7 @@ export function companyInfoTools(ctx: ToolContext) {
             live: c.live,
             note: c.live
               ? `Every subdomain of ${c.zone} (one level, e.g. https://anything.${c.zone}) now goes to ${c.app}, within a minute; addresses given to other apps keep theirs.`
-              : `Saved, not live yet: ${c.problem} We retry by ourselves; checkDomain or domainSteps shows when it is live.`
+              : `Saved, not live yet: ${c.problem} We retry by ourselves; domainStatus or domainStatus steps shows when it is live.`
           };
         }
         if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
@@ -174,7 +174,7 @@ export function companyInfoTools(ctx: ToolContext) {
           ...(r.main !== r.hostname ? { mainAddress: r.main } : {}),
           ...(r.replaced ? { replaced: r.replaced } : {}),
           note:
-            (r.live ? `https://${r.hostname} is live.` : `https://${r.hostname} is being secured (padlock), usually a few minutes; check with checkDomain.`) +
+            (r.live ? `https://${r.hostname} is live.` : `https://${r.hostname} is being secured (padlock), usually a few minutes; check with domainStatus.`) +
             (r.main !== r.hostname
               ? ` It serves ${r.app} next to its main address ${r.main} (links keep naming that one).`
               : r.live
@@ -455,7 +455,7 @@ async function buyAsAgent(ctx: ToolContext, name: string, years: number): Promis
   if (!ctx.env) return { error: "Domains can't be bought from here." };
   // Only the owner's own connection: the purchase goes on the owner's card
   const m = ctx.mcp;
-  if (!m?.userId || (m.role ?? "owner") !== "owner" || (m.ownerId && m.ownerId !== m.userId)) return { error: "Only the owner's own AI buys on the owner's card: give the founder buyUrl (checkDomain with name) instead." };
+  if (!m?.userId || (m.role ?? "owner") !== "owner" || (m.ownerId && m.ownerId !== m.userId)) return { error: "Only the owner's own AI buys on the owner's card: give the founder buyUrl (domainStatus price) instead." };
   const userId = m.userId;
   if (!userId || !ctx.userEmail) return { error: "The founder's account couldn't be read. Try again in a minute." };
   return agentBuyDomain(ctx.env, { userId, userEmail: ctx.userEmail, companyId: ctx.companyId, domain: name, years, origin: platformOrigin(ctx), brand: await companyBrand(ctx.db, ctx.companyId) });
@@ -523,7 +523,7 @@ export function whoamiTool(ctx: ToolContext) {
         ...(client ? { livePaymentsInNameOf: client.verified ? `${client.email} (verified with Stripe through our link)` : `${client.email} (Stripe's link sent, not done yet: stripeStatus)` } : {}),
         ...(needCard.length
           ? {
-              domainRenewals: `${needCard.join(", ")} (came with the company or moved in) renew from the owner's usage wallet 35 days before they end, no card per domain: the wallet needs the money then (credit, or a card with auto-recharge); checkDomain with the name says the date.`
+              domainRenewals: `${needCard.join(", ")} (came with the company or moved in) renew from the owner's usage wallet 35 days before they end, no card per domain: the wallet needs the money then (credit, or a card with auto-recharge); domainStatus price says the date.`
             }
           : {}),
         nextSkill: nextSkill(stage),

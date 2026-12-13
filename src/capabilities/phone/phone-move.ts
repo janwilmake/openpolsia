@@ -81,9 +81,9 @@ export async function planPhoneMove(env: PhoneEnv, from: Co, to: Co, name: strin
     };
   }
   const numbers = await of(from.id);
-  if (!numbers) return { error: `${wanted} isn't a number of ${from.slug} (the phone tool lists them).` };
+  if (!numbers) return { error: `${wanted} isn't a number of ${from.slug} (phoneStatus lists them).` };
   const apps = [...new Set(numbers.map((n) => n.app).filter((a): a is string => !!a))];
-  if (apps.length > 1) return { error: `More than one app answers ${from.slug}'s numbers (${apps.join(", ")}): point them at one first (phoneNumber assign).` };
+  if (apps.length > 1) return { error: `More than one app answers ${from.slug}'s numbers (${apps.join(", ")}): point them at one first (setupPhone assign).` };
   return { accountSid: row.account_sid, numbers: numbers.map((n) => n.number), app: apps[0] ?? null, done: false };
 }
 

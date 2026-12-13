@@ -360,7 +360,7 @@ async function setupPreview(env: Env, companyId: string, app: string, hostname: 
   const had = await getRow(env.DB, hostname);
   if (had && had.company_id === companyId && envOf(had) === "production") {
     const what = had.app_name === MAIN_APP || !had.app_name ? "your website" : `the app ${had.app_name}`;
-    return { ok: false, error: `${hostname} serves the live version of ${what}. To show a preview there, remove it first (removeDomain ${hostname}), on the founder's word: the live version stops there.`, status: 409 };
+    return { ok: false, error: `${hostname} serves the live version of ${what}. To show a preview there, remove it first (setupDomain remove ${hostname}), on the founder's word: the live version stops there.`, status: 409 };
   }
   const r = await connectAppDomain(env, companyId, app, "preview", hostname, { primary });
   if (!r.ok) return r.status === 429 ? { ok: true, zone, errors: [r.error], limited: r.error } : r;
@@ -377,7 +377,7 @@ async function setupPreview(env: Env, companyId: string, app: string, hostname: 
     ...(here
       ? { notice: `Until now ${hostname} went to the live version of ${all.app} (the catch-all *.${zone}); from now on it shows the preview of ${app}.` }
       : elsewhere && d?.state === "made"
-        ? { notice: `Until now ${hostname} showed another site, through a "*" record in ${zone}'s DNS; from now on it shows the preview of ${app}. removeDomain and then deleting its record undo it.` }
+        ? { notice: `Until now ${hostname} showed another site, through a "*" record in ${zone}'s DNS; from now on it shows the preview of ${app}. setupDomain remove and then deleting its record undo it.` }
         : {}),
   };
 }
@@ -1116,7 +1116,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     .prepare(`SELECT hostname, verified_at, cf_id, status, ssl_status, updated_at, app_name, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? ORDER BY created_at`)
     .bind(companyId, appName, domainEnv, row.hostname)
     .all<DomainRow>();
-  const otherAddresses = (more || []).length ? (more || []).map((m) => `${m.hostname} (${isActiveDomain(m) ? "live" : "not live yet: domainSteps " + m.hostname})`) : undefined;
+  const otherAddresses = (more || []).length ? (more || []).map((m) => `${m.hostname} (${isActiveDomain(m) ? "live" : "not live yet: domainStatus steps " + m.hostname})`) : undefined;
   const liveLine = `${s.hostname} is live. It is the app's main address: give https://${s.hostname} in every link; the openpolsia.app address redirects there${otherAddresses ? "; its other addresses serve the same app" : ""}.`;
   if (bought) {
     // Its zone is ours (connectBought wrote the records): never DNS steps for the founder
@@ -1170,8 +1170,8 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     ...(otherAddresses ? { otherAddresses } : {}),
     subdomains,
     note: here
-      ? "Explain in plain words. The domain's DNS is here: the records go in with the domains tool, never at a provider; domainSteps gives the same steps."
-      : "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
+      ? "Explain in plain words. The domain's DNS is here: the records go in with setupDomain addRecord, never at a provider; domainStatus steps gives the same steps."
+      : "Explain in plain words. The founder fixes DNS at their provider; domainStatus steps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
   };
 }
 
@@ -1184,7 +1184,7 @@ async function subdomainsNote(db: D1Database, companyId: string): Promise<string
   const { results } = await db.prepare(`SELECT DISTINCT zone FROM custom_domain WHERE company_id = ? AND zone IS NOT NULL`).bind(companyId).all<{ zone: string }>();
   const without = (results || []).map((r) => r.zone).filter((z) => !w.some((x) => x.zone === z));
   const out: string[] = [];
-  if (live.length) out.push(`"*" works on ${live.join(", ")}: assignDomain puts an app on a subdomain there; without asking only the live version of a new app the founder approved, then tell the founder.`);
+  if (live.length) out.push(`"*" works on ${live.join(", ")}: setupDomain address puts an app on a subdomain there; without asking only the live version of a new app the founder approved, then tell the founder.`);
   if (pending.length) out.push(`"*" is ticked on ${pending.join(", ")} but its record isn't working yet (the domain page shows it).`);
   if (without.length) out.push(`No "*" on ${without.join(", ")}: for subdomains there, ask the founder to tick "*" on the domain page (one time).`);
   return out.length ? out.join(" ") : undefined;

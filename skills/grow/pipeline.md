@@ -1,6 +1,6 @@
 # Sales pipeline
 
-Leads by stage, for a team that sells (B2B, services): companies, contacts, a lead per deal with its stage, owner, source, next step and date, custom fields, notes and a timeline. A board (drag a card or pick its stage), a list with filters, Due, a CSV and a weekday email of what is due to each owner. Outreach, replies and bookings move leads by themselves once you file them (below). Only the company's team signs in (`members`); you act on it with `callApp` (For Claude). The app "pipeline": config.js and openpolsia.json are below, index.js is in pipeline-app.md, views.js in pipeline-views.md, api.js in pipeline-api.md; copy them exactly, change only config.js (and the words in views.js when the team doesn't work in English).
+Leads by stage, for a team that sells (B2B, services): companies, contacts, a lead per deal with its stage, owner, source, next step and date, custom fields, notes and a timeline. A board (drag a card or pick its stage), a list with filters, Due, a CSV and a weekday email of what is due to each owner. Outreach, replies and bookings move leads by themselves once you file them (below). Only the company's team signs in (`team`); you act on it with `useAppAsFounder` (For Claude). The app "pipeline": config.js and openpolsia.json are below, index.js is in pipeline-app.md, views.js in pipeline-views.md, api.js in pipeline-api.md; copy them exactly, change only config.js (and the words in views.js when the team doesn't work in English).
 
 The customer list (customers.md) is for people who bought; this is for deals still being won. A small business without a team or outreach needs only the customer list.
 
@@ -14,18 +14,18 @@ Rules:
 
 ## Build and test
 
-1. Ask the founder in one message: who sells (colleagues join the company's team: `members` invite), the stages if not the default, the fields they track (a deal's value, team size, anything), and the booking page's address if they have the app "book" (add-booking skill). Write the five files to apps/pipeline/ and fill in config.js; its `brand` is the "Brand" document's (write that document first when there is none: grow's Recipes).
-2. `deployApp` "pipeline". `testApp` "/" gives a 303 to /auth/login (signed out). `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<the founder's address>`: `appEmailLog` env preview shows the sign-in email.
-3. File one test event on the preview (For Claude: `callApp` env preview) and check it: `queryAppDb` env preview `SELECT title, stage, ref FROM lead`.
+1. Ask the founder in one message: who sells (colleagues join the company's team: `manageTeam` invite), the stages if not the default, the fields they track (a deal's value, team size, anything), and the booking page's address if they have the app "book" (add-booking skill). Write the five files to apps/pipeline/ and fill in config.js; its `brand` is the "Brand" document's (write that document first when there is none: grow's Recipes).
+2. `deployApp` "pipeline". `testApp` "/" gives a 303 to /auth/login (signed out). `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<the founder's address>`: `appLogs emails` env preview shows the sign-in email.
+3. File one test event on the preview (For Claude: `useAppAsFounder` env preview) and check it: `queryAppDb` env preview `SELECT title, stage, ref FROM lead`.
 4. Show the founder the preview (they sign in with the link). With their yes: `promoteApp` "pipeline", and give them the live address to bookmark.
 
 ## Change it
 
-Who signs in: the company's team (`members`). Stages, fields, columns and filters are config.js: edit, `deployApp`, `testApp`, `promoteApp` with the founder's yes. Leads keep their data. A new field shows on every lead, empty; a removed one keeps its values in the data. A renamed stage: after the deploy, a script `UPDATE lead SET stage = 'new name' WHERE stage = 'old name'`. A field's value from a script: `UPDATE lead SET data = json_set(data, '$.value', 250000) WHERE id = 7` (money in cents).
+Who signs in: the company's team (`team`). Stages, fields, columns and filters are config.js: edit, `deployApp`, `testApp`, `promoteApp` with the founder's yes. Leads keep their data. A new field shows on every lead, empty; a removed one keeps its values in the data. A renamed stage: after the deploy, a script `UPDATE lead SET stage = 'new name' WHERE stage = 'old name'`. A field's value from a script: `UPDATE lead SET data = json_set(data, '$.value', 250000) WHERE id = 7` (money in cents).
 
 ## For Claude
 
-You act on the pipeline as the founder with `callApp` app "pipeline" (env "preview" to test), JSON bodies; read with `queryAppDb` (below); `runAppScript` only for bulk fixes and imports.
+You act on the pipeline as the founder with `useAppAsFounder` app "pipeline" (env "preview" to test), JSON bodies; read with `queryAppDb` (below); `changeAppData script` only for bulk fixes and imports.
 
 - POST /api/events: one event or a list of up to 100 (below). Answers each key, filed (false: filed before) and its lead.
 - POST /api/leads/<id>: any of stage, owner (a teammate who signed in here, "" for none), next_step, next_date (YYYY-MM-DD or "") and fields as the form takes them (`{"value": "1200.50"}`: money in units, not cents). Answers the lead.
