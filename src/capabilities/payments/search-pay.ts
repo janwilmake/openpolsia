@@ -51,7 +51,7 @@ export async function paidSearch<T>(env: Env, o: { userId: string; origin: strin
   if (!free) await takeCredit(env, o, micros, ref, now);
   // In the month it was taken from, also when the next one began meanwhile
   const giveBack = (): Promise<unknown> =>
-    free ? giveAllowance(db, userId, micros, now) : chargeWallet(db, { userId, companyId: null, kind: "search", micros: -micros, ref: `${ref}:back`, note: "web search: failed, given back", prepaid: false, now });
+    free ? giveAllowance(db, userId, micros, now, ref) : chargeWallet(db, { userId, companyId: null, kind: "search", micros: -micros, ref: `${ref}:back`, note: "web search: failed, given back", prepaid: false, now });
   try {
     if (!(await reserveDailyCap(db, "web_search"))) throw new SearchRefused("Web search is at its limit for today, for everyone. Try again tomorrow (UTC).");
     const out = await call();

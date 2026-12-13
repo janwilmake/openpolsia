@@ -334,9 +334,19 @@ export async function takeAllowance(db: D1Database, userId: string, micros: numb
     .first();
   return !!r;
 }
-/** `now`: the time takeAllowance had (its month) */
-export async function giveAllowance(db: D1Database, userId: string, micros: number, now: number): Promise<void> {
-  await db.prepare(`UPDATE allowance_month SET used_micros = MAX(0, used_micros - ?3) WHERE user_id = ?1 AND month = ?2`).bind(userId, monthOf(now), Math.ceil(micros)).run();
+
+/** now: the time takeAllowance had (its month). ref: of what failed; given
+ *  back once for it, also when asked again because the first answer got lost
+ *  (the note of it is in daily_cap, pruned with the rest, caps.ts). */
+export async function giveAllowance(db: D1Database, userId: string, micros: number, now: number, ref: string): Promise<void> {
+  const kind = `given_back:${ref}`;
+  // (one transaction)
+  await db.batch([
+    db
+      .prepare(`UPDATE allowance_month SET used_micros = MAX(0, used_micros - ?3) WHERE user_id = ?1 AND month = ?2 AND NOT EXISTS (SELECT 1 FROM daily_cap WHERE kind = ?4)`)
+      .bind(userId, monthOf(now), Math.ceil(micros), kind),
+    db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, 1) ON CONFLICT(day, kind) DO NOTHING`).bind(nowIso().slice(0, 10), kind)
+  ]);
 }
 
 /** The account's allowance this month: used and left (USD). */

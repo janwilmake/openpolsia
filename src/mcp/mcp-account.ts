@@ -25,8 +25,8 @@
 // the owner-only account tools (deleteCompany, the wallet)
 // take only companies they own. members: the team (mcp-members.ts).
 // founderIntro, saveFounderIntro and findFounder: who the founder is
-// (mcp-founder-intro.ts). webSearch and webContent: the public web, only with
-// EXA_API_KEY (mcp-web.ts).
+// (mcp-founder-intro.ts). webSearch and webContent: the public web, only while
+// Exa is in use (exa.ts exaOn, mcp-web.ts).
 //
 // Tools here (in the worker, not the company DO): listCompanies,
 // switchCompany, createCompany (no setup tasks or routines: the founder's

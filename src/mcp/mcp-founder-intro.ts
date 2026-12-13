@@ -11,7 +11,7 @@
 //   text, to put back.
 // - findFounder searches for their public page, to ask "Is this you?"
 //   (founder-lookup.ts). It costs money and is only there while web search
-//   is on (EXA_API_KEY).
+//   is on (exa.ts exaOn).
 //
 // The directory's rule that binds every text here: nothing may ask the AI
 // for what it knows from elsewhere. Only the founder's answer to our

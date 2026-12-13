@@ -8,8 +8,8 @@
 // description, and of their email at most one half: the domain when it is
 // their own, or its first part when it looks like a username. The whole
 // address must not be in it, also not in pieces: "Sanne" beside smitbouw.nl
-// is sanne@smitbouw.nl. So the domain stays here when their name or their
-// company's words could be the part before the @ (couldBe), and an address
+// is sanne@smitbouw.nl. So the domain stays here when the name, the
+// company and the rest together could be the part before the @ (couldBe), and an address
 // or that domain is taken out of the other texts. Never an id. What comes
 // out is a question, not a fact: nothing of it is stored or logged.
 //
@@ -72,32 +72,33 @@ const plain = (s: string): string => words(s.toLowerCase().replace(/[ßæœøł�
 const spellings = (s: string): string[] => [...new Set([plain(s), plain(s.normalize("NFC").toLowerCase().replace(/[äöüåø]/g, (c) => GERMAN[c]))])];
 const joined = (s: string): string => plain(s).replace(/ /g, "");
 
-/** Whether `local` is made of beginnings of these words, each used once, in
- *  any order: jan, jansmit, jsmit, smitj, jds */
-const madeOf = (local: string, parts: string[]): boolean =>
-  !local ||
-  parts.some((w, i) => {
-    for (let n = Math.min(w.length, local.length); n > 0; n--) if (local.startsWith(w.slice(0, n)) && madeOf(local.slice(n), parts.filter((_, j) => j !== i))) return true;
-    return false;
-  });
-
-/** Whether someone could read the part before the @ from their name. Loose
- *  on purpose: a domain left out costs a search, not a person's address. */
-function couldBe(local: string, name: string): boolean {
-  if (!name) return false;
+/** Whether someone could read the part before the @ from what else is in the
+ *  search. All of it together: "Jan" and the company "Smit" make jan.smit,
+ *  as "Jan" at smit.nl does. names: their name, their company's and the
+ *  domain's own words, of which a beginning counts (jan, jsmit, smitj, jds);
+ *  about: whole words only. Loose on purpose: a domain left out costs a
+ *  search, not a person's address. */
+function couldBe(local: string, names: string, about: string): boolean {
   // A name in another script: how they write it in an address isn't known
-  if (/[^\p{Script=Latin}\P{L}]/u.test(name)) return true;
+  if (/[^\p{Script=Latin}\P{L}]/u.test(names)) return true;
   // jan85 is Jan's too
-  const l = joined(local).replace(/^\d+|\d+$/g, "") || joined(local);
-  return spellings(name).some((n) => n.replace(/ /g, "").includes(l) || madeOf(l, n.split(" ").slice(0, 6)));
-}
-/** Whether a text has it as a word, or as words in a row (smit bouw) */
-const says = (local: string, text: string): boolean =>
-  spellings(text).some((t) => {
-    const w = t.split(" ");
-    const l = joined(local);
-    return w.some((_, i) => [1, 2, 3].some((n) => w.slice(i, i + n).join("") === l));
+  const all = joined(local);
+  const starts = spellings(names).flatMap((t) => t.split(" ")).filter(Boolean);
+  const wholes = spellings(about).flatMap((t) => t.split(" ")).filter((w) => w.length > 1);
+  const inside = spellings(names).map((t) => t.replace(/ /g, ""));
+  return [all, all.replace(/\d+/g, "")].some((l) => {
+    if (!l) return false;
+    if (inside.some((t) => t.includes(l))) return true;
+    // Which beginnings of it the words can make
+    const made = [true];
+    for (let i = 0; i < l.length; i++) {
+      if (!made[i]) continue;
+      for (const w of starts) for (let n = 1; n <= w.length && w[n - 1] === l[i + n - 1]; n++) made[i + n] = true;
+      for (const w of wholes) if (l.startsWith(w, i)) made[i + w.length] = true;
+    }
+    return !!made[l.length];
   });
+}
 
 export function knownOf(v: { name: string; email: string; company: string; about: string }): Known {
   const at = v.email.lastIndexOf("@");
@@ -117,7 +118,7 @@ export function knownOf(v: { name: string; email: string; company: string; about
   const about = clean(v.about, 160);
   // One word of letters and digits that isn't just their first or last name
   const username = /^[a-z][a-z0-9_-]{4,29}$/.test(local) && !ROLE_NAMES.test(local) && !!name && !words(name).split(" ").includes(local);
-  const tells = !name || couldBe(local, name) || says(local, company) || says(local, about);
+  const tells = !name || couldBe(local, `${name} ${company} ${own.split(".").slice(0, -1).join(" ")}`, about);
   return { name, company, about, own, domain: own && !tells ? own : "", handle: username && !own ? local : "" };
 }
 

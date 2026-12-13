@@ -101,6 +101,7 @@
         "TEAM_PAYER": "true",
         "MCP_FILES": "",
         "BV_FROM": "",
+        "EXA_ADDED": "",
         "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",
         "RECONCILE_OK": "true",

@@ -639,7 +639,7 @@ export function agentsPageHTML(i: { email: string; me?: Me; grants: GrantListIte
 
 /** Who the founder is (founder-intro.ts): their words and links, escaped;
  *  a link only as https (introLink). canStop: nothing here yet, and they
- *  didn't say no: we may still look for their public page. */
+ *  didn't say no: we may look for their public page, now or soon (exa.ts). */
 function aboutCard(intro: FounderIntro | null, canStop: boolean): string {
   const links = intro?.links ?? [];
   const view = intro

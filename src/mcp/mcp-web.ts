@@ -2,7 +2,7 @@
 // page's text, through Exa (platform/exa.ts), paid by the caller as their
 // usage (search-pay.ts: the allowance, then the wallet). Account tools: the
 // caller's, whatever company they work on. Not listed, and unknown, without
-// EXA_API_KEY. Not on an agent trial's, a build's or an eval run's
+// Exa in use (exaOn). Not on an agent trial's, a build's or an eval run's
 // connection.
 //
 // What comes back is outside text: marked as data. What is sent is the
@@ -31,7 +31,7 @@ const costs = (what: ExaCall, per: string) => ` Costs about ${price(what)} a ${p
 const WEB_SEARCH: McpToolDef = {
   name: "webSearch",
   description:
-    "Find people and companies on the public web for the founder's business: possible customers, partners, competitors, or the founder's own public profile. Answers with titles, addresses and a short passage each. For general questions use your own web search. The query goes to Exa, a search service: no private data or company secrets in it; one with an email address is refused.",
+    "Find people and companies on the public web for the founder's business: possible customers, partners and competitors. Answers with titles, addresses and a short passage each. For general questions use your own web search. The query goes to Exa, a search service: no private data or company secrets in it; one with an email address is refused.",
   inputSchema: {
     type: "object",
     properties: {
@@ -74,7 +74,7 @@ function pageUrl(v: unknown): { url: string } | { error: string } {
     return { error: "url: a page's full address, https://..." };
   }
   if (!["https:", "http:"].includes(u.protocol) || u.href.length > URL_MAX) return { error: `url: a page's full address, https://... (at most ${URL_MAX} characters)` };
-  if (u.username || u.password || hasSecretInUrl(u.href)) return { error: "That address has what looks like a password, key or sign-in code in it, so it isn't sent to a search service. Use the page's address without it." };
+  if (u.username || u.password || hasSecretInUrl(u.href)) return { error: "That address has what looks like a password, key or sign-in code in it, so it isn't sent to a search service. Use the page's public address, or open it yourself." };
   if (hasEmail(u.href)) return { error: `That address has what looks like an email address in it. ${NO_EMAIL}` };
   if (u.port || hostBlockReason(u.hostname)) return { error: "Only public pages: no private or local address or port in it, and none of our own (the company tools read those)." };
   u.hash = "";
@@ -92,7 +92,7 @@ export async function runWebTool(env: Env, o: { userId: string; origin: string; 
       if (!Object.prototype.hasOwnProperty.call(KINDS, kind)) return fail("kind: people, companies or web.");
       const limit = a.limit ?? LIMIT_DEFAULT;
       if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > LIMIT_MAX) return fail(`limit: 1-${LIMIT_MAX}.`);
-      if (hasEmail(query)) return fail(`The query has what looks like an email address in it. ${NO_EMAIL}`);
+      if (hasEmail(query)) return fail(`The query has what looks like an email address in it ("someone at example.com" counts too). ${NO_EMAIL}`);
       const found = await paidSearch(env, o, "search", () => exaSearch(env, { query, category: KINDS[kind], limit: limit as number }));
       if (!found.length) return answer({ found: 0, note: "Nothing found. Other words, or another kind, may help." });
       return answer({ found: found.length, results: wrapUntrusted("web search results", found.map((r, i) => `${i + 1}. ${r.title || "(no title)"}\n${r.url}${r.highlight ? `\n${r.highlight}` : ""}`).join("\n\n")) });

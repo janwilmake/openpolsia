@@ -170,7 +170,8 @@ export async function takeAsk(db: D1Database, userId: string, now = Date.now()):
 const LOOKUP_OPEN = (monthAgo: string) => `asks > 0 AND intro IS NULL AND links = '[]' AND skipped_at IS NULL AND COALESCE(looked_at, '') <= ${monthAgo}`;
 
 export async function mayLookUp(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
-  return !!(await db.prepare(`SELECT 1 AS x FROM founder_intro WHERE user_id = ?1 AND ${LOOKUP_OPEN("?2")}`).bind(userId, iso(now - LOOKUP_AGAIN_MS)).first());
+  // (before migration 0130: no)
+  return !!(await db.prepare(`SELECT 1 AS x FROM founder_intro WHERE user_id = ?1 AND ${LOOKUP_OPEN("?2")}`).bind(userId, iso(now - LOOKUP_AGAIN_MS)).first().catch(() => null));
 }
 
 /** Take the search for their public page: once in 30 days, also when it
@@ -179,7 +180,8 @@ export async function takeLookup(db: D1Database, userId: string, now = Date.now(
   const r = await db
     .prepare(`UPDATE founder_intro SET looked_at = ?2 WHERE user_id = ?1 AND ${LOOKUP_OPEN("?3")} RETURNING asks`)
     .bind(userId, iso(now), iso(now - LOOKUP_AGAIN_MS))
-    .first();
+    .first()
+    .catch(() => null);
   return !!r;
 }
 

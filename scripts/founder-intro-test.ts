@@ -28,7 +28,8 @@ import { walletView } from "../src/capabilities/payments/wallet";
 import { statementOf } from "../src/capabilities/payments/billing-cycle";
 import { walletUses } from "../src/capabilities/payments/finances";
 import { fit, knownOf, pick, queryOf, searchable } from "../src/platform/founder-lookup";
-import { EXA_ADDED, exaContent, exaPrice, exaSearch } from "../src/platform/exa";
+import { exaContent, exaOn, exaPrice, exaSearch } from "../src/platform/exa";
+import { SCHEDULED_VERSIONS } from "../src/platform/terms-versions";
 import { introLink, introOf } from "../src/platform/founder-intro";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -102,7 +103,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0094_pricing_v3", "0095_monthly_topup", "0122_company_payer", "0030_company_usage", "0106_company_app", "0108_company_parent", "0127_founder_intro"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0094_pricing_v3", "0095_monthly_topup", "0122_company_payer", "0030_company_usage", "0106_company_app", "0108_company_parent", "0127_founder_intro", "0130_founder_lookup"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -209,7 +210,9 @@ const env: any = {
   GOOGLE_CLIENT_SECRET: "google-secret",
   RESEND_API_KEY: "re_test",
   STRIPE_SECRET_KEY: "sk_test_platform",
-  ADMIN_EMAILS: "boss@example.com"
+  ADMIN_EMAILS: "boss@example.com",
+  // Announced long ago (exa.ts): in use as soon as there is a key
+  EXA_ADDED: "2026-01-01"
 };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
@@ -506,6 +509,15 @@ await test("the whole address is never in it, not in pieces either: the domain s
       for (const people of [true, false]) assert.doesNotMatch(queryOf(k, people), /smitbouw[^a-z]*(dot)?[^a-z]*nl|@|%40/i, `${where}: ${text}`);
     }
   }
+  // The name and the rest together: a first name, with the last name in the company's, the description or the domain
+  for (const [name, email, company, about] of [
+    ["Jan", "jan.smit@smitbouw.nl", "Smit Bouw", ""], ["Jan", "jansmit@smitbouw.nl", "Smit Bouw", ""], ["Jan", "jan.smit@jansmit.nl", "Jan Smit Timmerwerk", ""], ["Jan", "j.smit@eigenzaak.nl", "Jan Smit", ""], ["Jan", "jansmit@eigenzaak.nl", "Smit", ""],
+    ["Jan", "smitjan1985@eigenzaak.nl", "Jan Smit", ""], ["Jan", "jans@eigenzaak.nl", "Smit", ""], ["Jan", "jan.smit@eigenzaak.nl", "Bouw", "Hats by Smit"], ["Jan", "jan.smit@smit.nl", "Bouw", ""], ["Jan", "jan85smit@eigenzaak.nl", "Smit", ""], ["Jan", "ivan@eigenzaak.nl", "\u0418\u0432\u0430\u043d", ""]
+  ]) {
+    const k = knownOf({ name, email, company, about });
+    assert.equal(k.domain, "", `${name} ${company} ${email}`);
+    for (const people of [true, false]) assert.doesNotMatch(queryOf(k, people), new RegExp(email.split("@")[1].replace(".", "\\.")));
+  }
   for (const [company, about] of [["Hatmaker", ""], ["Hat Maker", ""], ["Bouw", "ask for hatmaker"]]) assert.equal(knownOf({ name: "Jan Smit", email: "hatmaker@smitbouw.nl", company, about }).domain, "", company);
   assert.equal(knownOf({ name: "Ada Vale", email: "adavale99@gmail.com", company: "Acme", about: "mail adavale99 at gmail.com" }).about.includes("gmail"), false);
   // And what may be in it still is
@@ -527,15 +539,38 @@ await test("the whole address is never in it, not in pieces either: the domain s
   }
 });
 
-await test("what looks like an email address, also coded or written out; what doesn't", () => {
-  for (const t of ["ada@example.com", "x ada.vale+b@sub.example.co.uk y", "ADA@EXAMPLE.COM", "https://e.org/?q=ada%40example.com", "ada%2540example.com", "ada%252540example.com", "ada (at) example.com", "ada [at] example [dot] com", "ada @ example.com", "ada\uff20example.com", "mailto:ada@example.com", "\u00e1da@ex\u00e1mple.com"]) assert.equal(hasEmail(t), true, t);
-  for (const t of ["hat shops in Leeds", "https://tiktok.com/@ada.vale", "see @ada.vale", "https://unpkg.com/react@18.2.0/x.js", "https://www.google.com/maps/@52.3,4.9,15z", "meet at example.com", "50%40 off", "@adavale"]) assert.equal(hasEmail(t), false, t);
+await test("many names, companies and ways to write an address: its two halves are never in one search", () => {
+  const plain = (t: string) => t.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\u00df/g, "ss").replace(/\u00e6/g, "ae").replace(/\u00f8/g, "o").replace(/\u0142/g, "l").replace(/[^a-z0-9]/g, "");
+  let sent = 0;
+  for (const first of ["Jan", "J\u00f6rg", "Mar\u00eda Jos\u00e9", "Anne-Marie", "Bo", "O'Neil", "\u0141ukasz", "S\u00f8ren"]) for (const last of ["Smit", "de Vries", "van den Berg", "M\u00fcller", "\u00c6bel\u00f8", "Strau\u00df", "Li"]) for (const sep of ["", ".", "_"]) {
+    const [a, b] = [plain(first), plain(last)];
+    for (const local of [a + sep + b, b + sep + a, a[0] + sep + b, a + sep + b[0], b, a, a[0] + b[0], `${a}${sep}${b}1985`, `85${a}`, `${a}+x`, "hello", b + sep + a[0], a.slice(0, 3) + sep + b.slice(0, 3)])
+      for (const name of [`${first} ${last}`, `${last}, ${first}`, first, local]) for (const company of ["Acme Hats", `${first} ${last}`, last]) {
+        const k = knownOf({ name, email: `${local}@eigenzaak.nl`, company, about: `Hats by ${first}` });
+        const query = queryOf(k, true) + " " + queryOf(k, false);
+        if (!query.includes("eigenzaak")) continue;
+        sent++;
+        const core = plain(local.replace(/\+.*/, "")).replace(/^\d+|\d+$/g, "");
+        assert.ok(!plain(query.replace(/eigenzaak\.nl|Personal website or profile of|founder of/g, "")).includes(core), `${local}: ${query}`);
+      }
+  }
+  assert.ok(sent > 500, `the domain still helps when it can: ${sent}`);
+});
+
+await test("what looks like an email address, also coded, written out or with signs nobody sees; what doesn't", () => {
+  for (const t of [
+    "ada@example.com", "x ada.vale+b@sub.example.co.uk y", "ADA@EXAMPLE.COM", "https://e.org/?q=ada%40example.com", "ada%2540example.com", "ada%252540example.com", "ada%25252540example.com", "ada (at) example.com", "ada [at] example [dot] com", "ada{at}example.com", "ada<at>example.com",
+    "ada @ example.com", "ada @example.com", "ada@ example.com", "ada@\nexample.com", "ada@example .com", "ada at example.com", "ada AT example DOT com", "ada at example dot com", "https://e.org/?q=ada+at+example.com",
+    "ada\uff20example.com", "ada\ufe6bexample.com", "ada@example\u3002com", "ada@example\uff0ecom", "\uff41\uff44\uff41@example.com", "https://e.org/?q=ada%EF%BC%A0example.com", "ada%26%2364%3Bexample.com", "ada&#64;example.com", "ada&#x40;example.com", "ada&#0064example.com", "ada&commat;example.com", "ada&amp;#64;example.com", "ada\\u0040example.com",
+    "ada\u200b@example.com", "ada@\u200bexample.com", "ada\u00ad@example.com", "ada@exam\u2060ple.com", "ada%E2%80%8B@example.com", "a\u0301da@example.com", "ada\ufe0f@example.com",
+    "mailto:ada@example.com", "\u00e1da@ex\u00e1mple.com", "\u00e1da%40ex%C3%A1mple.com", "\u0430\u0434\u0430@\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444", "\"ada vale\"@example.com", "ada@[192.0.2.1]", "ada@xn--mnchen-3ya.de"
+  ]) assert.equal(hasEmail(t), true, t);
+  for (const t of ["hat shops in Leeds", "https://tiktok.com/@ada.vale", "https://unpkg.com/react@18.2.0/x.js", "https://www.google.com/maps/@52.3,4.9,15z", "50%40 off", "@adavale", "hat makers at Harrods", "look at this. Then that", "R&D at 3 p.m", "100% wool &amp; felt", "caf\u00e9 %C3%A9t\u00e9"]) assert.equal(hasEmail(t), false, t);
   assert.equal(withoutEmails("Hats, mail ada@example.com now").replace(/\s+/g, " "), "Hats, mail now");
   assert.equal(withoutEmails("Hats ada%40example.com"), "");
   const t0 = Date.now();
-  hasEmail("a.".repeat(20_000));
-  hasEmail("a@" + "b-".repeat(20_000));
-  assert.ok(Date.now() - t0 < 2000, "no text makes it slow");
+  for (const t of ["a.".repeat(20_000), "a@" + "b-".repeat(20_000), "a at ".repeat(10_000), "a @ ".repeat(10_000), "a dot ".repeat(10_000), "%25".repeat(20_000), "&amp;".repeat(10_000), "(<[ ".repeat(10_000)]) hasEmail(t);
+  assert.ok(Date.now() - t0 < 4000, `no text makes it slow: ${Date.now() - t0} ms`);
 });
 
 await test("which pages count: theirs, never one that only mentions a name like it, never a guess between people", () => {
@@ -709,6 +744,22 @@ await test("the price can't be given back: tried twice, then said and logged, wi
     assert.equal(r instanceof SearchKept, fails === 2);
     assert.equal(used(), fails === 2 ? 7700 : 0);
     assert.deepEqual(errors.map((e) => /not given back u4 search 7700 allowance/.test(e)), fails === 2 ? [true] : []);
+  }
+});
+
+await test("the price is given back, but the answer saying so is lost: asked again, given back once, from the allowance and from the wallet", async () => {
+  for (const wallet of [false, true]) {
+    reset();
+    run(`INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u4', ?, ?, ?)`, nowIso.slice(0, 7), wallet ? 2_000_000 : 1_000_000, nowIso);
+    if (wallet) credit(100_000);
+    let lost = 0;
+    const lose = <T>(v: T): T => { if (failing && !lost++) throw new Error("Network connection lost"); return v; };
+    let failing = false;
+    const wrap = (st: any): any => ({ ...st, bind: (...a: unknown[]) => wrap(st.bind(...a)), run: async () => lose(await st.run()), first: async (c?: string) => lose(await st.first(c)) });
+    const flaky = { ...env, DB: { ...DB, prepare: (sql: string) => (/search|wallet_ledger/.test(sql) ? wrap(DB.prepare(sql)) : DB.prepare(sql)), batch: async (l: any[]) => lose(await DB.batch(l)) } };
+    await assert.rejects(paidSearch(flaky, payer("u4"), "search", async () => { failing = true; throw new Error("exa: 503"); }), /503/);
+    assert.ok(lost >= 2, "asked again");
+    assert.deepEqual([used(), spent()], [wallet ? 2_000_000 : 1_000_000, 0]);
   }
 });
 
@@ -888,7 +939,8 @@ await test("what isn't sent is said plainly, without repeating it; what only loo
   for (const part of [
     "?token=secretword", "?a=1&TOKEN=secretword", "?access_token=secretword", "#access_token=secretword", "#/in?token=secretword", "?key=secretword", "?api_key=secretword", "?apikey=secretword", "?secret=secretword", "?client_secret=secretword", "?sig=secretword",
     "?signature=secretword", "?password=secretword", "?user[password]=secretword", "?user%5Bpassword%5D=secretword", "?code=secretword", "?session=secretword", "?sessionId=secretword", "?auth=secretword", "?resetToken=secretword", "?X-Amz-Credential=secretword",
-    "?X-Amz-Signature=secretword", "?to%6ben=secretword", "?next=%2Fa%3Ftoken%3Dsecretword", "?next=%252Fa%253Ftoken%253Dsecretword", "?a=1;token=secretword"
+    "?X-Amz-Signature=secretword", "?to%6ben=secretword", "?next=%2Fa%3Ftoken%3Dsecretword", "?next=%252Fa%253Ftoken%253Dsecretword", "?a=1;token=secretword", "?oobCode=secretword", "?access_code=secretword", "?auth_code=secretword", "?authCode=secretword", "?ticket=secretword", "?PHPSESSID=secretword", ";jsessionid=secretword", "?JSESSIONID=secretword",
+    "/9f8e7d6c5b4a39281706f5e4d3c2b1a0?x=secretword", "/T01AB2CD3EF/B04GH5IJ6KL/aB3dE5fG7hJ9kL1mN3pQ5rS7?x=secretword", "/1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed?x=secretword", "/aB3dE5fG7h-J9kL1mN3pQ5_rS7?x=secretword", "#/reset/9f8e7d6c5b4a39281706f5e4d3c2b1a0"
   ]) {
     const error = await said("webContent", { url: "https://example.org/a" + part });
     assert.match(error ?? "", /password, key or sign-in code/, part);
@@ -897,7 +949,7 @@ await test("what isn't sent is said plainly, without repeating it; what only loo
   for (const url of ["https://secretword@example.org/", "https://me:secretword@example.org/"]) assert.match(await said("webContent", { url }), /password, key or sign-in code/);
   assert.equal(exa.asked.length, 0);
   assert.deepEqual(q(`SELECT * FROM allowance_month`), []);
-  for (const url of ["https://example.org/?keyword=hats&postcode=1234&design=2", "https://example.org/?token=", "https://example.org/token/key#code", "https://tiktok.com/@ada.vale", "https://example.org/?monkey=1&tokens_used=4"]) assert.equal((await tool(ada.token, "webContent", { url })).isError, false, url);
+  for (const url of ["https://example.org/?keyword=hats&postcode=1234&design=2", "https://example.org/?token=", "https://example.org/token/key#code", "https://tiktok.com/@ada.vale", "https://example.org/?monkey=1&tokens_used=4", "https://example.org/?country_code=nl&zipCode=1234", "https://example.org/blog/2026/12/the-10-best-hat-shops-in-leeds-and-york-2026-guide", "https://linkedin.com/in/ada-vale-a1b2c3d4", "https://example.org/news/1234567890123456789012345", "https://example.org/Donaudampfschifffahrtsgesellschaft"]) assert.equal((await tool(ada.token, "webContent", { url })).isError, false, url);
 });
 
 await test("a failed call whose price can't be given back doesn't say it cost nothing", async () => {
@@ -1012,10 +1064,13 @@ await test("/account: the text and links escaped; edit and delete; only signed i
   assert.equal((await intro(ada)).data.ask, undefined, "not asked again");
 });
 
-await test("/account before anyone asked: Don't look me up, also before there is a key", async () => {
+await test("/account: Don't look me up from the day of the email, also before there is a key; not before that day", async () => {
   reset();
   live("c1");
   const cookie = await sessionCookie("u1");
+  env.EXA_ADDED = "";
+  assert.doesNotMatch(await page(cookie), /look me up/);
+  env.EXA_ADDED = "2026-01-01";
   assert.match(await page(cookie), /Don't look me up/);
   assert.equal((await post(cookie, { delete: true })).status, 200);
   assert.doesNotMatch(await page(cookie), /Don't look me up/);
@@ -1025,15 +1080,23 @@ await test("/account before anyone asked: Don't look me up, also before there is
   assert.equal(exa.asked.length, 0);
 });
 
-await test("the day Exa was added is one constant on the three pages", async () => {
-  for (const f of ["privacy", "privacy-2027-02-01", "security"]) {
-    const raw = readFileSync(join(ROOT, `public/${f}.html`), "utf8");
-    // (the scheduled text is final: no markers)
-    assert.equal(raw.match(/\{\{EXA_ADDED\}\}/g)?.length ?? 0, f === "privacy-2027-02-01" ? 0 : 1, f);
-    const html = await renderPricePage("/" + f, raw, env);
-    assert.match(html.replace("</strong>", "").replace(/<\/strong> \(added/, " (added"), new RegExp(`Exa \\(added ${EXA_ADDED}; used only from 30 days after we email you about it\\)`), f);
+await test("the day of the email: before it no page names Exa, from it they do, key or not; in use only 30 days later, with a key", async () => {
+  const of = async (path: string, e: any) => renderPricePage(path, readFileSync(join(ROOT, `public${path}.html`), "utf8"), e);
+  for (const key of [undefined, "exa-key"]) {
+    for (const path of ["/privacy", "/security"]) {
+      for (const none of ["", undefined, "soon"]) assert.doesNotMatch(await of(path, { ...env, EXA_API_KEY: key, EXA_ADDED: none }), /\bExa\b|EXA_|look me up|if:|webSearch|1970/, `${path} ${none}`);
+      const html = await of(path, { ...env, EXA_API_KEY: key, EXA_ADDED: "2026-12-20" });
+      assert.match(html.replace(/<[^>]+>/g, ""), /Exa \(added 20 December 2026; used only from 30 days after we email you about it\)/, path);
+      assert.match(html, /Last updated: 20 December 2026</);
+      assert.doesNotMatch(html, /EXA_ADDED|if:(no)?exa/);
+    }
   }
-  for (const path of ["/privacy", "/security"]) assert.doesNotMatch(await (await call(ORIGIN + path)).text(), /EXA_ADDED/);
+  const E = { EXA_API_KEY: "k", EXA_ADDED: "2026-12-20" };
+  assert.deepEqual([exaOn(E, Date.parse("2027-01-18T23:59:59Z")), exaOn(E, Date.parse("2027-01-19T00:00:00Z"))], [false, true]);
+  for (const e of [{ EXA_API_KEY: "k" }, { EXA_API_KEY: "k", EXA_ADDED: "" }, { EXA_ADDED: "2026-01-01" }]) assert.equal(exaOn(e), false);
+  // The pages of a scheduled version are final texts, and take over on their date
+  const set = /"EXA_ADDED": "([^"]*)"/.exec(readFileSync(join(ROOT, "wrangler.json"), "utf8"))![1];
+  if (set) for (const v of SCHEDULED_VERSIONS) assert.match(v.privacy, /<strong>Exa<\/strong>/, `EXA_ADDED is set, so the privacy page of ${v.id} must name Exa too (a new version once it is locked: terms-versions.ts)`);
 });
 
 await test("in the account's own export, nobody else's", async () => {
@@ -1053,6 +1116,18 @@ await test("one question at a time: the answer that offers the daily ideas doesn
   const next = (await tool(ada.token, "whoami", {})).data;
   assert.equal(next.dailyIdeas?.offer, undefined);
   assert.match(next.founderIntro, /call founderIntro/);
+});
+
+await test("before migration 0130: the question as it is, no search", async () => {
+  reset();
+  live("c1");
+  main.exec("ALTER TABLE founder_intro DROP COLUMN looked_at");
+  env.EXA_API_KEY = "exa-key";
+  const r = await intro(ada);
+  assert.deepEqual([r.data.ask, r.data.first], [INTRO_QUESTION, undefined]);
+  assert.equal((await tool(ada.token, "findFounder")).data.candidates, null);
+  assert.equal(exa.asked.length, 0);
+  main.exec("ALTER TABLE founder_intro ADD COLUMN looked_at TEXT");
 });
 
 await test("before the migration: nothing breaks, nobody is asked", async () => {

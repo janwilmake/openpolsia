@@ -1,21 +1,30 @@
 // Exa (https://exa.ai/docs): search on the public web and a page's text, for
 // who a founder is (founder-lookup.ts) and the tools webSearch and webContent
 // (mcp-web.ts), paid by the founder as their usage (search-pay.ts).
-// Off without the secret EXA_API_KEY: nothing calls it.
+// Off until the secret EXA_API_KEY is there and founders had 30 days' notice
+// (exaOn): nothing calls it.
 //
-// What we send is the query or the page's address alone: no account or company ids, no email
-// addresses (the callers' rule). What comes back is outside text: capped
+// What we send is the query or the page's address alone: no account or
+// company ids, no email addresses (private-text.ts, by the callers). What comes back is outside text: capped
 // here, and marked by whoever gives it to an AI (wrapUntrusted, cards.ts).
 // Log the cost and the outcome, never the query.
 import { readCapped } from "./net-guard";
 import { USAGE_MARKUP_BPS } from "./usage";
 import type { Env } from "./types";
 
-/** The day founders are emailed that we add Exa, on the privacy pages and the
- *  security page ({{EXA_ADDED}}): set it to the day that email goes out.
- *  privacy-2027-02-01.html is a final text without markers: change the day
- *  there too (a check compares them) */
-export const EXA_ADDED = "13 December 2026";
+/** The day founders were emailed that we add Exa (EXA_ADDED in
+ *  wrangler.json, "2026-12-20"), in ms; null: not yet. From then on the
+ *  privacy and security page name it (price-pages.ts, the exa blocks) and
+ *  /account has "Don't look me up", whether the key is there or not. A
+ *  scheduled version of the privacy page is a final text without blocks: it
+ *  needs Exa written in, as a new version once it is locked
+ *  (terms-versions.ts; a check says so). */
+export function exaAdded(env: Pick<Env, "EXA_ADDED">): number | null {
+  const t = Date.parse(env.EXA_ADDED || "");
+  return Number.isFinite(t) ? t : null;
+}
+/** The DPA's notice for a new sub-processor (§5) */
+const NOTICE_MS = 30 * 86400_000;
 
 const API = "https://api.exa.ai";
 /** Highlights and text are capped per result; this is for nonsense */
@@ -29,7 +38,8 @@ export type ExaCall = keyof typeof COST;
 /** Our price: cost + 10%, as all usage */
 export const exaPrice = (what: ExaCall): number => Math.ceil((COST[what] * (10_000 + USAGE_MARKUP_BPS)) / 10_000);
 
-export const exaOn = (env: Pick<Env, "EXA_API_KEY">): boolean => !!env.EXA_API_KEY;
+/** In use: the key is there and the notice's 30 days are over */
+export const exaOn = (env: Pick<Env, "EXA_API_KEY" | "EXA_ADDED">, now = Date.now()): boolean => !!env.EXA_API_KEY && now >= (exaAdded(env) ?? Infinity) + NOTICE_MS;
 
 export interface ExaResult {
   title: string;
