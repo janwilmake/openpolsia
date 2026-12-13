@@ -57,8 +57,8 @@ export interface Env {
   /** Own email domains per company (mail-domain.ts; unset: 3) */
   MAIL_DOMAINS_PER_COMPANY?: string;
   /** Secret: the HMAC key of the hashed addresses in the suppression lists
-   *  (outreach.ts, migration 0066). Unset: no email to sign-ups, buyers or
-   *  people whose own mail couldn't be verified.
+   *  (outreach.ts, migration 0066). Unset: no email to sign-ups, buyers,
+   *  people whose own mail couldn't be verified or who made contact elsewhere.
    *  Never rotate it: the lists would read as empty (every hash changes) */
   OUTREACH_HASH_KEY?: string;
   /** Cloudflare Turnstile on sign-up forms (newsletter.ts): one widget for

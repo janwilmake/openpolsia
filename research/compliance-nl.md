@@ -60,7 +60,7 @@ Roles: for a founder's end users (visitors, customers, sign-ups) the founder's c
 
 - **Analytics on founders' sites**: on by default, cookie-free, no third parties, a daily-salted visitor hash, no IP or user agent stored, totals 90 days (`src/capabilities/analytics/analytics.ts`). This fits the Dutch exemption for analytics with little privacy impact (B1): no banner, but it must be explained, which the privacy template does. Firmkit's own site sets `op_src` (30 days, first-party) and a session cookie.
 - **No consent banner tool**: `legal.md` tells the agent to remove third-party scripts (self-host fonts) rather than add a banner.
-- **Email consent**: sign-up form says what the email is for and links /privacy; newsletters need double opt-in (`skills/start-my-business/signup-form.md`, `skills/grow/list.md`); List-Unsubscribe and one-click unsubscribe; no cold email from our servers: only to people who wrote, signed up or bought, never after a no (`outreach.ts`); a platform-wide hashed suppression list.
+- **Email consent**: sign-up form says what the email is for and links /privacy; newsletters need double opt-in (`skills/start-my-business/signup-form.md`, `skills/grow/list.md`); List-Unsubscribe and one-click unsubscribe; no cold email from our servers: only to people who wrote, signed up, bought or contacted the founder elsewhere (a few a day, with a link to stop), never after a no (`outreach.ts`); a platform-wide hashed suppression list.
 
 ### AI features and the AI Act
 

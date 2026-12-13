@@ -35,7 +35,8 @@
 // visits, Git commits and links).
 //
 // No cold email (outreach.ts): before any of this, recipientGate refuses
-// someone who never wrote to the company or signed up.
+// someone who never wrote to the company, signed up or contacted the
+// founder elsewhere.
 //
 // A reply to a copy of someone's own mailbox (copied-mail.ts) is refused:
 // its recipient and subject answer a received copy, or its card's
@@ -456,11 +457,12 @@ export async function shortHash(text: string): Promise<string> {
  *  (resolveFrom), refused when the company may not use it; with
  *  opts.fromFallback (a reply) the default address instead. Refused to
  *  someone who never wrote or signed up (outreach.ts recipientGate);
- *  opts.callGuest: the follow-up card of a call. */
+ *  opts.callGuest: the follow-up card of a call; opts.contactedVia: how
+ *  they contacted the company or founder elsewhere (sendMail). */
 export async function sendCompanyEmail(
   from: MailSender,
   mail: { to: string; subject: string; body: string; from?: string },
-  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean; inReplyToEmailId?: string; callGuest?: boolean } = {}
+  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean; inReplyToEmailId?: string; callGuest?: boolean; contactedVia?: string } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
   const rows = await verifiedMailDomains(from.db, from.companyId);
@@ -478,7 +480,7 @@ export async function sendCompanyEmail(
   // can't send as that mailbox, and never answers it from the company's
   const copy = repliedCopy(sql, to, mail.subject, opts.inReplyToEmailId);
   if (copy) return { error: `Not sent: ${copyRefusal(copy, companyAddress(from.companySlug))}` };
-  const gate = await recipientGate(from, to, { callGuest: opts.callGuest === true, replyTo: opts.inReplyToEmailId, address: companyAddress(from.companySlug, brand) });
+  const gate = await recipientGate(from, to, { callGuest: opts.callGuest === true, replyTo: opts.inReplyToEmailId, contactedVia: opts.contactedVia });
   if ("error" in gate) return { error: gate.error };
   const giveBack = () => {
     releaseDailyCount(sql, "mail");
@@ -505,7 +507,7 @@ export async function sendCompanyEmail(
     body = extras.body;
     headers = { ...(headers || {}), ...extras.headers };
   }
-  const note = gate.optOut ? { note: "To a sign-up: OpenPolsia added a link to stop email from the company." } : {};
+  const note = gate.optOut ? { note: "OpenPolsia added a link to stop email from the company." } : {};
   // Replies also to the sender's own mailbox (setReplyCopy)
   const replyTo: string | string[] | null = identity.replyTo && replyCopyOn(sql, fromAddr) ? [identity.replyTo, fromAddr] : identity.replyTo;
   const store = async (emailId: string) => {

@@ -2655,7 +2655,21 @@ await test("mail: sendMail sends at once (dry run here) with a note; mail from o
   const stranger = await callTool(build.access_token, "sendMail", { to: "prospect@example.com", subject: "Hi", body: "Hi" });
   assert.equal(stranger.result.isError, true);
   assert.match(stranger.result.content[0].text, /goes from your own mailbox/);
+  assert.match(stranger.result.content[0].text, /use sendMail with contactedVia/);
   assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) sent an email to `anna@example.com`: `Your order` (dry run).)");
+  // ... but contacted the founder elsewhere: it goes, and the company's activity keeps how, however long the rest is
+  const contactedVia = "WhatsApp, 12 Dec, asked about prices";
+  const blank = await callTool(build.access_token, "sendMail", { to: "prospect@example.com", subject: "Hi", body: "Hi", contactedVia: " " });
+  assert.equal(blank.result.isError, true);
+  const tooLong = await callTool(build.access_token, "sendMail", { to: "prospect@example.com", subject: "Hi", body: "Hi", contactedVia: "x".repeat(81) });
+  assert.equal(tooLong.result.isError, true);
+  const via = await callTool(build.access_token, "sendMail", { subject: "s".repeat(200), body: "b".repeat(900), to: "prospect@example.com", contactedVia });
+  assert.equal(via.result.isError, false, via.result.content[0].text);
+  assert.equal(toolJson(via).sent, true);
+  // (the activity's detail is this same summary: mcp.ts argsSummary)
+  const kept = callArgs("sendMail").at(-1) as any;
+  assert.equal(kept.ok, 1);
+  assert.ok(kept.args.startsWith(`{"to":"prospect@example.com","contactedVia":"${contactedVia}","subject":"sss`), kept.args);
   const bad = await callTool(build.access_token, "sendMail", { to: "a@example.com, b@example.com", subject: "x", body: "y" });
   assert.equal(bad.result.isError, true, "one recipient, as for the AI");
   const notes = c1Notes().length;
@@ -6708,7 +6722,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["handleAuth", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays"]);
+const NOT_TOOLS = new Set(["handleAuth", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
