@@ -1,6 +1,6 @@
 # The prompts
 
-Replace each <...>. One line per company under "Companies": its name, its id from `whoami` (the id never changes; a slug can) and its jobs from the overview the founder agreed to. Leave out the parts of a prompt for jobs no company has. Each prompt is complete on its own. Every call passes the company (the company argument), because a scheduled run shares the connector with the founder's chats: a `switchCompany` in either would move the other.
+Replace each <...>. One line per company under "Companies": its name, its id from `whoami` (the id never changes; a slug can) and its jobs from the overview the founder agreed to. Leave out the parts of a prompt for jobs no company has. Each prompt is complete on its own. Every call passes the company (the company argument), because a scheduled run shares the connector with the founder's chats, and with more than one company a call without it is refused.
 
 ## OpenPolsia weekly
 

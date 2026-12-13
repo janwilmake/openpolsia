@@ -25,7 +25,7 @@ export const ADS_SELLER = {
   kvk: BV.kvk,
   vat: BV.vat,
   address: "Herengracht 161, 1015 BJ Amsterdam, Netherlands",
-  support: "support@firmkit.cc"
+  support: "support@firmkit.ai"
 } as const;
 
 /** The ad balance (ads-balance.ts): one top-up (USD), and the most held per

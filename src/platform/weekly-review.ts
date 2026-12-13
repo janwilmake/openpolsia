@@ -17,7 +17,7 @@
 //
 // sendWeeklyUpdate: to the company owner's own address only (read from D1,
 // never an argument), from the company brand's noreply address
-// (sendPlatformEmail: "Firmkit <noreply@firmkit.cc>"), subject "Weekly
+// (sendPlatformEmail: "Firmkit <noreply@firmkit.ai>"), subject "Weekly
 // update: <company name>"; the model's text is sent as written, with one
 // footer line of ours. A text that names a domain bought here in the last
 // day is refused (newDomainIn: Spamhaus ZRD would send it to Spam). At

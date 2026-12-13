@@ -150,7 +150,7 @@ import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
 import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
-import { argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
+import { mcpInstructions, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
 import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp/mcp-account";
 import { agentsPageHTML } from "../src/platform/pages/account-pages";
@@ -193,6 +193,7 @@ import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
 import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
 import { linkSite, BRANDS } from "../src/platform/brand";
+import { viewInNode } from "./mcp-app-view";
 import { stopUrl } from "../src/platform/weekly-review";
 import { burstLimit, forgetPaidAccounts, PAID_BURST, payLifts, withoutPayLines } from "../src/platform/paid-limits";
 
@@ -3461,7 +3462,7 @@ await test("the owner is checked on every request: a company that changes hands 
   main.exec(`UPDATE "company" SET last_used_at = CASE id WHEN 'a2' THEN '2026-12-05T00:00:00.000Z' ELSE '2026-01-01T00:00:00.000Z' END WHERE user_id = 'u3'`);
   try {
     assert.equal(await workingOn(sw.access_token, s), "a2", "back to the default choice");
-    assert.equal(await workingOn(sw.access_token, ""), "a2", "also without a session");
+    assert.deepEqual((await sessionTool(sw.access_token, "", "whoami")).json.companies.map((c: any) => c.id), ["a2", "n1"], "without a session: not offered");
     assert.ok(doCalls.slice(before).every((c) => c.company !== "a1"), "a1's DO never reached");
     const again = await sessionTool(sw.access_token, s, "switchCompany", { company: "alpha" });
     assert.equal(again.isError, true, "can't switch back to it");
@@ -6981,10 +6982,10 @@ await test("skills over MCP: the instructions and whoami name the skill for the 
   const w2 = (await sessionTool(sk.access_token, s.sid, "whoami")).json;
   assert.deepEqual(w2.stage, { liveWebsite: true, signUps: 0, livePayments: false });
   assert.equal(w2.nextSkill.skill, "grow");
-  // server/discover (stateless: the grant's company, the one the session started on)
+  // server/discover (stateless: no company is assumed, so no stage)
   const d = await modern(sk.access_token, 7, "server/discover");
   assert.equal(d.status, 200);
-  assert.match(d.body.result.instructions, /Now: grow \(The website is live but has no sign-ups yet\)/);
+  assert.match(d.body.result.instructions, /more than one company.*whoami says which one fits now/s);
 });
 
 await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests with resultType and cache hints, no session, 404 for an unknown method, header checks, unsupported versions", async () => {
@@ -7015,10 +7016,10 @@ await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests 
   assert.equal(tools.body.result.resultType, "complete");
   assert.equal(tools.body.result.cacheScope, "private");
   assert.deepEqual(tools.body.result.tools.map((t: any) => t.name).sort(), ALL_TOOLS);
-  const who = await modern(sk.access_token, 5, "tools/call", { name: "whoami", arguments: {} });
+  const who = await modern(sk.access_token, 5, "tools/call", { name: "whoami", arguments: { company: "a2" } });
   assert.equal(who.body.result.resultType, "complete");
   assert.equal(who.body.result.isError, false);
-  assert.match(JSON.parse(who.body.result.content[0].text).workingOn, /no MCP session/);
+  assert.match(JSON.parse(who.body.result.content[0].text).companyArgument, /^Pass company "a2" to every company tool call/);
   // A session id is ignored (no 404), and none is made
   const withSid = await modern(sk.access_token, 6, "ping", {}, { "mcp-session-id": "mcps_" + "x".repeat(43) });
   assert.equal(withSid.status, 200);
@@ -7072,24 +7073,25 @@ await test("company argument: every company tool's schema has it (added in one p
   assert.match(init.body.result.instructions, /Company argument: every company tool takes an optional company \(slug or id\)/);
 });
 
-await test("company argument: explicit company, then the session's, then the connection's (switchCompany connectionDefault), then the default choice; an explicit one changes neither", async () => {
+await test("company argument: explicit company, then the session's; without a session and with more companies a call without it is refused, also after switchCompany; an explicit one changes neither", async () => {
   const s = (await initSession(pick.access_token)).sid;
   await sessionTool(pick.access_token, s, "switchCompany", { company: "alpha" });
-  // Without a session (2026-07-28): a switch moves no other chat (they
-  // share the connection's company): this chat passes company instead
+  // Without a session (2026-07-28): a switch switches nothing and says so
   main.prepare(`UPDATE mcp_grant SET company_id = 'a1' WHERE id = ?`).run(pick.grant);
   const look = JSON.parse((await modern(pick.access_token, 3, "tools/call", { name: "switchCompany", arguments: { company: "beta" } })).body.result.content[0].text);
-  assert.match(look.workingOn, /Calls without company still work on "Alpha" \(alpha\).*Pass company "a2"/);
+  assert.match(look.workingOn, /^Nothing was switched\. This chat has no MCP session.*: pass company "a2" .*A call without company is refused\.$/);
+  assert.equal(look.companyArgument, undefined);
   assert.equal(grantCompany(), "a1", "a switch without a session leaves the connection's company");
   const bad = await modern(pick.access_token, 3, "tools/call", { name: "switchCompany", arguments: { company: "beta", connectionDefault: "yes" } });
   assert.equal(bad.body.result.isError, true);
-  // connectionDefault: the founder asked to move the connection's company
+  // connectionDefault: kept, and the answer says it does nothing
   const sw = await modern(pick.access_token, 3, "tools/call", { name: "switchCompany", arguments: { company: "beta", connectionDefault: true } });
-  assert.match(JSON.parse(sw.body.result.content[0].text).companyArgument, /pass company "a2" \(its id, which stays when the slug changes\) to each company tool/);
-  assert.equal(grantCompany(), "a2");
-  // 2. the session's company beats the connection's; 3. the connection's without a session
+  assert.match(JSON.parse(sw.body.result.content[0].text).workingOn, /^Nothing was switched, also not with connectionDefault\..*pass company "a2" .*refused\.$/);
+  const inS = await sessionTool(pick.access_token, s, "switchCompany", { company: "alpha", connectionDefault: true });
+  assert.match(inS.json.workingOn, /this session works on "Alpha".*connectionDefault does nothing while the founder has more than one company/);
+  // 2. the session's company; none without a session
   assert.equal((await whoOn(s)).company.id, "a1");
-  assert.equal((await whoOn(null)).company.id, "a2");
+  assert.match((await whoOn(null)).error, /^Nothing was done: this call names no company\./);
   // 1. explicit beats both, for that call only (slug or id)
   const named = await whoOn(s, { company: "newest" });
   assert.equal(named.company.id, "n1");
@@ -7097,8 +7099,6 @@ await test("company argument: explicit company, then the session's, then the con
   assert.match(named.companyArgument, /optional company/);
   assert.equal((await whoOn(null, { company: "a1" })).company.id, "a1");
   assert.equal((await whoOn(s)).company.id, "a1", "the session still works on alpha");
-  assert.equal(grantCompany(), "a2", "the connection still works on beta");
-  assert.match((await whoOn(null)).workingOn, /connection \(no MCP session\) works on "Beta"/);
   // A write with it lands in the named company, the argument taken off first
   const w = await sessionTool(pick.access_token, s, "writeFile", { title: "company-arg.md", content: "for newest", company: "newest" });
   assert.equal(w.isError, false, JSON.stringify(w.json));
@@ -7107,9 +7107,7 @@ await test("company argument: explicit company, then the session's, then the con
   assert.equal(q(`SELECT company_id FROM mcp_call WHERE grant_id = ? AND tool = 'writeFile' ORDER BY rowid DESC LIMIT 1`, pick.grant)[0].company_id, "n1", "logged on newest");
   // null is the same as leaving it out
   assert.equal((await whoOn(s, { company: null })).company.id, "a1");
-  // 4. the connection's company gone: the default choice
-  main.prepare(`UPDATE mcp_grant SET company_id = NULL WHERE id = ?`).run(pick.grant);
-  assert.equal((await whoOn(null)).company.id, (await defaultCompany(DB, "u3"))!.id);
+  assert.match((await whoOn(null, { company: null })).error, /names no company/);
 });
 
 await test("two chats on one connection: createCompany or switchCompany in one never moves the other (with sessions or without); a new session starts on the company just made; answers name their company", async () => {
@@ -7121,8 +7119,8 @@ await test("two chats on one connection: createCompany or switchCompany in one n
   const b = (await initSession(g.access_token)).sid;
   assert.equal(await workingOn(g.access_token, b), "t1");
   // Without a session: the connection's company (t1, the default choice)
-  const modernWho = async (args: Record<string, unknown> = {}) =>
-    JSON.parse((await modern(g.access_token, 1, "tools/call", { name: "whoami", arguments: args })).body.result.content[0].text).company.id;
+  const modernCall = async (name: string, args: Record<string, unknown> = {}) => JSON.parse((await modern(g.access_token, 1, "tools/call", { name, arguments: args })).body.result.content[0].text);
+  const modernWho = async (args: Record<string, unknown> = {}) => (await modernCall("whoami", args)).company.id;
   assert.equal(await modernWho(), "t1");
   assert.equal(grantOf(), "t1");
   // Session A makes a company: A works on it, B and the connection don't move
@@ -7132,7 +7130,7 @@ await test("two chats on one connection: createCompany or switchCompany in one n
   assert.match(made.json.workingOn, /This session works on it now; other chats keep their company/);
   assert.equal(await workingOn(g.access_token, a), m.id, "A works on the new company");
   assert.equal(await workingOn(g.access_token, b), "t1", "B stays on its company");
-  assert.equal(await modernWho(), "t1", "a chat without a session too");
+  assert.match((await modernCall("whoami")).error, /names no company/, "a chat without a session names its company now");
   assert.equal(grantOf(), "t1", "the connection's company didn't move");
   // B's calls without company: on t1, and their answers say which company
   const apps = await sessionTool(g.access_token, b, "listApps");
@@ -7160,9 +7158,8 @@ await test("two chats on one connection: createCompany or switchCompany in one n
   const r = await modern(g.access_token, 2, "tools/call", { name: "createCompany", arguments: { method: "idea", text: "Another test company" } });
   const made2 = JSON.parse(r.body.result.content[0].text);
   assert.equal(r.body.result.isError, false, JSON.stringify(made2));
-  assert.match(made2.workingOn, new RegExp(`Calls without company still work on "Firmy" \\(firmy\\).*Pass company "${made2.company.id}"`));
+  assert.match(made2.workingOn, new RegExp(`more than one company, so every call names its company: pass company "${made2.company.id}".*A call without company is refused`));
   assert.equal(grantOf(), "t1");
-  assert.equal(await modernWho(), "t1", "calls without company stay on t1");
   assert.equal(await modernWho({ company: made2.company.id }), made2.company.id, "with company: the new one");
   assert.equal(await workingOn(g.access_token, a), "t1", "session A still on t1");
   assert.equal(await workingOn(g.access_token, b), m.id, "session B still on its company");
@@ -7183,23 +7180,149 @@ await test("two chats on one connection: createCompany or switchCompany in one n
   await forgetMcpCompany(DB, made2.company.id);
   const lostId = `lost:${made2.company.id}`;
   assert.equal(grantOf(), lostId);
-  assert.ok(await modernWho(), "a read works on the default choice");
+  assert.deepEqual(Object.keys(await modernCall("whoami")), ["error", "companies"], "a read: refused, as with any two companies");
   assert.equal((await modern(g.access_token, 4, "server/discover")).status, 200);
   await initSession(g.access_token);
   const writeModern = async (args: Record<string, unknown> = {}) =>
     JSON.parse((await modern(g.access_token, 3, "tools/call", { name: "writeFile", arguments: { title: "after-loss.md", content: "x", ...args } })).body.result.content[0].text);
   const writtenIn = (id: string) => depsOf(id).sql.exec(`SELECT 1 FROM document WHERE title = 'after-loss.md'`).toArray().length;
+  const gone = await writeModern();
+  assert.match(gone.error, /^Nothing was done: the company this connection worked on is gone, and this call names no company/);
+  assert.deepEqual(gone.companies.map((c: any) => c.id).sort(), ["t1", m.id].sort());
+  // One company left: a read works on it, a change waits for the choice
+  main.prepare(`DELETE FROM "company" WHERE id = ?`).run(m.id);
+  assert.equal(await modernWho(), "t1", "a read works on the default choice");
   for (let i = 0; i < 2; i++) assert.match((await writeModern()).error, /Nothing was done: the company this connection worked on is gone.*connectionDefault: true/);
   assert.equal(writtenIn("t1") + writtenIn(m.id), 0, "nothing written");
   assert.equal(grantOf(), lostId, "still lost");
   // A sessionless switch without connectionDefault says the writes stay refused
   const look = JSON.parse((await modern(g.access_token, 5, "tools/call", { name: "switchCompany", arguments: { company: "firmy" } })).body.result.content[0].text);
-  assert.match(look.workingOn, /changes without company are refused in every chat on it until switchCompany with connectionDefault: true/);
+  assert.match(look.workingOn, /^Nothing was switched\. .*changes without company are refused in every chat on it until switchCompany with connectionDefault: true/);
   assert.equal((await writeModern({ company: "t1" })).error, undefined, "with company: works");
   await modern(g.access_token, 6, "tools/call", { name: "switchCompany", arguments: { company: "firmy", connectionDefault: true } });
   assert.equal(grantOf(), "t1");
   assert.equal((await writeModern()).error, undefined, "after the founder's choice: works");
   assert.equal(writtenIn("t1"), 1);
+  await revokeGrant(DB, g.grant);
+});
+
+await test("without a session and with more than one company: every call without company is refused before anything runs, lists the companies, and works as is with company added; one company, a session and readSkill as before", async () => {
+  main.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('us2', 'us2', 'several@example.com', 1, ?, ?)`).run(now, now);
+  addCompany("q1", "us2", "first", "First Secretname", { used: "2026-03-02T00:00:00.000Z" });
+  const g = await rawConnect(await sessionCookie("us2"), stepClient);
+  const go = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = (await modern(g.access_token, 1, "tools/call", { name, arguments: args })).body.result;
+    let json: any = {};
+    try {
+      json = JSON.parse(r.content[0].text);
+    } catch {}
+    return { isError: r.isError, json, text: r.content.map((c: any) => c.text).join("\n") };
+  };
+  const instructions = async () => (await modern(g.access_token, 2, "server/discover")).body.result.instructions as string;
+  // One company: no argument needed
+  const one = (await go("whoami")).json;
+  assert.equal(one.company.id, "q1");
+  assert.match(one.workingOn, /^Calls without company work on "First Secretname"\. .*With more than one company, every call names its company/);
+  assert.match(await instructions(), /Calls without a company argument work on the company "First Secretname"\. Once the founder has more than one/);
+  assert.equal((await go("listCompanies")).json.companies[0].current, true);
+  assert.equal((await go("writeFile", { title: "one.md", content: "1" })).isError, false);
+
+  addCompany("q2", "us2", "second", "Second Secretname", { used: "2026-03-01T00:00:00.000Z" });
+  const before = doCalls.length;
+  const from = Number(q("SELECT MAX(rowid) AS n FROM mcp_call")[0].n);
+  const used = q(`SELECT last_used_at FROM "company" WHERE id = 'q1'`)[0].last_used_at;
+  const calls: [string, Record<string, unknown>][] = [
+    ["whoami", {}],
+    ["listFiles", {}],
+    ["writeFile", { title: "two.md", content: "2" }],
+    ["deleteFile", { path: "one.md" }],
+    ["bash", { command: "ls" }],
+    ["businessFit", {}],
+    ["overview", {}],
+    ["pendingApprovals", {}],
+    ["uploadFiles", { folder: "x" }],
+    ["members", {}],
+    ["members", { action: "invite", email: "new@example.com", why: "" }]
+  ];
+  for (const [name, args] of calls) {
+    const r = await go(name, args);
+    assert.equal(r.isError, true, name);
+    assert.deepEqual(r.json, {
+      error:
+        "Nothing was done: this call names no company. The founder has more than one and this chat has no MCP session, so make the same call again with company (an id from companies), and pass it on every call. Use the one the founder or the task names; if none is named, ask.",
+      companies: [{ id: "q1", slug: "first", name: "First Secretname" }, { id: "q2", slug: "second", name: "Second Secretname" }]
+    }, name);
+  }
+  freshMinute();
+  assert.equal(doCalls.length, before, "no company's DO reached");
+  assert.equal(q(`SELECT last_used_at FROM "company" WHERE id = 'q1'`)[0].last_used_at, used);
+  // Counted by its text, on no company, without a name; not in an activity
+  const logged = q(`SELECT company_id, error, ok FROM mcp_call WHERE rowid > ${from}`);
+  assert.equal(logged.length, calls.length);
+  for (const r of logged) assert.ok(r.company_id === "" && r.ok === 0 && /^Nothing was done: this call names no company\. .*ask\.$/.test(r.error), JSON.stringify(r));
+  assert.doesNotMatch(JSON.stringify(logged), /Secretname|first|second/);
+  assert.deepEqual(q(`SELECT 1 FROM company_audit WHERE company_id IN ('q1', 'q2') AND ok = 0`), []);
+  // An older client that sends no session id: the same
+  assert.match((await sessionTool(g.access_token, "", "listFiles")).json.error, /names no company/);
+  // The same call with company added: by slug or id
+  const w = await go("writeFile", { title: "two.md", content: "2", company: "second" });
+  assert.equal(w.json.company, "Second Secretname (second)", w.text);
+  assert.equal((await go("whoami", { company: "q2" })).json.company.id, "q2");
+  assert.equal((await go("members", { company: "q1" })).json.company.slug, "first");
+  // readSkill is the same for every company: it runs, and names none
+  const skill = await go("readSkill", { skill: "grow" });
+  assert.equal(skill.isError, false);
+  assert.doesNotMatch(skill.text, /Secretname/);
+  // The account's own tools run; no company is the current one
+  const list = (await go("listCompanies")).json;
+  assert.deepEqual([list.companies.map((c: any) => c.current), list.workingOn], [[false, false], null]);
+  assert.match(list.companyArgument, /a call without it is refused/);
+  for (const n of ["listConnections", "wallet"]) assert.equal((await go(n)).isError, false, n);
+  assert.equal((await go("domains", { action: "list" })).isError, false);
+  const text = await instructions();
+  assert.match(text, /more than one company, and this client has no MCP session: pass company \(slug or id\) to every company tool call/);
+  assert.doesNotMatch(text, /Secretname|connection's/);
+  // A session keeps its own company
+  const s = (await initSession(g.access_token)).sid;
+  assert.equal(await workingOn(g.access_token, s), "q2", "the latest used");
+  assert.equal((await sessionTool(g.access_token, s, "listCompanies")).json.workingOn, "second");
+  // The views of such an answer: ask for one by name, no second call; a
+  // view's own call names the company the agent's call named
+  for (const [uri, name] of [[APPROVALS_URI, "pendingApprovals"], [OVERVIEW_URI, "overview"]]) {
+    const html = (await modern(g.access_token, 3, "resources/read", { uri })).body.result.contents[0].text as string;
+    const refusal = (await modern(g.access_token, 4, "tools/call", { name, arguments: {} })).body.result;
+    const v = await viewInNode(html, refusal);
+    assert.deepEqual(v.errors, [], name);
+    assert.match(v.text, /You have more than one company: ask for one by name\./, name);
+    assert.doesNotMatch(v.text, /Secretname|session|Nothing waits/, name);
+    assert.ok(!v.sent.some((m) => m.method === "tools/call"), name);
+    const w = runView(html);
+    await tick();
+    w.fromHost({ jsonrpc: "2.0", id: w.sent[0].id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "h", version: "1" }, hostCapabilities: {}, hostContext: {} } });
+    w.fromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { company: "q2" } } });
+    w.fromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { content: [{ type: "text", text: "no structured content" }] } });
+    await tick();
+    assert.equal(w.sent.find((m) => m.method === "tools/call")?.params.arguments.company, "q2", name);
+  }
+  const drop = runView((await modern(g.access_token, 3, "resources/read", { uri: UPLOAD_URI })).body.result.contents[0].text);
+  await tick();
+  drop.fromHost({ jsonrpc: "2.0", id: drop.sent[0].id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "h", version: "1" }, hostCapabilities: {}, hostContext: {} } });
+  drop.fromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: (await modern(g.access_token, 4, "tools/call", { name: "uploadFiles", arguments: {} })).body.result });
+  await tick();
+  assert.equal(drop.byId.status.textContent, "You have more than one company: ask for one by name.");
+  // To ChatGPT and on Firmkit: the same words, its own name
+  for (const chatgpt of [false, true]) {
+    const t = brandText(mcpInstructions({ id: "q1", name: "First Secretname" }, null, { chatgpt, sessionless: true, choose: true }), BRANDS.firmkit);
+    assert.match(t, /^Firmkit: the founder's companies\. The founder has more than one company, and this client has no MCP session: pass company/);
+    assert.doesNotMatch(t, /Secretname|OpenPolsia/);
+  }
+  // A long list is cut
+  for (let i = 0; i < 21; i++) addCompany(`qq${i}`, "us2", `more-${i}`, `More ${i}`, { used: "2026-01-01T00:00:00.000Z" });
+  const many = (await go("whoami")).json;
+  assert.deepEqual([many.companies.length, many.companies[0].id, many.more], [20, "q2", "3 more: listCompanies shows them all."]);
+  main.exec(`DELETE FROM "company" WHERE user_id = 'us2'; DROP TABLE company_audit`);
+  freshMinute();
   await revokeGrant(DB, g.grant);
 });
 
@@ -7554,7 +7677,7 @@ await test("Glama: /.well-known/glama.json on firmkit.cc and openpolsia.com (con
     assert.equal(res.status, 200, site);
     assert.match(res.headers.get("content-type") || "", /^application\/json/);
     const doc = (await res.json()) as any;
-    assert.deepEqual(doc, { $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: [{ email: "support@firmkit.cc" }] }, site);
+    assert.deepEqual(doc, { $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: [{ email: "support@firmkit.ai" }] }, site);
     assert.equal((await call(site + "/.well-known/glama.json", { method: "POST" })).status, 405);
   }
 });
@@ -7713,9 +7836,9 @@ await test("Firmkit: a company made over firmkit.cc is a Firmkit company (compan
   assert.equal(r.isError, false, r.text);
   const made = r.json.company;
   assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, made.id)[0].brand, "firmkit");
-  // Without a session the connection keeps its company: this chat passes company
-  assert.match(r.json.workingOn, new RegExp(`Pass company "${made.id}"`));
-  assert.equal((await toolOn(FK, token, "whoami")).json.company.id, "f1", "the connection's company stays");
+  // Two companies now, and no session: this chat passes company
+  assert.match(r.json.workingOn, new RegExp(`pass company "${made.id}"`));
+  assert.match((await toolOn(FK, token, "whoami")).json.error, /names no company/);
   const who = (await toolOn(FK, token, "whoami", { company: made.id })).json;
   assert.equal(who.company.id, made.id);
   assert.equal(who.addresses.website, `https://${made.slug}.firmkit.cloud`);

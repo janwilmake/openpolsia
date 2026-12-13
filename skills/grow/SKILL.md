@@ -58,7 +58,7 @@ On day 14 after "Started:" and every 4 weeks after the last verdict, add a "Verd
 
 ## In a scheduled run (nobody in the chat)
 
-- Pass the company's id (from whoami) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
+- Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
 - What needs the founder becomes a card with `proposeCard` (check `listCards` first; at most 3 new): a post with the exact text (kind post), outreach drafts (kind decision: each prospect with why, the address's source and the email; the founder sends them from their own mailbox), a price or offer change or anything big (kind decision).
 - Yourself only small copy or page fixes, tested with `testApp` before `promoteApp`. No email sent, no new apps, no live payments in this run.
 - With the app "pipeline": file the week's outreach replies and bookings as events (pipeline.md), then put its numbers and who to follow up in the log.

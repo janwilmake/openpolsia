@@ -33,6 +33,6 @@ Then `pendingApprovals`: the founder approves (sends), edits or rejects each dra
 
 ## In a scheduled run (nobody in the chat)
 
-Pass the company's id (from whoami) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
+Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
 
 Never `sendMail` to customers in this run, and decide no card. Draft each answer with `draftReply` as above; the founder decides the cards later in `pendingApprovals`. Use only `listMail`, `readMail`, `readFile`, `draftReply` and `markNoReply`. When nothing is waiting, end at once.

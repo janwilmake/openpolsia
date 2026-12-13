@@ -20,7 +20,7 @@ How you work:
 
 ## 0. Where are we
 
-Call `whoami`. If it has `onboarding` (what the founder chose when they connected), do what it says: `createCompany` with that choice, then step 2 at once, no questions first. No company and no onboarding: step 1. With a company that already existed, step 2 doesn't apply (it never renames a company or puts a page live without asking): skip what is done, a "Business Profile" document (step 3), a live website (`listApps`: the app "site" has a live version; else step 4, which asks first), the welcome email (step 5). If the founder has several companies, `listCompanies` and ask which one; `switchCompany` changes it.
+Call `whoami`. If it has `onboarding` (what the founder chose when they connected), do what it says: `createCompany` with that choice, then step 2 at once, no questions first. No company and no onboarding: step 1. With a company that already existed, step 2 doesn't apply (it never renames a company or puts a page live without asking): skip what is done, a "Business Profile" document (step 3), a live website (`listApps`: the app "site" has a live version; else step 4, which asks first), the welcome email (step 5). If the founder has several companies, `listCompanies`, ask which one, and pass its id as `company` to every call.
 
 ## 1. The idea
 

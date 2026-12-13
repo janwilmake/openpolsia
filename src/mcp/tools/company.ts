@@ -462,7 +462,7 @@ async function buyAsAgent(ctx: ToolContext, name: string, years: number): Promis
 export function whoamiTool(ctx: ToolContext) {
   return tool({
     description:
-      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), whether its weekly review emails the founder (weeklyReview), and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
+      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), whether its weekly review emails the founder (weeklyReview), and its documents (id and title, for readFile). Call it first (with company, when the founder has more than one). listCompanies shows the others.",
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;
@@ -558,9 +558,12 @@ export function whoamiTool(ctx: ToolContext) {
         workingOn: ctx.mcp?.companyArg
           ? `This call works on "${ctx.companyName}" (its company argument).`
           : ctx.mcp?.inSession === false
-            ? `This connection (no MCP session) works on "${ctx.companyName}" for calls without company, in every chat on it. Another company: listCompanies, then pass its company to each call. A new one: createCompany.`
+            ? `Calls without company work on "${ctx.companyName}". A new one: createCompany. With more than one company, every call names its company (this chat has no MCP session).`
             : `This session works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
-        companyArgument: `Every company tool takes an optional company (slug "${ctx.companySlug}" or id): that call works on it, whatever this ${ctx.mcp?.inSession === false ? "connection" : "session"} works on. Pass it when other chats or scheduled tasks share this connection.`,
+        companyArgument:
+          ctx.mcp?.inSession === false
+            ? `Pass company "${ctx.companyId}" to every company tool call for this company: with more than one company, a call without it is refused.`
+            : `Every company tool takes an optional company (slug "${ctx.companySlug}" or id): that call works on it, whatever this session works on. Pass it when other chats or scheduled tasks share this connection.`,
         documents: docs.slice(0, 500).map((d) => ({ id: d.id, title: d.title })),
         ...(docs.length > 500 ? { documentsNote: "Only the first 500 documents (by title)." } : {})
       };

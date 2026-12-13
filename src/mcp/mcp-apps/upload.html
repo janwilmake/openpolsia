@@ -158,8 +158,10 @@
     if (!m || !m.token || !m.uploadUrl) {
       var text = r && r.content && r.content[0] && r.content[0].text || "";
       if (r && r.isError) {
-        try { text = JSON.parse(text).error || text; } catch (e) {}
-        setStatus("The tool failed: " + text, "bad");
+        var said = null;
+        try { said = JSON.parse(text); text = said.error || text; } catch (e) {}
+        // (no company named where it must be: mcp-account.ts chooseCompany)
+        setStatus(said && Array.isArray(said.companies) ? "You have more than one company: ask for one by name." : "The tool failed: " + text, "bad");
       } else setStatus("No upload link reached this view (the host left out the result's _meta).", "bad");
       log("tool result without an upload link; _meta keys:", r && r._meta ? Object.keys(r._meta) : "none");
       return;

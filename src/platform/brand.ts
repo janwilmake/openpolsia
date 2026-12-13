@@ -25,9 +25,8 @@
 // left as they are (their links' texts name the link's host: linkSite).
 //
 // Mail follows the brand too (brandMail): OpenPolsia's own mail to a
-// founder comes from noreply@<mailDomain> (noreply@firmkit.cc for a Firmkit
-// company: the domain verified at Resend, which stays firmkit.cc after the
-// site moved to firmkit.ai), and the company's from <slug>@<apps domain>. Every company
+// founder comes from noreply@<mailDomain> (noreply@firmkit.ai for a Firmkit
+// company: a domain verified at Resend), and the company's from <slug>@<apps domain>. Every company
 // receives on every brand's address (<slug>@openpolsia.app and
 // <slug>@firmkit.cloud are one inbox); only the default From differs.
 //
@@ -93,7 +92,7 @@ export const BRANDS: Record<BrandId, Brand> = {
     name: "Firmkit",
     siteDomain: "firmkit.ai",
     formerSiteDomains: ["firmkit.cc"],
-    mailDomain: "firmkit.cc",
+    mailDomain: "firmkit.ai",
     appsDomain: "firmkit.cloud",
     repo: "https://github.com/janwilmake/openpolsia",
     github: "https://github.com/firmkit-ai",

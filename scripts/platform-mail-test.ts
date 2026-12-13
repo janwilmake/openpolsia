@@ -67,7 +67,7 @@ await test("on: Cloudflare sends, in the brand, with the reply address; Resend i
   assert.equal(await sendPlatformEmail("re", { ...mail, brand: BRANDS.firmkit, html: "<p>Link</p>" }), true);
   await sendOwnerEmail({ ADMIN_EMAILS: "a@x.example, b@x.example", RESEND_API_KEY: "re" }, "Alert", "<p>x</p>");
   assert.deepEqual(counts(), [2, 0]);
-  assert.deepEqual(cloudflare.calls[0], { from: { email: "noreply@firmkit.cc", name: "Firmkit" }, to: "founder@x.example", subject: "Sign in to Firmkit", text: "Link", html: "<p>Link</p>", replyTo: "help@x.example" });
+  assert.deepEqual(cloudflare.calls[0], { from: { email: "noreply@firmkit.ai", name: "Firmkit" }, to: "founder@x.example", subject: "Sign in to Firmkit", text: "Link", html: "<p>Link</p>", replyTo: "help@x.example" });
   assert.deepEqual(cloudflare.calls[1].to, ["a@x.example", "b@x.example"]);
 });
 

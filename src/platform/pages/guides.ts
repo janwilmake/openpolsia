@@ -367,7 +367,7 @@ const vsPolsia = comparePage({
       <tr><th></th><th>Polsia</th><th>OpenPolsia</th></tr>
       <tr><td>Who does the work</td><td>Polsia's own AI, also on schedules (ads, outbound email)</td><td>Your own AI assistant, when you ask, or your Claude routines on company events. We run no AI</td></tr>
       <tr><td>Start</td><td>Free to start, no card</td><td>Free companies; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10% (<a href="/pricing">pricing</a>)</td></tr>
-      <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td><!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above. Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? <a href="mailto:support@firmkit.cc">Talk to us</a> for a lower rate<!--/if:flat--></td></tr>
+      <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td><!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above. Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? <a href="mailto:support@firmkit.ai">Talk to us</a> for a lower rate<!--/if:flat--></td></tr>
       <tr><td>Payouts</td><td>To a Stripe Connect Express account, after a 31-day settlement period</td><td>Each company has its own Stripe account in your name; Stripe pays out to your bank</td></tr>
       <tr><td>Ads</td><td>Runs ads from a shared account; 20% fee on ad spend. Meta Ads: campaigns, budgets, creatives</td><td>No ads</td></tr>
       <tr><td>Website</td><td>yourcompany.polsia.app</td><td>name.openpolsia.app, or your own domain</td></tr>
@@ -447,7 +447,7 @@ export const SITE_PATHS: string[] = [...LANG_CODES.map(landingPath), "/pricing",
 /** Where security reports go (security.txt, public/security.html): the
  *  support address the terms name for abuse reports, then the owner's.
  *  No separate security mailbox exists. */
-export const SECURITY_CONTACTS = ["mailto:support@firmkit.cc", "mailto:jan@wilmake.com"];
+export const SECURITY_CONTACTS = ["mailto:support@firmkit.ai", "mailto:jan@wilmake.com"];
 /** security.txt's Expires (RFC 9116: at most a year ahead). Renew it, and
  *  re-read the file, before this date: the trust check fails after it. */
 export const SECURITY_TXT_EXPIRES = "2027-12-08T00:00:00.000Z";

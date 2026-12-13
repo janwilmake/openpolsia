@@ -225,7 +225,7 @@ await test("sendWeeklyUpdate: a Firmkit company's update comes from Firmkit, the
   const text = "Tried OpenPolsia's grow skill. Site: https://boxes.openpolsia.app";
   assert.equal((await (weeklyUpdateTool(updateCtx("w2", "Boxes")) as any).execute({ text })).sent, true);
   const b = resend[0].body;
-  assert.equal(b.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(b.from, "Firmkit <noreply@firmkit.ai>");
   assert.deepEqual(b.to, ["bo@example.com"]);
   assert.ok(b.text.startsWith(text), "as written");
   assert.match(b.text, /Firmkit\n$/);
@@ -396,7 +396,7 @@ await test("reminders: a Firmkit company's are Firmkit's: sender, text, docs and
   resend = [];
   await cronOn(T0);
   const b = resend[0].body;
-  assert.equal(b.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(b.from, "Firmkit <noreply@firmkit.ai>");
   assert.match(b.text, /with Firmkit connected/);
   assert.match(b.text, /How it works: https:\/\/firmkit\.ai\/docs#weekly-review/);
   assert.match(b.text, /Stop these reminders: https:\/\/firmkit\.ai\/weekly-review\/stop\/u2\./);
@@ -519,7 +519,7 @@ await test("connect first: a Firmkit founder's is Firmkit's (firmkit.ai/mcp?ref=
   resend = [];
   await cronOn(T0);
   const b = resend[0].body;
-  assert.equal(b.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(b.from, "Firmkit <noreply@firmkit.ai>");
   assert.match(b.text, /^Firmkit has changed: /m);
   assert.match(b.text, /^  https:\/\/firmkit\.ai\/mcp\?ref=email$/m);
   assert.match(b.text, /Steps for your AI: https:\/\/firmkit\.ai\/agents/);
@@ -587,7 +587,7 @@ await test("brand: the company's and founder's names are data, sent as written (
   resend = [];
   await cronOn(T0);
   const b = resend[0].body;
-  assert.equal(b.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(b.from, "Firmkit <noreply@firmkit.ai>");
   assert.equal(b.subject, "Set up your weekly review for OpenPolsia Fans");
   assert.match(b.text, /^OpenPolsia Fans has no weekly review yet\./m);
   assert.match(b.text, /with Firmkit connected/);

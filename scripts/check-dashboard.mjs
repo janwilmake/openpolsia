@@ -148,6 +148,11 @@ const check = (name, ok, detail) => {
   }
   check("dashboard: the company's name escaped, its live domain a link", html.includes("Acme &lt;b&gt;") && !html.includes("Acme <b>") && html.includes('href="https://www.acme.test"'));
   const companyHtml = m.companyPageHTML({ email, company });
+  check(
+    "dashboard: the owner's row ends with a bin to the company's delete page, the name escaped; no bin for an admin or a member",
+    /<\/span><a class="bin" href="\/dashboard\/c1\/delete" title="Delete Acme &lt;b&gt;[^"<]*" aria-label="Delete Acme &lt;b&gt;[^"<]*"><svg[^>]*>.*?<\/svg><\/a><\/li>/.test(html) &&
+      ["admin", "member"].every((role) => !m.dashboardHTML({ email, companies: [{ ...company, role }] }).includes('class="bin"'))
+  );
   const row = html.slice(html.indexOf('<span class="doms">'), html.indexOf("</li>", html.indexOf('<span class="doms">')));
   const T = ' target="_blank" rel="noopener"';
   const at = (s) => row.indexOf(s);
@@ -529,7 +534,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       terms.includes("Dutch law applies")
   );
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
-  check("landing page footer: the support address", (landing.match(/mailto:support@firmkit\.cc/g) || []).length === 1);
+  check("landing page footer: the support address", (landing.match(/mailto:support@firmkit\.ai/g) || []).length === 1);
 }
 
 // ---------- The docs page: the stores ask for a documentation URL ----------
@@ -544,7 +549,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       docs.includes('href="/security"') &&
       docs.includes('id="troubleshooting"') &&
       docs.includes('id="support"') &&
-      docs.includes('href="mailto:support@firmkit.cc"') &&
+      docs.includes('href="mailto:support@firmkit.ai"') &&
       docs.includes('href="/terms"') &&
       docs.includes('href="/privacy"') &&
       docs.includes('href="/pricing"')
@@ -585,7 +590,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   for (const p of mailGuides) {
     const g = readFileSync(join(root, `public${p.replace("/docs/", "/docs-")}.html`), "utf8");
     const addrs = [...g.matchAll(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g)].map((x) => x[0]);
-    check(`${p}: copy and send steps, only the example addresses, the footer links /docs`, g.includes('id="copy"') && g.includes('id="send"') && g.includes('href="/dpa"') && addrs.every((a) => a === "you@yourcompany.com" || a === "yourcompany@openpolsia.app" || a === "support@firmkit.cc") && g.includes('<a href="/docs">Docs</a>'), addrs.join(", "));
+    check(`${p}: copy and send steps, only the example addresses, the footer links /docs`, g.includes('id="copy"') && g.includes('id="send"') && g.includes('href="/dpa"') && addrs.every((a) => a === "you@yourcompany.com" || a === "yourcompany@openpolsia.app" || a === "support@firmkit.ai") && g.includes('<a href="/docs">Docs</a>'), addrs.join(", "));
   }
   check("dashboard: the footer links /docs", m.dashboardHTML({ email: "a@example.com", companies: [] }).includes('<a href="/docs">Docs</a>'));
 }

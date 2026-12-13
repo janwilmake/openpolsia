@@ -88,7 +88,7 @@ const OPEN_CAMPAIGN = "('launching', 'active', 'paused', 'stopped', 'approved')"
 const EXPORT_TOKEN = /^opex_[A-Za-z0-9_-]{43}$/;
 const DELETE_TOKEN = /^opad_[A-Za-z0-9_-]{43}$/;
 const CENT = 10_000;
-const SUPPORT = "support@firmkit.cc";
+const SUPPORT = "support@firmkit.ai";
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const hashOf = (kind: string, s: string) => sha256Hex(`account-${kind}:` + s);

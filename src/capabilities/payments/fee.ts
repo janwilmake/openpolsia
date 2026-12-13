@@ -78,7 +78,7 @@ export function paymentFee(amount: number, currency: string, bps = FEE_BPS): num
   return Math.min(amount, Math.max(Math.ceil((amount * bps) / 10_000), feeMinOf(currency)));
 }
 /** Big volume: a lower rate by agreement */
-export const BIG_VOLUME_TEXT = "Selling more than $10,000 a month? Talk to us for a lower rate: support@firmkit.cc";
+export const BIG_VOLUME_TEXT = "Selling more than $10,000 a month? Talk to us for a lower rate: support@firmkit.ai";
 /** Days after the change in which no month costs more than the brackets */
 export const FEE_NOTICE_DAYS = 30;
 
