@@ -27,6 +27,7 @@ import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
+import { mailNumbers, mailNumbersLine } from "./capabilities/email/mail-numbers";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import { sweepDomains } from "./capabilities/domains/domains";
 import { resolveCompanyHost } from "./capabilities/hosting/company-host";
@@ -901,7 +902,7 @@ const worker = {
             };
           } else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
         }
-        return html(companyPageHTML({ ...page, company, secrets, team, pay }));
+        return html(companyPageHTML({ ...page, company, secrets, team, pay, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),

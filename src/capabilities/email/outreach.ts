@@ -458,8 +458,8 @@ export async function blockForFounder(env: { DB: D1Database; OUTREACH_HASH_KEY?:
 /** The decision for one email (sendCompanyEmail, before it takes a place of
  *  the daily budget): why not, or ok. release: gives back the places it took
  *  when it isn't sent; optOut: it carries the link to stop (a sign-up,
- *  contacted elsewhere). */
-export type RecipientGate = { ok: true; release?: () => void; optOut?: true } | { error: string };
+ *  contacted elsewhere); elsewhere: only contacted elsewhere. */
+export type RecipientGate = { ok: true; release?: () => void; optOut?: true; elsewhere?: true } | { error: string };
 
 /** callGuest: the follow-up card of a call (cards.ts, origin "meeting");
  *  replyTo: the stored email a reply card answers (its id); contactedVia:
@@ -570,7 +570,7 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
   }
   // (The places stay used: the list can't be probed for free)
   if (listed) return refusal;
-  return { ok: true, release, ...(optOut ? { optOut: true as const } : {}) };
+  return { ok: true, release, ...(optOut ? { optOut: true as const } : {}), ...(unproven === "elsewhere" ? { elsewhere: true as const } : {}) };
 }
 
 /** The opt-out link's signature (HMAC, BETTER_AUTH_SECRET). */

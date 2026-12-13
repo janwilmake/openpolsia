@@ -215,6 +215,7 @@ ul.rows{list-style:none}
 .soc .down{color:var(--amber)}
 .soc .spark svg{width:60px;height:16px;color:var(--forest)}
 .rows.adr li{flex-wrap:wrap}
+.rows .end.mail{flex:0 1 auto;white-space:normal}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
 .ppl .av{box-shadow:0 0 0 2px var(--card)}
@@ -559,9 +560,10 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
+ *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -585,7 +587,9 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
 <div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
 <div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
-    .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
+    .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
+    i.mail ? `<li><span class="name">Email, 30 days</span><span class="end mail">${escapeHtml(i.mail)}</span></li>` : ""
+  }</ul></div>${
     c.apps.length
       ? `<div class="card"><h2>Apps</h2><ul class="rows">${c.apps
           .map((a) => `<li>${link(a.url, a.name, ' class="name"')}<span class="end">${a.live ? escapeHtml(a.url.replace(/^https:\/\//, "")) : "preview"}</span></li>`)

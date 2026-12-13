@@ -507,6 +507,7 @@ export async function sendCompanyEmail(
     body = extras.body;
     headers = { ...(headers || {}), ...extras.headers };
   }
+  const kind = gate.elsewhere ? "first_contact" : "reply";
   const note = gate.optOut ? { note: "OpenPolsia added a link to stop email from the company." } : {};
   // Replies also to the sender's own mailbox (setReplyCopy)
   const replyTo: string | string[] | null = identity.replyTo && replyCopyOn(sql, fromAddr) ? [identity.replyTo, fromAddr] : identity.replyTo;
@@ -574,14 +575,14 @@ export async function sendCompanyEmail(
   const domain = recordDomain(from.companySlug, fromAddr);
   if (!resendRes.ok) {
     giveBack();
-    recordRefused(sql, "reply", domain);
+    recordRefused(sql, kind, domain);
     if (err === null) err = await resendRes.text().catch(() => "");
     return { error: "Failed to send email", details: err.slice(0, 500) };
   }
 
   const resendData = (await resendRes.json().catch(() => ({}))) as any;
   const resendId = String(resendData?.id ?? "");
-  recordSent(sql, { resendId, kind: "reply", domain, to });
+  recordSent(sql, { resendId, kind, domain, to });
   const emailId = crypto.randomUUID();
   await store(emailId);
   return { sent: true, resend_id: resendId, email_id: emailId, ...note };

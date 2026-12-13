@@ -6,9 +6,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sqlShim } from "./app-fakes";
 import {
-  MAIL_RECORD, MAIL_RECORD_SQL, STEPS, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, mailRecordOverview, pruneMailRecord,
-  recordDomain, recordEvent, recordRefused, recordSent, recordUnsubscribed, replaySteps, stepLimit, stepsNow, type RecordDay
+  MAIL_RECORD, MAIL_RECORD_SQL, STEPS, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, pruneMailRecord, addReplyCounts,
+  recordDomain, recordEvent, recordRefused, recordReplied, recordSent, recordUnsubscribed, replaySteps, stepLimit, stepsNow, type RecordDay
 } from "../src/capabilities/email/mail-record";
+import { mailNumbers, mailNumbersForAi, mailNumbersLine, mailRecordOverview } from "../src/capabilities/email/mail-numbers";
 import { CompanyDO } from "../src/platform/company-do";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 
@@ -156,12 +157,77 @@ await test("counting: people once a day, an event once and on the day of its sen
   }
 });
 
+await test("replies: a database from before they were counted gets the columns once, its days stay unknown, new days count; first emails open no step", async () => {
+  const db = new DatabaseSync(":memory:");
+  const sql = sqlShim(db) as any;
+  // The tables as they were
+  sql.exec(MAIL_RECORD_SQL.replace("    replied INTEGER DEFAULT 0,\n", "").replace(",\n    replied INTEGER NOT NULL DEFAULT 0", ""));
+  assert.ok(!(db.prepare("SELECT sql FROM sqlite_master WHERE name IN ('mail_day', 'mail_sent')").all() as any[]).some((t) => t.sql.includes("replied")));
+  db.prepare("INSERT INTO mail_sent (resend_id, at, day, domain, kind, address) VALUES ('old', ?, ?, '', 'reply', 'ann@x.example')").run(at(1), day(1));
+  db.prepare("INSERT INTO mail_day (day, domain, kind, sent, people, delivered) VALUES (?, '', 'reply', 4, 4, 4)").run(day(1));
+  sql.exec(MAIL_RECORD_SQL);
+  for (let i = 0; i < 2; i++) addReplyCounts(sql);
+  const row = (n: number, kind = "reply") => ({ ...(db.prepare("SELECT sent, people, delivered, replied FROM mail_day WHERE day = ? AND kind = ?").get(day(n), kind) as any) });
+  recordReplied(sql, "ann@x.example", at(2));
+  recordSent(sql, { resendId: "same-day", kind: "reply", domain: "", to: "bob@x.example" }, at(1));
+  recordReplied(sql, "bob@x.example", at(2));
+  assert.deepEqual(row(1), { sent: 5, people: 5, delivered: 4, replied: null }, "unknown, not 0 or 2");
+  recordSent(sql, { resendId: "n1", kind: "reply", domain: "", to: "ann@x.example" }, at(3));
+  assert.equal(row(3).replied, 0);
+  recordReplied(sql, "ann@x.example", at(4));
+  recordReplied(sql, "ann@x.example", at(5));
+  assert.equal(row(3).replied, 1);
+  addReplyCounts(sql);
+  assert.equal(row(3).replied, 1, "a later start changes nothing");
+
+  // Unknown for the founder too, and in D1
+  const { DB } = d1();
+  const numbers = async () => (await mailNumbers(DB, "c1", at(5)))!;
+  assert.equal(mailNumbersLine(await numbers()), "", "nothing sent: no line");
+  assert.equal(mailNumbersForAi(await numbers()), "none sent in the last 30 days");
+  const { db: old, DB: before } = d1();
+  old.prepare("INSERT INTO mail_record_day (company_id, user_id, day, domain, kind, sent, people, delivered, bounced) VALUES ('c1', 'u1', ?, '', 'reply', 40, 40, 39, 1)").run(day(1));
+  const unknown = (await mailNumbers(before, "c1", at(5)))!;
+  assert.equal(mailNumbersLine(unknown), "40 sent · 2.5% bounced · replies unknown");
+  assert.deepEqual((({ replied, repliedPercent }) => [replied, repliedPercent])((mailNumbersForAi(unknown) as any).kinds[0]), ["unknown", undefined]);
+  // A newer day with only a failed send says nothing about replies
+  before.prepare("INSERT INTO mail_record_day (company_id, user_id, day, domain, kind, refused, replied) VALUES ('c1', 'u1', ?, '', 'reply', 1, 0)").bind(day(2)).run();
+  const still = (await mailNumbers(before, "c1", at(5)))!;
+  assert.deepEqual([still[0].replied, still[0].replyOf, still[0].replySince, mailNumbersLine(still)], [null, 0, null, "40 sent · 2.5% bounced · replies unknown"]);
+  assert.equal((mailNumbersForAi(still) as any).kinds[0].replied, "unknown");
+  assert.equal(((await mailRecordOverview(before, at(5))) as any).kinds[0].replyPercent, null);
+  const realNow = Date.now;
+  try {
+    Date.now = () => at(5);
+    assert.equal(await copyMailRecord({ sql, db: DB, companyId: "c1", dmarc: async () => true }, at(5)), true);
+  } finally {
+    Date.now = realNow;
+  }
+  // 5 emails without and 1 with replies counted: the rate is of the 1
+  assert.deepEqual((({ sent, replied, repliedPercent, repliesCountedSince }) => [sent, replied, repliedPercent, repliesCountedSince])((mailNumbersForAi(await numbers()) as any).kinds[0]), [6, 1, 100, day(3)]);
+  const seen = (await mailRecordOverview(DB, at(5))) as any;
+  assert.deepEqual(seen.kinds.map((k: any) => [k.kind, k.sent, k.replied, k.replyOf, k.replyPercent]), [["reply", 6, 1, 1, 100]]);
+  assert.deepEqual([seen.companies[0].replied, seen.companies[0].replyPercent], [1, 100]);
+
+  // No limit changes: 300 delivered first emails are toward no step, as 300 replies; 300 app emails are
+  const toward = async (kind: any) => {
+    const c = company();
+    for (let i = 0; i < 300; i++) {
+      recordSent(c.sql, { resendId: `s${i}`, kind, domain: "", to: `p${i}@x.example` }, at(1));
+      recordEvent(c.sql, `s${i}`, "delivered", at(1));
+    }
+    const s = (await stepsNow(c.sql, async () => true, at(1)))[0];
+    return [s.step, s.delivered, s.people];
+  };
+  assert.deepEqual([await toward("reply"), await toward("first_contact"), (await toward("app"))[1]], [[1, 0, 300], [1, 0, 300], 125]);
+});
+
 function d1() {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT, slug TEXT); CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT, trial_ends_at TEXT);
     CREATE TABLE revenue_event (user_id TEXT, kind TEXT, amount_usd REAL); CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY, user_id TEXT, kind TEXT, amount_micros INTEGER, stripe_id TEXT, ref TEXT);
     INSERT INTO company VALUES ('c1', 'u1', 'acme'), ('c2', 'u2', 'beta')`);
-  db.exec(readFileSync(join(ROOT, "migrations/0124_mail_record.sql"), "utf8"));
+  for (const m of ["0124_mail_record", "0131_mail_replies"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const stmt = (q: string, args: any[] = []): any => ({
     bind: (...a: any[]) => stmt(q, a),
     first: async () => db.prepare(q).get(...args) ?? null,

@@ -739,6 +739,67 @@ await test("an automatic stop doesn't hold an app's email (a receipt); the link 
   assert.match(await receipt("buyer@x.example"), /asked this company not to email them/, "the link, as before");
 });
 
+await test("a reply is counted through the inbound webhook, once per email and on the day and kind of the last one; not an auto-reply, a forged sender, someone never mailed or an answer after 14 days; first emails are a kind of their own", async () => {
+  const w = await inboundWorld();
+  const DAY = 86400_000;
+  const day = (ago = 0) => new Date(Date.now() - ago * DAY).toISOString().slice(0, 10);
+  const counts = () => Object.fromEntries([...w.sql.c1.exec("SELECT day, kind, sent, replied, unsubscribed FROM mail_day ORDER BY day")].map((r: any) => [`${r.day === day() ? "" : r.day + " "}${r.kind}`, [r.sent, r.replied, r.unsubscribed]]));
+  assert.equal((await w.send("lead@x.example", VIA)).sent, true);
+  assert.deepEqual(counts(), { first_contact: [1, 0, 0] });
+  await w.write("lead@x.example", "I am away", { "auto-submitted": "auto-replied" });
+  await w.write("lead@x.example", "Yes please", {}, "fail");
+  await w.write("stranger@x.example", "Hello, what does it cost?");
+  assert.deepEqual(counts(), { first_contact: [1, 0, 0] }, "none of these");
+  await w.write("Lead+shop@x.example", "Yes please");
+  await w.write("lead@x.example", "And one more thing");
+  assert.deepEqual(counts(), { first_contact: [1, 1, 0] }, "the second answer to the same email doesn't count");
+  // Known now: the next email is an ordinary one, also with contactedVia, with its own reply
+  assert.equal((await w.send("lead@x.example", VIA)).sent, true);
+  await w.write("lead@x.example", "Thanks");
+  assert.deepEqual(counts(), { first_contact: [1, 1, 0], reply: [1, 1, 0] });
+  // 13 days later still counts, on the day it was sent; 15 days later it doesn't
+  for (const [who, ago] of [["late", 13], ["later", 15]] as const) {
+    assert.equal((await w.send(`${who}@x.example`, VIA)).sent, true);
+    w.sql.c1.exec("UPDATE mail_sent SET at = at - ?, day = ? WHERE address = ?", ago * DAY, day(ago), `${who}@x.example`);
+    w.sql.c1.exec("INSERT INTO mail_day (day, domain, kind, sent, rev) VALUES (?, 'acme.example', 'first_contact', 1, 1)", day(ago));
+    await w.write(`${who}@x.example`, "Sorry, I was away. Yes!");
+  }
+  assert.deepEqual(counts(), { [`${day(15)} first_contact`]: [1, 0, 0], [`${day(13)} first_contact`]: [1, 1, 0], first_contact: [3, 1, 0], reply: [1, 1, 0] });
+  // The link to stop, and an answer that a routing rule keeps out of the inbox
+  assert.equal((await w.send("leaves@x.example", VIA)).sent, true);
+  await w.objects.get("c1").outreachOptOut("leaves@x.example");
+  await w.objects.get("c1").outreachOptOut("leaves@x.example");
+  assert.equal((await w.send("dropped@x.example", VIA)).sent, true);
+  w.main.prepare(`INSERT INTO mail_route (domain, company_id, local_part, action, created_at) VALUES ('acme.example', 'c1', 'hello', 'drop', '2026-11-01')`).run();
+  await w.write("dropped@x.example", "No thanks", {}, "fail");
+  await w.write("dropped@x.example", "Out of office", { "auto-submitted": "auto-replied" });
+  assert.equal(counts().first_contact[1], 1);
+  await w.write("dropped@x.example", "Tell me more");
+  assert.deepEqual(counts().first_contact, [5, 2, 1]);
+
+  // What the founder's AI and the company's page show of it, from D1
+  await w.objects.get("c1").copyMailNow();
+  const { companyInfoTools } = await import("../src/mcp/tools/company");
+  const analytics = (app: string) => (companyInfoTools({ sql: w.sql.c1, db: w.env.DB, companyId: "c1", companySlug: "acme", env: w.env } as any) as any).getAnalytics.execute({ app, range: "7d", env: "production" }, {});
+  const { email } = await analytics("site");
+  assert.deepEqual(email.kinds.map((k: any) => [k.kind, k.sent, k.people, k.replied, k.repliedPercent, k.unsubscribed]), [["first_contact", 7, 5, 3, 42.9, 1], ["reply", 1, 0, 1, 100, 0]]);
+  assert.ok(!JSON.stringify(email).includes("x.example"), "no addresses");
+  assert.equal((await analytics("shop")).email, undefined);
+
+  // Counting that fails stops nothing
+  const error = console.error;
+  console.error = () => {};
+  w.main.exec("DELETE FROM mail_route");
+  w.sql.c1.exec("DELETE FROM mail_quota");
+  w.sql.c1.exec("DROP TABLE mail_sent");
+  try {
+    assert.equal((await w.send("last@x.example", VIA)).sent, true);
+    assert.deepEqual(await w.write("last@x.example", "STOP"), { outreach: "said_no", needs_reply: 1 });
+  } finally {
+    console.error = error;
+  }
+});
+
 await test("the guest of a call: only the follow-up card of that call reaches them, within the small limit", async () => {
   const t = setup();
   cold(await t.send("guest@x.example"));

@@ -1,13 +1,14 @@
 // How well a company's email arrives: counted per day, per domain and per
-// kind (app email, newsletter, replies) in the company's own database, and
+// kind (app email, newsletter, replies, and first emails to people who made
+// contact elsewhere: sendMail contactedVia) in the company's own database, and
 // copied to D1 at most every five minutes. From those counts follows the
 // step the company WOULD have in the limits that grow with good sending
 // (STEPS). It is only shown to the admin: no limit reads it, and counting
 // never stops a send.
 //
 // - A send is counted on its day; what comes back (delivered, bounced,
-//   marked as spam, unsubscribed) on the day of its send, so a day's bounces
-//   are always some of the people mailed that day.
+//   marked as spam, unsubscribed, answered) on the day of its send, so a
+//   day's bounces are always some of the people mailed that day.
 // - People, not emails: rates are of the different people mailed in 7 days
 //   (mail_week), so the same good addresses every day hide no bad ones.
 // - The step is worked out again from the days each time (replaySteps), so
@@ -15,7 +16,9 @@
 // - The D1 rows hold no address. They stay 90 days, also when the company or
 //   the domain is removed (a bad record isn't wiped by starting again), and
 //   go with the owner's account (account.ts).
-// - Not known: what happened to email sent before this was deployed.
+// - Not known: what happened to email sent before this was deployed; replied
+//   is NULL for the days before replies were counted (unknown, not 0).
+// - What the founder and the admin see of it: mail-numbers.ts.
 
 import type { Env } from "../../platform/types";
 import { knownPaidCompany } from "../../platform/paid-limits";
@@ -23,10 +26,10 @@ import { companyAddresses } from "../../platform/hosts";
 import { addressKey, singleAddress } from "./mail";
 import { doh, guessZone } from "../domains/domain-dns";
 
-export type MailKind = "app" | "newsletter" | "reply";
+export type MailKind = "app" | "newsletter" | "reply" | "first_contact";
 
 const DAY_MS = 86400_000;
-const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+export const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const msOf = (day: string) => Date.parse(`${day}T00:00:00Z`);
 
 export const MAIL_RECORD = {
@@ -56,6 +59,7 @@ export const MAIL_RECORD_SQL = `
     complained INTEGER NOT NULL DEFAULT 0,
     unsubscribed INTEGER NOT NULL DEFAULT 0,
     refused INTEGER NOT NULL DEFAULT 0,
+    replied INTEGER DEFAULT 0,
     rev INTEGER NOT NULL DEFAULT 0,
     copied INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, domain, kind)
@@ -70,7 +74,8 @@ export const MAIL_RECORD_SQL = `
     delivered INTEGER NOT NULL DEFAULT 0,
     bounced INTEGER NOT NULL DEFAULT 0,
     complained INTEGER NOT NULL DEFAULT 0,
-    unsubscribed INTEGER NOT NULL DEFAULT 0
+    unsubscribed INTEGER NOT NULL DEFAULT 0,
+    replied INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS mail_sent_by_day ON mail_sent (day, domain, address);
   CREATE TABLE IF NOT EXISTS mail_week (
@@ -85,7 +90,17 @@ export const MAIL_RECORD_SQL = `
   );
 `;
 
-const COUNTS = ["sent", "people", "delivered", "gmail", "bounced", "bounced_3m", "bounced_30m", "complained", "unsubscribed", "refused"] as const;
+/** Tables from before replies were counted get their column; the days they
+ *  have stay unknown (NULL, also after + 1). */
+export function addReplyCounts(sql: any): void {
+  const has = (table: string) => sql.exec(`PRAGMA table_info(${table})`).toArray().some((c: { name: string }) => c.name === "replied");
+  if (!has("mail_sent")) sql.exec("ALTER TABLE mail_sent ADD COLUMN replied INTEGER NOT NULL DEFAULT 0");
+  if (has("mail_day")) return;
+  sql.exec("ALTER TABLE mail_day ADD COLUMN replied INTEGER DEFAULT 0");
+  sql.exec("UPDATE mail_day SET replied = NULL");
+}
+
+const COUNTS = ["sent", "people", "delivered", "gmail", "bounced", "bounced_3m", "bounced_30m", "complained", "unsubscribed", "refused", "replied"] as const;
 type Count = (typeof COUNTS)[number];
 
 /** Counting must never stop a send or a webhook. */
@@ -153,6 +168,7 @@ interface SentRow {
   bounced: number;
   complained: number;
   unsubscribed: number;
+  replied: number;
 }
 
 /** What came back for one email, by its id at Resend: each once. */
@@ -170,14 +186,27 @@ export function recordEvent(sql: any, resendId: string, what: "delivered" | "bou
   });
 }
 
-/** Someone unsubscribed: counted for the last email of that kind they got. */
-export function recordUnsubscribed(sql: any, kind: "app" | "newsletter", address: string): void {
+/** Someone unsubscribed: counted for the last email of that kind they got
+ *  ("company": the link to stop in email of the company itself). */
+export function recordUnsubscribed(sql: any, kind: "app" | "newsletter" | "company", address: string): void {
   quietly("an unsubscribe", () => {
     const key = addressKey(singleAddress(address) || address);
-    const row = sql.exec("SELECT * FROM mail_sent WHERE address = ? AND kind = ? ORDER BY at DESC LIMIT 1", key, kind).toArray()[0] as SentRow | undefined;
+    const row = sql.exec("SELECT * FROM mail_sent WHERE address = ? AND kind IN (?, ?) ORDER BY at DESC LIMIT 1", key, ...(kind === "company" ? ["reply", "first_contact"] : [kind, kind])).toArray()[0] as SentRow | undefined;
     if (!row || row.unsubscribed) return;
     sql.exec("UPDATE mail_sent SET unsubscribed = 1 WHERE resend_id = ?", row.resend_id);
     add(sql, row.day, row.domain, row.kind, ["unsubscribed"]);
+  });
+}
+
+/** A person wrote to the company (the caller checked who: not automated, the
+ *  From authenticated): a reply to the last email they got from it in
+ *  sentDays, once per email. */
+export function recordReplied(sql: any, address: string, now = Date.now()): void {
+  quietly("a reply", () => {
+    const row = sql.exec("SELECT * FROM mail_sent WHERE address = ? AND at >= ? ORDER BY at DESC LIMIT 1", addressKey(address), now - MAIL_RECORD.sentDays * DAY_MS).toArray()[0] as SentRow | undefined;
+    if (!row || row.replied) return;
+    sql.exec("UPDATE mail_sent SET replied = 1 WHERE resend_id = ?", row.resend_id);
+    add(sql, row.day, row.domain, row.kind, ["replied"]);
   });
 }
 
@@ -247,7 +276,7 @@ export interface RecordDay {
   /** Everything delivered, and how much of it to Gmail */
   delivered: number;
   gmail: number;
-  /** Delivered app email and newsletters: replies open no step */
+  /** Delivered app email and newsletters: replies and first emails open no step */
   counted: number;
   bounced: number;
   complained: number;
@@ -376,7 +405,7 @@ export function stepLimit(now: StepNow, has: { ownDomain: boolean; dmarc: boolea
   return { limit: STEPS[now.step].limit };
 }
 
-const DAY_SUMS = `SUM(people) AS people, COALESCE((SELECT w.people FROM mail_week w WHERE w.day = mail_day.day AND w.domain = ?), SUM(people)) AS week, SUM(delivered) AS delivered, SUM(gmail) AS gmail, SUM(CASE WHEN kind = 'reply' THEN 0 ELSE delivered END) AS counted,
+const DAY_SUMS = `SUM(people) AS people, COALESCE((SELECT w.people FROM mail_week w WHERE w.day = mail_day.day AND w.domain = ?), SUM(people)) AS week, SUM(delivered) AS delivered, SUM(gmail) AS gmail, SUM(CASE WHEN kind IN ('reply', 'first_contact') THEN 0 ELSE delivered END) AS counted,
   SUM(bounced) AS bounced, SUM(complained) AS complained, SUM(CASE WHEN kind = 'newsletter' THEN delivered ELSE 0 END) AS newsletterDelivered,
   SUM(CASE WHEN kind = 'newsletter' THEN unsubscribed ELSE 0 END) AS newsletterUnsubscribed`;
 
@@ -451,7 +480,7 @@ export async function copyMailRecord(h: MailRecordHost, now = Date.now()): Promi
     next(now + MAIL_RECORD.copyMs);
     for (const t of ["mail_day", "mail_week"]) sql.exec(`DELETE FROM ${t} WHERE day < ?`, dayOf(now - MAIL_RECORD.keepDays * DAY_MS));
     sql.exec("DELETE FROM mail_sent WHERE at < ?", now - MAIL_RECORD.sentDays * DAY_MS);
-    const rows = sql.exec("SELECT * FROM mail_day WHERE rev > copied ORDER BY day LIMIT 500").toArray() as (Record<Count, number> & { day: string; domain: string; kind: string; rev: number })[];
+    const rows = sql.exec("SELECT * FROM mail_day WHERE rev > copied ORDER BY day LIMIT 500").toArray() as (Record<Count, number | null> & { day: string; domain: string; kind: string; rev: number })[];
     if (!rows.length) return true;
     const owner = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>();
     if (!owner) throw new Error("no such company");
@@ -466,7 +495,7 @@ export async function copyMailRecord(h: MailRecordHost, now = Date.now()): Promi
             `INSERT INTO mail_record_day (company_id, user_id, day, domain, kind, ${COUNTS.join(", ")}) VALUES (?, ?, ?, ?, ?, ${COUNTS.map(() => "?").join(", ")})
              ON CONFLICT(company_id, day, domain, kind) DO UPDATE SET ${COUNTS.map((c) => `${c} = excluded.${c}`).join(", ")}`
           )
-          .bind(companyId, owner.user_id, r.day, r.domain, r.kind, ...COUNTS.map((c) => r[c]))
+          .bind(companyId, owner.user_id, r.day, r.domain, r.kind, ...COUNTS.map((c) => r[c] ?? null))
       ),
       ...steps.map((s) =>
         db
@@ -510,36 +539,4 @@ export async function pruneMailRecord(db: D1Database, now = Date.now()): Promise
   const until = dayOf(now - MAIL_RECORD.keepDays * DAY_MS);
   await db.prepare(`DELETE FROM mail_record_day WHERE day < ?`).bind(until).run();
   await db.prepare(`DELETE FROM mail_record_step WHERE updated_at < ?`).bind(until).run();
-}
-
-/** Admin: who causes the bounces (last 7 days, most bounces first), how
- *  many companies would be on each step, and how fast bounces come back. */
-export async function mailRecordOverview(db: D1Database, now = Date.now()): Promise<Record<string, unknown>> {
-  const since = dayOf(now - 6 * DAY_MS);
-  try {
-    const companies = await db
-      .prepare(
-        `SELECT d.company_id AS id, c.slug, d.*, s.people, s.paid, s.step, s.day_limit, s.waits_for, s.since, s.why, s.slowed_at
-         FROM (SELECT company_id, MAX(user_id) AS owner, SUM(sent) AS sent, SUM(delivered) AS delivered, SUM(gmail) AS gmail, SUM(bounced) AS bounced,
-                 SUM(complained) AS complained, SUM(unsubscribed) AS unsubscribed, SUM(refused) AS refused
-               FROM mail_record_day WHERE day >= ? GROUP BY company_id) d
-         LEFT JOIN "company" c ON c.id = d.company_id LEFT JOIN mail_record_step s ON s.company_id = d.company_id AND s.domain = '*'
-         ORDER BY d.bounced DESC, d.complained DESC, d.sent DESC LIMIT 50`
-      )
-      .bind(since)
-      .all<any>();
-    const steps = await db.prepare(`SELECT step, paid, COUNT(*) AS companies FROM mail_record_step WHERE domain = '*' GROUP BY step, paid ORDER BY step, paid`).all();
-    const speed = await db
-      .prepare(`SELECT kind, SUM(bounced) AS bounced, SUM(bounced_3m) AS within3Minutes, SUM(bounced_30m) AS within30Minutes FROM mail_record_day WHERE day >= ? GROUP BY kind ORDER BY kind`)
-      .bind(since)
-      .all();
-    return {
-      note: "Measuring only: no limit uses these steps yet. Step 0 is slowed, -1 paused; a company that hasn't paid keeps the free limits.",
-      companies: (companies.results || []).map(({ company_id: _, ...c }) => ({ ...c, bouncePercent: Math.round((1000 * c.bounced) / Math.max(c.people || 0, c.bounced, 1)) / 10 })),
-      steps: steps.results || [],
-      bounceSpeed: speed.results || []
-    };
-  } catch (e) {
-    return { error: String((e as Error)?.message || e).slice(0, 200) };
-  }
 }

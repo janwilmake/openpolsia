@@ -54,7 +54,7 @@ import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrant
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
-import { mailRecordOverview } from "../capabilities/email/mail-record";
+import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/email/app-mail";
 import { platformListAdmin } from "../capabilities/email/outreach";
 import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "../capabilities/payments/wallet";
