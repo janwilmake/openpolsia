@@ -2,7 +2,7 @@
 
 **Every business starts lost in a forest of tools.** Which host, which database, which email, which payments? Then accounts, keys and bills for each, and wiring them together. OpenPolsia (also sold as [Firmkit](https://firmkit.ai): the same product and tools under a second brand) is all of it, already set up, inside Claude.
 
-**[Add to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp)**, or add `https://openpolsia.com/mcp` as a custom connector. Free to start. Then ask Claude in a chat or in the Code tab. On the Firmkit brand: `https://firmkit.ai/mcp`.
+**[Add to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp#no_universal_links)**, or add `https://openpolsia.com/mcp` as a custom connector. Free to start. Then ask Claude in a chat or in the Code tab. On the Firmkit brand: `https://firmkit.ai/mcp`.
 
 [Pricing](https://openpolsia.com/pricing): companies are free; usage at cost + 10% from a wallet. The fee on sales is 10% of each payment, at least €0.30, Stripe's fees included.
 

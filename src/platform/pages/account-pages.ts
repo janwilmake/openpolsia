@@ -43,11 +43,11 @@ import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 import { ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
 import { SIMPLE_ICONS } from "./brand-icons";
+import { claudeAddUrl } from "./site-kit";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 
-export const ADD_TO_CLAUDE_URL =
-  "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp";
+export const ADD_TO_CLAUDE_URL = claudeAddUrl();
 const MCP_ADDRESS = "https://openpolsia.com/mcp";
 
 /** One line for a return address that lands on the dashboard: [query

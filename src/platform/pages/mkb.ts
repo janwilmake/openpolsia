@@ -18,10 +18,10 @@
 // Firmkit on firmkit.ai). Not linked from the landing page: the footer
 // and the sitemap list it.
 import { CLIENTS } from "./clients";
-import { MARK, appLd, faqBlock, faqLd, floatsOf, hero, heroMock, icon, page, section, urlFor, type FooterLinks } from "./site-kit";
+import { MARK, appLd, claudeAddUrl, esc, faqBlock, faqLd, floatsOf, hero, heroMock, icon, page, section, type FooterLinks } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=mkb) */
-export const MKB_ADD = `https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=${encodeURIComponent(urlFor("mkb"))}`;
+export const MKB_ADD = esc(claudeAddUrl("mkb"));
 /** The workshop starts with a call (worker.ts: /call, the booking app) */
 const WORKSHOP = "/call";
 

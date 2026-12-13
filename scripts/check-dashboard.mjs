@@ -69,6 +69,7 @@ writeFileSync(
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
+    `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
     `export { inSiteLook } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
     `export { COMPANIONS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
@@ -780,6 +781,11 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, found.length > 0 && found.every((r) => r === g.ref), found.join(", "));
     check(`${g.path}: the ref is clean (mcp-oauth.ts cleanRef) and no other page's`, /^[a-z0-9-]{1,32}$/.test(g.ref) && !refs.has(g.ref));
     refs.add(g.ref);
+    check(`${g.path}: links the other clients and the capabilities`, m.CLIENT_GUIDES.every((o) => html.includes(`href="${o.path}"`)) && capPaths.every((p) => html.includes(`href="${p}"`)));
+    if (g.unproven) {
+      check(`${g.path}: no steps, no mock, no claim that it works; what to use until then`, !/class="(mock|card step|card use)|works with it|What works in/.test(html) && html.includes("We can't say yes yet") && html.includes('href="/poke"') && html.includes("not affiliated with or endorsed by"));
+      continue;
+    }
     check(
       `${g.path}: hero in the client's colours with "<client> + OpenPolsia", 3 bullets, the CTAs and the window mock`,
       html.includes(`--c1:${g.colors[0]};--c2:${g.colors[1]};--c3:${g.colors[2]}`) &&
@@ -801,7 +807,6 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
         html.includes(`is a product of ${g.maker}`) &&
         html.includes("not affiliated with or endorsed by")
     );
-    check(`${g.path}: links the other clients and the capabilities`, m.CLIENT_GUIDES.every((o) => html.includes(`href="${o.path}"`)) && capPaths.every((p) => html.includes(`href="${p}"`)));
   }
   const prompts = m.CLIENT_GUIDES.flatMap((g) => g.uses.map((u) => u.prompt));
   const faqs = m.CLIENT_GUIDES.flatMap((g) => g.faq.map((f) => f[0]));
@@ -912,6 +917,22 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
   const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);
   check("Also works in: client pages and +N to /agents", alsoLinks.length >= 6 && alsoLinks.slice(0, -1).every((h) => m.CLIENT_GUIDES.some((g) => g.path === h)) && alsoLinks.at(-1) === "/agents" && plus === m.CLIENT_GUIDES.length - alsoLinks.length, alsoLinks.join(", ") + " +" + plus);
+  check("Also works in: the ones for a phone first, then ChatGPT; no developer tools", alsoLinks.join() === "/grok,/poke,/pally,/gemini,/grok-bot,/raycast,/chatgpt,/perplexity,/agents", alsoLinks.join(", "));
+  // /phone: the same clients as the start flow on a phone (clients.ts phone)
+  const phone = m.GUIDE_PAGES["/phone"].split("<h1>")[1].split("</section>")[0];
+  const onPhone = m.CLIENT_GUIDES.filter((g) => phone.includes(`href="${g.path}"`) && g.phone).length;
+  check("/phone: every client that works on a phone, not Instinct", onPhone === m.CLIENT_GUIDES.filter((g) => g.phone).length && !phone.includes('href="/instinct"') && !m.CLIENT_GUIDES.some((g) => g.unproven && g.phone), m.CLIENT_GUIDES.filter((g) => g.phone && !phone.includes(`href="${g.path}"`)).map((g) => g.path).join(" "));
+  // Claude's app takes the plain link on an iPhone and shows no form
+  const adds = Object.entries({ ...m.GUIDE_PAGES, "/mcp": m.ADD_TO_CLAUDE_URL + '"' }).flatMap(([p, h]) => [...h.matchAll(/https:\/\/claude\.ai\/customize\/connectors\?modal=[^"]+(?=")/g)].map((x) => [p, x[0]]));
+  check("Add to Claude: every page's link stays in the browser on an iPhone", adds.length >= 9 && adds.every(([, h]) => h.endsWith("#no_universal_links")), adds.filter(([, h]) => !h.endsWith("#no_universal_links")).join(" "));
+  // One-click links hold the server's entry in base64: renamed inside too
+  const firmkit = m.brandOfHost("firmkit.ai");
+  for (const p of ["/cursor", "/lm-studio"]) {
+    const entry = (html) => [...html.matchAll(/config=([^"&]+)"/g)].map((x) => JSON.parse(atob(decodeURIComponent(x[1]))).url);
+    const own = entry(m.GUIDE_PAGES[p]);
+    const theirs = entry(m.brandText(m.GUIDE_PAGES[p], firmkit));
+    check(`${p}: the one-click link has the address, on each brand`, own.length > 0 && own.every((u) => u === `https://openpolsia.com/mcp?ref=${p.slice(1)}`) && theirs.length === own.length && theirs.every((u) => u === `https://firmkit.ai/mcp?ref=${p.slice(1)}`), [...own, ...theirs].join(" "));
+  }
   const lpScripts = [...lp.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
   let lpParses = lpScripts.length >= 1;
   for (const js of lpScripts) {

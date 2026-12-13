@@ -12,10 +12,10 @@
 import { CLIENTS } from "./clients";
 import { BUILDER_SHARE_BPS, BUILDER_SHARE_MONTHS } from "../pricing";
 import { SAAS_TOTAL_USD } from "./for-smb";
-import { MARK, appLd, faqBlock, faqLd, floatsOf, hero, heroMock, icon, page, section, urlFor, type FooterLinks } from "./site-kit";
+import { MARK, appLd, claudeAddUrl, esc, faqBlock, faqLd, floatsOf, hero, heroMock, icon, page, section, type FooterLinks } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=agencies) */
-const AGENCIES_ADD = `https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=${encodeURIComponent(urlFor("agencies"))}`;
+const AGENCIES_ADD = esc(claudeAddUrl("agencies"));
 
 /** The builder share, worded as on /pricing */
 const SHARE = `You get ${BUILDER_SHARE_BPS / 100}% of what we earn from it for ${BUILDER_SHARE_MONTHS} months after the handover.`;
