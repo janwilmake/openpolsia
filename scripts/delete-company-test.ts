@@ -308,7 +308,7 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
   /** deleteCompany from a connection of theirs */
   const del = async (a: Record<string, unknown> = {}, o: { grant?: string; user?: string } = {}) => {
     const grant = { id: o.grant ?? "g1", user_id: o.user ?? "u1", client_name: "Claude Code", scopes: "", company_id: null };
-    const r = (await runAccountTool(env, ctx.waitUntil, { grant, sessionHash: null, company: null, origin: ORIGIN } as any, "deleteCompany", { company: "c1", ...a })) as any;
+    const r = (await runAccountTool(env, ctx as any, { grant, sessionHash: null, company: null, origin: ORIGIN } as any, "deleteCompany", { company: "c1", ...a })) as any;
     const body = JSON.parse(r.content[0].text);
     return { error: r.isError ? String(body.error) : null, body };
   };
