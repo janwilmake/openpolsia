@@ -47,7 +47,7 @@ SELECT source, COUNT(*) AS people, SUM(stage = 'customer') AS customers FROM per
 SELECT text, at, by FROM note WHERE email = 'ada@example.com' ORDER BY id DESC
 ```
 
-Use it in the weekly growth work: who to follow up this week (you draft and `sendMail` after their yes to people who wrote, signed up or bought; anyone else gets it from the founder's own mailbox), which sources bring paying customers, and put that in the Growth log. Amounts are in cents.
+Use it once a week: who to follow up this week (you draft and `sendMail` after their yes to people who wrote, signed up or bought; anyone else gets it from the founder's own mailbox), which sources bring paying customers, and put that in the Growth log. Amounts are in cents.
 
 ## apps/customers/config.js
 

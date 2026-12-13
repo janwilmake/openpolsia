@@ -1,6 +1,6 @@
 ---
 name: grow
-description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for a waitlist with referrals, short links with QR codes for print, forms and surveys, a customer list for follow-up, and a sales pipeline for a team (leads by stage, owners, outreach, replies and bookings). Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run, or when the founder asks for a waitlist, a short link, a QR code, a survey or a form (feedback, a quote request, a registration), a customer list or CRM, a sales pipeline, leads or deals, or who to follow up."
+description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for a waitlist with referrals, short links with QR codes for print, forms and surveys, a customer list for follow-up, and a sales pipeline for a team (leads by stage, owners, outreach, replies and bookings). Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, or asks for a waitlist, a short link, a QR code, a survey or a form (feedback, a quote request, a registration), a customer list or CRM, a sales pipeline, leads or deals, or who to follow up."
 ---
 
 # Grow
@@ -50,13 +50,13 @@ Tested apps the founder's experiments can use; each file has the code to copy ex
 
 ## 4. Log
 
-Add this week to the "Growth log" (`writeFile` with its id): hypothesis, action, goal metric, result (filled in next week). End with two lines for the weekly review: "Tried X, result Y. N cards wait for you."
+Add this week to the "Growth log" (`writeFile` with its id): hypothesis, action, goal metric, result (filled in next week). End with two lines for the founder: "Tried X, result Y. N cards wait for you."
 
 ## 5. Verdict
 
 On day 14 after "Started:" and every 4 weeks after the last verdict, add a "Verdict" to the log: keep going, adjust or pivot, with the numbers and an honest reason. A pivot keeps the sign-up list and the website's address.
 
-## In a scheduled run (nobody in the chat)
+## In an older scheduled run (nobody in the chat)
 
 - Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
 - What needs the founder becomes a card with `proposeCard` (check `listCards` first; at most 3 new): a post with the exact text (kind post), outreach drafts (kind decision: each prospect with why, the address's source and the email; the founder sends them from their own mailbox), a price or offer change or anything big (kind decision).

@@ -1981,8 +1981,8 @@ async function logged(fn: () => Promise<unknown>): Promise<string[]> {
 }
 
 await test("brandMail: one place for the sending domains; the company address per brand", () => {
-  assert.deepEqual(brandMail(BRANDS.openpolsia), { platformFrom: "noreply@openpolsia.com", companyMailDomain: "openpolsia.app" });
-  assert.deepEqual(brandMail(BRANDS.firmkit), { platformFrom: "noreply@firmkit.ai", companyMailDomain: "firmkit.cloud" });
+  assert.deepEqual(brandMail(BRANDS.openpolsia), { platformFrom: "noreply@openpolsia.com", companyMailDomain: "openpolsia.app", ideas: "ideas@openpolsia.com" });
+  assert.deepEqual(brandMail(BRANDS.firmkit), { platformFrom: "noreply@firmkit.ai", companyMailDomain: "firmkit.cloud", ideas: "ideas@firmkit.ai" });
   assert.equal(companyAddress("beta"), "beta@openpolsia.app");
   assert.equal(companyAddress("beta", BRANDS.firmkit), "beta@firmkit.cloud");
   assert.deepEqual(mailIdentity("beta", null, BRANDS.firmkit), { address: "beta@firmkit.cloud", replyTo: null });

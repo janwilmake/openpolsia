@@ -164,9 +164,10 @@ export async function companyBrand(db: D1Database | undefined | null, companyId:
  *  sendPlatformEmail) and a company's address, <slug>@<companyMailDomain>
  *  (hosts.ts companyAddress; inbound on every brand's, slugOfCompanyAddress).
  *  Each is a sending domain at Resend; companyMailDomain also receives
- *  (Cloudflare Email Routing to this worker, worker.ts email()). */
-export function brandMail(brand: Brand): { platformFrom: string; companyMailDomain: string } {
-  return { platformFrom: `noreply@${brand.mailDomain}`, companyMailDomain: brand.appsDomain };
+ *  (Cloudflare Email Routing to this worker, worker.ts email()). ideas: the
+ *  daily ideas' sender and their answers (ideas/), on the brand's site. */
+export function brandMail(brand: Brand): { platformFrom: string; companyMailDomain: string; ideas: string } {
+  return { platformFrom: `noreply@${brand.mailDomain}`, companyMailDomain: brand.appsDomain, ideas: `ideas@${brand.siteDomain}` };
 }
 
 const enc = encodeURIComponent;

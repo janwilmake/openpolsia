@@ -28,7 +28,7 @@ export const USES = {
   social: { cap: "social", title: "Post to LinkedIn, X and more", does: "Drafts the post as a card. It goes out from your own account only when you approve it.", tools: ["connectSocial", "proposeCard", "pendingApprovals"] },
   booking: { cap: "calendar", title: "Book and pay for calls", does: "A booking page from your weekly hours: invites, a cancel link, paid bookings through Stripe.", tools: ["deployApp", "testAppWrite", "promoteApp"] },
   analytics: { cap: "chart", title: "See what brings visitors", does: "Cookie-free visitor stats, sign-ups and revenue, and share links tagged per channel.", tools: ["getAnalytics", "shareLinks", "overview"] },
-  weekly: { cap: "chart", title: "A weekly review by email", does: "A scheduled task on your Claude account reads the week's numbers and emails you what to do next.", tools: ["sendWeeklyUpdate", "getAnalytics"] },
+  weekly: { cap: "chart", title: "Daily ideas by email", does: "Once a day your own AI looks at what happened in your companies and emails you one to three next steps.", tools: ["dailyIdeas", "sendIdeas", "startIdea"] },
   repo: { cap: "git", title: "Keep the code in Git", does: "The company's own Git repos: commit the app, see its history, restore any version; import a repo from GitHub with its history and push to it.", tools: ["createRepo", "importRepo", "commitFolder", "restoreFromRepo", "repoPushLink"] }
 } as const;
 export type UseId = keyof typeof USES;
@@ -151,15 +151,15 @@ export const CLIENTS: ClientGuide[] = [
     works: [
       ["Tools", "Every tool, in chats and in the Claude app's Code tab", "yes"],
       ["Views (MCP Apps)", "The company overview, the approvals waiting for you, a drop zone to upload files and folders", "yes"],
-      ["Skills", "Six: start a business, launch, grow, answer email, weekly review, routines", "yes"],
-      ["Routines", "Claude routines can start on company events, such as a sale or a new email", "yes"]
+      ["Skills", "Six: start a business, launch, grow, answer email, weekly review, daily ideas", "yes"],
+      ["Daily ideas", "A scheduled task emails you the next steps, once a day", "yes"]
     ],
     uses: [
       { id: "landing", prompt: "Start a company for my idea: dog walking in Utrecht. Put a landing page live." },
       { id: "checkout", prompt: "Add a €29 checkout for a starter pack to my site." },
       { id: "social", prompt: "Write a launch post for LinkedIn and X. I'll approve it." },
       { id: "inbox", prompt: "Any customer email waiting for a reply? Draft the answers." },
-      { id: "weekly", prompt: "Set up my weekly review." },
+      { id: "weekly", prompt: "Turn on my daily ideas." },
       { id: "booking", prompt: "Let people book and pay for a 30-minute call." }
     ],
     usesSub: "Ask in plain words, in a chat or in the Code tab. Approvals and the overview show as views.",

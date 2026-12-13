@@ -12,7 +12,7 @@ Run the steps of the prompt below with the founder: show the report and `sendMai
 
 ## 3. Every month
 
-A scheduled task, as the setup-routines skill sets them up (show the founder the filled-in prompt, its name and schedule; create it after their yes):
+A scheduled task for this client, only when the founder asks for one (how to make it in their app: clients.md of the setup-routines skill). Show them the filled-in prompt, its name and schedule; create it after their yes:
 
 | Name | When | Prompt |
 | --- | --- | --- |
