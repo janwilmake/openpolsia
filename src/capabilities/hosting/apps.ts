@@ -6372,7 +6372,7 @@ export class CompanyApps {
     out.next = noBackup
       ? `Nothing ran: no restore point could be made. ${
           undoesRows
-            ? "Split the script first (or fix the statement that failed): one plain statement per db.exec (texts as parameters), fewer rows in each, and schema changes in one of their own."
+            ? "Rewrite the script first, if it can be: per db.exec one INSERT ... VALUES, UPDATE or DELETE on one table, with plain values and conditions on the row's own columns (SELECT what you need, compute values in JS and update row by row, by the key). A schema change or a table with triggers can't be recorded."
             : `${app} runs on an older runtime, which can only copy the whole database: deploy and promote it again (deployApp, promoteApp), then run the script again.`
         } Only if that can't work, call runAppScript with withoutUndo: true; that asks the founder with a card first, and runs only once they approved.`
       : !ok
@@ -6536,7 +6536,7 @@ export class CompanyApps {
             ? [
                 `This undoes ${run.path} on the live database of ${a.name} (${at} UTC)${undo.rows ? `: ${undo.rows} row${undo.rows === 1 ? "" : "s"}` : ""}.`,
                 "All or nothing: it only runs when everything the script touched is still as the script left it. Else nothing changes, and you read what changed since.",
-                `Everything else stays as it is now.${undo.added?.length ? ` What the script added goes: ${undo.added.join(", ")}.` : ""}`,
+                "Everything else stays as it is now.",
                 `What it can't see:\n${UNDO_NOT_SEEN.map((x) => `- ${x}`).join("\n")}`,
                 "This can't be undone."
               ].join("\n\n")

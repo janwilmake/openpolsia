@@ -28,13 +28,12 @@
 // JS also the app version it imports from). Every run is recorded
 // (app_script_run). Undo: a production run leaves a restore point inside the
 // app's database, the newest BACKUP_LIMITS.keep kept for
-// BACKUP_LIMITS.maxAgeDays. Nearly always that is the rows the script
-// changed (app-undo.ts): its cost follows the change, not the database, and
+// BACKUP_LIMITS.maxAgeDays. For a script of plain statements only (one INSERT
+// ... VALUES, UPDATE or DELETE per db.exec: the list is in app-undo.ts) that
+// is the rows it changed: its cost follows the change, not the database, and
 // the undo is all or nothing: refused when one of those rows was changed
-// since; what others saved elsewhere stays. A script that changes more
-// than BACKUP_LIMITS.rows, or does more than plain statements (several in
-// one db.exec, REPLACE, another change of the schema than adding to it, a
-// statement that fails: __undoLook), gets a copy of every table instead (up
+// since; what others saved elsewhere stays. Any other script, or one that
+// changes more than BACKUP_LIMITS.rows, gets a copy of every table instead (up
 // to BACKUP_LIMITS.maxBytes of data), and its undo puts the whole database
 // back. The script may not touch restore
 // points (they are checked after it, in the same transaction); restoreAppDb
@@ -257,14 +256,12 @@ export interface ScriptUndo {
   kind: "rows" | "full";
   /** Rows the script added, changed or deleted */
   rows?: number;
-  /** Tables and columns ("table.column") it added: the undo removes them */
-  added?: string[];
 }
 
 /** What an undo by row can't see (app-undo.ts), for the founder's card */
 export const UNDO_NOT_SEEN = [
   "someone changed something, and it ended exactly as the script had left it",
-  "something wasn't saved because of the script: its row or unique index was in the way, or the row to change was gone",
+  "something wasn't saved because of the script: its row was in the way, or the row to change was gone",
   "a number or key was given out again: a row put back can then belong to someone else",
   "rows belong together in a way the app's database doesn't declare (no foreign key)"
 ];
@@ -274,14 +271,7 @@ export const UNDO_NOT_SEEN = [
  *  `source`: its own code, and the app's when it imports that. */
 export function cantRecord(source: string): string {
   const what = source.match(/\b(?:rowsWritten|rowsRead|databaseSize)\b/);
-  return what ? `the script or the code it imports reads ${what[0]}` : "";
-}
-
-/** Names from an app's database, safe to put in a sentence */
-export function dbNames(list: unknown, max = 10): string[] {
-  if (!Array.isArray(list)) return [];
-  const names = list.slice(0, max).map((n) => String(n).replace(/[^\w .$-]/g, "?").slice(0, 80));
-  return list.length > max ? [...names, `${list.length - max} more`] : names;
+  return what ? `the script or the code it imports reads ${what[0]}${what[0] === "rowsWritten" ? " (SELECT changes() AS n right after the statement gives the rows it changed)" : ""}` : "";
 }
 
 /** What the sandbox says about rows (their keys too), safe in a sentence */
@@ -290,8 +280,7 @@ const plain = (s: unknown, max: number) => String(s).replace(/[^\p{L}\p{N} .,:;'
 /** The undo a run reported (app-runtime.ts __scriptOp), to store */
 export function undoOf(backup: any): ScriptUndo {
   if (backup?.kind !== "rows") return { kind: "full" };
-  const added = [...dbNames(backup.made), ...dbNames(backup.columns)];
-  return { kind: "rows", rows: Math.max(0, Number(backup.rows) || 0), ...(added.length ? { added } : {}) };
+  return { kind: "rows", rows: Math.max(0, Number(backup.rows) || 0) };
 }
 
 export function storedUndo(r: Pick<ScriptRunRow, "undo">): ScriptUndo {

@@ -419,9 +419,8 @@ function __backup(sql, b, { objs, seq, size, why, from }) {
   for (const o of objs) {
     if (o.type !== "table") continue;
     if (!o.cols) {
-      const key = __keyOf(sql, o.name);
-      o.cols = key ? key.cols : __columns(sql, o.name);
-      o.rid = key && key.rowid;
+      o.cols = __columns(sql, o.name);
+      o.rid = __keyOf(sql, o.name).rowid;
     }
     ${/* (A result has at most 100 columns, the rowid too) */ ""}
     if (o.cols.length > 99) o.rid = null;

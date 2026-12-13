@@ -320,16 +320,16 @@ await test("limits: size, statements, transactions, one run at a time", async ()
 
 // ---------- Undo ----------
 
-await test("undo: a founder card puts back what the script changed, schema and data; a visitor's later row stays", async () => {
+await test("undo: a founder card puts back what the script changed; a visitor's later row stays", async () => {
   const c = await setup();
   try {
-    c.write("apps/booking/scripts/migrate.sql", "ALTER TABLE signups ADD COLUMN plan TEXT;\nUPDATE signups SET plan = 'pro';\nDELETE FROM signups WHERE email = 'b@x.com';\nCREATE INDEX signups_plan ON signups (plan)");
+    c.write("apps/booking/scripts/migrate.sql", "UPDATE signups SET name = 'pro';\nDELETE FROM signups WHERE email = 'b@x.com'");
     assert.equal((await c.run("scripts/migrate.sql", "preview")).ok, true);
     const prod = await c.run("scripts/migrate.sql", "production");
     assert.equal(prod.ok, true, JSON.stringify(prod));
     // A visitor signs up after the run
     await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.app/?email=late@x.com", { method: "POST" }));
-    assert.deepEqual((await c.rows("production", "SELECT email, plan FROM signups ORDER BY id")).map((r: any) => r.email), ["a@x.com", "late@x.com"]);
+    assert.deepEqual((await c.rows("production", "SELECT email FROM signups ORDER BY id")).map((r: any) => r.email), ["a@x.com", "late@x.com"]);
     // The AI can't restore by itself: it asks with a card
     const asked = c.tools.restoreAppDb.execute({ app: "booking", run: prod.run.slice(0, 8) }, {} as any);
     const ask = await asked;
@@ -337,8 +337,7 @@ await test("undo: a founder card puts back what the script changed, schema and d
     const card = c.sql.exec("SELECT * FROM card WHERE id = ?", ask.cardId).toArray()[0] as any;
     assert.equal(JSON.parse(card.payload)._action, APP_RESTORE_DB_ACTION);
     assert.match(prod.restorePoint, /undo what this script changed; what others save elsewhere stays/);
-console.log("     " + card.body.replace(/\n/g, "\n     "));
-    assert.match(card.body, /^This undoes scripts\/migrate\.sql on the live database of booking \(.* UTC\): 2 rows\.\n\nAll or nothing: .*\n\nEverything else stays as it is now\. What the script added goes: signups\.plan\.\n\nWhat it can't see:\n(- .*\n){4}\nThis can't be undone\.$/);
+    assert.match(card.body, /^This undoes scripts\/migrate\.sql on the live database of booking \(.* UTC\): 2 rows\.\n\nAll or nothing: .*\n\nEverything else stays as it is now\.\n\nWhat it can't see:\n(- .*\n){4}\nThis can't be undone\.$/);
     assert.match(card.body, /- someone changed something, and it ended exactly as the script had left it\n[^]*- a number or key was given out again: /);
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any)).error, /already waiting/);
     const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
@@ -349,9 +348,6 @@ console.log("     " + card.body.replace(/\n/g, "\n     "));
     assert.match(String((done as any).card.result), /^Undid scripts\/migrate\.sql \(.* UTC\): as before the script\.$/);
     const after = await c.rows("production", "SELECT * FROM signups ORDER BY id");
     assert.deepEqual(after.map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "production"], ["late@x.com", null]]);
-    assert.ok(!("plan" in after[0]), "the added column is gone");
-    const idx = await c.rows("production", "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'signups_plan'");
-    assert.equal(idx.length, 0);
     // The autoincrement counter goes on after the visitor's row
     await c.visit("new@x.com");
     assert.equal((await c.rows("production", "SELECT id FROM signups WHERE email = 'new@x.com'"))[0].id, 4);
@@ -559,7 +555,7 @@ await test("a script that changes too much for a restore point: nothing runs unl
     const refused = await c.run("scripts/trim.sql", "production");
     assert.equal(refused.ok, false);
     assert.match(refused.error, /restore points are made up to 8 MB/);
-    assert.match(refused.next, /Split the script first.*withoutUndo: true.*founder/);
+    assert.match(refused.next, /Rewrite the script first.*update row by row, by the key.*withoutUndo: true.*founder/);
     assert.equal((await c.rows("production", "SELECT COUNT(*) AS n FROM signups"))[0].n, 47, "nothing ran");
     assert.match((await c.both("small.sql", "UPDATE signups SET name = 'small' WHERE id = 1")).restorePoint, /^Made/);
     // withoutUndo alone isn't enough: it asks the founder with a card
