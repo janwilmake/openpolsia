@@ -111,10 +111,10 @@ class FakeR2 {
     this.written.push(key);
     return this.meta(key, o);
   }
-  async list(opts: { prefix?: string; limit?: number; cursor?: string; delimiter?: string } = {}) {
+  async list(opts: { prefix?: string; limit?: number; cursor?: string; startAfter?: string; delimiter?: string } = {}) {
     if (this.failList) throw new Error("R2 list failed");
     const prefix = opts.prefix || "";
-    const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+    const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix) && k > (opts.startAfter || "")).sort();
     const objects: any[] = [];
     const prefixes = new Set<string>();
     for (const k of keys) {
@@ -1043,6 +1043,17 @@ console.log("cleanup");
   ok(!c1Keys().some((k) => k.startsWith("c1/apps/big/")) && !(db.raw.prepare("SELECT 1 FROM file_cleanup").get()), "the cron sweep finishes it");
   out = await runFilesCleanup(env, cleanupPrefix("c1", "big"));
   ok(out.done && out.deleted === 0, "running it again is harmless");
+  // Stored since the app went (for the next app of its name): they stay, with their bytes
+  for (let i = 0; i < 1500; i++) r2.objects.set(`c1/apps/next/preview/f${String(i).padStart(4, "0")}`, { bytes: new Uint8Array(1), uploaded: new Date(Date.now() - (i % 2 ? 0 : 3 * 86400_000)) });
+  await scoped({ kind: "app", app: "next", env: "production" }).put("new.txt", "new");
+  r2.objects.get("c1/apps/next/production/new.txt")!.uploaded = new Date();
+  const before = await usedBytes(db, "c1");
+  await cleanupFiles(env, cleanupPrefix("c1", "next"), new Date(Date.now() - 2 * 86400_000).toISOString());
+  const left = c1Keys().filter((k) => k.startsWith("c1/apps/next/"));
+  ok(left.length === 751 && left.includes("c1/apps/next/production/new.txt") && (await usedBytes(db, "c1")) === before, "a purge leaves the files stored after the app was deleted", left.length);
+  ok(!db.raw.prepare("SELECT 1 FROM file_cleanup").get(), "and is done");
+  for (const k of left) r2.objects.delete(k);
+  db.raw.prepare("DELETE FROM file_object WHERE key LIKE 'c1/apps/next/%'").run();
   // An error: the entry waits (backoff), the sweep skips it until then
   await scoped({ kind: "app", app: "flaky", env: "preview" }).put("f.txt", "f");
   await queueFilesCleanup(db, cleanupPrefix("c1", "flaky"));

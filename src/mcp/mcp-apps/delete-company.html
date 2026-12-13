@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delete company</title>
+<style>
+  :root {
+    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
+    --forest: #2f5d46; --on-forest: #f7f5ef; --leaf: rgba(47, 93, 70, 0.08); --rust: #9a3b1d; --rust-bg: rgba(154, 59, 29, 0.08);
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    color-scheme: light dark;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--sans); }
+  body { padding: 14px; overflow-x: hidden; }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card.ask { border-color: var(--rust); }
+  .tag { display: inline-block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--forest); background: var(--leaf); border-radius: 999px; padding: 2px 9px; }
+  .tag.bad { color: var(--rust); background: var(--rust-bg); }
+  /* A name is someone's text: its letters never turn the line around */
+  h2, bdi { unicode-bidi: isolate; overflow-wrap: anywhere; }
+  h2 { font: 400 22px/1.25 var(--serif); margin: 10px 0 6px; }
+  .rows { margin: 8px 0; font-size: 13px; }
+  .row { display: flex; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .k { color: var(--muted); width: 74px; flex: none; }
+  .v { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+  .fine { color: var(--muted); font-size: 12.5px; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  button, select { font: 500 14px var(--sans); border-radius: 8px; padding: 10px 14px; min-height: 44px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); max-width: 100%; }
+  button { cursor: pointer; overflow-wrap: anywhere; min-width: 0; }
+  button.go { background: var(--forest); color: var(--on-forest); border-color: var(--forest); flex: 1; }
+  button.go.bad { background: var(--rust); border-color: var(--rust); }
+  button.keep { flex: none; }
+  button:disabled { opacity: .5; cursor: default; }
+  .pick { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+  .pick button { min-height: 40px; padding: 7px 12px; font-size: 13px; }
+  .pick button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+  select { display: block; width: 100%; margin: 6px 0 2px; }
+  .err { color: var(--rust); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
+  .spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="main"><div class="fine">Loading…</div></div>
+<div class="sr" id="live" aria-live="polite"></div>
+<script>
+(function () {
+  "use strict";
+  // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26): JSON-RPC
+  // 2.0 over postMessage with the host (window.parent)
+  var nextId = 1, waiting = {};
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  function request(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      waiting[id] = { resolve: resolve, reject: reject };
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && m.id != null && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") gotResult(m.params);
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  function applyContext(c) {
+    if (!c) return;
+    if (c.theme === "dark" || c.theme === "light") document.documentElement.setAttribute("data-theme", c.theme);
+    var s = c.safeAreaInsets;
+    if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
+  }
+  // Sizes only after ui/notifications/initialized, as the SDK's App does
+  var lastW = 0, lastH = 0, sizeQueued = false, initDone = false;
+  function sendSize() {
+    if (!initDone || sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(function () {
+      sizeQueued = false;
+      var html = document.documentElement, old = html.style.height;
+      html.style.height = "max-content";
+      var h = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = old;
+      var w = Math.ceil(window.innerWidth);
+      if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
+    });
+  }
+  function parse(r) { try { return JSON.parse(r.content[0].text) || {}; } catch (e) { return {}; } }
+  // A tool's answer as {d, r}; its error as {message}
+  function callTool(name, args) {
+    return request("tools/call", { name: name, arguments: args }).then(function (r) {
+      var d = parse(r);
+      if (!r || r.isError) throw { message: String(d.error || r && r.content && r.content[0] && r.content[0].text || "That didn't work.") };
+      return { d: d, r: r };
+    }, function () { throw { message: "No answer came. Try again.", lost: true }; });
+  }
+
+  // ---------- State ----------
+  // mode: wait, ask (list: the first answer, its Delete works until
+  // codeUntil), here (still there, the list too old), kept, maybe (Keep it
+  // while a delete may still finish), deleted, back
+  // (restored), gone (for good, or someone else's now), unknown (not
+  // checked), said (only an error). Every answer may be an old one shown
+  // again, so the company's state is read first (check).
+  var mode = "wait", co = { id: "", name: "" }, list = null, codeUntil = 0, until = "", again = [];
+  var checking = false, busy = null, error = null, note = null, choice = null, moveTo = "", timer = null;
+  // pending: a Delete without an answer, or one that runs elsewhere: it may
+  // still finish. clicked: what the model must hear when it turns out to be
+  // deleted ("delete" or "keep")
+  var pending = false, clicked = "";
+  var trashId = function () { return "company:" + co.id; };
+
+  function gotResult(r) {
+    var d = parse(r), meta = r && r._meta && r._meta["com.openpolsia/delete"];
+    if (busy) return;
+    if (!r || r.isError || !d.company || typeof d.company.id !== "string") {
+      mode = "said";
+      error = /^This code/.test(d.error || "") ? "The list was too old." : String(d.error || "That didn't work.");
+      return render();
+    }
+    co = d.company;
+    if (d.deleted === true) { mode = "deleted"; until = d.restoreUntil; } else take(d, Number(meta && meta.codeUntil) || 0);
+    check(d.deleted === true);
+  }
+  // A first answer: the list to show
+  function take(d, end) {
+    list = d; co = d.company; codeUntil = end; mode = "ask"; choice = null; moveTo = "";
+    var to = d.boughtHere && d.boughtHere.move ? d.boughtHere.move.moveTo : [];
+    if (to.length === 1) moveTo = to[0].id;
+    if (timer) clearTimeout(timer);
+    timer = end > Date.now() ? setTimeout(function () { if (mode === "ask" && !busy && !checking) check(); }, end - Date.now() + 50) : null;
+  }
+
+  // What is true now. gone already (was): a company that is there came back
+  function check(was) {
+    checking = true; render();
+    return callTool("listCompanies", {}).then(function (x) {
+      var mine = (x.d.companies || []).filter(function (c) { return c.id === co.id && !c.role; })[0];
+      var trash = (x.d.deleted || []).filter(function (t) { return t.id === trashId(); })[0];
+      if (trash) { co.name = trash.name; until = trash.restoreUntil; return deleted(); }
+      if (!mine) { mode = "gone"; return; }
+      co = mine;
+      if (was) { mode = "back"; return; }
+      // Deleted and restored since this list was made: its code is used
+      var asked = codeUntil && list ? codeUntil - list.codeMinutes * 60000 : 0;
+      return (asked ? callTool("members", { action: "activity", company: co.id, did: "company.restore" }) : Promise.resolve(null)).then(function (y) {
+        var back = y && (y.d.activity || []).some(function (a) { return Date.parse(String(a.at).replace(" ", "T") + "Z") + 999 >= asked; });
+        mode = back ? "back" : codeUntil > Date.now() ? "ask" : "here";
+      }, function () { mode = codeUntil > Date.now() ? "ask" : "here"; });
+    }).catch(function () { mode = "unknown"; }).then(function () { checking = false; render(); });
+  }
+
+  // The model hears ids and what happened, never a name (each update
+  // replaces the last)
+  function tell(text) {
+    request("ui/update-model-context", { content: [{ type: "text", text: "In the delete panel: " + text }] }).catch(function () {});
+  }
+
+  // It is in the trash
+  function deleted() {
+    mode = "deleted"; pending = false;
+    say("Deleted");
+    if (clicked) tell((clicked === "keep" ? "the founder chose Keep it, but the company " + co.id + " was deleted already. Tell them, and" : "the founder deleted the company " + co.id + ". It is done:") +
+      " don't call deleteCompany for it and don't ask again. Until " + until + " restoreFromTrash {id: \"" + trashId() + "\"} brings it back, or Undo in the panel.");
+    clicked = "";
+  }
+  var LOOK = " Don't call deleteCompany for it. In a minute, listCompanies says if it is still there.";
+
+  // A new list with its own code (nothing is deleted)
+  function fresh(why, problem) {
+    busy = "list"; error = null; note = null; render();
+    return callTool("deleteCompany", { company: co.id }).then(function (x) {
+      busy = null;
+      take(x.d, Date.now() + x.d.codeMinutes * 60000);
+      note = why; error = problem || null;
+      render();
+    }, function (e) { busy = null; mode = "here"; error = problem || e.message; render(); });
+  }
+  var OLD = "The list was too old. This is the new one.";
+  function ready() { return !list.boughtHere || choice === "delete" || choice === "move" && !!moveTo; }
+  function remove() {
+    if (busy || checking || !ready()) return;
+    if (codeUntil <= Date.now()) return fresh(OLD);
+    var args = { company: co.id, code: list.code };
+    if (list.boughtHere) args.boughtHere = choice;
+    if (choice === "move") args.moveTo = moveTo;
+    busy = "go"; clicked = "delete"; error = null; note = null; render();
+    say("Deleting…");
+    callTool("deleteCompany", args).then(function (x) {
+      busy = null;
+      if (x.d.deleted !== true) {
+        clicked = "";
+        take(x.d, Date.now() + x.d.codeMinutes * 60000);
+        note = "Something changed. Nothing was deleted: this is the new list.";
+        say(note);
+        return render();
+      }
+      until = x.d.restoreUntil;
+      deleted();
+      render();
+    }, function (e) {
+      var running = /^It is being deleted already/.test(e.message);
+      if (e.lost || running) pending = true;
+      // Maybe it was deleted already, in the chat or on the dashboard
+      check().then(function () {
+        busy = null;
+        if (mode === "deleted" || mode === "gone" || mode === "back") { clicked = ""; return render(); }
+        // No answer, or a delete in another tab: the company may still go
+        if (running) tell("the company " + co.id + " is being deleted." + LOOK);
+        else if (e.lost) tell("the founder clicked Delete for the company " + co.id + " and no answer came: it may still be deleted." + LOOK);
+        if (mode === "unknown") return render();
+        error = running ? "It is being deleted already." : e.message;
+        say(error);
+        if (e.lost || running) return render();
+        clicked = "";
+        if (/^This code/.test(e.message)) return fresh(pending ? MAY + " This is a new list." : OLD);
+        // (the reason can have another company's name in it: only in the panel)
+        tell("the founder clicked Delete for the company " + co.id + ", and it was not deleted. The panel says why." + (choice ? " What was bought here may have been moved or closed already: look before you say it wasn't." : ""));
+        return fresh(null, e.message);
+      });
+    });
+  }
+  var MAY = "The delete may still finish.";
+  // Kept only when it is still there and no delete of it may be running
+  function keep() {
+    if (busy || checking) return;
+    busy = "keep"; clicked = "keep"; error = null; note = null;
+    check().then(function () {
+      busy = null;
+      var kept = "the founder chose Keep it for the company " + co.id;
+      if (mode === "unknown") tell(kept + ": don't use the code and don't ask again. If it is still there couldn't be read: see listCompanies.");
+      else if (pending && mode !== "deleted" && mode !== "gone" && mode !== "back") {
+        mode = "maybe";
+        tell(kept + ", but a delete of it may still finish." + LOOK + " If it is gone, ask them if they want it back: restoreFromTrash {id: \"" + trashId() + "\"}.");
+        say(MAY);
+      } else if (mode !== "deleted" && mode !== "gone") {
+        mode = "kept"; clicked = ""; pending = false;
+        tell(kept + ". Nothing was deleted: don't use the code and don't ask again.");
+        say("Kept");
+      }
+      render();
+    });
+  }
+  function undo() {
+    if (busy || checking) return;
+    busy = "undo"; error = null; render();
+    callTool("restoreFromTrash", { id: trashId() }).then(function (x) {
+      busy = null; mode = "back";
+      again = (x.d.notBack || []).slice();
+      if (co.slug && x.d.restored && x.d.restored.slug !== co.slug) again.unshift("its address is now " + x.d.restored.slug + " (" + co.slug + " was taken)");
+      tell("the founder put the deleted company " + co.id + " back: it is there again." + (again.length ? " Not as it was: " + JSON.stringify(again) + ". Help with it when they ask." : ""));
+      say("It is back");
+      render();
+    }, function (e) { check(true).then(function () { busy = null; if (mode === "deleted") error = e.message; render(); }); });
+  }
+
+  // ---------- Rendering (DOM nodes, never HTML from data) ----------
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function button(label, cls, fn, what) {
+    var b = el("button", cls);
+    b.type = "button";
+    b.disabled = !!busy || checking;
+    if (what && busy === what) { b.setAttribute("aria-busy", "true"); b.appendChild(el("span", "spin")); }
+    (typeof label === "string" ? [label] : label).forEach(function (x) { b.appendChild(typeof x === "string" ? document.createTextNode(x) : x); });
+    b.addEventListener("click", fn);
+    return b;
+  }
+  function say(text) { document.getElementById("live").textContent = text || ""; }
+  function row(rows, key, lines) {
+    var r = rows.appendChild(el("div", "row"));
+    r.appendChild(el("span", "k", key));
+    var v = r.appendChild(el("div", "v"));
+    lines.forEach(function (x) { v.appendChild(typeof x === "string" ? el("div", null, x) : x); });
+  }
+  function day(iso) {
+    var t = new Date(iso);
+    try { return t.toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }); } catch (e) { return String(iso).slice(0, 10); }
+  }
+  function render() {
+    var main = document.getElementById("main");
+    try { draw(main); } catch (e) {
+      main.textContent = "";
+      main.appendChild(el("div", "err", "This couldn't be shown: " + (e && e.message || e)));
+    }
+    sendSize();
+  }
+  var TAGS = { ask: "Delete company", here: "Not deleted", kept: "Kept", maybe: "Not sure", deleted: "Deleted", back: "Back", gone: "Gone" };
+  function draw(main) {
+    main.textContent = "";
+    if (mode === "wait") return void main.appendChild(el("div", "fine", "Loading…"));
+    var asks = mode === "ask";
+    var card = el("div", "card" + (asks ? " ask" : ""));
+    if (TAGS[mode]) card.appendChild(el("span", "tag" + (asks || mode === "deleted" || mode === "maybe" ? " bad" : ""), TAGS[mode === "here" && pending ? "maybe" : mode]));
+    if (co.name) card.appendChild(el("h2", null, co.name));
+    var btns = el("div", "btns");
+    if (asks) {
+      drawList(card);
+      btns.appendChild(button("Keep it", "keep", keep, "keep"));
+      var name = el("bdi", null, co.name);
+      var go = button(busy === "go" ? ["Deleting…"] : ["Delete ", name], "go bad", remove, "go");
+      if (!ready()) go.disabled = true;
+      btns.appendChild(go);
+    } else if (mode === "maybe") {
+      card.appendChild(el("div", "fine", MAY));
+      btns.appendChild(button("Check again", "", keep, "keep"));
+    } else if (mode === "here") btns.appendChild(button("Delete…", "", function () { fresh(null); }, "list"));
+    else if (mode === "deleted") {
+      card.appendChild(el("div", "fine", "Can come back until " + day(until) + "."));
+      btns.appendChild(button(busy === "undo" ? "Putting it back…" : "Undo", "go", undo, "undo"));
+    } else if (mode === "back" && again.length) {
+      var rows = card.appendChild(el("div", "rows"));
+      row(rows, "To do", again);
+    } else if (mode === "gone") card.appendChild(el("div", "fine", "For good, or it isn't yours any more."));
+    else if (mode === "unknown") {
+      card.appendChild(el("div", "err", "Couldn't check if it is still there."));
+      btns.appendChild(button("Try again", "", function () { if (clicked === "keep") keep(); else check(!list); }));
+    }
+    if (note) card.appendChild(el("div", "err", note));
+    if (error) card.appendChild(el("div", "err", error));
+    if (busy === "go" && choice === "move") card.appendChild(el("div", "fine", "Moving can take a few minutes. Keep this open."));
+    if (btns.children.length) card.appendChild(btns);
+    main.appendChild(card);
+  }
+  function drawList(card) {
+    var rows = card.appendChild(el("div", "rows"));
+    row(rows, "Goes", list.goes.length ? list.goes : ["nothing in it yet"]);
+    var b = list.boughtHere;
+    if (b) {
+      var v = [b.items.join(", ")], to = b.move ? b.move.moveTo : [];
+      var pick = el("div", "pick");
+      var option = function (label, what) {
+        var x = button(label, "", function () { choice = what; error = null; render(); });
+        x.setAttribute("aria-pressed", String(choice === what));
+        pick.appendChild(x);
+      };
+      if (to.length) option(to.length === 1 ? ["Move to ", el("bdi", null, to[0].name)] : "Move to…", "move");
+      option("Delete too", "delete");
+      v.push(pick);
+      if (choice === "move" && to.length > 1) {
+        var s = el("select");
+        s.setAttribute("aria-label", "Move to");
+        s.disabled = !!busy;
+        [{ id: "", name: "Choose a company" }].concat(to).forEach(function (c) {
+          var o = el("option", null, c.name);
+          o.value = c.id;
+          o.selected = c.id === moveTo;
+          s.appendChild(o);
+        });
+        s.addEventListener("change", function () { moveTo = s.value; render(); });
+        v.push(s);
+      }
+      if (choice === "delete") v.push(el("div", "fine", b.delete.means));
+      (b.notes || []).forEach(function (n) { v.push(el("div", "fine", n)); });
+      row(rows, "Bought here", v);
+    }
+    var lost = list.undo.notBack || [];
+    row(rows, "Undo", [list.undo.days + " days" + (lost.length ? ", without:" : "")].concat(lost));
+  }
+
+  // ---------- Start ----------
+  // The handshake in the spec's order (the SDK's App.connect): ui/initialize,
+  // the host's answer, then ui/notifications/initialized; never before the
+  // answer
+  function initialized() {
+    if (initDone) return;
+    initDone = true;
+    notify("ui/notifications/initialized", {});
+    var ro = new ResizeObserver(sendSize);
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(sendSize);
+    sendSize();
+  }
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "openpolsia-delete-company", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline"] }
+  }).then(function (r) {
+    applyContext(r && r.hostContext);
+    initialized();
+    // No result from the host (a chat opened again): nothing to show a button for
+    setTimeout(function () { if (mode === "wait") { mode = "said"; error = "Ask for it again in the chat."; render(); } }, 8000);
+  }).catch(function () { initialized(); mode = "said"; error = "This view needs a host with MCP Apps."; render(); });
+})();
+</script>
+</body>
+</html>

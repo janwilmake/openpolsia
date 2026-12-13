@@ -12,7 +12,8 @@
 // domain (refused without withDomains, moved with it); a failure on the way
 // (the target's copy goes, the source runs and writes as before); the
 // freeze (reads work, writes fail, then work again); the old copy in the
-// source's trash; recorded in both companies' activity. The domain kind:
+// source's trash; recorded in both companies' activity; the website as any
+// app; another name there (as), also inside one company. The domain kind:
 // scripts/domain-sales-test.ts; the repo kind: scripts/repo-import-test.ts.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -27,6 +28,7 @@ import { analyticsSummary, applyHits, ensureAnalytics } from "../src/capabilitie
 import { runMoveStep } from "../src/platform/move-steps";
 import { saveSecret } from "../src/platform/secrets";
 import { CompanyTrash } from "../src/platform/trash";
+import { REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -377,7 +379,7 @@ await test("an app's own secret moves as the app's own, and leaves the old compa
   }
 });
 
-await test("refused: the same name in the target (never renamed), a company the founder doesn't own, the same company, the website, an app that isn't there", async () => {
+await test("refused: the same name in the target (never renamed), a company the founder doesn't own, the same company, an app that isn't there", async () => {
   const w = world();
   try {
     const c1 = w.companies.c1;
@@ -393,7 +395,6 @@ await test("refused: the same name in the target (never renamed), a company the 
     assert.ok((await w.move({ name: "dup", to: "other" })).error, "someone else's company");
     assert.ok((await w.move({ name: "dup" }, "u2")).error, "not the founder's");
     assert.match((await w.move({ name: "dup", to: "acme" })).body.error, /same company/);
-    assert.match((await w.move({ name: "site" })).body.error, /company's website: it can't move/);
     assert.match((await w.move({ name: "nope" })).body.error, /No app named "nope"/);
     assert.match((await w.move({ name: "dup", withDomains: "yes", app: "x" })).body.error, /app is for kind "domain" only/);
     assert.match(JSON.parse((await runMoveTool(w.env, { grant: { user_id: "u1" } } as any, { kind: "file", name: "x", from: "acme", to: "beta" }) as any).content[0].text).error, /kind: "domain", "app", "repo"/);
@@ -573,6 +574,314 @@ await test("an app with two hostnames (an app has several, like a Worker's custo
       { hostname: "api.notes.example.org", company_id: "c2", app_name: "notes", cf_id: "cf_2", is_primary: null },
       { hostname: "notes.example.org", company_id: "c2", app_name: "notes", cf_id: "cf_1", is_primary: 1 }
     ]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+// ---------- The website moves like any app; another name there (as) ----------
+
+/** A static website in a company: two versions, a sign-up, a visit, a subscriber */
+async function staticSite(w: ReturnType<typeof world>, id: string, text: string, name = "site") {
+  const c = w.companies[id];
+  for (const v of ["old", "new"]) {
+    c.write(`apps/${name}/index.html`, `<h1>${text} ${v}</h1><form method="post" action="/signup"></form>`);
+    const d = await c.apps.deploy({ name, goLive: true }, id);
+    assert.equal(d.error, undefined, String(d.error));
+  }
+  for (const s of STATIC_SIGNUP_SQL) c.sql.exec(s);
+  c.sql.exec("INSERT INTO static_signup (app, env, email, created_at) VALUES (?, 'production', ?, ?)", name, `${text}@example.com`, new Date().toISOString());
+  ensureAnalytics(c.sql);
+  applyHits(c.sql, [{ app: name, env: "production", path: "/", status: 200, agent: "human", view: true, at: Date.now() }]);
+  c.sql.exec("INSERT INTO list_subscriber (env, address, email, status, app, asked_at) VALUES ('production', ?, ?, 'confirmed', ?, 1)", `${text}@example.com`, `${text}@example.com`, name);
+}
+/** What a visitor of an app's own address gets */
+async function visit(w: ReturnType<typeof world>, id: string, app = "site") {
+  const r = await w.companies[id].apps.serveForCompany({ app, env: "production", via: "subdomain" }, new Request(`https://${id}.openpolsia.app/`));
+  return { status: r.status, text: await r.text() };
+}
+const domain = (w: ReturnType<typeof world>, hostname: string, company: string, app: string, main = 1) => {
+  const now = new Date().toISOString();
+  w.db
+    .prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at, is_primary) VALUES (?, ?, ?, 'production', 'active', 't', ?, ?, ?, ?)`)
+    .run(hostname, company, app, `cf_${hostname}`, now, now, main || null);
+};
+const n = (c: any, sql: string, ...a: any[]) => Number(([...c.sql.exec(sql, ...a)][0] as any).n);
+
+await test("a static website moves to a company without one: versions, documents, sign-ups, visits; the old short address says Not live yet; the old company's other app is untouched", async () => {
+  const w = world();
+  try {
+    const { c1, c2 } = w.companies;
+    await staticSite(w, "c1", "acme");
+    const before = await notesApp(w);
+    assert.match((await visit(w, "c2")).text, /Not live yet/);
+    const dry = await w.move({ name: "site", dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.match(dry.body.stays.join("\n"), /1 newsletter subscriber who joined on it: the list is acme's/);
+    assert.match(dry.body.after.join("\n"), /acme's short address says "Not live yet"/);
+    assert.match((await visit(w, "c1")).text, /acme new/, "a dry run changes nothing");
+    const out = await w.move({ name: "site" });
+    assert.equal(out.error, false, out.text);
+    assert.match((await visit(w, "c2")).text, /acme new/);
+    const gone = await visit(w, "c1");
+    assert.equal(gone.status, 404);
+    assert.match(gone.text, /Not live yet/);
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM static_signup WHERE app = 'site'"), 1);
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM document WHERE title = 'apps/site/index.html'"), 1);
+    assert.equal(analyticsSummary(c2.sql, "site", "production", 7).totals.views, 1);
+    assert.equal(c2.apps.rollback("site", "beta").error, undefined);
+    assert.match((await visit(w, "c2")).text, /acme old/, "its rollback history came along");
+    assert.equal(n(c1, "SELECT COUNT(*) AS n FROM document WHERE title LIKE 'apps/site/%'"), 0);
+    assert.deepEqual((await w.req("c1", "notes", "/list")).json, before, "the other app as it was");
+    assert.equal(n(c1, "SELECT COUNT(*) AS n FROM list_subscriber"), 1, "the list stays the company's");
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a website with code, data and domains to a company that has one: refused with how to give another name; with as, all of it under that name, and the website there as it was", async () => {
+  const w = world();
+  try {
+    const { c1, c2 } = w.companies;
+    const before = await notesApp(w, "site");
+    const withFiles = (c: any, app: string) => n(c, "SELECT COUNT(*) AS n FROM app_version v WHERE app = ? AND EXISTS (SELECT 1 FROM app_file f WHERE f.version_id = v.id)", app);
+    const versionsWithFiles = withFiles(c1, "site");
+    assert.ok(!("error" in (await saveSecret(c1.sql, "test-auth-secret", "c1", { name: "API_KEY", value: SECRET_VALUE }, "app:site"))));
+    await staticSite(w, "c2", "beta");
+    domain(w, "example.org", "c1", "site");
+    domain(w, "api.example.org", "c1", "site", 0);
+    domain(w, "beta.example", "c2", "site");
+    const no = await w.move({ name: "site", withDomains: true });
+    assert.match(no.body.error, /already has an app named "site".* Or give it another name there: the same call with as, e\.g\. as: "acme-site"\.$/);
+    assert.match((await w.move({ name: "site", as: "Not OK!" })).body.error, /^as: 2-20 lowercase/);
+    assert.match((await w.move({ kind: "repo", name: "x", as: "y" })).body.error, /as is for kind "app" only/);
+    const dry = await w.move({ name: "site", as: "brand", withDomains: true, dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.match(dry.body.moves.join("\n"), /^site, as brand \(live\)[^]*in apps\/site\/ \(to apps\/brand\/\)/);
+    const versions = n(c1, "SELECT COUNT(*) AS n FROM app_version WHERE app = 'site'");
+    const out = await w.move({ name: "site", as: "brand", withDomains: true });
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual([out.body.app, out.body.was], ["brand", "site"]);
+    assert.deepEqual((await w.req("c2", "brand", "/list")).json, before, "its data, files and secret");
+    assert.deepEqual((await w.req("c2", "brand", "/getalarm")).json, { at: ALARM_AT });
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app_version WHERE app = 'brand'"), versions);
+    assert.ok(versionsWithFiles > 0);
+    assert.equal(withFiles(c2, "brand"), versionsWithFiles, "each with its files");
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app_version v WHERE app = 'brand' AND env = 'production' AND source_version NOT IN (SELECT id FROM app_version WHERE app = 'brand')"), 0);
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app_secret WHERE app = 'brand' AND name = 'API_KEY'"), 1, "its own secret is brand's own");
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app_cron WHERE app = 'brand'"), 1);
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM static_signup WHERE app = 'brand'"), 1);
+    assert.equal(analyticsSummary(c2.sql, "brand", "production", 7).totals.views, 1);
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM document WHERE title = 'apps/brand/index.js'"), 1);
+    assert.ok(w.r2.objects.has("c2/apps/brand/production/f/a.txt"));
+    assert.ok(![...w.r2.objects.keys()].some((k) => k.startsWith("c2/apps/site/")));
+    assert.deepEqual(w.q(`SELECT hostname, company_id, app_name, is_primary FROM custom_domain ORDER BY hostname`), [
+      { hostname: "api.example.org", company_id: "c2", app_name: "brand", is_primary: null },
+      { hostname: "beta.example", company_id: "c2", app_name: "site", is_primary: 1 },
+      { hostname: "example.org", company_id: "c2", app_name: "brand", is_primary: 1 }
+    ]);
+    assert.match((await visit(w, "c2")).text, /beta new/, "the website there as it was");
+    assert.match((await visit(w, "c1")).text, /Not live yet/);
+    // A deploy there goes on from its documents, in its new folder
+    const d = await c2.apps.deploy({ name: "brand" }, "beta");
+    assert.equal(d.error, undefined, String(d.error));
+    // Back again: its name waits in the trash there; another name works, next to the old copy
+    assert.match((await w.move({ name: "brand", as: "site", from: "beta", to: "acme", withDomains: true })).body.error, /in the target company's trash: the name is free again on/);
+    const back = await w.move({ name: "brand", as: "home", from: "beta", to: "acme", withDomains: true });
+    assert.equal(back.error, false, back.text);
+    assert.deepEqual((await w.req("c1", "home", "/list")).json, before);
+    assert.deepEqual(w.q(`SELECT company_id, app_name FROM custom_domain WHERE hostname = 'example.org'`), [{ company_id: "c1", app_name: "home" }]);
+    assert.equal(n(c1, "SELECT COUNT(*) AS n FROM app_version WHERE app = 'site'"), versions, "the old copy in the trash keeps its own");
+    const old = [...c1.sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = 'site'")][0] as any;
+    const r = (await new CompanyTrash(c1.sql, { app: c1.apps.trashHandler(() => "acme") }).restore(old.id)) as any;
+    assert.match(r.note, /the app runs in beta as brand/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("as: \"site\" makes an app the other company's website", async () => {
+  const w = world();
+  try {
+    await staticSite(w, "c1", "promo", "promo");
+    const out = await w.move({ name: "promo", as: "site" });
+    assert.equal(out.error, false, out.text);
+    assert.match(out.body.after.join("\n"), /It is beta's website/);
+    assert.match((await visit(w, "c2")).text, /promo new/);
+    assert.deepEqual(w.q(`SELECT detail FROM company_audit WHERE company_id = 'c1'`), [{ detail: "app promo: acme -> beta as site" }]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("inside one company, as renames: data, files, domains, secrets, its repo's folder and the list's app follow; the old name is in the trash", async () => {
+  const w = world();
+  try {
+    const { c1 } = w.companies;
+    const before = await notesApp(w);
+    await staticSite(w, "c1", "acme");
+    c1.sql.exec("INSERT INTO list_subscriber (env, address, email, status, app, asked_at) VALUES ('production', 'r@example.com', 'r@example.com', 'pending', 'notes', 1)");
+    c1.sql.exec(REPO_TABLE_SQL);
+    c1.sql.exec("INSERT INTO repo (name, artifact_name, folder, created_at) VALUES ('notes', 'a1', 'apps/notes', 'x'), ('web', 'a2', 'apps/site', 'x')");
+    domain(w, "notes.example.org", "c1", "notes");
+    w.db.exec(`INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('r1', 'c1', 'notes', 'k', 'x'), ('r2', 'c2', 'notes', 'k', 'x')`);
+    w.db.exec(`INSERT INTO meet_meeting (id, company_id, app, env, tier, max_participants, created_at) VALUES ('m1', 'c1', 'notes', 'production', 'paid', 2, 'x')`);
+    assert.match((await w.move({ name: "notes", to: "acme" })).body.error, /same company: give as/);
+    assert.match((await w.move({ name: "notes", to: "acme", as: "notes" })).body.error, /same company: give as/);
+    assert.match((await w.move({ name: "notes", to: "acme", as: "site", withDomains: true })).body.error, /already has an app named "site"/);
+    const go = { name: "notes", to: "acme", as: "journal", withDomains: true };
+    const dry = await w.move({ ...go, dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(dry.body.stays, undefined, dry.text);
+    // Stopped halfway: as before
+    w.failing.set("outFinish", 1);
+    assert.match((await w.move(go)).body.error, /^Not moved: .*acme's notes is as it was \(writes work again\)/);
+    assert.deepEqual((await w.req("c1", "notes", "/list")).json, before, "still notes");
+    for (const [t, col] of [["app", "name"], ["app_version", "app"], ["an_day", "app"], ["static_signup", "app"], ["app_cron", "app"]]) assert.equal(n(c1, `SELECT COUNT(*) AS n FROM ${t} WHERE ${col} = 'journal'`), 0, t);
+    assert.equal(n(c1, "SELECT COUNT(*) AS n FROM document WHERE title LIKE 'apps/journal/%'"), 0);
+    assert.ok(![...w.r2.objects.keys()].some((k) => k.startsWith("c1/apps/journal/")));
+    assert.deepEqual(w.q(`SELECT company_id, app_name FROM custom_domain`), [{ company_id: "c1", app_name: "notes" }]);
+    // Also when the company sleeps while the move waits: the old name is held
+    for (const step of ["outFreeze", "outObject", "outFinish"]) w.asleep.add(step);
+    const out = await w.move(go);
+    assert.equal(out.error, false, out.text);
+    assert.equal(n(c1, "SELECT COUNT(*) AS n FROM app_move_out"), 0);
+    assert.deepEqual((await w.req("c1", "journal", "/list")).json, before, "now journal");
+    assert.deepEqual((await w.req("c1", "journal", "/add?t=c")).json, { ok: true });
+    assert.deepEqual(w.q(`SELECT company_id, app_name FROM custom_domain`), [{ company_id: "c1", app_name: "journal" }]);
+    assert.deepEqual([...c1.sql.exec("SELECT name, folder FROM repo ORDER BY name")].map((r: any) => ({ ...r })), [{ name: "notes", folder: "apps/journal" }, { name: "web", folder: "apps/site" }]);
+    assert.equal(n(c1, "SELECT COUNT(*) AS n FROM list_subscriber WHERE app = 'journal'"), 1);
+    assert.deepEqual(w.q("SELECT id, app FROM stripe_app_rule UNION SELECT id, app FROM meet_meeting ORDER BY id"), [{ id: "m1", app: "journal" }, { id: "r1", app: "journal" }, { id: "r2", app: "notes" }]);
+    assert.ok(!c1.apps.list("acme").some((a: any) => a.name === "notes"));
+    assert.equal(n(c1, "SELECT COUNT(*) AS n FROM trash WHERE kind = 'app' AND name = 'notes'"), 1);
+    assert.match((await visit(w, "c1")).text, /acme new/, "the website as it was");
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a move under another name that was cut off: after the copy turned on, its crons wait while the old app (by its old name) is there; one left halfway is cleared by the next", async () => {
+  const w = world();
+  try {
+    const { c1, c2 } = w.companies;
+    await notesApp(w, "site");
+    // (the apps' own way to the companies, as the worker has it)
+    for (const c of [c1, c2]) {
+      const own = c.workerEnv.COMPANY_DO;
+      c.workerEnv.COMPANY_DO = { idFromName: own.idFromName, get: (id: string) => Object.assign(own.get(id), w.env.COMPANY_DO.get(id)) };
+    }
+    // The worker stops after the copy is on: nothing aborts, nothing finishes
+    w.stubs.set("outFinish", () => { throw new Error("cut off"); });
+    w.stubs.set("inAbort", () => ({ ok: true }));
+    assert.ok((await w.move({ name: "site", as: "brand" })).error);
+    w.stubs.clear();
+    const old = () => c2.sql.exec("UPDATE app_move_in SET at = 1 WHERE app = 'brand'");
+    old();
+    assert.ok((await c2.apps.moveIn.waits("brand")) > 0, "the old one still runs");
+    assert.ok(w.steps.includes("c1:outHas"));
+    assert.equal((await c1.apps.deleteApp("site", "acme")).error, undefined);
+    old();
+    assert.equal(await c2.apps.moveIn.waits("brand"), 0, "gone there: they run");
+    // Left while copying: turned off, cleared after an hour by the next move
+    await notesApp(w, "again");
+    w.stubs.set("inAbort", () => ({ ok: true }));
+    w.stubs.set("inSecrets", () => { throw new Error("cut off"); });
+    assert.ok((await w.move({ name: "again", as: "half" })).error);
+    w.stubs.clear();
+    assert.match((await w.move({ name: "again", as: "half" })).body.error, /being moved into the target company already/);
+    c2.sql.exec("UPDATE app SET created_at = ? WHERE name = 'half'", new Date(Date.now() - 2 * 3600_000).toISOString());
+    const out = await w.move({ name: "again", as: "half" });
+    assert.equal(out.error, false, out.text);
+    assert.equal((await w.req("c2", "half", "/list")).json.notes.length, 2);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("refused beforehand, also as a dry run: the company's numbers or a catch-all go to the app", async () => {
+  const w = world();
+  try {
+    await staticSite(w, "c1", "acme");
+    const now = new Date().toISOString();
+    w.db.prepare(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('example.org', 'c1', 'site', 'registrar', 'z', 'live', ?, ?)`).run(now, now);
+    for (const a of [{}, { as: "brand" }, { to: "acme", as: "brand" }]) assert.match((await w.move({ name: "site", dryRun: true, ...a })).body.error, /Every subdomain of example\.org goes to site in acme.*removeDomain "\*\.example\.org"/);
+    w.db.exec("DELETE FROM domain_catchall");
+    w.db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN1', 'c1', '+14155550123', 'US', 'local', 'site', 1, ?, ?, ?)`).run(now, now, now);
+    assert.match((await w.move({ name: "site" })).body.error, /site answers \+14155550123 in acme: move the phone/);
+    assert.match((await w.move({ name: "site", as: "brand" })).body.error, /in acme: point it at another app first/);
+    assert.match((await visit(w, "c1")).text, /acme new/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a name taken in the target during the move: refused, and what has it there keeps its files; stored files without an app refuse it beforehand", async () => {
+  const w = world();
+  try {
+    const { c2 } = w.companies;
+    const before = await notesApp(w);
+    const theirs = "c2/apps/site/production/photo.jpg";
+    const put = async () => {
+      await w.r2.put(theirs, "theirs");
+      w.db.prepare("INSERT OR REPLACE INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, 'c2', 6, 'v', ?)").run(theirs, new Date().toISOString());
+    };
+    // Between the check and the copy, beta deploys its own website
+    w.stubs.set("outHold", async (_id, a) => {
+      w.stubs.delete("outHold");
+      await staticSite(w, "c2", "beta");
+      await put();
+      return w.companies.c1.apps.moveOut.hold(a.name, a.incarnation, a.fingerprint);
+    });
+    const out = await w.move({ name: "notes", as: "site" });
+    assert.match(out.body.error, /^Not moved: The target company has an app named "site" now\./);
+    assert.ok(w.r2.objects.has(theirs), "its files stay");
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app WHERE name = 'site' AND disabled_at IS NULL"), 1);
+    assert.match((await visit(w, "c2")).text, /beta new/);
+    assert.deepEqual((await w.req("c1", "notes", "/list")).json, before);
+    // The same when only the abort is asked (its answer was lost): not its copy, so nothing goes
+    await w.env.COMPANY_DO.get("c2").moveStep("c2", "inAbort", { name: "site", incarnation: "2020-01-01T00:00:00.000Z", files: true });
+    assert.ok(w.r2.objects.has(theirs));
+    // Files stored under a name no app has
+    const name = "c2/apps/album/production/photo.jpg";
+    await w.r2.put(name, "theirs");
+    w.db.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, 'c2', 6, 'v', 'x')").run(name);
+    for (const dryRun of [true, false]) assert.match((await w.move({ name: "notes", as: "album", dryRun })).body.error, /already stores 1 file for an app named "album"\. .*give it another name there/);
+    assert.ok(w.r2.objects.has(name));
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("during a deploy: an old worker's calls (no new name) move the app under its own; an old company's rows stop a move under another", async () => {
+  const w = world();
+  try {
+    const { c1, c2 } = w.companies;
+    await notesApp(w);
+    const plan = c1.apps.moveOut.plan("notes") as any;
+    const step = (id: string, s: string, a: any) => w.env.COMPANY_DO.get(id).moveStep(id, s, a);
+    const page = JSON.parse(await step("c1", "outRows", { name: "notes", incarnation: plan.incarnation, cursor: null }));
+    assert.deepEqual([page.app.name, page.app.folder], ["notes", "apps/notes"]);
+    assert.ok(page.rows.find((g: any) => g.table === "document").rows.every((r: any) => r.title.startsWith("apps/notes/")));
+    assert.ok(page.rows.find((g: any) => g.table === "app_version").rows.every((r: any) => r.app === "notes"));
+    w.stubs.set("outRows", () => JSON.stringify(page));
+    assert.match((await w.move({ name: "notes", as: "brand" })).body.error, /^Not moved: the platform is being updated/);
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app"), 0);
+    w.stubs.clear();
+    assert.equal((await w.move({ name: "notes", as: "brand" })).error, false);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a free website that gets another name: the dry run says which limits it has then", async () => {
+  const w = world();
+  try {
+    await staticSite(w, "c1", "acme");
+    const says = /at most 2 MB at its next deploy \(the website: 8 MB\), and 2,000 visits a day/;
+    assert.doesNotMatch((await w.move({ name: "site", as: "brand", dryRun: true })).text, says, "a paid company");
+    (w.companies.c2.apps as any).tier = async () => "free";
+    assert.match((await w.move({ name: "site", as: "brand", dryRun: true })).text, says);
+    assert.doesNotMatch((await w.move({ name: "site", dryRun: true })).text, says);
   } finally {
     w.cleanup();
   }

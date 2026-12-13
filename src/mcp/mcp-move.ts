@@ -7,7 +7,8 @@
 // (domain-manage.ts planDomainMove, applyDomainMove).
 //
 // Rules for every kind: the founder owns both companies; a name that exists
-// in the target is refused (never renamed); nothing is lost: copied into
+// in the target is refused (an app gets another one only with `as`, which
+// also renames it inside one company); nothing is lost: copied into
 // the target, checked there, only then taken out of the source (into its
 // trash for 7 days, so restoreFromTrash there undoes the source side); a
 // failure before the switch deletes the target's copy again and leaves the
@@ -25,7 +26,9 @@ import { lockCompany, type CompanyLock } from "../platform/company-lock";
 import { recordAudit, emailOf } from "../platform/audit";
 import { repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
-import { MOVE_LIMITS, type MoveOutPlan } from "../capabilities/hosting/app-move";
+import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
+import { MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
+import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../platform/slugs";
 import { TRASH_DAYS } from "../platform/trash";
 import { chargeBeforeMove, finishPhoneMove, planPhoneMove, switchPhone } from "../capabilities/phone/phone-move";
 import type { PhoneAppSettings } from "../capabilities/phone/phone-settings";
@@ -37,9 +40,9 @@ export const MOVE_TOOL: McpToolDef = {
   name: "move",
   description:
     "Move one thing to another company the founder owns: a domain (or one app address on it), an app, a repo, or the phone. One at a time: an app, its repo and its domains each move on their own (the answer says what stays behind and the exact next call). " +
-    'Nothing is lost: it is copied into the target and checked there, then the source\'s copy goes to the source\'s trash (7 days). A name the target already has is refused, never renamed. dryRun: true lists what would move and what would stay; without it, it moves on the founder\'s word. ' +
+    'Nothing is lost: it is copied into the target and checked there, then the source\'s copy goes to the source\'s trash (7 days). A name the target already has is refused (an app: as gives it another one). dryRun: true lists what would move and what would stay; without it, it moves on the founder\'s word. ' +
     'kind "domain" (name: example.com or app.example.com): the address keeps its certificate and DNS and serves the target\'s app from the next request (no downtime), so that app must serve there already (app: which one, default the same name); it joins the addresses that app has (its main address stays main); a domain bought here moves with every address on it, not while the company\'s email or "*" runs on it (the answer says what to do instead). The same company as from and to, with app: one address to another app of the company. ' +
-    'kind "app" (name: the app): its versions (live, preview, rollback history), files, documents of its folder, data (Durable Objects, KV, D1, R2), secrets (copied, never shown), crons, sign-ups and analytics; its data is read-only for the seconds of the copy. An app with own domains needs withDomains: true (all of them move at the switch, its main address stays main). Its users sign in again there; payments and email then run on the target company\'s setup. ' +
+    'kind "app" (name: the app; the website is "site", and moves like any other): its versions (live, preview, rollback history), files, documents of its folder, data (Durable Objects, KV, D1, R2), secrets (copied, never shown), crons, sign-ups and analytics; its data is read-only for the seconds of the copy. An app with own domains needs withDomains: true (all of them move at the switch, its main address stays main). Its users sign in again there; payments and email then run on the target company\'s setup. as: its name there, e.g. when the target has a "site" already, or as: "site" to make it the target\'s website; with the same company as from and to, it only gets that name. ' +
     'kind "repo" (name: the repo): with its whole history, every branch and tag, and its public flag; its page and clone address change to the target\'s. ' +
     'kind "phone" (name: one of the company\'s numbers, or "phone"): all its numbers with what is paid, the spend cap, recordings and paperwork, and the app that answers them with its data and its own domains. Calls keep working, nothing is charged twice. Not to a company that has phone already (two accounts don\'t merge).',
   inputSchema: {
@@ -50,6 +53,7 @@ export const MOVE_TOOL: McpToolDef = {
       from: { type: "string", description: "The company it is in (slug or id)" },
       to: { type: "string", description: "The company it goes to (slug or id; the founder owns both)" },
       app: { type: "string", description: "domain only: the app in the target that the address(es) serve (default: the app of the same name)" },
+      as: { type: "string", description: 'app only: its name there, when that should be another one ("site": the website)' },
       withDomains: { type: "boolean", description: "app only: its own domains move with it, at the switch" },
       dryRun: { type: "boolean", description: "Only say what would move and what would stay" }
     },
@@ -77,6 +81,8 @@ interface Ctx {
   from: McpCompany;
   to: McpCompany;
   name: string;
+  /** An app's new name */
+  as?: string;
   dryRun: boolean;
   /** The delete it runs for (company-lock.ts) */
   holder?: string;
@@ -89,7 +95,7 @@ async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
   if (c.dryRun) return;
   const db = c.env.DB;
   const label = await emailOf(db, c.state.grant.user_id);
-  const detail = `${kind} ${c.name}: ${c.from.slug} -> ${c.to.slug}${ok ? "" : " (failed)"}`;
+  const detail = `${kind} ${c.name}: ${c.from.slug} -> ${c.to.slug}${c.as ? ` as ${c.as}` : ""}${ok ? "" : " (failed)"}`;
   await Promise.all(
     (c.from.id === c.to.id ? [c.from] : [c.from, c.to]).map(async (co) => {
       await recordAudit(db, { companyId: co.id, kind: "mcp", actorId: c.state.grant.user_id, label, via: c.state.grant.client_name, action: "move", detail, ok });
@@ -114,13 +120,25 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   if (typeof a.from !== "string" || !a.from || typeof a.to !== "string" || !a.to) return fail("from and to: the two companies (slug or id; listCompanies)");
   if (a.app !== undefined && kind !== "domain") return fail('app is for kind "domain" only (the app the address goes to).');
   if (a.withDomains !== undefined && kind !== "app") return fail('withDomains is for kind "app" only.');
+  if (a.as !== undefined && (kind !== "app" || typeof a.as !== "string")) return fail('as is for kind "app" only (the app\'s new name).');
   const [from, to] = await Promise.all([findCompany(env.DB, userId, a.from), findCompany(env.DB, userId, a.to)]);
   if (!from) return notFound(a.from);
   if (!to) return notFound(a.to);
   for (const c of [from, to]) if (c.role !== "owner") return fail(`Only between companies the founder owns: they are ${c.role === "admin" ? "an admin" : "a member"} of ${c.name}.`);
-  // Within one company: only an address to another app
-  if (from.id === to.id && !(kind === "domain" && typeof a.app === "string" && a.app)) return fail(kind === "domain" ? "from and to are the same company: give app (the app of the company the address should serve) to move it there." : "from and to are the same company.");
-  const c: Ctx = { env, state, from, to, name: a.name.trim(), dryRun: a.dryRun === true, holder: o.lock?.holder };
+  const as = kind === "app" && a.as ? String(a.as).trim().toLowerCase() : "";
+  if (as && as !== a.name.trim().toLowerCase() && (!validAppName(as) || as.length > MAX_NEW_APP_NAME_LENGTH || previewLabelLength(as, to.slug) > HOST_LABEL_MAX)) {
+    return fail(`as: 2-${MAX_NEW_APP_NAME_LENGTH} lowercase letters, digits and single hyphens, e.g. "brand-site".`);
+  }
+  const renamed = !!as && as !== a.name.trim().toLowerCase();
+  // Within one company: only an address to another app, or an app's new name
+  if (from.id === to.id && !renamed && !(kind === "domain" && typeof a.app === "string" && a.app)) {
+    return fail(
+      kind === "domain"
+        ? "from and to are the same company: give app (the app of the company the address should serve) to move it there."
+        : `from and to are the same company${kind === "app" ? ": give as, the app's new name, to rename it" : ""}.`
+    );
+  }
+  const c: Ctx = { env, state, from, to, name: a.name.trim(), ...(renamed ? { as } : {}), dryRun: a.dryRun === true, holder: o.lock?.holder };
   const locks: CompanyLock[] = [];
   let out: { ok: boolean; answer: McpCallAnswer; what: string };
   try {
@@ -324,9 +342,16 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   const src = stepsOf(c.env, c.from.id);
   const dst = stepsOf(c.env, c.to.id);
   const name = c.name.toLowerCase();
-  const what = `app ${name}`;
+  // Its name there, and the same company: only a new name
+  const there = c.as ?? name;
+  const same = c.from.id === c.to.id;
+  const what = `app ${name}${c.as ? ` (as ${c.as})` : ""}`;
   const plan: MoveOutPlan | { error: string } = await src("outPlan", { name });
   if (isErr(plan)) return { ok: false, answer: fail(plan.error), what };
+  const folder = c.as ? `apps/${c.as}` : plan.folder;
+  const as: MoveAs = { name: there, folder, tag: Date.now().toString(36) };
+  const tied = await tiedTo(c, name);
+  if (tied) return { ok: false, answer: fail(tied), what };
   if (plan.objectBytes > MOVE_LIMITS.objectBytes) {
     return { ok: false, answer: fail(`${name}'s data is ${Math.ceil(plan.objectBytes / 1048576)} MB; a move takes at most ${MOVE_LIMITS.objectBytes / 1048576} MB. Write to support to move it.`), what };
   }
@@ -348,14 +373,17 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         )
       };
     }
-    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0].hostname, ofApp: name, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0].hostname, ofApp: name, app: c.as, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
     if ("error" in p) return { ok: false, answer: fail(p.error), what };
     domains = p;
   }
-  const sec = await src("outSecrets", { names: plan.secrets, to: c.to.id, name });
+  const sec = await src("outSecrets", { names: plan.secrets, to: c.to.id, name, as });
   if (isErr(sec)) return { ok: false, answer: fail(sec.error), what };
-  const check = await dst("inCheck", { plan, sealed: sec.sealed });
-  if (isErr(check)) return { ok: false, answer: fail((check as { taken?: true }).taken && c.numbers ? `${check.error} ${c.numbers} in ${c.from.name}.` : check.error), what };
+  const check = await dst("inCheck", { plan: { ...plan, name: there, folder }, sealed: sec.sealed, renamed: same });
+  if (isErr(check)) {
+    const more = !(check as { taken?: true }).taken ? "" : c.numbers ? ` ${c.numbers} in ${c.from.name}.` : ` Or give it another name there: the same call with as, e.g. as: "${freeName(c.from.slug, name)}".`;
+    return { ok: false, answer: fail(check.error + more), what };
+  }
 
   // What moves and what stays, in words
   const regs = domains?.hostnames.length
@@ -364,8 +392,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       ).results || []).filter((r) => domains!.hostnames.some((h) => h.hostname === r.domain || h.hostname.endsWith("." + r.domain)))
     : [];
   const moves = [
-    `${name} (${plan.live ? "live" : plan.preview ? "preview only" : "not deployed"}${plan.off ? ", turned off" : ""}) with ${plan.versions} version${plan.versions === 1 ? "" : "s"} (rollback history)`,
-    ...(plan.documents ? [`${plan.documents} document${plan.documents === 1 ? "" : "s"} in ${plan.folder}/${plan.folderShared ? ` (copied: another app in ${c.from.slug} uses that folder, so they stay there too)` : ""}`] : []),
+    `${name}${c.as ? `, as ${c.as}` : ""} (${plan.live ? "live" : plan.preview ? "preview only" : "not deployed"}${plan.off ? ", turned off" : ""}) with ${plan.versions} version${plan.versions === 1 ? "" : "s"} (rollback history)`,
+    ...(plan.documents ? [`${plan.documents} document${plan.documents === 1 ? "" : "s"} in ${plan.folder}/${c.as ? ` (to ${folder}/)` : ""}${plan.folderShared ? ` (copied: another app in ${c.from.slug} uses that folder, so they stay there too)` : ""}`] : []),
     ...(plan.objects.length ? [`its data: ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"} (about ${(plan.objectBytes / 1048576).toFixed(1)} MB; KV namespaces and D1 databases included)`] : []),
     ...(files?.files ? [`${files.files} file${files.files === 1 ? "" : "s"} (${(files.bytes / 1048576).toFixed(1)} MB; R2 buckets included)`] : []),
     ...(plan.secrets.length ? [`secrets ${plan.secrets.join(", ")} (copied; values never shown${check.secretsSame.length ? `; ${check.secretsSame.join(", ")} already there with the same value` : ""})`] : []),
@@ -378,19 +406,27 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     ...(sec.missing.length ? [`secrets ${sec.missing.join(", ")}: listed by the app but not set in ${c.from.slug} (set them in ${c.to.slug} with uploadSecretLink)`] : []),
     ...(sec.account?.length ? [`secrets ${sec.account.join(", ")}: the owner's account secrets, not copied (they reach ${c.to.slug}'s apps only as account secrets do there: listSecrets)`] : []),
     ...plan.orphans.map((o) => `the data of ${o.cls} "${o.name}" (${o.env}): its class isn't in the app's version anymore, so it can't be read to copy (it stays with the old copy in ${c.from.slug}'s trash)`),
-    ...regs.map((r) => `the registration of ${r.domain} (renewals) stays in ${c.from.slug}: move {kind: "domain", name: "${r.domain}", from: "${c.from.slug}", to: "${c.to.slug}"} to move it too`),
-    ...(plan.repos || []).map((r) => `repo ${r} (mirrors ${plan.folder}/) stays in ${c.from.slug}: move {kind: "repo", name: "${r}", from: "${c.from.slug}", to: "${c.to.slug}"} next`)
+    ...(plan.subscribers && !same ? [`${plan.subscribers} newsletter subscriber${plan.subscribers === 1 ? "" : "s"} who joined on it: the list is ${c.from.slug}'s, the company they said yes to`] : []),
+    ...(same ? [] : regs).map((r) => `the registration of ${r.domain} (renewals) stays in ${c.from.slug}: move {kind: "domain", name: "${r.domain}", from: "${c.from.slug}", to: "${c.to.slug}"} to move it too`),
+    ...(same ? [] : plan.repos).map((r) =>
+      c.as
+        ? `repo ${r} stays in ${c.from.slug}: it mirrors ${plan.folder}/, and the app's folder is ${folder}/ there (createRepo makes one for it)`
+        : `repo ${r} (mirrors ${plan.folder}/) stays in ${c.from.slug}: move {kind: "repo", name: "${r}", from: "${c.from.slug}", to: "${c.to.slug}"} next`
+    )
   ];
   const after = [
-    ...(plan.auth ? ["Its users sign in again (sign-in is per company)."] : []),
-    ...(plan.payments ? [`Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); stripeRule settings are set again there.`] : []),
-    ...(plan.email ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
+    ...(name === MAIN_APP ? [`${c.from.slug}'s short address says "Not live yet": it has no website then.`] : there === MAIN_APP ? [`It is ${c.to.slug}'s website: its short address serves it.`] : []),
+    ...(same && name !== MAIN_APP ? ["Its preview and live addresses have the new name: the old ones stop."] : []),
+    ...(name === MAIN_APP && c.as && check.free ? [`On the free plan it is an app like the others then: at most ${MAX_APP_BYTES / 1048576} MB at its next deploy (the website: ${MAX_FREE_SITE_BYTES / 1048576} MB), and ${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} visits a day.`] : []),
+    ...(plan.auth ? [`Its users sign in again (sign-in is per ${same ? "app" : "company"}).`] : []),
+    ...(plan.payments && !same ? [`Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); stripeRule settings are set again there.`] : []),
+    ...(plan.email && !same ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
   ];
   if (c.dryRun) {
     return {
       ok: true,
       what,
-      answer: answer({ dryRun: true, kind: "app", app: name, from: c.from.slug, to: c.to.slug, moves, ...(stays.length ? { stays } : {}), ...(after.length ? { after } : {}), next: "Call again without dryRun to move it." })
+      answer: answer({ dryRun: true, kind: "app", app: there, from: c.from.slug, to: c.to.slug, moves, ...(stays.length ? { stays } : {}), ...(after.length ? { after } : {}), next: "Call again without dryRun to move it." })
     };
   }
 
@@ -403,7 +439,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   let signupsAfter = 0;
   const alarms: { env: string; cls: string; name: string; at: number }[] = [];
   const abort = async (why: string) => {
-    if (began) await dst("inAbort", { name, incarnation, documents: added.documents, secrets: added.secrets, appSecrets: added.appSecrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
+    if (began) await dst("inAbort", { name: there, incarnation, documents: added.documents, secrets: added.secrets, appSecrets: added.appSecrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
     if (held) await src("outUnfreeze", { name }).catch(() => {});
     return { ok: false, what, answer: fail(`Not moved: ${why} ${c.from.slug}'s ${name} is as it was${frozenAt ? " (writes work again)" : ""}, and nothing of it is left in ${c.to.slug}.`) };
   };
@@ -413,7 +449,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     let cur: string | null = null;
     for (let i = 0; ; i++) {
       if (i >= 5000) throw new Error(`${name} has more files than a move copies (500,000). Write to support to move it.`);
-      const p = await dst("filesPage", { from: c.from.id, name, cursor: cur, onlyChanged });
+      const p = await dst("filesPage", { from: c.from.id, fromApp: name, name: there, cursor: cur, onlyChanged });
       if (isErr(p)) throw new Error(p.error);
       n += p.copied;
       cur = p.cursor;
@@ -429,22 +465,28 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     let cursor: unknown = null;
     for (let i = 0; ; i++) {
       if (i >= 20_000) throw new Error(`${name} has more rows than a move copies. Write to support to move it.`);
-      const text = await src("outRows", { name, incarnation: plan.incarnation, cursor });
+      const text = await src("outRows", { name, incarnation: plan.incarnation, cursor, as });
       if (isErr(text)) return abort(text.error);
       const page = JSON.parse(text as string) as { app?: Record<string, unknown>; rows: { table: string; rows: { id?: number }[] }[]; cursor: unknown };
       for (const g of page.rows) if (g.table === "static_signup") for (const r of g.rows) signupsAfter = Math.max(signupsAfter, Number(r.id) || 0);
       if (page.app) {
+        // The old company still runs the platform's version from before `as`
+        if (page.app.name !== there) return abort("the platform is being updated: try again in a few minutes.");
         began = true;
         const b = await dst("inBegin", { app: page.app, incarnation });
-        if (isErr(b)) return abort(b.error);
+        if (isErr(b)) {
+          // Nothing of this move is there: what has the name isn't ours to clear
+          began = false;
+          return abort(b.error);
+        }
       }
-      const r = await dst("inRows", { name, text });
+      const r = await dst("inRows", { name: there, text });
       if (isErr(r)) return abort(r.error);
       added.documents.push(...(r.documents || []));
       cursor = page.cursor;
       if (!cursor) break;
     }
-    const s = await dst("inSecrets", { sealed: sec.sealed, name });
+    const s = await dst("inSecrets", { sealed: sec.sealed, name: there });
     if (isErr(s)) return abort(s.error);
     added.secrets.push(...s.added);
     added.appSecrets.push(...(s.addedApp || []));
@@ -462,7 +504,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       if (isErr(counts)) return abort(counts.error);
       if (typeof counts.alarm === "number") alarms.push({ ...object, at: counts.alarm });
       const put = async (body: Record<string, unknown>) => {
-        const r = parse(await dst("inObject", { name, object, body }));
+        const r = parse(await dst("inObject", { name: there, object, body }));
         if (isErr(r)) throw new Error(r.error);
         return r;
       };
@@ -486,9 +528,9 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     }
     // What was written to its files meanwhile (writes through env.FILES don't freeze)
     await copyFiles(true);
-    const [have, want] = await Promise.all([dst("filesSize", { name }), src("filesSize", { name })]);
+    const [have, want] = await Promise.all([dst("filesSize", { name: there }), src("filesSize", { name })]);
     if (!isErr(have) && !isErr(want) && have.files < want.files) return abort(`its files didn't all copy (${have.files} of ${want.files}).`);
-    const en = await dst("inEnable", { name, off: plan.off, alarms, from: c.from.id, source: plan.incarnation });
+    const en = await dst("inEnable", { name: there, off: plan.off, alarms, from: c.from.id, fromApp: name, source: plan.incarnation });
     if (isErr(en)) return abort(en.error);
   } catch (e) {
     return abort(String((e as Error)?.message || e).slice(0, 300));
@@ -518,7 +560,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       const wait = MOVE_SWITCH.waitMs ?? EDGE_LIMITS.hostMs + EDGE_LIMITS.freshMs + 1_000;
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     }
-    fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter, fingerprint: plan.fingerprint });
+    fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug + (c.as ? ` as ${c.as}` : ""), toName: c.to.name, signupsAfter, fingerprint: plan.fingerprint, as, renamed: same });
   } catch (e) {
     fin = { error: String((e as Error)?.message || e).slice(0, 200) };
   }
@@ -530,12 +572,12 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       if (back.ok && switched) back = await applyDomainMove(c.env, reverseDomainMove(domains!, c.holder), c.to, c.from).catch(lost);
       if (!back.ok) {
         console.error("move: not switched back", back.error);
-        await dst("inDone", { name }).catch(() => {});
+        await dst("inDone", { name: there }).catch(() => {});
         return {
           ok: false,
           what,
           answer: fail(
-            `Half moved: ${name} runs in ${c.to.slug} and its ${also ? "numbers" : "domains"} point there, but ${why} (${fin.error}) and the ${also ? "numbers" : "domains"} couldn't be switched back. Turn the old one off: setAppEnabled {name: "${name}", enabled: false, company: "${c.from.slug}"}, then deleteApp it there once the new one is checked.`
+            `Half moved: ${there} runs in ${c.to.slug} and its ${also ? "numbers" : "domains"} point there, but ${why} (${fin.error}) and the ${also ? "numbers" : "domains"} couldn't be switched back. Turn the old one off: setAppEnabled {name: "${name}", enabled: false, company: "${c.from.slug}"}, then deleteApp it there once the new one is checked.`
           )
         };
       }
@@ -544,13 +586,21 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   }
   // The old copy is away: this one's crons and alarms run from here on (it
   // asks the old company itself when this doesn't arrive: MoveIn.waits)
-  await dst("inDone", { name }).catch((e: unknown) => console.error("move: crons not started yet", String(e).slice(0, 200)));
+  await dst("inDone", { name: there }).catch((e: unknown) => console.error("move: crons not started yet", String(e).slice(0, 200)));
+  // A new name in one company: what the platform keeps under it goes along
+  if (same) {
+    const named = ["stripe_app_rule", "stripe_app_refusal", "stripe_delivery", "meet_meeting"];
+    await c.env.DB.batch(named.map((t) => c.env.DB.prepare(`UPDATE OR IGNORE ${t} SET app = ? WHERE company_id = ? AND app = ?`).bind(there, c.to.id, name))).catch((e: unknown) => {
+      console.error("move: rules not renamed", String(e).slice(0, 200));
+      warnings.push("Its payment rules and video meetings stayed under its old name: set the rules again (stripeRule).");
+    });
+  }
   const freezeSeconds = frozenAt ? Math.round((Date.now() - frozenAt) / 100) / 10 : 0;
   // Sign-ups saved in the old company during the copy
   if (fin.lateRows) {
     const late = (JSON.parse(fin.lateRows).rows[0]?.rows || []).length;
     if (late) {
-      const r = await dst("inRows", { name, text: fin.lateRows, late: true }).catch((e: unknown) => ({ error: String(e) }));
+      const r = await dst("inRows", { name: there, text: fin.lateRows, late: true }).catch((e: unknown) => ({ error: String(e) }));
       if (isErr(r)) {
         console.error("move: late sign-ups not copied", r.error.slice(0, 200));
         warnings.push(`${late} sign-up${late === 1 ? "" : "s"} saved during the move stayed with the old copy (in ${c.from.slug}'s trash): restore it there to read them.`);
@@ -570,7 +620,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     answer: answer({
       moved: true,
       kind: "app",
-      app: name,
+      app: there,
+      ...(c.as ? { was: name } : {}),
       from: c.from.slug,
       to: c.to.slug,
       moves,
@@ -582,6 +633,25 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       note: `listApps in ${c.to.slug} shows its addresses${domains ? " (its own domains serve it from there already)" : " (its preview and live addresses are the target company's now)"}. Tell the founder in one line${stays.length ? ", with what stays" : ""}.`
     })
   };
+}
+
+/** A name to offer where its own is taken. */
+function freeName(slug: string, name: string): string {
+  const n = `${slug}-${name}`;
+  return n.length <= MAX_NEW_APP_NAME_LENGTH ? n : `${name}-2`;
+}
+
+/** Why the app can't leave its name: the company's numbers (unless this is
+ *  their move) or a catch-all go to it, and would go to nothing. */
+async function tiedTo(c: Ctx, name: string): Promise<string | null> {
+  const all = async (sql: string) => ((await c.env.DB.prepare(sql).bind(c.from.id, name).all<{ x: string }>()).results || []).map((r) => r.x);
+  const numbers = c.numbers ? [] : await all(`SELECT number AS x FROM phone_number WHERE company_id = ? AND app = ? AND released_at IS NULL ORDER BY number`);
+  if (numbers.length) {
+    return `${name} answers ${numbers.join(", ")} in ${c.from.slug}: ${c.as ? "" : 'move the phone (kind "phone"), which takes the app along, or '}point ${numbers.length === 1 ? "it" : "them"} at another app first (phoneNumber assign).`;
+  }
+  const zones = await all(`SELECT zone AS x FROM domain_catchall WHERE company_id = ? AND app_name = ? AND state != 'removing' ORDER BY zone`);
+  if (zones.length) return `Every subdomain of ${zones.join(", ")} goes to ${name} in ${c.from.slug} (the catch-all), and stays there: send it to another app (assignDomain "*.${zones[0]}") or stop it (removeDomain "*.${zones[0]}") first.`;
+  return null;
 }
 
 /** Where the target's counts differ from the source's (rows and bytes per
