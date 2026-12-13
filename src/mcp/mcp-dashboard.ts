@@ -186,12 +186,12 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
         dns: undefined,
         problem: undefined,
         status: s.live ? v.status : boughtSettling(s.hostname, bought.at, !!row.active_at),
-        // (www of a bare address that isn't used: nothing is being set up)
+        // (Not used: nothing is being set up)
         ...otherAddress(s, {
           hostname: s.bare.hostname,
           added: s.bare.added,
           live: s.bare.live,
-          note: s.bare.live ? undefined : v.wwwAddress && !s.bare.added ? s.bare.note || undefined : boughtSettling(s.bare.hostname || s.hostname, bought.at)
+          note: s.bare.live ? undefined : !s.bare.added ? s.bare.note || undefined : boughtSettling(s.bare.hostname || s.hostname, bought.at)
         })
       });
       continue;

@@ -37,6 +37,7 @@ import { MAIN_APP, type AppEnv } from "../hosting/apps";
 import { normalizeHostname, targetOf } from "./hostname";
 import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
+import { beforeMigration } from "./host-routes";
 
 export { MAX_HOSTNAME_LENGTH, isPlatformHost, isServable, normalizeHostname, targetOf } from "./hostname";
 
@@ -396,8 +397,10 @@ export async function wildcardOwner(db: D1Database, hostname: string): Promise<s
 
 /** A hostname was created at Cloudflare for this company. */
 export async function recordConnected(env: Env, hostname: string, companyId: string) {
+  // (Only while it is: released meanwhile, the history stays as it is)
   await env.DB.prepare(
-    `INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES (?, ?, ?)
+    `INSERT INTO domain_history (hostname, last_company_id, first_connected_at) SELECT ?1, ?2, ?3
+     WHERE EXISTS (SELECT 1 FROM custom_domain WHERE hostname = ?1 AND company_id = ?2) OR EXISTS (SELECT 1 FROM domain_alias WHERE hostname = ?1 AND company_id = ?2)
      ON CONFLICT(hostname) DO UPDATE SET last_company_id = excluded.last_company_id`
   )
     .bind(hostname, companyId, new Date().toISOString())
@@ -411,10 +414,28 @@ export async function recordReleased(env: Env, hostname: string) {
     .run();
 }
 
+/** A domain bought here belongs to the company it was bought for: its name
+ *  (or one under it) is another company's only with a proof, or when that
+ *  company was the last to have it (the history: proven then, or moved
+ *  there by its owner). */
+export async function boughtByOther(db: D1Database, hostname: string, companyId: string): Promise<boolean> {
+  const names = suffixesOf(hostname);
+  const r = await db
+    .prepare(
+      `SELECT 1 AS x FROM domain_registration WHERE domain IN (${names.map((_, i) => `?${i + 2}`).join(", ")}) AND state = 'registered' AND sandbox = 0 AND imported_at IS NULL AND company_id != ?1
+         AND NOT EXISTS (SELECT 1 FROM domain_history WHERE hostname = ?2 AND last_company_id = ?1) LIMIT 1`
+    )
+    .bind(companyId, ...names)
+    .first()
+    .catch(beforeMigration(null));
+  return !!r;
+}
+
 /** The TXT ownership record is needed only when the hostname, or "*" of
  *  one of its parent domains, was connected on OpenPolsia before by a
  *  different company (a CNAME to us may be left over from them: a "*"
- *  record makes every name under it reach us). New hostnames, or ones
+ *  record makes every name under it reach us), or when it is in a domain
+ *  bought here by a different company (boughtByOther). New hostnames, or ones
  *  coming back to the same company, only need the CNAME. A company that
  *  proved a parent domain with a TXT record or Connect with Cloudflare
  *  ("*", domain-wildcard.ts) needs nothing more for the names under it. */
@@ -434,7 +455,7 @@ export async function needsOwnershipProof(env: Env, hostname: string, companyId:
   )
     .bind(...names, companyId)
     .first();
-  return !!h;
+  return !!h || boughtByOther(env.DB, hostname, companyId);
 }
 
 // --- Lifecycle ---
@@ -678,7 +699,10 @@ export async function connectDomain(
     }
     throw e;
   }
-  const row = (await getDomainByHostname(env, hostname))!;
+  // Bought by another company between the check and the row: now it needs the proof
+  if (verifiedAt && (await needsOwnershipProof(env, hostname, companyId))) await env.DB.prepare(`UPDATE custom_domain SET verified_at = NULL WHERE hostname = ? AND company_id = ?`).bind(hostname, companyId).run();
+  const row = await getDomainByHostname(env, hostname);
+  if (row?.company_id !== companyId) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
   return { ok: true, row: await refreshDomain(env, row, true) };
 }
 

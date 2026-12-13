@@ -602,6 +602,20 @@ await test("a domain bought here, www asked for: www.x typed is the address and 
   clear();
   await setupDomain(env, "c1", "voice", "twin-co.com", { bare: true });
   assert.deepEqual(setUp(db), { rows: ["twin-co.com main"], aliases: [] });
+  // One part alone again: the other one stays, and stops only when unticked
+  const both = { rows: ["twin-co.com main"], aliases: ["www.twin-co.com -> twin-co.com"] };
+  await setupDomain(env, "c1", "voice", "twin-co.com", TICKS);
+  assert.deepEqual(setUp(db), both);
+  await setupDomain(env, "c1", "voice", "twin-co.com", { bare: true });
+  assert.deepEqual(setUp(db), both, "www isn't named: it stays");
+  await setupDomain(env, "c1", "voice", "twin-co.com", { bare: true, www: false });
+  assert.deepEqual(setUp(db), { rows: ["twin-co.com main"], aliases: [] }, "www unticked");
+  clear();
+  await setupDomain(env, "c1", "voice", "www.twin-co.com", TICKS);
+  await setupDomain(env, "c1", "voice", "www.twin-co.com", { www: true });
+  assert.deepEqual(setUp(db).aliases, ["twin-co.com -> www.twin-co.com"], "the bare domain isn't named: it stays");
+  await setupDomain(env, "c1", "voice", "www.twin-co.com", { www: true, bare: false });
+  assert.deepEqual(setUp(db).aliases, [], "the bare domain unticked");
   clear();
   await setupDomain(env, "c1", "voice", "twin-co.com", { www: true });
   assert.deepEqual(setUp(db), { rows: ["www.twin-co.com main"], aliases: [] });
@@ -617,6 +631,20 @@ await test("a domain bought here, www asked for: www.x typed is the address and 
   assert.deepEqual(setUp(db), { rows: ["twin-co.com", "www.twin-co.com main"], aliases: [] });
 });
 
+await test("only the address of a domain bought here moved to another company: www stopped there is offered again, and set up again", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  owned(db, "twin-co.com");
+  await setupDomain(env, "c1", "voice", "twin-co.com", TICKS);
+  // What the move tool does (domain-manage.ts): the rows and their history go, the registration stays
+  db.exec(`UPDATE custom_domain SET company_id = 'c3', app_name = 'site'; UPDATE domain_alias SET company_id = 'c3'; UPDATE domain_history SET last_company_id = 'c3'`);
+  await releaseAlias(env, (await getAlias(d1, "twin-co.com"))!, false);
+  const b = (await domainStatus(env, (await getRow(d1, "twin-co.com"))!))!.bare;
+  assert.deepEqual([b.possible, b.added, b.hostname], [true, false, "www.twin-co.com"]);
+  await setupDomain(env, "c3", "site", "twin-co.com", TICKS);
+  assert.deepEqual(setUp(db), { rows: ["twin-co.com main"], aliases: ["www.twin-co.com -> twin-co.com"] });
+});
+
 await test("every other domain keeps www: registered elsewhere, moved in, its DNS here only, a purchase that isn't done, bought by another company; a bare address from before isn't offered www", async () => {
   const { db, d1 } = freshDb();
   const env = envOf(d1);
@@ -629,7 +657,7 @@ await test("every other domain keeps www: registered elsewhere, moved in, its DN
     ["another company's", () => owned(db, "twin-co.com", { company: "c3" })]
   ];
   for (const [what, make] of cases) {
-    db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias; DELETE FROM domain_registration; DELETE FROM owned_zone`);
+    db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias; DELETE FROM domain_registration; DELETE FROM owned_zone; DELETE FROM domain_history`);
     make();
     await setupDomain(env, "c1", "voice", "twin-co.com", TICKS);
     assert.deepEqual(setUp(db), { rows: ["www.twin-co.com main"], aliases: ["twin-co.com -> www.twin-co.com"] }, what);

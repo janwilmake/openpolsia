@@ -65,7 +65,7 @@
 import { escapeHtml, type Env } from "../../platform/types";
 import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS, GATE_SQL } from "../../platform/pricing";
 import { COVERED_SQL, payersReady } from "../payments/payer-of";
-import { normalizeHostname } from "../domains/domains";
+import { boughtByOther, normalizeHostname } from "../domains/domains";
 import { findZone, mxHosts } from "../domains/domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
@@ -491,6 +491,13 @@ export async function createMailDomain(
   // hours, so nobody can hold many with domains they never verify
   const waiting = await env.DB.prepare(WAITING_SQL.replace("SELECT 1", "SELECT m.domain")).bind(companyId).first<{ domain: string }>();
   if (waiting) return pendingFirst(waiting.domain);
+  // Bought here by another company: theirs, unless this one proved it
+  const notYours = async () =>
+    !opts.proven && (await boughtByOther(env.DB, domain, companyId)) && !(await websiteOnDomain(env.DB, companyId, domain))
+      ? ({ ok: false, error: "Another company bought this domain here. If it is yours too, prove it: connect it to your website first, or use Connect with Cloudflare.", status: 409, takeover: true } as const)
+      : null;
+  const refused = await notYours();
+  if (refused) return refused;
   const taken = await env.DB.prepare(`SELECT * FROM mail_domain WHERE domain = ?`).bind(domain).first<MailDomainRow>();
   const theirs = taken && taken.company_id !== companyId ? taken : null;
   if (theirs) {
@@ -577,6 +584,13 @@ export async function createMailDomain(
   }
   const unclaim = () =>
     env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND domain = ? AND resend_domain_id IS NULL AND created_at = ?`).bind(companyId, domain, now).run();
+
+  // Bought by another company since the check above
+  const late = await notYours();
+  if (late) {
+    await unclaim();
+    return late;
+  }
 
   const created = await createAtResend(env, domain, receive);
   if (!created.ok) {

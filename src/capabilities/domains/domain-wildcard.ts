@@ -45,6 +45,7 @@ import { getDomain } from "tldts";
 import { isOpenPolsiaHost } from "../../platform/hosts";
 import {
   ELIGIBLE_SQL,
+  boughtByOther,
   cfConfigured,
   connectDomain,
   getDomainByHostname,
@@ -158,7 +159,7 @@ async function zoneNeedsProof(db: D1Database, zone: string, companyId: string): 
     )
     .bind(zone, "%." + zone, companyId, new Date(Date.now() - WILDCARD_GIVE_UP_MS).toISOString())
     .first();
-  return !!row;
+  return !!row || boughtByOther(db, zone, companyId);
 }
 
 /** Another company claims "*" on the zone (a claim that counts). */
@@ -220,6 +221,10 @@ export async function addWildcard(
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     throw e;
+  }
+  // Bought by another company meanwhile: no longer new
+  if (proof === "new" && (await boughtByOther(env.DB, zone, companyId))) {
+    await env.DB.prepare(`UPDATE domain_wildcard SET verified_at = NULL, proof = NULL WHERE zone = ? AND company_id = ? AND proof = 'new'`).bind(zone, companyId).run();
   }
   // Now there are two claims: a "new" proof of another company no longer counts
   await demoteNewClaims(env.DB, zone, companyId);

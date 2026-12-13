@@ -178,13 +178,15 @@ export async function getAlias(db: D1Database, primaryHostname: string): Promise
 
 /** A domain typed without www is its own address: bought here (the zone is
  *  ours, so the bare domain can always point to us; not one moved in or
- *  registered elsewhere), or set up that way already. Never when its www is
+ *  registered elsewhere; bought by another company, only where the address
+ *  has moved to this one), or set up that way already. Never when its www is
  *  an address of the company: a connected domain stays as it is. */
 export async function bareIsMain(db: D1Database, companyId: string, domain: string): Promise<boolean> {
   const r = await db
     .prepare(
       `SELECT 1 AS x WHERE NOT EXISTS (SELECT 1 FROM custom_domain WHERE hostname = 'www.' || ?1 AND company_id = ?2)
-         AND (EXISTS (SELECT 1 FROM domain_registration WHERE domain = ?1 AND company_id = ?2 AND state = 'registered' AND sandbox = 0 AND imported_at IS NULL)
+         AND (EXISTS (SELECT 1 FROM domain_registration WHERE domain = ?1 AND state = 'registered' AND sandbox = 0 AND imported_at IS NULL
+             AND (company_id = ?2 OR EXISTS (SELECT 1 FROM custom_domain WHERE hostname = ?1 AND company_id = ?2 AND verified_at IS NOT NULL)))
            OR EXISTS (SELECT 1 FROM domain_alias WHERE hostname = 'www.' || ?1 AND primary_hostname = ?1 AND company_id = ?2))`
     )
     .bind(domain, companyId)
@@ -227,11 +229,12 @@ export async function connectAppDomain(
   domainEnv: DomainEnv,
   input: unknown,
   /** other: the bare domain of a www address comes along, or www of the
-   *  bare one (default); exact: connect the hostname as typed (a bare
+   *  bare one (default); false: not, and one that's there stops; "keep":
+   *  neither added nor stopped; exact: connect the hostname as typed (a bare
    *  domain stays bare, not www); move: move
    *  without downtime (default: when the address serves a site elsewhere
    *  now); primary, replace: see connectDomain */
-  opts: { other?: boolean; exact?: boolean; move?: boolean; primary?: boolean; replace?: boolean } = {}
+  opts: { other?: boolean | "keep"; exact?: boolean; move?: boolean; primary?: boolean; replace?: boolean } = {}
 ): Promise<{ ok: true; row: DomainRow | null } | { ok: false; error: string; status: number }> {
   let c = await canonicalHostname(input, domainEnv);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
@@ -261,7 +264,7 @@ export async function connectAppDomain(
   const alias = row ? await getAlias(env.DB, row.hostname) : null;
   if (opts.other === false) {
     if (alias) await releaseAlias(env, alias, true);
-  } else if (row && !alias && (bareCanPoint(row) || (await wwwOffer(env.DB, row)))) {
+  } else if (opts.other !== "keep" && row && !alias && (bareCanPoint(row) || (await wwwOffer(env.DB, row)))) {
     const b = await addAlias(env, row);
     if (!b.ok) console.log(`${bareOf(row) ? "bare domain with www" : "www with the bare domain"} skipped`, b.status);
   }
@@ -276,7 +279,9 @@ export function bareCanPoint(row: { hostname: string; zone?: string | null; env?
   return !!bareOf(row) && (p.apex === "flatten" || p.apex === "alias");
 }
 
-/** What the founder ticked when setting up a domain (each on its own). */
+/** What the founder ticked when setting up a domain (each on its own).
+ *  www or bare alone: the other one stops only when it is false (unticked),
+ *  not when it isn't given. */
 export interface Ticks {
   /** example.com itself */
   bare?: boolean;
@@ -334,8 +339,8 @@ export async function setupDomain(
   } else if (ticks.www) {
     // Both, typed without www: connectAppDomain picks which one is the address
     const typed = ticks.bare ? n.hostname : "www." + zone;
-    note(await connectAppDomain(env, companyId, app, "production", typed, { other: !!ticks.bare, primary }));
-  } else if (ticks.bare) note(await connectAppDomain(env, companyId, app, "production", zone, { exact: true, other: false, primary }));
+    note(await connectAppDomain(env, companyId, app, "production", typed, { other: ticks.bare ?? "keep", primary }));
+  } else if (ticks.bare) note(await connectAppDomain(env, companyId, app, "production", zone, { exact: true, other: ticks.www ?? "keep", primary }));
   if (ticks.preview) note(await connectAppDomain(env, companyId, app, "preview", sub ? previewOf(sub, zone) : "preview." + zone));
   if (ticks.wildcard) note(await addWildcard(env, companyId, zone));
   if (ticks.email) {
@@ -1125,7 +1130,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       stage: s.stage,
       status: s.live ? "live" : s.stageLabel,
       summary: s.live ? liveLine : settling(s.hostname, !!r.active_at),
-      ...otherAddress(s, { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, ...(s.bare.live ? {} : { note: settling(s.bare.hostname || s.hostname, !!alias?.active_at) }) }),
+      ...otherAddress(s, { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, ...(s.bare.live ? {} : !s.bare.added ? { note: s.bare.note || undefined } : { note: settling(s.bare.hostname || s.hostname, !!alias?.active_at) }) }),
       ...(otherAddresses ? { otherAddresses } : {}),
       subdomains,
       note: "Bought here: we manage its DNS. Never ask the founder to change DNS records for it.",

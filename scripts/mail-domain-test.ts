@@ -880,6 +880,37 @@ await test("concurrent set-up by the same company: 'already being set up', not '
   assert.match(fails[0].error, /already being set up for this company/);
 });
 
+await test("a domain bought here by another company: email on it only with proof; the buyer needs none; one bought while it is set up is undone", async () => {
+  reset();
+  const db = setupDb();
+  db.exec(`CREATE TABLE IF NOT EXISTS domain_history (hostname TEXT PRIMARY KEY, last_company_id TEXT);
+    CREATE TABLE domain_registration (domain TEXT, company_id TEXT, state TEXT, sandbox INTEGER, imported_at TEXT);
+    INSERT INTO domain_registration VALUES ('acme.com', 'c2', 'registered', 0, NULL)`);
+  const { env } = envFor(db);
+  let r: any = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.deepEqual([r.ok, r.status, r.takeover], [false, 409, true]);
+  assert.match(r.error, /Another company bought this domain here/);
+  db.exec(`INSERT INTO custom_domain (hostname, company_id, zone, active_at) VALUES ('www.acme.com', 'c1', 'acme.com', '2026-11-01')`);
+  assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok, "its website runs on it");
+  db.exec(`DELETE FROM mail_domain; DELETE FROM custom_domain`);
+  assert.ok((await createMailDomain(env, "c2", { domain: "acme.com" })).ok, "the buyer");
+  // Registered right when the row is made: no row, nothing at Resend
+  db.exec(`DELETE FROM mail_domain; UPDATE domain_registration SET state = 'registering'`);
+  calls = [];
+  const base = env.DB;
+  env.DB = {
+    ...base,
+    prepare: (q: string) => {
+      if (/INSERT INTO mail_domain/.test(q)) db.exec(`UPDATE domain_registration SET state = 'registered'`);
+      return base.prepare(q);
+    }
+  };
+  r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.deepEqual([r.ok, r.status], [false, 409]);
+  assert.equal(await getMailDomain(base, "c1"), null);
+  assert.ok(!calls.some((c) => c.method === "POST" && c.url.endsWith("/domains")));
+});
+
 await test("squatting: another company's unverified claim is taken over only with proof (website live on it, or Cloudflare)", async () => {
   reset();
   const db = setupDb();

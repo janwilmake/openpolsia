@@ -80,6 +80,7 @@ import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
 import { addAlias, bareIsMain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
+import { heldByOther, heldNames, releaseClaims } from "./domain-claims";
 import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
@@ -1421,7 +1422,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
     const a = await setAutoRenew(env, false, done.domain, true);
     if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1 WHERE id = ?`).bind(done.id).run();
   }
-  const connected = sandbox ? null : await connectBought(env, done);
+  const connected = sandbox ? null : await connectNew(env, done, full.created_at);
   await emailFounder(
     env,
     done,
@@ -1433,15 +1434,36 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
       `It is registered in your name at Cloudflare, Inc. until ${day(done.expires_at) || "next year"}.`,
       "Cloudflare (the registrar) emails you to confirm your email address: click its link within 15 days, or the domain is suspended.",
       connected?.ok
-        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`} now (www goes there too): that takes minutes. Your AI can check it (checkDomain).`
+        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`}${connected.other ? " now, with and without www" : " now"}: that takes minutes. Your AI can check it (checkDomain).`
         : connected
-          ? `It isn't on your website yet: ${connected.error} Ask your AI to set it up (setupDomain).`
+          ? `It isn't on your website yet: ${connected.error} We try again every 15 minutes for a day. After that, ask your AI to set it up (setupDomain).`
           : "",
       `It renews every year: ${pricingV3BillingOn(env) ? "we take the renewal from your usage wallet (auto-recharge tops it up from your card)" : "we charge your card"} ${DOMAIN_SALES.renewDays} days before it ends. The domain page: ${pageUrl(env, done)}`
     ].filter(Boolean),
     `domain-registered-${done.id}`
   );
 }
+
+/** Connect a purchase. Registered for the first time by this purchase
+ *  (`createdAt`: Cloudflare's date, not before it was paid), nobody owned
+ *  the name until now: what other companies set up on it goes first
+ *  (domain-claims.ts). The tick tries one that failed again for a day. */
+const CONNECT_RETRY_MS = DAY;
+async function connectNew(env: Env, row: RegRow, createdAt: string | null | undefined, again = false): Promise<Connected> {
+  const created = isoOf(createdAt || undefined);
+  const fresh = !!created && !!row.paid_at && !row.imported_at && Date.parse(created) >= Date.parse(row.paid_at) - 5 * 60_000;
+  // Until when claims made without a proof go (releaseClaims)
+  const until = new Date((again ? Date.parse(row.registered_at || created || "") : Date.now()) + 3600_000);
+  return connectBought(env, row, { fresh: fresh ? until.toISOString() : undefined });
+}
+
+type Connected =
+  | {
+      ok: true;
+      /** The other one of www and the bare domain goes there too */
+      other: boolean;
+    }
+  | { ok: false; error: string };
 
 /** The zone (in the registrar account), the app's address (the domain
  *  itself; www.<domain> for one moved in, or connected on www before) and
@@ -1461,18 +1483,32 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
  *  Cloudflare's benefits to SaaS providers' end-customers): the platform
  *  zone alone serves them, and HTTP DCV works because the name resolves to
  *  Cloudflare. The apex CNAME is flattened by Cloudflare (DNS only, so to
- *  the fallback's addresses). */
-export async function connectBought(env: Env, row: RegRow): Promise<{ ok: true } | { ok: false; error: string }> {
+ *  the fallback's addresses).
+ *  Nothing is made while another company holds the domain or its www
+ *  (`fresh`: a first registration, theirs are released, see releaseClaims), and a record only
+ *  for a name that is this company's by then. */
+export async function connectBought(env: Env, row: RegRow, opts: { fresh?: string } = {}): Promise<Connected> {
   const fail = async (error: string) => {
     await env.DB.prepare(`UPDATE domain_registration SET connect_error = ?, updated_at = ? WHERE id = ?`).bind(error.slice(0, 300), nowIso(), row.id).run();
+    await alertOwner(
+      env,
+      `domain_connect:${row.id}`,
+      `Domain ${row.domain}: registered, not connected`,
+      `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}) isn't on its app: ${escapeHtml(error)} A new purchase is tried again every 15 minutes for a day.</p>`,
+      DAY
+    );
     return { ok: false as const, error };
   };
+  const names = [row.domain, "www." + row.domain];
+  // (No names: this is in the "is yours" email, which doesn't say the domain)
+  const inUse = "Another company here still has it set up.";
+  const free = async () => (!opts.fresh || (await releaseClaims(env, row, opts.fresh)).ok) && !(await heldByOther(env.DB, names, row.company_id));
+  if (!(await free())) return fail(inUse);
   const z = await zoneFor(env, row.domain);
   if (!z.ok) return fail(`Cloudflare didn't make its DNS zone (${z.error}).`);
   await env.DB.prepare(`UPDATE domain_registration SET zone_id = ? WHERE id = ?`).bind(z.id, row.id).run();
   const records = await listDns(env, z.id);
   const existing = records.ok ? records.result || [] : [];
-  const names = [row.domain, "www." + row.domain];
   const missing: string[] = [];
   for (const name of names) {
     const at = existing.filter((r) => r.name.toLowerCase() === name && ["A", "AAAA", "CNAME"].includes(r.type));
@@ -1484,7 +1520,9 @@ export async function connectBought(env: Env, row: RegRow): Promise<{ ok: true }
   const target = { app: row.app_name, env: "production" as const };
   const address = (await bareIsMain(env.DB, row.company_id, row.domain)) ? row.domain : "www." + row.domain;
   // Added next to an address the app has (that one stays its main address)
-  const r = await connectDomain(env, row.company_id, address, target);
+  let r = await connectDomain(env, row.company_id, address, target);
+  // Claimed at the same moment: once more
+  if (!r.ok && r.status === 409 && opts.fresh && (await free())) r = await connectDomain(env, row.company_id, address, target);
   if (!r.ok) return fail(r.error);
   const now = nowIso();
   // Our own zone proves ownership, as Connect with Cloudflare does
@@ -1496,15 +1534,20 @@ export async function connectBought(env: Env, row: RegRow): Promise<{ ok: true }
   const fresh = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(address).first<CustomDomainRow>();
   const refreshed = fresh ? ((await refreshDomain(env, fresh, true)) as DomainRow | null) : null;
   if (refreshed) {
-    const b = await addAlias(env, { ...refreshed, zone: row.domain } as DomainRow, { verified: true, pointed: true });
+    const add = () => addAlias(env, { ...refreshed, zone: row.domain } as DomainRow, { verified: true, pointed: true });
+    let b = await add();
+    if (!b.ok && b.status === 409 && opts.fresh && (await free())) b = await add();
     if (!b.ok) console.log("bought domain: the other one of www and bare skipped", b.status);
   }
-  for (const name of missing) {
+  if (await heldByOther(env.DB, names, row.company_id)) return fail(inUse);
+  const ours = await heldNames(env.DB, names, row.company_id);
+  if (!ours.has(address)) return fail("Its address was removed while it was set up.");
+  for (const name of missing.filter((n) => ours.has(n))) {
     const a = await addDns(env, z.id, { type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
     if (!a.ok) return fail(`Cloudflare refused the DNS record for ${name} (${a.error?.message || a.status}).`);
   }
   await env.DB.prepare(`UPDATE domain_registration SET connected_at = ?, connect_error = NULL, updated_at = ? WHERE id = ?`).bind(now, now, row.id).run();
-  return { ok: true };
+  return { ok: true, other: names.every((n) => ours.get(n)) };
 }
 
 /** Not registered: the payment back at once (one refund per registration:
@@ -2498,7 +2541,7 @@ export async function unclaimedRegistrations(env: Env): Promise<{ sandbox: boole
 
 /** Every 15 minutes (rows of both registrars, each call to the row's own):
  *  registrations still running followed; paid ones that never started (the
- *  webhook ended early) registered; refunds that failed tried again;
+ *  webhook ended early) registered; new ones that aren't connected tried again; refunds that failed tried again;
  *  auto-renew turned off where a failed renewal couldn't; checkouts past
  *  their time expired. */
 export async function domainSalesTick(env: Env, now = Date.now()): Promise<void> {
@@ -2508,6 +2551,17 @@ export async function domainSalesTick(env: Env, now = Date.now()): Promise<void>
   for (const r of running || []) await followRegistration(env, r, now);
   const { results: paid } = await db.prepare(`SELECT * FROM domain_registration WHERE state = 'paid' AND updated_at < ? LIMIT 20`).bind(old).all<RegRow>();
   for (const r of paid || []) await registerPaid(env, r);
+  // Bought less than a day ago, not connected: again (connectNew)
+  const { results: loose } = await db
+    .prepare(
+      `SELECT * FROM domain_registration WHERE state = 'registered' AND sandbox = 0 AND imported_at IS NULL AND paid_at > ? AND connected_at IS NULL AND connect_error IS NOT NULL AND updated_at < ? ORDER BY updated_at LIMIT 5`
+    )
+    .bind(new Date(now - CONNECT_RETRY_MS).toISOString(), old)
+    .all<RegRow>();
+  for (const r of loose || []) {
+    const g = await getRegistration(env, false, r.domain);
+    await connectNew(env, r, g.ok ? g.result?.created_at : null, true);
+  }
   const { results: unrefunded } = await db
     .prepare(`SELECT * FROM domain_registration WHERE state = 'failed' AND sandbox = 0 AND payment_intent_id IS NOT NULL AND refund_id IS NULL AND updated_at < ? LIMIT 20`)
     .bind(old)

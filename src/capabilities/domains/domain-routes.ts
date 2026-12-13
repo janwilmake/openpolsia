@@ -218,8 +218,8 @@ async function setupRoutes(request: Request, env: Env, url: URL, auth: Auth): Pr
   if (!(await appExists(env, company.id, app))) return json({ error: `There is no app called ${app}.` }, 404);
   const b = await request.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
   const r = await setupDomain(env, company.id, app, b.domain, {
-    bare: b.bare === true,
-    www: b.www === true,
+    bare: typeof b.bare === "boolean" ? b.bare : undefined,
+    www: typeof b.www === "boolean" ? b.www : undefined,
     preview: b.preview === true,
     // Email is the company's, set up from the website's page
     email: b.email === true && app === MAIN_APP,
