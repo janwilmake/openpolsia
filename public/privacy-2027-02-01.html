@@ -120,7 +120,7 @@
     <h3>2. What we store</h3>
     <ul>
       <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture; from Microsoft sign-in: your name, email address and whether Microsoft verified it. We don't keep their access tokens and don't use their APIs. Your sign-in sessions, with how you signed in (Google, Microsoft or an emailed link) and the IP address and browser they started from; we delete them a week after they expire. The country you signed up from, from your connection.</li>
-      <li><strong>About you.</strong> If you want, a few lines and links about who you are, so ideas fit you. We keep only what you give us for this, after you saw the text and said yes. You see, edit and delete it on your <a href="/account">account page</a>. The others in your companies don't see it, and it is masked in the log of your AI's tool calls. To save you looking up a link, we may first search the web for your public page, at most once in 30 days: with your name, your company's name and description, and the domain or the username in your email address (never both, and no domain when your name gives away the rest), through Exa (&sect;5). We only use what it finds to ask "Is this you?" and keep nothing of it until you confirm. To stop this: "Don't look me up" or Delete on your account page, or tell your AI to skip it.</li>
+      <li><strong>About you.</strong> If you want, a few lines and links about who you are, so ideas fit you. We keep only what you give us for this, after you saw the text and said yes. We also note when your AI asked you, and a no, so it doesn't keep asking. Your connected AI can read it. You see, edit and delete it on your <a href="/account">account page</a>. The others in your companies don't see it, and it is masked in the log of your AI's tool calls.</li>
       <li><strong>Connected AI apps.</strong> Which apps you connected (their name), and when each was made and last used.</li>
       <li><strong>Your companies.</strong> Names, documents, apps with their code and data, files, Git repos, secrets (never shown back), domains, and the company's email: what it sends and receives, with the contents.</li>
       <li><strong>Teams.</strong> Who is in each company and their role, and the email address of each person invited (kept with the invite). Everyone in a company sees its data and each other's name and email. Who agreed to pay for a company, when, and their limit for it; its owner sees that they pay, never their card or wallet.</li>
@@ -166,8 +166,8 @@
 
     <h3>4. Why we use it</h3>
     <p>
-      To run the service for you (our contract with you); to keep it secure, stop abuse, learn where users
-      come from and ask you whether a public page is yours (our legitimate interest); and to keep billing records (the law).
+      To run the service for you (our contract with you); to keep it secure, stop abuse and learn where users
+      come from (our legitimate interest); and to keep billing records (the law).
     </p>
 
     <h3>5. Who else receives it</h3>
@@ -179,7 +179,6 @@
       <li><strong>Microsoft</strong>: sign-in, if you choose it (your name and email address).</li>
       <li><strong>Stripe</strong>: the wallet and its card, your companies' payments (Stripe Connect), the ad balance, and the identity check for ads.</li>
       <li><strong>Resend</strong>: sending email, and email to your own domain.</li>
-      <li><strong>Exa</strong> (added 13 December 2026; used only from 30 days after we email you about it): web search, to find your public page (&sect;2, About you). It gets the search, without your email address or an id of your account.</li>
       <li><strong>Twilio</strong>: phone numbers, calls and texts, with recordings and transcriptions, for companies that turn phone on.</li>
       <li><strong>Anthropic, OpenAI and Google</strong>: only when one of your apps uses one of their AI models (sent through Cloudflare AI Gateway): the text and images that app sends to the model, and its answer. We don&rsquo;t store the prompts.</li>
       <li><strong>Ad networks</strong> (Google, Meta, Snap, Microsoft or TikTok): only when you run ads there (§6).</li>

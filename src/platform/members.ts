@@ -189,7 +189,6 @@ export const TOOL_ROLES: Record<string, Need> = {
   // The caller's own intro, whatever company they work on
   founderIntro: "self",
   saveFounderIntro: "self",
-  findFounder: "self",
   // The daily ideas, only of companies the caller owns (ideas/)
   dailyIdeas: "self",
   sendIdeas: "self",

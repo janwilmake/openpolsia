@@ -219,8 +219,8 @@ export async function statementOf(db: D1Database, userId: string, month: string)
     (
       await db
         .prepare(
-          `SELECT CASE WHEN l.kind = 'search' THEN 'Web search' ELSE COALESCE(c.name, l.company_id, 'Purchases') END AS name, -SUM(l.amount_micros) AS micros FROM wallet_ledger l LEFT JOIN "company" c ON c.id = l.company_id
-            WHERE l.user_id = ? AND l.kind IN ${SPEND_KINDS_SQL} AND l.created_at >= ? AND l.created_at < ? GROUP BY l.company_id, l.kind = 'search' ORDER BY micros DESC`
+          `SELECT COALESCE(c.name, l.company_id, 'Purchases') AS name, -SUM(l.amount_micros) AS micros FROM wallet_ledger l LEFT JOIN "company" c ON c.id = l.company_id
+            WHERE l.user_id = ? AND l.kind IN ${SPEND_KINDS_SQL} AND l.created_at >= ? AND l.created_at < ? GROUP BY l.company_id ORDER BY micros DESC`
         )
         .bind(userId, from, to)
         .all<{ name: string; micros: number }>()

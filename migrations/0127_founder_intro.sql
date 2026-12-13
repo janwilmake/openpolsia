@@ -10,6 +10,5 @@ CREATE TABLE IF NOT EXISTS founder_intro (
   updated_at TEXT,
   skipped_at TEXT,                    -- they don't want one, or deleted it: never asked again
   asked_at TEXT,                      -- the last time their AI got the question
-  asks INTEGER NOT NULL DEFAULT 0,    -- at most 2, a week apart
-  looked_at TEXT                      -- the last search for their public page (founder-lookup.ts), at most once in 30 days; what it found is not kept
+  asks INTEGER NOT NULL DEFAULT 0     -- at most 2, a week apart
 );
