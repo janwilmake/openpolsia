@@ -365,7 +365,7 @@ const vsPolsia = comparePage({
   body: `
     <div class="tbl"><div class="tbl-scroll"><table>
       <tr><th></th><th>Polsia</th><th>OpenPolsia</th></tr>
-      <tr><td>Who does the work</td><td>Polsia's own AI, also on schedules (ads, outbound email)</td><td>Your own AI assistant, when you ask, or your Claude routines on company events. We run no AI</td></tr>
+      <tr><td>Who does the work</td><td>Polsia's own AI, also on schedules (ads, outbound email)</td><td>Your own AI assistant, when you ask, and once a day for the ideas it emails you. We run no AI</td></tr>
       <tr><td>Start</td><td>Free to start, no card</td><td>Free companies; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10% (<a href="/pricing">pricing</a>)</td></tr>
       <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td><!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above. Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? <a href="mailto:support@firmkit.ai">Talk to us</a> for a lower rate<!--/if:flat--></td></tr>
       <tr><td>Payouts</td><td>To a Stripe Connect Express account, after a 31-day settlement period</td><td>Each company has its own Stripe account in your name; Stripe pays out to your bank</td></tr>

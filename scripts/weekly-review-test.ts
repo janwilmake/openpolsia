@@ -6,13 +6,13 @@
 // - sendWeeklyUpdate: to the company owner's own address only (never an
 //   argument), from the brand's noreply address, the model's text as
 //   written plus our footer, at most 3 a day, a failed send not counted.
-// - The reminders: the first a day after the company was made, then one a
-//   week, at most 4; they stop once a weekly update arrives and start again
-//   (from 0) when it stops for 8 days; one a day per founder; never to a
-//   founder who unsubscribed, eval or long-unused companies; a
-//   failed send gives its place back. The text: no unfilled placeholders,
-//   the setup sentence, the docs link, the stop link behind link text in the
-//   HTML, List-Unsubscribe with one-click POST; in the company's brand.
+// - The reminder to connect an AI (founders without any connection): the
+//   first a day after the company was made, then one a week, at most 4, none
+//   once connected; never to a founder who unsubscribed or about an eval
+//   company; a failed send gives its place back. The text: no unfilled
+//   placeholders, the stop link behind link text in the HTML,
+//   List-Unsubscribe with one-click POST; in the company's brand. None about
+//   the weekly review any more.
 // - The stop link: GET and POST stop the reminders; a wrong signature, a
 //   link for another founder or a cut link doesn't.
 import assert from "node:assert/strict";
@@ -25,17 +25,10 @@ import { mailTools } from "../src/mcp/tools/mail";
 import {
   FRESH_DAYS,
   NUDGE_MAX,
-  NUDGE_LIFETIME_MAX,
-  SETUP_PHRASE,
   STOP_PATH,
   UPDATES_PER_DAY,
   handleWeeklyReviewStop,
   isWeeklyUpdateMail,
-  agentsUrl,
-  connectEmail,
-  connectUrl,
-  docsUrl,
-  nudgeEmail,
   recordWeeklyUpdate,
   sendWeeklyNudges,
   stopUrl,
@@ -132,7 +125,6 @@ const cronOn = async (ms: number) => {
   main.exec("DELETE FROM daily_cap");
   return sendWeeklyNudges(env, ms, { pauseMs: 0 });
 };
-const nudgesTo = (email: string) => resend.filter((s) => s.body.to[0] === email && /weekly review/i.test(s.body.subject));
 const row = (id: string) => q(`SELECT * FROM weekly_review WHERE company_id = ?`, id)[0];
 
 addUser("u1", "Ann Founder", "ann@example.com");
@@ -141,8 +133,7 @@ addUser("u3", "Cy", "cy@example.com");
 addUser("u4", "", "dee@example.com");
 const grant = (id: string, user: string, clientId: string, name: string, revoked: string | null = null) =>
   main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, revoked_at) VALUES (?, ?, 'x', 'mcp', ?, ?, ?, ?)`).run(id, user, clientId, name, iso(T0), revoked);
-// These founders connected Claude (the weekly review's reminders); the
-// connect-first ones below have no connection
+// These founders connected Claude; the connect-first ones below have no connection
 for (const u of ["u1", "u2", "u3", "u4"]) grant("claude-" + u, u, "claude-client", "Claude");
 
 // ---------- Detection ----------
@@ -271,171 +262,33 @@ await test("sendWeeklyUpdate: a failed send isn't recorded (the weekly review is
   main.exec("DELETE FROM daily_cap");
 });
 
-// ---------- The reminders ----------
+// ---------- The reminder ----------
 
-await test("reminders: day 1, then weekly, at most 4; never before 24 hours; none in between", async () => {
+await test("reminders: a connected founder gets none about the weekly review", async () => {
   main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  addCompany("n1", "u1", "Acme", { created: T0 - 2 * 3600_000, used: T0 });
+  addCompany("n1", "u1", "Acme", { created: T0 - 3 * DAY, used: T0 });
+  resend = [];
+  for (const d of [0, 7, 14]) assert.equal(await cronOn(T0 + d * DAY), 0);
+  assert.equal(resend.length, 0);
+});
+
+await test("reminders: never before 24 hours, not about an eval company; a failed send gives its place back (tried again the next day)", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+  addUser("e1", "Eve", "eve@example.com");
+  addUser("e2", "Fay", "fay@example.com");
+  addCompany("f1", "e1", "Acme", { created: T0 - 2 * 3600_000 });
+  addCompany("f2", "e2", "Eval", { created: T0 - 3 * DAY });
+  main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('f2', 'paid', ?)`).run(iso(T0));
   resend = [];
   assert.equal(await cronOn(T0), 0, "made 2 hours ago: not yet");
-  assert.equal(await cronOn(T0 + DAY), 1, "the next day: the first");
-  assert.equal(await cronOn(T0 + 2 * DAY), 0, "not the day after");
-  assert.equal(await cronOn(T0 + 7 * DAY), 0, "6 days later: not yet");
-  assert.equal(await cronOn(T0 + 8 * DAY), 1, "a week after the first");
-  assert.equal(await cronOn(T0 + 15 * DAY), 1);
-  assert.equal(await cronOn(T0 + 22 * DAY), 1);
-  assert.equal(await cronOn(T0 + 29 * DAY), 0, "4 is the most");
-  assert.equal(await cronOn(T0 + 60 * DAY), 0);
-  const sent = nudgesTo("ann@example.com");
-  assert.equal(sent.length, NUDGE_MAX);
-  assert.deepEqual(sent.map((s) => s.body.text.match(/this is (\d) of 4/)?.[1]), ["1", "2", "3", "4"]);
-  assert.equal(row("n1").nudges, 4);
-  assert.deepEqual(sent.map((s) => s.key), [1, 8, 15, 22].map((d) => `weekly-nudge-n1-${iso(T0 + d * DAY).slice(0, 10)}`));
-});
-
-await test("reminders: stop as soon as a weekly update arrives; when it stops for 8 days they start again from 1, saying it stopped", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  addCompany("n2", "u1", "Acme", { created: T0 - 2 * DAY, used: T0 });
-  resend = [];
-  assert.equal(await cronOn(T0), 1);
-  await recordWeeklyUpdate(DB, "n2", T0 + 3 * DAY);
-  assert.equal(row("n2").nudges, 0, "set back");
-  for (const d of [7, 8, 9, 10, 11]) assert.equal(await cronOn(T0 + d * DAY), 0, `day ${d}: set up`);
-  // The routine stops: the last update on day 3, nothing since
-  assert.equal(await cronOn(T0 + 12 * DAY), 1, "8 days without one");
-  const last = nudgesTo("ann@example.com").at(-1)!.body;
-  assert.equal(last.subject, "Your weekly review for Acme stopped");
-  assert.match(last.text, /Acme's weekly update hasn't arrived since 10 December\./);
-  assert.match(last.text, /this is 1 of 4/);
-  assert.match(last.text, /These reminders stop once a weekly update arrives again/);
-});
-
-await test("reminders: one a day per founder (a second company the next day); not eval, long-unused or other-owner companies", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  addCompany("p1", "u1", "First", { created: T0 - 3 * DAY, used: T0 });
-  addCompany("p2", "u1", "Second", { created: T0 - 2 * DAY, used: T0 });
-  addCompany("p4", "u3", "Eval", { created: T0 - 3 * DAY, used: T0 });
-  main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('p4', 'paid', ?)`).run(iso(T0));
-  addCompany("p5", "u3", "Old", { created: T0 - 90 * DAY, used: T0 - 45 * DAY });
-  addCompany("p6", "u3", "Old but used", { created: T0 - 90 * DAY, used: T0 - 2 * DAY });
-  resend = [];
-  assert.equal(await cronOn(T0), 2, "First (u1) and Old but used (u3)");
-  assert.deepEqual(resend.map((s) => s.body.subject).sort(), ["Set up your weekly review for First", "Set up your weekly review for Old but used"]);
-  assert.equal(row("p2").nudges, 0, "the claim was given back");
-  assert.equal(row("p2").last_nudge_at, null);
-  assert.equal(await cronOn(T0 + DAY), 1);
-  assert.equal(resend.at(-1)!.body.subject, "Set up your weekly review for Second");
-  for (const id of ["p4", "p5"]) assert.equal(row(id), undefined, id);
-});
-
-await test("reminders: company.active = 0 is an old slot flag, so that company is reminded too", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review; DELETE FROM daily_cap;`);
-  addCompany("v1", "u3", "Slotless", { created: T0 - 3 * DAY, used: T0, active: 0 });
-  resend = [];
-  assert.equal(await cronOn(T0), 1, "reminded");
-  assert.equal(resend.at(-1)!.body.subject, "Set up your weekly review for Slotless");
-});
-
-await test("reminders: a failed send gives its place back (tried again the next day)", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  addCompany("f1", "u1", "Acme", { created: T0 - 3 * DAY, used: T0 });
-  resend = [];
   resendFails = true;
-  assert.equal(await cronOn(T0), 0);
+  assert.equal(await cronOn(T0 + DAY), 0);
   resendFails = false;
-  assert.equal(row("f1").nudges, 0);
+  assert.equal(row("f1").connect_nudges, 0);
   assert.equal(row("f1").last_nudge_at, null);
-  assert.equal(await cronOn(T0 + DAY), 1);
-  assert.equal(row("f1").nudges, 1);
-});
-
-await test("reminders: the text (no unfilled placeholders, the sentence to paste, the docs link, the stop link behind link text in HTML), List-Unsubscribe with one-click", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  addCompany("t1", "u1", "Acme & Co", { created: T0 - 3 * DAY, used: T0 });
-  resend = [];
-  await cronOn(T0);
-  const s = resend[0];
-  const b = s.body;
-  assert.equal(b.from, "OpenPolsia <noreply@openpolsia.com>");
-  assert.deepEqual(b.to, ["ann@example.com"]);
-  assert.equal(b.subject, "Set up your weekly review for Acme & Co");
-  const stop = await stopUrl(SECRET, "u1", BRANDS.openpolsia);
-  assert.equal(
-    b.text,
-    [
-      "Hi Ann,",
-      "",
-      "Acme & Co has no weekly review yet. Once a week, Claude checks your visitors, sign-ups and revenue, and emails you what to do this week.",
-      "",
-      "To set it up, say this to Claude (with OpenPolsia connected):",
-      "",
-      "  set up my weekly review",
-      "",
-      "How it works: https://openpolsia.com/docs#weekly-review",
-      "",
-      "These reminders stop once your first weekly update arrives (this is 1 of 4).",
-      `Stop these reminders: ${stop}`,
-      "",
-      "OpenPolsia"
-    ].join("\n")
-  );
-  assert.doesNotMatch(b.text + b.html, /\{\{|\}\}|undefined|null|NaN|<company|<first/i, "no placeholders left");
-  assert.ok(b.html.includes(`<a href="${stop}" style="color:#666">Stop these reminders</a>`), "stop link behind its text");
-  assert.ok(b.html.includes(`<a href="https://openpolsia.com/docs#weekly-review">How it works</a>`));
-  assert.ok(b.html.includes("Acme &amp; Co has no weekly review yet"), "escaped");
-  assert.ok(b.html.includes(SETUP_PHRASE));
-  assert.deepEqual(b.headers, { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
-  assert.ok(stop.startsWith("https://openpolsia.com" + STOP_PATH + "u1."));
-  // No name on the account: "Hi there"
-  assert.match(nudgeEmail({ brand: BRANDS.openpolsia, firstName: "there", companyName: "X", n: 2, lastUpdateAt: null, stopUrl: "https://s" }).text, /^Hi there,/);
-});
-
-await test("reminders: a Firmkit company's are Firmkit's: sender, text, docs and stop link on firmkit.ai", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  addCompany("b1", "u2", "Boxes", { created: T0 - 3 * DAY, used: T0, brand: "firmkit" });
-  resend = [];
-  await cronOn(T0);
-  const b = resend[0].body;
-  assert.equal(b.from, "Firmkit <noreply@firmkit.ai>");
-  assert.match(b.text, /with Firmkit connected/);
-  assert.match(b.text, /How it works: https:\/\/firmkit\.ai\/docs#weekly-review/);
-  assert.match(b.text, /Stop these reminders: https:\/\/firmkit\.ai\/weekly-review\/stop\/u2\./);
-  assert.match(b.text, /\n\nFirmkit$/);
-  assert.doesNotMatch(b.text + b.html + JSON.stringify(b.headers), /OpenPolsia|openpolsia\.com/);
-});
-
-await test("reminders: at most 8 per company in all, also when the weekly review keeps lapsing", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  // Used over MCP all along (the routine's own calls)
-  addCompany("l1", "u1", "Acme", { created: T0 - 2 * DAY, used: T0 + 400 * DAY });
-  resend = [];
-  let day = 0;
-  for (let round = 0; round < 4; round++) {
-    // Four reminders a week apart, then an update, then it lapses again
-    for (let i = 0; i < NUDGE_MAX; i++, day += 7) await cronOn(T0 + day * DAY);
-    await recordWeeklyUpdate(DB, "l1", T0 + day * DAY);
-    day += FRESH_DAYS + 1;
-  }
-  assert.equal(nudgesTo("ann@example.com").length, NUDGE_LIFETIME_MAX);
-  assert.equal(row("l1").total_nudges, NUDGE_LIFETIME_MAX);
-  assert.equal(await cronOn(T0 + (day + 30) * DAY), 0);
-});
-
-await test("reminders: the weekly review's not to a founder whose only live connections are ChatGPT's; one Claude connection still gets them", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  addUser("g1", "Gee", "gee@example.com");
-  addUser("g2", "Hal", "hal@example.com");
-  addCompany("c1", "g1", "OnlyChat", { created: T0 - 2 * DAY, used: T0 });
-  addCompany("c2", "g2", "Mixed", { created: T0 - 2 * DAY, used: T0 });
-  addCompany("c3", "u3", "Claude only", { created: T0 - 2 * DAY, used: T0 });
-  grant("a", "g1", "https://chatgpt.com/oauth/client.json", "ChatGPT");
-  grant("b", "g1", "claude-old", "Claude", iso(T0 - DAY)); // revoked: doesn't count
-  grant("c", "g2", "https://chatgpt.com/oauth/client.json", "ChatGPT");
-  grant("d", "g2", "claude-1", "Claude");
-  resend = [];
-  assert.equal(await cronOn(T0), 2);
-  assert.deepEqual(resend.map((s) => s.body.to[0]).sort(), ["cy@example.com", "hal@example.com"]);
-  assert.equal(row("c1"), undefined, "nothing claimed for the ChatGPT-only founder");
+  assert.equal(await cronOn(T0 + 2 * DAY), 1);
+  assert.equal(row("f1").connect_nudges, 1);
+  assert.equal(row("f2"), undefined, "eval");
 });
 
 // ---------- Connect first: founders who never connected an AI ----------
@@ -494,22 +347,15 @@ await test("connect first: the text (what changed, the connector address with ?r
   assert.deepEqual(b.headers, { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
 });
 
-await test("connect first: stops as soon as they connect (any connection, revoked too); then the weekly review's reminders, a week after the last, counting toward the 8", async () => {
+await test("connect first: stops as soon as they connect (any connection, revoked too)", async () => {
   main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
   addUser("k3", "Max", "max@example.com");
   addCompany("k3c", "k3", "Max Co", { created: T0 - 90 * DAY });
   resend = [];
-  await cronOn(T0);
-  await cronOn(T0 + 7 * DAY);
+  assert.equal(await cronOn(T0), 1);
+  assert.equal(await cronOn(T0 + 7 * DAY), 1);
   grant("k3-claude", "k3", "claude-client", "Claude", iso(T0 + 8 * DAY));
-  main.prepare(`UPDATE "company" SET last_used_at = ? WHERE id = 'k3c'`).run(iso(T0 + 8 * DAY));
-  assert.equal(await cronOn(T0 + 9 * DAY), 0, "a week since the last one");
-  assert.equal(await cronOn(T0 + 14 * DAY), 1);
-  for (const d of [21, 28, 35, 42, 49]) await cronOn(T0 + d * DAY);
-  const subjects = resend.filter((x) => x.body.to[0] === "max@example.com").map((x) => x.body.subject);
-  assert.deepEqual(subjects, ["Connect Max Co to your AI", "Connect Max Co to your AI", ...Array(4).fill("Set up your weekly review for Max Co")]);
-  const w = row("k3c");
-  assert.deepEqual([w.connect_nudges, w.nudges, w.total_nudges], [2, 4, 6]);
+  for (const d of [14, 21, 28]) assert.equal(await cronOn(T0 + d * DAY), 0);
 });
 
 await test("connect first: a Firmkit founder's is Firmkit's (firmkit.ai/mcp?ref=email, firmkit.ai/agents, the stop link)", async () => {
@@ -527,77 +373,25 @@ await test("connect first: a Firmkit founder's is Firmkit's (firmkit.ai/mcp?ref=
   assert.doesNotMatch(b.text + b.html, /OpenPolsia|openpolsia\.com/);
 });
 
-// ---------- Both emails in each brand ----------
-
-await test("brand: both emails rendered for an OpenPolsia and a Firmkit company: the brand's name, links on its site, the stop link; otherwise word for word the same", async () => {
-  const o = BRANDS.openpolsia;
-  const f = BRANDS.firmkit;
-  assert.equal(connectUrl(o), "https://openpolsia.com/mcp?ref=email");
-  assert.equal(connectUrl(f), "https://firmkit.ai/mcp?ref=email");
-  assert.equal(agentsUrl(o), "https://openpolsia.com/agents");
-  assert.equal(agentsUrl(f), "https://firmkit.ai/agents");
-  assert.equal(docsUrl(o), "https://openpolsia.com/docs#weekly-review");
-  assert.equal(docsUrl(f), "https://firmkit.ai/docs#weekly-review");
-  const who = async (brand: typeof o) => ({ brand, firstName: "Ann", companyName: "Acme", n: 1, stopUrl: await stopUrl(SECRET, "u1", brand) });
-  const mails = async (brand: typeof o) => ({
-    connect: connectEmail(await who(brand)),
-    setup: nudgeEmail({ ...(await who(brand)), lastUpdateAt: null }),
-    stopped: nudgeEmail({ ...(await who(brand)), lastUpdateAt: iso(T0 - 10 * DAY) })
-  });
-  const op = await mails(o);
-  const fk = await mails(f);
-  // OpenPolsia's
-  assert.match(op.connect.text, /^OpenPolsia has changed: /m);
-  assert.match(op.connect.text, /^  https:\/\/openpolsia\.com\/mcp\?ref=email$/m);
-  assert.ok(op.connect.html.includes(`<a href="https://openpolsia.com/agents">Steps for your AI</a>`));
-  assert.match(op.setup.text, /\(with OpenPolsia connected\):/);
-  assert.match(op.stopped.text, /it lost the OpenPolsia connector\./);
-  assert.ok(op.setup.html.includes(`<a href="https://openpolsia.com/docs#weekly-review">How it works</a>`));
-  for (const m of Object.values(op)) {
-    assert.match(m.text, /Stop these reminders: https:\/\/openpolsia\.com\/weekly-review\/stop\/u1\./);
-    assert.match(m.text, /\n\nOpenPolsia$/);
-    assert.ok(m.html.includes("<p style=\"margin:0 0 14px\">OpenPolsia</p>"));
-  }
-  // Firmkit's
-  assert.match(fk.connect.text, /^Firmkit has changed: /m);
-  assert.match(fk.connect.text, /^  https:\/\/firmkit\.ai\/mcp\?ref=email$/m);
-  assert.ok(fk.connect.html.includes(`<a href="https://firmkit.ai/agents">Steps for your AI</a>`));
-  assert.match(fk.setup.text, /\(with Firmkit connected\):/);
-  assert.match(fk.stopped.text, /it lost the Firmkit connector\./);
-  assert.ok(fk.setup.html.includes(`<a href="https://firmkit.ai/docs#weekly-review">How it works</a>`));
-  for (const m of Object.values(fk)) {
-    assert.match(m.text, /Stop these reminders: https:\/\/firmkit\.ai\/weekly-review\/stop\/u1\./);
-    assert.match(m.text, /\n\nFirmkit$/);
-    assert.ok(m.html.includes("<p style=\"margin:0 0 14px\">Firmkit</p>"));
-    assert.doesNotMatch(m.subject + m.text + m.html, /OpenPolsia|openpolsia/i);
-  }
-  // The rest word for word: Firmkit's text is OpenPolsia's with the name and the site swapped
-  const swap = (t: string) => t.replace(/OpenPolsia/g, "Firmkit").replace(/openpolsia\.com/g, "firmkit.ai");
-  for (const k of ["connect", "setup", "stopped"] as const) {
-    assert.equal(fk[k].subject, op[k].subject);
-    // The stop links' signatures are the same (the founder's id only); only the host differs
-    assert.equal(fk[k].text, swap(op[k].text), k);
-    assert.equal(fk[k].html, swap(op[k].html), k);
-  }
-});
+// ---------- Its brand ----------
 
 await test("brand: the company's and founder's names are data, sent as written (a Firmkit company called \"OpenPolsia Fans\" keeps its name)", async () => {
   main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
-  addCompany("b2", "u2", "OpenPolsia Fans", { created: T0 - 3 * DAY, used: T0, brand: "firmkit" });
+  addUser("b", "Bea", "bea@example.com", "firmkit");
+  addCompany("b2", "b", "OpenPolsia Fans", { created: T0 - 3 * DAY, brand: "firmkit" });
   resend = [];
   await cronOn(T0);
   const b = resend[0].body;
   assert.equal(b.from, "Firmkit <noreply@firmkit.ai>");
-  assert.equal(b.subject, "Set up your weekly review for OpenPolsia Fans");
-  assert.match(b.text, /^OpenPolsia Fans has no weekly review yet\./m);
-  assert.match(b.text, /with Firmkit connected/);
+  assert.equal(b.subject, "Connect OpenPolsia Fans to your AI");
+  assert.match(b.text, /You now run OpenPolsia Fans from your own AI/);
   assert.match(b.text, /\n\nFirmkit$/);
 });
 
 // ---------- The stop link ----------
 
-await test("stop link: GET (the email) and POST (one-click unsubscribe) stop every reminder of that founder; a wrong, cut or other founder's link doesn't", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review; DELETE FROM weekly_review_stop;`);
+await test("stop link: opening it shows a button; that button and a one-click unsubscribe (POST) stop every reminder of that founder; a wrong, cut or other founder's link doesn't", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review; DELETE FROM weekly_review_stop; DELETE FROM mcp_grant;`);
   addCompany("s1", "u1", "Acme", { created: T0 - 3 * DAY, used: T0 });
   addCompany("s2", "u1", "Acme Two", { created: T0 - 3 * DAY, used: T0 });
   addCompany("s3", "u3", "Gamma", { created: T0 - 3 * DAY, used: T0 });
@@ -613,10 +407,14 @@ await test("stop link: GET (the email) and POST (one-click unsubscribe) stop eve
   }
   assert.equal(q(`SELECT COUNT(*) AS n FROM weekly_review_stop`)[0].n, 0);
   assert.equal((await hit(stop, "DELETE")).status, 405);
-  const r = await hit(stop);
+  const asks = await hit(stop);
+  assert.equal(asks.status, 200);
+  assert.match(await asks.text(), /<form method="post"><button[^>]*>Stop the emails</);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM weekly_review_stop`)[0].n, 0, "opening it stops nothing: mail scanners do");
+  const r = await hit(stop, "POST");
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /You won't get reminders about the weekly review again/);
-  assert.equal((await hit(stop)).status, 200, "twice is fine");
+  assert.match(await r.text(), /You won't get these reminders again/);
+  assert.equal((await hit(stop, "POST")).status, 200, "twice is fine");
   assert.equal((await hit(other, "POST")).status, 200, "one-click POST");
   assert.deepEqual(q(`SELECT user_id FROM weekly_review_stop ORDER BY user_id`).map((x) => x.user_id), ["u1", "u3"]);
   resend = [];
@@ -630,11 +428,11 @@ await test("stop link: GET (the email) and POST (one-click unsubscribe) stop eve
   // openpolsia.com verifies too
   const fk = await stopUrl(SECRET, "u2", BRANDS.firmkit);
   assert.ok(fk.startsWith("https://firmkit.ai" + STOP_PATH + "u2."), fk);
-  const fkRes = await hit(fk);
+  const fkRes = await hit(fk, "POST");
   assert.equal(fkRes.status, 200);
   const fkPage = await fkRes.text();
   assert.match(fkPage, /<title>Firmkit<\/title>/);
-  assert.match(fkPage, /You won't get reminders about the weekly review again/);
+  assert.match(fkPage, /You won't get these reminders again/);
   const onOp = fk.replace("https://firmkit.ai", "https://openpolsia.com");
   assert.equal((await hit(onOp)).status, 200);
   assert.equal((await hit(onOp.slice(0, -2) + "xx")).status, 404, "a wrong signature on either host");

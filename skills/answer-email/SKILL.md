@@ -1,6 +1,6 @@
 ---
 name: answer-email
-description: "Answer the customer emails of the founder's OpenPolsia company: list the ones waiting for a reply, read each, draft a short reply in the company's voice from the website and documents as a card, and let the founder approve, edit or reject it in pendingApprovals. Use when the founder asks to check or answer their email, and in a scheduled daily email run."
+description: "Answer the customer emails of the founder's OpenPolsia company: list the ones waiting for a reply, read each, draft a short reply in the company's voice from the website and documents as a card, and let the founder approve, edit or reject it in pendingApprovals. Use when the founder asks to check or answer their email."
 ---
 
 # Answer email
@@ -31,7 +31,7 @@ Say in a few lines per draft: who wrote, what they want, what you answered. When
 
 Then `pendingApprovals`: the founder approves (sends), edits or rejects each draft there. Without apps it lists them as text: on the founder's clear word for a card, `decideCard` (approve, with their edits as text, or reject).
 
-## In a scheduled run (nobody in the chat)
+## In an older scheduled run (nobody in the chat)
 
 Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
 

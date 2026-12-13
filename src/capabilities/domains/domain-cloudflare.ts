@@ -64,7 +64,7 @@ import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
 import { MOVE_WAITING, getCustomHostname, patchCustomHostname, refreshDomain } from "./domains";
-import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, refreshAlias, previewWithMain, switchMoves, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
+import { addAlias, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, refreshAlias, previewWithMain, switchMoves, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
 import { moveRecords, storedVerification } from "./domain-move";
 import { getWildcard, markWildcardDone, markWildcardProven, wildcardName } from "./domain-wildcard";
 import { isActiveDomain } from "../hosting/app-address";
@@ -198,7 +198,7 @@ async function setupOf(env: Env, st: Pick<StateRow, "company_id" | "app_name" | 
 }
 
 /** Every name this sign-in points to us in `zone`: the primary address,
- *  its bare domain (`withBare`), the preview address of the same app and
+ *  its bare domain or www (`withBare`), the preview address of the same app and
  *  "*" while they aren't working yet. */
 async function namesFor(env: Env, s: Setup, zone: string, withBare: boolean): Promise<string[]> {
   const names: string[] = [];
@@ -207,7 +207,7 @@ async function namesFor(env: Env, s: Setup, zone: string, withBare: boolean): Pr
   };
   if (s.row) {
     add(s.row.hostname);
-    if (withBare) add(bareOf({ hostname: s.row.hostname, zone, env: s.row.env }));
+    if (withBare) add(bareOf({ hostname: s.row.hostname, zone, env: s.row.env }) || (await getAlias(env.DB, s.row.hostname))?.hostname);
     if (envOf(s.row) === "production") {
       const pv = await getAppDomain(env.DB, s.companyId, s.app, "preview");
       if (pv && !isActiveDomain(pv) && (await previewWithMain(env.DB, s.row, pv))) add(pv.hostname);
@@ -654,13 +654,13 @@ async function finish(env: Env, setup: Setup, zone: string, ready: Set<string>, 
   const row = setup.row;
   const refreshed = await prove(row.hostname);
   if (!refreshed) return;
-  const bare = bareOf({ hostname: refreshed.hostname, zone, env: refreshed.env });
-  if (!bare) return;
   const existing = await getAlias(env.DB, refreshed.hostname);
+  const bare = bareOf({ hostname: refreshed.hostname, zone, env: refreshed.env }) || existing?.hostname;
+  if (!bare) return;
   if (ready.has(bare)) {
     if (existing && !existing.verified_at) await markAliasVerified(env.DB, existing.hostname);
     // Our record is there now: its Cloudflare hostname can be made right away
-    const r = await addBareDomain(env, { ...refreshed, zone }, { verified: true, pointed: true });
+    const r = await addAlias(env, { ...refreshed, zone }, { verified: true, pointed: true });
     if (!r.ok) console.log("bare domain after cloudflare connect failed", r.status);
   } else if (mode === "keep" && existing && existing.hostname === bare) {
     await releaseAlias(env, existing, true);

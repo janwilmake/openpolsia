@@ -385,6 +385,15 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId)),
       // Who they are, as they told us (founder-intro.ts)
       intro: cleanAll(await rows(db, `SELECT intro, links, updated_at, skipped_at, asked_at, looked_at FROM founder_intro WHERE user_id = ?`, userId)),
+      // The daily ideas (ideas/): the days it ran, the emails, the ideas, their answers to them
+      dailyIdeas: {
+        runs: cleanAll(await rows(db, `SELECT day, asked, at FROM ideas_run WHERE user_id = ? ORDER BY day`, userId)),
+        emails: cleanAll(await rows(db, `SELECT at, subject FROM ideas_email WHERE user_id = ? ORDER BY at`, userId)),
+        ideas: cleanAll(await rows(db, `SELECT company_id, code, kind, title, pitch, prompt, sent_at, clicked_at, clicks, started_at, result FROM idea WHERE user_id = ? ORDER BY sent_at`, userId)),
+        done: cleanAll(await rows(db, `SELECT company_id, day, facts FROM ideas_fact WHERE user_id = ? ORDER BY day`, userId)),
+        replies: cleanAll(await rows(db, `SELECT at, text FROM ideas_reply WHERE user_id = ? ORDER BY at`, userId)),
+        settings: cleanAll(await rows(db, `SELECT stopped_at, skip_until, skip_reason, learned, lang FROM ideas_state WHERE user_id = ?`, userId))
+      },
       // The account's own secrets (secrets.ts): names and dates, never a value
       secrets: await rows(db, `SELECT name, created_at, updated_at FROM account_secret WHERE user_id = ? ORDER BY name`, userId)
     },
@@ -695,6 +704,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM founder_intro WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
+    ...["ideas_run", "ideas_email", "idea", "ideas_fact", "ideas_reply", "ideas_state"].map((t) => `DELETE FROM ${t} WHERE user_id = ?`),
     `DELETE FROM outreach_block WHERE user_id = ?`,
     // How their companies' email arrived (mail-record.ts), also deleted companies'
     `DELETE FROM mail_record_day WHERE user_id = ?`,

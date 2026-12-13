@@ -268,10 +268,11 @@ export interface Guide {
   labels: Provider["labels"];
   /** Records for the website address (CNAME, plus TXT when ownership proof is needed) */
   records: RecordRow[];
-  /** The bare domain (only when the website address is www.<zone>) */
+  /** The bare domain (only when the website address is www.<zone>), or
+   *  www.<zone> when the bare domain is the address (mode "www") */
   apex: null | {
     hostname: string;
-    mode: "flatten" | "alias" | "forward" | "none";
+    mode: "flatten" | "alias" | "forward" | "none" | "www";
     records: RecordRow[];
     forwardHttps?: boolean;
     text: string;
@@ -296,7 +297,9 @@ export function buildGuide(opts: {
   apexTxt?: { name: string; value: string } | null;
   /** false: never a bare domain (a preview address) */
   bare?: boolean;
-  /** false: the bare domain isn't ours to point (not added, stopped, or
+  /** The bare domain is the address and www.<zone> goes (or can go) to it */
+  www?: boolean;
+  /** false: the bare domain (or www) isn't ours to point (not added, stopped, or
    *  connected elsewhere): its record stays out of the table and step 2, so
    *  the founder is never told to delete what serves it now */
   bareInTable?: boolean;
@@ -344,6 +347,11 @@ export function buildGuide(opts: {
       bareNote = `${p.name} can't point ${zone} (without www) to us, so visitors need the www. If ${p.name} can forward ${zone}, forward it to ${www}.`;
       apex = { hostname: zone, mode: "none", records: [], text: bareNote };
     }
+  } else if (opts.www && apexAddress) {
+    const name = "www." + zone;
+    const rows: RecordRow[] = [{ type: "CNAME", name: nameField(name, zone, p), value: targetValue(p), fqdn: name }];
+    if (opts.apexTxt) rows.push({ type: "TXT", name: nameField(opts.apexTxt.name, zone, p), value: opts.apexTxt.value, fqdn: opts.apexTxt.name });
+    apex = { hostname: name, mode: "www", records: rows, text: `The CNAME record for www makes ${name} work too: we send its visitors on to ${zone}.` };
   }
   const apexRows = apex && opts.bareInTable !== false ? apex.records : [];
   const extra = opts.extra || [];
@@ -351,7 +359,7 @@ export function buildGuide(opts: {
   const table = [records[0], ...apexRows.slice(0, 1), ...extraNames, ...records.slice(1), ...apexRows.slice(1), ...extra.filter((r) => r.type === "TXT")];
   const whoList = [
     `"${records[0].name}"`,
-    ...(apexRows.length ? [p.apexName === "@" ? '"@"' : "the bare domain"] : []),
+    ...(apexRows.length ? [apex?.mode === "www" ? '"www"' : p.apexName === "@" ? '"@"' : "the bare domain"] : []),
     ...extraNames.map((r) => `"${r.name}"`),
   ];
   const who = whoList.length > 1 ? whoList.slice(0, -1).join(", ") + " and " + whoList[whoList.length - 1] : whoList[0];
@@ -643,7 +651,7 @@ export function diagnose(opts: {
   sslStatus: string | null;
   /** Errors Cloudflare reported (plain text, untrusted) */
   cfErrors?: string[];
-  /** The bare domain is part of the setup (an alias hostname exists) */
+  /** The bare domain (or www of a bare address) is part of the setup (an alias hostname exists) */
   apexHostname?: string | null;
   /** What is behind Cloudflare's proxy, for a name that is (behindProxy) */
   proxied?: Proxied;
@@ -695,7 +703,7 @@ export function diagnose(opts: {
 
   let apex: Diagnosis["apex"] = null;
   if (opts.apexHostname && snap.apex) {
-    const c = checkName(opts.apexHostname, snap.apex, snap, provider, true, null, opts.apexProxied);
+    const c = checkName(opts.apexHostname, snap.apex, snap, provider, opts.apexHostname !== "www." + hostname, null, opts.apexProxied);
     if (c.ok && snap.apexTxtFound === false) {
       apex = {
         hostname: opts.apexHostname,
