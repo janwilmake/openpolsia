@@ -436,7 +436,7 @@ await test("commitFolder won't build on what came in by git after an import into
   sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d1', 'apps/shop/index.html', '<h1>new</h1>', ?)", new Date().toISOString());
   const head = rowOf(sql, "shop").last_commit;
   const refused = await commitFolder(ctx, { repo: "shop", message: "Snapshot" });
-  assert.ok(isErr(refused) && refused.error.includes(head.slice(0, 7)) && refused.error.includes(head) && /isn't known/.test(refused.error) && /restoreFromRepo/.test(refused.error), JSON.stringify(refused));
+  assert.ok(isErr(refused) && refused.error.includes(head.slice(0, 7)) && refused.error.includes(head) && /isn't known/.test(refused.error) && /manageRepo restoreFiles/.test(refused.error), JSON.stringify(refused));
   assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "the branch didn't move");
   assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/shop/%'")].length, 1, "nothing was written");
   const bin = await restoreFromRepo(ctx, { repo: "shop", commit: head });
@@ -621,7 +621,7 @@ await test("commitFolder after a git push: git's changes and the documents' edit
   sql.exec("UPDATE document SET content = '# Documents side' WHERE title = 'apps/text/README.md'");
   const refused = await commitFolder(ctx, { repo: "text", message: "Clash" });
   assert.ok(isErr(refused) && /changed both in git and in the documents: README\.md/.test(refused.error), JSON.stringify(refused));
-  assert.ok(refused.error.includes(`restoreFromRepo {repo: "text", commit: "${second}"}`) && /only if the documents in apps\/text have no changes since that push/.test(refused.error), refused.error);
+  assert.ok(refused.error.includes(`manageRepo restoreFiles {repo: "text", commit: "${second}"}`) && /only if the documents in apps\/text have no changes since that push/.test(refused.error), refused.error);
   assert.equal(out(dir, ["rev-parse", "main"]), second, "the branch didn't move");
   assert.deepEqual(doc("README.md"), ["# Documents side"]);
   assert.deepEqual(doc("more.md"), [], "nothing was written");
@@ -810,7 +810,7 @@ await test("a move's copy takes the original's base only where its documents mat
   assert.ok(!isErr(await copyRepoFrom(c.ctx, src)));
   assert.equal(rowOf(c.sql, "text").docs_commit, "");
   const cc = await commitFolder(c.ctx, { repo: "text", message: "Snapshot" });
-  assert.ok(isErr(cc) && /isn't known/.test(cc.error) && /restoreFromRepo/.test(cc.error), JSON.stringify(cc));
+  assert.ok(isErr(cc) && /isn't known/.test(cc.error) && /manageRepo restoreFiles/.test(cc.error), JSON.stringify(cc));
   assert.equal([...c.sql.exec("SELECT 1 FROM document WHERE title = 'apps/text/pushed.md'")].length, 0);
 });
 
@@ -912,7 +912,7 @@ await test("commitFolder after a push into a folder emptied since its commit: re
   const pushed2 = r2.push("Add", () => writeFileSync(join(r2.work, "new.md"), "new\n"));
   const ctx = withHook(r2.ctx, "log", 2, () => r2.sql.exec("DELETE FROM document WHERE title LIKE 'apps/text/%'"));
   const refused2 = await commitFolder(ctx, { repo: "text", message: "Snapshot" });
-  assert.ok(isErr(refused2) && /has no documents/.test(refused2.error) && /restoreFromRepo/.test(refused2.error), JSON.stringify(refused2));
+  assert.ok(isErr(refused2) && /has no documents/.test(refused2.error) && /manageRepo restoreFiles/.test(refused2.error), JSON.stringify(refused2));
   assert.equal(out(r2.dir, ["rev-parse", "main"]), pushed2);
   assert.equal([...r2.sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/text/%'")].length, 0, "nothing written");
 });
@@ -964,7 +964,7 @@ await test("importRepo holds the repo's lock: a commit at the same time waits fo
   const [imp, commit] = await Promise.all([importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop" }), commitFolder(ctx, { repo: "shop", message: "Race" })]);
   assert.ok(!isErr(imp), JSON.stringify(imp));
   // The commit ran after the import and refused to undo it (its base isn't known)
-  assert.ok(isErr(commit) && /isn't known/.test(commit.error) && /restoreFromRepo/.test(commit.error), JSON.stringify(commit));
+  assert.ok(isErr(commit) && /isn't known/.test(commit.error) && /manageRepo restoreFiles/.test(commit.error), JSON.stringify(commit));
   assert.equal(rowOf(sql, "shop").last_commit, out(SRC, ["rev-parse", "main"]), "the branch didn't move");
 });
 

@@ -22,8 +22,8 @@ What is set up in the maker's name stays theirs, and it blocks the handover. Liv
 When the maker says so: `manageTeam` action "invite" with role "owner" and the other person's email. One step:
 
 1. We email them a link (7 days). They sign in with Google as that email and accept: they own the company and the maker is an admin, at once. Nothing changes until they accept.
-2. The answer says what moves (plan, wallet, live payments, domains); the email and the page say it to them too. When it lists blockers, say them plainly.
-3. The plan: on the maker's free plan the company moves at once (the free plan's limits). On the maker's Company plan it moves only into a free slot of the new owner's own Company plan (the link sends them to billing first; until then it keeps running on the maker's plan).
+2. The answer says what moves (live payments, domains) and who pays from then on; the email and the page say it to them too. When it lists blockers, say them plainly.
+3. Companies are free: it moves at once. From then on the new owner pays for what it uses; paid things (apps with code, phone, ads, email on its domain) need their own card.
 4. One handover at a time. `manageTeam` action "revoke" with their email withdraws it. Someone already in the team: the same call makes it a transfer; they accept the same way.
 5. The maker stays an admin to keep helping. To leave: `manageTeam` action "remove" with the maker's own email.
 

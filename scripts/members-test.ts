@@ -485,7 +485,7 @@ await test("a member's agent: Acme in listCompanies (with the role) and switchCo
   assert.match(sw.data.roleNote, /^A member: the work/);
   const init = await rpc(bob.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "1" } });
   assert.match(init.result.instructions, /The founder works on "acme" as a member\./);
-  assert.match(init.result.instructions, /members: the company's team/);
+  assert.match(init.result.instructions, /team and manageTeam: the company's team/);
 });
 
 await test("without a session, someone with a company of their own and one they're a member of names one on every call: the choice has the role; before, nothing runs", async () => {
@@ -617,7 +617,7 @@ await test("activity: the owner sees everyone's (or one person's); a member only
   const who = new Set(all.data.activity.map((r: any) => r.who));
   assert.ok(who.has("bob@example.com") && who.has("owner@example.com"));
   assert.match(all.data.activity[0].at, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
-  assert.ok(all.data.activity.some((r: any) => r.did === "decideCard" && r.ok === false));
+  assert.ok(all.data.activity.some((r: any) => r.did === "decideApproval" && r.ok === false));
   const bobs = await tool(owner.token, "members", { action: "activity", email: "BOB@example.com", company: "acme" });
   assert.ok(bobs.data.activity.length > 0 && bobs.data.activity.every((r: any) => r.who === "bob@example.com"));
   assert.equal(bobs.data.of, "bob@example.com");
@@ -821,7 +821,7 @@ await test(`seats: ${MEMBERS_MAX} people besides the owner on a free account, op
   }
   const full = await tool(owner.token, "members", { action: "invite", email: "one-more@example.com", company: "acme" });
   assert.match(full.data.error, new RegExp(`is full: ${MEMBERS_MAX} people besides the owner \\(open invites count\\) is the most on a free account`));
-  assert.match(full.data.error, /Paying raises this limit 10× \(a wallet top-up, topUpLink, or the billing page: https:\/\/openpolsia\.com\//);
+  assert.match(full.data.error, /Paying raises this limit 10× \(a wallet top-up, walletSettings topUp, or the billing page: https:\/\/openpolsia\.com\//);
   const list = await tool(owner.token, "members", { action: "list", company: "acme" });
   const { more, ...seats } = list.data.seats;
   assert.deepEqual(seats, { used: MEMBERS_MAX, max: MEMBERS_MAX, price: "free", maxWhenPaid: MEMBERS_MAX_PAID });
@@ -1754,8 +1754,8 @@ await test("the daily cron's prune: verification rows a day past their end go", 
 
 await test("both brands: the members tool is the same on firmkit.cc; its invite links are on the brand's site", async () => {
   const fk = connect("u2", FIRMKIT);
-  const a = (await rpc(fk.token, "tools/list", {}, FIRMKIT)).result.tools.find((t: any) => t.name === "members");
-  const b = (await rpc(bob.token, "tools/list")).result.tools.find((t: any) => t.name === "members");
+  const a = (await rpc(fk.token, "tools/list", {}, FIRMKIT)).result.tools.find((t: any) => t.name === "manageTeam");
+  const b = (await rpc(bob.token, "tools/list")).result.tools.find((t: any) => t.name === "manageTeam");
   assert.deepEqual(a.inputSchema, b.inputSchema);
   assert.equal(a.annotations.destructiveHint, true);
   const r = await tool(fk.token, "members", { action: "invite", email: "frank@example.com", company: "acme" }, FIRMKIT);

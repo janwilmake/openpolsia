@@ -1566,7 +1566,7 @@ await test("setupPayments for: only someone invited or in the team, at a mailbox
   assert.ok(sameMailbox("ada.lovelace@gmail.com", "adalovelace@gmail.com"));
   assert.ok(!sameMailbox("ada.lovelace@example.com", "adalovelace@example.com"), "dots count outside Gmail");
   assert.match(String((await run(clientTools().setupPayments, { country: "NL", for: { email: "not-an-email" } })).error), /for\.email/);
-  assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "klant@example.com" } })).error), /Invite them first \(members invite with klant@example\.com; role owner hands the company over when they accept\)/);
+  assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "klant@example.com" } })).error), /Invite them first \(manageTeam invite with klant@example\.com; role owner hands the company over when they accept\)/);
   assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "Founder@Acme.example" } })).error), /is your own address/);
   // Mail that comes into OpenPolsia: the companies' addresses, any company's email domain, domains bought here
   d1db.prepare("INSERT INTO mail_domain (domain, company_id) VALUES ('beta-shop.com', 'c2')").run();
@@ -2552,7 +2552,7 @@ await test("stripeRead and stripeWrite: one sender; a read at once in both modes
   const held = await run(write, { mode: "live", method: "POST", path: "/v1/products", body: "name=Box" });
   assert.equal(held.waitingForFounder, true, JSON.stringify(held));
   assert.equal(held.request, "POST /v1/products");
-  assert.match(held.note, /No confirm link from here\. decideCard approve with this card id/);
+  assert.match(held.note, /No confirm link from here\. decideApproval approve with this card id/);
   assert.equal(writes(), n + 1, "not sent");
   assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cards + 1);
   // The proxy's checks and the tool's own still come first

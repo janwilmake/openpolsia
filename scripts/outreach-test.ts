@@ -1154,7 +1154,7 @@ await test("replies also to the sender's own mailbox: two Reply-To addresses (th
   assert.match(String((setReplyCopy(t.c.sql, "acme", rows, "lisa@elsewhere.example", true) as any).error), /isn't a verified email domain/);
   const recv = setup();
   ownDomain(recv, 1);
-  assert.match(String((setReplyCopy(recv.c.sql, "acme", await verifiedMailDomains(recv.DB, "c1"), "lisa@acme.com", true) as any).error), /already comes to the company inbox.*setMailRoute/);
+  assert.match(String((setReplyCopy(recv.c.sql, "acme", await verifiedMailDomains(recv.DB, "c1"), "lisa@acme.com", true) as any).error), /already comes to the company inbox.*setupEmail address/);
 });
 
 const days = (n: number) => new Date(Date.now() - n * 86400_000);

@@ -426,7 +426,7 @@ await test("gateway: an app without \"email\" can't use the placeholder; other p
     const call = (method: string, path: string, body?: string) =>
       gw.fetch(Object.assign(new Request(`https://api.resend.com${path}`, { method, headers: { authorization: `Bearer ${APP_MAIL_KEY}` }, body }), { __fromGateway: true }));
     assert.match((await json(await call("POST", "/emails/batch", "[]"))).message, /one email per request/);
-    assert.match((await json(await call("GET", "/emails/re_1"))).message, /appEmailLog/);
+    assert.match((await json(await call("GET", "/emails/re_1"))).message, /appLogs emails/);
     for (const [m, p] of [["POST", "/domains"], ["GET", "/api-keys"], ["DELETE", "/emails/x"], ["POST", "/audiences"]]) {
       const res = await call(m, p, m === "POST" ? "{}" : undefined);
       assert.equal(res.status, 403, `${m} ${p}`);

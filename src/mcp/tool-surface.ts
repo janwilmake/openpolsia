@@ -663,7 +663,7 @@ export function resolveCall(asked: string, sent: Args, working: McpToolDef[]): R
 export function shownAnswer(answer: McpCallAnswer, working: string, name: string): McpCallAnswer {
   if (name === working || "unknownTool" in answer || !answer.isError || answer.content[0]?.type !== "text") return answer;
   const text = answer.content[0].text;
-  if (!text.includes(`Invalid arguments for ${working}:`)) return answer;
-  const now = text.replace(`Invalid arguments for ${working}:`, `Invalid arguments for ${name}:`).replace(` ${working} takes: `, ` ${name} takes: `).replace(` Call ${working} again with those names.`, ` Call ${name} again with those names.`);
+  if (!text.includes(`Invalid arguments for ${working}:`) && !text.includes(`${working} failed on our side`)) return answer;
+  const now = text.replace(`${working} failed on our side`, `${name} failed on our side`).replace(`Invalid arguments for ${working}:`, `Invalid arguments for ${name}:`).replace(` ${working} takes: `, ` ${name} takes: `).replace(` Call ${working} again with those names.`, ` Call ${name} again with those names.`);
   return { ...answer, content: [{ type: "text", text: now }, ...answer.content.slice(1)] };
 }

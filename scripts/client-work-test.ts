@@ -686,14 +686,14 @@ await test("monthly report: the scheduled task's prompt runs unattended on its c
   assert.equal(blocks.length, 1);
   const p = blocks[0];
   assert.match(p, /^You run unattended as a scheduled task/);
-  assert.match(p, /^1\. Pass company "<company id>" to every OpenPolsia tool you call in this run, starting with whoami\b[^\n]*; never call switchCompany\b/m);
+  assert.match(p, /^1\. Pass company "<company id>" to every OpenPolsia tool you call in this run, starting with whoami\b/m);
   assert.match(p, /Never sendMail in this run/);
-  for (const tool of ["getAnalytics", "listPosts", "stripeStatus", "queryAppDb", "readFile", "proposeCard"]) assert.ok(p.includes(tool), tool);
+  for (const tool of ["getAnalytics", "socialMedia posts", "stripeStatus", "queryAppDb", "readFile", "requestApproval"]) assert.ok(p.includes(tool), tool);
   // A connected agent can't make an email_reply card (cards.ts): a decision
   // card, and the founder's Claude sends it after the approval
-  assert.match(p, /proposeCard kind decision\b/);
+  assert.match(p, /requestApproval kind decision\b/);
   assert.doesNotMatch(text, /email_reply/);
-  assert.match(text, /take to, subject and body from the card as `pendingApprovals` shows them, `decideCard` approve, then `sendMail` them/);
+  assert.match(text, /take to, subject and body from the card as `listApprovals` shows them, `decideApproval` approve, then `sendMail` them/);
   assert.match(p, /never estimate/);
   assert.match(text, /cron `7 8 1 \* \*`/);
   assert.match(text, /`sendMail` it to the client only after their yes/);

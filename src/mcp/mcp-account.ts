@@ -316,7 +316,7 @@ async function setConnectionCompany(db: D1Database, grant: Grant, companyId: str
 function sessionlessNote(c: Pick<McpCompany, "id" | "name">, lost = false): string {
   const pass = `pass company "${c.id}" (its id, which stays when the slug changes) to every company tool call for "${c.name}"`;
   return lost
-    ? `The company this connection worked on is gone: changes without company are refused in every chat on it until switchCompany with connectionDefault: true. Until then ${pass}.`
+    ? `The company this connection worked on is gone: changes without company are refused in every chat on it. So ${pass}.`
     : `This chat has no MCP session, and the founder has more than one company, so every call names its company: ${pass}. A call without company is refused.`;
 }
 

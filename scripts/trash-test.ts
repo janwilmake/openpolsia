@@ -620,7 +620,7 @@ await test("the trash drops nothing when it is full of entries: all stay until t
   const first = await tool.execute({ skip: 0 });
   assert.equal(first.trash.length, TRASH_PAGE);
   assert.equal(first.total, n);
-  assert.equal(first.more, "30 more, deleted earlier: listTrash {skip: 200}. After restoring, call again without skip.");
+  assert.equal(first.more, "30 more, deleted earlier: listFiles with trash: true {skip: 200}. After restoring, call again without skip.");
   const rest = await tool.execute({ skip: TRASH_PAGE });
   assert.equal(rest.trash.length, 30);
   assert.deepEqual([rest.total, rest.more], [n, "After restoring, call again without skip."]);

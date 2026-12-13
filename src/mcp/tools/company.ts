@@ -554,7 +554,7 @@ export function whoamiTool(ctx: ToolContext) {
           ? `This call works on "${ctx.companyName}" (its company argument).`
           : ctx.mcp?.inSession === false
             ? `Calls without company work on "${ctx.companyName}". A new one: createCompany. With more than one company, every call names its company (this chat has no MCP session).`
-            : `This session works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
+            : `This session works on "${ctx.companyName}". Another company: pass its company (listCompanies) to every call. A new one: createCompany.`,
         companyArgument:
           ctx.mcp?.inSession === false
             ? `Pass company "${ctx.companyId}" to every company tool call for this company: with more than one company, a call without it is refused.`

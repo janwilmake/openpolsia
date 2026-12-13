@@ -921,7 +921,7 @@ await test("phone on again after a close: a new subaccount from the start (the w
   assert.equal((await meterPhoneUsage(env, Date.now(), { companyId: "c1", today: true })).micros, 2_200_000);
   assert.ok(await mod.closePhone(env, "c1", "closed by the founder"));
   assert.equal(tw.accountStatus, "closed");
-  assert.match(String((await mod.phoneView(env, "c1")).how), /action "on" starts phone afresh/);
+  assert.match(String((await mod.phoneView(env, "c1")).how), /setupPhone on starts phone afresh/);
   // Too little in the wallet: refused, still closed
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'adjustment', ?, 'adj:drain', ?)`).run(-40_000_000, new Date().toISOString());
   const short = await enablePhone(env, "c1");
@@ -978,7 +978,7 @@ await test("number search answers: a type Twilio doesn't offer names the ones it
   const mob = (await searchNumbers(env, "c1", { country: "NL", type: "mobile" })) as any;
   assert.equal(mob.numbers.length, 1);
   assert.equal(mob.monthly, "$8.47");
-  assert.match(mob.note, /phoneCompliance requirements \(country NL, type mobile\)/);
+  assert.match(mob.note, /phoneStatus requirements \(country NL, type mobile\)/);
   const none = (await searchNumbers(env, "c1", { country: "US", type: "local", areaCode: "999" })) as any;
   assert.deepEqual(none.numbers, []);
   assert.match(none.note, /^None free right now: try without areaCode or contains/);

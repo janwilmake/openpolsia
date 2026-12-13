@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
+import { SURFACE, workingTools } from "../src/mcp/tool-surface";
 import { mcpContext, mcpRunTool, mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { companyTools } from "../src/mcp/tools";
 import {
@@ -358,11 +359,19 @@ await test("tools/list: claimLink and the trial's tools only", async () => {
   const r = await rpc(first.token, "tools/list");
   const names: string[] = r.body.result.tools.map((t: any) => t.name);
   assert.equal(names[0], "claimLink");
-  for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "editFile", "readFile", "listApps", "appLogs", "overview", "listCompanies"]) assert.ok(names.includes(n), n);
-  for (const n of ["promoteApp", "rollbackApp", "sendMail", "stripeWrite", "stripeRead", "setupPayments", "createCompany", "deleteCompany", "billing", "wallet", "uploadSecretLink", "deleteSecret", "connectSocial", "sendToList", "fileLink", "copyFile", "setupDomain", "assignDomain", "decideCard", "proposeCard", "pendingApprovals", "createRepo", "repoCloneLink", "setRoutineTrigger", "sendWeeklyUpdate", "uploadFiles", "listConnections", "revokeConnection", "activateCompany"]) {
+  for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "editFile", "readFile", "listApps", "appLogs", "companyOverview", "listCompanies"]) assert.ok(names.includes(n), n);
+  for (const n of ["promoteApp", "rollbackApp", "sendMail", "stripeWrite", "stripeRead", "setupPayments", "createCompany", "deleteCompany", "billing", "wallet", "uploadSecretLink", "deleteSecret", "connectSocial", "sendToList", "fileLink", "copyFile", "setupDomain", "assignDomain", "decideCard", "proposeCard", "pendingApprovals", "createRepo", "repoCloneLink", "setRoutineTrigger", "sendWeeklyUpdate", "uploadFiles", "listConnections", "revokeConnection", "activateCompany",
+    // ... and what they are called now (tool-surface.ts)
+    "manageAccount", "manageTeam", "team", "walletStatus", "walletSettings", "manageSecret", "sendNewsletter", "domainStatus", "buyDomain", "setupEmail", "listApprovals", "requestApproval", "decideApproval", "listRepos", "manageRepo", "changeAppData", "setupPhone", "buyPhoneNumber", "adsStatus", "adBalance", "moveToCompany", "saveProfile"]) {
     assert.ok(!names.includes(n), `${n} is locked`);
   }
-  for (const n of names) assert.ok(n === "claimLink" || TRIAL_TOOLS.includes(n), `${n} is a trial tool`);
+  for (const n of names) {
+    // Each of its actions is one of the trial's tools
+    const t = r.body.result.tools.find((x: any) => x.name === n);
+    const acts = t.inputSchema.properties?.show?.enum ?? t.inputSchema.properties?.action?.enum;
+    const work = acts && SURFACE.some((l) => l.name === n) ? acts.flatMap((a: string) => workingTools(`${n} ${a}`)) : workingTools(n).filter((w) => w !== "founderIntro");
+    assert.ok(n === "claimLink" || work.every((w: string) => TRIAL_TOOLS.includes(w)), `${n} is a trial tool (${work})`);
+  }
   const claim = r.body.result.tools[0];
   assert.equal(claim.title, "Claim Link");
   assert.equal(claim.annotations.readOnlyHint, true);
