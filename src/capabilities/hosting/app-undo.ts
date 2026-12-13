@@ -67,12 +67,13 @@ function __bare(q) {
 }
 ${/** Why SQL (a statement, or of the schema) could do something else while it is
  *  recorded, or "". REPLACE deletes rows without firing triggers; ROLLBACK
- *  ends our transaction; a FAIL keeps half a statement; the others would see
- *  our triggers and tables. */ ""}
+ *  ends our transaction; a FAIL keeps half a statement; SQLite counts broken
+ *  DEFERRED keys in another way next to a trigger; the others would see our
+ *  triggers and tables. */ ""}
 function __undoOdd(q) {
   const s = __bare(q);
   if (/\breplace\b(?!\s*\()/i.test(s)) return "it uses REPLACE (INSERT ... ON CONFLICT DO UPDATE can be recorded)";
-  const rule = s.match(/\b(?:rollback|fail)\b/i);
+  const rule = s.match(/\b(?:rollback|fail|deferred)\b/i);
   if (rule) return "it uses " + rule[0].toUpperCase();
   const own = String(q).match(/total_changes|sqlite_(?:temp_)?(?:master|schema)|table_list|_openpolsia_/i);
   return own ? "it uses " + own[0].toLowerCase() : "";
@@ -164,6 +165,7 @@ function __undoStart(sql, b) {
   __pruneBackups(sql, b);
   const objects = __userObjects(sql);
   const undo = { b, mode: "full", objects, sequences: __sequences(sql), log: "${prefix}" + b.id + "_log", extra: 0, failed: null, full: null, points: [], tables: [], virtual: [], triggers: 0, size: 0 };
+  undo.counts = objects.some((o) => o.type === "trigger" && /changes/i.test(o.sql));
   undo.virtual = objects.filter((o) => o.type === "table" && __VTABLE.test(o.sql)).map((o) => o.name.toLowerCase());
   try { undo.size = undo.checked = sql.databaseSize; } catch (e) {}
   const why = b.rows ? __undoCantWatch(sql, undo) : b.why;
@@ -184,6 +186,8 @@ function __undoStart(sql, b) {
   }
   undo.width = Math.max(1, ...undo.tables.filter((t) => t.cols.length <= __UNDO_COLS).map((t) => t.cols.length));
   sql.exec("CREATE TABLE " + __q(undo.log) + " (n INTEGER PRIMARY KEY, tbl, id, side, note, found, " + __slots(undo.width).join(", ") + ")");
+  ${/* Row 0: where the log was before the script's UPDATE that runs now */ ""}
+  sql.exec("INSERT INTO " + __q(undo.log) + " (n, tbl, note) VALUES (0, -1, 0)");
   for (const t of undo.tables) __undoWatch(sql, undo, t);
   undo.mode = "rows";
   return undo;
@@ -199,6 +203,17 @@ function __undoCantWatch(sql, undo) {
   const odd = undo.objects.find((o) => __undoOdd(o.sql));
   if (odd) return "in its " + odd.type + " " + __plain(odd.name) + " " + __undoOdd(odd.sql);
   return undo.b.dbLimit && undo.size + 2 * undo.b.rows.maxBytes > undo.b.dbLimit ? "the database is almost full" : "";
+}
+${/** The columns whose values are unique (all, when an index says it in a way of
+ *  its own), without a key SQLite keeps the rows in order of */ ""}
+function __uniqueColumns(sql, t) {
+  const out = new Set();
+  for (const i of sql.exec("PRAGMA index_list(" + __q(t.name) + ")").toArray()) {
+    if (!Number(i.unique) || (t.pk.length && i.origin === "pk")) continue;
+    const cols = sql.exec("PRAGMA index_xinfo(" + __q(i.name) + ")").toArray().filter((c) => Number(c.key)).map((c) => String(c.name));
+    for (const c of Number(i.partial) || cols.some((c) => !t.cols.includes(c)) ? t.cols : cols) out.add(c);
+  }
+  return [...out];
 }
 ${/** The triggers that log what the script does to one table */ ""}
 function __undoWatch(sql, undo, t) {
@@ -217,14 +232,23 @@ function __undoWatch(sql, undo, t) {
      the row). The first time an id is logged counts. */ ""}
   const moved = __idSql(t, "new") + " IS NOT " + __idSql(t, "old");
   const there = "SELECT 1 FROM " + __q(t.name) + " AS x WHERE " + t.pk.map((c) => "x." + __q(c) + " = new." + __q(c) + " AND ").join("") + __idSql(t, "x") + " = " + __idSql(t, "new");
+  ${/* With a trigger SQLite updates the rows in another order. That shows when
+     two rows of one UPDATE change unique values: one may be in the other's way */ ""}
+  const unique = __uniqueColumns(sql, t), same = __all(unique.map((c) => __same("old." + __q(c), "new." + __q(c))));
+  const several = !unique.length ? "" : stop("it changes unique values of several rows at once") + " WHERE NOT " + same + " AND (SELECT COUNT(*) FROM (SELECT 1 FROM " + __q(undo.log) + " WHERE n > (SELECT note FROM " + __q(undo.log) + " WHERE n = 0) AND tbl = " + t.n + " AND side = 'before' LIMIT 2)) > 1; ";
   on("i", "AFTER INSERT", none + "; " + limit);
   on("d", "BEFORE DELETE", before("'moved'") + limit);
-  on("u", "BEFORE UPDATE", before("CASE WHEN " + moved + " THEN 'moved' END") + none + " WHERE " + moved + " AND NOT EXISTS (" + there + "); " + limit);
+  on("u", "BEFORE UPDATE", before("CASE WHEN " + moved + " THEN 'moved' END") + several + none + " WHERE " + moved + " AND NOT EXISTS (" + there + "); " + limit);
 }
 function __unwatch(sql, undo) {
   for (const t of undo.tables) for (const x of ["i", "u", "d"]) sql.exec("DROP TRIGGER IF EXISTS " + __q(__UNDO_TRIGGER + t.n + x));
 }
 function __lastLogged(sql, undo) { return Number(sql.exec("SELECT COALESCE(MAX(n), 0) AS n FROM " + __q(undo.log)).toArray()[0].n); }
+${/** How often SQL names a table or view, other than before a column */ ""}
+function __named(text, name) {
+  return (text.match(new RegExp("(?<![\\w$.]|\\.[\"\x60\\[])" + __escaped(name) + "(?![\\w$]|[\"\x60\\]]?\\s*\\.)", "gi")) || []).length;
+}
+function __escaped(name) { return name.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&"); }
 ${/** Why a db.exec isn't plainly simple, so the copy comes first; or "" */ ""}
 function __undoLook(undo, q) {
   const s = __bare(q).trim(), text = String(q);
@@ -235,6 +259,8 @@ function __undoLook(undo, q) {
   if (/^(?:select|values)\b/i.test(s) || /^pragma\s+(?:table_x?info|index_(?:list|x?info)|foreign_key_list)\s*\(/i.test(s)) return "";
   ${/* (From a table that looks the same SQLite copies the rowids too, but not with a trigger on it) */ ""}
   if (/\binsert\b[\s\S]*\bselect\s*(?:\ball\s*)?\*\s*from\b(?![\s\S]*\b(?:where|order|group|limit)\b)/i.test(s)) return "it inserts SELECT * of a whole table (with the columns named it can be recorded)";
+  ${/* (The rows come in another order with a trigger: see __undoWatch) */ ""}
+  if (/\bupdate\b/i.test(s) && /\bselect\b/i.test(s) && undo.objects.some((o) => /^(?:table|view)$/.test(o.type) && __named(text, o.name) > (o.type === "table" ? 1 : 0))) return "it updates a table by what it reads in that table";
   if (/^(?:insert|update|delete|with)\b/i.test(s)) return undo.virtual.some((v) => text.toLowerCase().includes(v)) ? "it writes to a virtual table (full-text search)" : "";
   if (/^create\s+(?:(?:unique\s+)?index|table|view)\b/i.test(s) || /^alter\s+table\s+\S+(?:\s*\.\s*\S+)?\s+add\s+(?!(?:constraint|check|foreign|unique|primary)\b)/i.test(s) && !/\b(?:rowid|_rowid_|oid)\b/i.test(text)) return "";
   return "it isn't a change an undo can record (" + s.split(/\s+/).slice(0, 2).join(" ").toUpperCase().slice(0, 40) + ")";
@@ -248,7 +274,11 @@ function __undoExec(sql, undo, q, b) {
   const was = __undoCounts(sql);
   let cur;
   try {
+    ${/* (An UPDATE or upsert sets changes() itself: only one that reads it first would see this) */ ""}
+    const mark = /^\s*(?:update\b|insert\b[\s\S]*\bdo\s+update\b)/i.test(__bare(q)) && !/changes/i.test(String(q)) && !undo.counts;
+    if (mark) sql.exec("UPDATE " + __q(undo.log) + " SET note = (SELECT MAX(n) FROM " + __q(undo.log) + ") WHERE n = 0");
     cur = sql.exec(q, ...b);
+    if (mark) undo.extra++;
   } catch (e) {
     ${/* By the recording (a limit; a level of triggers or a foreign key more
        than SQLite takes) or by the script: again without it, so that the
@@ -361,6 +391,7 @@ ${/** Each row with an id the script touched, as it is now, next to what that id
 function __undoAfter(sql, undo) {
   const log = __q(undo.log), wide = undo.tables.find((t) => (t.added || t.made) && t.cols.length > __UNDO_COLS);
   if (wide) return "the table " + wide.name.slice(0, 60) + " gets more than " + __UNDO_COLS + " columns";
+  sql.exec("DELETE FROM " + log + " WHERE n = 0");
   const touched = new Set(sql.exec("SELECT DISTINCT tbl FROM " + log).toArray().map((r) => Number(r.tbl)));
   for (const t of undo.tables) {
     if (t.made) __undoLog(sql, undo.log, t, "after", "'other'", " FROM " + __q(t.name) + " AS T");
@@ -429,7 +460,7 @@ ${/** What an undo needs to find as the script left it: the SQL of each table it
  *  touched, of what it made, and of every index, trigger and view on them */ ""}
 function __undoSchema(sql, tables, made) {
   const names = tables.filter((t) => t.touched).map((t) => t.name.toLowerCase()), own = made.map((o) => o.name.toLowerCase());
-  const mentions = (list) => { const word = list.length ? new RegExp("(?:^|[^\\w$])(?:" + list.map((n) => n.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&")).join("|") + ")(?:[^\\w$]|$)", "i") : null; return (o) => !!word && word.test(String(o.sql)); };
+  const mentions = (list) => { const word = list.length ? new RegExp("(?:^|[^\\w$])(?:" + list.map(__escaped).join("|") + ")(?:[^\\w$]|$)", "i") : null; return (o) => !!word && word.test(String(o.sql)); };
   const any = mentions(names.concat(own)), mine = mentions(own);
   return __userObjects(sql).filter((o) => names.includes(String(o.tbl_name).toLowerCase()) || (/^(view|trigger)$/.test(o.type) ? any(o) : mine(o))).map((o) => [o.type + " " + o.name, o.sql]);
 }
