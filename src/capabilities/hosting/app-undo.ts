@@ -1,64 +1,60 @@
 // The undo of an app script, by row: what a production run of runAppScript
-// records inside the app's database, and how restoreAppDb puts it back. This
-// runs in the app's sandbox (app-runtime.ts puts it next to SCRIPT_OPS_JS), so
-// a change here needs a new runtime.
+// records inside the app's database, and how restoreAppDb puts it back.
 //
-// Recording. In the script's own transaction, four triggers per table log each
-// row it is about to change: its key and its columns as they were (an insert:
-// only the key). Cascades, upserts, the app's own triggers and REPLACE go
-// through them too. After the script the rows that really changed are stored
-// once more, as it left them, and the triggers are dropped: about two rows
-// written per changed row, and a run that fails leaves nothing. (Not TEMP
-// triggers: Durable Objects don't allow them.) What the log can't hold gets a
-// full copy of the tables (__backup), also halfway, then made from the log: a
-// script that changes the schema other than by adding to it, too many rows,
-// REPLACE in an app with its own triggers (SQLite then deletes rows without
-// telling), more than 96 columns. Too much for a copy: NO_BACKUP, nothing ran.
+// The rule is all or nothing.
+//   1. The undo runs only when everything the script touched is still exactly
+//      as the script left it. Else it changes nothing and says what differs.
+//   2. Every row it added or changed is still there, every value the same.
+//   3. Every key and unique value of a row it deleted or changed is free.
+//   4. Its tables, with their indexes, triggers and views, are the same.
+//   5. No row saved since belongs (declared foreign key) to a row that goes,
+//      or to a key that gets another row; no row put back lost its parent.
+//   6. Then each of its rows is as before the script, and what it added is
+//      gone. Everything else stays as it is now.
 //
-// Undo. Only the script's own changes go back; what was saved since stays. Per
-// row, with B = before the script, A = after it, N = now:
-//   - changed by it: each column goes back to B where N = A still; one changed
-//     again since keeps N. Deleted since: it stays deleted;
-//   - added by it: removed when N = A, else it stays;
-//   - deleted by it, or given another key (and N = A): put back.
-// The undo never loses or mixes up a value. Four rules for that; 1, 3 and 4
-// refuse the whole undo, with nothing changed and the reason:
-//   1. a row the script deleted or gave another key can't come back: its key
-//      or a unique value is in use again, it was changed under its new key,
-//      its parent is gone;
-//   2. a row the script changed goes back only partly, or not: what the script
-//      added stays, all of it: rows, tables and columns. It may hold the only
-//      copy of an old value;
-//   3. shape: a table it changed or made has other columns since, was made
-//      again or renamed, is gone, or has a new or changed trigger; or something
-//      newer uses what it made;
-//   4. identity: a row saved since refers, by a declared foreign key, to a key
-//      that was another row's before the script, or nobody's.
-// Not seen: a value moved between two rows that were there already; a row
-// deleted and added again since under the same key; and, without a declared
-// foreign key, rule 4.
+// Not seen (UNDO_NOT_SEEN in app-scripts.ts, on the founder's card):
+//   - someone saved exactly the value the script had set;
+//   - something wasn't saved because of the script: its row was in the way, or
+//     the row to change was gone;
+//   - a number given out again: a row put back belongs to whoever has the
+//     number of its parent now. (Seen when that one's number is higher than
+//     any at the end of the script.)
+//   - rows that belong together without a declared foreign key.
 //
-// The script's row is the one with the same key (the primary key, or else a
-// NOT NULL UNIQUE one). Where SQLite gives ids again (INTEGER PRIMARY KEY
-// without AUTOINCREMENT, a rowid): only if it is wholly as the script left it.
-// The app's triggers and foreign key actions don't run during the undo: the
-// log has what they did. AUTOINCREMENT goes no lower.
+// Recording. In the script's transaction, four triggers per table log each
+// row it is about to change, as it was. Cascades, upserts, REPLACE and the
+// app's own triggers go through them too. At the end the log keeps each row
+// twice, before and after, and only if it changed. What triggers can't see (a
+// schema change other than adding, REPLACE next to the app's own triggers) or
+// the log can't hold (many rows, wide tables) gets a full copy of the tables,
+// also halfway: __backup in app-runtime.ts, or else NO_BACKUP and nothing ran.
 //
-// In the list of restore points it is one row, whose "objects" name the log's
-// tables (so any runtime can drop them) and a table that never exists (so r34
-// refuses to restore it rather than read it as a full copy).
+// All of this runs in the app's sandbox, next to SCRIPT_OPS_JS: a change here
+// needs a new runtime. Its restore point is one row in the list of them. It
+// names the log, and a table that never exists: so r34, which would take it
+// for a full copy, refuses it.
 
 /** The first runtime whose scripts record by row (an older one can't undo
  *  such a run) */
 export const ROW_UNDO_RUNTIME = 35;
 
 /** The part of the wrapper's source. `list`: the table of restore points;
- *  `prefix`: of the names of their tables. The comments in it are written as
+ *  `prefix`: of the names of their tables. Comments in it are written as
  *  ${/* ... *\/ ""}: they stay out of the deployed Worker, whose first part
- *  has a limit (check:app-part). */
-export const rowUndoSource = (list: string, prefix: string) => String.raw`const __UNDO_COLS = 96;
+ *  has a limit (check:app-part).
+ *
+ *  In its SQL, T is a row of one of the app's tables, P of a parent table, and
+ *  S a row of the log (Old and New: of before and of after the script).
+ *  A row of the log has:
+ *    tbl    the table's number; id: its rowid, or its key (WITHOUT ROWID)
+ *    side   "before" the script, "none" (no row had that id), "after" it, or
+ *           "child": a row it left alone, that belongs to a row it changed
+ *    note   "moved": the row with this id was deleted or got another; "other":
+ *           this id belongs to another row than before the script
+ *    found  where the row is now (its rowid; 1 in a WITHOUT ROWID table)
+ *    c0...  its values */
+export const rowUndoSource = (list: string, prefix: string) => String.raw`const __UNDO_COLS = 94;
 const __UNDO_TRIGGER = "_openpolsia_undo_";
-const __KEPT = "_openpolsia_kept_";
 ${/** REPLACE as a conflict rule (or statement), not the function */ ""}
 const __REPLACES = /\breplace\b(?!\s*\()/i;
 ${/** SQL without its comments, and with q for each string and quoted name */ ""}
@@ -84,197 +80,164 @@ function __joined(list, op, empty) {
 }
 ${/** The same value: type and bytes, whatever the column's collation */ ""}
 function __same(a, b) { return "(typeof(" + a + ") = typeof(" + b + ") AND +" + a + " IS +" + b + " COLLATE BINARY)"; }
+function __all(conditions) { return __joined(conditions, " AND ", "1"); }
 function __slots(n, alias) { return Array.from({ length: n }, (_, i) => (alias ? alias + "." : "") + "c" + i); }
-${/** How a table's rows are told apart: the rowid, or the primary key's values
- *  (WITHOUT ROWID). null: neither can be named. */ ""}
+${/** Where the log has a column of a table */ ""}
+function __slot(table, column) { return "c" + table.cols.indexOf(column); }
+function __columnsOf(sql, name) { return sql.exec("PRAGMA table_xinfo(" + __q(name) + ")").toArray(); }
+${/** What tells a table's rows apart: rowid, the name it can be read by (null:
+ *  WITHOUT ROWID, so by pk). alias: the column that is the rowid. cols: the
+ *  stored ones. null: columns took all three names of the rowid. */ ""}
 function __keyOf(sql, name) {
-  const info = sql.exec("PRAGMA table_xinfo(" + __q(name) + ")").toArray();
+  const info = __columnsOf(sql, name);
   const names = info.map((c) => String(c.name).toLowerCase());
-  const t = sql.exec("SELECT wr FROM pragma_table_list(?) WHERE schema = 'main'", name).toArray()[0];
-  const pks = info.filter((c) => Number(c.pk) > 0).sort((a, b) => a.pk - b.pk);
   const cols = info.filter((c) => !(Number(c.hidden) >= 1)).map((c) => String(c.name));
-  if (t && Number(t.wr)) return { rid: null, pk: pks.map((c) => String(c.name)), alias: null, cols };
-  const rid = ["rowid", "_rowid_", "oid"].find((r) => !names.includes(r));
-  ${/* The column that is the rowid (INTEGER PRIMARY KEY; with DESC it isn't,
-     and has an index of its own) */ ""}
-  const alias = pks.length === 1 && /^integer$/i.test(pks[0].type) && !sql.exec("PRAGMA index_list(" + __q(name) + ")").toArray().some((i) => i.origin === "pk") ? String(pks[0].name) : null;
-  return rid ? { rid, pk: [], alias, cols } : null;
+  const pk = info.filter((c) => Number(c.pk) > 0).sort((a, b) => a.pk - b.pk);
+  const table = sql.exec("SELECT wr FROM pragma_table_list(?) WHERE schema = 'main'", name).toArray()[0];
+  if (table && Number(table.wr)) return { rowid: null, pk: pk.map((c) => String(c.name)), alias: null, cols };
+  const rowid = ["rowid", "_rowid_", "oid"].find((r) => !names.includes(r));
+  ${/* INTEGER PRIMARY KEY is the rowid (with DESC it isn't, and has an index) */ ""}
+  const alias = pk.length === 1 && /^integer$/i.test(pk[0].type) && !sql.exec("PRAGMA index_list(" + __q(name) + ")").toArray().some((i) => i.origin === "pk") ? String(pk[0].name) : null;
+  return rowid ? { rowid, pk: [], alias, cols } : null;
 }
-${/** A table's own keys, each a list of columns: the primary key, then every
- *  UNIQUE of stored columns (any: also of columns that may be NULL). */ ""}
-function __keysOf(sql, name, any) {
-  const info = new Map(sql.exec("PRAGMA table_xinfo(" + __q(name) + ")").toArray().map((c) => [Number(c.cid), c]));
-  const pk = [...info.values()].filter((c) => Number(c.pk) > 0).sort((a, b) => a.pk - b.pk).map((c) => String(c.name));
-  const keys = pk.length ? [pk] : [];
-  ${/* on: the collations of its index, so a lookup can use it */ ""}
-  for (const i of sql.exec("PRAGMA index_list(" + __q(name) + ")").toArray()) {
-    if (!Number(i.unique) || Number(i.partial)) continue;
-    const parts = sql.exec("PRAGMA index_xinfo(" + __q(i.name) + ")").toArray().filter((c) => Number(c.key)), cols = parts.map((c) => info.get(Number(c.cid)));
-    const on = parts.map((c) => " COLLATE " + __q(c.coll));
-    if (i.origin === "pk") pk.on = on;
-    else if (cols.every((c) => c && !Number(c.hidden) && (any || Number(c.notnull)))) keys.push(Object.assign(cols.map((c) => String(c.name)), { on }));
+${/** The key a person knows a table's rows by: its primary key, or else a
+ *  UNIQUE of NOT NULL columns, with the collations of the index (so a lookup
+ *  uses it). null: the rowid is all there is. */ ""}
+function __declaredKey(sql, name) {
+  const info = __columnsOf(sql, name);
+  const unique = sql.exec("PRAGMA index_list(" + __q(name) + ")").toArray().filter((i) => Number(i.unique) && !Number(i.partial)).map((i) => {
+    const parts = sql.exec("PRAGMA index_xinfo(" + __q(i.name) + ")").toArray().filter((p) => Number(p.key));
+    return { primary: i.origin === "pk", cols: parts.map((p) => info.find((c) => Number(c.cid) === Number(p.cid))), collate: parts.map((p) => " COLLATE " + __q(p.coll)) };
+  });
+  const index = unique.find((i) => i.primary) || (!info.some((c) => Number(c.pk)) && unique.find((i) => i.cols.every((c) => c && !Number(c.hidden) && Number(c.notnull))));
+  if (index) return { cols: index.cols.map((c) => String(c.name)), collate: index.collate };
+  const alias = info.find((c) => Number(c.pk));
+  return alias ? { cols: [String(alias.name)], collate: [""] } : null;
+}
+${/** The id of the row an alias stands for: one exact value */ ""}
+function __idSql(table, alias) {
+  if (table.rowid) return alias + "." + table.rowid;
+  return table.pk.map((c) => { const v = alias + "." + __q(c); return "CASE typeof(" + v + ") WHEN 'text' THEN 't' || hex(" + v + ") WHEN 'blob' THEN 'b' || hex(" + v + ") ELSE quote(" + v + ") END"; }).join(" || ',' || ");
+}
+${/** T has the primary key that S holds (WITHOUT ROWID: by its index) */ ""}
+function __byKey(table, cols, collate) { return __all(cols.map((c, i) => "T." + __q(c) + " = S." + __slot(table, c) + ((collate && collate[i]) || ""))); }
+function __equal(table) { return __all(table.cols.map((c) => __same("T." + __q(c), "S." + __slot(table, c)))); }
+${/** T is a row the log found */ ""}
+function __inLog(table, log, sides) {
+  const of = (what) => "(SELECT " + what + " FROM " + __q(log) + " WHERE tbl = " + table.n + " AND side IN (" + sides + ") AND found IS NOT NULL)";
+  return table.rowid ? "T." + table.rowid + " IN " + of("found") : "(" + table.pk.map((c) => "T." + __q(c)).join(", ") + ") IN " + of(table.pk.map((c) => __slot(table, c)).join(", "));
+}
+${/** The declared foreign keys of the database: child and parent table, and
+ *  their columns */ ""}
+function __links(sql) {
+  const links = new Map(), tables = new Map(__userObjects(sql).filter((o) => o.type === "table").map((o) => [o.name.toLowerCase(), o.name]));
+  for (const f of sql.exec('SELECT m.name AS child, f.id, f.seq, f."table" AS parent, f."from" AS source, f."to" AS target FROM sqlite_master AS m JOIN pragma_foreign_key_list(m.name) AS f WHERE m.type = \'table\' AND substr(m.name, 1, 4) != \'_cf_\' ORDER BY m.name, f.id, f.seq').toArray()) {
+    const parent = tables.get(String(f.parent).toLowerCase()), id = f.child + "|" + f.id;
+    if (!parent) continue;
+    const link = links.get(id) || { id: Number(f.id), child: f.child, parent, from: [], to: [], bare: [] };
+    const columns = __columnsOf(sql, parent), pk = columns.find((c) => Number(c.pk) === Number(f.seq) + 1);
+    const target = f.target === null ? pk : columns.find((c) => String(c.name).toLowerCase() === String(f.target).toLowerCase());
+    link.from.push(String(f.source));
+    link.to.push(target ? String(target.name) : "");
+    ${/* SQLite compares them as the parent's type. So without the child's own
+       (+), unless it is the same: then an index of the child can be used */ ""}
+    const source = __columnsOf(sql, f.child).find((c) => String(c.name).toLowerCase() === String(f.source).toLowerCase());
+    link.bare.push(target && source && String(source.type).toLowerCase() === String(target.type).toLowerCase() ? "" : "+");
+    links.set(id, link);
   }
-  return keys;
+  return [...links.values()].filter((l) => l.to.every(Boolean));
 }
-${/** The mark on a table: a trigger that never fires. It goes with the table
- *  when that is dropped, and along when it is renamed. */ ""}
-function __keepMark(sql, mark, table) { sql.exec("CREATE TRIGGER " + __q(mark) + " AFTER UPDATE ON " + __q(table) + " WHEN 0 BEGIN SELECT 1; END"); }
-function __marksOn(sql, table) {
-  return sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND substr(name, 1, " + __KEPT.length + ") = ?", table, __KEPT).toArray().map((r) => r.name);
-}
-${/** What a table looks like: its columns in their order, and its triggers.
- *  (The rest of it can't change without making it again.) */ ""}
-function __shapeOf(sql, name) {
-  return {
-    cols: sql.exec("PRAGMA table_xinfo(" + __q(name) + ")").toArray().map((c) => [String(c.name), [c.type, c.notnull, c.dflt_value, c.pk, c.hidden].join("|")]),
-    triggers: __userObjects(sql).filter((o) => o.type === "trigger" && String(o.tbl_name).toLowerCase() === name.toLowerCase()).map((o) => [o.name, o.sql])
-  };
-}
-${/** How a table differs from its shape right after the script ("": not) */ ""}
-function __shapeDiff(sql, s) {
-  const at = sql.exec("SELECT tbl_name AS t FROM sqlite_master WHERE type = 'trigger' AND name = ?", s.mark).toArray()[0];
-  ${/* (A table the script made, dropped since: nothing left to remove) */ ""}
-  if (!at) return __exists(sql, s.name) ? "was made again since" : s.made ? "" : "is gone";
-  if (at.t !== s.name) return "is called " + __plain(at.t) + " now";
-  const now = __shapeOf(sql, s.name), was = new Map(s.cols), is = new Map(now.cols);
-  const out = [...s.cols.filter(([c]) => !is.has(c)).map(([c]) => __plain(c) + " is gone"), ...now.cols.filter(([c, d]) => was.get(c) !== d).map(([c]) => __plain(c) + (was.has(c) ? " is another kind of column" : " is new"))];
-  if (String(now.cols) !== String(s.cols)) return "has other columns since: " + (out.slice(0, 5).join(", ") || "another order") + (out.length > 5 ? ", ..." : "");
-  if (s.uk && !__keysOf(sql, s.name, true).some((k) => k.length === s.uk.length && k.every((c) => s.uk.includes(c)))) return "lost its unique key " + s.uk.map(__plain).join(", ");
-  const old = new Map(s.triggers), t = now.triggers.filter(([n, q]) => old.get(n) !== q);
-  return t.length ? "has a trigger added or changed since: " + t.slice(0, 5).map(([n]) => __plain(n)).join(", ") : "";
-}
-${/** A name or a key, to put in a sentence */ ""}
-function __plain(v) {
-  const s = String(v);
-  if (/^[\w.@+-]{1,40}$/.test(s)) return s;
-  return '"' + s.slice(0, 40).replace(/[^\p{L}\p{N} .,:@+_#/-]/gu, "?") + (s.length > 40 ? "..." : "") + '"';
-}
-${/** How many rows, and which: the key of five */ ""}
-function __which(sql, cols, from) {
-  const n = Number(sql.exec("SELECT COUNT(*) AS n" + from).toArray()[0].n);
-  const ids = n ? sql.exec("SELECT " + cols.map((c, i) => "substr(CAST(" + c + " AS TEXT), 1, 41) AS x" + i).join(", ") + from + " LIMIT 5").toArray().map((r) => Object.values(r).map((v) => __plain(v === null ? "NULL" : v)).join(" / ")) : [];
-  return { n, ids, text: n + (n === 1 ? " row (" : " rows (") + ids.join(", ") + (n > ids.length ? ", ..." : "") + ")" };
-}
-${/** The declared foreign keys that refer to a table: by child, its columns,
- *  and the parent's as the log's slots (null: one it doesn't hold) */ ""}
-function __refsTo(sql, t) {
-  const all = new Map(), lower = (c) => String(c).toLowerCase();
-  const pk = sql.exec("PRAGMA table_xinfo(" + __q(t.name) + ")").toArray().filter((c) => Number(c.pk) > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
-  for (const f of sql.exec('SELECT m.name AS child, f.id AS id, f.seq AS seq, f."from" AS f, f."to" AS t FROM sqlite_master AS m JOIN pragma_foreign_key_list(m.name) AS f WHERE m.type = \'table\' AND substr(m.name, 1, 4) != \'_cf_\' AND lower(f."table") = lower(?) ORDER BY m.name, f.id, f.seq', t.name).toArray()) {
-    const id = f.child + "|" + f.id, r = all.get(id) || { child: f.child, from: [], to: [] };
-    const i = t.cols.findIndex((c) => lower(c) === lower(f.t === null ? pk[Number(f.seq)] : f.t));
-    r.from.push(f.f);
-    r.to = r.to && i >= 0 ? r.to.concat("c" + i) : null;
-    all.set(id, r);
-  }
-  return [...all.values()];
-}
-${/** Rows (as C) that refer to a key of t that was one row's before the script
- *  and another's, or nobody's, after it, or the other way round. Compared
- *  more loosely than SQLite does: 2, 2.0 and '2', a and A are one key. */ ""}
-function __refers(u, t, r) {
-  const same = "(A.h AND A.how = 0 AND " + __joined(r.to.map((c) => __same("L." + c, "A." + c)), " AND ") + ")";
-  const loose = (c) => "lower(rtrim(CAST(CASE WHEN " + c + " = CAST(" + c + " AS INTEGER) THEN CAST(" + c + " AS INTEGER) ELSE " + c + " END AS TEXT)))";
-  const of = (a, when) => "SELECT " + r.to.map((c) => loose(a + "." + c)).join(", ") + " FROM " + __q(u.after) + " AS A JOIN " + __q(u.log) + " AS L ON L.n = A.n WHERE A.t = " + t.i + " AND " + when + " AND NOT " + same;
-  return "(" + r.from.map((c) => loose("C." + __q(c))).join(", ") + ") IN (" + of("L", "L.h = 1") + " UNION " + of("A", "A.h") + ")";
-}
-${/** The key of the row an alias stands for, as one exact value */ ""}
-function __keySql(key, of) {
-  if (key.rid) return of(key.rid, true);
-  return key.pk.map((p) => { const c = of(p); return "CASE typeof(" + c + ") WHEN 'text' THEN 't' || hex(" + c + ") WHEN 'blob' THEN 'b' || hex(" + c + ") ELSE quote(" + c + ") END"; }).join(" || ',' || ");
-}
-const __ofAlias = (a) => (c, raw) => a + "." + (raw ? c : __q(c));
 function __sequences(sql) {
   try { return __exists(sql, "sqlite_sequence") ? sql.exec("SELECT name, seq FROM sqlite_sequence").toArray() : []; } catch (e) { return []; }
 }
-function __lastLogged(sql, u) { return Number(sql.exec("SELECT COALESCE(MAX(n), 0) AS n FROM " + __q(u.log)).toArray()[0].n); }
 
-${/** Before the script: record its changes by row, or copy the tables now when
- *  that can't work here. The state goes to __undoExec and __undoDone. */ ""}
+// ---------- Recording ----------
+
+${/** Before the script: watch its changes, or copy the tables now when that
+ *  can't work here. The state goes to __undoExec and __undoDone. */ ""}
 function __undoStart(sql, b) {
   __pruneBackups(sql, b);
-  const objs = __userObjects(sql);
-  const u = { b, mode: "full", objs, seq: __sequences(sql), log: "${prefix}" + b.id + "_log", after: "${prefix}" + b.id + "_after", extra: 0, failed: null, full: null, points: [], tables: [], virtual: [], triggers: 0, recursive: null, size: 0 };
-  let why = b.rows ? "" : "full";
-  const triggers = objs.filter((o) => o.type === "trigger");
-  u.virtual = objs.filter((o) => o.type === "table" && __VTABLE.test(o.sql)).map((o) => o.name.toLowerCase());
-  ${/* Written by SQLite itself, so no trigger sees it: an index the app's own
-     triggers keep can't be recorded */ ""}
-  if (u.virtual.some((v) => /["'\x60\]]/.test(v) || triggers.some((t) => t.sql.toLowerCase().includes(v)))) why = why || "its triggers write to a virtual table (full-text search)";
-  ${/* An AFTER trigger that drops the row's other triggers could hide an insert */ ""}
-  if (triggers.some((t) => /^\s*create\s+trigger\s+(?:if\s+not\s+exists\s+)?\S+\s+after\b[\s\S]*\braise\s*\(\s*ignore\b/i.test(__bare(t.sql)))) why = why || "one of its triggers uses RAISE(IGNORE)";
-  ${/* REPLACE deletes the rows in its way without firing triggers, unless
-     recursive triggers are on; those would change what the app's own
-     triggers do, so with any of them a REPLACE needs the full copy: in a
-     statement (__undoLook), or in the app's tables and triggers themselves */ ""}
-  const rec = () => { try { return Number(sql.exec("PRAGMA recursive_triggers").toArray()[0].recursive_triggers); } catch (e) { return 0; } };
-  u.replaceOk = rec() === 1;
-  if (!u.replaceOk && triggers.length && objs.some((o) => __REPLACES.test(__bare(o.sql)))) why = why || "its tables or triggers use REPLACE";
-  try { u.size = sql.databaseSize; } catch (e) {}
-  if (b.dbLimit && b.rows && u.size + 2 * b.rows.maxBytes > b.dbLimit) why = why || "the database is almost full";
-  if (why) {
-    u.full = __backup(sql, b, { objs, seq: u.seq, why: why === "full" ? "" : why });
-    u.points = __backupState(sql);
-    return u;
+  const objects = __userObjects(sql);
+  const undo = { b, mode: "full", objects, sequences: __sequences(sql), log: "${prefix}" + b.id + "_log", extra: 0, failed: null, full: null, points: [], tables: [], virtual: [], triggers: 0, recursive: null, replaceOk: false, size: 0 };
+  undo.virtual = objects.filter((o) => o.type === "table" && __VTABLE.test(o.sql)).map((o) => o.name.toLowerCase());
+  try { undo.size = sql.databaseSize; } catch (e) {}
+  undo.replaceOk = __recursive(sql);
+  const why = b.rows ? __undoCantWatch(undo) : "";
+  if (why || !b.rows) {
+    undo.full = __backup(sql, b, { objs: objects, seq: undo.sequences, why });
+    undo.points = __backupState(sql);
+    return undo;
   }
-  u.points = __backupState(sql);
+  undo.points = __backupState(sql);
   const shadows = __shadows(sql);
-  for (const o of objs) {
+  for (const o of objects) {
     if (o.type !== "table" || __VTABLE.test(o.sql) || shadows.has(o.name)) continue;
     const key = __keyOf(sql, o.name);
-    const i = u.tables.length;
     ${/* (For a full copy made halfway: the columns before the script) */ ""}
     o.cols = key ? key.cols : __columns(sql, o.name);
-    if (key && key.rid) o.rid = key.rid;
-    o.marks = __marksOn(sql, o.name);
-    u.tables.push({ i, name: o.name, sql: o.sql, key, cols: key ? key.cols : [], ok: !!key && key.cols.length <= __UNDO_COLS });
+    o.rid = key && key.rowid;
+    undo.tables.push(Object.assign({ n: undo.tables.length, name: o.name, sql: o.sql, all: __columnsOf(sql, o.name).map((c) => String(c.name)) }, key || { cols: o.cols }));
   }
-  u.width = Math.max(1, ...u.tables.filter((t) => t.ok).map((t) => t.cols.length));
-  sql.exec("CREATE TABLE " + __q(u.log) + " (n INTEGER PRIMARY KEY, t, k, h, " + __slots(u.width).join(", ") + ")");
-  const stop = (text) => "RAISE(ABORT, '" + ("NO_BACKUP: " + text).replace(/'/g, "''") + "')";
-  const limit = "SELECT " + stop("it changes more than " + b.rows.maxRows + " rows") + " WHERE (SELECT MAX(n) FROM " + __q(u.log) + ") > " + b.rows.maxRows + ";";
-  for (const t of u.tables) {
-    const on = (x, when, body) => ++u.triggers && sql.exec("CREATE TRIGGER " + __q(__UNDO_TRIGGER + t.i + x) + " " + when + " ON " + __q(t.name) + " BEGIN " + body + " END");
-    if (!t.ok) {
-      const no = "SELECT " + stop("the table " + t.name.slice(0, 60) + (t.key ? " has more than " + __UNDO_COLS + " columns" : " names all of rowid, _rowid_ and oid as columns")) + ";";
-      on("i", "BEFORE INSERT", no); on("u", "BEFORE UPDATE", no); on("d", "BEFORE DELETE", no);
-      continue;
-    }
-    const k = (a) => __keySql(t.key, __ofAlias(a));
-    const into = (slots) => "INSERT INTO " + __q(u.log) + " (t, k, h" + slots.map((c) => ", " + c).join("") + ") ";
-    const image = (a) => t.cols.map((c) => ", " + a + "." + __q(c)).join("");
-    const pkSlots = t.key.pk.map((p) => "c" + t.cols.indexOf(p));
-    const pk = (a) => t.key.pk.map((p) => ", " + a + "." + __q(p)).join("");
-    const old = into(__slots(t.cols.length)) + "VALUES (" + t.i + ", " + k("old") + ", 1" + image("old") + "); ";
-    ${/* A changed key. Before: that the new one was free (a row in its way is
-       logged as deleted). After, so only when it happened (not with OR
-       IGNORE), and with the key it really got (OR REPLACE puts the default
-       in a key's NULL): which key the row there had. */ ""}
-    const moved = k("new") + " IS NOT " + k("old");
-    const there = __q(t.name) + " AS x WHERE " + (t.key.rid ? "" : t.key.pk.map((p) => "x." + __q(p) + " = new." + __q(p) + " AND ").join("")) + k("x") + " = " + k("new");
-    on("i", "AFTER INSERT", into(pkSlots) + "VALUES (" + t.i + ", " + k("new") + ", 0" + pk("new") + "); " + limit);
-    on("d", "BEFORE DELETE", old + limit);
-    on("u", "BEFORE UPDATE", old + into(pkSlots) + "SELECT " + t.i + ", " + k("new") + ", 'free'" + pk("new") + " WHERE " + moved + " AND NOT EXISTS (SELECT 1 FROM " + there + "); " + limit);
-    on("k", "AFTER UPDATE", into(pkSlots) + "SELECT " + t.i + ", " + k("new") + ", 'from ' || " + k("old") + pk("new") + " WHERE " + moved + "; " + limit);
-  }
-  if (!u.replaceOk && !triggers.length) {
+  undo.width = Math.max(1, ...undo.tables.filter((t) => t.cols.length <= __UNDO_COLS).map((t) => t.cols.length));
+  sql.exec("CREATE TABLE " + __q(undo.log) + " (n INTEGER PRIMARY KEY, tbl, id, side, note, found, " + __slots(undo.width).join(", ") + ")");
+  for (const t of undo.tables) __undoWatch(sql, undo, t);
+  if (!undo.replaceOk && !objects.some((o) => o.type === "trigger")) {
     sql.exec("PRAGMA recursive_triggers = ON");
-    u.recursive = 0;
-    u.replaceOk = rec() === 1;
+    undo.recursive = 0;
+    undo.replaceOk = __recursive(sql);
   }
-  u.mode = "rows";
-  return u;
+  undo.mode = "rows";
+  return undo;
+}
+function __recursive(sql) { try { return Number(sql.exec("PRAGMA recursive_triggers").toArray()[0].recursive_triggers) === 1; } catch (e) { return false; } }
+${/** Why the changes of a script can't be watched in this database, or "" */ ""}
+function __undoCantWatch(undo) {
+  const triggers = undo.objects.filter((o) => o.type === "trigger");
+  ${/* Written by SQLite itself, so no trigger sees it */ ""}
+  if (undo.virtual.some((v) => /["'\x60\]]/.test(v) || triggers.some((t) => t.sql.toLowerCase().includes(v)))) return "its triggers write to a virtual table (full-text search)";
+  ${/* An AFTER trigger that drops the row's other triggers could hide an insert */ ""}
+  if (triggers.some((t) => /^\s*create\s+trigger\s+(?:if\s+not\s+exists\s+)?\S+\s+after\b[\s\S]*\braise\s*\(\s*ignore\b/i.test(__bare(t.sql)))) return "one of its triggers uses RAISE(IGNORE)";
+  ${/* REPLACE deletes the rows in its way without firing triggers, unless
+     recursive triggers are on; those would change what the app's own
+     triggers do. So next to any of them a REPLACE needs the full copy: in a
+     statement (__undoLook), or in the app's tables and triggers themselves */ ""}
+  if (!undo.replaceOk && triggers.length && undo.objects.some((o) => __REPLACES.test(__bare(o.sql)))) return "its tables or triggers use REPLACE";
+  return undo.b.dbLimit && undo.size + 2 * undo.b.rows.maxBytes > undo.b.dbLimit ? "the database is almost full" : "";
+}
+${/** The triggers that log what the script does to one table */ ""}
+function __undoWatch(sql, undo, t) {
+  const on = (x, when, body) => ++undo.triggers && sql.exec("CREATE TRIGGER " + __q(__UNDO_TRIGGER + t.n + x) + " " + when + " ON " + __q(t.name) + " BEGIN " + body + " END");
+  const stop = (text) => "SELECT RAISE(ABORT, '" + ("NO_BACKUP: " + text).replace(/'/g, "''") + "')";
+  const known = t.rowid || t.pk;
+  if (!known || t.cols.length > __UNDO_COLS) {
+    const no = stop("the table " + t.name.slice(0, 60) + (known ? " has more than " + __UNDO_COLS + " columns" : " names all of rowid, _rowid_ and oid as columns")) + ";";
+    for (const [x, event] of [["i", "INSERT"], ["u", "UPDATE"], ["d", "DELETE"]]) on(x, "BEFORE " + event, no);
+    return;
+  }
+  const limit = stop("it changes more than " + undo.b.rows.maxRows + " rows") + " WHERE (SELECT MAX(n) FROM " + __q(undo.log) + ") > " + undo.b.rows.maxRows + ";";
+  const before = (note) => "INSERT INTO " + __q(undo.log) + " (tbl, id, side, note, " + __slots(t.cols.length).join(", ") + ") VALUES (" + t.n + ", " + __idSql(t, "old") + ", 'before', " + note + t.cols.map((c) => ", old." + __q(c)).join("") + "); ";
+  const none = "INSERT INTO " + __q(undo.log) + " (" + ["tbl", "id", "side"].concat(t.pk.map((c) => __slot(t, c))).join(", ") + ") SELECT " + [t.n, __idSql(t, "new"), "'none'"].concat(t.pk.map((c) => "new." + __q(c))).join(", ");
+  ${/* A changed id. Before: the new one was free (a row in its way is logged
+     as deleted). After it: again, with the id it really got (OR REPLACE puts
+     the default in a key's NULL). The first time an id is logged counts. */ ""}
+  const moved = __idSql(t, "new") + " IS NOT " + __idSql(t, "old");
+  const there = "SELECT 1 FROM " + __q(t.name) + " AS x WHERE " + t.pk.map((c) => "x." + __q(c) + " = new." + __q(c) + " AND ").join("") + __idSql(t, "x") + " = " + __idSql(t, "new");
+  on("i", "AFTER INSERT", none + "; " + limit);
+  on("d", "BEFORE DELETE", before("'moved'") + limit);
+  on("u", "BEFORE UPDATE", before("CASE WHEN " + moved + " THEN 'moved' END") + none + " WHERE " + moved + " AND NOT EXISTS (" + there + "); " + limit);
+  on("k", "AFTER UPDATE", none + " WHERE " + moved + "; " + limit);
 }
 ${/** The app's setting back (also when the script failed) */ ""}
-function __undoEnd(sql, u) {
-  if (u && u.recursive === 0) { u.recursive = null; sql.exec("PRAGMA recursive_triggers = OFF"); }
+function __undoEnd(sql, undo) {
+  if (undo && undo.recursive === 0) { undo.recursive = null; sql.exec("PRAGMA recursive_triggers = OFF"); }
 }
-function __dropUndoTriggers(sql, u) {
-  for (const t of u.tables) for (const x of ["i", "u", "d", "k"]) sql.exec("DROP TRIGGER IF EXISTS " + __q(__UNDO_TRIGGER + t.i + x));
+function __unwatch(sql, undo) {
+  for (const t of undo.tables) for (const x of ["i", "u", "d", "k"]) sql.exec("DROP TRIGGER IF EXISTS " + __q(__UNDO_TRIGGER + t.n + x));
 }
+function __lastLogged(sql, undo) { return Number(sql.exec("SELECT COALESCE(MAX(n), 0) AS n FROM " + __q(undo.log)).toArray()[0].n); }
 ${/** What a statement (or several in one exec) means for the log: write, many,
  *  and why it can't be recorded (full) */ ""}
-function __undoLook(u, q) {
+function __undoLook(undo, q) {
   const parts = __bare(q).split(";").map((s) => s.trim()).filter(Boolean);
   const out = { write: false, many: parts.length > 1, full: "" };
   for (const s of parts) {
@@ -285,22 +248,22 @@ function __undoLook(u, q) {
     if (/^(drop|alter|reindex|create)\b/i.test(s)) {
       const adds = /^create\s+(?:(?:unique\s+)?index|table|view)\b/i.test(s) || /^alter\s+table\s+\S+(?:\s*\.\s*\S+)?\s+add\s+(?!(?:constraint|check|foreign|unique|primary)\b)/i.test(s) && !/\b(?:rowid|_rowid_|oid)\b/i.test(q);
       if (!adds) out.full = out.full || "it changes the schema (" + s.split(/\s+/).slice(0, 2).join(" ").toUpperCase() + ")";
-    } else if (!u.replaceOk && __REPLACES.test(s)) out.full = out.full || "it uses REPLACE and this app has triggers (INSERT ... ON CONFLICT DO UPDATE can be undone)";
+    } else if (!undo.replaceOk && __REPLACES.test(s)) out.full = out.full || "it uses REPLACE and this app has triggers (INSERT ... ON CONFLICT DO UPDATE can be undone)";
   }
   if (out.write) {
     const text = String(q).toLowerCase();
-    if (__oursIn(q)) throw (u.failed = new Error(__TOUCHED));
-    if (u.virtual.some((v) => text.includes(v))) out.full = out.full || "it writes to a virtual table (full-text search)";
+    if (__oursIn(q)) throw (undo.failed = new Error(__TOUCHED));
+    if (undo.virtual.some((v) => text.includes(v))) out.full = out.full || "it writes to a virtual table (full-text search)";
   }
   return out;
 }
 ${/** The script's db.exec while its changes are recorded */ ""}
-function __undoExec(sql, u, q, b) {
-  if (u.failed) throw u.failed;
-  if (u.mode !== "rows") return sql.exec(q, ...b);
-  const look = __undoLook(u, q);
-  if (look.full) { __undoFull(sql, u, look.full); return sql.exec(q, ...b); }
-  const tally = () => sql.exec("SELECT total_changes() AS c, (SELECT MAX(n) FROM " + __q(u.log) + ") AS n").toArray()[0];
+function __undoExec(sql, undo, q, b) {
+  if (undo.failed) throw undo.failed;
+  if (undo.mode !== "rows") return sql.exec(q, ...b);
+  const look = __undoLook(undo, q);
+  if (look.full) { __undoFull(sql, undo, look.full); return sql.exec(q, ...b); }
+  const tally = () => sql.exec("SELECT total_changes() AS c, (SELECT MAX(n) FROM " + __q(undo.log) + ") AS n").toArray()[0];
   const was = look.write ? tally() : null;
   let cur;
   try {
@@ -308,163 +271,193 @@ function __undoExec(sql, u, q, b) {
   } catch (e) {
     ${/* SQLite counts what triggers wrote also when the statement is undone */ ""}
     const is = was && tally();
-    if (is && is.n === was.n) u.extra += Number(is.c) - Number(was.c);
+    if (is && is.n === was.n) undo.extra += Number(is.c) - Number(was.c);
     ${/* Ours, not the script's: the limit, or one more level of triggers or
        a few more bytes than SQLite takes. The statement did nothing. */ ""}
     const m = String((e && e.message) || e).match(/NO_BACKUP: ([\s\S]*?)(?:: SQLITE_[\s\S]*)?$|(too many levels of trigger recursion|string or blob too big)/);
     if (!m) throw e;
     const why = m[1] || "an undo can't record it (" + m[2] + ")";
-    if (look.many) throw (u.failed = new Error("NO_BACKUP: " + why + ". Give each statement its own db.exec, or change fewer rows per script."));
-    __undoFull(sql, u, why);
+    if (look.many) throw (undo.failed = new Error("NO_BACKUP: " + why + ". Give each statement its own db.exec, or change fewer rows per script."));
+    __undoFull(sql, undo, why);
     return sql.exec(q, ...b);
   }
   if (look.write) {
     let size = 0;
     try { size = sql.databaseSize; } catch (e) {}
-    if (size > u.size + 2 * u.b.rows.maxBytes) {
-      u.size = size;
-      __undoTooBig(sql, u, u.log);
+    if (size > undo.size + 2 * undo.b.rows.maxBytes) {
+      undo.size = size;
+      __undoTooBig(sql, undo, undo.log);
     }
   }
   return cur;
 }
-function __undoTooBig(sql, u, table) {
-  if (__dataBytes(sql, table, __slots(u.width)) <= u.b.rows.maxBytes) return false;
-  __undoFull(sql, u, "it changes more than " + __mb(u.b.rows.maxBytes) + " of rows");
+function __undoTooBig(sql, undo, table) {
+  if (__dataBytes(sql, table, __slots(undo.width)) <= undo.b.rows.maxBytes) return false;
+  __undoFull(sql, undo, "it changes more than " + __mb(undo.b.rows.maxBytes) + " of rows");
   return true;
 }
 ${/** Halfway or at the end: a full copy of the tables as they were before the
  *  script (the log's rows in place of the changed ones), and no log */ ""}
-function __undoFull(sql, u, why) {
+function __undoFull(sql, undo, why) {
+  const log = __q(undo.log);
   try {
     const before = __changes(sql) || 0;
-    const logged = __lastLogged(sql, u);
-    __dropUndoTriggers(sql, u);
-    __checkBackups(sql, u.points);
-    const touched = new Set(sql.exec("SELECT DISTINCT t FROM " + __q(u.log)).toArray().map((r) => Number(r.t)));
+    const logged = __lastLogged(sql, undo);
+    __unwatch(sql, undo);
+    __checkBackups(sql, undo.points);
+    const touched = new Set(sql.exec("SELECT DISTINCT tbl FROM " + log + " WHERE side != 'child'").toArray().map((r) => Number(r.tbl)));
     const from = (o) => {
-      const t = u.tables.find((x) => x.name === o.name);
-      if (!t || !touched.has(t.i)) return null;
-      const rid = t.key.rid;
-      return "SELECT " + (rid ? "x." + rid + ", " : "") + t.cols.map((c) => "x." + __q(c) + " AS " + __q(c)).join(", ") + " FROM " + __q(t.name) + " AS x WHERE " + __keySql(t.key, __ofAlias("x")) + " NOT IN (SELECT k FROM " + __q(u.log) + " WHERE t = " + t.i + ")"
-        + " UNION ALL SELECT " + (rid ? "k, " : "") + __slots(t.cols.length).join(", ") + " FROM " + __q(u.log) + " WHERE h = 1 AND n IN (SELECT MIN(n) FROM " + __q(u.log) + " WHERE t = " + t.i + " GROUP BY k)";
+      const t = undo.tables.find((x) => x.name === o.name);
+      if (!t || !touched.has(t.n)) return null;
+      return "SELECT " + (t.rowid ? "T." + t.rowid + ", " : "") + o.cols.map((c) => "T." + __q(c) + " AS " + __q(c)).join(", ") + " FROM " + __q(t.name) + " AS T WHERE " + __idSql(t, "T") + " NOT IN (SELECT id FROM " + log + " WHERE tbl = " + t.n + " AND side != 'child')"
+        + " UNION ALL SELECT " + (t.rowid ? "id, " : "") + __slots(o.cols.length).join(", ") + " FROM " + log + " WHERE side = 'before' AND n IN (SELECT MIN(n) FROM " + log + " WHERE tbl = " + t.n + " GROUP BY id)";
     };
-    u.full = __backup(sql, u.b, { objs: u.objs, seq: u.seq, why, from });
-    for (const t of [u.log, u.after]) {
-      ${/* (A cursor the script left open locks a DROP: emptied then, and
-         dropped before the next run) */ ""}
-      if (__exists(sql, t)) try { sql.exec("DROP TABLE " + __q(t)); } catch (e) { sql.exec("DELETE FROM " + __q(t)); }
-    }
-    u.points = __backupState(sql);
-    u.mode = "full";
-    __undoEnd(sql, u);
-    u.extra += (__changes(sql) || 0) - before + logged;
+    undo.full = __backup(sql, undo.b, { objs: undo.objects, seq: undo.sequences, why, from });
+    ${/* (A cursor the script left open locks a DROP: emptied then, and dropped
+       before the next run) */ ""}
+    try { sql.exec("DROP TABLE " + log); } catch (e) { sql.exec("DELETE FROM " + log); }
+    undo.points = __backupState(sql);
+    undo.mode = "full";
+    __undoEnd(sql, undo);
+    undo.extra += (__changes(sql) || 0) - before + logged;
   } catch (e) {
-    throw (u.failed = e);
+    throw (undo.failed = e);
   }
 }
 ${/** Rows of total_changes() that are the undo's, not the script's */ ""}
-function __undoOwn(sql, u) { return u.extra + (u.mode === "rows" ? __lastLogged(sql, u) : 0); }
+function __undoOwn(sql, undo) { return undo.extra + (undo.mode === "rows" ? __lastLogged(sql, undo) : 0); }
 
 ${/** After the script, in its transaction: the restore point */ ""}
-function __undoDone(sql, u) {
-  if (u.failed) throw u.failed;
-  __checkBackups(sql, u.points);
-  if (u.mode !== "rows") return Object.assign({ kind: "full" }, u.full);
-  ${/* What __undoLook let through only added to the schema */ ""}
-  const key = (o) => o.type + ":" + o.name;
-  const now = new Map(__userObjects(sql).map((o) => [key(o), o]));
-  const had = new Set(u.objs.map(key));
-  const added = [];
-  let wide = "";
+function __undoDone(sql, undo) {
+  if (undo.failed) throw undo.failed;
+  __checkBackups(sql, undo.points);
+  if (undo.mode !== "rows") return Object.assign({ kind: "full" }, undo.full);
+  const made = __undoAdded(sql, undo);
+  __unwatch(sql, undo);
+  __undoEnd(sql, undo);
+  const why = __undoAfter(sql, undo) || __undoFamily(sql, undo);
+  if (why) { __undoFull(sql, undo, why); return Object.assign({ kind: "full" }, undo.full); }
+  const used = new Map(sql.exec("SELECT tbl, MAX(side != 'child') AS touched FROM " + __q(undo.log) + " GROUP BY tbl").toArray().map((r) => [Number(r.tbl), Number(r.touched)]));
+  const tables = undo.tables.filter((t) => t.added || t.made || used.has(t.n)).map((t) => Object.assign(t, { key: __declaredKey(sql, t.name), touched: !!(t.added || t.made || used.get(t.n)) }));
+  const point = [{ type: "undo", kind: "rows", copy: undo.log, tables, made, schema: __undoSchema(sql, tables, made) }, { type: "undo", copy: "${prefix}rows_only" }];
+  sql.exec("INSERT INTO ${list} (id, created_at, objects, seq) VALUES (?, ?, ?, ?)", undo.b.id, new Date(undo.b.now).toISOString(), JSON.stringify(point), JSON.stringify(undo.sequences));
+  const rows = Number(sql.exec("SELECT COUNT(*) AS n FROM (SELECT DISTINCT tbl, id FROM " + __q(undo.log) + " WHERE side != 'child')").toArray()[0].n);
+  return { id: undo.b.id, kind: "rows", rows, made: made.filter((o) => o.type === "table").map((o) => o.name), columns: tables.flatMap((t) => (t.added || []).map((c) => t.name + "." + c.name)) };
+}
+${/** What the script added to the schema: columns (as "added" of their table)
+ *  and new tables, indexes and views. __undoLook let nothing else through. */ ""}
+function __undoAdded(sql, undo) {
   const odd = () => new Error("NO_BACKUP: the script changed the schema in a way an undo can't record.");
-  for (const o of u.objs) {
-    const n = now.get(key(o));
-    if (!n) throw odd();
-    if (n.sql === o.sql) continue;
-    const t = u.tables.find((x) => o.type === "table" && x.name === o.name);
-    if (!t) throw odd();
-    const cols = __columns(sql, o.name);
-    if (t.cols.some((c, i) => cols[i] !== c)) throw odd();
-    if (cols.length > t.cols.length) added.push({ table: o.name, cols: cols.slice(t.cols.length) });
-    if (cols.length > __UNDO_COLS) wide = "the table " + o.name.slice(0, 60) + " gets more than " + __UNDO_COLS + " columns";
+  const key = (o) => o.type + ":" + o.name;
+  const now = new Map(__userObjects(sql).map((o) => [key(o), o])), had = new Set(undo.objects.map(key));
+  for (const o of undo.objects) {
+    const is = now.get(key(o));
+    if (!is) throw odd();
+    if (is.sql === o.sql) continue;
+    const t = undo.tables.find((x) => o.type === "table" && x.name === o.name);
+    const columns = t ? __columnsOf(sql, o.name) : [];
+    if (!t || t.all.some((c, i) => !columns[i] || String(columns[i].name) !== c)) throw odd();
+    t.added = columns.slice(t.all.length).map((c) => ({ name: String(c.name), value: Number(c.hidden) ? null : String(c.dflt_value) }));
+    t.cols = t.cols.concat(t.added.filter((c) => c.value !== null).map((c) => c.name));
   }
   const made = [...now.values()].filter((o) => !had.has(key(o))).map((o) => ({ type: o.type, name: o.name }));
-  const kept = Number(sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, " + __UNDO_TRIGGER.length + ") = ?", __UNDO_TRIGGER).toArray()[0].n);
-  if (kept !== u.triggers || made.some((o) => o.type === "trigger")) throw odd();
-  __dropUndoTriggers(sql, u);
-  __undoEnd(sql, u);
-  const full = (why) => { if (why) __undoFull(sql, u, why); return Object.assign({ kind: "full" }, u.full); };
-  if (wide) return full(wide);
-  if (__undoTooBig(sql, u, u.log)) return full();
-  ${/* Per key: h, is a row there after the script; how it came there, 0: it
-     was there, 1: inserted, 2: from another key */ ""}
-  sql.exec("CREATE TABLE " + __q(u.after) + " (n INTEGER PRIMARY KEY, t, h, how, " + __slots(u.width).join(", ") + ")");
-  const tables = [];
-  ${/* The key the undo finds each row by: the table's own, or else the rowid.
-     again: ids SQLite gives again once the last row is gone */ ""}
-  const keyOf = (t) => __keysOf(sql, t.name).find((k) => k.every((c) => t.cols.includes(c))) || null;
-  const entry = (t, changed) => tables.some((x) => x.i === t.i) || tables.push({ i: t.i, name: t.name, cols: t.cols, uk: keyOf(t), again: !!t.key.rid && (!keyOf(t) || (!!t.key.alias && !/\bautoincrement\b/i.test(__bare(t.sql)))), changed });
-  let rows = 0;
-  for (const r of sql.exec("SELECT t, COUNT(*) AS n FROM " + __q(u.log) + " GROUP BY t ORDER BY t").toArray()) {
-    const t = u.tables[Number(r.t)], uk = keyOf(t);
-    const L = __q(u.log), slots = __slots(t.cols.length), here = "T.k0 IS NOT NULL";
-    const same = (cols) => __joined(cols.map((c) => __same("T." + c, "L." + c)), " AND ", "1");
-    sql.exec("INSERT INTO " + __q(u.after) + " (n, t, h, how, " + slots.join(", ") + ") SELECT L.n, L.t, " + here + ", CASE WHEN Z.h = 0 THEN 1 WHEN Z.n IS NOT NULL OR NOT " + same((uk || []).map((c) => "c" + t.cols.indexOf(c))) + " THEN 2 ELSE 0 END, " + slots.map((c) => "T." + c).join(", ")
-      + " FROM (SELECT MIN(n) AS a, MAX(CASE WHEN h = 0 OR h LIKE 'from %' THEN n END) AS z FROM " + L + " WHERE t = " + t.i + " GROUP BY k) AS K JOIN " + L + " AS L ON L.n = K.a LEFT JOIN " + L + " AS Z ON Z.n = K.z LEFT JOIN " + __rowsNow(t.name, t.key, t.cols) + " ON " + __onKey(t.key, t.cols, "L")
-      + " WHERE CASE WHEN " + here + " THEN L.h IS NOT 1 OR NOT " + same(slots) + " ELSE L.h = 1 END");
-    ${/* Inserted, and then given another key: still one that was added */ ""}
-    if (sql.exec("SELECT 1 FROM " + __q(u.after) + " WHERE t = ? AND how = 2 LIMIT 1", t.i).toArray().length) {
-      const first = new Map(), ins = new Set();
-      for (const r of sql.exec("SELECT n, CAST(k AS TEXT) AS k, CAST(h AS TEXT) AS h FROM " + L + " WHERE t = ? ORDER BY n", t.i)) {
-        if (!first.has(r.k)) first.set(r.k, r.n);
-        if (r.h === "0") ins.add(r.k);
-        else if (r.h.startsWith("from ")) ins[ins.delete(r.h.slice(5)) ? "add" : "delete"](r.k);
-      }
-      sql.exec("UPDATE " + __q(u.after) + " SET how = 1 WHERE t = ? AND how = 2 AND n IN (SELECT value FROM json_each(?))", t.i, JSON.stringify([...ins].map((k) => first.get(k))));
+  for (const o of made) if (o.type === "table") {
+    undo.tables.push(Object.assign({ n: undo.tables.length, name: o.name, made: true }, __keyOf(sql, o.name) || { cols: Array(__UNDO_COLS + 1) }));
+  }
+  const watching = Number(sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, " + __UNDO_TRIGGER.length + ") = ?", __UNDO_TRIGGER).toArray()[0].n);
+  if (watching !== undo.triggers || made.some((o) => o.type === "trigger")) throw odd();
+  ${/* (The log's columns were counted before the script) */ ""}
+  const width = Math.min(__UNDO_COLS, Math.max(...undo.tables.filter((t) => t.added || t.made).map((t) => t.cols.length), 0));
+  for (; undo.width < width; undo.width++) sql.exec("ALTER TABLE " + __q(undo.log) + " ADD COLUMN c" + undo.width);
+  return made;
+}
+${/** Each row with an id the script touched, as it is now, next to what that id
+ *  was before; and all rows of the tables it made. Rows that ended as they
+ *  were leave the log. Or the reason why the log can't hold it. */ ""}
+function __undoAfter(sql, undo) {
+  const log = __q(undo.log), wide = undo.tables.find((t) => (t.added || t.made) && t.cols.length > __UNDO_COLS);
+  if (wide) return "the table " + wide.name.slice(0, 60) + " gets more than " + __UNDO_COLS + " columns";
+  const touched = new Set(sql.exec("SELECT DISTINCT tbl FROM " + log).toArray().map((r) => Number(r.tbl)));
+  for (const t of undo.tables) {
+    if (t.made) __undoLog(sql, undo.log, t, "after", "'other'", " FROM " + __q(t.name) + " AS T");
+    else if (touched.has(t.n)) {
+      const ids = "(SELECT id, MIN(n) AS first, MAX(note IS 'moved') AS moved FROM " + log + " WHERE tbl = " + t.n + " GROUP BY id)";
+      const here = t.rowid ? "T." + t.rowid + " = S.id" : __byKey(t, t.pk) + " AND " + __idSql(t, "T") + " = S.id";
+      __undoLog(sql, undo.log, t, "after", "CASE WHEN Ids.moved OR S.side = 'none' THEN 'other' END",
+        " FROM " + ids + " AS Ids JOIN " + log + " AS S ON S.n = Ids.first JOIN " + __q(t.name) + " AS T ON " + here);
     }
-    ${/* (A row with another key is two entries, and counts once) */ ""}
-    const { c, n } = sql.exec("SELECT COUNT(*) AS c, COALESCE(SUM(L.h = 1 OR A.how = 1), 0) AS n FROM " + __q(u.after) + " AS A JOIN " + L + " AS L ON L.n = A.n WHERE A.t = ?", t.i).toArray()[0];
-    if (c) entry(t, true);
-    rows += n;
   }
-  ${/* Rows the script left alone that refer to a key it took from a row or
-     gave to another: as they are, to know later which were saved since */ ""}
-  for (const t of tables.filter((x) => x.changed)) for (const r of __refsTo(sql, t)) {
-    if (!r.to) return full("a foreign key refers to a column an undo can't record");
-    const c = u.tables.find((x) => x.name === r.child);
-    if (!c || !c.ok) continue;
-    const k = __keySql(c.key, __ofAlias("C")), A = __q(u.after);
-    const put = sql.exec("INSERT INTO " + A + " (t, h, how, " + __slots(c.cols.length).join(", ") + ") SELECT " + (-1 - c.i) + ", 1, " + k + c.cols.map((x) => ", C." + __q(x)).join("") + " FROM " + __q(c.name) + " AS C WHERE " + __refers(u, t, r)
-      + " AND " + k + " NOT IN (SELECT L.k FROM " + A + " AS A JOIN " + __q(u.log) + " AS L ON L.n = A.n WHERE A.t = " + c.i + " UNION SELECT how FROM " + A + " WHERE t = " + (-1 - c.i) + ")");
-    if (put.rowsWritten) entry(c, false);
+  if (__lastLogged(sql, undo) > 2 * undo.b.rows.maxRows) return "it changes more than " + undo.b.rows.maxRows + " rows";
+  sql.exec("DELETE FROM " + log + " WHERE side IN ('before', 'none') AND n NOT IN (SELECT MIN(n) FROM " + log + " GROUP BY tbl, id)");
+  for (const t of undo.tables) if (touched.has(t.n) && !t.added) {
+    const same = __all(__slots(t.cols.length).map((c) => __same("New." + c, "Old." + c)));
+    const pairs = " FROM " + log + " AS New JOIN " + log + " AS Old ON Old.tbl = New.tbl AND Old.id = New.id WHERE New.tbl = " + t.n + " AND New.side = 'after' AND Old.side = 'before' AND " + same;
+    sql.exec("DELETE FROM " + log + " WHERE n IN (SELECT New.n" + pairs + " UNION ALL SELECT Old.n" + pairs + ")");
   }
-  if (__undoTooBig(sql, u, u.after)) return full();
-  for (const a of added) entry(u.tables.find((t) => t.name === a.table), false);
-  const shapes = tables.map((t) => ({ name: t.name, uk: t.uk })).concat(made.filter((o) => o.type === "table").map((o) => ({ name: o.name, made: true })));
-  shapes.forEach((s, i) => { Object.assign(s, __shapeOf(sql, s.name), { mark: __KEPT + u.b.id + "_" + i }); __keepMark(sql, s.mark, s.name); });
-  const code = [...now.values()].filter((o) => o.type === "trigger" || o.type === "view").map((o) => o.sql);
-  const objects = [{ type: "undo", kind: "rows", copy: u.log, width: u.width, tables, shapes, code, made, added }, { type: "undo", copy: u.after }, { type: "undo", copy: "${prefix}rows_only" }];
-  sql.exec("INSERT INTO ${list} (id, created_at, objects, seq) VALUES (?, ?, ?, ?)", u.b.id, new Date(u.b.now).toISOString(), JSON.stringify(objects), JSON.stringify(u.seq));
-  return { id: u.b.id, kind: "rows", rows, tables: tables.filter((t) => t.changed).length, made: made.filter((o) => o.type === "table").map((o) => o.name), columns: added.flatMap((a) => a.cols.map((c) => a.table + "." + c)) };
+  sql.exec("DELETE FROM " + log + " WHERE side = 'none'");
+  return "";
 }
-${/** A table's rows now, as T: its key (k0) and columns as c0, c1, ... */ ""}
-function __rowsNow(name, key, cols) {
-  return "(SELECT " + (key.rid || __q(key.pk[0])) + " AS k0, " + (key.rid ? "" : __keySql(key, (c) => __q(c)) + " AS kx, ") + cols.map((c, i) => __q(c) + " AS c" + i).join(", ") + " FROM " + __q(name) + ") AS T";
+${/** Rows of a table (T in `from`) into the log, as they are */ ""}
+function __undoLog(sql, log, t, side, note, from) {
+  sql.exec("INSERT INTO " + __q(log) + " (tbl, id, side, note, found, " + __slots(t.cols.length).join(", ") + ") SELECT " + [t.n, __idSql(t, "T"), "'" + side + "'", note, t.rowid ? "T." + t.rowid : "1"].concat(t.cols.map((c) => "T." + __q(c))).join(", ") + from);
 }
-${/** ... joined to the log's key; by the primary key's index, then exactly */ ""}
-function __onKey(key, cols, log) {
-  return key.rid ? "T.k0 = " + log + ".k" : key.pk.map((p) => { const c = "c" + cols.indexOf(p); return "T." + c + " = " + log + "." + c; }).join(" AND ") + " AND T.kx = " + log + ".k";
+${/** The relatives of the rows it changed: children it left alone (to know
+ *  later which were saved since), and what its rows' parents were like */ ""}
+function __undoFamily(sql, undo) {
+  const log = __q(undo.log), table = (name) => undo.tables.find((t) => t.name === name);
+  const touched = new Set(sql.exec("SELECT DISTINCT tbl FROM " + log).toArray().map((r) => Number(r.tbl)));
+  for (const link of __links(sql)) {
+    const parent = table(link.parent), child = table(link.child);
+    if (parent && touched.has(parent.n)) {
+      if (link.to.some((c) => !parent.cols.includes(c))) return "a foreign key refers to a column an undo can't record";
+      const loggable = child && child.cols.length <= __UNDO_COLS && (child.rowid || child.pk);
+      if (loggable) __undoLog(sql, undo.log, child, "child", "NULL", __newChildren(link, parent, child, undo.log));
+    }
+    if (!child || !touched.has(child.n) || link.from.some((c) => !child.cols.includes(c))) continue;
+    ${/* No parent already: the row may come back without one */ ""}
+    sql.exec("UPDATE " + log + " AS S SET note = COALESCE(note, '') || 'orphan " + link.id + ";' WHERE tbl = " + child.n + " AND side = 'before'"
+      + " AND NOT EXISTS (SELECT 1 FROM " + __q(link.parent) + " AS P WHERE " + __isParent(link, child) + ")");
+    const rowid = (__keyOf(sql, link.parent) || {}).rowid;
+    if (rowid) {
+      const now = "SELECT MAX(" + rowid + ") AS id FROM " + __q(link.parent);
+      const deleted = "SELECT MAX(id) FROM " + log + " WHERE side = 'before' AND tbl = " + (parent ? parent.n : -1);
+      link.highest = Number(sql.exec("SELECT COALESCE(MAX(id), 0) AS n FROM (" + now + " UNION ALL " + deleted + ")").toArray()[0].n);
+    }
+    (child.parents = child.parents || []).push(Object.assign(link, { rowid }));
+  }
+  const big = (side) => __dataBytes(sql, undo.log, __slots(undo.width), "SELECT * FROM " + log + " WHERE side = '" + side + "'") > undo.b.rows.maxBytes;
+  return ["before", "after", "child"].some(big) ? "it changes more than " + __mb(undo.b.rows.maxBytes) + " of rows" : "";
+}
+function __isParent(link, child) { return __all(link.to.map((c, i) => "P." + __q(c) + " = +S." + __slot(child, link.from[i]))); }
+${/** The rows of child that belong to a row of parent the script added, or to a
+ *  key it gave to another row, and that aren't as it left them */ ""}
+function __newChildren(link, parent, child, log) {
+  const ofParent = __all(link.to.map((c, i) => "P." + __q(c) + " = " + link.bare[i] + "T." + __q(link.from[i])));
+  const isLeft = parent.rowid ? "P." + parent.rowid + " = New.found" : "New.found IS NOT NULL AND " + __all(parent.pk.map((c) => "P." + __q(c) + " = New." + __slot(parent, c)));
+  const sameKey = __all(link.to.map((c) => __same("New." + __slot(parent, c), "Old." + __slot(parent, c))));
+  return " FROM " + __q(link.child) + " AS T JOIN " + __q(link.parent) + " AS P ON " + ofParent
+    + " JOIN " + __q(log) + " AS New ON New.tbl = " + parent.n + " AND New.side = 'after' AND " + isLeft
+    + " LEFT JOIN " + __q(log) + " AS Old ON Old.tbl = New.tbl AND Old.side = 'before' AND Old.id = New.id"
+    + " WHERE (New.note IS 'other' OR NOT " + sameKey + ")" + (child ? " AND NOT " + __inLog(child, log, "'after', 'child'") : "");
+}
+${/** What an undo needs to find as the script left it: the SQL of each table it
+ *  touched, of what it made, and of every index, trigger and view on them */ ""}
+function __undoSchema(sql, tables, made) {
+  const names = tables.filter((t) => t.touched).map((t) => t.name.toLowerCase()), own = made.map((o) => o.name.toLowerCase());
+  const mentions = (list) => { const word = list.length ? new RegExp("(?:^|[^\\w$])(?:" + list.map((n) => n.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&")).join("|") + ")(?:[^\\w$]|$)", "i") : null; return (o) => !!word && word.test(String(o.sql)); };
+  const any = mentions(names.concat(own)), mine = mentions(own);
+  return __userObjects(sql).filter((o) => names.includes(String(o.tbl_name).toLowerCase()) || (/^(view|trigger)$/.test(o.type) ? any(o) : mine(o))).map((o) => [o.type + " " + o.name, o.sql]);
 }
 
 // ---------- Undo ----------
 
-${/** The rows' restore point of this id, or null (a full copy, or none) */ ""}
+${/** The restore point of a run recorded by row, or null (a full copy, or none) */ ""}
 function __undoPoint(sql, id) {
   const row = __exists(sql, "${list}") ? sql.exec("SELECT * FROM ${list} WHERE id = ?", id).toArray()[0] : null;
-  if (!row) return null;
-  const o = JSON.parse(row.objects);
-  return o[0] && o[0].kind === "rows" ? Object.assign({ id, objects: o, seq: JSON.parse(row.seq || "[]"), log: o[0].copy, after: o[1].copy }, o[0]) : null;
+  const objects = row ? JSON.parse(row.objects) : [];
+  if (!objects[0] || objects[0].kind !== "rows") return null;
+  if (!__exists(sql, objects[0].copy)) throw new Error("NO_RESTORE_POINT: a part of this restore point is missing.");
+  return Object.assign({ id, objects, sequences: JSON.parse(row.seq || "[]"), log: objects[0].copy }, objects[0]);
 }
 ${/** Work on the whole database with foreign keys off: their actions would
  *  delete or change rows saved since (and a DROP TABLE runs them). SQLite
@@ -480,7 +473,7 @@ async function __withoutKeys(storage, ctx, fn) {
       sql.exec("PRAGMA foreign_keys = OFF");
       if (fk() === 1) throw new Error("The database is busy. Try again in a minute.");
     }
-    try { return fn(on); } finally {
+    try { return fn(); } finally {
       if (on) {
         if (storage.sync) await storage.sync();
         sql.exec("PRAGMA foreign_keys = ON");
@@ -493,192 +486,180 @@ async function __withoutKeys(storage, ctx, fn) {
   if (out.error) throw out.error;
   return out.ok;
 }
-${/** Undo a run recorded by row. A changed row that can't go back is left as
- *  it is, and the rest done again without it, until everything fits. */ ""}
-function __undoRows(storage, point, fkOn) {
+${/** Undo a run recorded by row: everything, or nothing and why */ ""}
+function __undoRows(storage, point) {
   ${/* Asked again, as the answer got lost: the same answer */ ""}
   if (point.done) return point.done;
-  const left = new Set();
-  for (let i = 0; i < 100; i++) {
-    let report, again = false;
-    try {
-      storage.transactionSync(() => {
-        report = __undoTry(storage.sql, point, left, fkOn);
-        if (!report) { again = true; throw new Error("again"); }
-        point.objects[0].done = report;
-        storage.sql.exec("UPDATE ${list} SET objects = ? WHERE id = ?", JSON.stringify(point.objects), point.id);
-      });
-      return report;
-    } catch (e) {
-      if (!again) throw e;
-    }
-  }
-  throw new Error("What the script changed and what was saved since refer to each other over more than 100 steps: too many to work out.");
+  return storage.transactionSync(() => {
+    const sql = storage.sql, touched = point.tables.filter((t) => t.touched);
+    __undoCheckSchema(sql, point);
+    for (const t of point.tables) __undoFind(sql, point.log, t);
+    for (const t of touched) __undoCheckRows(sql, point.log, t);
+    __undoCheckChildren(sql, point);
+    const triggers = __userObjects(sql).filter((o) => o.type === "trigger");
+    for (const o of triggers) sql.exec("DROP TRIGGER " + __q(o.name));
+    for (const t of touched) if (!t.made) sql.exec("DELETE FROM " + __q(t.name) + " AS T WHERE " + __inLog(t, point.log, "'after'"));
+    for (const type of ["index", "view", "table"]) for (const o of point.made) if (o.type === type) sql.exec("DROP " + type + " " + __q(o.name));
+    for (const t of touched) if (!t.made) __undoPutBack(sql, point.log, t);
+    for (const t of touched) __undoCheckParents(sql, point, t);
+    for (const o of triggers) sql.exec(o.sql);
+    for (const t of touched) __undoDropColumns(sql, t);
+    __undoSequences(sql, point, touched);
+    point.objects[0].done = { kind: "rows" };
+    sql.exec("UPDATE ${list} SET objects = ? WHERE id = ?", JSON.stringify(point.objects), point.id);
+    return point.objects[0].done;
+  });
 }
-function __undoTry(sql, p, left, fkOn) {
-  for (const t of [p.log, p.after]) if (!__exists(sql, t)) throw new Error("NO_RESTORE_POINT: a part of this restore point is missing.");
-  const L = __q(p.log), A = __q(p.after), W = __q("${prefix}work");
-  const report = { kind: "rows", back: 0, left: 0, kept: 0, partial: false, tables: [], removed: [], columns: [], stayed: [] };
-  ${/* Why not, by table */ ""}
-  const no = [], AL = A + " AS A JOIN " + L + " AS L ON L.n = A.n";
-  const check = () => { if (no.length) throw new Error("CANT_UNDO: " + no.slice(0, 5).join("; ") + (no.length > 5 ? "; and " + (no.length - 5) + " more" : "")); };
-  for (const s of p.shapes) { const diff = __shapeDiff(sql, s); if (diff) no.push(__plain(s.name) + " " + diff); }
-  check();
-  const objs = __userObjects(sql);
-  ${/* W: what happens to each row. act 1: goes (the script added it), 2: comes
-     back (it deleted it, or gave it another key), 3: changed back, 4: the
-     same, but a column of it was changed again since, 5: added, and stays
-     (rule 2), 6: goes, as it comes back under its old key, 7: can't (rule
-     1), 8: deleted since, 9: changed or made again since, 0: gone already.
-     k: its rowid now, or the one it gets */ ""}
-  sql.exec("DROP TABLE IF EXISTS " + W);
-  sql.exec("CREATE TABLE " + W + " (n, t, act, k, " + __slots(__UNDO_COLS).join(", ") + ")");
-  const names = (t, side, which) => __which(sql, (t.uk || __keysOf(sql, t.name, true).find((k) => k.every((c) => t.cols.includes(c))) || [0]).map((c) => (c ? side + ".c" + t.cols.indexOf(c) : "L.k")), " FROM " + AL + " WHERE A.t = " + t.i + " AND A.n IN (" + which + ")");
-  const refuse = (t, side, which, why) => { const x = names(t, side, which); if (x.n) no.push(__plain(t.name) + ": " + x.text + " can't come back, " + why); };
-  const live = p.tables.filter((t) => t.changed).map((t) => ({ t, k: __keyOf(sql, t.name) }));
-  for (const { t, k } of live) {
-    const slot = (c) => t.cols.indexOf(c);
-    const d = (c) => "T." + __q(c);
-    const gone = "(T." + (k.rid || __q(k.pk[0])) + " IS NULL)";
-    const kept = __joined(t.cols.map((c, i) => __same(d(c), "A.c" + i)), " AND ", "1");
-    const part = __joined(t.cols.map((c, i) => "(NOT " + __same("L.c" + i, "A.c" + i) + " AND NOT " + __same(d(c), "A.c" + i) + ")"), " OR ", "0");
-    const into = "INSERT INTO " + W + " (n, t, act, k, " + __slots(k.cols.length).join(", ") + ") SELECT A.n, A.t, ";
-    sql.exec(into + "2, L.k, " + k.cols.map((c) => (slot(c) < 0 ? "NULL" : "L.c" + slot(c))).join(", ") + " FROM " + AL + " WHERE A.t = " + t.i + " AND L.h = 1 AND (NOT A.h OR A.how)");
-    ${/* Those there after the script, by their key; a row with a NULL in it,
-       or of a table without one, by its rowid, and then only if all of it is
-       as the script left it */ ""}
-    const empty = t.uk ? "(" + t.uk.map((c) => "A.c" + slot(c) + " IS NULL").join(" OR ") + ")" : "1";
-    const find = (where, on, whole) => sql.exec(into + "CASE WHEN " + gone + " THEN CASE A.how WHEN 0 THEN 8 WHEN 1 THEN 0 ELSE 7 END"
-      + " WHEN A.how = 0 THEN CASE WHEN NOT " + whole + " THEN 9 WHEN " + part + " THEN 4 ELSE 3 END WHEN " + kept + " THEN CASE A.how WHEN 1 THEN 1 ELSE 6 END ELSE CASE A.how WHEN 1 THEN 9 ELSE 7 END END, "
-      + (k.rid ? "T." + k.rid : __keySql(k, __ofAlias("T"))) + ", " + k.cols.map((c) => (slot(c) < 0 ? d(c) : "CASE WHEN " + __same(d(c), "A.c" + slot(c)) + " THEN L.c" + slot(c) + " ELSE " + d(c) + " END")).join(", ")
-      + " FROM " + AL + " LEFT JOIN " + __q(t.name) + " AS T ON " + on + " WHERE A.t = " + t.i + " AND A.h AND " + where);
-    const key = t.uk && __keysOf(sql, t.name, true).find((x) => x.length === t.uk.length && x.every((c) => t.uk.includes(c)));
-    if (t.uk) find("NOT " + empty, t.uk.map((c) => d(c) + " = A.c" + slot(c) + (key.on ? key.on[key.indexOf(c)] : "") + " AND " + __same(d(c), "A.c" + slot(c))).join(" AND "), t.again ? kept : "1");
-    if (k.rid) find(empty, "T." + k.rid + " = L.k", kept);
-    refuse(t, "A", "SELECT n FROM " + W + " WHERE t = " + t.i + " AND act = 7", "changed or deleted since under their new key");
-  }
-  sql.exec("UPDATE " + W + " SET act = 9 WHERE act IN (3, 4) AND n IN (SELECT value FROM json_each(?))", JSON.stringify([...left]));
-  ${/* Rule 2 */ ""}
-  report.partial = sql.exec("SELECT 1 FROM " + W + " AS W JOIN " + A + " AS A ON A.n = W.n WHERE W.act IN (4, 8, 9) AND A.how = 0 LIMIT 1").toArray().length > 0;
-  ${/* What the script added to the schema, and whether something newer uses it */ ""}
-  const made = (o) => p.made.some((m) => m.type === o.type && m.name === o.name);
-  const tables = p.made.filter((m) => m.type === "table" && __exists(sql, m.name)).map((m) => m.name);
-  const uses = (name) => {
-    const word = new RegExp("(^|[^\\w$])" + name.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&") + "([^\\w$]|$)", "i");
-    return objs.some((o) => (o.type === "trigger" || o.type === "view") && !p.code.includes(o.sql) && word.test(String(o.sql)));
-  };
-  const added = p.added.flatMap((a) => a.cols.map((c) => ({ table: a.table, c })));
-  const goes = (r) => dropped.has(r.child) || !report.partial && r.from.some((c) => added.some((a) => a.table === r.child && a.c === c));
-  const dropped = new Set(report.partial ? [] : tables);
-  if (report.partial) {
-    report.stayed = tables.concat(added.map((a) => a.table + "." + a.c));
-    sql.exec("UPDATE " + W + " SET act = 5 WHERE act = 1");
-  } else for (const o of objs) {
-    if (made(o) && o.type !== "index" && (uses(o.name) || !__refsTo(sql, { name: o.name, cols: [] }).every(goes))) no.push(__plain(o.name) + ": something newer uses it");
-  }
-  ${/* Rule 4: nothing that stays may refer to a key that gets another row.
-     What was there after the script and goes back with it is fine. */ ""}
-  for (const { t } of live) for (const r of __refsTo(sql, t)) {
-    if (goes(r)) continue;
-    if (!r.to) { no.push(__plain(r.child) + " refers to a column of " + __plain(t.name) + " that the script added"); continue; }
-    const k = __keyOf(sql, r.child), e = p.tables.find((x) => x.name === r.child);
-    let but = "";
-    if (k && e && !r.from.some((c) => !e.cols.includes(c))) {
-      const slots = __slots(e.cols.length);
-      but = " AND " + __keySql(k, __ofAlias("C")) + " NOT IN (SELECT " + (k.rid ? "T.k0" : "T.kx") + " FROM (SELECT L.k AS k, " + slots.map((c) => "A." + c + " AS " + c).join(", ") + " FROM " + AL + " JOIN " + W + " AS W ON W.n = A.n WHERE W.t = " + e.i + " AND W.act IN (1, 3, 6)"
-        + " UNION ALL SELECT how, " + slots.join(", ") + " FROM " + A + " WHERE t = " + (-1 - e.i) + ") AS S JOIN " + __rowsNow(r.child, k, e.cols) + " ON " + __onKey(k, e.cols, "S") + " WHERE " + __joined(slots.map((c) => __same("T." + c, "S." + c)), " AND ", "1") + ")";
-    }
-    const x = __which(sql, (__keysOf(sql, r.child)[0] || [""]).map((c) => "C." + (c ? __q(c) : k ? k.rid : "rowid")), " FROM " + __q(r.child) + " AS C WHERE " + __refers(p, t, r) + but);
-    if (x.n) no.push(__plain(r.child) + ": " + x.text + (x.n === 1 ? " refers" : " refer") + " to a row of " + __plain(t.name) + " that goes or gets its old key back");
-  }
-  check();
+function __cant(text) { return new Error("CANT_UNDO: " + text); }
+${/** A name or a key, to put in a sentence */ ""}
+function __plain(v) {
+  const s = v === null ? "NULL" : String(v);
+  if (/^[\w.@+-]{1,40}$/.test(s)) return s;
+  return '"' + s.slice(0, 40).replace(/[^\p{L}\p{N} .,:@+_#/-]/gu, "?") + (s.length > 40 ? "..." : "") + '"';
+}
+${/** "2 rows of orders (o1, o2)", or "" for none. live: rows of the table (as
+ *  T), else of the log (as S) */ ""}
+function __rowsText(sql, table, live, from) {
+  const n = Number(sql.exec("SELECT COUNT(*) AS n" + from).toArray()[0].n);
+  if (!n) return "";
+  const key = table.key ? table.key.cols.map((c) => (live ? "T." + __q(c) : "S." + __slot(table, c))) : [live ? "T." + (table.rowid || "rowid") : "S.id"];
+  const ids = sql.exec("SELECT " + key.map((c, i) => "substr(CAST(" + c + " AS TEXT), 1, 41) AS k" + i).join(", ") + from + " LIMIT 5").toArray().map((r) => Object.values(r).map(__plain).join(" / "));
+  return n + (n === 1 ? " row of " : " rows of ") + __plain(table.name) + " (" + ids.join(", ") + (n > ids.length ? " and " + (n - ids.length) + " more" : "") + ")";
+}
+const __one = (text) => text.startsWith("1 ");
 
-  ${/* From here on, changes */ ""}
-  const broken = (n) => {
-    try { return sql.exec('SELECT CAST("rowid" AS TEXT) AS r, "parent" AS parent, "fkid" AS fk FROM pragma_foreign_key_check(?)', n).toArray().map((v) => Object.assign({ id: n + "|" + v.r + "|" + v.fk }, v)); } catch (e) { return []; }
-  };
-  const near = new Set([...live.map((x) => x.t), ...[...dropped].map((name) => ({ name, cols: [] }))].flatMap((t) => [t.name, ...__refsTo(sql, t).map((r) => r.child)]));
-  ${/* Foreign keys broken already aren't the undo's */ ""}
-  const children = fkOn ? [...near].filter((n) => !dropped.has(n)) : [];
-  const was = new Set(children.flatMap(broken).map((v) => v.id));
-  const triggers = objs.filter((o) => o.type === "trigger");
-  for (const o of triggers) sql.exec("DROP TRIGGER " + __q(o.name));
-  for (const { t, k } of live) {
-    const from = " FROM " + W + " AS W JOIN " + A + " AS A ON A.n = W.n WHERE W.t = " + t.i + " AND W.act IN (1, 3, 4, 6))";
-    ${/* (WITHOUT ROWID: by the index, then exactly) */ ""}
-    const at = k.rid ? "" : "(" + k.pk.map(__q).join(", ") + ") IN (SELECT " + k.pk.map((c) => "A.c" + t.cols.indexOf(c)).join(", ") + from + " AND ";
-    sql.exec("DELETE FROM " + __q(t.name) + " WHERE " + at + __keySql(k, (c, raw) => (raw ? c : __q(c))) + " IN (SELECT W.k" + from);
+${/** Rule 4 */ ""}
+function __undoCheckSchema(sql, point) {
+  const was = new Map(point.schema), now = new Map(__undoSchema(sql, point.tables, point.made));
+  const name = (key) => "the " + key.slice(0, key.indexOf(" ")) + " " + __plain(key.slice(key.indexOf(" ") + 1));
+  const diff = [...was.keys()].filter((k) => now.get(k) !== was.get(k)).map((k) => name(k) + (now.has(k) ? " was changed" : " is gone")).concat([...now.keys()].filter((k) => !was.has(k)).map((k) => name(k) + " is new"));
+  if (diff.length) throw __cant(diff.slice(0, 5).join(", ") + (diff.length > 5 ? " and " + (diff.length - 5) + " more" : ""));
+}
+${/** Where the rows of after the script are now, if they are still the same: at
+ *  their rowid, or by their own key */ ""}
+function __undoFind(sql, log, t) {
+  const rows = " WHERE tbl = " + t.n + " AND side IN ('after', 'child')";
+  sql.exec("UPDATE " + __q(log) + " SET found = NULL" + rows);
+  if (String(__columns(sql, t.name)) !== String(t.cols)) return;
+  const find = (how) => sql.exec("UPDATE " + __q(log) + " AS S SET found = (SELECT " + (t.rowid ? "T." + t.rowid : "1") + " FROM " + __q(t.name) + " AS T WHERE " + how + " AND " + __equal(t) + ")" + rows + " AND found IS NULL");
+  if (t.rowid) find("T." + t.rowid + " = S.id");
+  if (t.key && !t.alias) find(__byKey(t, t.key.cols, t.key.collate));
+}
+${/** Rule 2; and nothing was saved in what the script added */ ""}
+function __undoCheckRows(sql, log, t) {
+  const changed = __rowsText(sql, t, false, " FROM " + __q(log) + " AS S WHERE tbl = " + t.n + " AND side = 'after' AND found IS NULL");
+  if (changed) throw __cant(changed + (__one(changed) ? " was" : " were") + " changed or deleted");
+  const others = " FROM " + __q(t.name) + " AS T WHERE NOT " + __inLog(t, log, "'after'");
+  const extra = t.made ? __rowsText(sql, t, true, others) : "";
+  if (extra) throw __cant(extra + (__one(extra) ? " was" : " were") + " saved in a table the script made");
+  ${/* (DEFAULT 1.50 in a TEXT column: '1.50' in the rows there already, '1.5'
+     in a new one) */ ""}
+  for (const c of t.added || []) {
+    const filled = c.value === null ? "" : __rowsText(sql, t, true, others + " AND NOT (T." + __q(c.name) + " IS (" + c.value + ") OR CAST(T." + __q(c.name) + " AS TEXT) IS '" + c.value.replace(/'/g, "''") + "')");
+    if (filled) throw __cant(filled + " got a value in " + __plain(c.name) + ", a column the script added");
   }
-  for (const type of report.partial ? [] : ["index", "view", "table"]) {
-    for (const o of objs) {
-      if (o.type !== type || !made(o)) continue;
-      if (type === "table") report.removed.push({ name: o.name, rows: __count(sql, o.name) });
-      sql.exec("DROP " + type.toUpperCase() + " " + __q(o.name));
+}
+${/** Rule 5, for rows saved since */ ""}
+function __undoCheckChildren(sql, point) {
+  for (const link of __links(sql)) {
+    const parent = point.tables.find((t) => t.touched && t.name === link.parent), child = point.tables.find((t) => t.name === link.child);
+    if (!parent) continue;
+    const key = child || Object.assign({ key: __declaredKey(sql, link.child), name: link.child }, __keyOf(sql, link.child));
+    const rows = __rowsText(sql, key, true, __newChildren(link, parent, child, point.log));
+    if (rows) throw __cant(rows + (__one(rows) ? " was saved, and belongs" : " were saved, and belong") + " to a row of " + __plain(parent.name) + " that the script added or gave its key");
+  }
+}
+${/** Rule 3: the rows as before the script, each with its old rowid if that is
+ *  free (a table with a key of its own doesn't need it) */ ""}
+function __undoPutBack(sql, log, t) {
+  const cols = t.cols.filter((c) => !(t.added || []).some((a) => a.name === c)), rowid = t.rowid && !t.alias;
+  const rows = " FROM " + __q(log) + " AS S WHERE tbl = " + t.n + " AND side = 'before'";
+  if (rowid) sql.exec("UPDATE " + __q(log) + " AS S SET found = CASE WHEN EXISTS (SELECT 1 FROM " + __q(t.name) + " AS T WHERE T." + t.rowid + " = S.id) THEN NULL ELSE id END WHERE tbl = " + t.n + " AND side = 'before'");
+  ${/* (OR ABORT: also when the table says ON CONFLICT REPLACE, which would take
+     a newer row away. Those without a rowid last: they get a free one.) */ ""}
+  const put = "INSERT OR ABORT INTO " + __q(t.name) + " (" + (rowid ? [t.rowid] : []).concat(cols.map(__q)).join(", ") + ") SELECT " + (rowid ? ["found"] : []).concat(cols.map((c) => __slot(t, c))).join(", ") + rows;
+  const order = " ORDER BY found IS NULL, n";
+  ${/* (A table without a key, and its rowid given out again) */ ""}
+  if (!t.key) { const taken = __rowsText(sql, t, false, rows + " AND found IS NULL"); if (taken) throw __cant("the place of " + taken + " is taken"); }
+  try { sql.exec(put + order); return; } catch (e) { if (!/constraint/i.test(String(e && e.message))) throw e; }
+  const taken = [];
+  for (const r of sql.exec("SELECT n" + rows + order).toArray()) try { sql.exec(put + " AND n = ?", r.n); } catch (e) { taken.push(Number(r.n)); }
+  throw __cant("the key, or another unique value, of " + __rowsText(sql, t, false, rows + " AND n IN (SELECT value FROM json_each('" + JSON.stringify(taken) + "'))") + " is in use again");
+}
+${/** Rule 5, for rows put back: the parent is there, and was there at the time */ ""}
+function __undoCheckParents(sql, point, t) {
+  const log = __q(point.log);
+  for (const link of t.parents || []) {
+    const from = link.from.map((c) => __slot(t, c)), parent = point.tables.find((x) => x.touched && x.name === link.parent);
+    ${/* A parent of then, or one put back too */ ""}
+    let ofThen = "";
+    if (link.rowid) {
+      const key = link.to.map((c) => "P." + __q(c)).join(", ");
+      const putBack = parent ? "SELECT " + link.to.map((c) => __slot(parent, c)).join(", ") + " FROM " + log + " WHERE tbl = " + parent.n + " AND side = 'before'" : "";
+      ofThen = " AND (P." + link.rowid + " <= " + link.highest + (parent ? " OR (" + key + ") IN (" + putBack + ")" : "") + ")";
     }
+    ${/* Not: a row that had this parent after the script too, or had none already */ ""}
+    const sameParent = __all(from.map((c) => __same("New." + c, "S." + c)));
+    const rows = !__exists(sql, link.parent) ? "" : __rowsText(sql, t, false, " FROM " + log + " AS S LEFT JOIN " + log + " AS New ON New.tbl = S.tbl AND New.side = 'after' AND New.id = S.id AND " + sameParent
+      + " WHERE S.tbl = " + t.n + " AND S.side = 'before' AND New.n IS NULL AND instr(COALESCE(S.note, ''), 'orphan " + link.id + ";') = 0"
+      + " AND " + __all(from.map((c) => "S." + c + " IS NOT NULL"))
+      + " AND NOT EXISTS (SELECT 1 FROM " + __q(link.parent) + " AS P WHERE " + __isParent(link, t) + ofThen + ")");
+    if (rows) throw __cant("the row of " + __plain(link.parent) + " that " + rows + (__one(rows) ? " belongs" : " belong") + " to is gone, or is a newer one");
   }
-  for (const { t, k } of live) {
-    const at = (c) => "c" + k.cols.indexOf(c);
-    ${/* The rowid one gets that comes back: its number, else the one it had,
-       or a free one when that is in use */ ""}
-    if (k.alias) sql.exec("UPDATE " + W + " SET k = " + at(k.alias) + " WHERE t = " + t.i + " AND act = 2");
-    else if (k.rid) sql.exec("UPDATE " + W + " SET k = (SELECT MAX(COALESCE((SELECT MAX(" + k.rid + ") FROM " + __q(t.name) + "), 0), COALESCE((SELECT MAX(k) FROM " + W + " WHERE t = " + t.i + "), 0))) + n WHERE t = " + t.i + " AND act = 2 AND (k IN (SELECT " + k.rid + " FROM " + __q(t.name) + ") OR k IN (SELECT k FROM " + W + " WHERE t = " + t.i + " AND act IN (3, 4)))");
-    const put = (acts, cols) => {
-      const rid = k.rid && !(k.alias && cols.includes(k.alias));
-      ${/* (OR ABORT: also when the table says ON CONFLICT REPLACE, which would
-         take a newer row away) */ ""}
-      const into = "INSERT OR ABORT INTO " + __q(t.name) + " (" + (rid ? [k.rid] : []).concat(cols.map(__q)).join(", ") + ") SELECT " + (rid ? ["k"] : []).concat(cols.map(at)).join(", ") + " FROM " + W + " WHERE t = " + t.i + " AND act IN (" + acts + ")";
-      const bad = [];
-      try { sql.exec(into); return bad; } catch (e) { if (!/constraint|mismatch|cannot store/i.test(String(e && e.message))) throw e; }
-      ${/* One by one, to see which */ ""}
-      for (const r of sql.exec("SELECT n FROM " + W + " WHERE t = " + t.i + " AND act IN (" + acts + ") ORDER BY n").toArray()) {
-        try { sql.exec(into + " AND n = ?", r.n); } catch (e) { bad.push(Number(r.n)); bad.why = /UNIQUE|PRIMARY/.test(String(e)) ? "their key or another unique value is taken" : "the table doesn't take them as they were"; }
-      }
-      return bad;
-    };
-    const stay = put("3, 4", k.cols);
-    for (const n of stay) left.add(n);
-    if (stay.length) return null;
-    const lost = put("2", t.cols);
-    refuse(t, "L", "SELECT value AS n FROM json_each('" + JSON.stringify(lost) + "')", lost.why);
-  }
-  check();
-  ${/* Foreign keys: a changed row without its parent now stays as it was */ ""}
-  let again = false, odd = "";
-  for (const n of children) for (const v of broken(n)) {
-    if (was.has(v.id)) continue;
-    const child = live.find((x) => x.t.name === n);
-    const all = child ? sql.exec("SELECT n, act FROM " + W + " WHERE t = ?1 AND act IN (2, 3, 4) AND (?2 IS NULL OR k = CAST(?2 AS INTEGER))", child.t.i, v.r).toArray() : [];
-    const must = all.filter((r) => r.act === 2).map((r) => Number(r.n));
-    if (must.length) refuse(child.t, "L", "SELECT value FROM json_each('" + JSON.stringify(must) + "')", "a row they refer to is gone");
-    else if (all.length) for (const r of all) { left.add(Number(r.n)); again = true; }
-    else if (!odd) odd = __plain(n) + ": its rows refer to rows of " + __plain(v.parent) + " that would go";
-  }
-  if (!again && odd) no.push(odd);
-  check();
-  if (again) return null;
-  for (const o of triggers) sql.exec(o.sql);
-  ${/* (A script may have emptied it) */ ""}
-  for (const s of p.seq) if (objs.some((o) => o.name === s.name) && !sql.exec("SELECT 1 FROM sqlite_sequence WHERE name = ? AND seq >= ?", s.name, s.seq).toArray().length) {
+}
+function __undoDropColumns(sql, t) {
+  if (!t.added) return;
+  try { for (const c of t.added.slice().reverse()) sql.exec("ALTER TABLE " + __q(t.name) + " DROP COLUMN " + __q(c.name)); } catch (e) { throw __cant("the columns the script added to " + __plain(t.name) + " are in use"); }
+  if (sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", t.name).toArray()[0].sql !== t.sql) throw __cant("SQLite can't give the table " + __plain(t.name) + " back its old columns");
+}
+${/** AUTOINCREMENT goes on from where it is; a script may have put it lower */ ""}
+function __undoSequences(sql, point, touched) {
+  for (const s of point.sequences) {
+    if (!touched.some((t) => t.name === s.name) || sql.exec("SELECT 1 FROM sqlite_sequence WHERE name = ? AND seq >= ?", s.name, s.seq).toArray().length) continue;
     sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name);
     sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
   }
-  ${/* (Last: SQLite then sees for itself whether a trigger or view needs one) */ ""}
-  for (const a of report.partial ? [] : added) {
-    try { sql.exec("ALTER TABLE " + __q(a.table) + " DROP COLUMN " + __q(a.c)); } catch (e) { no.push(__plain(a.table) + ": something newer uses its column " + __plain(a.c)); }
-    report.columns.push(a.table + "." + a.c);
+}
+
+// ---------- The data from before, for a correcting script ----------
+
+${/** The rows of a run, a page at a time: each as before the script, after it
+ *  and now. Of a changed row only the columns that differ. `from`: where the
+ *  page before ended. Values as a script would need them: a small blob as
+ *  SQL, a number past 2^53 as text (JS would round it). */ ""}
+function __undoRead(sql, point, from, maxBytes) {
+  const log = __q(point.log), rows = [], text = JSON.stringify;
+  const shown = (v) => {
+    if (v instanceof ArrayBuffer) return v.byteLength > 1000 ? "(blob, " + v.byteLength + " bytes)" : "x'" + [...new Uint8Array(v)].map((b) => b.toString(16).padStart(2, "0")).join("") + "'";
+    return typeof v === "string" && v.length > maxBytes ? v.slice(0, maxBytes) + "... (" + v.length + " characters)" : v;
+  };
+  let bytes = 0, next = null, last = 0;
+  for (const r of sql.exec("SELECT n, tbl, side FROM " + log + " WHERE side != 'child' AND n > ? ORDER BY n", from)) {
+    const t = point.tables.find((x) => x.n === Number(r.tbl)), key = t.key && !t.alias ? t.key.cols : null;
+    const value = (v) => "CASE WHEN typeof(" + v + ") = 'integer' AND " + v + " NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(" + v + " AS TEXT) ELSE " + v + " END";
+    const read = (column, join) => {
+      const row = sql.exec("SELECT " + t.cols.map((c, i) => value(column(c)) + " AS c" + i).join(", ") + " FROM " + log + " AS S" + join + " WHERE S.n = ?", r.n).toArray()[0];
+      return row ? Object.fromEntries(t.cols.map((c, i) => [c, shown(row["c" + i])])) : null;
+    };
+    const own = read((c) => "S." + __slot(t, c), "");
+    const pair = key ? __all(key.map((c) => "Other." + __slot(t, c) + " = S." + __slot(t, c))) : "Other.id = S.id";
+    const other = read((c) => "Other." + __slot(t, c), " JOIN " + log + " AS Other ON Other.tbl = S.tbl AND Other.side = '" + (r.side === "before" ? "after" : "before") + "' AND " + pair);
+    if (r.side === "after" && other) continue;
+    const [before, after] = r.side === "before" ? [own, other] : [null, own];
+    for (const c of t.added || []) if (before) delete before[c.name];
+    let now;
+    const here = key ? __byKey(t, key, t.key.collate) : t.rowid ? "T." + t.rowid + " = S.id" : __byKey(t, t.pk);
+    try { now = read((c) => "T." + __q(c), " JOIN " + __q(t.name) + " AS T ON " + here); } catch (e) { now = "its table changed"; }
+    ${/* Of a changed row: what the script changed, or someone since */ ""}
+    const differs = (c) => text(before[c]) !== text(after[c]) || (now && text(now[c]) !== text(after[c]));
+    const only = (row) => (before && after && row && typeof row === "object" ? Object.fromEntries(Object.entries(row).filter(([c]) => differs(c))) : row);
+    const id = t.key ? Object.fromEntries(t.key.cols.map((c) => [c, (before || after)[c]])) : { [t.rowid]: String(sql.exec("SELECT CAST(id AS TEXT) AS id FROM " + log + " WHERE n = ?", r.n).toArray()[0].id) };
+    const row = { table: t.name, key: id, before: only(before), after: only(after), now: after && text(now) === text(after) ? "as after" : only(now) };
+    bytes += text(row).length;
+    if (rows.length >= 200 || (rows.length && bytes > maxBytes)) { next = last; break; }
+    rows.push(row);
+    last = Number(r.n);
   }
-  check();
-  for (const { t } of live) {
-    const of = (acts) => "SELECT n FROM " + W + " WHERE t = " + t.i + " AND act IN (" + acts + ")";
-    const many = (acts) => Number(sql.exec("SELECT COUNT(DISTINCT n) AS n FROM (" + of(acts) + ")").toArray()[0].n);
-    const e = { name: t.name, back: many("1, 2, 3"), left: many("4, 8, 9") };
-    report.back += e.back;
-    report.left += e.left;
-    report.kept += many("5");
-    if (e.left) e.ids = names(t, "A", of("4, 8, 9")).ids;
-    report.tables.push(e);
-  }
-  sql.exec("DROP TABLE " + W);
-  return report;
+  return { rows, next };
 }
 `;

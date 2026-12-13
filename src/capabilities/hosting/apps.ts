@@ -355,6 +355,7 @@ import {
   undoOf,
   refusedText,
   undoneText,
+  UNDO_NOT_SEEN,
   type ScriptRunRow,
   type ScriptUndo
 } from "./app-scripts";
@@ -6350,7 +6351,7 @@ export class CompanyApps {
       out.restorePoint = !undo
         ? "None (withoutUndo)."
         : undo.kind === "rows"
-          ? `Made (run ${id}). If this turns out wrong, restoreAppDb {app, run} asks the founder to undo what this script changed; what others save meanwhile stays. Check the result now: once its rows or tables are changed, or new rows refer to them, the undo is partial or refused.`
+          ? `Made (run ${id}). If this turns out wrong, restoreAppDb {app, run} asks the founder to undo what this script changed; what others save elsewhere stays. Check the result now: once someone changed one of its rows or tables, the undo is refused (appScriptRuns {app, run} then shows each row from before, for a script that corrects it).`
           : `Made before the run (run ${id}), as a copy of the whole database. If this turns out wrong, restoreAppDb {app, run} asks the founder to put it back; what is saved after the run is then lost, so check the result now.`;
     }
     out.next = noBackup
@@ -6391,6 +6392,54 @@ export class CompanyApps {
         return view;
       })
     };
+  }
+
+  /** appScriptRuns with a run: each row of it as before the script, after it
+   *  and now, a page at a time (app-undo.ts __undoRead). */
+  async scriptRunRows(app: string, id: string, from = 0): Promise<Record<string, unknown>> {
+    const a = this.app(String(app || ""));
+    if (!a) return { error: noApp(app) };
+    if (a.disabled_at) return { error: `${offLine(a)}.` };
+    const run = this.restorableRun(a.name, id);
+    if ("refused" in run) return { error: run.refused };
+    const undo = storedUndo(run);
+    if (undo.kind !== "rows") return { error: "That run has a copy of the whole database, not a list of the rows it changed: it can only be put back as a whole (restoreAppDb)." };
+    const old = this.undoNeedsDeploy(a, undo);
+    if (old) return { error: old };
+    const v = this.version(a.production_version);
+    const obj = this.objectOfRun(run);
+    if (!v || !this.hasClass(v, obj)) return { error: "This app has no live database now." };
+    if ((await this.tier()) !== "paid") return paywallError("database");
+    const mask = await this.masker();
+    try {
+      const req = new Request("https://openpolsia.internal/__openpolsia/restore", {
+        method: "POST",
+        headers: { [OP_HEADER]: RESTORE_OP, "Content-Type": "application/json" },
+        body: JSON.stringify({ backup: run.backup_id, read: { from: Math.max(0, Math.floor(Number(from) || 0)), maxBytes: QUERY_MAX_BYTES } })
+      });
+      const data = (await (await this.runWorker(a, "production", v, req, undefined, undefined, undefined, obj)).json()) as Record<string, any>;
+      if (data.ok !== true) return { error: mask(String(data.error || "The app didn't answer.")).replace(/^Error: (NO_RESTORE_POINT: )?/, "").split("\n")[0].slice(0, 300) };
+      const rows = (mapStrings(data.rows, (t) => this.maskCutTail(mask(t))) as unknown[]).map((r) => JSON.stringify(r)).join("\n");
+      return {
+        app: a.name,
+        run: run.id,
+        script: run.path,
+        note: "Each row the script touched: before it (null: there was none), after it (null: deleted) and now. Of a changed row only the columns that differ. To correct the data, write a script (runAppScript).",
+        rows: wrapUntrusted(`rows of the app ${a.name}'s database, before and after ${run.path}`, rows),
+        ...(data.next ? { next: `More rows: call again with from ${Number(data.next)}.` } : {})
+      };
+    } catch (e) {
+      return { error: mask(String((e as Error)?.message || e)).slice(0, 300) };
+    }
+  }
+
+  /** The object a run changed (App "main" unless it says another). */
+  private objectOfRun(run: ScriptRunRow): ObjectRef {
+    const tag = String((run as any).obj || "");
+    return tag.includes("/") ? { cls: tag.split("/")[0], name: tag.slice(tag.indexOf("/") + 1) } : { cls: MAIN_CLASS, name: MAIN_OBJECT };
+  }
+  private hasClass(v: VersionRow, obj: ObjectRef): boolean {
+    return obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT ? !!v.has_app_class : this.metaOf(v).classes.includes(obj.cls);
   }
 
   /** The last runs for the app card (no error text, no output). */
@@ -6458,13 +6507,13 @@ export class CompanyApps {
         title: `Undo the script ${run.path} on ${a.name === MAIN_APP ? "the website" : a.name}?`,
         body:
           undo.kind === "rows"
-            ? `This undoes what ${run.path} changed in the live database of ${a.name} (${at} UTC)${undo.rows ? `: ${undo.rows} row${undo.rows === 1 ? "" : "s"}` : ""}. ` +
-              `What was saved since stays.` +
-              (undo.added?.length ? ` What the script added is removed, with everything saved in it: ${undo.added.join(", ")}.` : "") +
-              ` If one of its rows was changed since, that row may stay as it is now, and then nothing the script added is removed. ` +
-              `If a row it deleted can't come back, a row saved since belongs to one it added, deleted or gave another id, or one of its tables was changed since or is used by something newer, nothing changes and you see why. ` +
-              `The undo can't see a value the script moved between two existing rows, an id or email that is someone else's by now, ` +
-              `or, where the app declares no foreign key, a row saved since that belongs to one the script added or gave another id. This can't be undone.`
+            ? [
+                `This undoes ${run.path} on the live database of ${a.name} (${at} UTC)${undo.rows ? `: ${undo.rows} row${undo.rows === 1 ? "" : "s"}` : ""}.`,
+                "All or nothing: it only runs when everything the script touched is still as the script left it. Else nothing changes, and you read what changed since.",
+                `Everything else stays as it is now.${undo.added?.length ? ` What the script added goes: ${undo.added.join(", ")}.` : ""}`,
+                `What it can't see:\n${UNDO_NOT_SEEN.map((x) => `- ${x}`).join("\n")}`,
+                "This can't be undone."
+              ].join("\n\n")
             : `This puts the live database of ${a.name} back to how it was right before ${run.path} ran (${at} UTC). ` +
               `Everything saved after that is lost: the script's changes, later script runs, and what visitors saved since (sign-ups, orders, messages). This can't be undone.`,
         payload: { app: a.name, run: run.id, undo: undo.kind, _action: APP_RESTORE_DB_ACTION }
@@ -6505,11 +6554,8 @@ export class CompanyApps {
     const old = this.undoNeedsDeploy(a, undo);
     if (old) return { error: old };
     const v = this.version(a.production_version);
-    // The object the run changed (App "main" unless it says another)
-    const tag = String((run as any).obj || "");
-    const obj: ObjectRef = tag.includes("/") ? { cls: tag.split("/")[0], name: tag.slice(tag.indexOf("/") + 1) } : { cls: MAIN_CLASS, name: MAIN_OBJECT };
-    const main = obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT;
-    if (!v || !(main ? v.has_app_class : this.metaOf(v).classes.includes(obj.cls))) return { error: "This app has no live database now.", close: true };
+    const obj = this.objectOfRun(run);
+    if (!v || !this.hasClass(v, obj)) return { error: "This app has no live database now.", close: true };
     if ((await this.tier()) !== "paid") return { ...paywallError("database"), close: true };
     const key = `${a.name}:production:${obj.cls}:${obj.name}`;
     if (this.scriptBusy.has(key)) return { error: "A script is running on this database right now. Try again in a minute." };
@@ -6535,7 +6581,7 @@ export class CompanyApps {
       await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Undo of ${run.path} failed: ${msg.slice(0, 700)}` }]);
       // (Its database settings start fresh: __withoutKeys)
       this.stopFacet(a, "production", obj);
-      if (msg.startsWith("CANT_UNDO: ")) return { error: refusedText(run.path, msg.slice(11)) };
+      if (msg.startsWith("CANT_UNDO: ")) return { error: refusedText(run.path, msg.slice(11), run.id) };
       return { error: `Nothing was changed: ${msg.replace(/^NO_RESTORE_POINT: /, "").slice(0, 300)}`, close: gone };
     }
     const now = new Date().toISOString();

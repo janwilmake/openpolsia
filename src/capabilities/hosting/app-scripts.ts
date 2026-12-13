@@ -30,7 +30,8 @@
 // app's database, the newest BACKUP_LIMITS.keep kept for
 // BACKUP_LIMITS.maxAgeDays. Nearly always that is the rows the script
 // changed (app-undo.ts): its cost follows the change, not the database, and
-// the undo leaves alone what others saved since. A script that changes more
+// the undo is all or nothing: refused when one of those rows was changed
+// since; what others saved elsewhere stays. A script that changes more
 // than BACKUP_LIMITS.rows, or the schema other than by adding to it, gets a
 // copy of every table instead (up to BACKUP_LIMITS.maxBytes of data), and
 // its undo puts the whole database back. The script may not touch restore
@@ -248,8 +249,8 @@ export interface ScriptRunRow {
   undo?: string | null;
 }
 
-/** What undoing a run does: only its own rows go back ("rows"), or the whole
- *  database ("full"). */
+/** What undoing a run does: what it changed goes back, or nothing ("rows"), or
+ *  the whole database does ("full"). */
 export interface ScriptUndo {
   kind: "rows" | "full";
   /** Rows the script added, changed or deleted */
@@ -257,6 +258,14 @@ export interface ScriptUndo {
   /** Tables and columns ("table.column") it added: the undo removes them */
   added?: string[];
 }
+
+/** What an undo by row can't see (app-undo.ts), for the founder's card */
+export const UNDO_NOT_SEEN = [
+  "someone saved exactly the value the script had set",
+  "something wasn't saved because of the script: its row was in the way, or the row to change was gone",
+  "a number was given out again: a row put back can then belong to someone else",
+  "rows belong together in a way the app's database doesn't declare (no foreign key)"
+];
 
 /** Names from an app's database, safe to put in a sentence */
 export function dbNames(list: unknown, max = 10): string[] {
@@ -290,31 +299,12 @@ const countRows = (n: number) => `${n} row${n === 1 ? "" : "s"}`;
 export function undoneText(path: string, startedAt: string, r: any): string {
   const at = `${startedAt.slice(0, 16).replace("T", " ")} UTC`;
   if (r?.kind !== "rows") return `Put back to before ${path} ran (${at}): ${Number(r?.tables) || 0} tables, ${Number(r?.rows) || 0} rows.`;
-  const out = [`Undid ${path} (${at}): ${countRows(Number(r.back) || 0)} put back.`];
-  const left = Number(r.left) || 0;
-  const partial = r.partial === true;
-  if (left) {
-    const where = (Array.isArray(r.tables) ? r.tables : []).filter((t: any) => Number(t.left) > 0);
-    const list = where.slice(0, 5).map((t: any) => {
-      const ids = (Array.isArray(t.ids) ? t.ids : []).slice(0, 5).map((id: unknown) => plain(id, 200));
-      return `${dbNames([t.name])[0]}: ${Number(t.left)}${ids.length ? ` (row ${ids.join(", ")}${Number(t.left) > ids.length ? ", ..." : ""})` : ""}`;
-    });
-    if (where.length > 5) list.push(`${where.length - 5} more tables`);
-    out.push(`${countRows(left)} stay${left === 1 ? "s" : ""} as now, or went back only partly, because of what was saved since (${list.join("; ")}).`);
-  }
-  const removed = [...(Array.isArray(r.removed) ? r.removed : []).slice(0, 10).map((t: any) => `${dbNames([t.name])[0]} (${countRows(Number(t.rows) || 0)})`), ...dbNames(r.columns)];
-  if (removed.length) out.push(`Removed, as the script had added it: ${removed.join(", ")}.`);
-  const stayed = dbNames(r.stayed);
-  if (partial) {
-    const added = [...(Number(r.kept) ? [countRows(Number(r.kept))] : []), ...stayed];
-    if (added.length) out.push(`What the script added stays too, as it may hold the only copy of an old value: ${added.join(", ")}.`);
-  }
-  return out.join(" ");
+  return `Undid ${path} (${at}): as before the script.`;
 }
 
-/** Why an undo changed nothing (`list`: from app-undo.ts). */
-export function refusedText(path: string, list: string): string {
-  return `Nothing was changed. Undoing ${path} would lose or mix up data now: ${plain(list, 1500)}. Put that right and approve again, or correct the data with a new script.`;
+/** Why an undo changed nothing (`what` changed since: from app-undo.ts). */
+export function refusedText(path: string, what: string, run: string): string {
+  return `Nothing was changed. Since ${path} ran, ${plain(what, 1500)}, so it can't be undone as a whole. The data from before the script is still there: your AI can read it (appScriptRuns, run ${run.slice(0, 8)}) and write a script that corrects it.`;
 }
 
 /** A run as the AI and the dashboard see it (no output: that is untrusted

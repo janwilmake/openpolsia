@@ -408,8 +408,6 @@ function __pruneBackups(sql, b) {
   old.forEach((row, i) => { if (i >= b.keep - 1 || Date.parse(row.created_at) < b.now - b.maxAgeMs) __dropBackup(sql, row); });
   const listed = new Set(sql.exec("SELECT objects FROM ${BACKUP_LIST_TABLE}").toArray().flatMap((r) => { try { return JSON.parse(r.objects).map((o) => o.copy); } catch (e) { return []; } }));
   for (const t of sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, ${BACKUP_TABLE_PREFIX.length}) = '${BACKUP_TABLE_PREFIX}'").toArray()) if (!listed.has(t.name)) sql.exec("DROP TABLE " + __q(t.name));
-  const ids = sql.exec("SELECT id FROM ${BACKUP_LIST_TABLE}").toArray().map((r) => __KEPT + r.id + "_");
-  for (const t of sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, " + __KEPT.length + ") = ?", __KEPT).toArray()) if (!ids.some((x) => t.name.startsWith(x))) sql.exec("DROP TRIGGER " + __q(t.name));
 }
 ${/** A full copy. objs, seq: the schema and counters before the script; from:
  *  a SELECT of a table's rows before it (null: as they are); why: the
@@ -423,8 +421,7 @@ function __backup(sql, b, { objs, seq, why, from }) {
     if (!o.cols) {
       const key = __keyOf(sql, o.name);
       o.cols = key ? key.cols : __columns(sql, o.name);
-      if (key && key.rid) o.rid = key.rid;
-      o.marks = __marksOn(sql, o.name);
+      o.rid = key && key.rowid;
     }
     ${/* (A result has at most 100 columns, the rowid too) */ ""}
     if (o.cols.length > 99) o.rid = null;
@@ -488,7 +485,6 @@ function __restore(sql, id) {
     rows += __count(sql, o.name);
   }
   for (const o of objs) if (o.type !== "table") sql.exec(o.sql);
-  for (const o of objs) for (const m of o.marks || []) __keepMark(sql, m, o.name);
   try {
     if (__exists(sql, "sqlite_sequence")) {
       sql.exec("DELETE FROM sqlite_sequence");
@@ -533,7 +529,11 @@ async function __scriptOp(ctx, env, op, request, raw) {
   try {
     if (op === "${RESTORE_OP}") {
       const point = __undoPoint(sql, String(body.backup || ""));
-      out.restored = await __withoutKeys(ctx.storage, raw, (on) => point ? __undoRows(ctx.storage, point, on) : ctx.storage.transactionSync(() => __restore(sql, String(body.backup || ""))));
+      if (body.read) {
+        if (!point) throw new Error("NO_RESTORE_POINT: this run has no list of its rows (its restore point is gone, or a full copy).");
+        return json({ ok: true, ...__undoRead(sql, point, Number(body.read.from) || 0, Number(body.read.maxBytes) || 16000) });
+      }
+      out.restored = await __withoutKeys(ctx.storage, raw, () => point ? __undoRows(ctx.storage, point) : ctx.storage.transactionSync(() => __restore(sql, String(body.backup || ""))));
       out.ok = true;
     } else if (body.kind === "sql") {
       const statements = Array.isArray(body.statements) ? body.statements.map(String) : [];

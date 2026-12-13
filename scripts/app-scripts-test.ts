@@ -7,7 +7,7 @@
 // Loader, facets and SQLite are fakes (scripts/app-fakes.ts), not workerd.
 // Run: npm run check:app-scripts (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
-import { splitSql, forbiddenStatement, scriptPath, isScriptContent, undoneText, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/capabilities/hosting/app-scripts";
+import { splitSql, forbiddenStatement, scriptPath, isScriptContent, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/capabilities/hosting/app-scripts";
 import { APP_RESTORE_DB_ACTION, scriptEnv } from "../src/capabilities/hosting/apps";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { decideCard } from "../src/platform/cards";
@@ -319,15 +319,16 @@ await test("undo: a founder card puts back what the script changed, schema and d
     assert.ok(ask.cardId, JSON.stringify(ask));
     const card = c.sql.exec("SELECT * FROM card WHERE id = ?", ask.cardId).toArray()[0] as any;
     assert.equal(JSON.parse(card.payload)._action, APP_RESTORE_DB_ACTION);
-    assert.match(prod.restorePoint, /undo what this script changed; what others save meanwhile stays/);
-    assert.match(card.body, /^This undoes what scripts\/migrate\.sql changed in the live database of booking \(.* UTC\): 1 row\. What was saved since stays\. What the script added is removed, with everything saved in it: signups\.plan\. If one of its rows was changed since, .* If a row it deleted can't come back, .* where the app declares no foreign key, a row saved since .* This can't be undone\.$/);
+    assert.match(prod.restorePoint, /undo what this script changed; what others save elsewhere stays/);
+console.log("     " + card.body.replace(/\n/g, "\n     "));
+    assert.match(card.body, /^This undoes scripts\/migrate\.sql on the live database of booking \(.* UTC\): 2 rows\.\n\nAll or nothing: .*\n\nEverything else stays as it is now\. What the script added goes: signups\.plan\.\n\nWhat it can't see:\n(- .*\n){4}\nThis can't be undone\.$/);
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any)).error, /already waiting/);
     const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
     const byAi = await decideCard(sender, ask.cardId, "approve");
     assert.match(String((byAi as any).error), /Only the founder/);
     const done = await decideCard(sender, ask.cardId, "approve", undefined, undefined, c.apps.cardActions());
     assert.ok(!("error" in done), JSON.stringify(done));
-    assert.match(String((done as any).card.result), /^Undid scripts\/migrate\.sql \(.* UTC\): 1 row put back\. Removed, as the script had added it: signups\.plan\.$/);
+    assert.match(String((done as any).card.result), /^Undid scripts\/migrate\.sql \(.* UTC\): as before the script\.$/);
     const after = await c.rows("production", "SELECT * FROM signups ORDER BY id");
     assert.deepEqual(after.map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "production"], ["late@x.com", null]]);
     assert.ok(!("plan" in after[0]), "the added column is gone");
@@ -347,39 +348,54 @@ await test("undo: a founder card puts back what the script changed, schema and d
   }
 });
 
-await test("undo: rows changed again since keep the newer value, and the answer says which", async () => {
+await test("undo refused: a row changed since. The founder reads which, the AI reads the data from before, and approving again works once it can", async () => {
   const c = await setup();
   try {
-    const run = await c.both("rename.sql", "UPDATE signups SET name = 'x', email = upper(email)");
+    const run = await c.both("rename.sql", "UPDATE signups SET name = 'x'; DELETE FROM signups WHERE id = 1; INSERT INTO signups (email) VALUES ('bot@x.com')");
     await c.both("later.sql", "UPDATE signups SET name = 'newer' WHERE id = 2");
+    const was = await c.rows("production");
     const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any);
+    const no = await c.approve(ask.cardId);
+    console.log("     " + no.error);
+    assert.equal(no.error, `Nothing was changed. Since scripts/rename.sql ran, 1 row of signups (2) was changed or deleted, so it can't be undone as a whole. The data from before the script is still there: your AI can read it (appScriptRuns, run ${run.run.slice(0, 8)}) and write a script that corrects it.`);
+    assert.deepEqual(await c.rows("production"), was);
+    // As that text says
+    const read = await c.tools.appScriptRuns.execute({ app: "booking", limit: 20, run: run.run.slice(0, 8) }, {} as any);
+    assert.deepEqual([read.error, read.next], [undefined, undefined]);
+    assert.match(read.rows, /untrusted/i);
+    const rows = read.rows.split("\n").filter((l: string) => l.startsWith("{")).map((l: string) => JSON.parse(l));
+    assert.deepEqual(rows.map((r: any) => [r.table, r.key.id, r.before?.name, r.after?.name, r.now?.name ?? r.now]), [["signups", 1, "production", undefined, null], ["signups", 2, "production", "x", "newer"], ["signups", 3, undefined, null, "as after"]]);
+    for (const [input, error] of [[{ run: "nope-nope" }, /No script run/], [{ app: "none", run: run.run }, /none/]] as [any, RegExp][]) {
+      assert.match((await c.tools.appScriptRuns.execute({ app: "booking", limit: 20, ...input }, {} as any)).error, error);
+    }
+    // The card waits: the newer script undone, this one can be
+    const newer = (c.apps.scriptRuns("booking") as any).runs.find((r: any) => r.script === "scripts/later.sql" && r.env === "production");
+    assert.match(String((await c.approve((await c.tools.restoreAppDb.execute({ app: "booking", run: newer.id }, {} as any)).cardId)).card?.result), /as before the script\.$/);
     const done = await c.approve(ask.cardId);
-    assert.match(String(done.card?.result), /: 1 row put back\. 1 row stays as now, or went back only partly, because of what was saved since \(signups: 1 \(row 2\)\)\.$/, JSON.stringify(done));
-    assert.deepEqual((await c.rows("production")).map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "newer"]]);
-    assert.match(undoneText("s", "2026-12-12T10:00:00Z", { kind: "rows", back: 0, left: 0, tables: [], removed: [{ name: "a'b\n", rows: 1 }], columns: [], stayed: [] }), /^Undid s \(2026-12-12 10:00 UTC\): 0 rows put back\. Removed, as the script had added it: a\?b\? \(1 row\)\.$/);
+    assert.match(String(done.card?.result), /^Undid scripts\/rename\.sql \(.* UTC\): as before the script\.$/, JSON.stringify(done));
+    assert.deepEqual((await c.rows("production")).map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "production"]]);
   } finally {
     c.cleanup();
   }
 });
 
-await test("undo: in part, and refused: the founder reads what stayed, or why nothing changed, and can approve again", async () => {
+await test("the data from before a run: in pages of the usual size, secrets masked; not of a full copy", async () => {
   const c = await setup();
   try {
-    let run = await c.both("move.sql", "CREATE TABLE old_names AS SELECT id, name FROM signups; INSERT INTO signups (email) VALUES ('bot@x.com'); UPDATE signups SET name = NULL");
-    await c.both("later.sql", "UPDATE signups SET name = 'newer' WHERE id = 2");
-    const done = await c.approve((await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any)).cardId);
-    console.log("     " + done.card?.result);
-    assert.match(String(done.card?.result), /: 1 row put back\. 1 row stays as now, or went back only partly, because of what was saved since \(signups: 1 \(row 2\)\)\. What the script added stays too, as it may hold the only copy of an old value: 1 row, old_names\.$/);
-    run = await c.both("clean.sql", "DELETE FROM signups WHERE id = 1");
-    await c.visit("a@x.com");
-    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any);
-    console.log("     " + c.card(ask.cardId).body);
-    const no = await c.approve(ask.cardId);
-    console.log("     " + no.error);
-    assert.equal(no.error, "Nothing was changed. Undoing scripts/clean.sql would lose or mix up data now: signups: 1 row (1) can't come back, their key or another unique value is taken. Put that right and approve again, or correct the data with a new script.");
-    await c.both("room.sql", "DELETE FROM signups WHERE email = 'a@x.com'");
-    const ok = await c.approve(ask.cardId);
-    assert.match(String(ok.card?.result), /1 row put back\.$/, JSON.stringify(ok));
+    await c.both("grow.sql", "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) INSERT INTO signups (email, name) SELECT 'g' || i || '@x.com', replace(hex(zeroblob(1500)), '00', 'xx') FROM n");
+    const run = await c.both("clear.sql", "DELETE FROM signups");
+    const ids: number[] = [];
+    let from: number | undefined, pages = 0;
+    do {
+      const page = await c.tools.appScriptRuns.execute({ app: "booking", limit: 20, run: run.run, from }, {} as any);
+      assert.ok(page.rows?.length < 70_000, String(page.error || page.rows?.length));
+      ids.push(...page.rows.split("\n").filter((l: string) => l.startsWith("{")).map((l: string) => JSON.parse(l).key.id));
+      from = page.next ? Number(/from (\d+)/.exec(page.next)![1]) : undefined;
+      pages++;
+    } while (from && pages < 20);
+    assert.deepEqual([pages > 1, ids], [true, Array.from({ length: 62 }, (_, i) => i + 1)]);
+    const full = await c.both("drop.sql", "ALTER TABLE signups DROP COLUMN name");
+    assert.match((await c.tools.appScriptRuns.execute({ app: "booking", limit: 20, run: full.run }, {} as any)).error, /a copy of the whole database/);
   } finally {
     c.cleanup();
   }
@@ -392,10 +408,9 @@ await test("undo refused: a column renamed since, or an order that belongs to an
     const newer = await c.both("rename.sql", "ALTER TABLE signups RENAME COLUMN name TO full_name");
     const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any);
     const no = await c.approve(ask.cardId);
-    console.log("     " + no.error);
-    assert.equal(no.error, "Nothing was changed. Undoing scripts/clean.sql would lose or mix up data now: signups has other columns since: name is gone, full_name is new. Put that right and approve again, or correct the data with a new script.");
+    assert.match(String(no.error), /^Nothing was changed\. Since scripts\/clean\.sql ran, the table signups was changed, so it can't be undone as a whole\. /);
     await c.approve((await c.tools.restoreAppDb.execute({ app: "booking", run: newer.run }, {} as any)).cardId);
-    assert.match(String((await c.approve(ask.cardId)).card?.result), /: 1 row put back\.$/);
+    assert.match(String((await c.approve(ask.cardId)).card?.result), /: as before the script\.$/);
     assert.deepEqual((await c.rows("production")).map((r: any) => [r.email, r.name]), [["a@x.com", "production"], ["b@x.com", "production"]]);
   } finally {
     c.cleanup();
@@ -406,8 +421,7 @@ await test("undo refused: a column renamed since, or an order that belongs to an
     const run = await c.both("gap.sql", "DELETE FROM signups WHERE id = 1; UPDATE signups SET id = 1 WHERE id = 2");
     await c.both("visitor.sql", "INSERT INTO ord VALUES (1, 1, 'order of b@x.com')");
     const no = await c.approve((await c.tools.restoreAppDb.execute({ app: "booking", run: run.run }, {} as any)).cardId);
-    console.log("     " + no.error);
-    assert.equal(no.error, "Nothing was changed. Undoing scripts/gap.sql would lose or mix up data now: ord: 1 row (1) refers to a row of signups that goes or gets its old key back. Put that right and approve again, or correct the data with a new script.");
+    assert.match(String(no.error), /Since scripts\/gap\.sql ran, 1 row of ord \(1\) was saved, and belongs to a row of signups that the script added or gave its key, so it can't/);
     assert.deepEqual(await c.rows("production", "SELECT what, email FROM ord JOIN signups ON signups.id = ord.who"), [{ what: "order of b@x.com", email: "b@x.com" }]);
   } finally {
     c.cleanup();
@@ -448,7 +462,7 @@ await test("an app on the runtime before this: full copies, undone as before, al
     c.write("apps/booking/note.txt", "a new version");
     assert.ok(!(await c.apps.deploy({ name: "booking", goLive: true }, "acme")).error);
     const one = await c.both("one.sql", "UPDATE signups SET name = 'one' WHERE id = 1");
-    assert.match(one.restorePoint, /what others save meanwhile stays/);
+    assert.match(one.restorePoint, /what others save elsewhere stays/);
     const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: one.run }, {} as any);
     // Rolled back since: refused, and the card stays for later
     assert.ok(!(await c.apps.rollback("booking", "acme")).error);
@@ -457,7 +471,7 @@ await test("an app on the runtime before this: full copies, undone as before, al
     assert.equal(c.card(ask.cardId).status, "pending");
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: one.run }, {} as any)).error, /older runtime/);
     await c.apps.promote("booking", "acme");
-    assert.match(String((await c.approve(ask.cardId)).card?.result), /: 1 row put back\.$/);
+    assert.match(String((await c.approve(ask.cardId)).card?.result), /: as before the script\.$/);
     assert.equal((await c.rows("production", "SELECT name FROM signups WHERE id = 1"))[0].name, "old");
   } finally {
     c.cleanup();
@@ -486,7 +500,7 @@ await test("restore points: the newest two are kept; preview runs, failed runs a
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: preview.id }, {} as any)).error, /Only production runs/);
     // Restore points don't hold the restore points themselves
     const copies = await c.rows("production", "SELECT name FROM sqlite_master WHERE substr(name, 1, 19) = '_openpolsia_backup_'");
-    assert.equal(copies.length, 2 * BACKUP_LIMITS.keep, "the rows before and after, per point: " + JSON.stringify(copies));
+    assert.equal(copies.length, BACKUP_LIMITS.keep, "one log per point: " + JSON.stringify(copies));
   } finally {
     c.cleanup();
   }
