@@ -31,7 +31,8 @@
 //   earlier (APP_MAIL_WARN).
 // - The company's pause (APP_MAIL_PAUSE): its own bounces and complaints,
 //   from the webhook (tags op_company, op_app, op_env), pause its live app
-//   email, newsletters and sendMail to sign-ups; the founder gets a card and an email, the owner an alert. Only
+//   email, newsletters and sendMail to sign-ups (and contactedVia: outreach.ts);
+//   the founder gets a card and an email, the owner an alert. Only
 //   the owner turns it back on.
 // - The company's suppression list: hard bounces, complaints, addresses
 //   Resend suppressed, and unsubscribes (List-Unsubscribe one-click on

@@ -1,9 +1,10 @@
 // Who a company's email may go to (sendCompanyEmail in mail.ts: sendMail and
 // approved reply cards). There is no cold email: our mail provider forbids
 // it, and one shared account sends everyone's mail. A first email or a
-// follow-up to someone who never wrote to the company or signed up is
-// refused (COLD_MAIL_REFUSAL); the founder sends it from their own mailbox,
-// through their own Google or Microsoft connection in their AI.
+// follow-up to someone who never wrote to the company, signed up or
+// contacted the founder elsewhere is refused (COLD_MAIL_REFUSAL); the
+// founder sends it from their own mailbox, through their own Google or
+// Microsoft connection in their AI.
 //
 // recipientGate decides. Nothing the agent says or its apps write makes an
 // address known:
@@ -40,8 +41,14 @@
 //   account sent; bounces expire after a year). Mail to a sign-up carries a
 //   link to stop (optOutLine, List-Unsubscribe) and stops with the breaker
 //   and with the company's own pause.
-// - Someone who never wrote (a sign-up, a subscriber, a guest) gets at most
-//   perPerson emails in 7 days, and none once they unsubscribed.
+// - Contacted elsewhere (sendMail contactedVia: WhatsApp, a call, in person,
+//   an app; the AI says how, kept in the company's activity): not proven
+//   either, with the rules of a sign-up (the link to stop, the breaker, the
+//   pause, the lists) and its own smaller ELSEWHERE_LIMITS. Only sendMail
+//   takes it; once they write to the company they are known.
+// - Someone who never wrote (a sign-up, a subscriber, a guest, contacted
+//   elsewhere) gets at most perPerson emails in 7 days, and none once they
+//   unsubscribed.
 // - Anyone else: refused.
 //
 // What earlier outreach email (until December 2026) leaves: its answers are
@@ -62,9 +69,8 @@ import { breakerTripped, countMailStat, pruneMailStat } from "./app-mail";
 /** Why a first email or a follow-up to a stranger doesn't go out */
 export const COLD_MAIL_REFUSAL =
   "Not sent: email to someone who never wrote to the company, signed up or bought goes from your own mailbox, through your own Google or Microsoft connection in your AI.";
-/** ... and what to do when they did, but only an app of the company knows */
-const coldRefusal = (address: string | undefined) =>
-  `${COLD_MAIL_REFUSAL} If they did (in an app, say), ask them for one email to ${address || "the company's address"}, or answer from the app.`;
+/** ... and what to do when they contacted the founder elsewhere */
+const COLD_REFUSAL = `${COLD_MAIL_REFUSAL} If this person contacted the founder elsewhere (WhatsApp, a call, an app), use sendMail with contactedVia to say how; if you don't know, ask the founder.`;
 
 /** Mail to people who seem to have written or signed up, without proof */
 export const UNPROVEN_LIMITS = {
@@ -78,6 +84,14 @@ export const UNPROVEN_LIMITS = {
   perPerson: 3
 } as const;
 
+/** Mail to people who contacted the company or founder elsewhere (contactedVia) */
+export const ELSEWHERE_LIMITS = {
+  /** Per company and UTC day, paying or not */
+  daily: 5,
+  /** Per founder (all their companies) and UTC day */
+  userDaily: 10
+} as const;
+
 export const OUTREACH_LIMITS = {
   /** Earlier outreach emails are remembered this long (their answers are tagged) */
   keepDays: 400,
@@ -85,7 +99,8 @@ export const OUTREACH_LIMITS = {
   platformBounceDays: 365
 } as const;
 
-/** The opt-out link of mail to a sign-up, and of earlier outreach email
+/** The opt-out link of mail to a sign-up or someone who made contact
+ *  elsewhere, and of earlier outreach email
  *  (worker.ts): GET a page with a button, POST (the button, or the
  *  List-Unsubscribe one-click) suppresses. */
 export const OUTREACH_OPTOUT_PATH = "/outreach/no";
@@ -449,13 +464,14 @@ export async function blockForFounder(env: { DB: D1Database; OUTREACH_HASH_KEY?:
 
 /** The decision for one email (sendCompanyEmail, before it takes a place of
  *  the daily budget): why not, or ok. release: gives back the places it took
- *  when it isn't sent; optOut: it carries the link to stop (a sign-up). */
+ *  when it isn't sent; optOut: it carries the link to stop (a sign-up,
+ *  contacted elsewhere). */
 export type RecipientGate = { ok: true; release?: () => void; optOut?: true } | { error: string };
 
 /** callGuest: the follow-up card of a call (cards.ts, origin "meeting");
- *  replyTo: the stored email a reply card answers (its id); address: where
- *  people write to the company. */
-export async function recipientGate(s: OutreachSender, to: string, how: { callGuest?: boolean; replyTo?: string; address?: string } = {}): Promise<RecipientGate> {
+ *  replyTo: the stored email a reply card answers (its id); contactedVia:
+ *  how they contacted the company or founder elsewhere (sendMail). */
+export async function recipientGate(s: OutreachSender, to: string, how: { callGuest?: boolean; replyTo?: string; contactedVia?: string } = {}): Promise<RecipientGate> {
   const sql = s.sql;
   ensureOutreach(sql);
   const key = addressKey(to);
@@ -498,10 +514,10 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
     return release ? { ok: true, release } : enough;
   }
   const left = known ? "" : unsubscribedAt(sql, key);
-  const unproven = known ? null : unprovenBecause(sql, key, how.replyTo, left) || (how.callGuest ? "guest" : null);
+  const unproven = known ? null : unprovenBecause(sql, key, how.replyTo, left) || (how.callGuest ? "guest" : !left && how.contactedVia?.trim() ? "elsewhere" : null);
   if (!known && !unproven) {
     if (left) return { error: `Not sent: ${to} unsubscribed from this company's email. Once they write to the company, it can answer.` };
-    return { error: coldRefusal(how.address) };
+    return { error: COLD_REFUSAL };
   }
 
   // Known only from a payment, or not proven: the platform's list counts
@@ -524,31 +540,34 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
     const listed = await platformListed();
     return listed === null ? unread : listed ? refusal : { ok: true };
   }
-  if (unproven === "signup") {
+  const optOut = unproven === "signup" || unproven === "elsewhere";
+  if (optOut) {
     if (isPaused) return paused;
     if (maybe(sql, "SELECT 1 AS ok FROM app_mail_suppression WHERE address = ?", key).length) {
       return { error: `Not sent: ${to} is on this company's suppression list (an earlier email bounced, was marked as spam, or they unsubscribed).` };
     }
-    if (await breakerTripped(db)) return { error: "Not sent: email to sign-ups is paused on OpenPolsia for all companies for now (too much email bounced or was marked as spam). Mail to people who wrote to the company still goes." };
+    if (await breakerTripped(db)) return { error: `Not sent: email to ${unproven === "signup" ? "sign-ups" : "people who made contact elsewhere"} is paused on OpenPolsia for all companies for now (too much email bounced or was marked as spam). Mail to people who wrote to the company still goes.` };
   }
-  const U = UNPROVEN_LIMITS;
-  const person = unproven === "signup" || unproven === "guest" ? reservePerson(sql, key) : () => {};
+  const [kind, U, what] =
+    unproven === "elsewhere"
+      ? (["elsewhere", ELSEWHERE_LIMITS, "people who made contact elsewhere"] as const)
+      : (["unproven", UNPROVEN_LIMITS, "people who signed up, or whose own mail couldn't be verified"] as const);
+  const person = optOut || unproven === "guest" ? reservePerson(sql, key) : () => {};
   if (!person) return enough;
-  const what = "people who signed up, or whose own mail couldn't be verified";
-  if (!reserveDailyCount(sql, "unproven", U.daily)) {
+  if (!reserveDailyCount(sql, kind, U.daily)) {
     person();
     return { error: `Not sent: this company already sent ${U.daily} emails today to ${what}, the daily limit for them. Try again tomorrow.` };
   }
   const day = new Date().toISOString().slice(0, 10);
-  const userKey = `mail_unproven:${who.userId}`;
+  const userKey = `mail_${kind}:${who.userId}`;
   const release = () => {
     person();
-    releaseDailyCount(sql, "unproven");
+    releaseDailyCount(sql, kind);
     releaseDailyAmount(db, userKey, 1, day).catch(() => null);
   };
   if (!(await reserveDailyLimit(db, userKey, U.userDaily))) {
     person();
-    releaseDailyCount(sql, "unproven");
+    releaseDailyCount(sql, kind);
     return { error: `Not sent: ${U.userDaily} emails went out today from all of this founder's companies to ${what}, the daily limit for them. Try again tomorrow.` };
   }
   const listed = await platformListed();
@@ -558,7 +577,7 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
   }
   // (The places stay used: the list can't be probed for free)
   if (listed) return refusal;
-  return { ok: true, release, ...(unproven === "signup" ? { optOut: true as const } : {}) };
+  return { ok: true, release, ...(optOut ? { optOut: true as const } : {}) };
 }
 
 /** The opt-out link's signature (HMAC, BETTER_AUTH_SECRET). */
@@ -575,12 +594,12 @@ export async function optOutUrl(secret: string, companyId: string, address: stri
   return `${origin}${OUTREACH_OPTOUT_PATH}?${q}`;
 }
 
-/** The line the platform adds to mail to a sign-up. */
+/** The line the platform adds to that mail. */
 export function optOutLine(url: string): string {
   return `\n\n--\nNo more email from us: ${url}`;
 }
 
-/** What mail to a sign-up goes out with: its text with the opt-out line,
+/** What that mail goes out with: its text with the opt-out line,
  *  and List-Unsubscribe (one-click). */
 export async function optOutExtras(s: OutreachSender, to: string, body: string): Promise<{ body: string; headers: Record<string, string> }> {
   const url = await optOutUrl(String(s.env?.BETTER_AUTH_SECRET), String(s.companyId), to);

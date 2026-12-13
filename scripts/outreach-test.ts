@@ -8,7 +8,8 @@
 // sign-ups and the guest of a call too, at most 20 a day a company and 30 a
 // founder, paying or not; the suppression lists (the company's, the
 // founder's, the platform's: hashed, a generic refusal that still uses a
-// place); places given back on a failed send; what earlier outreach email
+// place); someone who contacted the founder elsewhere (contactedVia): 5 a day
+// a company, 10 a founder; places given back on a failed send; what earlier outreach email
 // left: a "no", the opt-out link, late bounces and complaints still block;
 // replies to both places (setReplyCopy).
 // Resend is a fake fetch; Node's SQLite stands in for D1 and the companies'
@@ -21,6 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { DAILY_EMAIL_LIMIT, MAIL_QUOTA_TABLE_SQL, replyCopyOn, sendCompanyEmail, setReplyCopy, verifiedMailDomains, type MailSender } from "../src/capabilities/email/mail";
 import {
   COLD_MAIL_REFUSAL,
+  ELSEWHERE_LIMITS,
   UNPROVEN_LIMITS,
   addressHash,
   backfillLegacyContacts,
@@ -209,7 +211,7 @@ function ownDomain(t: ReturnType<typeof setup>, receiving = 0) {
 await test("no cold email: a stranger is refused, once and again, also with the old outreach and followUpOf arguments, from an own domain, for a paying company, or after earlier outreach; nothing is sent or counted", async () => {
   const t = setup();
   cold(await t.send("prospect@business.example"));
-  assert.match(r(await t.send("prospect@business.example")).error, /If they did \(in an app, say\), ask them for one email to acme@openpolsia\.app, or answer from the app\.$/);
+  assert.match(r(await t.send("prospect@business.example")).error, /If this person contacted the founder elsewhere \(WhatsApp, a call, an app\), use sendMail with contactedVia to say how; if you don't know, ask the founder\.$/);
   cold(await t.send("prospect@business.example", { outreach: true }));
   // Someone who got an outreach email before: no follow-up either
   earlierOutreach(t.c.sql, "before@business.example");
@@ -228,7 +230,7 @@ await test("no cold email: a stranger is refused, once and again, also with the 
   const { mailTools } = await import("../src/mcp/tools/mail");
   const tools = mailTools({ ...t.c.sender, companyId: "c1", sql: t.c.sql } as any) as any;
   cold(await tools.sendMail.execute({ to: "prospect@business.example", subject: "Hi", body: "Hi" }, {} as any));
-  assert.deepEqual(Object.keys(tools.sendMail.inputSchema.shape).sort(), ["body", "from", "subject", "to"]);
+  assert.deepEqual(Object.keys(tools.sendMail.inputSchema.shape).sort(), ["body", "contactedVia", "from", "subject", "to"]);
   assert.match(tools.sendMail.description, /No cold email/);
 });
 
@@ -427,6 +429,112 @@ await test("sign-ups OpenPolsia stored (the static site's form, an unconfirmed n
   inbox(t.c.co, "asks@x.example");
   assert.equal(r(await t.send("asks@x.example")).sent, true);
   assert.equal(places(t), 3, "a refusal takes no place");
+});
+
+/** c1 (or co) to someone who contacted the founder elsewhere */
+const VIA = "WhatsApp, 12 Dec, asked about prices";
+const sendVia = (t: ReturnType<typeof setup>, to: string, contactedVia: string | undefined = VIA, co = t.c, body = "As promised.") =>
+  sendCompanyEmail(co.sender, { to, subject: "Prices", body }, { contactedVia });
+const kindPlaces = (t: ReturnType<typeof setup>, kind: string, co = t.c) => Number((co.co.prepare(`SELECT n FROM mail_quota WHERE kind = ?`).get(kind) as any)?.n || 0);
+const founderVia = (t: ReturnType<typeof setup>) => Number((t.main.prepare(`SELECT n FROM daily_cap WHERE kind = 'mail_elsewhere:u1'`).get() as any)?.n || 0);
+const settle = () => new Promise((res) => setTimeout(res, 5));
+
+await test("contacted elsewhere: refused without contactedVia (or an empty one); with it sent, with the link to stop; the next one needs it again; a reply card can't use it; a known contact isn't counted; once they write they are known", async () => {
+  const t = setup();
+  for (const blank of [undefined, "", "  \n"]) cold(await sendCompanyEmail(t.c.sender, { to: "lead@x.example", subject: "Prices", body: "Hi" }, { contactedVia: blank }), JSON.stringify(blank));
+  assert.equal(resend.calls.length, 0);
+  assert.equal(t.c.co.prepare(`SELECT COALESCE(SUM(n), 0) AS n FROM mail_quota`).get()!.n, 0, "nothing counted");
+  const { mailTools } = await import("../src/mcp/tools/mail");
+  const tools = mailTools({ ...t.c.sender, companyId: "c1", sql: t.c.sql } as any) as any;
+  const out = await tools.sendMail.execute({ to: "Lead@x.example", subject: "Prices", body: "As promised.", contactedVia: VIA }, {} as any);
+  assert.equal(out.sent, true, JSON.stringify(out));
+  assert.equal(out.note, "OpenPolsia added a link to stop email from the company.");
+  const url = await optOutUrl(SECRET, "c1", "lead@x.example");
+  assert.equal(resend.calls[0].text, `As promised.\n\n--\nNo more email from us: ${url}`);
+  assert.deepEqual(resend.calls[0].headers, { "List-Unsubscribe": `<${url}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
+  assert.deepEqual([kindPlaces(t, "elsewhere"), kindPlaces(t, "mail"), founderVia(t), places(t)], [1, 1, 1, 0]);
+  cold(await t.send("lead@x.example"), "one email makes nobody known");
+  t.c.co.exec(CARD_TABLE_SQL);
+  t.c.co.prepare(`INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('v', 'email_reply', 'Email', '', ?, 'pending', 'operator', '2026-12-01')`).run(JSON.stringify({ to: "lead@x.example", subject: "Hi", body: "Hi", contactedVia: VIA }));
+  cold(await decideCard(t.c.sender, "v", "approve"), "a card");
+  // Known already: no place, no link
+  t.wrote("customer@shop.example");
+  assert.equal(r(await sendVia(t, "customer@shop.example")).sent, true);
+  assert.equal(resend.calls.at(-1).text, "As promised.");
+  assert.equal(kindPlaces(t, "elsewhere"), 1);
+  // They answer: known, without the argument and without these limits
+  t.wrote("lead@x.example");
+  for (let i = 0; i < UNPROVEN_LIMITS.perPerson + ELSEWHERE_LIMITS.daily; i++) assert.equal(r(await t.send("lead@x.example", { body: `answer ${i}` })).sent, true);
+  assert.equal(resend.calls.at(-1).headers, undefined);
+  assert.equal(kindPlaces(t, "elsewhere"), 1);
+});
+
+await test("contacted elsewhere, the limits: 5 a day per company, 10 per founder over all their companies, also when paying, 3 to one person in 7 days; a failed send gives every place back", async () => {
+  const t = setup();
+  t.main.exec(`CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY, user_id TEXT, kind TEXT, amount_micros INTEGER, stripe_id TEXT, ref TEXT, created_at TEXT)`);
+  t.main.prepare(`INSERT INTO wallet_ledger VALUES (1, 'u1', 'topup', 10000000, 'pi_w1', 'topup:1', '2026-12-01')`).run();
+  t.main.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c4', 'u1', 'Acme Three', 'acme-three', '2026-01-01')`).run();
+  const c4 = { ...t.companies.c2, sender: { ...t.companies.c2.sender, companyId: "c4", companySlug: "acme-three" } };
+  // Resend refuses: the company's, the founder's, the person's and the day's place come back
+  resend.status = 422;
+  for (let i = 0; i < 6; i++) assert.match(String(r(await sendVia(t, "v0@x.example")).error), /Failed to send/);
+  resend.status = 200;
+  await settle();
+  assert.deepEqual([kindPlaces(t, "elsewhere"), kindPlaces(t, "to:v0@x.example"), kindPlaces(t, "mail"), founderVia(t)], [0, 0, 0, 0]);
+  assert.deepEqual([ELSEWHERE_LIMITS.daily, ELSEWHERE_LIMITS.userDaily], [5, 10]);
+  for (let i = 0; i < 5; i++) assert.equal(r(await sendVia(t, `v${i}@x.example`)).sent, true, `email ${i + 1}`);
+  assert.equal(r(await sendVia(t, "v5@x.example")).error, "Not sent: this company already sent 5 emails today to people who made contact elsewhere, the daily limit for them. Try again tomorrow.");
+  assert.equal(kindPlaces(t, "to:v5@x.example"), 0, "the person's place came back");
+  inbox(t.c.co, "wrote@x.example");
+  assert.equal(r(await t.send("wrote@x.example")).sent, true, "another limit than people who seem to have written");
+  for (let i = 0; i < 5; i++) assert.equal(r(await sendVia(t, `w${i}@x.example`, VIA, t.companies.c3)).sent, true);
+  assert.match(r(await sendVia(t, "w5@x.example", VIA, c4)).error, /10 emails went out today from all of this founder's companies to people who made contact elsewhere/);
+  assert.deepEqual([kindPlaces(t, "elsewhere", c4), kindPlaces(t, "to:w5@x.example", c4), founderVia(t)], [0, 0, 10], "the company's and the person's place came back");
+  assert.equal(r(await sendVia(t, "w5@x.example", VIA, t.companies.c2)).sent, true, "another founder");
+  // One person, by key
+  const p = setup();
+  for (let i = 0; i < 3; i++) assert.equal(r(await sendVia(p, `one+${i}@x.example`, VIA, p.c, `nr ${i}`)).sent, true);
+  assert.match(r(await sendVia(p, "one@x.example", VIA, p.c, "nr 3")).error, /never wrote to the company and got 3 emails from it in 7 days/);
+  assert.equal(kindPlaces(p, "elsewhere"), 3, "a refusal takes no place");
+  // The company's daily email limit: these places come back too
+  const d = setup();
+  d.c.co.prepare(`INSERT INTO mail_quota (day, kind, n) VALUES (?, 'mail', ?)`).run(new Date().toISOString().slice(0, 10), DAILY_EMAIL_LIMIT);
+  assert.match(r(await sendVia(d, "v@x.example")).error, /already sent 20 emails today \(the daily limit\)/);
+  await settle();
+  assert.deepEqual([kindPlaces(d, "elsewhere"), kindPlaces(d, "to:v@x.example"), founderVia(d)], [0, 0, 0]);
+});
+
+await test("contacted elsewhere changes nothing for who said no, opted out, bounced, complained or unsubscribed, the platform's list, the company's pause or the breaker", async () => {
+  const t = setup();
+  for (const reason of ["no", "optout", "bounced", "complained"] as const) {
+    outreachSuppress(t.c.sql, `${reason}@x.example`, reason);
+    assert.match(r(await sendVia(t, `${reason}@x.example`)).error, /asked not to get email from this company/, reason);
+  }
+  await blockForFounder(t.workerEnv, "c3", "other@x.example", "no");
+  assert.match(r(await sendVia(t, "other@x.example")).error, /they said no/, "a no to the founder's other company");
+  t.c.co.exec(`CREATE TABLE list_subscriber (env TEXT, address TEXT, status TEXT, unsubscribed_at INTEGER); CREATE TABLE app_mail_suppression (address TEXT PRIMARY KEY, reason TEXT, app TEXT, at TEXT)`);
+  t.c.co.prepare(`INSERT INTO list_subscriber VALUES ('production', 'gone@x.example', 'unsubscribed', ?)`).run(Date.now() - 86400_000);
+  assert.match(r(await sendVia(t, "gone@x.example")).error, /unsubscribed from this company's email/);
+  t.c.co.prepare(`INSERT INTO app_mail_suppression VALUES ('app@x.example', 'unsubscribed', 'site', '2026-01-01')`).run();
+  assert.match(r(await sendVia(t, "app@x.example")).error, /on this company's suppression list/);
+  assert.equal(kindPlaces(t, "elsewhere"), 0);
+  // The link to stop in the email itself
+  assert.equal(r(await sendVia(t, "lead@x.example")).sent, true);
+  await handleOutreachOptOut(new Request(await optOutUrl(SECRET, "c1", "lead@x.example"), { method: "POST" }), t.workerEnv);
+  assert.match(r(await sendVia(t, "lead@x.example")).error, /they used the opt-out link/);
+  // The platform's list: the same refusal as ever, and it uses a place
+  t.main.prepare(`INSERT INTO mail_suppression (address_hash, reason, at) VALUES (?, 'complained', '2026-01-01')`).run(await addressHash(HASH_KEY, "listed@x.example"));
+  assert.equal(r(await sendVia(t, "listed@x.example")).error, "Not sent: OpenPolsia doesn't send email to listed@x.example for this company.");
+  await settle();
+  assert.deepEqual([kindPlaces(t, "elsewhere"), founderVia(t)], [2, 2]);
+  // The breaker and the pause
+  t.main.prepare(`INSERT INTO app_mail_breaker (id, tripped_at, reason) VALUES (1, 'now', 'test')`).run();
+  assert.match(r(await sendVia(t, "new@x.example")).error, /email to people who made contact elsewhere is paused/);
+  t.main.exec(`DELETE FROM app_mail_breaker`);
+  t.c.co.exec(`CREATE TABLE app_mail_state (key TEXT PRIMARY KEY, value TEXT); INSERT INTO app_mail_state VALUES ('paused', '1')`);
+  assert.match(r(await sendVia(t, "new@x.example")).error, /this company's email is paused/);
+  assert.equal(kindPlaces(t, "elsewhere"), 2);
+  assert.equal(resend.calls.length, 1);
 });
 
 await test("the guest of a call: only the follow-up card of that call reaches them, within the small limit", async () => {

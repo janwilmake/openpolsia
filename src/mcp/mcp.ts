@@ -329,6 +329,8 @@ export function argsSummary(args: unknown, tool = ""): string {
     if (Array.isArray(v)) return v.slice(0, 5).map((x) => walk(x, depth + 1));
     return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && hide(k)) ? "***" : walk(x, depth + 1)]));
   };
+  // Who it went to and how they made contact (outreach.ts) first: never cut off
+  if (bare(tool) === "sendmail" && args && typeof args === "object") args = { to: (args as any).to, contactedVia: (args as any).contactedVia, ...(args as object) };
   // Files of a chat: their names and sizes (also from a call that put their bytes in)
   if (tool === SAVE_FILE) args = loggedFiles(args);
   // A Stripe or app path's query string can hold customer details (search by email)

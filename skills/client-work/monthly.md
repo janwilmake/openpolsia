@@ -8,7 +8,7 @@ A document "Client" (`writeFile`): the client's name, email address, language, a
 
 ## 2. Once, in the chat
 
-Run the steps of the prompt below with the founder: show the report and `sendMail` it to the client only after their yes. `sendMail` only reaches a client who wrote to the company, paid it or is in its team. Not yet: ask the client for one email to the company's address, or the founder sends the report from their own mailbox.
+Run the steps of the prompt below with the founder: show the report and `sendMail` it to the client only after their yes. `sendMail` only reaches a client who wrote to the company, paid it, is in its team, or contacted the founder elsewhere (contactedVia: how, as the founder says). Else: ask the client for one email to the company's address, or the founder sends the report from their own mailbox.
 
 ## 3. Every month
 
