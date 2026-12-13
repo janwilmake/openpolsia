@@ -333,7 +333,11 @@ function overviewHTML(f: Finances, now = Date.now()): string {
   // Others' companies they pay for: on to that page (payer-routes.ts)
   for (const c of f.paidFor ?? []) rows.push(`<tr><td><a href="/pay/${encodeURIComponent(c.id)}">${escapeHtml(c.name)}</a> <small>you pay</small></td><td>${um(used.get(c.id) || 0)}</td>${anySales ? "<td></td>" : ""}<td></td><td></td></tr>`);
   const owned = new Set([...f.companies, ...(f.paidFor ?? [])].map((c) => c.id));
-  const other = [...used.entries()].filter(([id]) => id === null || !owned.has(id)).reduce((a, [, n]) => a + n, 0);
+  // The account's own searches, then what a former company used
+  const month = new Date(now).toISOString().slice(0, 7);
+  const searched = f.uses.filter((u) => u.kind === "search" && u.month === month).reduce((a, u) => a + u.usdMicros, 0);
+  if (searched > 0) rows.push(`<tr><td>${escapeHtml(USE_KINDS.search)}</td><td>${um(searched)}</td>${anySales ? "<td></td>" : ""}<td></td><td></td></tr>`);
+  const other = [...used.entries()].filter(([id]) => id === null || !owned.has(id)).reduce((a, [, n]) => a + n, 0) - searched;
   if (other > 0) rows.push(`<tr><td>Other</td><td>${um(other)}</td>${anySales ? "<td></td>" : ""}<td></td><td></td></tr>`);
   if (f.companies.length + (f.paidFor?.length ?? 0) > 1) {
     const mine = f.recurring.filter((r) => r.companyId !== null);

@@ -77,7 +77,7 @@ const joined = (s: string): string => plain(s).replace(/ /g, "");
 const madeOf = (local: string, parts: string[]): boolean =>
   !local ||
   parts.some((w, i) => {
-    for (let n = Math.min(w.length, local.length); n > 0; n--) if (local.startsWith(w.slice(0, n)) && madeOf(local.slice(n), parts.toSpliced(i, 1))) return true;
+    for (let n = Math.min(w.length, local.length); n > 0; n--) if (local.startsWith(w.slice(0, n)) && madeOf(local.slice(n), parts.filter((_, j) => j !== i))) return true;
     return false;
   });
 

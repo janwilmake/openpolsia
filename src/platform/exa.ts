@@ -10,6 +10,10 @@ import { readCapped } from "./net-guard";
 import { USAGE_MARKUP_BPS } from "./usage";
 import type { Env } from "./types";
 
+/** The day founders are emailed that we add Exa, on the privacy pages and the
+ *  security page ({{EXA_ADDED}}): set it to the day that email goes out */
+export const EXA_ADDED = "13 December 2026";
+
 const API = "https://api.exa.ai";
 /** Highlights and text are capped per result; this is for nonsense */
 const MAX_ANSWER_BYTES = 2_000_000;
@@ -37,10 +41,10 @@ const str = (v: unknown, max: number): string => (typeof v === "string" ? v.slic
 
 /** One call, its JSON object. Throws a short reason on anything else: slow,
  *  down, over its limits, or an answer that isn't what the docs say. */
-async function exa(env: Pick<Env, "EXA_API_KEY">, path: "/search", body: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
+async function exa(env: Pick<Env, "EXA_API_KEY">, what: ExaCall, body: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
   if (!env.EXA_API_KEY) throw new Error("exa: off");
   // The timeout covers the body too
-  const res = await fetch(API + path, {
+  const res = await fetch(`${API}/${what}`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": env.EXA_API_KEY },
     body: JSON.stringify(body),
@@ -58,6 +62,9 @@ async function exa(env: Pick<Env, "EXA_API_KEY">, path: "/search", body: Record<
     if ((e as Error)?.name === "TimeoutError") throw e;
   }
   if (!v || typeof v !== "object" || !Array.isArray((v as { results?: unknown }).results)) throw new Error("exa: not an answer");
+  // Dearer than the price we ask for it: for us to look at, the founder pays the same
+  const total = Number((v as { costDollars?: { total?: unknown } }).costDollars?.total);
+  if (total * 1e6 > COST[what] + 1) console.error("exa: cost above our price", what, total);
   return v as Record<string, unknown>;
 }
 
@@ -69,7 +76,7 @@ export async function exaSearch(
   const highlightChars = o.highlightChars ?? 300;
   const v = await exa(
     env,
-    "/search",
+    "search",
     {
       query: o.query,
       type: "auto",

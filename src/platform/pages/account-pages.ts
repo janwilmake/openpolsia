@@ -652,10 +652,10 @@ function aboutCard(intro: FounderIntro | null, canStop: boolean): string {
 
 /** /account: who the founder is, and their data. Export and Delete each
  *  email a link (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; canLookUp?: boolean }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; canOptOut?: boolean }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
-${aboutCard(i.intro ?? null, !!i.canLookUp)}
+${aboutCard(i.intro ?? null, !!i.canOptOut)}
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
   return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT] });

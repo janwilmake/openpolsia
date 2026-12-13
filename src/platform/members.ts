@@ -186,6 +186,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   move: "self",
   // The caller's own intro, whatever company they work on
   founderIntro: "self",
+  saveFounderIntro: "self",
+  findFounder: "self",
   // Reads
   whoami: "member",
   readFile: "member",

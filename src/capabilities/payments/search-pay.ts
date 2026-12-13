@@ -28,9 +28,13 @@ export const SEARCHES_PER_DAY = 200;
 /** A refusal in one plain sentence, before Exa is asked */
 export class SearchRefused extends Error {}
 
+/** The call failed and its price couldn't be given back: it did cost them.
+ *  We have it in the log, to put right by hand. */
+export class SearchKept extends Error {}
+
 /** Run one call at Exa that the founder pays. Throws SearchRefused when it
- *  isn't paid, and the call's own error when it fails (then it cost
- *  nothing). origin: for the billing page's link. */
+ *  isn't paid, the call's own error when it fails and cost nothing, and
+ *  SearchKept when it fails and did. origin: for the billing page's link. */
 export async function paidSearch<T>(env: Env, o: { userId: string; origin: string; background: (p: Promise<unknown>) => void }, what: ExaCall, call: () => Promise<T>): Promise<T> {
   const db = env.DB;
   const { userId } = o;
@@ -40,8 +44,9 @@ export async function paidSearch<T>(env: Env, o: { userId: string; origin: strin
   const ref = `search:${crypto.randomUUID()}`;
   const free = await takeAllowance(db, userId, micros, now);
   if (!free) await takeCredit(env, o, micros, ref, now);
-  const giveBack = () =>
-    free ? giveAllowance(db, userId, micros, now) : chargeWallet(db, { userId, companyId: null, kind: "search", micros: -micros, ref: `${ref}:back`, note: "web search: failed, given back", prepaid: false });
+  // In the month it was taken from, also when the next one began meanwhile
+  const giveBack = (): Promise<unknown> =>
+    free ? giveAllowance(db, userId, micros, now) : chargeWallet(db, { userId, companyId: null, kind: "search", micros: -micros, ref: `${ref}:back`, note: "web search: failed, given back", prepaid: false, now });
   try {
     if (!(await reserveDailyCap(db, "web_search"))) throw new SearchRefused("Web search is at its limit for today, for everyone. Try again tomorrow (UTC).");
     const out = await call();
@@ -49,7 +54,13 @@ export async function paidSearch<T>(env: Env, o: { userId: string; origin: strin
     if (!free) o.background(walletCheck(env, userId).catch(() => {}));
     return out;
   } catch (e) {
-    await giveBack();
+    try {
+      await giveBack().catch(() => giveBack());
+    } catch (back) {
+      // Who and how much, never the query
+      console.error("web search: not given back", userId, what, micros, free ? "allowance" : "wallet", ref, String((back as Error)?.message || back).slice(0, 80));
+      throw new SearchKept("failed, and its price was kept");
+    }
     throw e;
   }
 }

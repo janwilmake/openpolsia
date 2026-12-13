@@ -290,12 +290,12 @@ const MASKED_ARGS: Record<string, string[]> = {
   // Phone paperwork: the business's and its representative's details (phone-compliance.ts)
   phoneCompliance: ["fields"],
   // Who the founder is (mcp-founder-intro.ts): only theirs
-  founderIntro: ["intro", "links"]
+  saveFounderIntro: ["intro", "links"]
 };
 /** Tools of which only these arguments are logged: the others hold a
  *  document's text, also in a call with other names for them (oldText or
  *  old_string beside the path) */
-const LOGGED_ARGS: Record<string, string[]> = { editFile: ["title", "path", "id", "company"], founderIntro: ["skip"] };
+const LOGGED_ARGS: Record<string, string[]> = { editFile: ["title", "path", "id", "company"], saveFounderIntro: ["skip"], founderIntro: [], findFounder: [] };
 /** Tools whose path's query is masked: a Stripe path (stripeRequest: the
  *  old name), an app's (callApp) */
 const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest", "callApp"];
