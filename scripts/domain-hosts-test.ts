@@ -282,7 +282,7 @@ await test("a hostname of another company can't be taken (connect, also as prima
   }
   const other = await connect(env, "c1", "api.acme-co.com", { app: "site", env: "production" });
   assert.equal(other.ok, false);
-  assert.match((other as any).error, /already connected to the app voice\. Remove it there first, or move it to site without downtime \(the move tool/);
+  assert.match((other as any).error, /already connected to the app voice\. Remove it there first, or move it to site without downtime \(moveToCompany: kind domain/);
   assert.deepEqual(q(db, `SELECT company_id, app_name, is_primary FROM custom_domain`), [{ company_id: "c1", app_name: "voice", is_primary: 1 }]);
 });
 
@@ -443,7 +443,7 @@ await test("setupDomain env preview: exactly the subdomain typed shows the previ
   for (const app of ["shop", "site"]) {
     const live: any = await setupDomain(env, "c1", app, "shop.alias-co.com", defaults, { env: "preview" });
     assert.equal(live.ok, false);
-    assert.match(live.error, /shop\.alias-co\.com serves the live version of the app shop.*removeDomain shop\.alias-co\.com/);
+    assert.match(live.error, /shop\.alias-co\.com serves the live version of the app shop.*setupDomain remove shop\.alias-co\.com/);
   }
   // Another company's
   assert.equal((await connect(env, "c2", "their.side-co.com", { app: "site", env: "production" })).ok, true);

@@ -215,9 +215,8 @@ const bob = connect("u2");
 
 await test("setRepoPublic: in the tool list, an admin's, audited; its description asks to check for secrets and to tell the founder", async () => {
   const list = await rpc(ada, "tools/list", {});
-  const t = list.tools.find((x: any) => x.name === "setRepoPublic");
-  assert.ok(t, "listed");
-  assert.deepEqual(Object.keys(t.inputSchema.properties).sort(), ["company", "public", "repo"]);
+  const t = list.tools.find((x: any) => x.name === "manageRepo");
+  assert.ok(t.inputSchema.properties.action.enum.includes("visibility"), "listed");
   assert.equal(t.inputSchema.properties.public.type, "boolean");
   assert.match(t.description, /check it holds no secrets \(\.env, \.dev\.vars, keys\), and tell the founder which repo went public/);
   assert.equal(toolRole("setRepoPublic"), "admin");

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
+import { OLD_NAMES, UNLISTED } from "../src/mcp/tool-surface";
 import { mcpContext, mcpRunTool, mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { afterTransfer } from "../src/mcp/mcp-members";
 import { BUILD_TOOLS, forgetMcpCompany } from "../src/mcp/mcp-oauth";
@@ -606,7 +607,8 @@ await test("Claude for one company: an admin's click only; works in that company
   // Every tool but BUILD_TOOLS, and the arguments that reach further: refused before the company
   const listed = (await me("tools/list", {})).body.result.tools.map((x: any) => x.name);
   assert.deepEqual([...listed].sort(), [...BUILD_TOOLS].sort());
-  const all = (await mcp(token, "tools/list", {})).result.tools.map((x: any) => x.name) as string[];
+  // (what the other connection lists, and the tools behind those: an older name still calls one)
+  const all = [...new Set([...((await mcp(token, "tools/list", {})).result.tools.map((x: any) => x.name) as string[]), ...OLD_NAMES.keys(), ...UNLISTED])];
   const refused = all.filter((n) => !BUILD_TOOLS.includes(n));
   for (const n of ["promoteApp", "rollbackApp", "sendMail", "readMail", "listMail", "listSubscribers", "sendToList", "queryAppDb", "callApp", "runAppScript", "fileLink", "uploadSecretLink", "listSecrets", "moveSecret", "deleteApp", "deleteDocuments", "deleteFile", "stripeRead", "stripeWrite", "setupDomain", "members", "repoCloneLink", "updateCompany", "deleteCompany", "proposeCard", "overview"]) assert.ok(refused.includes(n), n);
   const further: [string, any][] = [

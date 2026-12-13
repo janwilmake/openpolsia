@@ -193,7 +193,7 @@ await test("preview first, by content hash: editing after the preview run blocks
     c.write("apps/booking/scripts/fix.sql", "UPDATE signups SET name = 'fixed'");
     const ok = await c.run("scripts/fix.sql", "production");
     assert.equal(ok.ok, true, JSON.stringify(ok));
-    assert.match(ok.restorePoint, /restoreAppDb/);
+    assert.match(ok.restorePoint, /changeAppData undoScript/);
     assert.deepEqual((await c.rows("production")).map((r: any) => r.name), ["fixed", "fixed"]);
     // A failed preview run doesn't count
     c.write("apps/booking/scripts/broken.sql", "UPDATE nope SET x = 1");

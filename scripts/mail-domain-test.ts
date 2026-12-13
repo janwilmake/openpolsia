@@ -1387,7 +1387,7 @@ await test("grace: sendMail from a paused domain says it is paused, until when a
   assert.match(r.error, /Email from gone\.dev is paused/);
   assert.match(r.error, /\/billing/);
   assert.match(r.error, /removed on 2026-12-23/);
-  assert.doesNotMatch(r.error, /setupMailDomain|isn't a verified/);
+  assert.doesNotMatch(r.error, /setupEmail domain|isn't a verified/);
   // Without from: the shared address
   assert.equal((resolveFrom("gone", rows, undefined) as any).address, "gone@openpolsia.app");
   // Another domain still says it isn't the company's

@@ -1596,7 +1596,7 @@ await test("the approvals view: one Post click posts a TikTok card once (Posting
     assert.ok(ok(), what);
   };
   const run = await viewInNode(approvalsHTML, only, {
-    tools: { decideCard: decideCardTool, pendingApprovals: () => only },
+    tools: { decideApproval: decideCardTool, listApprovals: () => only },
     act: async (page) => {
       assert.ok(page.click("Post"), JSON.stringify(page.buttons()));
       assert.equal(page.click("Post"), false, "no second Post while it runs");

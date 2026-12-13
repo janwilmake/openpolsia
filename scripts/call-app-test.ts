@@ -371,14 +371,14 @@ await test("the tool: calls per company a minute and a day (paid: ten times the 
   assert.deepEqual((db.prepare(`SELECT kind, n FROM daily_cap ORDER BY kind`).all() as any[]).map((r) => [r.kind.replace(/\d\d:\d\d$/, "HH:MM"), r.n]), [["call_app:c1", 1], ["call_app_min:c1:HH:MM", 1]]);
   fill(`call_app_min:c1:${minute()}`, CALL_APP_LIMITS.perMinute);
   const limited = await run("u1", { app: "portal", path: "/me" });
-  assert.match(limited.error, /Limit: 30 callApp calls a minute per company/);
+  assert.match(limited.error, /Limit: 30 useAppAsFounder calls a minute per company/);
   assert.equal(limited.status, undefined, "no request");
-  assert.match((await run("u1", { app: "portal", path: "/me" }, "trial")).error, /Limit: 30 callApp calls a minute per company/, "the trial: a free company's limit");
+  assert.match((await run("u1", { app: "portal", path: "/me" }, "trial")).error, /Limit: 30 useAppAsFounder calls a minute per company/, "the trial: a free company's limit");
   assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: ten times the minute");
   db.exec("DELETE FROM daily_cap");
   fill("call_app:c1", CALL_APP_LIMITS.perDay);
-  assert.match((await run("u1", { app: "portal", path: "/me" })).error, /Limit: 1000 callApp calls a day per company/);
-  assert.match((await run("u1", { app: "portal", path: "/me" }, "trial")).error, /Limit: 1000 callApp calls a day per company/, "the trial: a free company's limit");
+  assert.match((await run("u1", { app: "portal", path: "/me" })).error, /Limit: 1000 useAppAsFounder calls a day per company/);
+  assert.match((await run("u1", { app: "portal", path: "/me" }, "trial")).error, /Limit: 1000 useAppAsFounder calls a day per company/, "the trial: a free company's limit");
   assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: no day cap");
 });
 

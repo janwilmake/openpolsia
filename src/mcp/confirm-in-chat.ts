@@ -478,7 +478,7 @@ const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ er
 const BAD_CODE = "This code doesn't work: it ran out, was never given, or is another connection's. This call did nothing. Ask again with the tool that gave it, and ask the founder again.";
 /** Where the AI sees whether it was done. */
 const CHECK: Record<Act["k"], string> = {
-  approve: "listApprovals with decided: true (and stripeRead, or adsStatus for a campaign)",
+  approve: "listApprovals, decided: true (and stripeRead, or adsStatus for a campaign)",
   wallet: "wallet",
   monthly: "wallet",
   topup: "wallet",

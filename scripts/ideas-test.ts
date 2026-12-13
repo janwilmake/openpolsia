@@ -729,13 +729,13 @@ await test("\"stop\" as the answer, or the link in the email, stops them; openin
   mails = [];
   const r = (await tool("ann", "dailyIdeas")).json;
   assert.ok(r.stopped && !r.companies);
-  assert.doesNotMatch(JSON.stringify(r) + (await send("ann", [idea("a1")])).text, /setDailyIdeas/, "a scheduled run isn't told how to undo it");
+  assert.doesNotMatch(JSON.stringify(r) + (await send("ann", [idea("a1")])).text, /saveProfile|setDailyIdeas/, "a scheduled run isn't told how to undo it");
   assert.match((await send("ann", [idea("a1")])).json.error, /stopped these emails/);
   assert.match((await tool("ann", "sendIdeas", { skip: "x", days: 1 })).json.error, /stopped/);
   assert.equal(mails.length, 0);
   // Asking to see them is not a yes to emails, also not for a run that says it was asked
   const asked = (await tool("ann", "dailyIdeas", { founderAsks: true })).json;
-  assert.ok(asked.companies && asked.stopped && /setDailyIdeas/.test(asked.means));
+  assert.ok(asked.companies && asked.stopped && /saveProfile dailyIdeas/.test(asked.means));
   assert.match((await send("ann", [idea("a1")], T0, { founderAsks: true })).json.error, /stopped these emails/);
   for (const on of [undefined, "true", 1]) assert.ok((await tool("ann", "setDailyIdeas", { on })).isError);
   assert.ok(q(`SELECT stopped_at FROM ideas_state WHERE user_id = 'ann'`)[0].stopped_at);
@@ -1075,12 +1075,12 @@ await test("over MCP: the four tools without a company argument, also for a chat
     const res = await open(ORIGIN + "/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
     return ((await res.json()) as any).result;
   };
-  const tools = (await rpc("tools/list", {})).tools.filter((t: any) => IDEAS_TOOLS.some((i) => i.name === t.name));
+  const tools = (await rpc("tools/list", {})).tools.filter((t: any) => IDEAS_TOOLS.some((i) => i.name === t.name) || t.name === "saveProfile");
   assert.equal(tools.length, 4);
   for (const t of tools) assert.equal(t.inputSchema.properties.company, undefined);
   assert.equal(tools.find((t: any) => t.name === "dailyIdeas").annotations.readOnlyHint, true);
   assert.equal(tools.find((t: any) => t.name === "sendIdeas").annotations.destructiveHint, false);
-  assert.equal(tools.find((t: any) => t.name === "setDailyIdeas").annotations.destructiveHint, true);
+  assert.equal(tools.find((t: any) => t.name === "saveProfile").annotations.destructiveHint, true);
   const r = await rpc("tools/call", { name: "dailyIdeas", arguments: {} });
   assert.equal(r.isError, false, r.content[0].text);
   const s = await rpc("tools/call", { name: "sendIdeas", arguments: { subject: "SECRET-SUBJECT", ideas: [idea("m1", { pitch: "SECRET-PITCH" })], learned: "SECRET-LEARNED" } });

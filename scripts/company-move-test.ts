@@ -840,7 +840,7 @@ await test("refused beforehand, also as a dry run: the company's numbers or a ca
     await staticSite(w, "c1", "acme");
     const now = new Date().toISOString();
     w.db.prepare(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('example.org', 'c1', 'site', 'registrar', 'z', 'live', ?, ?)`).run(now, now);
-    for (const a of [{}, { as: "brand" }, { to: "acme", as: "brand" }]) assert.match((await w.move({ name: "site", dryRun: true, ...a })).body.error, /Every subdomain of example\.org goes to site in acme.*removeDomain "\*\.example\.org"/);
+    for (const a of [{}, { as: "brand" }, { to: "acme", as: "brand" }]) assert.match((await w.move({ name: "site", dryRun: true, ...a })).body.error, /Every subdomain of example\.org goes to site in acme.*setupDomain remove "\*\.example\.org"/);
     w.db.exec("DELETE FROM domain_catchall");
     w.db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN1', 'c1', '+14155550123', 'US', 'local', 'site', 1, ?, ?, ?)`).run(now, now, now);
     assert.match((await w.move({ name: "site" })).body.error, /site answers \+14155550123 in acme: move the phone/);

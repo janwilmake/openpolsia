@@ -162,7 +162,7 @@ export const MEMBERS_TOOL: McpToolDef = {
     `[role] member or admin: the owner makes someone admin or member.\n` +
     `[transfer] Someone in the team: the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The wallet and live payments are each owner's own: the answer (of an owner invite too) says what moves. Building it for a client? Live payments (setupPayments for) and domains (registrant: the client) set up in their name come along to them; in yours they block.\n` +
     `[cancelTransfer] Withdraws the open handover.\n` +
-    `[rules] Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments, billing and the wallet; deleting and handing over). ` +
+    `[rules] Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments and the wallet; deleting and handing over). ` +
     MEMBERS_SEATS_TEXT +
     `Only on the founder's word: invites email people and a handover gives the company away.`,
   inputSchema: {

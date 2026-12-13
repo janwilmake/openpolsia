@@ -308,7 +308,7 @@ await test("the question: only once something is live, once; again a week later,
   assert.equal(row(), undefined, "not counted as asked");
   live("c1");
   const w = await tool(ada.token, "whoami", {});
-  assert.match(w.data.founderIntro, /call founderIntro, it has one question/);
+  assert.match(w.data.founderIntro, /call whoami with founder: true, it has one question/);
   assert.equal(row(), undefined, "whoami alone doesn't count");
   assert.equal((await intro(ada)).data.ask, INTRO_QUESTION);
   assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined);
@@ -361,8 +361,9 @@ await test("two tools: reading, and saving (marked as replacing); nothing asks f
   });
   const t = Object.fromEntries(((await res.json()) as any).result.tools.map((x: any) => [x.name, x]));
   const hints = (n: string) => [t[n].annotations.readOnlyHint, t[n].annotations.destructiveHint, t[n].annotations.idempotentHint, t[n].annotations.openWorldHint];
-  assert.deepEqual(hints("founderIntro"), [true, false, true, false]);
-  assert.deepEqual(hints("saveFounderIntro"), [false, true, true, false]);
+  assert.deepEqual(hints("whoami"), [true, false, true, false]);
+  assert.deepEqual(hints("saveProfile"), [false, true, true, false]);
+  assert.ok(!t.founderIntro && !t.saveFounderIntro, "behind whoami and saveProfile (tool-surface.ts)");
   for (const d of FOUNDER_TOOLS) {
     assert.ok(d.description.length < 420, `${d.name}: ${d.description.length}`);
     assert.doesNotMatch(JSON.stringify(d), /memor|histor|previous|past chat|already know/i);
@@ -418,7 +419,7 @@ await test("one question at a time: the answer that offers the daily ideas doesn
   assert.equal(first.founderIntro, undefined);
   const next = (await tool(ada.token, "whoami", {})).data;
   assert.equal(next.dailyIdeas?.offer, undefined);
-  assert.match(next.founderIntro, /call founderIntro/);
+  assert.match(next.founderIntro, /call whoami with founder: true/);
 });
 
 await test("before the migration: nothing breaks, nobody is asked", async () => {

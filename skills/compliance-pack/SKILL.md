@@ -52,7 +52,7 @@ With `writeFile`, one document each, in this order. Skip what doesn't apply and 
 Tell the founder in a few lines: what is drafted, what you found that needs fixing (at most five, the worst first, each with your fix), and the [CONFIRM] questions left. Then ask which fix to do first.
 
 - The privacy page goes on the site as the launch skill says: no [CONFIRM] left, shown in the preview (`deployApp`), then `promoteApp` only after their yes.
-- Old data: say how much there is and from when. `deleteSignups` only after their yes, for exactly what they named.
+- Old data: say how much there is and from when. `changeAppData` deleteSignups only after their yes, for exactly what they named.
 - Don't send the drafts to anyone. A customer's questionnaire: answer from the drafts and https://openpolsia.com/security, and say what isn't there.
 
 ## When data leaked
