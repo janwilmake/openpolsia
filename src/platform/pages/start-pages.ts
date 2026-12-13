@@ -161,12 +161,13 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 @media (prefers-reduced-motion:reduce){.wait i{animation:none}}
 `;
 
-function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean; both?: boolean; /** No language menu: the page isn't at an address of its own */ still?: boolean } = {}): string {
+/** Also the pages of /oauth/authorize (connect-pages.ts; css and cls: theirs) */
+export function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean; both?: boolean; /** No language menu: the page isn't at an address of its own */ still?: boolean; css?: string; cls?: string } = {}): string {
   return `<!doctype html>
 <html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light dark"><title>${esc(title)} · ${esc(v.brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${LOGOS_CSS}${STYLE}${LANG_MENU_CSS}</style></head><body>
+<style>${LOGOS_CSS}${STYLE}${LANG_MENU_CSS}${o.css ?? ""}</style></head><body${o.cls ? ` class="${o.cls}"` : ""}>
 <header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a>${o.still ? "" : langMenu(v.lang, (l) => langHref(v.path, l))}</header>
 <main${o.wide ? ` class="wide${o.both ? " both" : ""}"` : ""}>
 ${body}
@@ -185,7 +186,7 @@ export function choosePageHTML(v: StartView): string {
 }
 
 export type AnswerError = "empty" | "long" | "many";
-const line = (hint: string, text: string, error: string) =>
+export const line = (hint: string, text: string, error: string) =>
   `<label for="line">${esc(hint)}</label><input class="line" id="line" name="onboarding_text" maxlength="${ONBOARDING_TEXT_MAX}" autocomplete="off" autofocus value="${esc(text)}"${error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
     error ? `<p class="err" id="err" role="alert">${esc(error)}</p>` : ""
   }`;

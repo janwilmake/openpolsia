@@ -83,7 +83,7 @@ import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage
 import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
 import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
-import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
+import { onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
 import { pricingUrl, type NoMoneyApp } from "./mcp-chatgpt";
 import { MUSE_MONEY_LINE, hiddenSkill, museAnswer, museText, noMoneyApp, noMoneyRefusal, noMoneyTools } from "./mcp-no-money";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
@@ -641,7 +641,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { noMoney, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant) }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { noMoney, origin: issuer, onboarding: started.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant) }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -706,7 +706,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const choose = await mustChoose(!!session);
       const next = state.company && allowed && !choose ? await stageOf(state.company.id, stubOf(state.company.id), caller(), files ? 300 : undefined) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { noMoney, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant) }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { noMoney, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant) }), brand) },
         PRIVATE_CACHE
       );
     }

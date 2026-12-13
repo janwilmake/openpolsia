@@ -29,7 +29,8 @@ export const ptBr: Strings = {
     empty: "Escreva uma linha primeiro.",
     long: "No máximo 500 caracteres.",
     many: "São muitas empresas novas em um dia. Continue amanhã ou pelo seu painel.",
-    back: "Voltar"
+    back: "Voltar",
+    skip: "Pular"
   },
   ai: {
     title: "Qual IA você usa?",

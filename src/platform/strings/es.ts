@@ -29,7 +29,8 @@ export const es: Strings = {
     empty: "Escribe primero una línea.",
     long: "Como máximo 500 caracteres.",
     many: "Son muchas empresas nuevas en un día. Sigue mañana o desde tu panel.",
-    back: "Volver"
+    back: "Volver",
+    skip: "Omitir"
   },
   ai: {
     title: "¿Qué IA usas?",
