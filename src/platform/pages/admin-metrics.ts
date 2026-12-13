@@ -1,40 +1,28 @@
 import { walletOverview } from "../../capabilities/payments/wallet";
-import { escapeHtml as esc, type Env } from "../types";
+import { adminEmails, escapeHtml as esc, type Env } from "../types";
 import { usd } from "../monitor";
-import { PLAN_UNIT_CENTS, planPriceCheck, subscriptionStats, type PlanPriceCheck } from "../../capabilities/payments/stripe";
-import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
+import { subscriptionStats } from "../../capabilities/payments/stripe";
 import { notEvalCompany, notEvalUser } from "../evals";
 import { mailDomainCount } from "../../capabilities/email/mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../../capabilities/payments/stripe-connect";
 import { feeRebateProblems, type FeeMonthProblem } from "../../capabilities/payments/stripe-fee-rebates";
-import { feeFlatFrom, feeFlatFromProblem, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from "../../capabilities/payments/fee";
+import { feeFlatFrom, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from "../../capabilities/payments/fee";
 import { mcpMetrics } from "../../mcp/mcp";
 import { trialMetrics } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
-import { START_STEPS, startFunnel, type StartFunnelReport, type StartStepName } from "../start-flow";
+import { START_STEPS, startFunnel, type FunnelStepName, type StartFunnelReport, type StartStepName } from "../start-flow";
 import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
 import { startBuilds, type StartBuild } from "../start-build";
-import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
 import { retentionReport, type RetentionReport } from "../retention";
 import { countryReport, type CountryCounts, type CountryReport } from "../founder-country";
 import { gapReport, type GapReport, type GapRow } from "../business-fit";
 import { skillUseReport, type SkillUseRow } from "../../mcp/mcp-skill-use";
 
-// Customers' numbers leave out eval companies and eval users (evals.ts);
-// admin runs (admin_*: the company AI's support runs, admin images) and
-// everything eval companies cost show as their own column. Total cost and
-// margin include them (it is money spent). The company AI's past runs (chat,
-// task, parallel_*) stay in the cost of their weeks.
-const CUSTOMER_USAGE = notEvalCompany("company_id");
-const CUSTOMER_USAGE_U = notEvalCompany("u.company_id");
-const ADMIN_OR_EVAL = `(kind LIKE 'admin%' OR NOT ${CUSTOMER_USAGE})`;
-
-// Revenue vs cost, for the owner only. Usage and revenue are recorded by
-// metrics.ts from the moment that code was deployed; older data isn't here.
-
+// The owner's page: the start funnel, money per month, active founders and
+// the daily routine; the rest folded under it.
 
 /** Warnings about Stripe Connect's webhook endpoints: a mode with connected
  *  accounts but no endpoint gets no payment events (revenue, refunds,
@@ -71,19 +59,6 @@ export function feeReturnWarningsHTML(rows: FeeReturnProblem[]): string {
     )
     .join("");
   return `<div class="warn"><p><strong>Fees returned for refunds that didn't go through</strong> (not taken back by themselves):</p><ul>${items}</ul></div>`;
-}
-
-/** The pricing switch's preconditions (TODO.md): the $20 price behind
- *  STRIPE_PRICE_COMPANY (exclusive of tax), and FEE_FLAT_FROM when set. */
-export function pricingWarningsHTML(o: { price: PlanPriceCheck | null; priceConfigured: boolean; flatProblem: string | null; tax: boolean }): string {
-  const lines: string[] = [];
-  if (o.priceConfigured && !o.price) lines.push("The Company plan's price (STRIPE_PRICE_COMPANY) couldn't be read from Stripe.");
-  if (o.price && o.price.monthlyUsdCents !== PLAN_UNIT_CENTS)
-    lines.push(`STRIPE_PRICE_COMPANY (${esc(o.price.id)}) is ${o.price.monthlyUsdCents === null ? "not a monthly USD price" : esc(usd(o.price.monthlyUsdCents / 100))} a month, not $20: checkouts charge that, and /pricing and the AI say it.`);
-  if (o.price && o.price.taxBehavior !== "exclusive")
-    lines.push(`STRIPE_PRICE_COMPANY's tax behavior is ${esc(o.price.taxBehavior || "unspecified")}, not exclusive${o.tax ? ": the plan's Checkout goes without VAT until it is" : " (needed before STRIPE_TAX goes on)"}.`);
-  if (o.flatProblem) lines.push(`${esc(o.flatProblem)}: the brackets still apply, and the pages say them.`);
-  return lines.length ? `<div class="warn"><p><strong>Pricing switch</strong>:</p><ul>${lines.map((l) => `<li>${l}</li>`).join("")}</ul></div>` : "";
 }
 
 /** Payments from the flat fee's start where Stripe took more than the
@@ -253,10 +228,105 @@ ${table("Week of", r.weeks)}
 ${table("AI", r.byAi)}`;
 }
 
+const FUNNEL_WORDS: Record<FunnelStepName, [name: string, title: string]> = {
+  start: ["Get started", "Browsers on /start"],
+  choice: ["Form filled in", "Browsers: new company, surprise me or grow mine"],
+  signedIn: ["Signed in", "People, from here on"],
+  ai: ["AI chosen", "Picked their AI"],
+  install: ["Install", "The install button or Copy clicked"],
+  connected: ["Allowed", "Allowed the AI on our sign-in page"],
+  firstCall: ["First message", "The AI's first tool call"],
+  routine: ["Routine", "The daily routine ran by itself for the first time: before that nothing tells us it was made"]
+};
+
+/** The funnel at the top: each step's number, its share of the step before
+ *  and a bar. */
+export function funnelSection(r: StartFunnelReport | null): string {
+  const head = `<h2>Get started to routine (last ${r ? r.days : 30} days)</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
+  const max = Math.max(1, ...r.funnel.map((f) => f.n));
+  const rows = r.funnel
+    .map((f, i) => {
+      const before = i ? r.funnel[i - 1].n : 0;
+      const [name, title] = FUNNEL_WORDS[f.step];
+      return `<tr title="${esc(title)}"><td>${name}</td><td class="wide"><span class="bar" style="width:${Math.round((100 * f.n) / max)}%"></span></td><td><strong>${f.n}</strong></td><td>${before ? `${Math.round((100 * f.n) / before)}%` : ""}</td></tr>`;
+    })
+    .join("");
+  return `${head}
+<p class="note">Landing page views: ${r.total.seen}. The first two steps are browsers, the rest people; without us and the evals from Signed in on. % is of the step before.</p>
+<div class="box"><table class="funnel"><tbody>${rows}</tbody></table></div>`;
+}
+
+/** What came in and what it cost, per month: wallets and the sales fee, and
+ *  the old plan's payments while they last. */
+export interface MoneyMonth {
+  month: string;
+  plan: number;
+  walletIn: number;
+  walletUsed: number;
+  /** "€1.20 · $3.00": each currency apart */
+  fee: string;
+  cost: number;
+  signups: number;
+}
+
+// The ledger's kinds that are money (the rest of the credit was given)
+const PAID_IN = "('topup', 'recharge', 'monthly', 'refund', 'dispute', 'dispute_won')";
+const GIVEN = "('card_bonus', 'adjustment', 'expiry')";
+
+export async function moneyByMonth(db: D1Database, now = Date.now(), months = 6): Promise<MoneyMonth[]> {
+  const d = new Date(now);
+  const from = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - months + 1, 1)).toISOString();
+  const all = async <T>(sql: string) => (await db.prepare(sql).bind(from).all<T>()).results ?? [];
+  const [plan, wallet, fees, cost, signups] = await Promise.all([
+    all<{ m: string; n: number }>(`SELECT substr(created_at, 1, 7) AS m, SUM(amount_usd) AS n FROM revenue_event WHERE created_at >= ? GROUP BY m`),
+    all<{ m: string; paid: number; used: number }>(
+      `SELECT substr(created_at, 1, 7) AS m, SUM(CASE WHEN kind IN ${PAID_IN} THEN amount_micros ELSE 0 END) / 1e6 AS paid,
+              -SUM(CASE WHEN kind IN ${PAID_IN} OR kind IN ${GIVEN} THEN 0 ELSE amount_micros END) / 1e6 AS used
+         FROM wallet_ledger WHERE created_at >= ? GROUP BY m`
+    ),
+    all<{ m: string; currency: string; n: number }>(
+      `SELECT substr(created_at, 1, 7) AS m, currency, SUM(COALESCE(fee, 0) - fee_refunded) AS n FROM stripe_charge WHERE created_at >= ? AND mode = 'live' GROUP BY m, currency HAVING n <> 0 ORDER BY currency`
+    ),
+    // Companies' apps as we count them, and the company AI until it was removed
+    all<{ m: string; n: number }>(
+      `SELECT m, SUM(n) AS n FROM (
+         SELECT month AS m, SUM(amount) AS n FROM company_usage WHERE month >= substr(?1, 1, 7) AND metric = 'cost_usd' AND app = '' GROUP BY month
+         UNION ALL SELECT substr(created_at, 1, 7), SUM(cost_usd) FROM usage_event WHERE created_at >= ?1 GROUP BY 1) GROUP BY m`
+    ),
+    all<{ m: string; n: number }>(`SELECT substr(createdAt, 1, 7) AS m, COUNT(*) AS n FROM "user" WHERE createdAt >= ? AND ${notEvalUser("id")} GROUP BY m`)
+  ]);
+  const of = (rows: { m: string; n: number }[], m: string) => Number(rows.find((r) => r.m === m)?.n) || 0;
+  return Array.from({ length: months }, (_, i) => {
+    const month = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - i, 1)).toISOString().slice(0, 7);
+    const w = wallet.find((r) => r.m === month);
+    return {
+      month,
+      plan: of(plan, month),
+      walletIn: Number(w?.paid) || 0,
+      walletUsed: Number(w?.used) || 0,
+      fee: fees.filter((f) => f.m === month).map((f) => moneyText(Number(f.n), f.currency)).join(" · "),
+      cost: of(cost, month),
+      signups: of(signups, month)
+    };
+  });
+}
+
+export function moneySection(rows: MoneyMonth[] | null, oldPlan: number | null): string {
+  const head = `<h2>Money per month</h2>`;
+  if (!rows) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
+  const trs = rows
+    .map((r) => `<tr><td>${esc(r.month)}</td><td>${r.signups}</td><td>${usd(r.walletIn)}</td><td>${usd(r.walletUsed)}</td><td>${esc(r.fee || "–")}</td><td>${usd(r.plan)}</td><td>${usd(r.cost)}</td></tr>`)
+    .join("");
+  return `${head}
+<p class="note">Paid in is credit we owe until it is used; of what is used we keep the 10%.${oldPlan ? ` Still on the old plan: ${oldPlan}.` : ""} Our own companies are in it.</p>
+<div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th title="Top-ups, less refunds and disputes">Paid into wallets</th><th title="Usage, phone, domains, ads">Used from wallets</th><th title="Live payments of founders' customers, less what went back">Sales fee</th><th>Old plan</th><th title="Apps, databases and files as we count them, evals included; the company AI until December 2026">Cost</th></tr></thead><tbody>${trs}</tbody></table></div>`;
+}
+
 /** The start flow, landing page to first tool call (start-flow.ts): in all
  *  and per day, then per AI. */
 export function startFunnelSection(r: StartFunnelReport | null): string {
-  const head = `<h2>Landing page to connected (last ${r ? r.days : 30} days)</h2>`;
+  const head = `<h2>Start flow per day and AI (last ${r ? r.days : 30} days)</h2>`;
   if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
   const ths = START_STEPS.map((s) => `<th title="${esc(START_WORDS[s][1])}">${START_WORDS[s][0]}</th>`).join("");
   const all = START_STEPS.map((s, i) => {
@@ -311,41 +381,12 @@ ${r.companiesUnread ? `<p class="note">${r.companiesUnread} companies not read: 
 <div class="box"><table><thead><tr><th>Week of</th><th>Source</th>${FUNNEL_HEAD}</tr></thead><tbody>${weeks || '<tr><td colspan="8">None yet</td></tr>'}</tbody></table></div>`;
 }
 
-const TRIAL_HEAD = `<th title="First MCP connection in the period">Connected</th><th title="An app put live (promoteApp)">Site live</th><th title="A tool answered with a paywall">Paywall</th><th title="Opened the trial link or got a Checkout link">Trial link</th><th title="Stripe Checkout done, trialing">Trial</th><th title="A paid subscription invoice">Paid</th><th title="The subscription ended before a paid invoice">Trial cancelled</th>`;
-
-/** One trial-funnel row: counts, each step's share of the step before in small. */
-export function trialCells(c: TrialFunnelRow): string {
-  const p = (n: number, r: number | null) => `${n}${r === null ? "" : ` <small>${Math.round(r * 100)}%</small>`}`;
-  return `<td>${c.connected}</td><td>${p(c.siteLive, c.rates.siteLive)}</td><td>${p(c.paywall, c.rates.paywall)}</td><td>${c.checkout}</td><td>${p(c.trialStarted, c.rates.trialStarted)}</td><td>${p(c.paid, c.rates.paid)}</td><td>${c.trialCancelled}</td>`;
-}
-
-/** The free -> trial -> paid funnel (trial-funnel.ts): per ?ref and per
- *  client, median times, paywalls and the trials' outcome. Counts only. */
-export function trialFunnelSection(r: TrialFunnelReport | null): string {
-  const head = `<h2>Free → trial → paid (${r ? r.days : 30} days)</h2>`;
-  if (!r) return head + '<p class="note">Not available (migration 0063 not applied, or the query failed).</p>';
-  const h = (x: number | null) => (x === null ? "–" : x < 48 ? `${x} h` : `${Math.round(x / 2.4) / 10} d`);
-  const m = r.medianHours;
-  const refs = r.byRef.map((s) => `<tr><td>${esc(s.ref)}</td>${trialCells(s)}</tr>`).join("");
-  const clients = r.byClient.map((s) => `<tr><td>${esc(s.client)}</td>${trialCells(s)}</tr>`).join("");
-  const walls = r.paywalls.map((w) => `<tr><td>${esc(w.feature)}</td><td>${w.founders}</td><td>${w.hits}</td><td>${w.trialAfter}</td></tr>`).join("");
-  const t = r.trials;
-  return `${head}
-<p class="note">Founders who first connected in the period; % is of the step before. Median time: connected → site live ${h(m.connectedToSiteLive)}, site live → paywall ${h(m.siteLiveToPaywall)}, paywall → trial ${h(m.paywallToTrial)}, connected → trial ${h(m.connectedToTrial)}, trial → paid ${h(m.trialToPaid)}. JSON: /admin/api/trial-funnel?days=30 · backfill: POST /admin/api/trial-funnel/backfill</p>
-<div class="box"><table><thead><tr><th>?ref</th>${TRIAL_HEAD}</tr></thead><tbody>${refs || '<tr><td colspan="8">None yet</td></tr>'}${refs ? `<tr><td><strong>All</strong></td>${trialCells(r.total)}</tr>` : ""}</tbody></table></div>
-<div class="box"><table><thead><tr><th>Client</th>${TRIAL_HEAD}</tr></thead><tbody>${clients || '<tr><td colspan="8">None yet</td></tr>'}</tbody></table></div>
-<div class="box"><table><thead><tr><th>Paywall (all founders)</th><th>Founders</th><th>Hits</th><th>Trial after</th></tr></thead><tbody>${walls || '<tr><td colspan="4">None yet</td></tr>'}</tbody></table></div>
-<p class="note">Trials started in the period: ${t.started} · paid ${t.paid} · cancelled ${t.cancelled} · still on trial ${t.open} · ended unpaid ${t.endedUnpaid}.</p>`;
-}
-
-/** Weekly active founders (retention.ts): WAF now, paid companies and
- *  trial -> paid, 12 weeks, cohorts, this week's founders (masked). */
-export function retentionSection(r: RetentionReport | null, trials: TrialFunnelReport["trials"] | null): string {
+/** Weekly active founders (retention.ts): WAF now, 12 weeks, cohorts, this week's founders (masked). */
+export function retentionSection(r: RetentionReport | null): string {
   const head = `<h2>Weekly active founders</h2>`;
   if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
   const pct = (n: number | null, of: number) => (n === null ? "–" : of ? `${n} <small>${Math.round((100 * n) / of)}%</small>` : "0");
   const delta = r.waf.last7 - r.waf.prior7;
-  const ended = trials ? trials.paid + trials.cancelled + trials.endedUnpaid : 0;
   const max = Math.max(1, ...r.weeks.map((w) => w.doing + w.readOnly));
   const bar = (w: { doing: number; readOnly: number }) =>
     `<span class="bar" style="width:${Math.round((60 * w.doing) / max)}px"></span><span class="bar ro" style="width:${Math.round((60 * w.readOnly) / max)}px"></span>`;
@@ -365,8 +406,6 @@ export function retentionSection(r: RetentionReport | null, trials: TrialFunnelR
   return `${head}
 <div class="kpis">
 <div class="kpi">WAF, 7 days<b>${r.waf.last7}</b><small>${delta >= 0 ? "+" : ""}${delta} vs ${r.waf.prior7} · ${r.waf.readOnly7} only read</small></div>
-${r.paid ? `<div class="kpi">Paid companies<b>${r.paid.companies}</b><small>${r.paid.onTrial} on trial</small></div>` : ""}
-${trials ? `<div class="kpi">Trial → paid, 30 d<b>${trials.paid}/${trials.started}</b><small>${ended ? `${Math.round((100 * trials.paid) / ended)}% of ended` : "none ended"} · ${trials.open} open</small></div>` : ""}
 </div>
 <p class="note">Doing: a call that changed something (deploy, write, send, card, domain, payments). Not the owner, evals or trials. JSON: /admin/api/retention · backfill: POST /admin/api/retention/backfill${r.rollup ? "" : " · migration 0067 not applied"}${r.dataSince ? ` · data since ${esc(r.dataSince)}` : ""}</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Doing</th><th>Only read</th><th>Doing calls</th><th></th></tr></thead><tbody>${weeks}</tbody></table></div>
@@ -383,15 +422,15 @@ function countryName(code: string): string {
   }
 }
 
-/** Founders by country (founder-country.ts): sign-ups, WAF, paid companies. */
+/** Founders by country (founder-country.ts): sign-ups and WAF. */
 export function countrySection(r: CountryReport | null): string {
   const head = `<h2>Founders by country</h2>`;
   if (!r) return head + '<p class="note">Not available (migration 0068 not applied, or the query failed).</p>';
-  const cells = (c: CountryCounts) => `<td>${c.signups}</td><td>${c.signupsAll}</td><td>${c.waf}</td><td>${c.paid}${c.onTrial ? ` <small>+${c.onTrial} trial</small>` : ""}</td>`;
+  const cells = (c: CountryCounts) => `<td>${c.signups}</td><td>${c.signupsAll}</td><td>${c.waf}</td>`;
   const rows = r.byCountry.map((c) => `<tr><td>${esc(countryName(c.country))} <small>${esc(c.country)}</small></td>${cells(c)}</tr>`).join("");
   return `${head}
 <p class="note">Country known for ${r.total.signupsAll - r.unknown.signupsAll} of ${r.total.signupsAll} founders (from sign-up, sign-in or connecting; none before 0068). JSON: /admin/api/countries</p>
-<div class="box"><table><thead><tr><th>Country</th><th>Sign-ups ${r.days} d</th><th>All time</th><th>WAF</th><th>Paid companies</th></tr></thead><tbody>${rows}<tr><td>Unknown</td>${cells(r.unknown)}</tr><tr><td><strong>All</strong></td>${cells(r.total)}</tr></tbody></table></div>`;
+<div class="box"><table><thead><tr><th>Country</th><th>Sign-ups ${r.days} d</th><th>All time</th><th>WAF</th></tr></thead><tbody>${rows}<tr><td>Unknown</td>${cells(r.unknown)}</tr><tr><td><strong>All</strong></td>${cells(r.total)}</tr></tbody></table></div>`;
 }
 
 /** Gaps founders hit (business-fit.ts): per gap, the companies that hit it
@@ -434,180 +473,60 @@ export function skillUseSection(rows: SkillUseRow[] | null): string {
 
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
-  const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
-    db
-      .prepare(
-        `WITH w AS (
-           SELECT date(created_at, 'weekday 0', '-6 days') wk, 0 rev, cost_usd cost,
-                  CASE WHEN ${ADMIN_OR_EVAL} THEN cost_usd ELSE 0 END adm,
-                  0 signups, estimated est
-             FROM usage_event
-           UNION ALL
-           SELECT date(created_at, 'weekday 0', '-6 days'), amount_usd, 0, 0, 0, 0 FROM revenue_event
-           UNION ALL
-           SELECT date(createdAt, 'weekday 0', '-6 days'), 0, 0, 0, 1, 0 FROM "user" WHERE ${notEvalUser("id")}
-         )
-         SELECT wk, SUM(signups) signups, SUM(rev) revenue, SUM(adm) adm,
-                SUM(cost) cost, MAX(est) est
-           FROM w GROUP BY wk ORDER BY wk DESC`
-      )
-      .all<any>(),
-    db
-      .prepare(
-        `SELECT (SELECT COALESCE(SUM(amount_usd),0) FROM revenue_event) revenue,
-                (SELECT COALESCE(SUM(cost_usd),0) FROM usage_event) cost,
-                (SELECT COALESCE(SUM(cost_usd),0) FROM usage_event WHERE ${ADMIN_OR_EVAL}) adm,
-                (SELECT COUNT(*) FROM revenue_event) payments`
-      )
-      .first<any>(),
-    db
-      .prepare(
-        `SELECT CASE WHEN EXISTS (SELECT 1 FROM revenue_event r WHERE r.user_id = c.user_id)
-                     THEN 'Paying users' ELSE 'Not (yet) paying' END grp,
-                COUNT(DISTINCT c.user_id) users, SUM(u.cost_usd) cost
-           FROM usage_event u JOIN company c ON c.id = u.company_id
-          WHERE ${CUSTOMER_USAGE_U} AND u.kind NOT LIKE 'admin%'
-          GROUP BY grp`
-      )
-      .all<any>(),
-    db
-      .prepare(
-        `SELECT us.email, SUM(u.cost_usd) cost,
-                (SELECT COALESCE(SUM(amount_usd),0) FROM revenue_event r WHERE r.user_id = c.user_id) revenue
-           FROM usage_event u JOIN company c ON c.id = u.company_id JOIN "user" us ON us.id = c.user_id
-          WHERE ${CUSTOMER_USAGE_U} AND u.kind NOT LIKE 'admin%'
-          GROUP BY c.user_id ORDER BY cost DESC LIMIT 15`
-      )
-      .all<any>(),
-    Promise.resolve(null)
-  ]);
-  const subs = await subscriptionStats(env).catch((e) => {
-    console.error("stripe stats failed", String(e).slice(0, 200));
-    return null;
-  });
-  const funnel = await db
-    .prepare(
-      `SELECT substr(u.createdAt, 1, 7) month, COUNT(*) users,
-              SUM(CASE WHEN EXISTS (SELECT 1 FROM company c WHERE c.user_id = u.id) THEN 1 ELSE 0 END) made_company,
-              SUM(CASE WHEN b.stripe_customer_id IS NOT NULL THEN 1 ELSE 0 END) clicked_trial,
-              SUM(CASE WHEN COALESCE(b.subscription_status, 'none') != 'none' THEN 1 ELSE 0 END) started_trial,
-              SUM(CASE WHEN EXISTS (SELECT 1 FROM revenue_event r WHERE r.user_id = u.id) THEN 1 ELSE 0 END) paid,
-              SUM(CASE WHEN b.subscription_status = 'active' THEN 1 ELSE 0 END) active_now
-         FROM "user" u LEFT JOIN user_billing b ON b.user_id = u.id
-        WHERE ${notEvalUser("u.id")}
-        GROUP BY month ORDER BY month DESC`
-    )
-    .all<any>();
-  const mail = await mailDomainCount(env).catch(() => null);
-  const webhooks = await connectWebhookHealth(env).catch((e) => {
-    console.error("stripe webhook health failed", String(e).slice(0, 200));
-    return [] as WebhookHealth[];
-  });
-  const feeProblems = await feeReturnProblems(db).catch(() => [] as FeeReturnProblem[]);
-  const rebateProblems = await feeRebateProblems(db).catch(() => [] as FeeMonthProblem[]);
+  /** One section's numbers; null (and a line in the log) when they can't be read */
+  const read = <T>(what: string, p: Promise<T>): Promise<T | null> =>
+    p.catch((e) => {
+      console.error(`${what} failed`, String(e).slice(0, 200));
+      return null;
+    });
   const flatFrom = await feeFlatFrom(env);
-  const pricingHtml = pricingWarningsHTML({ price: await planPriceCheck(env).catch(() => null), priceConfigured: !!(env.STRIPE_SECRET_KEY && env.STRIPE_PRICE_COMPANY), flatProblem: feeFlatFromProblem(env), tax: stripeTaxOn(env) });
-  const overRate = await feeOverRate(db, flatFrom, Date.now() - 30 * 86400_000).catch(() => [] as FeeOverRate[]);
-  const reconcile = await reconcileReport(db).catch((e) => {
-    console.error("reconcile report failed", String(e).slice(0, 200));
-    return null;
-  });
-  const reconcileHtml = reconcileSection(reconcile, env.RECONCILE_OK === "true", env.RECONCILE_ENFORCE === "true");
-  const mcp = await mcpMetrics(db).catch((e) => {
-    console.error("mcp metrics failed", String(e).slice(0, 200));
-    return null;
-  });
-  const mcpHtml = mcpSection(mcp);
-  const trialHtml = trialSection(
-    await trialMetrics(db).catch((e) => {
-      console.error("trial metrics failed", String(e).slice(0, 200));
-      return null;
-    })
-  );
-  const walletHtml = walletSection(
-    await walletOverview(db).catch((e) => {
-      console.error("wallet overview failed", String(e).slice(0, 200));
-      return null;
-    })
-  );
-  const sources = await signupSources(db).catch((e) => {
-    console.error("signup sources failed", String(e).slice(0, 200));
-    return null;
-  });
-  const builds = await startBuilds(db).catch((e) => {
-    console.error("start builds failed", String(e).slice(0, 200));
-    return [];
-  });
-  const start = await startFunnel(db).catch((e) => {
-    console.error("start funnel failed", String(e).slice(0, 200));
-    return null;
-  });
-  const ideas = await ideasFunnel(db).catch((e) => {
-    console.error("ideas funnel failed", String(e).slice(0, 200));
-    return null;
-  });
-  const funnelBySource = await sourceFunnel(env).catch((e) => {
-    console.error("source funnel failed", String(e).slice(0, 200));
-    return null;
-  });
-  const trialReport = await trialFunnel(env).catch((e) => {
-    console.error("trial funnel failed", String(e).slice(0, 200));
-    return null;
-  });
-  const retention = await retentionReport(env).catch((e) => {
-    console.error("retention report failed", String(e).slice(0, 200));
-    return null;
-  });
-  const countries = await countryReport(env).catch((e) => {
-    console.error("country report failed", String(e).slice(0, 200));
-    return null;
-  });
-  const gaps = await gapReport(env.DB).catch((e) => {
-    console.error("gap report failed", String(e).slice(0, 200));
-    return null;
-  });
-  const skillUse = await skillUseReport(env.DB).catch((e) => {
-    console.error("skill use report failed", String(e).slice(0, 200));
-    return null;
-  });
-  const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
-  const funnelRows = (funnel.results ?? [])
-    .map(
-      (f: any) =>
-        `<tr><td>${esc(f.month)}</td><td>${f.users}</td><td>${f.made_company} <small>(${pc(f.made_company, f.users)})</small></td><td>${f.clicked_trial} <small>(${pc(f.clicked_trial, f.users)})</small></td><td>${f.started_trial} <small>(${pc(f.started_trial, f.users)})</small></td><td>${f.paid}</td><td>${f.active_now}</td></tr>`
+  const [start, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+    read("start funnel", startFunnel(db, 30, Date.now(), adminEmails(env))),
+    read("money per month", moneyByMonth(db)),
+    read("stripe stats", subscriptionStats(env)),
+    read("retention report", retentionReport(env)),
+    read("ideas funnel", ideasFunnel(db)),
+    read("start builds", startBuilds(db)),
+    read("signup sources", signupSources(db)),
+    read("source funnel", sourceFunnel(env)),
+    read("country report", countryReport(env)),
+    read("gap report", gapReport(db)),
+    read("skill use report", skillUseReport(db))
+  ]);
+  const [wallets, mcp, agentTrials, reconcile, mail, webhooks, feeProblems, rebateProblems, overRate, topCompanies] = await Promise.all([
+    read("wallet overview", walletOverview(db)),
+    read("mcp metrics", mcpMetrics(db)),
+    read("trial metrics", trialMetrics(db)),
+    read("reconcile report", reconcileReport(db)),
+    read("mail domains", mailDomainCount(env)),
+    read("stripe webhook health", connectWebhookHealth(env)),
+    read("fee returns", feeReturnProblems(db)),
+    read("fee rebates", feeRebateProblems(db)),
+    read("fee over rate", feeOverRate(db, flatFrom, Date.now() - 30 * 86400_000)),
+    read(
+      "most expensive companies",
+      db
+        .prepare(
+          `SELECT c.name, us.email, u.amount AS cost FROM company_usage u JOIN company c ON c.id = u.company_id JOIN "user" us ON us.id = c.user_id
+            WHERE u.month = ? AND u.metric = 'cost_usd' AND u.app = '' AND u.amount > 0 AND ${notEvalCompany("u.company_id")} ORDER BY u.amount DESC LIMIT 15`
+        )
+        .bind(new Date().toISOString().slice(0, 7))
+        .all<{ name: string; email: string; cost: number }>()
     )
-    .join("");
-
-  const margin = (totals?.revenue ?? 0) - (totals?.cost ?? 0);
-  const rows = (weeks.results ?? [])
-    .map(
-      (w: any) =>
-        `<tr><td>${esc(w.wk)}${w.est ? ' <span title="cost estimated from activity">(est.)</span>' : ''}</td><td>${w.signups}</td><td>${usd(w.revenue)}</td><td>${usd(w.cost - w.adm)}</td><td>${usd(w.adm)}</td><td><strong>${usd(w.revenue - w.cost)}</strong></td></tr>`
-    )
-    .join("");
-  const groups = (byGroup.results ?? [])
-    .map(
-      (g: any) =>
-        `<tr><td>${esc(g.grp)}</td><td>${g.users}</td><td>${usd(g.cost)}</td><td>${usd(g.users ? g.cost / g.users : 0)}</td></tr>`
-    )
-    .join("");
-  const users = (topUsers.results ?? [])
-    .map(
-      (u: any) =>
-        `<tr><td>${esc(u.email)}</td><td>${usd(u.cost)}</td><td>${usd(u.revenue)}</td><td>${usd(u.revenue - u.cost)}</td></tr>`
-    )
-    .join("");
+  ]);
+  const expensive = (topCompanies?.results ?? []).map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${usd(u.cost)}</td></tr>`).join("");
+  const more = (title: string, html: string) => `<details><summary>${title}</summary>${html}</details>`;
 
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Metrics — Open Polsia</title>
+<title>Metrics</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;margin:0;background:#fff;color:#111}
 main{max-width:960px;margin:0 auto;padding:32px 20px}
 h1{font-family:Georgia,'Times New Roman',serif;font-size:32px;margin:0 0 4px}
 h2{font-family:Georgia,'Times New Roman',serif;font-size:20px;margin:32px 0 8px}
-p.note{color:#555;font-size:14px;margin:4px 0 0}
+p.note{color:#555;font-size:14px;margin:4px 0 8px}
 .kpis{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
 .kpi{border:1px solid #e0e0e0;border-radius:8px;padding:12px 16px;min-width:150px}
 .kpi b{display:block;font-size:22px;margin-top:4px}
@@ -617,59 +536,33 @@ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee;white-space:
 th{color:#555;font-weight:600}
 td:not(:first-child),th:not(:first-child){text-align:right}
 .bar{display:inline-block;height:10px;background:#111;vertical-align:middle}.bar.ro{background:#ccc}
+.funnel td.wide{width:60%;text-align:left}.funnel .bar{height:18px;border-radius:3px;min-width:2px}
 .kpi small{display:block;color:#555;font-size:12px;margin-top:2px}
 .warn{border:1px solid #e0b4b4;background:#fff6f6;color:#8a1c1c;border-radius:8px;padding:4px 16px;margin:16px 0;font-size:14px}
+details{border-top:1px solid #e0e0e0;padding:12px 0}details:first-of-type{margin-top:40px}summary{cursor:pointer;font-weight:600}
 </style></head><body><main>
-${webhookWarningsHTML(webhooks)}
-${feeReturnWarningsHTML(feeProblems)}
-${feeRebateWarningsHTML(rebateProblems)}
-${feeOverRateWarningsHTML(overRate)}
-${pricingHtml}
-<h1>Revenue vs cost</h1>
-<p class="note">Live tracking since 29 Nov 2026. Earlier weeks are backfilled: revenue from Stripe, the company AI's cost estimated. Cost includes the company AI's runs until it was removed (December 2026). Totals below cover the whole period.</p>
-<h2>Subscriptions now (Stripe)</h2>
-${subs ? `<div class="kpis">
-<div class="kpi">Paying<b>${subs.paying}</b></div>
-<div class="kpi">MRR<b>${usd(subs.mrr)}</b></div>
-<div class="kpi">On trial<b>${subs.trialing}</b></div>
-<div class="kpi">Payment failed<b>${subs.pastDue + subs.unpaid}</b></div>
-</div>
-<p class="note">Renewing in the next 7 days: ${subs.renewNext7Days}. Trials ending in the next 3 days: ${subs.trialsEndNext3Days}.</p>` : '<p class="note">Stripe could not be reached.</p>'}
-${retentionSection(retention, trialReport?.trials ?? null)}
-${countrySection(countries)}
-${gapSection(gaps)}
-${skillUseSection(skillUse)}
-<h2>All time</h2>
-<div class="kpis">
-<div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>
-<div class="kpi">Cost<b>${usd(totals?.cost)}</b></div>
-<div class="kpi">of which admin &amp; evals<b>${usd(totals?.adm)}</b></div>
-<div class="kpi">Margin<b>${usd(margin)}</b></div>
-<div class="kpi">Payments<b>${totals?.payments ?? 0}</b></div>
-${mail ? `<div class="kpi"${mail.warn ? ' style="border-color:#b00020;color:#b00020"' : ""}>Email domains at Resend<b>${mail.used} / ${mail.limit}</b><small>${mail.atResend} of companies, ${mail.verified} verified${mail.warn ? ", near the plan limit" : ""}</small></div>` : ""}
-</div>
-<h2>Per week</h2>
-<p class="note">Cost and sign-ups are customers' only. "Admin &amp; evals": admin runs and everything eval companies cost; it counts in the margin.</p>
-<p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and cost (marked est.) is estimated from each week's AI steps at the measured old-model rate.</p>
-<div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Revenue</th><th>Cost</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>
-${startFunnelSection(start)}
+${webhookWarningsHTML(webhooks ?? [])}
+${feeReturnWarningsHTML(feeProblems ?? [])}
+${feeRebateWarningsHTML(rebateProblems ?? [])}
+${feeOverRateWarningsHTML(overRate ?? [])}
+<h1>Metrics</h1>
+${funnelSection(start)}
+${startBuildsSection(builds ?? [])}
+${moneySection(money, subs ? subs.paying + subs.pastDue + subs.unpaid : null)}
+${retentionSection(retention)}
 ${ideasFunnelSection(ideas)}
-${startBuildsSection(builds)}
-${sourceFunnelSection(funnelBySource)}
-${trialFunnelSection(trialReport)}
-${signupSourcesSection(sources)}
-${reconcileHtml}
-${walletHtml}
-${mcpHtml}
-${trialHtml}
-<h2>Funnel by sign-up month</h2>
-<p class="note">Clicked trial = opened Stripe checkout. Started trial = completed checkout (card added). Paid = a recorded payment; that only exists since tracking started on 29 Nov 2026, earlier payers aren't linked to users. Active now includes trials.</p>
-<div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th>Made a company</th><th>Clicked trial</th><th>Started trial</th><th>Paid</th><th>Active now</th></tr></thead><tbody>${funnelRows || '<tr><td colspan="7">No data</td></tr>'}</tbody></table></div>
-<h2>Cost by user type</h2>
-<p class="note">"Not (yet) paying" includes users in their free trial and free users.</p>
-<div class="box"><table><thead><tr><th>Group</th><th>Users</th><th>Cost</th><th>Cost per user</th></tr></thead><tbody>${groups || '<tr><td colspan="4">No data yet</td></tr>'}</tbody></table></div>
-<h2>Most expensive users</h2>
-<div class="box"><table><thead><tr><th>User</th><th>Cost</th><th>Revenue</th><th>Margin</th></tr></thead><tbody>${users || '<tr><td colspan="4">No data yet</td></tr>'}</tbody></table></div>
+${more("Start flow per day and AI", startFunnelSection(start))}
+${more("Where founders come from", signupSourcesSection(sources) + sourceFunnelSection(funnelBySource) + countrySection(countries))}
+${more("Gaps founders hit", gapSection(gaps))}
+${more("AI connections", mcpSection(mcp) + skillUseSection(skillUse) + trialSection(agentTrials))}
+${more("Wallets", walletSection(wallets))}
+${more(
+  "Our costs",
+  `<h2>Most expensive companies, this month</h2>
+<div class="box"><table><thead><tr><th>Company</th><th>Founder</th><th>Cost</th></tr></thead><tbody>${expensive || '<tr><td colspan="3">No data yet</td></tr>'}</tbody></table></div>
+${mail ? `<p class="note"${mail.warn ? ' style="color:#b00020"' : ""}>Email domains at Resend: ${mail.used} / ${mail.limit}, ${mail.atResend} of companies, ${mail.verified} verified${mail.warn ? ", near the limit" : ""}.</p>` : ""}
+${reconcileSection(reconcile, env.RECONCILE_OK === "true", env.RECONCILE_ENFORCE === "true")}`
+)}
 </main></body></html>`;
   return new Response(html, {
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" }

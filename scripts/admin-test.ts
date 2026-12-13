@@ -625,10 +625,10 @@ async function main() {
     ok(eq(r.paid, { companies: 1, onTrial: 1 }), "paid companies, and on trial (not the owner's or evals')", r.paid);
     ok(maskEmail("x@y.test") === "•••@y.test" && maskEmail(null) === "•••", "maskEmail");
 
-    const html = retentionSection(r, { started: 4, paid: 1, cancelled: 1, open: 2, endedUnpaid: 0 });
-    ok(html.includes("Weekly active founders") && html.includes("Trial Co") && html.includes("1/4") && html.includes("50% of ended") && html.includes("Paid companies"), "the metrics section: WAF, paid companies, trial → paid, the founders", html.slice(0, 600));
+    const html = retentionSection(r);
+    ok(html.includes("Weekly active founders") && html.includes("Trial Co") && !/Paid companies|Trial →/.test(html), "the metrics section: WAF and the founders, nothing of the old plan", html.slice(0, 600));
     ok(!/w\d@example|Admin@|Owner Co|Eval Co|side project/.test(html), "the metrics section: no addresses, no owner or eval, no client suffixes");
-    ok(retentionSection(null, null).includes("Not available"), "the metrics section when the report failed");
+    ok(retentionSection(null).includes("Not available"), "the metrics section when the report failed");
     const mail = wafEmailHTML(r);
     ok(mail.includes("2 made a change") && mail.includes("+1 vs 1") && mail.includes("Paid companies: 1") && !/example\.com|Co\b/.test(mail), "the daily report: WAF this week vs last, counts only", mail);
     ok(wafEmailHTML(null) === "", "the daily report without the report: nothing");
@@ -661,7 +661,7 @@ async function main() {
     );
     ok(eq(cr.unknown, { ...c0, signupsAll: 2 }) && eq(cr.total, { signups: 1, signupsAll: 5, waf: 2, paid: 1, onTrial: 1 }), "unknown apart, and the totals (WAF as retention's last 7 days)", [cr.unknown, cr.total]);
     const chtml = countrySection(cr);
-    ok(chtml.includes("Founders by country") && chtml.includes("Netherlands") && chtml.includes("+1 trial") && chtml.includes("3 of 5 founders") && !/example\.com/.test(chtml), "the metrics section: names, counts only", chtml);
+    ok(chtml.includes("Founders by country") && chtml.includes("Netherlands") && !/trial|Paid/.test(chtml) && chtml.includes("3 of 5 founders") && !/example\.com/.test(chtml), "the metrics section: names, counts only", chtml);
     ok(countrySection(null).includes("migration 0068"), "the metrics section when the report failed");
 
     // The rollup: complete days the call log holds, eval and trial users never written; twice the same

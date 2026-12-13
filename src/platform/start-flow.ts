@@ -545,12 +545,20 @@ async function startApi(request: Request, env: Env, ctx: Pick<ExecutionContext, 
 export const START_STEPS = ["seen", "start", "choice", "signin", "signedUp", "ai", "install", "connected", "firstCall", "built"] as const;
 export type StartStepName = (typeof START_STEPS)[number];
 type Counts = Record<StartStepName, number>;
+/** The funnel itself, in order (startFunnel().funnel) */
+export const FUNNEL_STEPS = ["start", "choice", "signedIn", "ai", "install", "connected", "firstCall", "routine"] as const;
+export type FunnelStepName = (typeof FUNNEL_STEPS)[number];
 /** "Built something": a company made or changed, or a deploy */
 export const BUILT_TOOLS = ["createCompany", "updateCompany", "deployApp", "promoteApp", "commitFolder", "writeFile", "editFile", "bashWrite", "uploadFiles"];
 
 export interface StartFunnelReport {
   days: number;
   since: string;
+  /** Get started to the daily routine. The first two are browsers; from
+   *  signedIn on, people who came in through /start in the period (not the
+   *  invited), each at the furthest step they reached: a later step counts
+   *  as the ones before it, also when its click wasn't seen */
+  funnel: { step: FunnelStepName; n: number }[];
   total: Counts;
   /** Newest day first */
   perDay: ({ day: string } & Counts)[];
@@ -564,10 +572,19 @@ export interface StartFunnelReport {
 
 /** The steps of the last `days` days. Before sign-in: totals. From sign-up
  *  on: people (no eval users) who came through /start, each once per step,
- *  on the day they first reached it. The tool calls go back 30 days. */
-export async function startFunnel(db: D1Database, days = 30, now = Date.now()): Promise<StartFunnelReport> {
+ *  on the day they first reached it. The tool calls go back 30 days.
+ *  leaveOut: the owner's addresses (adminEmails), lowercase. */
+export async function startFunnel(db: D1Database, days = 30, now = Date.now(), leaveOut: string[] = []): Promise<StartFunnelReport> {
   const since = new Date(now - days * 86400_000).toISOString();
   const all = async <T>(sql: string, ...b: unknown[]) => (await db.prepare(sql).bind(...b).all<T>()).results ?? [];
+  const out = new Set(leaveOut.length ? (await all<{ id: string }>(`SELECT id FROM "user" WHERE LOWER(email) IN (${leaveOut.map(() => "?").join(", ")})`, ...leaveOut)).map((u) => u.id) : []);
+  const reached = new Map<string, number>();
+  const reach = (user: string, step: FunnelStepName) => {
+    const at = reached.get(user);
+    if (at !== undefined) reached.set(user, Math.max(at, FUNNEL_STEPS.indexOf(step)));
+  };
+  for (const f of await all<{ user_id: string }>(`SELECT user_id FROM start_flow WHERE started_at >= ?1 AND COALESCE(method, '') <> '${INVITED}' AND ${notEvalUser("user_id")}`, since))
+    if (!out.has(f.user_id)) reached.set(f.user_id, FUNNEL_STEPS.indexOf("signedIn"));
   const perDay = new Map<string, Counts>();
   const zero = () => Object.fromEntries(START_STEPS.map((s) => [s, 0])) as Counts;
   const total = zero();
@@ -587,11 +604,12 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
   const langRow = (l: string) => langs.get(l) ?? langs.set(l, { seen: 0, signedUp: 0 }).get(l)!;
   for (const r of await all<{ lang: string; n: number }>(`SELECT lang, SUM(n) AS n FROM start_count WHERE day >= ? AND step = 'seen' GROUP BY lang`, since.slice(0, 10))) langRow(r.lang).seen = Number(r.n);
   // New accounts: made within the hour before they reached /start
-  for (const r of await all<{ day: string; lang: string }>(
-    `SELECT substr(f.started_at, 1, 10) AS day, f.lang FROM start_flow f JOIN "user" u ON u.id = f.user_id
+  for (const r of await all<{ user_id: string; day: string; lang: string }>(
+    `SELECT f.user_id, substr(f.started_at, 1, 10) AS day, f.lang FROM start_flow f JOIN "user" u ON u.id = f.user_id
       WHERE f.started_at >= ?1 AND COALESCE(f.method, '') <> '${INVITED}' AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
     since
   )) {
+    if (out.has(r.user_id)) continue;
     add(r.day, "signedUp");
     langRow(r.lang).signedUp++;
   }
@@ -607,6 +625,8 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     `SELECT user_id, kind, feature, first_at FROM funnel_event WHERE kind IN ('start_ai', 'start_install') AND first_at >= ?1 AND ${notEvalUser("user_id")} ORDER BY first_at`,
     since
   )) {
+    if (out.has(e.user_id)) continue;
+    reach(e.user_id, e.kind === "start_ai" ? "ai" : "install");
     const name = guideOf(e.feature)?.name ?? e.feature;
     aiRow(name)[e.kind === "start_ai" ? "chosen" : "install"].add(e.user_id);
     first(e.first_at.slice(0, 10), e.kind === "start_ai" ? "ai" : "install", e.user_id);
@@ -618,6 +638,8 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
       WHERE g.created_at >= ?1 AND ${notEvalUser("g.user_id")} ORDER BY g.created_at`,
     since
   )) {
+    if (out.has(g.user_id)) continue;
+    reach(g.user_id, g.call_at ? "firstCall" : "connected");
     const row = aiRow(guideOfGrant(g)?.name ?? clientOf(g));
     row.connected.add(g.user_id);
     first(g.created_at.slice(0, 10), "connected", g.user_id);
@@ -628,9 +650,13 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now()): 
     row.built.add(g.user_id);
     first(g.built_at.slice(0, 10), "built", g.user_id);
   }
+  // The routine's first run by itself: nothing tells us before that that it was made
+  for (const r of await all<{ user_id: string }>(`SELECT DISTINCT r.user_id FROM ideas_run r JOIN start_flow f ON f.user_id = r.user_id WHERE f.started_at >= ?1 AND r.asked = 0`, since).catch(() => [])) reach(r.user_id, "routine");
+  const people = [...reached.values()];
   return {
     days,
     since,
+    funnel: FUNNEL_STEPS.map((step, i) => ({ step, n: step === "start" || step === "choice" ? total[step] : people.filter((x) => x >= i).length })),
     total,
     perDay: [...perDay].map(([day, c]) => ({ day, ...c })).sort((a, b) => b.day.localeCompare(a.day)),
     byAi: [...byAi].map(([ai, s]) => ({ ai, chosen: s.chosen.size, install: s.install.size, connected: s.connected.size, firstCall: s.firstCall.size, built: s.built.size })).sort((a, b) => b.chosen - a.chosen || b.connected - a.connected || a.ai.localeCompare(b.ai)),
