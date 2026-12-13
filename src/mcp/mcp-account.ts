@@ -24,7 +24,8 @@
 // the default choice. Their companies as a member count everywhere here;
 // the owner-only account tools (deleteCompany, the wallet)
 // take only companies they own. members: the team (mcp-members.ts).
-// founderIntro: who the founder is (mcp-founder-intro.ts).
+// founderIntro: who the founder is (mcp-founder-intro.ts). webSearch and
+// webContent: the public web, only with EXA_API_KEY (mcp-web.ts).
 //
 // Tools here (in the worker, not the company DO): listCompanies,
 // switchCompany, createCompany (no setup tasks or routines: the founder's
@@ -87,6 +88,7 @@ import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMember
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { exaOn } from "../platform/exa";
+import { WEB_TOOL_NAMES, runWebTool, webTools } from "./mcp-web";
 import { FOUNDER_INTRO_TOOL, founderIntroTool, runFounderIntro } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
@@ -420,16 +422,21 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   FOUNDER_INTRO_TOOL
 ];
 
-export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
+/** All of them, also the two that are only there while web search is on */
+export const ACCOUNT_TOOL_NAMES = [...ACCOUNT_TOOLS.map((t) => t.name), ...WEB_TOOL_NAMES];
 
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). payers: the
  *  owner may let someone in the team pay (payer-of.ts payersOn). search: web
  *  search is on (exa.ts exaOn). */
-export const accountTools = (chatgpt = false, payers = false, search = false): McpToolDef[] =>
-  ACCOUNT_TOOLS.map((t) =>
-    t.name === FOUNDER_INTRO_TOOL.name ? founderIntroTool(search, chatgpt) : t.name !== MEMBERS_TOOL.name ? { ...t } : chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t }
-  );
+export const accountTools = (chatgpt = false, payers = false, search = false): McpToolDef[] => [
+  ...ACCOUNT_TOOLS.map((t) => {
+    if (t.name === FOUNDER_INTRO_TOOL.name) return founderIntroTool(search, chatgpt);
+    if (t.name !== MEMBERS_TOOL.name) return { ...t };
+    return chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t };
+  }),
+  ...(search ? webTools(chatgpt) : [])
+];
 
 /** Stripe for billing, replaced in the checks (no network there). */
 export const billingApi = {
@@ -519,13 +526,15 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const userId = state.grant.user_id;
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
+  // Web search off: no such tool
+  if (WEB_TOOL_NAMES.includes(name) && !exaOn(env)) return null;
   const argSchema = accountTools(!!state.chatgpt, payersOn(env), exaOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
   if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
   // An eval run's grant stays on its eval company: a company made here
   // wouldn't be an eval company (its mail would really go out), and a
   // company named in the call must be its own
   if (isEvalGrant(state.grant)) {
-    if (name === "switchCompany" || name === "createCompany" || name === "domains" || name === "move" || name === FOUNDER_INTRO_TOOL.name) return fail("This is an eval run's connection: it works only on its eval company.");
+    if (name === "switchCompany" || name === "createCompany" || name === "domains" || name === "move" || name === FOUNDER_INTRO_TOOL.name || WEB_TOOL_NAMES.includes(name)) return fail("This is an eval run's connection: it works only on its eval company.");
     for (const ref of [a.company, a.replace]) {
       if (ref === undefined || ref === null) continue;
       const c = await findCompany(db, userId, ref);
@@ -536,6 +545,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
   if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
   if (name === FOUNDER_INTRO_TOOL.name) return runFounderIntro(env, userId, state.origin, waitUntil, a);
+  if (WEB_TOOL_NAMES.includes(name)) return runWebTool(env, { userId, origin: state.origin, background: waitUntil, chatgpt: !!state.chatgpt }, name, a);
   if (WALLET_TOOL_NAMES.includes(name)) {
     return runWalletTool(
       env,

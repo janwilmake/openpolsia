@@ -186,6 +186,9 @@ export const TOOL_ROLES: Record<string, Need> = {
   move: "self",
   // The caller's own intro, whatever company they work on
   founderIntro: "self",
+  // The caller pays (search-pay.ts)
+  webSearch: "self",
+  webContent: "self",
   // Reads
   whoami: "member",
   readFile: "member",

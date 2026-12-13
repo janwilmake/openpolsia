@@ -71,6 +71,9 @@ export const TOOL_META: Record<string, ToolMeta> = {
   move: destructive("Move", false, true),
   // A few lines about themselves, which they approved; may search the web for their page (mcp-founder-intro.ts)
   founderIntro: write("About the Founder", true, true),
+  // The public web (mcp-web.ts)
+  webSearch: read("Find People and Companies", true),
+  webContent: read("Read a Public Page", true),
 
   // MCP apps (mcp-apps.ts): titles are set there; decideCard and stripeRule
   // set all four hints there too

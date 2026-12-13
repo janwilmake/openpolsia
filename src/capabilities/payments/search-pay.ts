@@ -25,8 +25,13 @@ import type { Env } from "../../platform/types";
 /** Calls a day for one founder, for everyone: against a loop (at most $1.54) */
 export const SEARCHES_PER_DAY = 200;
 
-/** A refusal in one plain sentence, before Exa is asked */
-export class SearchRefused extends Error {}
+/** A refusal in one plain sentence, before Exa is asked. pay: it is about
+ *  paying, which a ChatGPT connection isn't told (mcp-chatgpt.ts) */
+export class SearchRefused extends Error {
+  constructor(message: string, readonly pay = false) {
+    super(message);
+  }
+}
 
 /** Run one call at Exa that the founder pays. Throws SearchRefused when it
  *  isn't paid, and the call's own error when it fails (then it cost
@@ -36,7 +41,7 @@ export async function paidSearch<T>(env: Env, o: { userId: string; origin: strin
   const { userId } = o;
   const now = Date.now();
   const micros = exaPrice(what);
-  if (!(await reserveDailyLimit(db, `web_search:${userId}`, SEARCHES_PER_DAY))) throw new SearchRefused(`Limit: ${SEARCHES_PER_DAY} web searches a day. Try again tomorrow (UTC).`);
+  if (!(await reserveDailyLimit(db, `web_search:${userId}`, SEARCHES_PER_DAY))) throw new SearchRefused(`Limit: ${SEARCHES_PER_DAY} web searches and pages a day. Try again tomorrow (UTC).`);
   const ref = `search:${crypto.randomUUID()}`;
   const free = await takeAllowance(db, userId, micros, now);
   if (!free) await takeCredit(env, o, micros, ref, now);
@@ -47,6 +52,8 @@ export async function paidSearch<T>(env: Env, o: { userId: string; origin: strin
     const out = await call();
     // Auto-recharge, the wallet-low email
     if (!free) o.background(walletCheck(env, userId).catch(() => {}));
+    // What and how much, never the query
+    console.log("web search", what, micros, free ? "allowance" : "wallet");
     return out;
   } catch (e) {
     await giveBack();
@@ -59,7 +66,7 @@ export async function paidSearch<T>(env: Env, o: { userId: string; origin: strin
 async function takeCredit(env: Env, o: { userId: string; origin: string; background: (p: Promise<unknown>) => void }, micros: number, ref: string, now: number): Promise<void> {
   const db = env.DB;
   const paused = await pausedRefusal(env, o.userId, o.origin);
-  if (paused) throw new SearchRefused(paused);
+  if (paused) throw new SearchRefused(paused, true);
   const r = await db
     .prepare(
       `INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, note, created_at)
@@ -71,8 +78,8 @@ async function takeCredit(env: Env, o: { userId: string; origin: string; backgro
     .first();
   if (r) return;
   const [{ available }, limits] = await Promise.all([walletNumbers(db, o.userId), spendLimits(db, o.userId, now)]);
-  if (available >= micros) throw new SearchRefused(`The monthly spending limit (${usdText(limits.monthCents)}) is reached: the founder raises it on ${o.origin}/billing.`);
+  if (available >= micros) throw new SearchRefused(`The monthly spending limit (${usdText(limits.monthCents)}) is reached: the founder raises it on ${o.origin}/billing.`, true);
   // Auto-recharge may still fill it, for the next call
   o.background(walletCheck(env, o.userId).catch(() => {}));
-  throw new SearchRefused(`The $${FREE_ALLOWANCE_USD} of free usage this month is used up and the wallet has ${money(Math.max(0, usdOf(available)))}: the founder adds credit or saves a card on ${o.origin}/billing (or topUpLink).`);
+  throw new SearchRefused(`The $${FREE_ALLOWANCE_USD} of free usage this month is used up and the wallet has ${money(Math.max(0, usdOf(available)))}: the founder adds credit or saves a card on ${o.origin}/billing (or topUpLink).`, true);
 }

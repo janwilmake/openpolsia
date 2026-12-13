@@ -20,7 +20,7 @@
 //   {{COST_LINE}} is what it costs in one sentence, for a FAQ answer (the
 //   FAQ's JSON-LD strips tags, so a block there would keep both texts);
 // - web search's price only once it is on (EXA_API_KEY, exa.ts):
-//   <!--if:search-->...<!--/if:search-->, {{SEARCH_PRICE}} ("$0.008");
+//   <!--if:search-->...<!--/if:search-->, {{SEARCH_PRICE}} ("$0.008"), {{PAGE_PRICE}} ("$0.001");
 // - who an account is with (entity.ts): <!--if:bv-->...<!--/if:bv--> from
 //   BV_FROM, <!--if:w-->...<!--/if:w--> before (terms, privacy, DPA,
 //   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days.
@@ -51,6 +51,7 @@ export function priceTexts(o: { tax: boolean; flat?: boolean }): Record<string, 
     // How long credit stays valid (credit-lots.ts): 12 months from the notice's date (v3's billing part), 24 before
     "{{CREDIT_MONTHS}}": String(CREDIT_VALID.months),
     "{{SEARCH_PRICE}}": `$${(exaPrice("search") / 1e6).toFixed(3)}`,
+    "{{PAGE_PRICE}}": `$${(exaPrice("contents") / 1e6).toFixed(3)}`,
     "{{FEE_SALES}}": o.flat ? FEE_SALES_FLAT : FEE_SALES_BRACKETS,
     "{{VAT_EXCL}}": o.tax ? ", excl. VAT" : "",
     "{{VAT_PLUS}}": o.tax ? " (plus VAT where applicable)" : "",

@@ -294,8 +294,8 @@ const MASKED_ARGS: Record<string, string[]> = {
 };
 /** Tools of which only these arguments are logged: the others hold a
  *  document's text, also in a call with other names for them (oldText or
- *  old_string beside the path) */
-const LOGGED_ARGS: Record<string, string[]> = { editFile: ["title", "path", "id", "company"], founderIntro: ["skip"] };
+ *  old_string beside the path), or who the founder looks for */
+const LOGGED_ARGS: Record<string, string[]> = { editFile: ["title", "path", "id", "company"], founderIntro: ["skip"], webSearch: ["kind", "limit"], webContent: [] };
 /** Tools whose path's query is masked: a Stripe path (stripeRequest: the
  *  old name), an app's (callApp) */
 const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest", "callApp"];

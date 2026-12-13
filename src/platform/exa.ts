@@ -1,8 +1,9 @@
-// Exa (https://exa.ai/docs): search on the public web, for who a founder is
-// (founder-lookup.ts), paid by the founder as their usage (search-pay.ts).
+// Exa (https://exa.ai/docs): search on the public web and a page's text, for
+// who a founder is (founder-lookup.ts) and the tools webSearch and webContent
+// (mcp-web.ts), paid by the founder as their usage (search-pay.ts).
 // Off without the secret EXA_API_KEY: nothing calls it.
 //
-// What we send is the query alone: no account or company ids, no email
+// What we send is the query or the page's address alone: no account or company ids, no email
 // addresses (the callers' rule). What comes back is outside text: capped
 // here, and marked by whoever gives it to an AI (wrapUntrusted, cards.ts).
 // Log the cost and the outcome, never the query.
@@ -15,9 +16,9 @@ const API = "https://api.exa.ai";
 const MAX_ANSWER_BYTES = 2_000_000;
 
 /** What Exa asks per call (micro-dollars): a search of type auto with up to
- *  10 results and their contents (https://exa.ai/docs/admin/pricing, read
- *  13 Dec 2026: $7 per 1,000) */
-const COST = { search: 7_000 } as const;
+ *  10 results and their contents, or one page's text (https://exa.ai/docs/admin/pricing,
+ *  read 13 Dec 2026: $7 and $1 per 1,000) */
+const COST = { search: 7_000, contents: 1_000 } as const;
 export type ExaCall = keyof typeof COST;
 /** Our price: cost + 10%, as all usage */
 export const exaPrice = (what: ExaCall): number => Math.ceil((COST[what] * (10_000 + USAGE_MARKUP_BPS)) / 10_000);
@@ -37,7 +38,7 @@ const str = (v: unknown, max: number): string => (typeof v === "string" ? v.slic
 
 /** One call, its JSON object. Throws a short reason on anything else: slow,
  *  down, over its limits, or an answer that isn't what the docs say. */
-async function exa(env: Pick<Env, "EXA_API_KEY">, path: "/search", body: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
+async function exa(env: Pick<Env, "EXA_API_KEY">, path: "/search" | "/contents", body: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
   if (!env.EXA_API_KEY) throw new Error("exa: off");
   // The timeout covers the body too
   const res = await fetch(API + path, {
@@ -88,4 +89,14 @@ export async function exaSearch(
     }))
     .filter((r) => /^https?:\/\/[^/\s]+/i.test(r.url))
     .slice(0, o.limit);
+}
+
+/** One page's text. Exa answers 200 also when it can't read the page: the
+ *  reason is then in statuses. Throws when there is no text. */
+export async function exaContent(env: Pick<Env, "EXA_API_KEY">, o: { url: string; textChars: number; timeoutMs?: number }): Promise<{ title: string; text: string }> {
+  const v = await exa(env, "/contents", { urls: [o.url], text: { maxCharacters: o.textChars } }, o.timeoutMs ?? 20_000);
+  const r = (v.results as Record<string, unknown>[])[0];
+  const text = str(r?.text, o.textChars).trim();
+  if (!text) throw new Error("exa: no text");
+  return { title: str(r?.title, 200), text };
 }
