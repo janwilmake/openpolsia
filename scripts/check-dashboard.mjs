@@ -26,6 +26,8 @@
 //   company under another (company-tree.ts): its row indented a step per
 //   level (d1 to d3, a └ to its parent, less on a phone), its content as
 //   at the top; its page has no "Under" select (Claude sets the placement).
+//   One with others under it: an arrow, its totals over every level, and
+//   the script that closes it (stored, missing and broken state).
 // - The domain page (domain-page.ts) and its panel renderer
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
@@ -341,7 +343,7 @@ const check = (name, ok, detail) => {
     // A tree: depths 0 to 3 (a 4th level shows at 3), names escaped
     const at = (id, name, depth) => ({ ...company, id, name, depth, people: [] });
     const treeHtml = m.dashboardHTML({ email, companies: [at("t0", "Top <i>", 0), at("t1", "Child", 1), at("t2", 'Grand"child', 2), at("t3", "Great", 3), at("t4", "Deeper", 4), at("t5", "Next top", undefined)] });
-    const rows = [...treeHtml.matchAll(/<li(?: class="(d\d)")?><span class="co"><a class="name" href="\/dashboard\/(t\d)">([^<]*)<\/a>/g)].map((r) => `${r[2]}:${r[1] || "d0"}:${r[3]}`);
+    const rows = [...treeHtml.matchAll(/<li(?: class="(d\d)")?>(?:<button type="button" class="tg".*?<\/button>)?<span class="co"><a class="name" href="\/dashboard\/(t\d)">([^<]*)<\/a>/g)].map((r) => `${r[2]}:${r[1] || "d0"}:${r[3]}`);
     check(
       "dashboard tree: a row per level indented (d1 to d3, deeper shown at d3), names escaped, each row's list as at the top",
       JSON.stringify(rows) === JSON.stringify(["t0:d0:Top &lt;i&gt;", "t1:d1:Child", "t2:d2:Grand&quot;child", "t3:d3:Great", "t4:d3:Deeper", "t5:d0:Next top"]) &&
@@ -360,6 +362,94 @@ const check = (name, ok, detail) => {
     );
     check("company page: no Under select (the placement is set through Claude)", !m.companyPageHTML({ email, company }).includes('class="under"'));
     pages.push(m.companyPageHTML({ email, company }), treeHtml);
+  }
+  {
+    // Closing a company with others under it: Top > Mid > Low > Deep, Top > Side, Other > Leaf, Solo
+    const own = (hostname, o = {}) => ({ hostname, app: "site", env: "production", live: true, alias: null, runsAt: null, main: false, ...o });
+    const web = { name: "site", url: "https://x.openpolsia.app", home: "https://x.openpolsia.app", live: true };
+    const app = (name) => ({ ...web, name });
+    const repo = (name) => ({ name, url: `https://openpolsia.com/repo/x/${name}`, app: null });
+    const rev = (...r) => r.map(([currency, amount]) => ({ currency, amount }));
+    const none = { slug: "x", role: "owner", appsHost: "", address: "", domains: [], parked: [], repos: [], apps: [], site: null, people: [] };
+    const tree = [
+      { ...none, id: "top", name: `Top "<i>'`, depth: 0, site: web, apps: [app("crm")], repos: [repo("a")], domains: [own("top.test"), own("www.top.test"), own("beta.top.test", { env: "preview" })], parked: [{ domain: "old.test", ends: null, renews: false }], traffic: { visitors: 1200, trend: "up", signups: 3 }, money: { revenue: rev(["eur", 1000], ["usd", 500]), costMicros: 2_000_000, costParts: [{ what: "Phone", micros: 2_000_000 }] } },
+      { ...none, id: "mid", name: "Mid", depth: 1, phones: [{ number: "+1", text: "+1" }], money: { revenue: rev(["usd", 250]), costMicros: 0, costParts: [] } },
+      { ...none, id: "low", name: "Low", depth: 2, site: web, domains: [own("low.test", { live: false })], traffic: { visitors: 34 }, money: { revenue: rev(["jpy", 700]), costMicros: 3_500_000, costParts: [{ what: "Ads", micros: 3_500_000 }] } },
+      { ...none, id: "deep", name: "Deep", depth: 3, repos: [repo("b"), repo("c")], money: { revenue: rev(["eur", 99]), costMicros: 0, costParts: [] } },
+      { ...none, id: "side", name: "Side", depth: 1, role: "member" },
+      { ...none, id: 'o"<b>', name: "Other", depth: 0 },
+      { ...none, id: "leaf", name: "Leaf", depth: 1 },
+      { ...none, id: "solo", name: "Solo", depth: 0 }
+    ];
+    const page = m.dashboardHTML({ email, me: { id: 'u"1' }, companies: tree });
+    const lis = page.slice(page.indexOf('<ul class="rows cos">'), page.indexOf("</ul>", page.indexOf('<ul class="rows cos">'))).split("<li").slice(1);
+    const totals = (i) => (lis[i].match(/<span class="doms sum"><span class="soc">(.*?)<\/span><\/span>(?=<a class="bin"|<\/li>)/)?.[1] || "").replace(/<svg.*?<\/svg>/g, "").split("</span>").filter(Boolean).map((s) => s.replace(/<span(?: class="rev")?(?: role="img")?(?: title="([^"]*)")?>/, (_, t) => (t ? `${t} = ` : "")));
+    check(
+      "dashboard tree: a company's totals are its own and those of every level under it, each currency on its own, only what isn't zero",
+      JSON.stringify(totals(0)) ===
+        JSON.stringify(["4 companies", "3 domains = 3", "3 apps = 3", "3 repos = 3", "1 phone number = 1", "Visitors this month = 1,234", "Forms sent this month, log-ins and spam included = 3", "Revenue this month = €10.99", "Revenue this month = $7.50", "Revenue this month = ¥700", "Cost this month: Ads $3.50 · Phone $2.00 = $5.50"]) &&
+        JSON.stringify(totals(2)) === JSON.stringify(["1 company", "1 domain = 1", "1 app = 1", "2 repos = 2", "Visitors this month = 34", "Revenue this month = ¥700", "Revenue this month = €0.99", "Cost this month: Ads $3.50 = $3.50"]) &&
+        JSON.stringify(totals(5)) === JSON.stringify(["1 company"]),
+      JSON.stringify([totals(0), totals(2), totals(5)])
+    );
+    check(
+      "dashboard tree: the arrow and the totals only on a company with others under it; a button with the company's name, escaped; hidden until the script runs; no tree, no script",
+      lis.map((l) => Number(l.includes('<button type="button" class="tg" hidden ')) + Number(l.includes('class="doms sum"'))).join("") === "22200200" &&
+        page.includes('aria-expanded="true" aria-label="Companies under Top &quot;&lt;i&gt;\'"') &&
+        page.includes('data-id="o&quot;&lt;b&gt;"') && page.includes('data-me="u&quot;1"') &&
+        !page.includes('Top "<i>') && !page.includes('o"<b>') &&
+        !/<button[^>]*class="tg"|localStorage/.test(html)
+    );
+    // The script on a stand-in for the list; kept: what localStorage holds (an Error: it throws)
+    const js = page.match(/<div class="card" data-me[^>]*><script>([\s\S]*?)<\/script>/)[1];
+    const open = (kept) => {
+      const unescape = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+      const rows = lis.map((l) => {
+        const b = l.match(/data-id="([^"]*)" data-n="(\d+)"/);
+        const at = b && { "data-id": unescape(b[1]), "data-n": b[2] };
+        const btn = b && { hidden: true, getAttribute: (k) => at[k], setAttribute: (k, v) => (at[k] = v), closest: () => btn };
+        return { hidden: false, btn, querySelector: () => btn };
+      });
+      const on = {}, store = { ...(kept instanceof Error || kept === undefined ? {} : { 'closed-companies:u"1': kept }) };
+      let coming, shown = 0;
+      const card = { getAttribute: () => 'u"1', querySelectorAll: () => rows.slice(0, shown), addEventListener: (k, f) => (on[k] = f) };
+      const localStorage = {
+        getItem: (k) => { if (kept instanceof Error) throw kept; return store[k] ?? null; },
+        setItem: (k, v) => { if (kept instanceof Error) throw kept; store[k] = v; }
+      };
+      new Function("document", "localStorage", "MutationObserver", js)({ currentScript: { parentNode: card }, addEventListener: (k, f) => (on[k] = f) }, localStorage, class { constructor(f) { coming = f; } observe() {} disconnect() {} });
+      const state = () => rows.slice(0, shown).map((r) => (r.hidden ? "-" : !r.btn ? "o" : r.btn.getAttribute("aria-expanded") === "true" ? "v" : ">")).join("");
+      // The first three rows are in, then all
+      shown = 3, coming();
+      const early = state();
+      shown = rows.length, on.DOMContentLoaded();
+      return { early, state, store, buttons: () => rows.every((r) => !r.btn || !r.btn.hidden), click: (i) => on.click({ target: { closest: () => rows[i].btn } }) };
+    };
+    const key = 'closed-companies:u"1';
+    const allOpen = "vvvoovoo";
+    check(
+      "dashboard tree: nothing stored, broken or odd state, localStorage blocked: all open, the arrows shown and working",
+      [undefined, "", "{", "null", "7", '"top"', '{"top":1}', '[null,3,{},"gone"]', new Error("blocked")].every((kept) => {
+        const p = open(kept);
+        if (p.state() !== allOpen || !p.buttons()) return false;
+        p.click(0);
+        return p.state() === ">----voo";
+      })
+    );
+    check(
+      "dashboard tree: a stored closed company is closed while the list still comes in; one inside a closed one keeps its own state; a click is stored",
+      (() => {
+        const p = open('["top","mid"]');
+        const first = [p.early, p.state()];
+        p.click(0);
+        const second = [p.state(), p.store[key]];
+        p.click(5);
+        const third = [p.state(), p.store[key]];
+        p.click(1);
+        return JSON.stringify([first, second, third, p.state()]) === JSON.stringify([[">--", ">----voo"], ["v>--ovoo", '["mid"]'], ["v>--o>-o", '["mid","o\\"<b>"]'], "vvvoo>-o"]);
+      })()
+    );
+    pages.push(page);
   }
   check("agents: the \"Also works in\" row", agents.includes(m.alsoWorksIn()));
   check(

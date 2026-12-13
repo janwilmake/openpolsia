@@ -21,6 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
+import { MoveOut } from "../src/capabilities/hosting/app-move";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { analyticsSummary, applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { runMoveStep } from "../src/platform/move-steps";
@@ -199,6 +200,8 @@ function world() {
   const steps: string[] = [];
   /** A step that fails (the failure tests): step name -> how often */
   const failing = new Map<string, number>();
+  /** Steps before which the company slept: what it only had in memory is gone */
+  const asleep = new Set<string>();
   /** Steps answered by the test (the repo steps: repos.ts has its own checks) */
   const stubs = new Map<string, (id: string, a: any) => unknown>();
   const COMPANY_DO = {
@@ -215,6 +218,7 @@ function world() {
           return { error: `step ${step} failed (test)` };
         }
         const c = companies[id];
+        if (asleep.has(step)) (c.apps as any).moveOut = new MoveOut((c.apps.moveOut as any).p);
         const { out } = await runMoveStep(
           {
             apps: c.apps,
@@ -252,7 +256,7 @@ function world() {
   const cleanup = () => {
     for (const c of Object.values(companies)) c.cleanup();
   };
-  return { db, d1, r2, companies, env, move, req, q, notes, steps, failing, stubs, cleanup };
+  return { db, d1, r2, companies, env, move, req, q, notes, steps, failing, asleep, stubs, cleanup };
 }
 
 /** The notes app in c1: two versions live (one to roll back to), a secret,
@@ -507,6 +511,20 @@ await test("the freeze: while its data is copied the app reads but can't write; 
     c1.write("apps/notes/README.md", "edited during the copy");
     assert.match(String((await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint) as any).error), /changed during the copy/);
     assert.deepEqual((await w.req("c1", "notes", "/add?t=yy")).json, { ok: true }, "unfrozen again");
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("the old company sleeps while the move waits (nothing to do for seconds): the app is still held, and moves", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    for (const step of ["outFreeze", "outObject", "outFinish"]) w.asleep.add(step);
+    const out = await w.move({ name: "notes" });
+    assert.ok(!out.error, out.text);
+    assert.equal((await w.req("c2", "notes", "/list")).json.notes.length, 2);
+    assert.deepEqual([...w.companies.c1.sql.exec("SELECT app FROM app_move_out")], [], "nothing held after it");
   } finally {
     w.cleanup();
   }
