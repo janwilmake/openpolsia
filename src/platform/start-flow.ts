@@ -39,13 +39,13 @@
 import { late } from "../late";
 import type { Auth } from "./auth";
 import type { Env } from "./types";
-import { DEFAULT_BRAND, brandOfHost, type Brand } from "./brand";
+import { DEFAULT_BRAND, brandOf, brandOfHost, perBrand, type Brand, type BrandId, type PerBrand } from "./brand";
 import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { ONBOARDING_TTL_MS, hasNoCompany, noOpenInvite, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, waitingChoice, type Onboarding } from "./onboarding";
 import { recordFunnel } from "./paywall";
 import { signInRedirect } from "./sign-in";
-import { withFirstTouch } from "./signup-source";
+import { sourceOfView, withFirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { notEvalUser } from "./evals";
 import { whyOfMember } from "./invite-why";
@@ -222,12 +222,13 @@ export function landingLang(request: Request, url: URL): Lang {
   return humanAgent(request) ? langOf(request) : DEFAULT_LANG;
 }
 
-/** The landing page was opened (not from one of our own pages). */
+/** The landing page was opened (not from one of our own pages). Kept: the
+ *  kind of site that linked here (Google, GitHub, X …), no address. */
 export function countLanding(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, lang: Lang): void {
   if (!humanPage(request)) return;
   const from = request.headers.get("referer");
   if (from && URL.canParse(from) && new URL(from).host === url.host) return;
-  ctx.waitUntil(countStart(env.DB, "seen", { brand: brandOfHost(url.hostname), lang }));
+  ctx.waitUntil(countStart(env.DB, "seen", { detail: sourceOfView(request, url), brand: brandOfHost(url.hostname), lang }));
 }
 
 // ---------- The routes ----------
@@ -586,7 +587,7 @@ export interface StartFunnelReport {
    *  signedIn on, people who came in through /start in the period (not the
    *  invited), each at the furthest step they reached: a later step counts
    *  as the ones before it, also when its click wasn't seen */
-  funnel: { step: FunnelStepName; n: number }[];
+  funnel: { step: FunnelStepName; n: number; byBrand: PerBrand }[];
   total: Counts;
   /** Newest day first */
   perDay: ({ day: string } & Counts)[];
@@ -598,24 +599,29 @@ export interface StartFunnelReport {
   details: { step: string; detail: string; n: number }[];
 }
 
+/** The last `days` whole UTC days, the one of `now` included: two periods in
+ *  a row share none. */
+export function periodOf(days: number, now: number): { since: string; until: string } {
+  const end = (Math.floor(now / 86400_000) + 1) * 86400_000;
+  return { since: new Date(end - days * 86400_000).toISOString(), until: new Date(end).toISOString() };
+}
+
 /** The steps of the last `days` days (UTC days, the one of `now` included, so
  *  two periods in a row share none). Before sign-in: totals. From sign-up
  *  on: people (no eval users) who came through /start, each once per step,
  *  on the day they first reached it. The tool calls go back 30 days.
  *  leaveOut: the owner's addresses (adminEmails), lowercase. */
 export async function startFunnel(db: D1Database, days = 30, now = Date.now(), leaveOut: string[] = []): Promise<StartFunnelReport> {
-  const end = (Math.floor(now / 86400_000) + 1) * 86400_000;
-  const since = new Date(end - days * 86400_000).toISOString();
-  const until = new Date(end).toISOString();
+  const { since, until } = periodOf(days, now);
   const all = async <T>(sql: string, ...b: unknown[]) => (await db.prepare(sql).bind(...b).all<T>()).results ?? [];
   const out = new Set(leaveOut.length ? (await all<{ id: string }>(`SELECT id FROM "user" WHERE LOWER(email) IN (${leaveOut.map(() => "?").join(", ")})`, ...leaveOut)).map((u) => u.id) : []);
-  const reached = new Map<string, number>();
+  const reached = new Map<string, { at: number; brand: BrandId }>();
   const reach = (user: string, step: FunnelStepName) => {
-    const at = reached.get(user);
-    if (at !== undefined) reached.set(user, Math.max(at, FUNNEL_STEPS.indexOf(step)));
+    const r = reached.get(user);
+    if (r) r.at = Math.max(r.at, FUNNEL_STEPS.indexOf(step));
   };
-  for (const f of await all<{ user_id: string }>(`SELECT user_id FROM start_flow WHERE started_at >= ?1 AND started_at < ?2 AND COALESCE(method, '') <> '${INVITED}' AND ${notEvalUser("user_id")}`, since, until))
-    if (!out.has(f.user_id)) reached.set(f.user_id, FUNNEL_STEPS.indexOf("signedIn"));
+  for (const f of await all<{ user_id: string; brand: string | null }>(`SELECT user_id, brand FROM start_flow WHERE started_at >= ?1 AND started_at < ?2 AND COALESCE(method, '') <> '${INVITED}' AND ${notEvalUser("user_id")}`, since, until))
+    if (!out.has(f.user_id)) reached.set(f.user_id, { at: FUNNEL_STEPS.indexOf("signedIn"), brand: brandOf(f.brand).id });
   const perDay = new Map<string, Counts>();
   const zero = () => Object.fromEntries(START_STEPS.map((s) => [s, 0])) as Counts;
   const total = zero();
@@ -624,12 +630,15 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
     perDay.get(day)![step] += n;
     total[step] += n;
   };
-  const counts = await all<{ day: string; step: StartStepName; detail: string; n: number }>(`SELECT day, step, detail, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? GROUP BY day, step, detail`, since.slice(0, 10), until.slice(0, 10));
+  const counts = await all<{ day: string; step: StartStepName; detail: string; brand: string; n: number }>(`SELECT day, step, detail, brand, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? GROUP BY day, step, detail, brand`, since.slice(0, 10), until.slice(0, 10));
   const details = new Map<string, number>();
+  const browsers = { start: perBrand(), choice: perBrand() };
   for (const c of counts) {
     if (!START_STEPS.includes(c.step)) continue;
     add(c.day, c.step, Number(c.n));
-    if (c.detail) details.set(`${c.step}\n${c.detail}`, (details.get(`${c.step}\n${c.detail}`) ?? 0) + Number(c.n));
+    if (c.step === "start" || c.step === "choice") browsers[c.step][brandOf(c.brand).id] += Number(c.n);
+    // (where views come from: ways-in.ts, brandReport)
+    if (c.detail && c.step !== "seen") details.set(`${c.step}\n${c.detail}`, (details.get(`${c.step}\n${c.detail}`) ?? 0) + Number(c.n));
   }
   const langs = new Map<string, { seen: number; signedUp: number }>();
   const langRow = (l: string) => langs.get(l) ?? langs.set(l, { seen: 0, signedUp: 0 }).get(l)!;
@@ -690,7 +699,12 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
   return {
     days,
     since,
-    funnel: FUNNEL_STEPS.map((step, i) => ({ step, n: step === "start" || step === "choice" ? total[step] : people.filter((x) => x >= i).length })),
+    funnel: FUNNEL_STEPS.map((step, i) => {
+      if (step === "start" || step === "choice") return { step, n: total[step], byBrand: browsers[step] };
+      const byBrand = perBrand();
+      for (const p of people) if (p.at >= i) byBrand[p.brand]++;
+      return { step, n: people.filter((p) => p.at >= i).length, byBrand };
+    }),
     total,
     perDay: [...perDay].map(([day, c]) => ({ day, ...c })).sort((a, b) => b.day.localeCompare(a.day)),
     byAi: [...byAi].map(([ai, s]) => ({ ai, chosen: s.chosen.size, install: s.install.size, connected: s.connected.size, firstCall: s.firstCall.size, built: s.built.size })).sort((a, b) => b.chosen - a.chosen || b.connected - a.connected || a.ai.localeCompare(b.ai)),

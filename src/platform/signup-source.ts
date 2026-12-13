@@ -120,6 +120,33 @@ export function referrerParts(referrer: string | null, ownHost: string): { r?: s
   return q ? { r: host, q } : { r: host };
 }
 
+// Few and fixed: one counter per day and source (start_count.detail)
+const SOURCES: [source: string, host: RegExp][] = [
+  ["Google", /(^|\.)google\.[a-z.]+$/],
+  ["Other search", /(^|\.)(bing|duckduckgo|ecosia|qwant|startpage|yandex|kagi|baidu)\.[a-z]+$|(^|\.)search\.(yahoo|brave)\.com$/],
+  ["GitHub", /(^|\.)(github\.com|github\.io|githubusercontent\.com)$/],
+  ["X", /^(t\.co|x\.com|twitter\.com|mobile\.(x|twitter)\.com)$/],
+  ["LinkedIn", /(^|\.)(linkedin\.com|lnkd\.in)$/],
+  ["Reddit", /(^|\.)(reddit\.com|redd\.it)$/],
+  ["Hacker News", /^news\.ycombinator\.com$/],
+  ["Other social", /(^|\.)(facebook|instagram|threads|tiktok|youtube|producthunt|bsky)\.(com|net|app)$|^youtu\.be$/],
+  ["AI chat", /(^|\.)(claude\.ai|chatgpt\.com|openai\.com|perplexity\.ai|grok\.com|copilot\.microsoft\.com)$/],
+  ["Our other sites", /(^|\.)(openpolsia|firmkit)\.[a-z]+$/]
+];
+const UTM: Record<string, string> = { twitter: "X", x: "X", linkedin: "LinkedIn", github: "GitHub", reddit: "Reddit", google: "Google", hackernews: "Hacker News", hn: "Hacker News" };
+export const NO_SOURCE = "Typed in or not sent";
+
+/** The source of a referring host ("" or null: none), else of utm_source. */
+export function sourceName(host: string | null | undefined, utm?: string | null): string {
+  const h = (host ?? "").toLowerCase().replace(/^www\./, "");
+  if (h) return SOURCES.find(([, re]) => re.test(h))?.[0] ?? "Other sites";
+  const u = (utm ?? "").trim().toLowerCase();
+  return u ? (UTM[u] ?? "Other sites") : NO_SOURCE;
+}
+
+/** The source of a page view. */
+export const sourceOfView = (request: Request, url: URL): string => sourceName(referrerParts(request.headers.get("referer"), url.hostname).r, url.searchParams.get("utm_source"));
+
 /** What a first request tells about where the visitor came from. */
 export function firstTouchOf(request: Request, url: URL): FirstTouch {
   const host = url.hostname.toLowerCase();

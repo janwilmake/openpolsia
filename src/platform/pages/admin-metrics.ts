@@ -11,9 +11,11 @@ import { feeRebateProblems, type FeeMonthProblem } from "../../capabilities/paym
 import { feeFlatFrom, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from "../../capabilities/payments/fee";
 import { mcpMetrics } from "../../mcp/mcp";
 import { trialMetrics } from "../../mcp/mcp-trial";
+import { BRANDS, type PerBrand } from "../brand";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
 import { START_STEPS, startFunnel, type FunnelStepName, type StartFunnelReport, type StartStepName } from "../start-flow";
+import { brandReport, waysIn, type BrandReport, type Way, type WayStep } from "../ways-in";
 import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
 import { startBuilds, type StartBuild } from "../start-build";
 import { retentionReport, type RetentionReport } from "../retention";
@@ -21,8 +23,8 @@ import { countryReport, type CountryCounts, type CountryReport } from "../founde
 import { gapReport, type GapReport, type GapRow } from "../business-fit";
 import { skillUseReport, type SkillUseRow } from "../../mcp/mcp-skill-use";
 
-// The owner's page, per week: the start funnel, money, active founders and
-// the daily routine; the rest folded under it.
+// The owner's page, per week: the three ways in, the two brands, money,
+// active founders and the daily routine; the rest folded under it.
 
 /** Warnings about Stripe Connect's webhook endpoints: a mode with connected
  *  accounts but no endpoint gets no payment events (revenue, refunds,
@@ -241,23 +243,69 @@ const FUNNEL_WORDS: Record<FunnelStepName, [name: string, title: string]> = {
   firstCall: ["First message", "The AI's first tool call"],
   routine: ["Routine", "The daily routine ran by itself for the first time: before that nothing tells us it was made"]
 };
+const WAY_WORDS: Record<string, [name: string, title: string]> = {
+  ...FUNNEL_WORDS,
+  invited: ["Invited", "People without an account who were emailed an invite, or a company handed over"],
+  joined: ["Joined", "Signed in and accepted"]
+};
 
-/** The funnel at the top: each step's number, its share of the step before,
- *  a bar, and the period before it. */
-export function funnelSection(r: StartFunnelReport | null, before: StartFunnelReport | null = null): string {
-  const head = `<h2>Get started to routine, last ${r ? r.days : PERIOD} days</h2>`;
-  if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
-  const max = Math.max(1, ...r.funnel.map((f) => f.n));
-  const rows = r.funnel
-    .map((f, i) => {
-      const prev = i ? r.funnel[i - 1].n : 0;
-      const [name, title] = FUNNEL_WORDS[f.step];
-      return `<tr title="${esc(title)}"><td>${name}</td><td class="wide"><span class="bar" style="width:${Math.round((100 * f.n) / max)}%"></span></td><td><strong>${f.n}</strong></td><td>${prev ? `${Math.round((100 * f.n) / prev)}%` : ""}</td>${before ? `<td>${before.funnel[i].n}</td>` : ""}</tr>`;
+interface Step {
+  step: string;
+  n: number;
+  byBrand: PerBrand;
+}
+
+// (Firmkit first: the name we promote)
+const BRAND_COLUMNS = [BRANDS.firmkit, BRANDS.openpolsia];
+const brandHeads = BRAND_COLUMNS.map((b) => `<th>${esc(b.name)}</th>`).join("");
+const brandCells = (p: PerBrand | null) => BRAND_COLUMNS.map((b) => `<td>${p ? p[b.id] : "–"}</td>`).join("");
+
+/** One way in: each step's number, a bar, its share of the step before, per
+ *  brand, and the period before it. */
+function stepTable(steps: Step[], before: Step[] | null, days: number, words = WAY_WORDS): string {
+  const max = Math.max(1, ...steps.map((s) => s.n));
+  const rows = steps
+    .map((s, i) => {
+      const prev = i ? steps[i - 1].n : 0;
+      const [name, title] = words[s.step];
+      return `<tr title="${esc(title)}"><td>${name}</td><td class="wide"><span class="bar" style="width:${Math.round((100 * s.n) / max)}%"></span></td><td><strong>${s.n}</strong></td><td>${prev ? `${Math.round((100 * s.n) / prev)}%` : ""}</td>${brandCells(s.byBrand)}${before ? `<td>${before[i].n}</td>` : ""}</tr>`;
     })
     .join("");
+  return `<div class="box"><table class="funnel"><thead><tr><th></th><th class="wide"></th><th>All</th><th>Of the step before</th>${brandHeads}${before ? `<th>${days} days before</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+/** The website's funnel, at the top. */
+export function funnelSection(r: StartFunnelReport | null, before: StartFunnelReport | null = null): string {
+  const head = `<h2>From the website, last ${r ? r.days : PERIOD} days</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
   return `${head}
-<p class="note">Landing page views: ${r.total.seen}${before ? ` (${before.total.seen} the ${before.days} days before)` : ""}. The first two steps are browsers, the rest people; without us and the evals from Signed in on. Counted since 11 December 2026.</p>
-<div class="box"><table class="funnel"><thead><tr><th></th><th class="wide"></th><th></th><th>Of the step before</th>${before ? `<th>${before.days} days before</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
+<p class="note">The first two steps are browsers, ours too; the rest people, without us. Counted since 11 December 2026.</p>
+${stepTable(r.funnel, before?.funnel ?? null, r.days)}`;
+}
+
+type Ways = Record<Way, WayStep[]>;
+
+/** The other two ways in (ways-in.ts). */
+export function waysSection(r: Ways | null, before: Ways | null = null, days = PERIOD): string {
+  const part = (way: Way, title: string, note: string) =>
+    `<h2>${title}, last ${days} days</h2>\n` + (r ? `<p class="note">${note}</p>\n${stepTable(r[way], before?.[way] ?? null, days)}` : '<p class="note">Not available (the query failed: see the logs).</p>');
+  return `${part("invite", "By invite", "New people only, handovers included.")}
+${part("direct", "Straight from their AI", "Added our address in their AI and made the account there. Who stopped before signing in isn't counted.")}`;
+}
+
+/** Which of the two names brings people in (ways-in.ts). */
+export function brandSection(r: BrandReport | null, days = PERIOD): string {
+  const head = `<h2>Firmkit or OpenPolsia</h2>`;
+  if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
+  const group = (name: string, title: string) => `<th colspan="2" title="${esc(title)}">${name}</th>`;
+  const weeks = r.weeks.map((w, i) => `<tr><td>${esc(w.week)}${i ? "" : " <small>(so far)</small>"}</td>${brandCells(w.views)}${brandCells(w.signups)}${brandCells(w.connected)}</tr>`).join("");
+  const sources = r.sources.map((s) => `<tr><td>${esc(s.source)}</td>${brandCells(s.views)}${brandCells(s.signups)}</tr>`).join("");
+  const views = group("Page views", "The landing page opened, bots left out; counted since 11 December 2026");
+  const signups = group("Sign-ups", "New accounts, every way in, by the site they were made on");
+  return `${head}
+<p class="note">Every way in, without us. Before December 2026 there was only OpenPolsia.</p>
+<div class="box"><table><thead><tr><th></th>${views}${signups}${group("Connected", "Of those sign-ups, with an AI connected by now")}</tr><tr><th>Week of</th>${brandHeads.repeat(3)}</tr></thead><tbody>${weeks}</tbody></table></div>
+<div class="box"><table><thead><tr><th></th>${views}${signups}</tr><tr><th>From, last ${days} days</th>${brandHeads.repeat(2)}</tr></thead><tbody>${sources || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
 }
 
 /** What came in and what it cost, per week (from Monday, UTC): wallets and
@@ -489,9 +537,12 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       return null;
     });
   const flatFrom = await feeFlatFrom(env);
-  const [start, startBefore, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+  const [start, startBefore, ways, waysBefore, brands, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
     read("start funnel", startFunnel(db, PERIOD, Date.now(), adminEmails(env))),
     read("start funnel before", startFunnel(db, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))),
+    read("ways in", waysIn(db, PERIOD, Date.now(), adminEmails(env))),
+    read("ways in before", waysIn(db, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))),
+    read("brand report", brandReport(db, PERIOD, Date.now(), adminEmails(env))),
     read("money per week", moneyByWeek(db)),
     read("stripe stats", subscriptionStats(env)),
     read("retention report", retentionReport(env)),
@@ -557,6 +608,8 @@ ${feeRebateWarningsHTML(rebateProblems ?? [])}
 ${feeOverRateWarningsHTML(overRate ?? [])}
 <h1>Metrics</h1>
 ${funnelSection(start, startBefore)}
+${waysSection(ways, waysBefore)}
+${brandSection(brands)}
 ${startBuildsSection(builds ?? [])}
 ${moneySection(money, subs ? subs.paying + subs.pastDue + subs.unpaid : null)}
 ${retentionSection(retention)}
