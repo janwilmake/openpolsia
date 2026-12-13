@@ -599,7 +599,7 @@ await test("a top-up: the link paid first, being paid or not to be closed: the c
   walletStripe.topUpSession = real;
 });
 
-await test("a second top-up link: the one added in the last hour is named, a code from before it is refused; one paid but not credited yet, or Stripe without an answer: not charged; other open links close", async () => {
+await test("a second top-up link: the one added in the last hour is named, a code from before it is refused", async () => {
   run(`DELETE FROM wallet_ledger WHERE user_id = 'u1'`);
   const before = charges.length;
   const one = await tool(ada, "topUpLink", { amount: 20 });
@@ -614,15 +614,24 @@ await test("a second top-up link: the one added in the last hour is named, a cod
   assert.match(no.data.error, /It changed since the founder was asked/);
   const three = await tool(ada, "topUpLink", { amount: 20 });
   assert.match(three.actions[0].what, new RegExp(`\\nThis is another one: \\$20\\.00 was added at ${at.slice(11, 16)} UTC\\.`));
-  assert.equal(charges.length, before);
+  assert.ok(!(await confirm(ada, three.actions[0].code)).isError, "they said yes to another one");
+  assert.equal(charges.length, before + 1);
+  run(`DELETE FROM wallet_ledger WHERE user_id = 'u1'`);
+  run(`DELETE FROM daily_cap`);
+});
+
+await test("a top-up beside one paid on its link but not credited yet, or Stripe without an answer: not charged; other open links close; two yeses at once: one charge", async () => {
+  run(`DELETE FROM wallet_ledger WHERE user_id = 'u1'`);
+  const before = charges.length;
   // Paid on a link, the webhook not in yet
   paidPages = [{ id: "cs_test_x", open: false, cents: 3000, payment: "pi_not_in" }];
-  const late = await confirm(ada, three.actions[0].code);
+  const late = await confirm(ada, (await tool(ada, "topUpLink", { amount: 20 })).actions[0].code);
   assert.match(late.data.error, /Another top-up of \$30\.00 was just paid on its link; its credit is on its way\. The card wasn't charged/);
   const ask = async () => (await tool(ada, "topUpLink", { amount: 20 })).actions[0].code;
   paidPages = null;
   assert.match((await confirm(ada, await ask())).data.error, /couldn't be checked or closed.*The card wasn't charged/);
   assert.equal(charges.length, before);
+  run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 20000000, 'r1', 'pi_link1', ?)`, new Date(Date.now() - 60_000).toISOString());
   // The credited one is known: they said yes to another one. An older open link closes too
   paidPages = [{ id: "cs_test_1", open: false, cents: 2000, payment: "pi_link1" }];
   await tool(ada, "topUpLink", { amount: 20 });
@@ -649,7 +658,7 @@ await test("a top-up Stripe refuses for sure (4xx): nothing was charged; any oth
     assert.ok(no.isError, no.raw);
     assert.match(no.data.error, /Stripe refused the payment\. Nothing was charged/);
   }
-  for (const e of [{ type: "StripeConnectionError" }, { type: "StripeAPIError", statusCode: 500 }, { type: "StripeIdempotencyError", statusCode: 400 }, { type: "StripeAPIError", statusCode: 409 }]) {
+  for (const e of [{ type: "StripeConnectionError" }, { type: "StripeAPIError", statusCode: 500 }, { type: "StripeIdempotencyError", statusCode: 400 }, { type: "StripeAPIError", statusCode: 409 }, { type: "StripeRateLimitError", statusCode: 429 }]) {
     chargeFails = e;
     const maybe = await go();
     assert.equal(maybe.data.confirming, true, JSON.stringify(e) + maybe.raw);

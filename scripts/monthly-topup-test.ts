@@ -573,27 +573,12 @@ await test("the founder's click on /billing (a POST): the first charge now, no t
   assert.equal((await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 50, o)).ok, false, "below the minimum");
 });
 
-await test("/billing's button: Stripe gives no clear answer on the saved card: being confirmed, never a second page to pay on; only the card or a missing VAT address opens Stripe's page; one just started on a page: no second", async () => {
+await test("the monthly top-up on the saved card, refused by Stripe for sure (4xx): nothing was charged, no page", async () => {
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   const o = { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada" };
   const start = () => setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, o);
   db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
-  for (const e of [{ type: "StripeConnectionError" }, { type: "StripeAPIError", statusCode: 500 }, { type: "StripeAPIError", statusCode: 409 }, { type: "StripeIdempotencyError", statusCode: 400 }, {}]) {
-    calls.length = 0;
-    createFails = Object.assign(new Error("timeout"), e);
-    const out = (await start()) as any;
-    assert.ok(out.ok && out.pending && !out.redirect, JSON.stringify(out));
-    assert.match(((await start()) as any).error, /Another change of the monthly top-up is running/, "none beside one that may have started");
-    db.exec("DELETE FROM daily_cap");
-    assert.match(out.text, /Stripe is confirming.*Don't start it again now/);
-    assert.ok(!calls.some((c) => c.op === "checkout"), JSON.stringify(e));
-  }
-  for (const e of [{ type: "StripeCardError", code: "card_declined" }, { type: "StripeCardError", code: "subscription_payment_intent_requires_action" }, { type: "StripeInvalidRequestError", code: "customer_tax_location_invalid" }]) {
-    createFails = Object.assign(new Error("no"), e);
-    assert.equal(((await start()) as any).redirect, "https://checkout.stripe.com/c/pay/cs_test_monthly", e.code);
-  }
-  // A sure no (4xx): said so, no page
   for (const e of [{ type: "StripeInvalidRequestError", statusCode: 400 }, { type: "StripeAuthenticationError", statusCode: 401 }]) {
     calls.length = 0;
     createFails = Object.assign(new Error("No such product"), e);
@@ -603,6 +588,14 @@ await test("/billing's button: Stripe gives no clear answer on the saved card: b
     assert.ok(!calls.some((c) => c.op === "checkout"));
   }
   createFails = null;
+});
+
+await test("two changes of the monthly top-up at once with different amounts: one starts, the other is told; the lock of one that died ends by itself", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const o = { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada" };
+  const start = () => setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, o);
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
   // Two at once with different amounts: one starts, the other is told
   calls.length = 0;
   let go = () => {};
@@ -619,7 +612,29 @@ await test("/billing's button: Stripe gives no clear answer on the saved card: b
   db.exec("DELETE FROM monthly_topup");
   db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock-monthly:u1', 'lock', ?)`).run(Date.now() - 5 * 60_000 - 1);
   assert.equal(((await start()) as any).ok, true);
-  db.exec("DELETE FROM monthly_topup");
+});
+
+await test("/billing's button: Stripe gives no clear answer on the saved card: being confirmed, never a second page to pay on; only the card or a missing VAT address opens Stripe's page; one just started on a page: no second", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const o = { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada" };
+  const start = () => setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, o);
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
+  for (const e of [{ type: "StripeConnectionError" }, { type: "StripeAPIError", statusCode: 500 }, { type: "StripeAPIError", statusCode: 409 }, { type: "StripeRateLimitError", statusCode: 429 }, { type: "StripeIdempotencyError", statusCode: 400 }, {}]) {
+    calls.length = 0;
+    createFails = Object.assign(new Error("timeout"), e);
+    const out = (await start()) as any;
+    assert.ok(out.ok && out.pending && !out.redirect, JSON.stringify(out));
+    assert.match(((await start()) as any).error, /Another change of the monthly top-up is running/, "none beside one that may have started");
+    db.exec("DELETE FROM daily_cap");
+    assert.match(out.text, /Stripe is confirming.*Don't start it again now/);
+    assert.ok(!calls.some((c) => c.op === "checkout"), JSON.stringify(e));
+  }
+  for (const e of [{ type: "StripeCardError", code: "card_declined" }, { type: "StripeCardError", code: "subscription_payment_intent_requires_action" }, { type: "StripeInvalidRequestError", code: "customer_tax_location_invalid" }]) {
+    createFails = Object.assign(new Error("no"), e);
+    assert.equal(((await start()) as any).redirect, "https://checkout.stripe.com/c/pay/cs_test_monthly", e.code);
+  }
+  createFails = null;
   calls.length = 0;
   beforeSays = "sub_paid_on_a_page";
   const two = (await start()) as any;

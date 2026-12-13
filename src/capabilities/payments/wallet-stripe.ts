@@ -298,11 +298,12 @@ export function cardUnusable(err: { type?: string; code?: string; param?: string
 }
 
 /** Whether Stripe surely refused a charge call: it answered 4xx. Not when
- *  the same idempotency key was there before (409, or with other settings):
- *  that first call may have charged. */
+ *  the same idempotency key was there before (409, or with other settings),
+ *  or for too many calls (429): Stripe's library tries again by itself, and
+ *  an earlier try may have charged. */
 export const surelyRefused = (err: { type?: string; statusCode?: number } | null | undefined): boolean => {
   const s = Number(err?.statusCode);
-  return s >= 400 && s < 500 && s !== 409 && err?.type !== "StripeIdempotencyError";
+  return s >= 400 && s < 500 && s !== 409 && s !== 429 && err?.type !== "StripeIdempotencyError";
 };
 
 /** VAT on a recharge: by the customer's saved address (and tax ids), else
