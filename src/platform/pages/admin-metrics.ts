@@ -21,7 +21,7 @@ import { countryReport, type CountryCounts, type CountryReport } from "../founde
 import { gapReport, type GapReport, type GapRow } from "../business-fit";
 import { skillUseReport, type SkillUseRow } from "../../mcp/mcp-skill-use";
 
-// The owner's page: the start funnel, money per month, active founders and
+// The owner's page, per week: the start funnel, money, active founders and
 // the daily routine; the rest folded under it.
 
 /** Warnings about Stripe Connect's webhook endpoints: a mode with connected
@@ -155,9 +155,9 @@ export function walletSection(w: Awaited<ReturnType<typeof walletOverview>> | nu
 }
 
 /** Outside agents over MCP (mcp.ts): tools/call per day and tool, and
- *  grants made and revoked per day (last 30 days). */
+ *  grants made and revoked per day. */
 function mcpSection(m: Awaited<ReturnType<typeof mcpMetrics>> | null): string {
-  const head = `<h2>MCP (last 30 days)</h2>`;
+  const head = `<h2>MCP, last ${PERIOD} days</h2>`;
   if (!m) return head + '<p class="note">Not available (migration 0038 not applied, or the query failed).</p>';
   const calls = m.calls
     .map((r) => `<tr><td>${esc(r.day)}</td><td>${esc(r.tool)}</td><td>${r.calls}</td><td>${r.errors}</td></tr>`)
@@ -167,16 +167,16 @@ function mcpSection(m: Awaited<ReturnType<typeof mcpMetrics>> | null): string {
     .map((f) => `<tr><td>${esc(f.tool)}</td><td>${esc(f.error || "(no text: before 8 Dec)")}</td><td>${f.n}</td><td>${f.companies}</td><td>${esc(String(f.last).slice(0, 16))}</td></tr>`)
     .join("");
   return `${head}
-<h3>Failed calls, last 7 days (eval runs left out)</h3>
+<h3>Failed calls (eval runs left out)</h3>
 <div class="box"><table><thead><tr><th>Tool</th><th>Error</th><th>Calls</th><th>Companies</th><th>Last</th></tr></thead><tbody>${failures || '<tr><td colspan="5">None</td></tr>'}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Day</th><th>Tool</th><th>Calls</th><th>Errors</th></tr></thead><tbody>${calls || '<tr><td colspan="4">No calls yet</td></tr>'}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Day</th><th>Grants made</th><th>Revoked</th></tr></thead><tbody>${grants || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
 }
 
 /** Agent trials (mcp-trial.ts): started, claimed and expired a day, and by
- *  ref and client (last 30 days). */
+ *  ref and client. */
 function trialSection(m: Awaited<ReturnType<typeof trialMetrics>> | null): string {
-  const head = `<h2>Agent trials (last 30 days)</h2>`;
+  const head = `<h2>Agent trials, last ${PERIOD} days</h2>`;
   if (!m) return head + '<p class="note">Not available (migration 0061 not applied, or the query failed).</p>';
   const days = m.days.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.started}</td><td>${d.claimed}</td><td>${d.expired}</td></tr>`).join("");
   const sources = m.sources.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(s.client)}</td><td>${s.started}</td><td>${s.claimed}</td></tr>`).join("");
@@ -185,10 +185,10 @@ function trialSection(m: Awaited<ReturnType<typeof trialMetrics>> | null): strin
 <div class="box"><table><thead><tr><th>Ref</th><th>Client</th><th>Started</th><th>Claimed</th></tr></thead><tbody>${sources || '<tr><td colspan="4">None yet</td></tr>'}</tbody></table></div>`;
 }
 
-/** Sign-ups per source (signup-source.ts): the last 30 days in all, then
+/** Sign-ups per source (signup-source.ts): in all, then
  *  per day. */
 export function signupSourcesSection(r: SignupSourceReport | null): string {
-  const head = `<h2>Sign-ups by source (last 30 days)</h2>`;
+  const head = `<h2>Sign-ups by source, last ${PERIOD} days</h2>`;
   if (!r) return head + '<p class="note">Not available (migration 0046 not applied, or the query failed).</p>';
   const totals = r.bySource.map((s) => `<tr><td>${esc(s.source)}</td><td>${s.signups}</td></tr>`).join("");
   const days = r.perDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${esc(d.source)}</td><td>${d.signups}</td></tr>`).join("");
@@ -228,6 +228,9 @@ ${table("Week of", r.weeks)}
 ${table("AI", r.byAi)}`;
 }
 
+/** The page's period: a week, next to the one before */
+const PERIOD = 7;
+
 const FUNNEL_WORDS: Record<FunnelStepName, [name: string, title: string]> = {
   start: ["Get started", "Browsers on /start"],
   choice: ["Form filled in", "Browsers: new company, surprise me or grow mine"],
@@ -239,28 +242,28 @@ const FUNNEL_WORDS: Record<FunnelStepName, [name: string, title: string]> = {
   routine: ["Routine", "The daily routine ran by itself for the first time: before that nothing tells us it was made"]
 };
 
-/** The funnel at the top: each step's number, its share of the step before
- *  and a bar. */
-export function funnelSection(r: StartFunnelReport | null): string {
-  const head = `<h2>Get started to routine (last ${r ? r.days : 30} days)</h2>`;
+/** The funnel at the top: each step's number, its share of the step before,
+ *  a bar, and the period before it. */
+export function funnelSection(r: StartFunnelReport | null, before: StartFunnelReport | null = null): string {
+  const head = `<h2>Get started to routine, last ${r ? r.days : PERIOD} days</h2>`;
   if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
   const max = Math.max(1, ...r.funnel.map((f) => f.n));
   const rows = r.funnel
     .map((f, i) => {
-      const before = i ? r.funnel[i - 1].n : 0;
+      const prev = i ? r.funnel[i - 1].n : 0;
       const [name, title] = FUNNEL_WORDS[f.step];
-      return `<tr title="${esc(title)}"><td>${name}</td><td class="wide"><span class="bar" style="width:${Math.round((100 * f.n) / max)}%"></span></td><td><strong>${f.n}</strong></td><td>${before ? `${Math.round((100 * f.n) / before)}%` : ""}</td></tr>`;
+      return `<tr title="${esc(title)}"><td>${name}</td><td class="wide"><span class="bar" style="width:${Math.round((100 * f.n) / max)}%"></span></td><td><strong>${f.n}</strong></td><td>${prev ? `${Math.round((100 * f.n) / prev)}%` : ""}</td>${before ? `<td>${before.funnel[i].n}</td>` : ""}</tr>`;
     })
     .join("");
   return `${head}
-<p class="note">Landing page views: ${r.total.seen}. The first two steps are browsers, the rest people; without us and the evals from Signed in on. % is of the step before.</p>
-<div class="box"><table class="funnel"><tbody>${rows}</tbody></table></div>`;
+<p class="note">Landing page views: ${r.total.seen}${before ? ` (${before.total.seen} the ${before.days} days before)` : ""}. The first two steps are browsers, the rest people; without us and the evals from Signed in on. Counted since 11 December 2026.</p>
+<div class="box"><table class="funnel"><thead><tr><th></th><th class="wide"></th><th></th><th>Of the step before</th>${before ? `<th>${before.days} days before</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
-/** What came in and what it cost, per month: wallets and the sales fee, and
- *  the old plan's payments while they last. */
-export interface MoneyMonth {
-  month: string;
+/** What came in and what it cost, per week (from Monday, UTC): wallets and
+ *  the sales fee, and the old plan's payments while they last. */
+export interface MoneyWeek {
+  week: string;
   plan: number;
   walletIn: number;
   walletUsed: number;
@@ -273,60 +276,63 @@ export interface MoneyMonth {
 // The ledger's kinds that are money (the rest of the credit was given)
 const PAID_IN = "('topup', 'recharge', 'monthly', 'refund', 'dispute', 'dispute_won')";
 const GIVEN = "('card_bonus', 'adjustment', 'expiry')";
+const weekOf = (col: string) => `date(${col}, 'weekday 0', '-6 days')`;
 
-export async function moneyByMonth(db: D1Database, now = Date.now(), months = 6): Promise<MoneyMonth[]> {
-  const d = new Date(now);
-  const from = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - months + 1, 1)).toISOString();
+export async function moneyByWeek(db: D1Database, now = Date.now(), weeks = 8): Promise<MoneyWeek[]> {
+  const DAY = 86400_000;
+  const monday = Math.floor(now / DAY) * DAY - ((new Date(now).getUTCDay() + 6) % 7) * DAY;
+  const from = new Date(monday - (weeks - 1) * 7 * DAY).toISOString();
   const all = async <T>(sql: string) => (await db.prepare(sql).bind(from).all<T>()).results ?? [];
   const [plan, wallet, fees, cost, signups] = await Promise.all([
-    all<{ m: string; n: number }>(`SELECT substr(created_at, 1, 7) AS m, SUM(amount_usd) AS n FROM revenue_event WHERE created_at >= ? GROUP BY m`),
-    all<{ m: string; paid: number; used: number }>(
-      `SELECT substr(created_at, 1, 7) AS m, SUM(CASE WHEN kind IN ${PAID_IN} THEN amount_micros ELSE 0 END) / 1e6 AS paid,
+    all<{ w: string; n: number }>(`SELECT ${weekOf("created_at")} AS w, SUM(amount_usd) AS n FROM revenue_event WHERE created_at >= ? GROUP BY w`),
+    all<{ w: string; paid: number; used: number }>(
+      `SELECT ${weekOf("created_at")} AS w, SUM(CASE WHEN kind IN ${PAID_IN} THEN amount_micros ELSE 0 END) / 1e6 AS paid,
               -SUM(CASE WHEN kind IN ${PAID_IN} OR kind IN ${GIVEN} THEN 0 ELSE amount_micros END) / 1e6 AS used
-         FROM wallet_ledger WHERE created_at >= ? GROUP BY m`
+         FROM wallet_ledger WHERE created_at >= ? GROUP BY w`
     ),
-    all<{ m: string; currency: string; n: number }>(
-      `SELECT substr(created_at, 1, 7) AS m, currency, SUM(COALESCE(fee, 0) - fee_refunded) AS n FROM stripe_charge WHERE created_at >= ? AND mode = 'live' GROUP BY m, currency HAVING n <> 0 ORDER BY currency`
+    all<{ w: string; currency: string; n: number }>(
+      `SELECT ${weekOf("created_at")} AS w, currency, SUM(COALESCE(fee, 0) - fee_refunded) AS n FROM stripe_charge WHERE created_at >= ? AND mode = 'live' GROUP BY w, currency HAVING n <> 0 ORDER BY currency`
     ),
-    // Companies' apps as we count them, and the company AI until it was removed
-    all<{ m: string; n: number }>(
-      `SELECT m, SUM(n) AS n FROM (
-         SELECT month AS m, SUM(amount) AS n FROM company_usage WHERE month >= substr(?1, 1, 7) AND metric = 'cost_usd' AND app = '' GROUP BY month
-         UNION ALL SELECT substr(created_at, 1, 7), SUM(cost_usd) FROM usage_event WHERE created_at >= ?1 GROUP BY 1) GROUP BY m`
+    // Companies' apps as Cloudflare counts them (usage-reconcile.ts, once a
+    // day, from 2 December 2026), and the company AI until it was removed
+    all<{ w: string; n: number }>(
+      `SELECT w, SUM(n) AS n FROM (
+         SELECT ${weekOf("day")} AS w, SUM(cloud) AS n FROM usage_drift WHERE day >= substr(?1, 1, 10) AND metric = 'cost_usd' GROUP BY 1
+         UNION ALL SELECT ${weekOf("created_at")}, SUM(cost_usd) FROM usage_event WHERE created_at >= ?1 GROUP BY 1) GROUP BY w`
     ),
-    all<{ m: string; n: number }>(`SELECT substr(createdAt, 1, 7) AS m, COUNT(*) AS n FROM "user" WHERE createdAt >= ? AND ${notEvalUser("id")} GROUP BY m`)
+    all<{ w: string; n: number }>(`SELECT ${weekOf("createdAt")} AS w, COUNT(*) AS n FROM "user" WHERE createdAt >= ? AND ${notEvalUser("id")} GROUP BY w`)
   ]);
-  const of = (rows: { m: string; n: number }[], m: string) => Number(rows.find((r) => r.m === m)?.n) || 0;
-  return Array.from({ length: months }, (_, i) => {
-    const month = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - i, 1)).toISOString().slice(0, 7);
-    const w = wallet.find((r) => r.m === month);
+  const of = (rows: { w: string; n: number }[], w: string) => Number(rows.find((r) => r.w === w)?.n) || 0;
+  return Array.from({ length: weeks }, (_, i) => {
+    const week = new Date(monday - i * 7 * DAY).toISOString().slice(0, 10);
+    const l = wallet.find((r) => r.w === week);
     return {
-      month,
-      plan: of(plan, month),
-      walletIn: Number(w?.paid) || 0,
-      walletUsed: Number(w?.used) || 0,
-      fee: fees.filter((f) => f.m === month).map((f) => moneyText(Number(f.n), f.currency)).join(" · "),
-      cost: of(cost, month),
-      signups: of(signups, month)
+      week,
+      plan: of(plan, week),
+      walletIn: Number(l?.paid) || 0,
+      walletUsed: Number(l?.used) || 0,
+      fee: fees.filter((f) => f.w === week).map((f) => moneyText(Number(f.n), f.currency)).join(" · "),
+      cost: of(cost, week),
+      signups: of(signups, week)
     };
   });
 }
 
-export function moneySection(rows: MoneyMonth[] | null, oldPlan: number | null): string {
-  const head = `<h2>Money per month</h2>`;
+export function moneySection(rows: MoneyWeek[] | null, oldPlan: number | null): string {
+  const head = `<h2>Money per week</h2>`;
   if (!rows) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
   const trs = rows
-    .map((r) => `<tr><td>${esc(r.month)}</td><td>${r.signups}</td><td>${usd(r.walletIn)}</td><td>${usd(r.walletUsed)}</td><td>${esc(r.fee || "–")}</td><td>${usd(r.plan)}</td><td>${usd(r.cost)}</td></tr>`)
+    .map((r, i) => `<tr><td>${esc(r.week)}${i ? "" : " <small>(so far)</small>"}</td><td>${r.signups}</td><td>${usd(r.walletIn)}</td><td>${usd(r.walletUsed)}</td><td>${esc(r.fee || "–")}</td><td>${usd(r.plan)}</td><td>${usd(r.cost)}</td></tr>`)
     .join("");
   return `${head}
 <p class="note">Paid in is credit we owe until it is used; of what is used we keep the 10%.${oldPlan ? ` Still on the old plan: ${oldPlan}.` : ""} Our own companies are in it.</p>
-<div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th title="Top-ups, less refunds and disputes">Paid into wallets</th><th title="Usage, phone, domains, ads">Used from wallets</th><th title="Live payments of founders' customers, less what went back">Sales fee</th><th>Old plan</th><th title="Apps, databases and files as we count them, evals included; the company AI until December 2026">Cost</th></tr></thead><tbody>${trs}</tbody></table></div>`;
+<div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th title="Top-ups, less refunds and disputes">Paid into wallets</th><th title="Usage, phone, domains, ads">Used from wallets</th><th title="Live payments of founders' customers, less what went back">Sales fee</th><th>Old plan</th><th title="Companies' apps as Cloudflare counts them, evals included; the company AI until December 2026">Cost</th></tr></thead><tbody>${trs}</tbody></table></div>`;
 }
 
 /** The start flow, landing page to first tool call (start-flow.ts): in all
  *  and per day, then per AI. */
 export function startFunnelSection(r: StartFunnelReport | null): string {
-  const head = `<h2>Start flow per day and AI (last ${r ? r.days : 30} days)</h2>`;
+  const head = `<h2>Start flow per day and AI (last ${r ? r.days : PERIOD} days)</h2>`;
   if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
   const ths = START_STEPS.map((s) => `<th title="${esc(START_WORDS[s][1])}">${START_WORDS[s][0]}</th>`).join("");
   const all = START_STEPS.map((s, i) => {
@@ -371,7 +377,7 @@ export function funnelCells(c: FunnelCounts): string {
 /** The funnel per source (source-funnel.ts): per source and brand, then
  *  per week. Counts only. */
 export function sourceFunnelSection(r: SourceFunnelReport | null): string {
-  const head = `<h2>Funnel by source (${r ? r.days : 30} days)</h2>`;
+  const head = `<h2>Funnel by source (${r ? r.days : PERIOD} days)</h2>`;
   if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
   const sources = r.bySource.map((s) => `<tr><td>${esc(s.source)}</td><td>${esc(s.brand)}</td>${funnelCells(s)}</tr>`).join("");
   const weeks = r.byWeek.map((w) => `<tr><td>${esc(w.week)}</td><td>${esc(w.source)}</td>${funnelCells(w)}</tr>`).join("");
@@ -461,7 +467,7 @@ export function gapSection(r: GapReport | null): string {
 }
 
 /** Which clients load the skills (mcp-skill-use.ts): per client, the
- *  connections of the last 30 days and how they got the skills. */
+ *  connections and how they got the skills. */
 export function skillUseSection(rows: SkillUseRow[] | null): string {
   const head = `<h2>Skills by client</h2>`;
   if (!rows) return head + '<p class="note">Not available (migration 0074 not applied, or the query failed).</p>';
@@ -470,7 +476,7 @@ export function skillUseSection(rows: SkillUseRow[] | null): string {
     .map((r) => `<tr><td>${esc(r.client)}</td><td>${r.connections}</td><td>${r.sessions}</td><td>${r.declared}</td><td>${r.viaProtocol}</td><td>${r.viaTool}</td><td>${r.never}</td></tr>`)
     .join("");
   return `${head}
-<div class="box"><table><thead><tr><th>Client, 30 d</th><th>Connections</th><th>Sessions</th><th>Declares skills</th><th>Read over MCP</th><th>Read with readSkill</th><th>Never read</th></tr></thead><tbody>${body}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Client, ${PERIOD} d</th><th>Connections</th><th>Sessions</th><th>Declares skills</th><th>Read over MCP</th><th>Read with readSkill</th><th>Never read</th></tr></thead><tbody>${body}</tbody></table></div>
 <p class="note">Declares skills: the client sent the skills extension at initialize. Read over MCP: skills/list, skills/get or skill:// resources. A connection that never reads one works without our skills.</p>`;
 }
 
@@ -483,23 +489,24 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       return null;
     });
   const flatFrom = await feeFlatFrom(env);
-  const [start, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
-    read("start funnel", startFunnel(db, 30, Date.now(), adminEmails(env))),
-    read("money per month", moneyByMonth(db)),
+  const [start, startBefore, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+    read("start funnel", startFunnel(db, PERIOD, Date.now(), adminEmails(env))),
+    read("start funnel before", startFunnel(db, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))),
+    read("money per week", moneyByWeek(db)),
     read("stripe stats", subscriptionStats(env)),
     read("retention report", retentionReport(env)),
     read("ideas funnel", ideasFunnel(db)),
     read("start builds", startBuilds(db)),
-    read("signup sources", signupSources(db)),
-    read("source funnel", sourceFunnel(env)),
-    read("country report", countryReport(env)),
-    read("gap report", gapReport(db)),
-    read("skill use report", skillUseReport(db))
+    read("signup sources", signupSources(db, PERIOD)),
+    read("source funnel", sourceFunnel(env, { days: PERIOD })),
+    read("country report", countryReport(env, { days: PERIOD })),
+    read("gap report", gapReport(db, { days: PERIOD })),
+    read("skill use report", skillUseReport(db, PERIOD))
   ]);
   const [wallets, mcp, agentTrials, reconcile, mail, webhooks, feeProblems, rebateProblems, overRate, topCompanies] = await Promise.all([
     read("wallet overview", walletOverview(db)),
-    read("mcp metrics", mcpMetrics(db)),
-    read("trial metrics", trialMetrics(db)),
+    read("mcp metrics", mcpMetrics(db, PERIOD)),
+    read("trial metrics", trialMetrics(db, PERIOD)),
     read("reconcile report", reconcileReport(db)),
     read("mail domains", mailDomainCount(env)),
     read("stripe webhook health", connectWebhookHealth(env)),
@@ -539,7 +546,7 @@ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee;white-space:
 th{color:#555;font-weight:600}
 td:not(:first-child),th:not(:first-child){text-align:right}
 .bar{display:inline-block;height:10px;background:#111;vertical-align:middle}.bar.ro{background:#ccc}
-.funnel td.wide{width:60%;text-align:left}.funnel .bar{height:18px;border-radius:3px;min-width:2px}
+.funnel .wide{width:50%;text-align:left}.funnel .bar{height:18px;border-radius:3px;min-width:2px}
 .kpi small{display:block;color:#555;font-size:12px;margin-top:2px}
 .warn{border:1px solid #e0b4b4;background:#fff6f6;color:#8a1c1c;border-radius:8px;padding:4px 16px;margin:16px 0;font-size:14px}
 details{border-top:1px solid #e0e0e0;padding:12px 0}details:first-of-type{margin-top:40px}summary{cursor:pointer;font-weight:600}
@@ -549,7 +556,7 @@ ${feeReturnWarningsHTML(feeProblems ?? [])}
 ${feeRebateWarningsHTML(rebateProblems ?? [])}
 ${feeOverRateWarningsHTML(overRate ?? [])}
 <h1>Metrics</h1>
-${funnelSection(start)}
+${funnelSection(start, startBefore)}
 ${startBuildsSection(builds ?? [])}
 ${moneySection(money, subs ? subs.paying + subs.pastDue + subs.unpaid : null)}
 ${retentionSection(retention)}

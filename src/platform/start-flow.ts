@@ -570,12 +570,15 @@ export interface StartFunnelReport {
   details: { step: string; detail: string; n: number }[];
 }
 
-/** The steps of the last `days` days. Before sign-in: totals. From sign-up
+/** The steps of the last `days` days (UTC days, the one of `now` included, so
+ *  two periods in a row share none). Before sign-in: totals. From sign-up
  *  on: people (no eval users) who came through /start, each once per step,
  *  on the day they first reached it. The tool calls go back 30 days.
  *  leaveOut: the owner's addresses (adminEmails), lowercase. */
 export async function startFunnel(db: D1Database, days = 30, now = Date.now(), leaveOut: string[] = []): Promise<StartFunnelReport> {
-  const since = new Date(now - days * 86400_000).toISOString();
+  const end = (Math.floor(now / 86400_000) + 1) * 86400_000;
+  const since = new Date(end - days * 86400_000).toISOString();
+  const until = new Date(end).toISOString();
   const all = async <T>(sql: string, ...b: unknown[]) => (await db.prepare(sql).bind(...b).all<T>()).results ?? [];
   const out = new Set(leaveOut.length ? (await all<{ id: string }>(`SELECT id FROM "user" WHERE LOWER(email) IN (${leaveOut.map(() => "?").join(", ")})`, ...leaveOut)).map((u) => u.id) : []);
   const reached = new Map<string, number>();
@@ -583,7 +586,7 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
     const at = reached.get(user);
     if (at !== undefined) reached.set(user, Math.max(at, FUNNEL_STEPS.indexOf(step)));
   };
-  for (const f of await all<{ user_id: string }>(`SELECT user_id FROM start_flow WHERE started_at >= ?1 AND COALESCE(method, '') <> '${INVITED}' AND ${notEvalUser("user_id")}`, since))
+  for (const f of await all<{ user_id: string }>(`SELECT user_id FROM start_flow WHERE started_at >= ?1 AND started_at < ?2 AND COALESCE(method, '') <> '${INVITED}' AND ${notEvalUser("user_id")}`, since, until))
     if (!out.has(f.user_id)) reached.set(f.user_id, FUNNEL_STEPS.indexOf("signedIn"));
   const perDay = new Map<string, Counts>();
   const zero = () => Object.fromEntries(START_STEPS.map((s) => [s, 0])) as Counts;
@@ -593,7 +596,7 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
     perDay.get(day)![step] += n;
     total[step] += n;
   };
-  const counts = await all<{ day: string; step: StartStepName; detail: string; n: number }>(`SELECT day, step, detail, SUM(n) AS n FROM start_count WHERE day >= ? GROUP BY day, step, detail`, since.slice(0, 10));
+  const counts = await all<{ day: string; step: StartStepName; detail: string; n: number }>(`SELECT day, step, detail, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? GROUP BY day, step, detail`, since.slice(0, 10), until.slice(0, 10));
   const details = new Map<string, number>();
   for (const c of counts) {
     if (!START_STEPS.includes(c.step)) continue;
@@ -602,12 +605,13 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
   }
   const langs = new Map<string, { seen: number; signedUp: number }>();
   const langRow = (l: string) => langs.get(l) ?? langs.set(l, { seen: 0, signedUp: 0 }).get(l)!;
-  for (const r of await all<{ lang: string; n: number }>(`SELECT lang, SUM(n) AS n FROM start_count WHERE day >= ? AND step = 'seen' GROUP BY lang`, since.slice(0, 10))) langRow(r.lang).seen = Number(r.n);
+  for (const r of await all<{ lang: string; n: number }>(`SELECT lang, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? AND step = 'seen' GROUP BY lang`, since.slice(0, 10), until.slice(0, 10))) langRow(r.lang).seen = Number(r.n);
   // New accounts: made within the hour before they reached /start
   for (const r of await all<{ user_id: string; day: string; lang: string }>(
     `SELECT f.user_id, substr(f.started_at, 1, 10) AS day, f.lang FROM start_flow f JOIN "user" u ON u.id = f.user_id
-      WHERE f.started_at >= ?1 AND COALESCE(f.method, '') <> '${INVITED}' AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
-    since
+      WHERE f.started_at >= ?1 AND f.started_at < ?2 AND COALESCE(f.method, '') <> '${INVITED}' AND julianday(f.started_at) - julianday(u.createdAt) < 1.0 / 24 AND ${notEvalUser("f.user_id")}`,
+    since,
+    until
   )) {
     if (out.has(r.user_id)) continue;
     add(r.day, "signedUp");
@@ -622,8 +626,9 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
     add(day, step);
   };
   for (const e of await all<{ user_id: string; kind: string; feature: string; first_at: string }>(
-    `SELECT user_id, kind, feature, first_at FROM funnel_event WHERE kind IN ('start_ai', 'start_install') AND first_at >= ?1 AND ${notEvalUser("user_id")} ORDER BY first_at`,
-    since
+    `SELECT user_id, kind, feature, first_at FROM funnel_event WHERE kind IN ('start_ai', 'start_install') AND first_at >= ?1 AND first_at < ?2 AND ${notEvalUser("user_id")} ORDER BY first_at`,
+    since,
+    until
   )) {
     if (out.has(e.user_id)) continue;
     reach(e.user_id, e.kind === "start_ai" ? "ai" : "install");
@@ -632,11 +637,12 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
     first(e.first_at.slice(0, 10), e.kind === "start_ai" ? "ai" : "install", e.user_id);
   }
   for (const g of await all<Grant & { user_id: string; call_at: string | null; built_at: string | null }>(
-    `SELECT g.user_id, g.client_id, g.client_name, g.created_at, (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id) AS call_at,
-            (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id AND c.ok = 1 AND c.tool IN (${BUILT_TOOLS.map((t) => `'${t}'`).join(", ")})) AS built_at
+    `SELECT g.user_id, g.client_id, g.client_name, g.created_at, (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id AND c.at < ?2) AS call_at,
+            (SELECT MIN(c.at) FROM mcp_call c WHERE c.grant_id = g.id AND c.at < ?2 AND c.ok = 1 AND c.tool IN (${BUILT_TOOLS.map((t) => `'${t}'`).join(", ")})) AS built_at
        FROM mcp_grant g JOIN start_flow f ON f.user_id = g.user_id AND g.created_at >= f.started_at
-      WHERE g.created_at >= ?1 AND ${notEvalUser("g.user_id")} ORDER BY g.created_at`,
-    since
+      WHERE g.created_at >= ?1 AND g.created_at < ?2 AND ${notEvalUser("g.user_id")} ORDER BY g.created_at`,
+    since,
+    until
   )) {
     if (out.has(g.user_id)) continue;
     reach(g.user_id, g.call_at ? "firstCall" : "connected");
@@ -651,7 +657,7 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
     first(g.built_at.slice(0, 10), "built", g.user_id);
   }
   // The routine's first run by itself: nothing tells us before that that it was made
-  for (const r of await all<{ user_id: string }>(`SELECT DISTINCT r.user_id FROM ideas_run r JOIN start_flow f ON f.user_id = r.user_id WHERE f.started_at >= ?1 AND r.asked = 0`, since).catch(() => [])) reach(r.user_id, "routine");
+  for (const r of await all<{ user_id: string }>(`SELECT DISTINCT r.user_id FROM ideas_run r JOIN start_flow f ON f.user_id = r.user_id WHERE f.started_at >= ?1 AND r.at < ?2 AND r.asked = 0`, since, until).catch(() => [])) reach(r.user_id, "routine");
   const people = [...reached.values()];
   return {
     days,

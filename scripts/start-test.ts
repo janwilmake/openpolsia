@@ -24,7 +24,7 @@ import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
-import { funnelSection, moneyByMonth, moneySection, startFunnelSection } from "../src/platform/pages/admin-metrics";
+import { funnelSection, moneyByWeek, moneySection, startFunnelSection } from "../src/platform/pages/admin-metrics";
 import { pendingOnboarding } from "../src/platform/onboarding";
 import { createCompanyRecord } from "../src/platform/companies";
 import { placeOf } from "../src/platform/company-place";
@@ -1070,15 +1070,26 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   assert.deepEqual(await steps(["tea@example.com"]), [1, 1, 0, 0, 0, 0, 0, 0], "the owner");
   main.prepare(`UPDATE start_flow SET method = 'invite' WHERE user_id = ?`).run(tea);
   assert.deepEqual((await steps()).slice(2), [0, 0, 0, 0, 0, 0], "invited");
+  main.prepare(`UPDATE start_flow SET method = 'idea' WHERE user_id = ?`).run(tea);
+  // A week next to the one before: no day in both, and only what was reached by its end
+  const DAY = 86400_000;
+  const week = async (now: number) => (await startFunnel(DB, 7, now)).funnel.map((f) => f.n);
+  assert.deepEqual(await week(Date.now()), [1, 1, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(await week(Date.now() - 7 * DAY), [0, 0, 0, 0, 0, 0, 0, 0]);
+  const started = q(`SELECT started_at AS s FROM start_flow WHERE user_id = '${tea}'`)[0].s;
+  main.prepare(`UPDATE start_flow SET started_at = ? WHERE user_id = ?`).run(new Date(Date.now() - 8 * DAY).toISOString(), tea);
+  assert.deepEqual((await week(Date.now() - 7 * DAY)).slice(2), [1, 0, 0, 0, 0, 0], "the rest came a week later");
+  main.prepare(`UPDATE start_flow SET started_at = ? WHERE user_id = ?`).run(started, tea);
+  assert.ok(funnelSection(r, r).includes("30 days before"));
   const bars = funnelSection(r);
   assert.ok(bars.indexOf("Get started") < bars.indexOf("Form filled in") && bars.indexOf("First message") < bars.indexOf("<td>Routine") && !bars.includes("tea@") && funnelSection(null).includes("0118"));
   assert.ok(startFunnelSection(r).includes("<td>Claude</td><td>1</td>") && startFunnelSection(null).includes("0118"));
 });
 
-await test("money per month: paid into wallets and used from them apart, credit we gave in neither; the fee per currency, live only; the old plan", async () => {
+await test("money per week: paid into wallets and used from them apart, credit we gave in neither; the fee per currency, live only; the old plan", async () => {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, createdAt TEXT)`);
-  for (const m of ["0008_usage_metrics", "0009_usage_quantity", "0028_stripe_revenue", "0030_company_usage", "0035_stripe_fee_refunded", "0055_wallet"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  for (const m of ["0008_usage_metrics", "0009_usage_quantity", "0028_stripe_revenue", "0035_stripe_fee_refunded", "0055_wallet"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const at = "2026-12-05T10:00:00.000Z";
   db.prepare(`INSERT INTO "user" VALUES ('u1', 'a@example.com', ?), ('u2', 'b@trial.invalid', ?)`).run(at, at);
   const row = db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', ?, ?, ?, ?)`);
@@ -1087,14 +1098,18 @@ await test("money per month: paid into wallets and used from them apart, credit 
   charge.run("c1", "live", "eur", 100, 20, at);
   charge.run("c2", "live", "usd", 50, 0, at);
   charge.run("c3", "test", "usd", 999, 0, at);
-  db.prepare(`INSERT INTO revenue_event (id, created_at, amount_usd, kind) VALUES ('i1', '2026-11-30T23:59:59.000Z', 50, 'subscription')`).run();
+  // (5 December 2026 is a Saturday: the week of Monday 30 November)
+  db.prepare(`INSERT INTO revenue_event (id, created_at, amount_usd, kind) VALUES ('i1', '2026-11-29T23:59:59.000Z', 50, 'subscription')`).run();
   db.prepare(`INSERT INTO usage_event (id, created_at, kind, cost_usd) VALUES ('e1', ?, 'chat', 1.5)`).run(at);
-  db.exec(`INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c', '2026-12', '', 'cost_usd', 2), ('c', '2026-12', 'shop', 'cost_usd', 9), ('c', '2026-12', '', 'markup_usd', 9), ('d', '2026-11', '', 'cost_usd', 0.25), ('d', '2026-10', '', 'cost_usd', 7)`);
-  const rows = await moneyByMonth(d1(db), Date.parse("2026-12-14T00:00:00Z"), 2);
+  db.exec(`CREATE TABLE usage_drift (company_id TEXT, day TEXT, metric TEXT, ours REAL, cloud REAL, settled INTEGER);
+    INSERT INTO usage_drift VALUES ('c', '2026-12-05', 'cost_usd', 1, 2, 1), ('c', '2026-12-05', 'requests', 9, 9, 1), ('d', '2026-12-07', 'cost_usd', 1, 0.25, 0), ('d', '2026-11-22', 'cost_usd', 7, 7, 1)`);
+  const rows = await moneyByWeek(d1(db), Date.parse("2026-12-13T23:59:00Z"), 3);
   assert.deepEqual(rows, [
-    { month: "2026-12", plan: 0, walletIn: 65, walletUsed: 15.5, fee: "€0.80 · $0.50", cost: 3.5, signups: 1 },
-    { month: "2026-11", plan: 50, walletIn: 0, walletUsed: 0, fee: "", cost: 0.25, signups: 0 }
+    { week: "2026-12-07", plan: 0, walletIn: 0, walletUsed: 0, fee: "", cost: 0.25, signups: 0 },
+    { week: "2026-11-30", plan: 0, walletIn: 65, walletUsed: 15.5, fee: "€0.80 · $0.50", cost: 3.5, signups: 1 },
+    { week: "2026-11-23", plan: 50, walletIn: 0, walletUsed: 0, fee: "", cost: 0, signups: 0 }
   ]);
+  assert.equal((await moneyByWeek(d1(db), Date.parse("2026-12-14T00:00:00Z"), 1))[0].week, "2026-12-14", "Monday");
   assert.ok(moneySection(rows, 12).includes("Still on the old plan: 12.") && !moneySection(rows, 0).includes("Still on") && moneySection(null, null).includes("Not available"));
 });
 

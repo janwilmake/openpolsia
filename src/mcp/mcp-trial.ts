@@ -437,9 +437,9 @@ export async function expireTrials(env: Env, waitUntil: (p: Promise<unknown>) =>
 }
 
 /** /admin/metrics: trials started, claimed and expired a day, and by ref
- *  and client (last 30 days). */
-export async function trialMetrics(db: D1Database) {
-  const since = new Date(Date.now() - 30 * 86400_000).toISOString();
+ *  and client (the last `period` days). */
+export async function trialMetrics(db: D1Database, period = 30) {
+  const since = new Date(Date.now() - period * 86400_000).toISOString();
   const [days, sources] = await Promise.all([
     db
       .prepare(
