@@ -4,6 +4,7 @@
 // and argument descriptions, 5 results. Used by scripts/tool-search-test.ts;
 // the how and why: research/tool-findability.md.
 import type { McpToolDef } from "../src/mcp/mcp-tools";
+import { workingTools } from "../src/mcp/tool-surface";
 import { heldOut, type Prompt } from "./tool-search-prompts";
 
 export type Engine = "bm25" | "opening" | "regex";
@@ -92,6 +93,14 @@ export function searcher(tools: McpToolDef[], engine: Engine): (query: string) =
   };
 }
 
+/** The right tools of a question, as this list names them: a list from
+ *  before the merge (December 2026) has the working tools' own names. */
+export function rightNames(prompt: Prompt, names: Set<string>): string[] {
+  const now = prompt.tools.map((t) => t.split(" ")[0]).filter((t) => names.has(t));
+  const old = prompt.tools.flatMap(workingTools).filter((t) => names.has(t));
+  return names.has("companyOverview") ? now : old;
+}
+
 export interface Score {
   prompts: number;
   hit1: number;
@@ -102,13 +111,15 @@ export interface Score {
  *  the first five; which: the ones to tune on, or the held-out ones. */
 export function score(tools: McpToolDef[], engine: Engine, prompts: Prompt[], which: "tuned" | "heldOut"): Score {
   const search = searcher(tools, engine);
+  const names = new Set(tools.map((t) => t.name));
   const mine = prompts.filter((_, i) => heldOut(i) === (which === "heldOut"));
   let hit1 = 0;
   const misses: Score["misses"] = [];
   for (const prompt of mine) {
     const got = search(prompt.query).slice(0, TOP);
-    if (prompt.tools.includes(got[0])) hit1++;
-    if (!got.some((g) => prompt.tools.includes(g))) misses.push({ prompt, got });
+    const right = rightNames(prompt, names);
+    if (right.includes(got[0])) hit1++;
+    if (!got.some((g) => right.includes(g))) misses.push({ prompt, got });
   }
   const percent = (n: number) => Math.round((1000 * n) / mine.length) / 10;
   return { prompts: mine.length, hit1: percent(hit1), hit5: percent(mine.length - misses.length), misses };

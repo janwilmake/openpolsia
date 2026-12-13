@@ -52,6 +52,7 @@ import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { bashSummary } from "./tools/bash";
 import { textBooleans } from "./arg-help";
+import { listedTools, resolveCall, shownAnswer } from "./tool-surface";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
@@ -687,19 +688,25 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // host's brand; a ChatGPT connection's without the hidden ones
       const all = [...accountTools(chatgpt, payersOn(env)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
-      const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all.filter((t) => !buildRefuses(grant, t.name));
+      const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name));
+      // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
+      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args) => !trial || trialArgsProblem(tool, args) === null)];
       return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
     }
     case "tools/call": {
-      const asked = msg.params?.name;
-      const askedArgs = msg.params?.arguments ?? {};
-      if (typeof asked !== "string" || !asked) return reply(rpcError(id, -32602, "params.name is required"));
-      if (!askedArgs || typeof askedArgs !== "object" || Array.isArray(askedArgs)) return reply(rpcError(id, -32602, "params.arguments must be an object"));
+      const called = msg.params?.name;
+      const calledArgs = msg.params?.arguments ?? {};
+      if (typeof called !== "string" || !called) return reply(rpcError(id, -32602, "params.name is required"));
+      if (!calledArgs || typeof calledArgs !== "object" || Array.isArray(calledArgs)) return reply(rpcError(id, -32602, "params.arguments must be an object"));
+      const working = [...accountTools(chatgpt, payersOn(env)), ...[...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      // A listed tool with actions, as the tool that does the work
+      // (tool-surface.ts): every check and log below goes by that one
+      const { name: asked, args: askedArgs, shown, also, error: wrong } = resolveCall(called, calledArgs, working);
       // A tool gone from tools/list that a chat's cached list may still call
       // (stripeRequest: stripeRead or stripeWrite; testApp with a write method:
       // testAppWrite); the log keeps the name asked
       const { name, args: sentArgs, removed } = toolAlias(asked, askedArgs);
-      const def = [...accountTools(chatgpt, payersOn(env)), ...appTools(), ...(await mcpToolListWithoutCompany())].find((t) => t.name === name);
+      const def = working.find((t) => t.name === name);
       const args = textBooleans(def?.inputSchema, sentArgs);
       const minute = new Date().toISOString().slice(11, 16);
       if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, burstLimit(MCP_CALLS_PER_MINUTE, paid)))) {
@@ -755,6 +762,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
           if (!named) badRef = true;
         }
         const target = companyTool ? (named ?? state.company) : state.company;
+        // The action or its arguments are wrong (tool-surface.ts): nothing runs
+        if (!refused && wrong) refused = { content: [{ type: "text", text: JSON.stringify({ error: wrong }, null, 1) }], isError: true };
         if (!named && !badRef && (companyTool || name === "members")) choices = await choicesFor(!!session);
         if (!refused && buildRefuses(grant, name, callArgs)) refused = { content: [{ type: "text", text: JSON.stringify({ error: "Not with this connection: it only builds this one company's website (the app site, files only, no code) and its preview. Going live is for its owner or Jan." }) }], isError: true };
         // The company this chat worked on is gone (deleted, handed over, or
@@ -786,7 +795,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         // doesn't allow never reaches it (account tools check their own)
         if (!refused && target && companyTool) {
           const need = toolRole(name, callArgs);
-          if (need !== "self" && !atLeast(target.role, need)) refused = { content: [{ type: "text", text: JSON.stringify({ error: roleRefusal(name, target.role, need, target.name) }, null, 1) }], isError: true };
+          if (need !== "self" && !atLeast(target.role, need)) refused = { content: [{ type: "text", text: JSON.stringify({ error: roleRefusal(shown, target.role, need, target.name) }, null, 1) }], isError: true };
           // Live code of an app the owner allowed to move live money on its
           // own (stripeRule): only the owner changes or runs it
           else if (target.role !== "owner") {
@@ -801,7 +810,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         if (trial && !refused) {
           const problem = name === CLAIM_TOOL.name ? null : trialArgsProblem(name, callArgs);
           if (name === CLAIM_TOOL.name) refused = await claimLinkAnswer(env, issuer, trial);
-          else if (!TRIAL_TOOLS.includes(name)) refused = companyTool || ACCOUNT_TOOL_NAMES.includes(name) ? await trialRefusal(env, issuer, trial, name) : { unknownTool: true };
+          else if (!TRIAL_TOOLS.includes(name)) refused = companyTool || ACCOUNT_TOOL_NAMES.includes(name) ? await trialRefusal(env, issuer, trial, shown) : { unknownTool: true };
           else if (problem) refused = await trialRefusal(env, issuer, trial, problem);
         }
         const own = refused ?? (restores ? await restoreCompanyCall(env, grant, String(args.id)) : null) ?? (await runAccountTool(env, ctx, named ? { ...state, company: named } : state, name, callArgs));
@@ -814,7 +823,13 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
             ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who }, name, callArgs)
             : null;
         if (own) answer = own;
-        else if (app) answer = app;
+        else if (app) {
+          answer = app;
+          // A second read behind it (tool-surface.ts): its text only, so the
+          // answer keeps the first one's shape
+          const more = also && target && "content" in app && !app.isError ? await stubOf(target.id).mcpCall({ ...caller(), companyArg: !!named, ...acting }, also, {}) : null;
+          if (more && "content" in more && "content" in app) answer = { ...app, content: [...app.content, ...more.content] };
+        }
         else if (target && savesFiles && name === SAVE_FILE) {
           const out = await saveFileCall(
             { env, caller: { ...caller(), companyArg: !!named, ...acting }, origin: issuer, company: target, stub: stubOf(target.id) as unknown as SaveFileStub, modern },
@@ -847,6 +862,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
           : "Something went wrong on our side. Try again in a minute.";
         answer = { content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true };
       }
+      answer = shownAnswer(answer, name, shown);
       const worked = choices ? null : named ?? state.company;
       const companyId = worked?.id ?? "";
       // The plan is the company's owner's: a member is told to ask them
@@ -930,7 +946,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
             }))()
         );
       }
-      if ("unknownTool" in answer) return reply(rpcError(id, -32602, `Unknown tool: ${name.slice(0, 64)}. tools/list has the tools; a chat's list can be out of date: start a new chat.`));
+      if ("unknownTool" in answer) return reply(rpcError(id, -32602, `Unknown tool: ${called.slice(0, 64)}. tools/list has the tools; a chat's list can be out of date: start a new chat.`));
       // (its resultType over done's "complete")
       if (files && "upload" in files) return done({ resultType: "upload_required", ...files.upload });
       // (last: its codes are in no log)

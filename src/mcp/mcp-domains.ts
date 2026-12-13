@@ -20,12 +20,16 @@ const ACTIONS = ["list", "dns", "addRecord", "updateRecord", "deleteRecord", "au
 export const DOMAINS_TOOL: McpToolDef = {
   name: "domains",
   description:
-    `The domains bought (or moved) here, in every company the founder owns. "list": each domain, its company, end date, auto-renew, the renewal price a year (Cloudflare's price + 10%), the app addresses on it; company null: that company was deleted, the domain ends on its date (transferOut still works). ` +
-    `"dns" (domain): its DNS records with ids; records the platform needs (an app's address, the company's email: DKIM, SPF, MX) are marked neededFor and are never changed or deleted here. "addRecord" (domain, type A/AAAA/CNAME/TXT/MX/SRV/CAA, name: @ or a label, content (SRV: "priority weight port target"; CAA: 'flags tag "value"'), priority for MX, proxied), "updateRecord" (domain, id, the fields to change; not SRV or CAA: delete and add again), "deleteRecord" (domain, id). ` +
-    `A domain registered elsewhere whose DNS moved here (setupDomain firmkitDns; list: dnsHere) has dns, addRecord, updateRecord and deleteRecord only. ` +
-    `"autoRenew" (domain, on): off = the founder cancels: the domain ends on its date and isn't renewed (website and email on it stop). On needs a card saved for renewals (else the answer has the page where the founder adds one) and time before the charge (35 days before the end). ` +
-    `"move" (domain, company: another company of the founder's; app: the app there): as the move tool with kind "domain" (with every address on it, no downtime; use move for single addresses and for apps and repos). "transferOut" (domain): to another registrar: the auth code is emailed within 5 days (not in the first 60 days). ` +
-    "Writes only on the founder's word. Buying a domain: checkDomain with a name. Putting an app on it: setupDomain.",
+    `The domains bought (or moved) here, in every company the founder owns.\n` +
+    `[list] Every domain bought (or moved) here, in every company the founder owns: its company, end date, auto-renew, the renewal price a year (Cloudflare's price + 10%), the app addresses on it. company null: that company was deleted, the domain ends on its date (it can still be transferred out).\n` +
+    `[dns] The DNS records of a domain bought or moved here, with ids. Records the platform needs (an app's address, the company's email: DKIM, SPF, MX) are marked neededFor.\n` +
+    `[addRecord] type A, AAAA, CNAME, TXT, MX, SRV or CAA; name: @ or a label; content (SRV: "priority weight port target"; CAA: 'flags tag "value"'); priority for MX; proxied.\n` +
+    `[updateRecord] The fields to change; not SRV or CAA: delete and add again.\n` +
+    `[deleteRecord] One record, by its id.\n` +
+    `[records] The records are those of a domain bought here or whose DNS moved here (domainStatus records has them with ids, list says which: dnsHere); elsewhere the founder changes them at their provider. The ones the platform needs (neededFor) are never changed or deleted here. Records only on the founder's word. To buy a domain: buyDomain.\n` +
+    `[autoRenew] on false: the founder cancels; the domain ends on its date and isn't renewed (website and email on it stop). on true needs a card saved for renewals (else the answer has the page where the founder adds one) and time before the charge (35 days before the end). Only on the founder's word.\n` +
+    `[transferOut] To another registrar: the auth code is emailed within 5 days (not in the first 60 days). Only on the founder's word, and only for a domain bought or moved here (not one whose DNS alone moved here).\n` +
+    `[move] To another company of the founder's (company; app: the app there), as the move tool does with kind "domain".`,
   inputSchema: {
     type: "object",
     properties: {

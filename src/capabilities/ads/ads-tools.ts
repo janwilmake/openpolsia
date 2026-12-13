@@ -52,7 +52,12 @@ export function adsTools(ctx: ToolContext) {
   return {
     ads: tool({
       description:
-        `Paid ads for the company, run by ${ADS_SELLER.name} on its own ad accounts (Google, Meta, Snapchat, Microsoft; TikTok later), paid from the company's ad balance (adBalance): network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies. status: the networks, whether ads are live, and the campaigns. report: spend (network cost and fee apart), impressions, clicks, conversions (one campaign or all). pause, resume, stop: one campaign (stop ends it; what it didn't use goes back to the ad balance once the network's numbers are final). Skill run-ads.`,
+        `Paid ads for the company.\n` +
+        `[status] The networks, whether ads are live, and the campaigns. Ads are run by ${ADS_SELLER.name} on its own ad accounts (Google, Meta, Snapchat, Microsoft; TikTok later), paid from the company's ad balance: network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies. Skill run-ads.\n` +
+        `[report] Spend (network cost and fee apart), impressions, clicks, conversions, of one campaign or all.\n` +
+        `[pause] Stops a campaign for now.\n` +
+        `[resume] Goes on with a paused campaign.\n` +
+        `[stop] Ends a campaign; what it didn't use goes back to the ad balance once the network's numbers are final.`,
       inputSchema: z.object({
         action: z.enum(["status", "report", "pause", "resume", "stop"]).optional().describe("Default status"),
         campaign: z.string().optional().describe("report (optional), pause, resume, stop: the campaign's id (adc_...)"),
@@ -79,7 +84,12 @@ export function adsTools(ctx: ToolContext) {
 
     adCampaign: tool({
       description:
-        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), images from the company's files (Google Performance Max, Meta, Snapchat) or videos instead (Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
+        "An ad campaign, for the founder's approval.\n" +
+        "[draft] A new campaign, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), images from the company's files (Google Performance Max, Meta, Snapchat) or videos instead (Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch).\n" +
+        "[propose] A card for the founder and a confirm link to give them; their confirmation approves it and launches it.\n" +
+        "[launch] Again, when the launch after approval didn't go through.\n" +
+        "[discard] A draft or proposal.\n" +
+        "[rules] Never for political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Write the texts from the company's site and documents; never claim what the business doesn't offer. Skill run-ads.",
       inputSchema: z.object({
         action: z.enum(["draft", "propose", "launch", "discard"]),
         campaign: z.string().optional().describe("draft (to change one), propose, launch, discard: the campaign's id"),
@@ -169,7 +179,14 @@ export function adsTools(ctx: ToolContext) {
 
     adBalance: tool({
       description:
-        `The company's ad balance with ${ADS_SELLER.name} (the seller of the ads; apart from the usage wallet, which never pays for ads). status: the balance, what is refundable, the business's numbers. topup: a payment link for the founder (amountUsd, method: ask how they pay; a deposit, VAT is invoiced monthly on use; at most $${AD_BALANCE.capPerFounderUsd} held per founder account). refund: what is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the payment it came from. end: ends the company's ads service (every campaign stops; the rest is refunded once they are closed); only with the founder's yes. business: the registration number (KvK and the like) and VAT number (a company without one is treated as a consumer). verify: the founder's identity check, once before the first campaign (a link for them).`,
+        `The company's ad balance.\n` +
+        `[status] The ad balance: how much money for ads is left, what is refundable, the business's numbers.\n` +
+        `[topup] A payment link for the founder (method: ask how they pay); a deposit, VAT is invoiced monthly on use; at most $${AD_BALANCE.capPerFounderUsd} held per founder account.\n` +
+        `[refund] What is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the payment it came from.\n` +
+        `[end] Ends the company's ads service (every campaign stops; the rest is refunded once they are closed); only with the founder's yes.\n` +
+        `[business] The registration number (KvK and the like) and VAT number (a company without one is treated as a consumer).\n` +
+        `[verify] The founder's identity check, once before the first campaign (a link for them).\n` +
+        `[rules] The ad balance is held with ${ADS_SELLER.name}, the seller of the ads, apart from the usage wallet, which never pays for ads (adsStatus balance shows it).`,
       inputSchema: z.object({
         action: z.enum(["status", "topup", "refund", "end", "business", "verify"]).optional().describe("Default status"),
         amountUsd: z.number().optional().describe(`topup: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}`),

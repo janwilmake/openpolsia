@@ -15,7 +15,12 @@ export function phoneTools(ctx: ToolContext) {
   return {
     phone: tool({
       description:
-        `The company's phone (calls and texts, on Twilio, billed to the usage wallet at Twilio's price + ${PHONE_MARKUP_BPS / 100}%): its status, numbers, apps and daily spend cap. action "on" turns it on (paid plan, credit in the wallet); "cap" sets the daily spend cap (at most the company's monthly wallet cap); "rotate" gives the apps a new key; "close" ends it and releases every number for good (only after the founder said yes; "on" later starts afresh, with new numbers). Skill add-phone builds the app that takes the calls.`,
+        `The company's phone (calls and texts).\n` +
+        `[status] The company's phone (calls and texts, on Twilio, billed to the usage wallet at Twilio's price + ${PHONE_MARKUP_BPS / 100}%): its status, numbers, apps and daily spend cap.\n` +
+        `[on] Turns the phone on: it needs the founder's saved card with a monthly top-up or auto-recharge, and credit in the wallet. Skill add-phone builds the app that takes the calls and forwards them to the founder's mobile.\n` +
+        `[cap] The daily spend cap (at most the company's monthly wallet cap).\n` +
+        `[rotate] Gives the apps a new key.\n` +
+        `[close] Ends the phone and releases every number for good, only after the founder said yes; turning it on later starts afresh, with new numbers.`,
       inputSchema: z.object({
         action: z.enum(["status", "on", "cap", "rotate", "close"]).optional().describe("Default status"),
         dailyCapUsd: z.number().optional().describe(`cap: the most phone may spend a day (USD, ${PHONE.dailyCapMinCents / 100} to ${PHONE.dailyCapMaxCents / 100}); reached, calls stop until tomorrow (UTC)`),
@@ -47,7 +52,11 @@ export function phoneTools(ctx: ToolContext) {
 
     phoneNumber: tool({
       description:
-        `The company's phone numbers. search: numbers to buy (country, type, areaCode or contains) with the monthly price (Twilio's + ${PHONE_MARKUP_BPS / 100}%). buy: one of them (the first month is charged to the wallet; app: the app its calls and texts go to). assign: point a number at an app (after the app's phone paths change too). release: give a number back (no refund). US local numbers need no paperwork; others may need phoneCompliance first.`,
+        `The company's phone numbers.\n` +
+        `[search] Phone numbers for sale (country, type, areaCode or contains) with the monthly price (Twilio's + ${PHONE_MARKUP_BPS / 100}%).\n` +
+        `[buy] One of the numbers phoneStatus search found; the first month is charged to the wallet (app: the app its calls and texts go to). US local numbers need no paperwork; others may need some first (phoneStatus requirements, setupPhone address to bundle).\n` +
+        `[assign] Points a number at an app (after the app's phone paths change too).\n` +
+        `[release] Gives a number back (no refund).`,
       inputSchema: z.object({
         action: z.enum(["search", "buy", "assign", "release"]),
         country: z.string().optional().describe("Two letters, default US"),
@@ -88,7 +97,19 @@ export function phoneTools(ctx: ToolContext) {
 
     phoneCompliance: tool({
       description:
-        "Paperwork for phone numbers, through Twilio: requirements (what a country's numbers need), address, document (from the company's files), bundle (for review), profile (the business, for trusted caller ID), shaken (A-level caller ID on US calls), a2p and campaign (texting US numbers). draft: true makes a bundle, profile or shaken without sending it; submit sends a draft, remove deletes one. status shows each record; Twilio reviews in 1 to 3 days. Ask the founder for the facts; never make them up.",
+        "Paperwork for phone numbers, through Twilio.\n" +
+        "[status] The paperwork sent for phone numbers: each record and where it stands; Twilio reviews in 1 to 3 days.\n" +
+        "[requirements] Which documents and facts a country's phone numbers need.\n" +
+        "[address] Paperwork: an address.\n" +
+        "[document] Paperwork: a document, from the company's files.\n" +
+        "[bundle] Paperwork: the address and documents together, for review.\n" +
+        "[profile] The business, for trusted caller ID.\n" +
+        "[shaken] A-level caller ID on US calls.\n" +
+        "[a2p] Texting US numbers: the business.\n" +
+        "[campaign] Texting US numbers: what the texts are for.\n" +
+        "[submit] Sends a draft for review.\n" +
+        "[remove] Deletes one record of the paperwork.\n" +
+        "[rules] The paperwork goes through Twilio, which reviews it in 1 to 3 days (phoneStatus paperwork). draft: true makes a bundle, profile or shaken without sending it. Ask the founder for the facts; never make them up.",
       inputSchema: z.object({
         action: z.enum(COMPLIANCE_ACTIONS),
         country: z.string().optional().describe("requirements, bundle: two letters"),

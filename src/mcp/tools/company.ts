@@ -112,8 +112,10 @@ export function companyInfoTools(ctx: ToolContext) {
     // The founder's own domain, or a name to buy here (domain-sales.ts)
     checkDomain: tool({
       description:
-        "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
-        `With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page. With buy: true (after the founder said yes to the name, years and price), you buy it yourself on the founder's saved card (auto-charge, within their limits; a receipt is emailed); above a limit or when the card is refused, the answer gives Stripe's page for the founder instead and says why. For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.`,
+        "A domain for an app: its state, or one to buy.\n" +
+        "[check] Why a domain isn't working: the founder's own domain (e.g. www.mybusiness.com) for an app, whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Explain the result in plain words; the founder makes the DNS change, you can't.\n" +
+        "[price] Whether a domain name (e.g. mybakery.com) is available to buy here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page. For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.\n" +
+        "[buy] After the founder said yes to the name, years and price (domainStatus price): you buy it on the founder's saved card (auto-charge, within their limits; a receipt is emailed); above a limit or when the card is refused, the answer gives Stripe's page for the founder instead and says why.",
       inputSchema: z.object({
         app: z.string().optional().describe('App name; leave out for the main website ("site")'),
         env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),

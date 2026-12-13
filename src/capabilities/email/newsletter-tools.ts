@@ -43,8 +43,10 @@ export function newsletterTools(ctx: ToolContext) {
 
     sendToList: tool({
       description:
-        "test: true emails the founder only; stop: true stops a send. Otherwise it never sends: it makes a card (subject, count, preview) in the founder's approvals; only an approval sends it, 10% first. Needs a tested version and the postal address (updateCompany). " +
-        NO_IMPORT,
+        "A newsletter to the list.\n" +
+        "[test] Emails it to the founder only.\n" +
+        "[send] Sends nothing yet: it makes a card (subject, count, preview) in the founder's approvals; only an approval sends it, 10% first. Needs a tested version and the postal address (updateCompany). Only double-opt-in subscribers from the company's own sign-up forms; no imported lists.\n" +
+        "[stop] Stops a send that is under way.",
       inputSchema: z.object({
         id: z.string().describe("The newsletter (draftNewsletter)"),
         test: z.boolean().optional().describe("Email a test to the founder's own address"),
