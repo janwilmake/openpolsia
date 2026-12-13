@@ -22,7 +22,7 @@ import worker from "../src/worker";
 import { BUILT_TOOLS, readStartCookie, startFunnel } from "../src/platform/start-flow";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
-import { donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
+import { aiPageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
 import { startFunnelSection } from "../src/platform/pages/admin-metrics";
 import { pendingOnboarding } from "../src/platform/onboarding";
@@ -196,6 +196,8 @@ class Browser {
     return this.go(u.pathname + u.search);
   }
 }
+/** The AIs a page lets you pick; off: the greyed-out ones */
+const choices = (html: string, off = false) => [...html.matchAll(/name="ai" value="([a-z-]+)"( disabled)?/g)].filter((m) => !!m[2] === off).map((m) => m[1]);
 const tokenIn = (text: string) => text.match(/token=([A-Za-z0-9]+)/)![1];
 /** Sign in with an emailed link asked for on the sign-in page */
 async function emailLink(b: Browser, email: string, next = "/start"): Promise<string> {
@@ -310,7 +312,7 @@ await test("an emailed link in the same browser: the answer is saved, the cookie
   assert.equal(flowOf("ann@example.com").method, "idea");
   assert.ok(!JSON.stringify(flowOf("ann@example.com")).includes("Zebrafish"));
   for (const x of [...b.seen, ...logs, ...mails.map((m) => m.text)]) assert.ok(!/zebrafish/i.test(decodeURIComponent(x)), x);
-  for (const ai of ["claude", "chatgpt", "claude-code", "cursor"]) assert.ok(end.html.includes(`name="ai" value="${ai}"`), ai);
+  assert.deepEqual(choices(end.html), ["claude", "grok", "poke", "pally"]);
   assert.ok(end.html.includes('href="/start/ai?more=1"'));
 });
 
@@ -627,6 +629,15 @@ await test("install steps: each AI's own link or command with this flow's addres
   const more = await (await b.get("/start/ai?more=1")).text();
   const rest = [...more.matchAll(/name="ai" value="([a-z-]+)"/g)].map((m) => m[1]);
   assert.ok(rest.length > 10 && !rest.includes("claude"));
+  assert.equal(rest[0], "chatgpt");
+  assert.equal(rest.length, CLIENTS.length - 5, "all but the four and Instinct");
+  assert.deepEqual([choices(more, true), more.includes(en.ai.notOnPhone), more.includes("openpolsia.com/start")], [[], false, false]);
+  const steps = async (ai: string) => (await pick(ai)).html.replaceAll("&amp;", "&");
+  assert.ok((await steps("poke")).includes('href="https://poke.com/integrations/new?name=OpenPolsia&url=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dstart"'));
+  assert.ok((await steps("pally")).includes("<code>Connect the MCP server https://openpolsia.com/mcp?ref=start</code>"));
+  const grok = await steps("grok");
+  assert.ok(grok.includes('href="https://grok.com/connectors"') && grok.includes("<strong>New Connector</strong>") && !grok.includes("Grok app:"));
+  assert.ok((await steps("grok-bot")).includes('href="grokbot://app/v1/prompt?text=Add%20this%20MCP%20server%3A%20https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dstart" data-install'));
   for (const ai of rest) {
     const p = await pick(ai);
     assert.equal(p.path, `/start/connect/${ai}`);
@@ -639,11 +650,12 @@ await test("install steps: each AI's own link or command with this flow's addres
   const f = new Browser(CHROME, FIRMKIT);
   await f.post("/start/new", { onboarding: "surprise" });
   await signIn(f, "fay@example.com");
-  for (const ai of ["claude", "chatgpt", "claude-code", "cursor", ...rest]) {
+  for (const ai of ["claude", "grok", "poke", "pally", ...rest]) {
     const p = await f.followed(await f.post("/start/ai", { ai }));
     assert.doesNotMatch(p.html, /open ?polsia/i, ai);
     const config = p.html.match(/config=([^"&]+)/)?.[1];
-    if (config) assert.ok(atob(decodeURIComponent(config)).includes("https://firmkit.ai/mcp?ref=start"));
+    if (config) assert.ok(atob(decodeURIComponent(config)).includes("https://firmkit.ai/mcp?ref=start"), ai);
+    if (["cursor", "lm-studio", "vscode"].includes(ai)) assert.ok(config || p.html.includes("firmkit.ai"), ai);
   }
 });
 
@@ -651,11 +663,85 @@ await test("on a phone: Claude works there, ChatGPT and the desktop apps say to 
   const b = new Browser(IPHONE);
   await b.post("/start/new", { onboarding: "surprise" });
   const picker = await signIn(b, "phil@example.com");
-  assert.ok(picker.html.includes(en.ai.computer));
+  assert.deepEqual(choices(picker.html), ["claude", "grok", "poke", "pally"]);
   const claude = await b.followed(await b.post("/start/ai", { ai: "claude" }));
-  assert.ok(claude.html.includes("claude.ai/customize/connectors") && claude.html.includes("phone&#39;s browser") || claude.html.includes("phone's browser"));
+  assert.ok(claude.html.includes("claude.ai/customize/connectors") && claude.html.includes(en.connect.claudePhone) && !claude.html.includes("not the Claude app"));
   const gpt = await b.followed(await b.post("/start/ai", { ai: "chatgpt" }));
   assert.ok(gpt.html.includes("<code>openpolsia.com/start</code>") && !gpt.html.includes("chatgpt.com/plugins"));
+  // Greyed out, and still answered when it is opened directly
+  const more = (await b.go("/start/ai?more=1")).html;
+  assert.deepEqual(choices(more), ["gemini-app", "grok-bot", "claude-cowork", "raycast"]);
+  const off = choices(more, true);
+  assert.equal(off[0], "chatgpt");
+  assert.deepEqual([off.length, more.split(en.ai.notOnPhone).length - 1], [CLIENTS.length - 9, CLIENTS.length - 9]);
+  assert.ok(more.includes("On a computer? Open <strong>openpolsia.com/start</strong> there."));
+  for (const ai of off) assert.ok((await b.go("/start/connect/" + ai)).html.includes("<code>openpolsia.com/start</code>"), ai);
+  // Nothing shows that Instinct can add us: not in a list, no steps
+  assert.equal((await b.go("/start/connect/instinct")).path, "/start/ai");
+  assert.equal((await b.followed(await b.post("/start/ai", { ai: "instinct" }))).path, "/start/ai");
+});
+
+const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36";
+
+await test("Android: no Raycast; Claude's plain link, and the same one to copy; an iPhone and a computer get the ending that keeps the form in the browser", async () => {
+  const b = new Browser(ANDROID);
+  await b.post("/start/new", { onboarding: "surprise" });
+  await signIn(b, "andy@example.com");
+  const more = (await b.go("/start/ai?more=1")).html;
+  assert.ok(!choices(more).includes("raycast") && choices(more, true).includes("raycast"));
+  const add = "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dstart";
+  const html = (await b.go("/start/connect/claude")).html.replaceAll("&amp;", "&");
+  assert.ok(html.includes(`href="${add}"`) && html.includes(`<code>${add}</code>`) && html.includes(en.connect.claudeLink));
+  for (const ua of [IPHONE, CHROME]) {
+    const other = new Browser(ua);
+    other.jar = new Map(b.jar);
+    const page = (await other.go("/start/connect/claude")).html.replaceAll("&amp;", "&");
+    assert.ok(page.includes(`href="${add}#no_universal_links"`) && !page.includes(en.connect.claudeLink), ua);
+    assert.equal(page.includes(en.connect.claudeAgain), ua === IPHONE);
+  }
+});
+
+await test("Gemini: second in the US only; inside another app's browser: this page's address to open in a real one", async () => {
+  const b = new Browser(IPHONE);
+  await b.post("/start/new", { onboarding: "surprise" });
+  await signIn(b, "una@example.com");
+  const at = async (path: string, country: string, ua = IPHONE) => {
+    const request = new Request(ORIGIN + path, { headers: { "user-agent": ua, cookie: [...b.jar].map(([k, v]) => `${k}=${v}`).join("; ") } });
+    Object.defineProperty(request, "cf", { value: { country } });
+    return (await worker.fetch(request as any, env, ctx)).text();
+  };
+  assert.deepEqual(choices(await at("/start/ai", "US")), ["claude", "gemini-app", "grok", "poke", "pally"]);
+  assert.deepEqual(choices(await at("/start/ai", "NL")), ["claude", "grok", "poke", "pally"]);
+  assert.ok(!(await at("/start/ai?more=1", "US")).includes('value="gemini-app"'));
+  assert.ok((await at("/start/ai?more=1", "NL")).includes(`<small>${en.ai.us}</small>`));
+  const inside = [
+    ["Instagram 300.0.0.0", "Safari", IPHONE],
+    ["[FBAN/FBIOS;FBAV/500.0.0.0]", "Safari", IPHONE],
+    ["[LinkedInApp]/9.30", "Safari", IPHONE],
+    ["Twitter for iPhone/11.0", "Safari", IPHONE],
+    ["Instagram 300.0.0.0 Android", "Chrome", ANDROID]
+  ];
+  for (const [app, browser, ua] of inside) {
+    const html = await at("/start/connect/claude", "NL", `${ua} ${app}`);
+    assert.ok(html.includes(`Open this page in ${browser}:`) && html.includes("<code>https://openpolsia.com/start/connect/claude</code>"), app);
+  }
+  for (const ua of [IPHONE, ANDROID, CHROME]) assert.ok(!(await at("/start/connect/claude", "NL", ua)).includes("another app"), ua);
+  for (const ai of ["pally", "chatgpt"]) assert.ok(!(await at("/start/connect/" + ai, "NL", `${IPHONE} Instagram 300.0.0.0`)).includes("another app"), ai);
+});
+
+await test("every AI's steps in every language, on each device: all filled in, nothing of English's keys left; a logo of its own", () => {
+  for (const lang of LANG_CODES)
+    for (const phone of [false, true])
+      for (const guide of CLIENTS) {
+        const v = { brand: brandOfHost("firmkit.ai"), lang, nonce: "n", phone, android: phone, inApp: true, us: true, agree: "", path: "/start/connect/" + guide.ref };
+        const html = connectPageHTML(v, { guide });
+        assert.doesNotMatch(html, /\{(brand|ai|url|browser)\}|undefined/, `${lang} ${guide.ref}`);
+        assert.doesNotMatch(html, /open ?polsia/i, guide.ref);
+      }
+  const v = { brand: brandOfHost("firmkit.ai"), lang: "en" as const, nonce: "n", phone: false, agree: "", path: "/start/ai" };
+  const both = aiPageHTML(v, {}) + aiPageHTML(v, { more: true });
+  assert.equal((both.match(/class="tile"><(svg|img) class="logo"/g) || []).length, CLIENTS.length - 1);
+  assert.ok(!both.includes('class="mono"'));
 });
 
 await test("connected: only your own connection counts, by that AI or made after the choice; revoked doesn't; then the first message", async () => {
@@ -813,8 +899,8 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
   assert.ok(mail.text.includes("Log in als bakker@example.com:") && mail.text.includes(nl.mail.ignore) && !/\{\w+\}/.test(mail.text));
   shown((await b.go(new URL(link).pathname + new URL(link).search)).html, nl.signIn.confirmTitle, "Als bakker@example.com.");
   const ai = await openLink(b, link);
-  shown(ai.html, nl.ai.title, nl.ai.chatgpt);
-  for (const ref of ["claude", "chatgpt", "claude-code", "cursor", "zed"]) shown((await b.followed(await b.post("/start/ai", { ai: ref }))).html, nl.connect.waiting, ref === "zed" ? nl.connect.english : nl.connect.another);
+  shown(ai.html, nl.ai.title, nl.ai.text);
+  for (const ref of ["claude", "chatgpt", "claude-code", "cursor", "grok", "poke", "pally", "gemini-app", "zed"]) shown((await b.followed(await b.post("/start/ai", { ai: ref }))).html, nl.connect.waiting, ref === "zed" ? nl.connect.english : nl.connect.another);
   assert.equal(flowOf("bakker@example.com").lang, "nl");
   // Another device with an English browser: the language they had here
   const other = new Browser(IPHONE, ORIGIN, "en-US");
@@ -840,7 +926,7 @@ await test("Always allow: on the success page for the Claude app and Cowork only
     assert.ok(html.indexOf('class="allow"') < html.indexOf(en.done.paste.split("{")[0]), "first");
   }
   for (const ref of ["claude-code", "chatgpt", "cursor"]) assert.ok(!page(ref).includes("Always allow"), ref);
-  const line = en.connect.claudePhone.split("'").pop()!;
+  const line = "browser, not the Claude app.";
   assert.ok(!page("claude").includes(line) && page("claude", { phone: true }).includes(line));
   for (const lang of LANG_CODES) {
     const html = page("claude", { lang });
@@ -876,7 +962,7 @@ await test("who builds it: two buttons with what the first means, escaped, none 
     assert.ok(!/checked|type="checkbox"|type="radio"|value="idea"|value="existing"/.test(on));
     assert.match(on, /<form[\s\S]*?<button disabled hidden><\/button>\s*<button/, "the form's default button is off");
     const off = page(v, "");
-    assert.ok(!off.includes('name="build"') && !off.includes("disabled") && /value="(idea|existing)"/.test(off));
+    assert.ok(!off.includes('name="build"') && !off.includes("<button disabled") && /value="(idea|existing)"/.test(off));
     assert.ok(page({ ...v, gone: "Full <today>" }, "").includes("Full &lt;today&gt;"));
   }
   // Carried in the cookie next to the answer

@@ -12,10 +12,10 @@
 // Their side: SAAS_PRICES, one constant with the date checked. Written
 // naming OpenPolsia like the other guides (brandText makes it Firmkit).
 import { CLIENTS } from "./clients";
-import { MARK, appLd, faqBlock, faqLd, floatsOf, hero, heroMock, icon, page, section, urlFor, type FooterLinks } from "./site-kit";
+import { MARK, appLd, claudeAddUrl, esc, faqBlock, faqLd, floatsOf, hero, heroMock, icon, page, section, type FooterLinks } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=smb) */
-const SMB_ADD = `https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=${encodeURIComponent(urlFor("smb"))}`;
+const SMB_ADD = esc(claudeAddUrl("smb"));
 
 /** When SAAS_PRICES were read on the vendors' pages */
 export const SAAS_PRICES_CHECKED = "9 December 2026";

@@ -226,6 +226,10 @@ function page(html: string, o: { nonce: string; frameSrc?: string[]; status?: nu
   return new Response(html, { status: o.status ?? 200, headers });
 }
 
+const agentOf = (request: Request) => request.headers.get("user-agent") || "";
+const isAndroid = (request: Request) => /Android/i.test(agentOf(request));
+/** The browser inside X, Instagram, Facebook or LinkedIn says so itself */
+const IN_APP = /\b(?:Instagram|FBA[NV]|FB_IAB|LinkedInApp|Twitter for iPhone|TwitterAndroid)\b/;
 export const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") === "?1" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(request.headers.get("user-agent") || "");
 
 /** /start and its steps, and the two calls its pages make; null for any
@@ -251,7 +255,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const cookie = readStartCookie(request, url);
   // Who builds it (start-hooks.ts): on the two pages with a line
   const offer = step === "new" || step === "grow" ? ((await START_DRAFT?.offer?.(env, { lang, brand, userId: session?.user.id }).catch(() => null)) ?? null) : null;
-  const view: StartView = { brand, lang, nonce, phone: isPhone(request), path: p + (url.searchParams.has("more") ? "?more=1" : ""), agree: (offer && START_DRAFT?.agree({ lang, brand })) || "", offer };
+  const view: StartView = { brand, lang, nonce, phone: isPhone(request), android: isAndroid(request), us: request.cf?.country === "US", inApp: IN_APP.test(agentOf(request)), path: p + (url.searchParams.has("more") ? "?more=1" : ""), agree: (offer && START_DRAFT?.agree({ lang, brand })) || "", offer };
   const form = method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 8000)) : null;
 
   // The answer, from either of the two pages with a line
@@ -335,7 +339,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   }
   if (form && step === "ai") {
     const ai = guideOf(form.get("ai"));
-    if (!ai) return see("/start/ai");
+    if (!ai || ai.unproven) return see("/start/ai");
     await noteFlow(env.DB, user.id, { ai: ai.ref, lang, brand });
     await recordFunnel(env.DB, user.id, "start_ai", { feature: ai.ref });
     return see(`/start/connect/${ai.ref}`);
@@ -365,7 +369,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   }
   if (step === "connect") {
     const guide = guideOf(m![2]);
-    if (!guide) return see("/start/ai");
+    if (!guide || guide.unproven) return see("/start/ai");
     if (connectionFor(grants, guide.ref, guide.ref === ai ? (flow?.ai_at ?? null) : null)) return see("/start/done");
     const draft = await panel("connect");
     return page(connectPageHTML(view, { guide, draft: draft?.html }), { nonce, frameSrc: draft?.frameSrc });

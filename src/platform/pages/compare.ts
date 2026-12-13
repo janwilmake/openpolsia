@@ -42,10 +42,10 @@
 // Written naming OpenPolsia (brandText renames it on firmkit.ai). Names
 // only, no logos (nominative use); the legal line says so.
 
-import { appLd, faqBlock, faqLd, icon, page, urlFor, type FooterLinks } from "./site-kit";
+import { appLd, claudeAddUrl, esc, faqBlock, faqLd, icon, page, type FooterLinks } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=capabilities) */
-export const COMPARE_ADD = `https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=${encodeURIComponent(urlFor("capabilities"))}`;
+export const COMPARE_ADD = esc(claudeAddUrl("capabilities"));
 
 /** yes, no, partly, or built and waiting on someone else */
 export type Mark = "yes" | "no" | "part" | "wait";
