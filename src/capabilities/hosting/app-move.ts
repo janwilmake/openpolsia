@@ -199,21 +199,42 @@ export const APP_MOVE_IN_SQL = `CREATE TABLE IF NOT EXISTS app_move_in (
 /** SQL: from when the crons of app `a` may run (0: any time) */
 export const MOVE_IN_WAITS_SQL = `COALESCE((SELECT m.at + ${MOVE_LIMITS.staleMs} FROM app_move_in m WHERE m.app = a.name AND m.incarnation = a.created_at), 0)`;
 
+/** Apps on their way out (MoveOut.moving), kept: a company with nothing to do
+ *  is put to sleep after seconds, also while a move waits for the edge. */
+export const APP_MOVE_OUT_SQL = `CREATE TABLE IF NOT EXISTS app_move_out (
+  app TEXT PRIMARY KEY,
+  until INTEGER NOT NULL
+)`;
+
 type Err = { error: string };
 const err = (error: string): Err => ({ error });
 
 /** The source company's half. */
 export class MoveOut {
   /** Apps on their way out: name -> until (ms). Deploys, scripts and new
-   *  objects wait (refused) meanwhile. */
-  readonly moving = new Map<string, number>();
+   *  objects wait (refused) meanwhile. Read once from app_move_out. */
+  private kept: Map<string, number> | null = null;
   constructor(private p: MovePort) {}
+
+  private get moving(): Map<string, number> {
+    return (this.kept ??= new Map(([...this.p.sql.exec("SELECT app, until FROM app_move_out")] as any[]).map((r) => [String(r.app), Number(r.until)])));
+  }
+
+  private keep(name: string, ms: number): void {
+    const until = Date.now() + ms;
+    this.p.sql.exec("INSERT OR REPLACE INTO app_move_out (app, until) VALUES (?, ?)", name, until);
+    this.moving.set(name, until);
+  }
+
+  private release(name: string): void {
+    if (this.moving.delete(name)) this.p.sql.exec("DELETE FROM app_move_out WHERE app = ?", name);
+  }
 
   isMoving(name: string): boolean {
     const until = this.moving.get(name);
     if (until === undefined) return false;
     if (until > Date.now()) return true;
-    this.moving.delete(name);
+    this.release(name);
     return false;
   }
 
@@ -332,7 +353,7 @@ export class MoveOut {
     if (this.isMoving(name)) return err(`${name} is being moved already. If that stopped half-way, try again after ${new Date(this.moving.get(name)!).toISOString().slice(11, 16)} UTC.`);
     if (this.fingerprint(a) !== fingerprint) return err(`${name} changed since the plan (a deploy, a document or a new object): try again.`);
     if (this.p.scriptBusy(name)) return err(`A script runs on ${name} right now: move it after the script is done.`);
-    this.moving.set(name, Date.now() + MOVE_LIMITS.holdMs);
+    this.keep(name, MOVE_LIMITS.holdMs);
     return { ok: true };
   }
 
@@ -421,7 +442,7 @@ export class MoveOut {
     const a = this.p.app(name);
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
     if (!this.isMoving(name)) return err(`${name} isn't held for a move (it took too long): try again.`);
-    this.moving.set(name, Date.now() + MOVE_LIMITS.freezeMs);
+    this.keep(name, MOVE_LIMITS.freezeMs);
     const companyId = await this.p.companyId();
     const rows = [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ?", name, a.created_at)] as any[];
     let waitedMs = 0;
@@ -450,7 +471,7 @@ export class MoveOut {
   }
 
   async unfreeze(name: string, row?: MoveAppRow): Promise<void> {
-    this.moving.delete(name);
+    this.release(name);
     const a = row || this.p.app(name);
     if (!a) return;
     const companyId = await this.p.companyId();
@@ -514,7 +535,7 @@ export class MoveOut {
     // Its objects stay read-only: for a minute the edge may still send a
     // visitor here (its cached record of the app), and a write then would
     // be in the old copy only. A restore from the trash unfreezes them.
-    this.moving.delete(name);
+    this.release(name);
     await this.refreeze(a);
     let documentsTrashId: string | undefined;
     if (!("error" in plan) && plan.documents && !plan.folderShared) {

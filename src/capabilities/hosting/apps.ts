@@ -264,7 +264,7 @@ import { hostOp, hostStub } from "./app-host";
 import { codeId, copyTag, nearOn, type BuiltCode } from "./app-copies";
 import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from "./app-region";
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
-import { APP_MOVE_IN_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, type MovePort } from "./app-move";
+import { APP_MOVE_IN_SQL, APP_MOVE_OUT_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import { validAppName } from "./company-host";
 import { late } from "../../late";
@@ -952,6 +952,7 @@ export function ensureAppTables(sql: any) {
   sql.exec(APP_SCRIPT_RUN_SQL);
   sql.exec(APP_CRON_SQL);
   sql.exec(APP_MOVE_IN_SQL);
+  sql.exec(APP_MOVE_OUT_SQL);
   // Deleted apps wait in the trash (trash.ts)
   sql.exec(TRASH_SQL);
   // Payment keys of the apps and the AI (stripe-apps.ts)
