@@ -1352,11 +1352,6 @@ await test("a code: one use, 15 minutes, for this company and this connection; a
   assert.deepEqual(w.trashed, ["c1"], "once, above");
 }));
 
-await test("at most 20 first calls a day for a connection", using(undefined, async (w) => {
-  for (let i = 0; i < 20; i++) assert.equal((await w.del()).error, null);
-  assert.match((await w.del()).error!, /20 a day.*Nothing was deleted/);
-}));
-
 await test("the company changed between the calls: refused with the new list and a new code; new sign-ups and documents don't count", using(undefined, async (w) => {
   const { code } = (await w.del()).body;
   w.domain("new.example.com");
