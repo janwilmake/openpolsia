@@ -17,6 +17,7 @@
 // Owner only: the caller must own the company the domain is in (and the
 // target company).
 import type { Env } from "../../platform/types";
+import { mayMoveSql } from "../../platform/company-lock";
 import { pricingV3BillingOn } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, connectBought, getReg, nextRenewalPriceCents, regView, type DnsRow, type RegRow } from "./domain-sales";
@@ -31,20 +32,25 @@ export function domainsPageUrl(origin: string, companyId: string): string {
   return `${origin.replace(/\/$/, "")}/dashboard/${encodeURIComponent(companyId)}/domains`;
 }
 
-/** A domain's live row in a company the user owns, with that company. */
-export async function ownedReg(db: D1Database, userId: string, domain: string): Promise<{ row: RegRow; company: { id: string; slug: string; name: string } } | null> {
+/** Whose a domain is: its company's owner's; once the company is deleted,
+ *  the one's who paid for it (it stays registered until its end). */
+const MINE = `(c.user_id = ?1 OR (c.id IS NULL AND r.user_id = ?1))`;
+
+/** A domain's live row in a company the user owns, with that company
+ *  (slug null: that company is deleted). */
+export async function ownedReg(db: D1Database, userId: string, domain: string): Promise<{ row: RegRow; company: { id: string; slug: string | null; name: string } } | null> {
   const d = String(domain || "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "").replace(/\.$/, "");
   if (!d) return null;
   const r = await db
     .prepare(
-      `SELECT r.*, c.slug AS co_slug, c.name AS co_name FROM domain_registration r JOIN "company" c ON c.id = r.company_id
-       WHERE r.domain = ? AND c.user_id = ? AND r.state IN ('paid', 'registering', 'registered') LIMIT 1`
+      `SELECT r.*, c.slug AS co_slug, c.name AS co_name FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
+       WHERE r.domain = ?2 AND ${MINE} AND r.state IN ('paid', 'registering', 'registered') LIMIT 1`
     )
-    .bind(d, userId)
-    .first<RegRow & { co_slug: string; co_name: string }>();
+    .bind(userId, d)
+    .first<RegRow & { co_slug: string | null; co_name: string | null }>();
   if (!r) return null;
   const { co_slug, co_name, ...row } = r;
-  return { row: row as RegRow, company: { id: row.company_id, slug: co_slug, name: co_name } };
+  return { row: row as RegRow, company: { id: row.company_id, slug: co_slug, name: co_name || "a deleted company" } };
 }
 
 /** A domain registered elsewhere whose DNS was moved here (Use Firmkit DNS,
@@ -86,14 +92,15 @@ async function appsOn(db: D1Database, companyId: string, domain: string): Promis
   return (results || []).map((r) => ({ hostname: r.hostname, app: r.app_name || MAIN_APP, env: r.env || "production" }));
 }
 
-/** Every live domain of the companies the user owns (bought or imported here). */
+/** Every live domain of the companies the user owns (bought or imported
+ *  here), and of one they deleted (company null). */
 export async function listOwnerDomains(env: Env, userId: string, origin: string) {
   const { results } = await env.DB.prepare(
-    `SELECT r.*, c.slug AS co_slug, c.name AS co_name FROM domain_registration r JOIN "company" c ON c.id = r.company_id
-     WHERE c.user_id = ? AND r.state IN ('paid', 'registering', 'registered') ORDER BY COALESCE(r.expires_at, '9999'), r.domain LIMIT 500`
+    `SELECT r.*, c.slug AS co_slug, c.name AS co_name FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
+     WHERE ${MINE} AND r.state IN ('paid', 'registering', 'registered') ORDER BY COALESCE(r.expires_at, '9999'), r.domain LIMIT 500`
   )
     .bind(userId)
-    .all<RegRow & { co_slug: string; co_name: string }>();
+    .all<RegRow & { co_slug: string | null; co_name: string | null }>();
   const out = [];
   for (const r of results || []) {
     const v = regView(r, Date.now(), pricingV3BillingOn(env));
@@ -101,6 +108,7 @@ export async function listOwnerDomains(env: Env, userId: string, origin: string)
     out.push({
       domain: r.domain,
       company: r.co_slug,
+      ...(r.co_slug ? {} : { note: "Its company was deleted: it isn't renewed. transferOut takes it to another registrar." }),
       state: r.state,
       ...(v.sandbox ? { sandbox: true } : {}),
       expiresAt: v.expiresAt,
@@ -110,7 +118,7 @@ export async function listOwnerDomains(env: Env, userId: string, origin: string)
       ...(r.imported_at ? { imported: day(r.imported_at) } : {}),
       apps: apps.length ? apps.map((a) => `${a.hostname} -> ${a.app}${a.env === "preview" ? " (preview)" : ""}`) : [],
       ...(v.transferOut ? { transferOut: v.transferOut } : {}),
-      page: domainsPageUrl(origin, r.company_id)
+      ...(r.co_slug ? { page: domainsPageUrl(origin, r.company_id) } : {})
     });
   }
   return out;
@@ -192,6 +200,9 @@ export interface DomainMovePlan {
   registration: RegRow | null;
   /** What stays in the old company, said to the founder */
   stays: string[];
+  /** A move that can't finish, undone (reverseDomainMove); holder: the
+   *  delete it ran for (company-lock.ts) */
+  back?: { holder?: string };
 }
 
 /** A host name as typed: lower case, no scheme, path or final dot (www
@@ -225,6 +236,10 @@ export async function planDomainMove(
     /** One address (or the one it redirects to), never a registration
      *  with every address on it: a move to another app of the same company */
     onlyAddress?: boolean;
+    /** Only the registration (renewal, DNS zone and its records): its
+     *  addresses, email and "*" stay behind, for a company that is deleted
+     *  next (delete-keeps.ts). setupDomain there puts an app on it. */
+    onlyRegistration?: boolean;
   }
 ): Promise<DomainMovePlan | { error: string }> {
   const name = moveHostname(o.name);
@@ -249,6 +264,7 @@ export async function planDomainMove(
       if (registration.state !== "registered") return { error: `${name} isn't registered yet (${registration.state}): move it once it is.` };
       // The card and the registrant are the payer's: the same person only
       if (registration.user_id !== o.userId) return { error: `${name}'s renewals are paid by someone else: it can't move between companies here.` };
+      if (o.onlyRegistration) return { name, hostnames: [], aliases: [], registration, stays: [] };
       const like = "%." + name;
       const mail = await all<{ domain: string }>(`SELECT domain FROM mail_domain WHERE company_id = ? AND (domain = ? OR domain LIKE ?) AND status != 'failed'`, o.from.id, name, like);
       rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?) ORDER BY hostname`, o.from.id, name, like);
@@ -351,13 +367,15 @@ export async function planDomainMove(
 }
 
 /** The same addresses back where they were (a move that couldn't finish). */
-export function reverseDomainMove(plan: DomainMovePlan): DomainMovePlan {
-  return { ...plan, hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })), registration: null };
+export function reverseDomainMove(plan: DomainMovePlan, holder?: string): DomainMovePlan {
+  return { ...plan, hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })), registration: null, back: { holder } };
 }
 
 /** The plan carried out: every routing row (address, bare-domain
  *  redirect, history, registration) points at the new company in one D1
- *  batch, checked; put back when one of them changed meanwhile. With
+ *  batch, checked; put back when one of them changed meanwhile. Each only
+ *  while one person owns both companies and the new one isn't being
+ *  deleted (company-lock.ts). With
  *  connectApp and nothing on the domain: put on that app there, as after a
  *  purchase. */
 export async function applyDomainMove(
@@ -378,12 +396,13 @@ export async function applyDomainMove(
   const mainThere = `CASE WHEN NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = ?1 AND o.app_name = ?2 AND o.env = ?6 AND o.is_primary = 1 AND o.hostname != ?4)
       AND (?7 = 1 OR NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = ?1 AND o.app_name = ?2 AND o.env = ?6 AND o.hostname != ?4)) THEN 1 ELSE NULL END`;
   const point = `UPDATE custom_domain SET company_id = ?1, app_name = ?2, is_primary = ${mainThere}, updated_at = ?3 WHERE hostname = ?4 AND company_id = ?5`;
+  const may = mayMoveSql(`?5`, `?1`, plan.back);
   for (const h of plan.hostnames) {
-    forward.push(db.prepare(point).bind(to.id, h.toApp, at, h.hostname, from.id, h.env, h.primary ? 1 : 0));
+    forward.push(db.prepare(`${point} AND ${may}`).bind(to.id, h.toApp, at, h.hostname, from.id, h.env, h.primary ? 1 : 0));
     back.push(db.prepare(point).bind(from.id, h.fromApp, at, h.hostname, to.id, h.env, h.primary ? 1 : 0));
   }
   for (const a of plan.aliases) {
-    forward.push(db.prepare(`UPDATE domain_alias SET company_id = ?, updated_at = ? WHERE hostname = ? AND company_id = ?`).bind(to.id, at, a, from.id));
+    forward.push(db.prepare(`UPDATE domain_alias SET company_id = ?1, updated_at = ?2 WHERE hostname = ?3 AND company_id = ?4 AND ${mayMoveSql("?4", "?1", plan.back)}`).bind(to.id, at, a, from.id));
     back.push(db.prepare(`UPDATE domain_alias SET company_id = ?, updated_at = ? WHERE hostname = ? AND company_id = ?`).bind(from.id, at, a, to.id));
   }
   const reg = plan.registration;
@@ -392,9 +411,9 @@ export async function applyDomainMove(
     // With its addresses it stays connected; alone, setupDomain (or app) connects it there
     forward.push(
       plan.hostnames.length
-        ? db.prepare(`UPDATE domain_registration SET company_id = ?, app_name = ?, updated_at = ? WHERE id = ? AND company_id = ? AND state = 'registered'`).bind(to.id, regApp, at, reg.id, from.id)
+        ? db.prepare(`UPDATE domain_registration SET company_id = ?1, app_name = ?2, updated_at = ?3 WHERE id = ?4 AND company_id = ?5 AND state = 'registered' AND ${may}`).bind(to.id, regApp, at, reg.id, from.id)
         : db
-            .prepare(`UPDATE domain_registration SET company_id = ?, app_name = ?, connected_at = NULL, connect_error = NULL, updated_at = ? WHERE id = ? AND company_id = ? AND state = 'registered'`)
+            .prepare(`UPDATE domain_registration SET company_id = ?1, app_name = ?2, connected_at = NULL, connect_error = NULL, updated_at = ?3 WHERE id = ?4 AND company_id = ?5 AND state = 'registered' AND ${may}`)
             .bind(to.id, regApp, at, reg.id, from.id)
     );
     back.push(
@@ -406,8 +425,10 @@ export async function applyDomainMove(
   if (!forward.length) return { ok: false, error: "Nothing to move." };
   const results = await db.batch(forward);
   if (results.some((r) => (r.meta?.changes ?? 1) !== 1)) {
-    await db.batch(back).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
-    return { ok: false, error: "It changed meanwhile (an address was removed or moved): nothing moved. Try again." };
+    // Only what this run moved: a row another run moved there stays there
+    const mine = back.filter((_, i) => (results[i].meta?.changes ?? 0) === 1);
+    if (mine.length) await db.batch(mine).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
+    return { ok: false, error: "It changed meanwhile (an address, or one of the companies): nothing moved. Try again." };
   }
   // The app environments they left: the oldest address left is main there
   // when the main one moved
@@ -420,6 +441,15 @@ export async function applyDomainMove(
     await db
       .prepare(`UPDATE domain_history SET last_company_id = ? WHERE hostname IN (${names.map(() => "?").join(", ")})`)
       .bind(to.id, ...names)
+      .run()
+      .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
+  }
+  // Nothing on it moved: whatever was on it before is the new company's to
+  // connect again, without a TXT proof
+  if (reg && !names.length) {
+    await db
+      .prepare(`UPDATE domain_history SET last_company_id = ?1 WHERE last_company_id = ?2 AND (hostname = ?3 OR substr(hostname, -length(?4)) = ?4)`)
+      .bind(to.id, from.id, reg.domain, "." + reg.domain)
       .run()
       .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
   }

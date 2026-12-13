@@ -1473,6 +1473,12 @@ export function connectProblem(r: Pick<RegRow, "company_id" | "connect_error">, 
   return e.startsWith(mine) ? e.slice(mine.length) : undefined;
 }
 
+/** A job works on its connection right now. */
+export const connectRuns = (r: Pick<RegRow, "company_id" | "connect_error" | "connected_at">, now = Date.now()): boolean => {
+  const [, company, since] = !r.connected_at && r.connect_error?.startsWith(TURN) ? r.connect_error.split(" ") : [];
+  return company === r.company_id && now - Date.parse(since) < TURN_STALE_MS;
+};
+
 /** The registration's turn, when it is as it was read (nobody took it, and
  *  it didn't move or get connected meanwhile). */
 async function takeTurn(db: D1Database, row: RegRow, now: number): Promise<{ row: RegRow; turn: string } | null> {
@@ -2626,6 +2632,7 @@ export async function domainSalesTick(env: Env, now = Date.now()): Promise<void>
   const { results: loose } = await db
     .prepare(
       `SELECT * FROM domain_registration WHERE state = 'registered' AND sandbox = 0 AND imported_at IS NULL AND paid_at > ?1 AND connected_at IS NULL
+         AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = domain_registration.company_id)
          AND ((instr(connect_error, '${RETRY}' || company_id || ' ') = 1 AND updated_at < ?2)
            OR (instr(connect_error, '${TURN}' || company_id || ' ') = 1 AND substr(connect_error, length('${TURN}' || company_id || ' ') + 1, 24) <= ?3))
        ORDER BY updated_at LIMIT 5`

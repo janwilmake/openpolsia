@@ -1862,7 +1862,7 @@ await test("joined: which AI, then the first task to copy (never in a link); the
 
 await test("the dashboard's bin: only in the rows of companies they own; its page deletes for the owner, with the name typed", async () => {
   // What the dashboard reads (move-test.ts has its checks)
-  for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0096_company_repo", "0110_domain_hostnames"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0096_company_repo", "0110_domain_hostnames", "0080_phone"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   main.exec(`ALTER TABLE company_repo ADD COLUMN app TEXT`); // 0107 (its other column is here already)
   const add = (id: string, name: string) => {
     main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'u60', ?, ?, 'describe', ?)`).run(id, name, id, nowIso);

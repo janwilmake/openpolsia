@@ -169,7 +169,7 @@ function modeOf(spec: HostSpec): "" | "full" | "ro" {
 export interface HostControl {
   appHostCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
   appNearCode(app: string, env: AppEnv, versionId: string): Promise<BuiltCode>;
-  appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
+  appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string; ms?: number } | { gone: string }>;
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
   appObjectLease(app: string, env: AppEnv, cls: string, name: string, alarm?: boolean): Promise<{ ok: true; ms: number; free?: number } | { error: string; retryMs?: number }>;
@@ -574,9 +574,9 @@ export class AppHost extends DurableObject<Env> {
     const got = await this.control(row.company_id).appHostSpec(row.app, row.env, row.cls, row.name, row.incarnation);
     // The app is gone: the alarm goes with it
     if ("gone" in got) return;
-    // Turned off or without the plan: the alarm comes back later
+    // Turned off, without the plan or still moving here: the alarm comes back later
     if ("wait" in got) {
-      await this.host.storage.setAlarm(Date.now() + HOST_LIMITS.alarmRetryMs);
+      await this.host.storage.setAlarm(Date.now() + (got.ms ?? HOST_LIMITS.alarmRetryMs));
       return;
     }
     const spec = got.spec;

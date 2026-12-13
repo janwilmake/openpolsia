@@ -4198,6 +4198,10 @@ await test("connectionToken: a one-use link; the founder clicks Create (same-ori
 });
 
 await test("deleteCompany: only a confirm link; the signed-in founder it was made for clicks it (same-origin POST), once, within 15 minutes", async () => {
+  // What the page asks about (delete-keeps.ts; scripts/delete-company-test.ts checks it), for this test
+  const tables = () => new Set(q(`SELECT name FROM sqlite_master WHERE type = 'table'`).map((t: any) => t.name));
+  const had = tables();
+  for (const [t, m] of [["domain_registration", "0065_domain_sales"], ["phone_number", "0080_phone"]]) if (!had.has(t)) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const g = await rawConnect(four, stepClient);
   const s = (await initSession(g.access_token)).sid;
   assert.equal(await workingOn(g.access_token, s), made.id);
@@ -4205,6 +4209,8 @@ await test("deleteCompany: only a confirm link; the signed-in founder it was mad
   const r = await sessionTool(g.access_token, s, "deleteCompany", { company: made.slug });
   assert.equal(r.isError, false, JSON.stringify(r.json));
   assert.equal(DELETE_LINK_TTL_MS, 15 * 60_000);
+  assert.equal(r.json.boughtHere, undefined);
+  assert.doesNotMatch(r.json.note, /bought here/);
   assert.equal(r.json.expiresInMinutes, 15);
   const link: string = r.json.url;
   assert.match(link, /^https:\/\/openpolsia\.com\/mcp\/delete\/opdl_[A-Za-z0-9_-]{43}$/);
@@ -4258,7 +4264,13 @@ await test("deleteCompany: only a confirm link; the signed-in founder it was mad
 
   // Expired after 15 minutes
   addCompany("k1", "u4", "keeper", "Keeper");
+  // It has a bought domain and a number: the agent tells that the founder chooses on the page
+  main.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_k', 'keeper.example', 'k1', 'u4', 1, 'registered', 1, 1, 1, '{}', '', '', '')`).run();
+  main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES ('PNk', 'k1', '+14155550177', 'US', 'local', 1, '2099-01-01', '', '')`).run();
   const r2 = await sessionTool(g.access_token, s, "deleteCompany", { company: "keeper" });
+  assert.deepEqual(r2.json.boughtHere, ["keeper.example", "+14155550177"]);
+  assert.match(r2.json.note, /keeper\.example, \+14155550177: bought here\. On the page the founder chooses: move to another company of theirs, or delete too\./);
+  main.exec(`DELETE FROM domain_registration WHERE id = 'dr_k'; DELETE FROM phone_number WHERE sid = 'PNk'`);
   main.prepare(`UPDATE mcp_delete_link SET expires_at = ? WHERE used_at IS NULL`).run(Date.now() - 1);
   const late = await call(r2.json.url, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: form({ confirm: "Keeper" }) });
   assert.equal(late.status, 410);
@@ -4280,6 +4292,7 @@ await test("deleteCompany: only a confirm link; the signed-in founder it was mad
   await pruneMcpAuth(DB);
   assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_delete_link`)[0].n, 0, "the cron drops old links");
   await revokeGrant(DB, g.grant);
+  for (const t of tables()) if (!had.has(t)) main.exec(`DROP TABLE ${t}`);
 });
 
 await test("listConnections and revokeConnection: the founder's own grants only; revoking its own ends the connection", async () => {

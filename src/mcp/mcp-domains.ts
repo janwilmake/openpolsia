@@ -20,7 +20,7 @@ const ACTIONS = ["list", "dns", "addRecord", "updateRecord", "deleteRecord", "au
 export const DOMAINS_TOOL: McpToolDef = {
   name: "domains",
   description:
-    `The domains bought (or moved) here, in every company the founder owns. "list": each domain, its company, end date, auto-renew, the renewal price a year (Cloudflare's price + 10%), the app addresses on it. ` +
+    `The domains bought (or moved) here, in every company the founder owns. "list": each domain, its company, end date, auto-renew, the renewal price a year (Cloudflare's price + 10%), the app addresses on it; company null: that company was deleted, the domain ends on its date (transferOut still works). ` +
     `"dns" (domain): its DNS records with ids; records the platform needs (an app's address, the company's email: DKIM, SPF, MX) are marked neededFor and are never changed or deleted here. "addRecord" (domain, type A/AAAA/CNAME/TXT/MX/SRV/CAA, name: @ or a label, content (SRV: "priority weight port target"; CAA: 'flags tag "value"'), priority for MX, proxied), "updateRecord" (domain, id, the fields to change; not SRV or CAA: delete and add again), "deleteRecord" (domain, id). ` +
     `A domain registered elsewhere whose DNS moved here (setupDomain firmkitDns; list: dnsHere) has dns, addRecord, updateRecord and deleteRecord only. ` +
     `"autoRenew" (domain, on): off = the founder cancels: the domain ends on its date and isn't renewed (website and email on it stop). On needs a card saved for renewals (else the answer has the page where the founder adds one) and time before the charge (35 days before the end). ` +
@@ -77,6 +77,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   }
   const { row, company } = found!;
   const page = domainsPageUrl(state.origin, company.id);
+  if (!company.slug && a.action !== "dns" && a.action !== "transferOut") return fail(`${row.domain}'s company was deleted: it ends on ${String(row.expires_at || "").slice(0, 10) || "its date"} and isn't renewed. transferOut takes it to another registrar.`);
 
   switch (a.action) {
     case "dns":
@@ -105,7 +106,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
 
 /** dns, addRecord, updateRecord, deleteRecord: a domain bought here or a
  *  zone moved here (Use Firmkit DNS), the founder's own either way */
-async function dnsActions(env: Env, a: Record<string, any>, row: DnsRow, company: { id: string; slug: string }): Promise<McpCallAnswer> {
+async function dnsActions(env: Env, a: Record<string, any>, row: DnsRow, company: { id: string; slug: string | null }): Promise<McpCallAnswer> {
   switch (a.action) {
     case "dns": {
       const d = await dnsOf(env, row);
