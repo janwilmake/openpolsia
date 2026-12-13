@@ -183,11 +183,11 @@ export class CompanyTrash {
     private handlers: TrashHandlers
   ) {}
 
-  /** A page, and how many entries are older than it */
-  list(skip = 0): { trash: TrashView[]; older: number } {
+  /** A page, how many entries are older than it, and how many there are */
+  list(skip = 0): { trash: TrashView[]; older: number; total: number } {
     const trash = listTrash(this.sql, skip);
-    const n = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM trash")][0] as { n: number }).n);
-    return { trash, older: Math.max(0, n - skip - trash.length) };
+    const total = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM trash")][0] as { n: number }).n);
+    return { trash, older: Math.max(0, total - skip - trash.length), total };
   }
 
   /** Put one deletion back. The trash row goes only when it worked. */

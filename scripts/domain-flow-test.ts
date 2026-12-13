@@ -112,6 +112,8 @@ let cfRecords: { id: string; type: string; name: string; content: string; proxie
 let resendFails = false;
 /** Custom hostnames Cloudflare refuses to create */
 const failHostname = new Set<string>();
+/** Runs while Cloudflare makes a custom hostname (something else happens meanwhile) */
+let whileMaking: (() => void) | null = null;
 /** Names whose CNAME creation fails (to test putting the old record back) */
 const failCreate = new Set<string>();
 /** Names whose CNAME creation fails with this message (Cloudflare's own words) */
@@ -193,6 +195,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     if (method === "POST") {
       const b = JSON.parse(body);
       if (failHostname.has(b.hostname)) return j({ success: false, errors: [{ code: 1000, message: "internal error" }] }, 500);
+      whileMaking?.();
       const id = "ch" + nextId++;
       hostnames.set(id, { hostname: b.hostname, status: "pending", ssl: "pending_validation", method: b.ssl?.method });
       const v: any = cfView(id);
@@ -1291,13 +1294,31 @@ async function reviewRegressions() {
   failHostname.add("store.example.com");
   let a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
   failHostname.clear();
-  ok(a.ok && /^booking\.example\.com still serves the app too/.test(a.replaced || "") && !!has("booking.example.com"), "the new address isn't made at Cloudflare: the old one stays (" + (a.ok && a.replaced) + ")");
-  sqlite.exec(`DELETE FROM custom_domain WHERE hostname = 'store.example.com'`);
-  sqlite.exec(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = 'booking.example.com'`);
+  ok(
+    a.ok && a.main === "booking.example.com" && /^Nothing: booking\.example\.com stays the main address/.test(a.replaced || "") && has("booking.example.com")?.is_primary === 1 && has("store.example.com")?.is_primary === null,
+    "the new address isn't made at Cloudflare: the old one stays, as the main one (" + (a.ok && a.replaced) + ")"
+  );
+  // It moved while Cloudflare made the new one: it stays, with what sends visitors on to it
+  for (const [to, back, what] of [
+    ["company_id = 'c2'", "company_id = 'c1'", "another company"],
+    ["app_name = 'blog'", "app_name = 'shop'", "another app"],
+    ["env = 'preview'", "env = 'production'", "the preview"],
+  ]) {
+    sqlite.exec(`DELETE FROM custom_domain WHERE hostname = 'store.example.com'`);
+    whileMaking = () => sqlite.exec(`UPDATE custom_domain SET ${to} WHERE hostname = 'booking.example.com'`);
+    a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
+    whileMaking = null;
+    ok(
+      a.ok && a.main === "store.example.com" && a.replaced === "booking.example.com moved meanwhile: it stays where it is now." && !!has("booking.example.com") && !!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'alias.example.com'`).get(),
+      `the old one moved to ${what} meanwhile: not removed (${a.ok ? a.replaced : a.error})`
+    );
+    sqlite.exec(`DELETE FROM custom_domain WHERE hostname = 'store.example.com'`);
+    sqlite.exec(`UPDATE custom_domain SET ${back}, is_primary = 1 WHERE hostname = 'booking.example.com'`);
+  }
   a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
   ok(
     a.ok && a.main === "store.example.com" && !has("booking.example.com") && !sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'alias.example.com'`).get() &&
-      a.replaced === 'It replaced booking.example.com and alias.example.com: visitors there now get an error page, no redirect. setupDomain {app: "shop", domain: "booking.example.com", primary: true} puts it back as the main address.',
+      a.replaced === 'It replaced booking.example.com and alias.example.com: visitors there now get an error page, no redirect. The new address can take a few minutes before it works. setupDomain {app: "shop", domain: "booking.example.com", primary: true} puts booking.example.com back as the main address.',
     "one the founder set up: replaced, and the answer says what went and how it comes back (" + (a.ok ? a.replaced : a.error) + ")"
   );
   const again = await setupDomain(env, "c1", "shop", "booking.example.com", { www: true, bare: true }, { primary: true });

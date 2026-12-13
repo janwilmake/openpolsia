@@ -619,14 +619,38 @@ await test("the trash drops nothing when it is full of entries: all stay until t
   const { listTrash: tool } = trashTools(() => bin, sql) as any;
   const first = await tool.execute({ skip: 0 });
   assert.equal(first.trash.length, TRASH_PAGE);
-  assert.match(first.older, /^30 more, deleted earlier: listTrash \{skip: 200\}$/);
+  assert.equal(first.total, n);
+  assert.equal(first.more, "30 more, deleted earlier: listTrash {skip: 200}. After restoring, call again without skip.");
   const rest = await tool.execute({ skip: TRASH_PAGE });
   assert.equal(rest.trash.length, 30);
-  assert.equal(rest.older, undefined);
+  assert.deepEqual([rest.total, rest.more], [n, "After restoring, call again without skip."]);
   assert.equal(new Set([...first.trash, ...rest.trash].map((t: any) => t.id)).size, n);
   assert.equal(listTrash(sql, 0, -1).length, n, "the export has all");
   assert.equal(await bin.purgeDue(), 0, "nothing is due");
   assert.equal(((await bin.restore(rest.trash[29].id)) as any).error, undefined);
+});
+
+await test("restoring everything, as listTrash says: restore the page, call again without skip, until the total is 0", async () => {
+  const sql = doSql();
+  const n = 2 * TRASH_PAGE + 50;
+  for (let i = 0; i < n; i++) {
+    doc(sql, `d${i}`, `n/${i}.md`);
+    trashDocuments(sql, { ids: [`d${i}`] });
+  }
+  const bin = new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) });
+  const { listTrash: tool } = trashTools(() => bin, sql) as any;
+  const totals: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const page = await tool.execute({ skip: 0 });
+    totals.push(page.total);
+    if (!page.total) {
+      assert.equal(page.more, undefined);
+      break;
+    }
+    for (const t of page.trash) assert.equal(((await bin.restore(t.id)) as any).error, undefined);
+  }
+  assert.deepEqual(totals, [n, n - TRASH_PAGE, n - 2 * TRASH_PAGE, 0]);
+  assert.equal(titles(sql).length, n);
 });
 
 await test("an undo isn't held by the most documents in one call: a full entry whose paths were all written again still comes back", async () => {

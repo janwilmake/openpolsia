@@ -31,8 +31,10 @@ export function trashTools(
       description: `What is in the trash (deleted apps, files, repos, documents, and what a bashWrite command changed), newest first, with the id to restore it and when it is deleted for good (${TRASH_DAYS} days after deleting).`,
       inputSchema: z.object({ skip: z.number().int().min(0).default(0).describe("For older ones: how many of the newest to leave out") }),
       execute: async ({ skip }) => {
-        const { trash: items, older } = trash().list(skip);
-        return { trash: items, ...(older ? { older: `${older} more, deleted earlier: listTrash {skip: ${skip + items.length}}` } : {}) };
+        const { trash: items, older, total } = trash().list(skip);
+        // (a restored entry leaves the list, so skip would pass over others)
+        const more = [older ? `${older} more, deleted earlier: listTrash {skip: ${skip + items.length}}.` : "", total > items.length ? "After restoring, call again without skip." : ""].filter(Boolean).join(" ");
+        return { total, trash: items, ...(more ? { more } : {}) };
       }
     }),
     restoreFromTrash: tool({

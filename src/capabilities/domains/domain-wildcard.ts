@@ -55,6 +55,8 @@ import {
   newToken,
   normalizeHostname,
   releaseDomain,
+  setPrimary,
+  targetOf,
   txtName,
   txtValue,
   type CustomDomainRow,
@@ -556,15 +558,22 @@ export async function assignSubdomain(
  *  their visitors see and how to put it back, in words. */
 async function releaseReplaced(env: Env, old: CustomDomainRow, now: CustomDomainRow | null, zone: string): Promise<string> {
   const host = old.hostname;
-  const stays = (why: string) => `${host} still serves the app too: ${why}. removeDomain ${host} takes it away.`;
-  if (!now?.cf_id) return stays("the new address isn't made yet");
   const { results } = await env.DB.prepare(`SELECT hostname FROM domain_alias WHERE primary_hostname = ?`).bind(host).all<{ hostname: string }>();
   const twin = (results || []).map((a) => a.hostname);
-  const r = await releaseDomain(env, old, false);
-  if (!r.ok) return stays(`it couldn't be removed (${r.error})`);
+  // Read again: DNS and Cloudflare took a while, and it may have moved
+  const row = await getDomainByHostname(env, host);
+  if (!row) return `${host} was removed meanwhile.`;
+  const [was, is] = [targetOf(old), targetOf(row)];
+  if (row.company_id !== old.company_id || is.app !== was.app || is.env !== was.env) return `${host} moved meanwhile: it stays where it is now.`;
+  if (!now?.cf_id) {
+    await setPrimary(env.DB, row);
+    return `Nothing: ${host} stays the main address, the new one isn't made yet. Try again in a few minutes.`;
+  }
+  const r = await releaseDomain(env, row, false);
+  if (!r.ok) return `${host} still serves the app too: it couldn't be removed (${r.error}). removeDomain ${host} takes it away.`;
   const all = await catchallTarget(env.DB, host).catch(() => null);
   // www and the bare domain: only the one it had
   const only = twin.length ? "" : host === zone ? ", www: false" : host === "www." + zone ? ", bare: false" : "";
   const back = `setupDomain {app: "${old.app_name || "site"}", domain: "${host}"${old.env === "preview" ? ', env: "preview"' : only}, primary: true}`;
-  return `It replaced ${[host, ...twin].join(" and ")}: visitors there now ${all ? `get ${all.app}, the catch-all's app` : "get an error page, no redirect"}. ${back} puts it back as the main address.`;
+  return `It replaced ${[host, ...twin].join(" and ")}: visitors there now ${all ? `get ${all.app}, the catch-all's app` : "get an error page, no redirect"}. The new address can take a few minutes before it works. ${back} puts ${host} back as the main address.`;
 }
