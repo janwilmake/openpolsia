@@ -14,12 +14,13 @@ export function decodings(text: string): string[] {
   return out;
 }
 
-const NAME = "[\\p{L}\\p{N}][\\p{L}\\p{N}._%+'-]*";
-const DOT = "(?:\\.|\\s*[([{]\\s*dot\\s*[)\\]}]\\s*)";
-const HOST = `[\\p{L}\\p{N}-]+(?:${DOT}[\\p{L}\\p{N}-]+)*${DOT}(?:\\p{L}{2,}|xn--[a-z0-9-]+)`;
+// (every repeat has an end: no text makes these slow)
+const NAME = "[\\p{L}\\p{N}][\\p{L}\\p{N}._%+'-]{0,63}";
+const DOT = "(?:\\.|\\s{0,3}[([{]\\s{0,3}dot\\s{0,3}[)\\]}]\\s{0,3})";
+const HOST = `(?:[\\p{L}\\p{N}-]{1,63}${DOT}){1,9}(?:\\p{L}{2,63}|xn--[a-z0-9-]{1,59})`;
 /** ada@example.com, "ada @ example.com", "ada (at) example (dot) com"; not a
  *  profile (site.com/@ada.vale) or a version (react@18.2.0) */
-const EMAIL = new RegExp(`${NAME}(?:@|\\s+@\\s+|\\s*[([{]\\s*(?:at|@)\\s*[)\\]}]\\s*)${HOST}`, "giu");
+const EMAIL = new RegExp(`${NAME}(?:@|\\s{1,3}@\\s{1,3}|\\s{0,3}[([{]\\s{0,3}(?:at|@)\\s{0,3}[)\\]}]\\s{0,3})${HOST}`, "giu");
 
 export const hasEmail = (text: string): boolean => decodings(text).some((t) => t.search(EMAIL) >= 0);
 /** The text without them; "" when one is only there %-coded */

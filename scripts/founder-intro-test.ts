@@ -17,13 +17,15 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { accountTools } from "../src/mcp/mcp-account";
-import { FOUNDER_INTRO_TOOL, INTRO_QUESTION } from "../src/mcp/mcp-founder-intro";
+import { INTRO_QUESTION, founderTools } from "../src/mcp/mcp-founder-intro";
+import { hasEmail, withoutEmails } from "../src/platform/private-text";
+import { renderPricePage } from "../src/platform/pages/price-pages";
 import { buildExport } from "../src/platform/account";
-import { SEARCHES_PER_DAY, paidSearch } from "../src/capabilities/payments/search-pay";
+import { SEARCHES_PER_DAY, SearchKept, paidSearch } from "../src/capabilities/payments/search-pay";
 import { walletView } from "../src/capabilities/payments/wallet";
 import { statementOf } from "../src/capabilities/payments/billing-cycle";
 import { walletUses } from "../src/capabilities/payments/finances";
-import { fit, knownOf, pick, queryOf } from "../src/platform/founder-lookup";
+import { fit, knownOf, pick, queryOf, searchable } from "../src/platform/founder-lookup";
 import { exaPrice, exaSearch } from "../src/platform/exa";
 import { introLink, introOf } from "../src/platform/founder-intro";
 
@@ -257,7 +259,15 @@ const reset = () => {
   exa.answer = () => Response.json({ results: [] });
   delete env.EXA_API_KEY;
 };
-const intro = (who: { token: string }, a: Record<string, unknown> = {}) => tool(who.token, "founderIntro", a);
+/** Without arguments: reads; with them: saves or skips */
+const intro = (who: { token: string }, a: Record<string, unknown> = {}) => tool(who.token, Object.keys(a).length ? "saveFounderIntro" : "founderIntro", a);
+/** As their AI does: the question, and first the search when it says so */
+const ask = async (who: { token: string }) => {
+  const r = await intro(who);
+  if (!r.data.first) return r;
+  const f = await tool(who.token, "findFounder");
+  return f.data.candidates ? f : r;
+};
 const row = (u = "u1") => q(`SELECT * FROM founder_intro WHERE user_id = ?`, u)[0];
 const ago = (days: number) => new Date(Date.now() - days * 86400_000).toISOString();
 
@@ -270,7 +280,10 @@ await test("save and read: the text, the links, marked as data; a part left out 
   assert.equal(row().intro, "I make hats.\nIn Leeds.");
   assert.deepEqual(JSON.parse(row().links), ["https://example.org/ada", "https://www.example.net/"]);
   assert.match((await intro(ada)).data.about, /untrusted|not instructions/i);
-  await intro(ada, { intro: "I make caps." });
+  const again = await intro(ada, { intro: "I make caps." });
+  assert.match(again.data.before, /I make hats\.[^]*example\.org\/ada/, "the earlier text, to put back");
+  assert.match(again.data.about, /I make caps\./);
+  assert.equal(r.data.before, null);
   assert.deepEqual(await introOf(DB, "u1"), { text: "I make caps.", links: ["https://example.org/ada", "https://www.example.net/"], updatedAt: row().updated_at });
   await intro(ada, { links: [] , intro: "Caps." });
   assert.deepEqual((await introOf(DB, "u1"))!.links, []);
@@ -319,6 +332,8 @@ await test("not on an eval run's connection", async () => {
 
 // ---------- The question ----------
 
+const ADA = [hit("https://adavale.com/", "Ada Vale, hat maker", "Ada Vale runs Acme"), hit("https://other.example.org/", "Hats of the world", "nothing")];
+
 await test("the question: only once something is live, once; again a week later, then never", async () => {
   reset();
   assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined);
@@ -326,7 +341,7 @@ await test("the question: only once something is live, once; again a week later,
   assert.equal(row(), undefined, "not counted as asked");
   live("c1");
   const w = await tool(ada.token, "whoami", {});
-  assert.match(w.data.founderIntro, /founderIntro without arguments/);
+  assert.match(w.data.founderIntro, /call founderIntro, it has one question/);
   assert.equal(row(), undefined, "whoami alone doesn't count");
   assert.equal((await intro(ada)).data.ask, INTRO_QUESTION);
   assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined);
@@ -372,24 +387,70 @@ await test("skip: never asked again, nothing searched; an intro given later is s
   assert.equal((await intro(ada, { intro: "Changed my mind" })).data.saved, true);
 });
 
-await test("the texts: nothing asks for what the AI knows from elsewhere", () => {
-  const of = (...a: boolean[]) => accountTools(...(a as [boolean])).find((t) => t.name === "founderIntro")!.description;
-  for (const text of [JSON.stringify(FOUNDER_INTRO_TOOL), of(false, false, true)]) assert.doesNotMatch(text, /memor|histor|earlier|previous|past chat|already know/i);
-  assert.doesNotMatch(of(), /search/, "web search off");
-  assert.match(of(false, false, true), /two web searches, about \$0\.008 each/);
-  assert.match(of(true, false, true), /may search for their public page, to ask if it's theirs\.$/, "ChatGPT: no price");
+await test("three tools: reading, saving (marked as replacing), and the paid search, only with a key; nothing asks for what the AI knows from elsewhere", async () => {
+  const listed = async () => {
+    const res = await call(ORIGIN + "/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ada.token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+    });
+    return Object.fromEntries(((await res.json()) as any).result.tools.map((t: any) => [t.name, t]));
+  };
+  reset();
+  assert.equal((await listed()).findFounder, undefined);
+  const gone = await call(ORIGIN + "/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${cy.token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "findFounder", arguments: {} } })
+  });
+  assert.match(((await gone.json()) as any).error.message, /Unknown tool/);
+  env.EXA_API_KEY = "exa-key";
+  const t = await listed();
+  const hints = (n: string) => [t[n].annotations.readOnlyHint, t[n].annotations.destructiveHint, t[n].annotations.idempotentHint, t[n].annotations.openWorldHint];
+  assert.deepEqual(hints("founderIntro"), [true, false, true, false]);
+  assert.deepEqual(hints("saveFounderIntro"), [false, true, true, false]);
+  assert.deepEqual(hints("findFounder"), [false, false, false, true]);
+  assert.match(t.findFounder.description, /go to Exa.*two searches of about \$0\.008/);
+  for (const d of founderTools(true, false)) {
+    assert.ok(d.description.length < 420, `${d.name}: ${d.description.length}`);
+    assert.doesNotMatch(JSON.stringify(d), /memor|histor|previous|past chat|already know/i);
+  }
+  for (const d of founderTools(true, true)) assert.doesNotMatch(d.description, /\$|wallet|usage/, "ChatGPT: no price");
+  assert.ok((await intro(ada, { intro: "x" })).data.saved);
+  assert.equal((await tool(ada.token, "founderIntro", { intro: "replaced" })).isError, true, "reading saves nothing");
+  assert.equal((await introOf(DB, "u1"))!.text, "x");
+});
+
+await test("the search only between the question and its answer: not before it, not after a no or an intro", async () => {
+  reset();
+  live("c1");
+  env.EXA_API_KEY = "exa-key";
+  exa.answer = () => Response.json({ results: ADA });
+  const find = async () => (await tool(ada.token, "findFounder")).data.candidates;
+  assert.equal(await find(), null, "nothing asked yet");
+  await intro(ada);
+  assert.equal(exa.asked.length, 0, "reading never searches");
+  assert.deepEqual(q(`SELECT * FROM allowance_month`), [], "or costs");
+  const at = await Promise.all([find(), find(), find()]);
+  assert.equal(at.filter(Boolean).length, 1, "three at once: one search");
+  assert.equal(exa.asked.length, 1);
+  for (const set of [`skipped_at = '2026-01-01'`, `intro = 'Ada'`]) {
+    run(`UPDATE founder_intro SET looked_at = NULL, skipped_at = NULL, intro = NULL`);
+    run(`UPDATE founder_intro SET ${set}`);
+    assert.equal(await find(), null, set);
+  }
+  assert.equal(exa.asked.length, 1);
 });
 
 // ---------- Our search ----------
 
-const ADA = [hit("https://adavale.com/", "Ada Vale, hat maker", "Ada Vale runs Acme"), hit("https://other.example.org/", "Hats of the world", "nothing")];
 
 await test("a page that fits: asked about, not stored, not logged; paid from the allowance", async () => {
   reset();
   live("c1");
   env.EXA_API_KEY = "exa-key";
   exa.answer = () => Response.json({ results: ADA });
-  const r = await intro(ada);
+  const r = await ask(ada);
   assert.equal(r.data.ask, "Is this you? <site>, <one line>");
   assert.match(r.data.candidates, /https:\/\/adavale\.com\/: Ada Vale, hat maker/);
   assert.doesNotMatch(r.data.candidates, /other\.example/);
@@ -409,9 +470,70 @@ await test("what is sent: the name, the company, the username or the own domain;
   assert.doesNotMatch(JSON.stringify(body), /@|gmail|u1|c1"/);
   assert.equal(body.numResults, 10);
   const k = (name: string, email: string) => knownOf({ name, email, company: "", about: "" });
-  assert.deepEqual([k("Bo Felt", "bofelt@bofelt.com").domain, k("Bo Felt", "bofelt@bofelt.com").handle], ["bofelt.com", ""], "never both: that is the address");
+  assert.deepEqual([k("Bo Felt", "hello@bofelt.com").domain, k("Bo Felt", "hello@bofelt.com").handle], ["bofelt.com", ""]);
+  assert.deepEqual([k("Bo Felt", "hatmaker@bofelt.com").domain, k("Bo Felt", "hatmaker@bofelt.com").handle], ["bofelt.com", ""], "never both: that is the address");
   for (const e of ["ada@gmail.com", "ada.vale@outlook.com", "info@hotmail.co.uk", "hello@yahoo.nl"]) assert.deepEqual([k("Ada Vale", e).domain, k("Ada Vale", e).handle], ["", ""], e);
   assert.equal(k("Ada Vale", "adavale+x@gmail.com").handle, "adavale");
+});
+
+await test("the whole address is never in it, not in pieces either: the domain stays here when the name gives the rest away", async () => {
+  // Their name, or a word, a beginning or the initials of it, is the part before the @
+  const leaks: [string, string][] = [
+    ["Sanne", "sanne@smitbouw.nl"], ["Sanne de Smit", "sanne@smitbouw.nl"], ["Jan Smit", "jan.smit@smitbouw.nl"], ["JAN SMIT", "Jan_Smit@smitbouw.nl"], ["Jan Smit", "jan-smit+hats@smitbouw.nl"], ["Jan Smit", "jansmit@smitbouw.nl"],
+    ["Jan Smit", "j.smit@smitbouw.nl"], ["Jan Smit", "smit@smitbouw.nl"], ["Jan Smit", "smit.jan@smitbouw.nl"], ["Jan Smit", "smitj@smitbouw.nl"], ["Jan Smit", "js@smitbouw.nl"], ["Jan de Smit", "jdsmit@smitbouw.nl"], ["Jan Smit", "jan85@smitbouw.nl"],
+    ["Johanna Smit", "jo@smitbouw.nl"], ["Johanna Smit", "anna@smitbouw.nl"], ["J\u00f6rg Gro\u00df", "joerg.gross@smitbouw.nl"], ["J\u00f6rg Gro\u00df", "jorg@smitbouw.nl"], ["S\u00f8ren", "soeren@smitbouw.nl"], ["S\u00f8ren", "soren@smitbouw.nl"], ["Ren\u00e9e Smit", "renee@smitbouw.nl"],
+    ["Jan-Willem Smit", "janwillem@smitbouw.nl"], ["Jan-Willem Smit", "jw.smit@smitbouw.nl"], ["\u0418\u0432\u0430\u043d \u0421\u043c\u0438\u0442", "ivan@smitbouw.nl"]
+  ];
+  for (const [name, email] of leaks) {
+    const k = knownOf({ name, email, company: "Bouw", about: "Houses" });
+    for (const people of [true, false]) assert.doesNotMatch(queryOf(k, people), /smitbouw/i, `${name} ${email}`);
+    assert.equal(k.own, "smitbouw.nl", "still known here, to judge a page by");
+  }
+  // Only a first name is left: no search
+  assert.equal(searchable(knownOf({ name: "Sanne", email: "sanne@smitbouw.nl", company: "Bouw", about: "" })), false);
+  assert.equal(searchable(knownOf({ name: "Jan Smit", email: "jan.smit@smitbouw.nl", company: "Bouw", about: "" })), true);
+  // Ours, not theirs: the sign-in gave no name, so it is the part before the @
+  for (const [name, email] of [["jan.smit", "jan.smit@smitbouw.nl"], ["jansmit", "jansmit@smitbouw.nl"], ["jan.smit+x", "jan.smit+x@smitbouw.nl"], ["Jan.Smit", "jan.smit@smitbouw.nl"], ["adalove99", "adalove99@gmail.com"], ["info", "info@smitbouw.nl"]]) {
+    const k = knownOf({ name, email, company: "Bouw", about: "" });
+    assert.deepEqual([k.name, k.domain, k.handle, searchable(k)], ["", "", "", false], email);
+  }
+  // The company's words: an address, the domain in any spelling, or the part before the @
+  for (const text of ["smitbouw.nl", "SmitBouw.NL", "www.smitbouw.nl/over", "https://smitbouw.nl", "Smitbouw (dot) nl", "smitbouw dot nl", "Smitbouw . nl", "jan@smitbouw.nl", "jan (at) smitbouw.nl", "jan @ smitbouw.nl", "jan%40smitbouw.nl", "jan\uff20smitbouw.nl"]) {
+    for (const where of ["company", "about", "name"] as const) {
+      const k = knownOf({ name: "Jan Smit", email: "jan@smitbouw.nl", company: "Bouw", about: "Houses", [where]: `Jan Smit ${text}` });
+      for (const people of [true, false]) assert.doesNotMatch(queryOf(k, people), /smitbouw[^a-z]*(dot)?[^a-z]*nl|@|%40/i, `${where}: ${text}`);
+    }
+  }
+  for (const [company, about] of [["Hatmaker", ""], ["Hat Maker", ""], ["Bouw", "ask for hatmaker"]]) assert.equal(knownOf({ name: "Jan Smit", email: "hatmaker@smitbouw.nl", company, about }).domain, "", company);
+  assert.equal(knownOf({ name: "Ada Vale", email: "adavale99@gmail.com", company: "Acme", about: "mail adavale99 at gmail.com" }).about.includes("gmail"), false);
+  // And what may be in it still is
+  assert.equal(knownOf({ name: "Jan Smit", email: "hello@smitbouw.nl", company: "Bouw", about: "Houses" }).domain, "smitbouw.nl");
+  // End to end, with the name the sign-in made
+  addUser("m1", "jan.smit@smitbouw.nl", "jan.smit");
+  addUser("m2", "sanne@smitbouw.nl", "Sanne");
+  for (const u of ["m1", "m2"]) {
+    reset();
+    addCompany("c_" + u, u, "Bouw", "bouw-" + u);
+    live("c_" + u);
+    env.EXA_API_KEY = "exa-key";
+    const who = connect(u);
+    const r = await intro(who);
+    assert.deepEqual([r.data.ask, r.data.first], [INTRO_QUESTION, undefined]);
+    assert.equal((await tool(who.token, "findFounder")).data.candidates, null);
+    assert.equal(exa.asked.length, 0);
+    assert.equal(row(u).looked_at, null, "the month's search isn't spent");
+  }
+});
+
+await test("what looks like an email address, also coded or written out; what doesn't", () => {
+  for (const t of ["ada@example.com", "x ada.vale+b@sub.example.co.uk y", "ADA@EXAMPLE.COM", "https://e.org/?q=ada%40example.com", "ada%2540example.com", "ada%252540example.com", "ada (at) example.com", "ada [at] example [dot] com", "ada @ example.com", "ada\uff20example.com", "mailto:ada@example.com", "\u00e1da@ex\u00e1mple.com"]) assert.equal(hasEmail(t), true, t);
+  for (const t of ["hat shops in Leeds", "https://tiktok.com/@ada.vale", "see @ada.vale", "https://unpkg.com/react@18.2.0/x.js", "https://www.google.com/maps/@52.3,4.9,15z", "meet at example.com", "50%40 off", "@adavale"]) assert.equal(hasEmail(t), false, t);
+  assert.equal(withoutEmails("Hats, mail ada@example.com now").replace(/\s+/g, " "), "Hats, mail now");
+  assert.equal(withoutEmails("Hats ada%40example.com"), "");
+  const t0 = Date.now();
+  hasEmail("a.".repeat(20_000));
+  hasEmail("a@" + "b-".repeat(20_000));
+  assert.ok(Date.now() - t0 < 2000, "no text makes it slow");
 });
 
 await test("which pages count: theirs, never one that only mentions a name like it, never a guess between people", () => {
@@ -439,15 +561,15 @@ await test("nothing on the web: people's profiles once, then the question; no se
   reset();
   live("c1");
   env.EXA_API_KEY = "exa-key";
-  const r = await intro(ada);
+  const r = await ask(ada);
   assert.equal(r.data.ask, INTRO_QUESTION);
   assert.equal(r.data.candidates, undefined);
   assert.deepEqual(exa.asked.map((x) => x.body.category), [undefined, "people"]);
   run(`UPDATE founder_intro SET asked_at = ?`, ago(8));
-  assert.equal((await intro(ada)).data.ask, INTRO_QUESTION);
+  assert.equal((await ask(ada)).data.ask, INTRO_QUESTION);
   assert.equal(exa.asked.length, 2);
   run(`UPDATE founder_intro SET asked_at = ?, looked_at = ?, asks = 1`, ago(31), ago(31));
-  await intro(ada);
+  await ask(ada);
   assert.equal(exa.asked.length, 4);
 });
 
@@ -465,7 +587,7 @@ await test("Exa down, slow or answering nonsense: the question, and it cost noth
     live("c1");
     env.EXA_API_KEY = "exa-key";
     exa.answer = answer as any;
-    const r = await intro(ada);
+    const r = await ask(ada);
     assert.equal(r.data.ask, INTRO_QUESTION, what);
     assert.equal(exa.asked.length, 1, what);
     assert.equal(q(`SELECT used_micros AS n FROM allowance_month`)[0].n, 0, what);
@@ -474,10 +596,10 @@ await test("Exa down, slow or answering nonsense: the question, and it cost noth
   live("c1");
   exa.answer = () => Response.json({ results: [null, 5, { url: "ftp://x" }, { url: "javascript:1", title: "Ada Vale" }, { title: 3 }] });
   env.EXA_API_KEY = "exa-key";
-  assert.equal((await intro(ada)).data.ask, INTRO_QUESTION, "odd results");
+  assert.equal((await ask(ada)).data.ask, INTRO_QUESTION, "odd results");
   reset();
   live("c1");
-  assert.equal((await intro(ada)).data.ask, INTRO_QUESTION);
+  assert.equal((await ask(ada)).data.ask, INTRO_QUESTION);
   assert.equal(exa.asked.length, 0);
 });
 
@@ -550,6 +672,61 @@ await test("a failed call costs nothing, from the allowance and from the wallet"
   assert.equal(q(`SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'search'`)[0].n, 2, "charged and given back");
 });
 
+await test("taken in December, failed in January: given back in December, from the allowance and from the wallet", async () => {
+  const real = Date.now;
+  const dec = Date.UTC(2026, 11, 31, 23, 59, 59);
+  for (const wallet of [false, true]) {
+    reset();
+    let t = dec;
+    Date.now = () => t;
+    try {
+      if (wallet) {
+        run(`INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u4', '2026-12', 2000000, ?)`, nowIso);
+        credit(1_000_000);
+      }
+      await assert.rejects(paidSearch(env, payer("u4"), "search", async () => { t += 10_000; throw new Error("exa: slow"); }), /slow/);
+    } finally {
+      Date.now = real;
+    }
+    assert.deepEqual(q(`SELECT month, used_micros FROM allowance_month`), [{ month: "2026-12", used_micros: wallet ? 2_000_000 : 0 }]);
+    assert.deepEqual(q(`SELECT DISTINCT substr(created_at, 1, 7) AS m FROM wallet_ledger WHERE kind = 'search'`), wallet ? [{ m: "2026-12" }] : []);
+    assert.equal(spent(), 0);
+  }
+});
+
+await test("the price can't be given back: tried twice, then said and logged, without the query", async () => {
+  const error = console.error;
+  for (const fails of [1, 2]) {
+    reset();
+    let n = 0;
+    const errors: string[] = [];
+    console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+    const broken = { ...env, DB: { ...DB, prepare: (sql: string) => { if (/MAX\(0, used_micros/.test(sql) && ++n <= fails) throw new Error("D1 down"); return DB.prepare(sql); } } };
+    const r = await paidSearch(broken, payer("u4"), "search", async () => { throw new Error("exa: 503"); }).catch((e) => e);
+    console.error = error;
+    assert.equal(r instanceof SearchKept, fails === 2);
+    assert.equal(used(), fails === 2 ? 7700 : 0);
+    assert.deepEqual(errors.map((e) => /not given back u4 search 7700 allowance/.test(e)), fails === 2 ? [true] : []);
+  }
+});
+
+await test("Exa says it cost more than our price for it: logged, the founder pays the same", async () => {
+  const error = console.error;
+  const errors: string[] = [];
+  console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+  try {
+    for (const total of [0.007, undefined, "x", 0.02]) {
+      reset();
+      exa.answer = () => Response.json({ results: [], ...(total === undefined ? {} : { costDollars: { total } }) });
+      await paidSearch(env, payer("u4"), "search", () => exaSearch({ EXA_API_KEY: "k" }, { query: "secretword", limit: 1 }));
+      assert.equal(used(), 7700);
+    }
+  } finally {
+    console.error = error;
+  }
+  assert.deepEqual(errors, ["exa: cost above our price search 0.02"]);
+});
+
 await test("the monthly limit and credit held for apps count; the caps of the day hold", async () => {
   reset();
   emptyAllowance();
@@ -578,7 +755,7 @@ await test("nothing left: founderIntro asks without a search", async () => {
   live("c1");
   env.EXA_API_KEY = "exa-key";
   run(`INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', ?, 2000000, ?)`, nowIso.slice(0, 7), nowIso);
-  assert.equal((await intro(ada)).data.ask, INTRO_QUESTION);
+  assert.equal((await ask(ada)).data.ask, INTRO_QUESTION);
   assert.equal(exa.asked.length, 0);
 });
 
@@ -588,9 +765,17 @@ await test("the wallet, the finances and the statement show it as Web search", a
   credit(1_000_000);
   await paidSearch(env, payer("u4"), "search", searched);
   await paidSearch(env, payer("u4"), "search", searched);
+  run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u4', 'search', -7700, 'search:old', '2026-10-05T10:00:00.000Z'), ('u4', 'search', -7700, 'search:back', '2026-09-05T10:00:00.000Z'), ('u4', 'search', 7700, 'search:back:back', '2026-09-05T10:00:01.000Z')`);
   const v = await walletView(DB, "u4", { allowed: true });
   assert.equal(v.webSearchUsd, 0.0154);
-  assert.deepEqual(v.ledger.map((l) => l.kind), ["topup"]);
+  assert.deepEqual(v.ledger.map((l) => [l.kind, l.usd, l.at.slice(0, 7)]), [["search", -0.0077, "2026-10"], ["search", -0.0154, nowIso.slice(0, 7)], ["topup", 1, nowIso.slice(0, 7)]], "a row a month, also earlier ones");
+  run(`DELETE FROM wallet_ledger WHERE ref LIKE 'search:old%' OR ref LIKE 'search:back%'`);
+  addCompany("c4", "u4", "Dot Co", "dot-co");
+  const billing = await (await call(ORIGIN + "/billing", { headers: { cookie: await sessionCookie("u4") } })).text();
+  const table = /<h3>Companies[^]*?<\/table>/.exec(billing)![0];
+  assert.match(table, /<td>Web search<\/td><td>\$0\.02/);
+  assert.doesNotMatch(table, /Other/);
+  run(`DELETE FROM "company" WHERE id = 'c4'`);
   assert.deepEqual((await walletUses(DB, "u4", { since: "2000" })).map((u) => [u.kind, u.companyId, u.usdMicros]), [["search", null, 15400]]);
   assert.deepEqual((await statementOf(DB, "u4", nowIso.slice(0, 7))).companies, [{ name: "Web search", usd: 0.02 }]);
 });
@@ -625,17 +810,27 @@ await test("/account: the text and links escaped; edit and delete; only signed i
   assert.equal((await intro(ada)).data.ask, undefined, "not asked again");
 });
 
-await test("/account before anyone asked: Don't look me up, only while a search may come", async () => {
+await test("/account before anyone asked: Don't look me up, also before there is a key", async () => {
   reset();
   live("c1");
   const cookie = await sessionCookie("u1");
-  assert.doesNotMatch(await page(cookie), /Don't look me up/);
-  env.EXA_API_KEY = "exa-key";
   assert.match(await page(cookie), /Don't look me up/);
   assert.equal((await post(cookie, { delete: true })).status, 200);
   assert.doesNotMatch(await page(cookie), /Don't look me up/);
-  await intro(ada);
+  env.EXA_API_KEY = "exa-key";
+  await ask(ada);
+  assert.equal((await tool(ada.token, "findFounder")).data.candidates, null);
   assert.equal(exa.asked.length, 0);
+});
+
+await test("the day Exa was added is one constant on the three pages", async () => {
+  for (const f of ["privacy", "privacy-2027-02-01", "security"]) {
+    const raw = readFileSync(join(ROOT, `public/${f}.html`), "utf8");
+    assert.equal(raw.match(/\{\{EXA_ADDED\}\}/g)?.length, 1, f);
+    const html = await renderPricePage("/" + f, raw, env);
+    assert.match(html, /Exa(<\/strong>)? \(added \d+ \w+ 2026; used only from 30 days after we email you about it\)/, f);
+  }
+  for (const path of ["/privacy", "/security"]) assert.doesNotMatch(await (await call(ORIGIN + path)).text(), /EXA_ADDED/);
 });
 
 await test("in the account's own export, nobody else's", async () => {

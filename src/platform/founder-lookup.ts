@@ -107,14 +107,14 @@ export function knownOf(v: { name: string; email: string; company: string; about
   // A text without any address or website in it, and "" when it still has
   // their domain in other spelling ("Smitbouw (dot) nl")
   const clean = (s: string, max: number) => {
-    const out = withoutEmails(s).replace(/(?:https?:\/\/)?(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}])(?:\/\S*)?/giu, " ").replace(/\s+/g, " ").trim().slice(0, max);
+    const out = withoutEmails(s.slice(0, 2000)).replace(/(?:https?:\/\/)?(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}])(?:\/\S*)?/giu, " ").replace(/\s+/g, " ").trim().slice(0, max);
     return [joined(out), joined(out.replace(/\bdot\b/gi, ""))].some((t) => t.includes(joined(mailDomain))) ? "" : out;
   };
-  let name = clean(v.name, 80);
+  // The sign-in gave no name: ours is then the part before the @ (auth.ts)
+  const ours = !/\s/.test(v.name.trim()) && joined(v.name.replace(/\+.*$/, "")) === joined(local);
+  const name = ours ? "" : clean(v.name, 80);
   const company = clean(v.company, 80);
   const about = clean(v.about, 160);
-  // The sign-in gave no name: ours is then the part before the @ (auth.ts)
-  if (!name.includes(" ") && joined(name) === joined(local)) name = "";
   // One word of letters and digits that isn't just their first or last name
   const username = /^[a-z][a-z0-9_-]{4,29}$/.test(local) && !ROLE_NAMES.test(local) && !!name && !words(name).split(" ").includes(local);
   const tells = !name || couldBe(local, name) || says(local, company) || says(local, about);
