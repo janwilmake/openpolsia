@@ -1,0 +1,220 @@
+// What founders ask, in their own words, and the tool (or tools) that is
+// right for it: the questions of scripts/tool-search-test.ts. Written from
+// what founders want, before the descriptions were rewritten (December 2026).
+//
+// A line is [what they say, the right tools]. One that a founder said in
+// another language has the English search an AI makes of it, and `said`.
+// Every third line is held out (heldOut): the test reports those apart and
+// never prints their misses, so nobody tunes a description on them. Add new
+// lines at the end, so the split stays the same.
+
+export interface Prompt {
+  query: string;
+  tools: string[];
+  said?: string;
+}
+const p = (query: string, tools: string | string[], said?: string): Prompt => ({ query, tools: Array.isArray(tools) ? tools : [tools], ...(said ? { said } : {}) });
+
+export const heldOut = (index: number): boolean => index % 3 === 2;
+
+export const PROMPTS: Prompt[] = [
+  // Visitors and how it goes
+  p("is anyone visiting my site", "getAnalytics"),
+  p("how many visitors did I get this week", "getAnalytics"),
+  p("where does my traffic come from", "getAnalytics"),
+  p("how is my business doing", ["overview", "getAnalytics"]),
+  p("website visitors last month", "getAnalytics", "hoeveel bezoekers had mijn website vorige maand"),
+  p("which page gets the most views", "getAnalytics"),
+
+  // Website and apps
+  p("my site is down", ["appLogs", "listApps", "rollbackApp", "checkDomain"]),
+  p("undo the last change to my website", ["rollbackApp", "restoreFromRepo"]),
+  p("publish my website", ["promoteApp", "deployApp"]),
+  p("put the new version live", ["promoteApp", "deployApp"]),
+  p("go back to the previous version of the site", "rollbackApp"),
+  p("make website live online", ["promoteApp", "deployApp"], "zet mijn website online"),
+  p("show me what the page looks like", "screenshotPage"),
+  p("take a screenshot of my homepage on a phone", "screenshotPage"),
+  p("does the contact form work", ["testAppWrite", "callApp"]),
+  p("there is an error in my app, what went wrong", "appLogs"),
+  p("show the server logs", "appLogs"),
+  p("take my app offline for now", "setAppEnabled"),
+  p("pause the website temporarily", "setAppEnabled", "pausar o site temporariamente"),
+  p("remove the old app", "deleteApp"),
+  p("what apps do I have", "listApps"),
+  p("what is the link to my website", ["listApps", "whoami", "overview"]),
+  p("test the preview before it goes live", ["testApp", "testAppWrite"]),
+  p("did my app send the confirmation emails", "appEmailLog"),
+  p("customer did not receive order confirmation email from app", "appEmailLog", "Kunde hat die Bestellbestätigung nicht bekommen"),
+  p("run the nightly job now", "runAppCron"),
+  p("how much does hosting cost me this month", ["appUsage", "wallet"]),
+  p("look at the orders in my app's database", "queryAppDb"),
+  p("fix wrong data in the database", "runAppScript"),
+  p("the script broke my data, put the database back", "restoreAppDb"),
+  p("log in to my app as me and change a booking", "callApp"),
+  p("move my existing app from Cloudflare to here", ["importAppData", "importRepo"]),
+  p("import data from my old D1 database", "importAppData"),
+  p("list of people who signed up", ["queryAppDb", "overview", "listSubscribers"]),
+  p("remove test sign-ups from the waitlist", "deleteSignups"),
+
+  // Files
+  p("change the price on my homepage", ["editFile", "bashWrite"]),
+  p("change text on website", ["editFile", "writeFile", "bashWrite"], "Text auf der Webseite ändern"),
+  p("upload my logo", ["uploadFiles", "uploadLink"]),
+  p("send you a folder with photos", ["uploadFiles", "uploadLink"]),
+  p("find where we mention the old phone number", "bash"),
+  p("search in all my files", "bash"),
+  p("rename a lot of files at once", "bashWrite"),
+  p("what files do I have", ["listFiles", "bash"]),
+  p("download the contract pdf", "fileLink"),
+  p("open my business plan document", "readFile"),
+  p("write a new page about us", "writeFile"),
+  p("I deleted a file by accident, get it back", "restoreFromTrash"),
+  p("recover deleted files", ["restoreFromTrash", "listTrash"], "gelöschte Dateien wiederherstellen"),
+  p("what is in the trash", "listTrash"),
+  p("delete this document", ["deleteDocuments", "deleteFile"]),
+  p("duplicate this image to the live site", "copyFile"),
+
+  // Domain
+  p("why is my domain not working", ["checkDomain", "domainSteps"]),
+  p("connect my own domain", "setupDomain"),
+  p("buy a domain name", ["checkDomain", "domains"]),
+  p("is mybakery.com still available", "checkDomain"),
+  p("what DNS records do I need to add", ["domainSteps", "checkDomain", "setupDomain"]),
+  p("connect domain to website", "setupDomain", "conectar mi dominio a la web"),
+  p("put the shop on shop.mybusiness.com", "assignDomain"),
+  p("when does my domain expire", "domains"),
+  p("turn off auto-renew for my domain", "domains"),
+  p("transfer my domain to another registrar", "domains"),
+  p("disconnect the domain from the site", "removeDomain"),
+  p("domain not working after DNS change", ["checkDomain", "domainSteps"], "mon nom de domaine ne marche pas"),
+
+  // Email
+  p("who emailed me", "listMail"),
+  p("do I have new emails from customers", "listMail"),
+  p("read the email from the supplier", ["readMail", "listMail"]),
+  p("send an email to my customer", "sendMail"),
+  p("reply to this customer", ["draftReply", "sendMail"]),
+  p("unanswered customer emails", "listMail", "welke klantmails moet ik nog beantwoorden"),
+  p("this is spam, no need to answer", "markNoReply"),
+  p("I want info@mybusiness.com as my email address", "setupMailDomain"),
+  p("set up business email on own domain", "setupMailDomain", "zakelijke e-mail op mijn eigen domein instellen"),
+  p("forward my email to gmail", "setMailRoute"),
+  p("where do emails to sales@ go", "listMailRoutes"),
+  p("stop forwarding that address", ["removeMailRoute", "setMailRoute"]),
+  p("is my email domain verified", "mailDomainStatus"),
+  p("my emails land in spam", "mailDomainStatus"),
+  p("remove email from my domain", "removeMailDomain"),
+  p("see the customer replies in my Google Workspace mailbox", "setReplyCopy"),
+
+  // Newsletter
+  p("send a newsletter", ["draftNewsletter", "sendToList"]),
+  p("who is on my mailing list", "listSubscribers"),
+  p("how many newsletter subscribers do I have", "listSubscribers"),
+  p("write an email to all subscribers", ["draftNewsletter", "sendToList"], "écrire un e-mail à tous les abonnés"),
+  p("send me a test of the newsletter first", "sendToList"),
+
+  // Social and getting customers
+  p("get me customers", ["readSkill", "ads"]),
+  p("connect my LinkedIn", "connectSocial"),
+  p("link Instagram account", "connectSocial", "minha conta do Instagram conectar"),
+  p("post this on LinkedIn", "proposeCard"),
+  p("schedule a post for tomorrow on X", "proposeCard"),
+  p("how did my posts do, likes and views", "listPosts"),
+  p("delete that tweet", "deletePost"),
+  p("post it later instead", "reschedulePost"),
+  p("which social accounts are connected", "listSocialAccounts"),
+  p("unlink my Facebook page", "disconnectSocial"),
+  p("let my colleague connect her LinkedIn", "inviteSocial"),
+  p("make links to share my launch on WhatsApp", "shareLinks"),
+  p("advertise on Google", ["ads", "adCampaign"]),
+  p("start Facebook ads", ["ads", "adCampaign"], "Facebook-Werbung schalten"),
+  p("how are my ads performing", ["ads", "adCampaign"]),
+  p("pause my ad campaign", "ads"),
+  p("add money for ads", "adBalance"),
+
+  // Payments
+  p("refund this customer", "stripeWrite"),
+  p("give money back to a customer", "stripeWrite", "geld terugbetalen aan een klant"),
+  p("take payments on my website", ["setupPayments", "stripeStatus"]),
+  p("accept credit cards", ["setupPayments", "stripeStatus"]),
+  p("did anyone pay", ["stripeRead", "stripeEvents"]),
+  p("how much did I sell this month", "stripeRead"),
+  p("create a payment link", "stripeWrite"),
+  p("make a discount code", "stripeWrite", "crear un código de descuento"),
+  p("change my subscription price", "stripeWrite"),
+  p("is Stripe set up correctly", "stripeStatus"),
+  p("payment webhook failed", "stripeEvents"),
+  p("simulate a payment to test the checkout", "stripeTestEvent"),
+  p("put my logo on the checkout page and receipts", "stripeBranding"),
+  p("stop the app from charging customers on its own", "stripeRule"),
+
+  // What it costs and the account
+  p("how much credit do I have left", "wallet"),
+  p("what am I paying for", ["wallet", "billing", "appUsage"]),
+  p("add credit to my account", "topUpLink"),
+  p("set a spending limit", "setWalletCap"),
+  p("charge my card automatically when it runs out", "autoRecharge"),
+  p("where are my invoices", "billing"),
+  p("change my credit card", "billing", "cambiar mi tarjeta de crédito"),
+  p("delete my account", "deleteAccount"),
+  p("download all my data", "exportAccount"),
+  p("which AI assistants have access to my account", "listConnections"),
+  p("disconnect ChatGPT", "revokeConnection"),
+  p("I need an API token to connect another tool", "connectionToken"),
+
+  // Companies and the team
+  p("start a new business", ["createCompany", "readSkill"]),
+  p("I have an idea for a company", ["createCompany", "readSkill"]),
+  p("switch to my other business", "switchCompany"),
+  p("show all my businesses", "listCompanies"),
+  p("rename my company", "updateCompany"),
+  p("change company name and address", "updateCompany", "Firmennamen und Adresse ändern"),
+  p("delete this company", "deleteCompany"),
+  p("add my business partner", "members"),
+  p("give my colleague access", "members"),
+  p("invite team member", "members", "convidar um membro para a equipe"),
+  p("hand the business over to the client", "members"),
+  p("who changed this", ["members", "repoHistory"]),
+  p("someone invited me to their company", "listInvites"),
+  p("move the domain to my other company", "move"),
+  p("which company is this", "whoami"),
+
+  // Approvals, keys, code, phone, ideas
+  p("what is waiting for my approval", "pendingApprovals"),
+  p("approve it", ["decideCard", "confirmAction"]),
+  p("yes, go ahead and do it", ["confirmAction", "decideCard"]),
+  p("what did I approve last week", "listCards"),
+  p("remind me to do something", "proposeCard"),
+  p("add my OpenAI API key", "uploadSecretLink"),
+  p("store a password for the app", "uploadSecretLink"),
+  p("which API keys are saved", "listSecrets"),
+  p("delete an old API key", "deleteSecret"),
+  p("use the same API key in all my companies", "moveSecret"),
+  p("put the code on GitHub", ["repoCloneLink", "repoPushLink"]),
+  p("import my GitHub project", "importRepo"),
+  p("download the source code", "repoCloneLink"),
+  p("make the code open source", "setRepoPublic"),
+  p("see the history of changes", "repoHistory"),
+  p("save a backup of the files", "commitFolder"),
+  p("put yesterday's files back", "restoreFromRepo"),
+  p("get a business phone number", ["phoneNumber", "phone"]),
+  p("business phone number", ["phoneNumber", "phone"], "zakelijk telefoonnummer"),
+  p("forward calls to my mobile", ["phoneNumber", "phone"]),
+  p("who called me", "phone"),
+  p("which documents do I need for a Dutch phone number", "phoneCompliance"),
+  p("what should I do today", ["dailyIdeas", "readSkill", "overview"]),
+  p("stop sending me these idea emails", "setDailyIdeas"),
+  p("send me ideas every morning", ["sendIdeas", "dailyIdeas", "setDailyIdeas"]),
+  p("what do you know about me", "founderIntro"),
+  p("remember who I am and what I do", "saveFounderIntro"),
+  p("can you do bookkeeping or appointments for my business", ["businessFit", "readSkill"]),
+  p("what can this do for a restaurant", "businessFit"),
+  p("which code repositories do I have", "listRepos"),
+  p("make a git repo for my website", "createRepo"),
+  p("delete that repository", "deleteRepo"),
+  p("which scripts ran on my database", "appScriptRuns"),
+  p("do something automatically when a customer emails", "setRoutineTrigger"),
+  p("email me a summary every week", ["sendWeeklyUpdate", "readSkill", "sendIdeas"]),
+  p("start the idea from my email (K7F2)", "startIdea")
+];

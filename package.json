@@ -53,6 +53,7 @@
     "check:reconcile": "node scripts/check.mjs reconcile",
     "check:seo": "node scripts/check.mjs seo",
     "check:trash": "node scripts/check.mjs trash",
+    "check:tool-search": "node scripts/check.mjs tool-search",
     "check:sites": "node scripts/check.mjs sites",
     "check:mcp": "node scripts/check.mjs mcp",
     "check:members": "node scripts/check.mjs members",
