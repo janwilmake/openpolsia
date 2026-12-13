@@ -92,10 +92,11 @@ export const ACCESS_ITEMS = [
   "Show your numbers and what waits for your approval"
 ];
 /** What limits it, only what is always so: the approval is a click, or a yes
- *  in the chat with the founder's own switch (confirm-in-chat.ts); purchases
+ *  in the chat with the founder's own switch (confirm-in-chat.ts); an app's
+ *  own charges: no approval (stripe-proxy.ts APP_GATED); purchases
  *  on the saved card: agent-spend.ts; what a restore doesn't bring back:
  *  company-trash.ts notBack. */
-export const ACCESS_NOTE = ["Its live Stripe charges and refunds wait for your approval. With your card saved, it can buy within your spending limits.", "Most of a deleted company can be restored for 7 days."];
+export const ACCESS_NOTE = ["Live Stripe charges and refunds it makes itself wait for your approval. Apps it builds can charge your customers.", "With your card saved, it can buy within your spending limits. Most of a deleted company can be restored for 7 days."];
 /** Under the buttons: the terms' own conditions (terms: 18 or older;
  *  research/promises-check.md). Relative links: the page is on the brand's
  *  own site. */

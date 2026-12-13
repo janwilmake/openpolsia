@@ -115,10 +115,21 @@ export async function pendingOnboarding(db: D1Database, userId: string): Promise
   }
 }
 
-/** ... as the agent is told it: never to someone in another's company, who
- *  came to work there. */
+/** SQL: user `u` has no open invite to their own verified address; `now` is
+ *  the parameter with the time. */
+export const noOpenInvite = (now: string) =>
+  `NOT EXISTS (SELECT 1 FROM company_invite i WHERE u.emailVerified = 1 AND lower(i.email) = lower(u.email) AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${now})`;
+
+/** ... as the agent is told it: never to someone in another's company or
+ *  invited to one, who comes to work there. */
 export async function onboardingForAgent(db: D1Database, userId: string): Promise<Onboarding | null> {
-  return (await inNoCompany(db, userId).catch(() => false)) ? pendingOnboarding(db, userId) : null;
+  try {
+    if (!(await inNoCompany(db, userId))) return null;
+    const free = await db.prepare(`SELECT 1 FROM "user" u WHERE u.id = ?1 AND ${noOpenInvite("?2")}`).bind(userId, Date.now()).first();
+    return free ? await pendingOnboarding(db, userId) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** createCompany made a company: nothing is pending any more. */

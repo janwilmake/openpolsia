@@ -1877,6 +1877,16 @@ await test("connecting an AI: no question about a first company for who is in a 
   assert.equal(inv.isError, false, JSON.stringify(inv.data));
   assert.equal(await asked(), false, "an open invite");
   const set = (sql: string, ...a: any[]) => main.prepare(sql).run(...a);
+  // With an idea stored before the invite: their AI isn't told it while the invite is open
+  const { onboardingForAgent, pendingOnboarding } = await import("../src/platform/onboarding");
+  const told = async () => (await onboardingForAgent(DB, "u55"))?.text ?? null;
+  const own = JSON.stringify({ method: "idea", text: "Own bakery", at: new Date().toISOString() });
+  set(`UPDATE "user" SET onboarding = ? WHERE id = 'u55'`, own);
+  assert.equal(await told(), null);
+  set(`UPDATE company_invite SET revoked_at = 1 WHERE email = 'nia@example.org'`);
+  assert.equal(await told(), "Own bakery", "withdrawn");
+  set(`UPDATE company_invite SET revoked_at = NULL WHERE email = 'nia@example.org'`);
+  set(`UPDATE "user" SET onboarding = NULL WHERE id = 'u55'`);
   set(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u55'`);
   assert.equal(await asked(), true, "not their address for sure");
   set(`UPDATE "user" SET emailVerified = 1 WHERE id = 'u55'`);
@@ -1890,13 +1900,12 @@ await test("connecting an AI: no question about a first company for who is in a 
   const join = await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(cookie) });
   assert.equal(join.headers.get("location"), "/start/ai");
   assert.equal(await asked(), false, "a member");
-  set(`UPDATE "user" SET onboarding = ? WHERE id = 'u55'`, JSON.stringify({ method: "idea", text: "Own bakery", at: new Date().toISOString() }));
+  set(`UPDATE "user" SET onboarding = ? WHERE id = 'u55'`, own);
   const nia = connect("u55");
   const who = await tool(nia.token, "whoami");
   assert.match(who.data.company, /\(whyco\)/);
   assert.ok(!/Own bakery|createCompany \{/.test(JSON.stringify(who.data) + JSON.stringify(await rpc(nia.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } }))));
-  const { onboardingForAgent, pendingOnboarding } = await import("../src/platform/onboarding");
-  assert.equal(await onboardingForAgent(DB, "u55"), null);
+  assert.equal(await told(), null);
   assert.equal((await pendingOnboarding(DB, "u55"))?.text, "Own bakery", "still theirs on /start");
   // A form that has a choice in it anyway stores none for a member
   set(`UPDATE "user" SET onboarding = NULL WHERE id = 'u55'`);

@@ -42,7 +42,7 @@ import type { Env } from "./types";
 import { DEFAULT_BRAND, brandOfHost, type Brand } from "./brand";
 import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
-import { ONBOARDING_TTL_MS, hasNoCompany, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, waitingChoice, type Onboarding } from "./onboarding";
+import { ONBOARDING_TTL_MS, hasNoCompany, noOpenInvite, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, waitingChoice, type Onboarding } from "./onboarding";
 import { recordFunnel } from "./paywall";
 import { signInRedirect } from "./sign-in";
 import { withFirstTouch } from "./signup-source";
@@ -159,7 +159,7 @@ export async function asksFirstCompany(db: D1Database, userId: string, request: 
           WHERE u.id = ?1 AND COALESCE(f.method, ?3) = ?3
             AND NOT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?1)
             AND NOT EXISTS (SELECT 1 FROM company_member WHERE user_id = ?1)
-            AND NOT EXISTS (SELECT 1 FROM company_invite i WHERE u.emailVerified = 1 AND lower(i.email) = lower(u.email) AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?2)`
+            AND ${noOpenInvite("?2")}`
       )
       .bind(userId, Date.now(), INVITED)
       .first<{ onboarding: string | null; lang: string | null }>();

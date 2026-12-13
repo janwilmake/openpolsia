@@ -784,7 +784,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.match(html, /<details><summary>Everything it can do<\/summary><ul class="can"><li>Start companies and switch between them<\/li>/);
   assert.doesNotMatch(html, /<script|name="step"|name="page"/, "nothing but Allow and Cancel");
   assert.match(html, /<li>Take payments with Stripe, and refund them<\/li>/);
-  assert.match(html, /Its live Stripe charges and refunds wait for your approval\. With your card saved, it can buy within your spending limits\.<br>Most of a deleted company can be restored for 7 days\./);
+  assert.match(html, /Live Stripe charges and refunds it makes itself wait for your approval\. Apps it builds can charge your customers\.<br>With your card saved, it can buy within your spending limits\. Most of a deleted company can be restored for 7 days\./);
   assert.doesNotMatch(html, /dashboard|company AI|Needs you/);
   assert.doesNotMatch(html, /name="preset"/, "no access level to pick");
 
@@ -3757,7 +3757,7 @@ await test("onboarding: someone with no company gets one question a page, then A
   assert.doesNotMatch(idea.html, /<script|name="decision"/);
   for (const h of ["content-security-policy", "x-frame-options", "cache-control"]) assert.ok(idea.res.headers.get(h), h);
   assert.match(idea.res.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
-  assert.equal(idea.res.headers.get("cache-control"), "no-store");
+  assert.equal(idea.res.headers.get("cache-control"), "private, no-cache", "the browser's Back shows it again");
   assert.ok(idea.html.indexOf('value="idea"') < idea.html.indexOf('name="step"'), "Enter goes on");
   // Its errors are on its page
   const none = await click(five, idea.forms[0], { onboarding: "idea", onboarding_text: "  " });
@@ -3770,6 +3770,7 @@ await test("onboarding: someone with no company gets one question a page, then A
   const typed = 'Kites "for" <b>kids</b> & co';
   const allow = await click(five, long.forms[0], { onboarding: "idea", onboarding_text: typed });
   assert.equal(allow.status, 200);
+  assert.equal(allow.res.headers.get("cache-control"), "no-store", "the Allow page is never kept");
   assert.match(allow.title, /^Connect /);
   assert.ok(!allow.html.includes("<b>kids"));
   assert.deepEqual(Object.keys(allow.forms[0]).sort(), [...REQUEST, "onboarding", "onboarding_text"].sort());

@@ -1024,7 +1024,8 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, o: { error?
 /** A question before the Allow page (connect-pages.ts). */
 async function askPage(env: Env, userId: string, r: AuthRequest, lang: Lang, ask: Ask, error?: AnswerError): Promise<Response> {
   const html = askPageHTML(ask, { hidden: await signedFields(env, userId, r, "ask"), brand: brandOfRequest(r), lang, error });
-  return new Response(html, { status: error ? 400 : 200, headers: CONSENT_HEADERS });
+  // Not no-store, as the Allow page is: the browser's own Back would show an error instead of the question
+  return new Response(html, { status: error ? 400 : 200, headers: { ...CONSENT_HEADERS, "Cache-Control": "private, no-cache" } });
 }
 
 /** A click on a question page (or Back on the Allow page): the next page.
