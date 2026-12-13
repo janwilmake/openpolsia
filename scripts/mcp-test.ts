@@ -5247,7 +5247,7 @@ await test("setupDomain env preview over MCP: in the schema, exactly that addres
         assert.match(other.json.error, /already connected to another company/);
         if ((companies.c1.apps as any).hasApp("site")) {
           const a = await s7("assignDomain", { app: "site", hostname: "test.acme-shop.com", env: "preview" });
-          assert.equal(a.json.error, 'For the website use setupDomain {domain: "test.acme-shop.com", env: "preview"}.');
+          assert.doesNotMatch(String(a.json.error), /For the website/, "the website, as any app");
         }
       });
     });

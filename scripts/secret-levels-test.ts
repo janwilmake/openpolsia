@@ -434,7 +434,7 @@ await test("an app's move: its own secrets stay its own, the company's go to the
     await saveAccountSecret(c.db, AUTH, "u1", { name: "AKEY", value: V.account });
     await saveSecret(c.sql, AUTH, "c1", { name: "BKEY", value: V.company });
     await saveSecret(c.sql, AUTH, "c1", { name: "CKEY", value: V.app }, "app:shop");
-    const out = (await c.apps.moveOut.secrets(["AKEY", "BKEY", "CKEY", "DKEY"], "c2", "shop")) as any;
+    const out = (await c.apps.moveOut.secrets(["AKEY", "BKEY", "CKEY", "DKEY"], "c2", "shop", "shop")) as any;
     assert.ok(!out.error);
     assert.deepEqual(out.account, ["AKEY"]);
     assert.deepEqual(out.missing, ["DKEY"]);

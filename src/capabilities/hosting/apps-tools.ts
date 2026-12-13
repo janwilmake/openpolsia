@@ -104,7 +104,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     deleteApp: tool({
       description:
         `Delete an app now, no approval needed: it stops serving at once and goes to the trash for ${TRASH_DAYS} days with its code, data, files and custom domain, then it is deleted for good. ` +
-        "restoreFromTrash with the returned id brings it back as it was. The result warns when a live custom domain or live payments stop: tell the founder. The website (\"site\") can't be deleted.",
+        "restoreFromTrash with the returned id brings it back as it was. The result warns when a live custom domain or live payments stop: tell the founder.",
       inputSchema: z.object({ app: z.string().describe("App name") }),
       execute: async ({ app: name }) => {
         await apps.ownDomains();

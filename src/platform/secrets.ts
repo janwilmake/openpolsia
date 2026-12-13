@@ -429,11 +429,11 @@ export async function keepAccountMasks(sql: any, authSecret: string, companyId: 
 /** An app is gone for good (purged, or moved to another company): its own
  *  secrets go, kept masked (company_secret_retired) for RETIRED_MASK_DAYS,
  *  so a later app of that name never gets them. */
-export function forgetAppSecrets(sql: any, app: string): void {
+export function forgetAppSecrets(sql: any, app: string, before = "9"): void {
   const now = new Date().toISOString();
-  for (const r of rowsOf(sql, "SELECT name FROM app_secret WHERE app = ?", app)) retire(sql, String(r.name), now, app);
+  for (const r of rowsOf(sql, "SELECT name FROM app_secret WHERE app = ? AND updated_at <= ?", app, before)) retire(sql, String(r.name), now, app);
   try {
-    sql.exec("DELETE FROM app_secret WHERE app = ?", app);
+    sql.exec("DELETE FROM app_secret WHERE app = ? AND updated_at <= ?", app, before);
   } catch {}
 }
 
