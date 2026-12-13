@@ -373,7 +373,7 @@ const planHTML = (s: Strings, plan: StartPlan | null) =>
  *  doesn't (decideCard), so it says only what Claude is told. */
 const allowHTML = (v: StartView, s: Strings, vars: Record<string, string>) =>
   `<section class="allow"><h2>${esc(s.done.allow)}</h2>
-<p><a class="btn plain less" href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">${esc(s.done.allowOpen)}</a></p><p>${rich(s.done.allowSteps, vars)}</p>${v.phone ? `<p class="note">${esc(s.connect.claudePhone)}</p>` : ""}
+<p><a class="btn plain less" href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">${esc(s.done.allowOpen)}</a></p><p>${rich(s.done.allowSteps, vars)}</p>${v.phone ? `<p class="note">${esc(s.done.allowPhone)}</p>` : ""}
 <p class="note">${esc(s.done.allowSafe)}</p></section>`;
 
 /** /start/done: connected; the first message, in the AI where a link can

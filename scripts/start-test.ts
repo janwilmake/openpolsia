@@ -665,7 +665,7 @@ await test("on a phone: Claude works there, ChatGPT and the desktop apps say to 
   const picker = await signIn(b, "phil@example.com");
   assert.deepEqual(choices(picker.html), ["claude", "grok", "poke", "pally"]);
   const claude = await b.followed(await b.post("/start/ai", { ai: "claude" }));
-  assert.ok(claude.html.includes("claude.ai/customize/connectors") && claude.html.includes("phone's browser"));
+  assert.ok(claude.html.includes("claude.ai/customize/connectors") && claude.html.includes(en.connect.claudePhone) && !claude.html.includes("not the Claude app"));
   const gpt = await b.followed(await b.post("/start/ai", { ai: "chatgpt" }));
   assert.ok(gpt.html.includes("<code>openpolsia.com/start</code>") && !gpt.html.includes("chatgpt.com/plugins"));
   // Greyed out, and still answered when it is opened directly
@@ -926,7 +926,7 @@ await test("Always allow: on the success page for the Claude app and Cowork only
     assert.ok(html.indexOf('class="allow"') < html.indexOf(en.done.paste.split("{")[0]), "first");
   }
   for (const ref of ["claude-code", "chatgpt", "cursor"]) assert.ok(!page(ref).includes("Always allow"), ref);
-  const line = en.connect.claudePhone.split("'").pop()!;
+  const line = "browser, not the Claude app.";
   assert.ok(!page("claude").includes(line) && page("claude", { phone: true }).includes(line));
   for (const lang of LANG_CODES) {
     const html = page("claude", { lang });
