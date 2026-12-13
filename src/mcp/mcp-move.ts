@@ -26,7 +26,7 @@ import { lockCompany, type CompanyLock } from "../platform/company-lock";
 import { recordAudit, emailOf } from "../platform/audit";
 import { repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
-import { MAIN_APP, validAppName } from "../capabilities/hosting/apps";
+import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
 import { MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../platform/slugs";
 import { TRASH_DAYS } from "../platform/trash";
@@ -350,8 +350,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   if (isErr(plan)) return { ok: false, answer: fail(plan.error), what };
   const folder = c.as ? `apps/${c.as}` : plan.folder;
   const as: MoveAs = { name: there, folder, tag: Date.now().toString(36) };
-  // What sends people to it by its name and doesn't go with it (a phone's move takes its app along)
-  const tied = also || c.numbers ? null : await tiedTo(c, name);
+  const tied = await tiedTo(c, name);
   if (tied) return { ok: false, answer: fail(tied), what };
   if (plan.objectBytes > MOVE_LIMITS.objectBytes) {
     return { ok: false, answer: fail(`${name}'s data is ${Math.ceil(plan.objectBytes / 1048576)} MB; a move takes at most ${MOVE_LIMITS.objectBytes / 1048576} MB. Write to support to move it.`), what };
@@ -418,6 +417,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   const after = [
     ...(name === MAIN_APP ? [`${c.from.slug}'s short address says "Not live yet": it has no website then.`] : there === MAIN_APP ? [`It is ${c.to.slug}'s website: its short address serves it.`] : []),
     ...(same && name !== MAIN_APP ? ["Its preview and live addresses have the new name: the old ones stop."] : []),
+    ...(name === MAIN_APP && c.as && check.free ? [`On the free plan it is an app like the others then: at most ${MAX_APP_BYTES / 1048576} MB at its next deploy (the website: ${MAX_FREE_SITE_BYTES / 1048576} MB), and ${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} visits a day.`] : []),
     ...(plan.auth ? [`Its users sign in again (sign-in is per ${same ? "app" : "company"}).`] : []),
     ...(plan.payments && !same ? [`Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); stripeRule settings are set again there.`] : []),
     ...(plan.email && !same ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
@@ -470,9 +470,15 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       const page = JSON.parse(text as string) as { app?: Record<string, unknown>; rows: { table: string; rows: { id?: number }[] }[]; cursor: unknown };
       for (const g of page.rows) if (g.table === "static_signup") for (const r of g.rows) signupsAfter = Math.max(signupsAfter, Number(r.id) || 0);
       if (page.app) {
+        // The old company still runs the platform's version from before `as`
+        if (page.app.name !== there) return abort("the platform is being updated: try again in a few minutes.");
         began = true;
         const b = await dst("inBegin", { app: page.app, incarnation });
-        if (isErr(b)) return abort(b.error);
+        if (isErr(b)) {
+          // Nothing of this move is there: what has the name isn't ours to clear
+          began = false;
+          return abort(b.error);
+        }
       }
       const r = await dst("inRows", { name: there, text });
       if (isErr(r)) return abort(r.error);
@@ -635,11 +641,11 @@ function freeName(slug: string, name: string): string {
   return n.length <= MAX_NEW_APP_NAME_LENGTH ? n : `${name}-2`;
 }
 
-/** Why the app can't leave its name: the company's numbers or a catch-all
- *  go to it, and would go to nothing. */
+/** Why the app can't leave its name: the company's numbers (unless this is
+ *  their move) or a catch-all go to it, and would go to nothing. */
 async function tiedTo(c: Ctx, name: string): Promise<string | null> {
   const all = async (sql: string) => ((await c.env.DB.prepare(sql).bind(c.from.id, name).all<{ x: string }>()).results || []).map((r) => r.x);
-  const numbers = await all(`SELECT number AS x FROM phone_number WHERE company_id = ? AND app = ? AND released_at IS NULL ORDER BY number`);
+  const numbers = c.numbers ? [] : await all(`SELECT number AS x FROM phone_number WHERE company_id = ? AND app = ? AND released_at IS NULL ORDER BY number`);
   if (numbers.length) {
     return `${name} answers ${numbers.join(", ")} in ${c.from.slug}: ${c.as ? "" : 'move the phone (kind "phone"), which takes the app along, or '}point ${numbers.length === 1 ? "it" : "them"} at another app first (phoneNumber assign).`;
   }

@@ -229,7 +229,7 @@ export class CompanyDO extends DurableObject<Env> {
         this.ctx.waitUntil(
           (async () => {
             const companyId = (await this.ctx.storage.get("companyId")) as string;
-            if (companyId) await cleanupFiles(this.env, cleanupPrefix(companyId, name));
+            if (companyId) await cleanupFiles(this.env, cleanupPrefix(companyId, name), deletedAt);
           })().catch((e) => console.error("app files cleanup failed", String(e).slice(0, 200)))
         );
         // Its numbers go too (a new app with this name starts at zero)

@@ -125,6 +125,8 @@ export interface MovePort {
   afterEnable(name: string): void;
   scriptBusy(name: string): boolean;
   filesCleanupPending(name: string): Promise<boolean>;
+  /** How many files are stored under the name */
+  filesOf(name: string): Promise<number>;
 }
 
 /** The app's name and folder where it goes (often the same). tag: ends its
@@ -366,13 +368,14 @@ export class MoveOut {
     let [t, after] = cursor || [0, 0];
     const out: { app?: MoveAppRow; rows: { table: RowTable; rows: Record<string, unknown>[] }[]; cursor: [number, number] | null } = { rows: [], cursor: null };
     const id = (v: unknown) => (v ? `${String(v).slice(0, 36)}-${as.tag}` : null);
-    if (!cursor) out.app = { ...a, name: as.name, folder: as.folder, preview_version: id(a.preview_version), production_version: id(a.production_version) };
+    const folder = as.folder || a.folder;
+    if (!cursor) out.app = { ...a, name: as.name, folder, preview_version: id(a.preview_version), production_version: id(a.production_version) };
     let bytes = 0;
     const prefix = a.folder + "/";
     const there = (table: RowTable, row: Record<string, unknown>) => {
       if (table === "app_version") return { ...row, id: id(row.id), source_version: id(row.source_version), app: as.name };
       if (table === "app_file") return { ...row, version_id: id(row.version_id) };
-      if (table === "document") return { ...row, title: as.folder + "/" + String(row.title).slice(prefix.length) };
+      if (table === "document") return { ...row, title: folder + "/" + String(row.title).slice(prefix.length) };
       return { ...row, app: as.name };
     };
     while (t < ROW_TABLES.length && bytes < MOVE_LIMITS.pageBytes) {
@@ -629,11 +632,11 @@ export class MoveIn {
   }
 
   /** Whether the app can come here: a free name (no app, nothing in the
-   *  trash under it, no documents in its folder), the plan and the limits,
+   *  trash under it, no documents in its folder, no stored files), the plan and the limits,
    *  and no secret of the same name with another value. plan: with its name
    *  and folder here; renamed: it is in this company already, under another
    *  name (its place counts once); taken: another name would do. */
-  async check(plan: MoveOutPlan, sealed: MoveSecret[], renamed = false): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | (Err & { taken?: true })> {
+  async check(plan: MoveOutPlan, sealed: MoveSecret[], renamed = false): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[]; free: boolean } | (Err & { taken?: true })> {
     const name = plan.name;
     const there = this.p.app(name);
     if (there && !this.stale(there)) {
@@ -653,6 +656,9 @@ export class MoveIn {
     const prefix = plan.folder + "/";
     const docs = there ? 0 : Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
     if (docs) return { ...err(`The target company already has ${docs} document${docs === 1 ? "" : "s"} in ${plan.folder}/. Moves never mix folders: move or delete those there first.`), taken: true };
+    // A move that fails clears the name's files again
+    const files = there ? 0 : await this.p.filesOf(name);
+    if (files) return { ...err(`The target company already stores ${files} file${files === 1 ? "" : "s"} for an app named "${name}". Moves never mix files: delete those there first.`), taken: true };
     const tier = await this.p.tier();
     if (plan.worker && tier !== "paid") return err(`${name} runs worker code, which needs the founder's saved card with a monthly top-up or auto-recharge in the target company (its owner has none). Add one first (whoami autoCharge says how), then move.`);
     const count = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM app")][0] as any).n) || 0;
@@ -687,7 +693,7 @@ export class MoveIn {
     if (secretCount(this.p.sql) + isNew(false) > MAX_SECRETS || secretCount(this.p.sql, appLevel(name)) + isNew(true) > MAX_SECRETS) {
       return err(`The target company would have more than ${MAX_SECRETS} secrets. Delete unused ones there first.`);
     }
-    return { ok: true, secretsNew, secretsSame };
+    return { ok: true, secretsNew, secretsSame, free: tier !== "paid" };
   }
 
   /** The app's row here, turned off until the switch; a new incarnation
@@ -842,11 +848,12 @@ export class MoveIn {
 
   /** The move stopped before the switch: everything it put here goes
    *  (the app, its versions, objects and their data, the documents and
-   *  secrets it added). Only an app still marked as moving. */
-  abort(name: string, o: { incarnation?: string; documents?: string[]; secrets?: string[]; appSecrets?: string[] }): { ok: true } {
+   *  secrets it added). removed: its app was there; anything else with the
+   *  name (another move's copy, an app deployed meanwhile) stays. */
+  abort(name: string, o: { incarnation?: string; documents?: string[]; secrets?: string[]; appSecrets?: string[] }): { ok: true; removed: boolean } {
     const a = this.p.app(name);
-    // Marked as moving, or this move's own copy (turned on already)
-    if (a && (a.disabled_by === "move" || (!!o.incarnation && a.created_at === o.incarnation))) {
+    const removed = !!a && !!o.incarnation && a.created_at === o.incarnation;
+    if (removed) {
       this.p.removeAppData(a);
       this.p.sql.exec("DELETE FROM app_move_in WHERE app = ?", name);
       try {
@@ -858,6 +865,6 @@ export class MoveIn {
     for (const id of o.documents || []) this.p.sql.exec("DELETE FROM document WHERE id = ?", id);
     for (const s of o.secrets || []) this.p.sql.exec("DELETE FROM company_secret WHERE name = ?", s);
     for (const s of o.appSecrets || []) this.p.sql.exec("DELETE FROM app_secret WHERE app = ? AND name = ?", name, s);
-    return { ok: true };
+    return { ok: true, removed };
   }
 }

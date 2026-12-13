@@ -655,6 +655,16 @@ await test("the move tool: dryRun says what goes and changes nothing; the move; 
   assert.equal(sent(/POST .*Accounts\/ACa+\.json/).at(-1)!.form.FriendlyName, "OpenPolsia company c2");
 }));
 
+await test("a catch-all goes to the app that answers: the phone's move is refused, also as a dry run, and nothing moved", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp();
+  w.run(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('example.org', 'c1', 'phone', 'registrar', 'z', 'live', 'x', 'x')`);
+  for (const dryRun of [true, false]) assert.match((await w.tool({ kind: "phone", name: NUMBER, dryRun })).body.error, /Every subdomain of example\.org goes to phone in acme.*removeDomain "\*\.example\.org"\) first\.$/);
+  assert.equal(w.q(`SELECT company_id FROM phone_number`)[0].company_id, "c1");
+  w.run(`DELETE FROM domain_catchall`);
+  assert.equal((await w.tool({ kind: "phone", name: NUMBER })).error, false);
+}));
+
 await test("more than one app answers, or the website does: refused with what to do; no app: the number moves alone", using(undefined, async (w) => {
   await w.account("c1", { app: "phone" });
   w.run(`INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) SELECT 'PN2', company_id, '+14155550122', country, type, 'desk', monthly_micros, paid_until, created_at, updated_at FROM phone_number`);

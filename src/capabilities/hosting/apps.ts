@@ -171,7 +171,7 @@ import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_E
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
 import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "../payments/stripe-connect";
-import { FilesError, filesCleanupPending, ScopedFiles } from "../files/files";
+import { appFilesSize, FilesError, filesCleanupPending, ScopedFiles } from "../files/files";
 import {
   CF_API_GAP_MS,
   importKvFromCloudflare,
@@ -370,7 +370,7 @@ export { MAIN_APP, APP_COMPAT_DATE, APP_LIMITS, APP_DAILY_REQUESTS, type AppEnv,
 // ---------- Limits ----------
 
 /** Apps of a company, the website one of them. */
-export const MAX_APPS_FREE = 2;
+export const MAX_APPS_FREE = 3;
 /** Past the gate (pricing.ts): no plan limit, only an abuse cap per company,
  *  as Cloudflare's 500 Workers per account */
 export const MAX_APPS_PAID = 500;
@@ -4066,7 +4066,7 @@ export class CompanyApps {
       this.destroyHosts(row);
       return;
     }
-    this.removeAppData(row);
+    this.removeAppData(row, deletedAt);
     try {
       this.o.onAppDeleted?.(row.name, deletedAt);
     } catch (e) {
@@ -4100,8 +4100,9 @@ export class CompanyApps {
   }
 
   /** Everything an app has in this DO and its AppHosts, for good (a purge
-   *  from the trash, the company deleted). */
-  private removeAppData(a: AppRow) {
+   *  from the trash, the company deleted). before: its secrets saved until
+   *  then (later ones are for the next app of the name). */
+  private removeAppData(a: AppRow, before?: string) {
     const name = a.name;
     this.recordsChanged();
     // Its Durable Objects (AppHosts) and their data go, in the background
@@ -4113,7 +4114,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_import_page WHERE job IN (SELECT id FROM app_import_job WHERE app = ?)", name);
     this.sql.exec("DELETE FROM app_import_job WHERE app = ?", name);
     // Its own secrets (kept masked a while): a later app of the name never gets them
-    forgetAppSecrets(this.sql, name);
+    forgetAppSecrets(this.sql, name, before);
     this.maskCache = null;
     try {
       this.usage.noteStorage("sqlite", name, 0);
@@ -4144,10 +4145,12 @@ export class CompanyApps {
 
   /** The facet key for a new app: its own name (stored as NULL), unless an
    *  app renamed away from that name (by the earlier website move) still
-   *  uses it for its databases; then "_<name>" (app names can't start with
-   *  "_"). */
+   *  uses it for its databases, also in the trash; then "_<name>" (app names
+   *  can't start with "_"). */
   private freeFacetKey(name: string): string | null {
-    const taken = [...this.sql.exec("SELECT 1 FROM app WHERE facet_key = ? OR (name = ? AND facet_key IS NULL) LIMIT 1", name, name)][0];
+    const taken = [
+      ...this.sql.exec("SELECT 1 FROM app WHERE facet_key = ?1 OR (name = ?1 AND facet_key IS NULL) UNION SELECT 1 FROM trash WHERE kind = 'app' AND json_extract(data, '$.row.facet_key') = ?1", name)
+    ][0];
     return taken ? `_${name}` : null;
   }
 
@@ -4963,7 +4966,8 @@ export class CompanyApps {
         }
       },
       scriptBusy: (name) => [...this.scriptBusy.keys()].some((k) => k.startsWith(name + ":")),
-      filesCleanupPending: async (name) => filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name)
+      filesCleanupPending: async (name) => filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name),
+      filesOf: async (name) => (await appFilesSize(this.o.env as any, await this.o.companyId(), name)).files
     };
   }
 

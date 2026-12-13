@@ -815,6 +815,78 @@ await test("refused beforehand, also as a dry run: the company's numbers or a ca
   }
 });
 
+await test("a name taken in the target during the move: refused, and what has it there keeps its files; stored files without an app refuse it beforehand", async () => {
+  const w = world();
+  try {
+    const { c2 } = w.companies;
+    const before = await notesApp(w);
+    const theirs = "c2/apps/site/production/photo.jpg";
+    const put = async () => {
+      await w.r2.put(theirs, "theirs");
+      w.db.prepare("INSERT OR REPLACE INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, 'c2', 6, 'v', ?)").run(theirs, new Date().toISOString());
+    };
+    // Between the check and the copy, beta deploys its own website
+    w.stubs.set("outHold", async (_id, a) => {
+      w.stubs.delete("outHold");
+      await staticSite(w, "c2", "beta");
+      await put();
+      return w.companies.c1.apps.moveOut.hold(a.name, a.incarnation, a.fingerprint);
+    });
+    const out = await w.move({ name: "notes", as: "site" });
+    assert.match(out.body.error, /^Not moved: The target company has an app named "site" now\./);
+    assert.ok(w.r2.objects.has(theirs), "its files stay");
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app WHERE name = 'site' AND disabled_at IS NULL"), 1);
+    assert.match((await visit(w, "c2")).text, /beta new/);
+    assert.deepEqual((await w.req("c1", "notes", "/list")).json, before);
+    // The same when only the abort is asked (its answer was lost): not its copy, so nothing goes
+    await w.env.COMPANY_DO.get("c2").moveStep("c2", "inAbort", { name: "site", incarnation: "2020-01-01T00:00:00.000Z", files: true });
+    assert.ok(w.r2.objects.has(theirs));
+    // Files stored under a name no app has
+    const name = "c2/apps/album/production/photo.jpg";
+    await w.r2.put(name, "theirs");
+    w.db.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, 'c2', 6, 'v', 'x')").run(name);
+    for (const dryRun of [true, false]) assert.match((await w.move({ name: "notes", as: "album", dryRun })).body.error, /already stores 1 file for an app named "album"\. .*give it another name there/);
+    assert.ok(w.r2.objects.has(name));
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("during a deploy: an old worker's calls (no new name) move the app under its own; an old company's rows stop a move under another", async () => {
+  const w = world();
+  try {
+    const { c1, c2 } = w.companies;
+    await notesApp(w);
+    const plan = c1.apps.moveOut.plan("notes") as any;
+    const step = (id: string, s: string, a: any) => w.env.COMPANY_DO.get(id).moveStep(id, s, a);
+    const page = JSON.parse(await step("c1", "outRows", { name: "notes", incarnation: plan.incarnation, cursor: null }));
+    assert.deepEqual([page.app.name, page.app.folder], ["notes", "apps/notes"]);
+    assert.ok(page.rows.find((g: any) => g.table === "document").rows.every((r: any) => r.title.startsWith("apps/notes/")));
+    assert.ok(page.rows.find((g: any) => g.table === "app_version").rows.every((r: any) => r.app === "notes"));
+    w.stubs.set("outRows", () => JSON.stringify(page));
+    assert.match((await w.move({ name: "notes", as: "brand" })).body.error, /^Not moved: the platform is being updated/);
+    assert.equal(n(c2, "SELECT COUNT(*) AS n FROM app"), 0);
+    w.stubs.clear();
+    assert.equal((await w.move({ name: "notes", as: "brand" })).error, false);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a free website that gets another name: the dry run says which limits it has then", async () => {
+  const w = world();
+  try {
+    await staticSite(w, "c1", "acme");
+    const says = /at most 2 MB at its next deploy \(the website: 8 MB\), and 2,000 visits a day/;
+    assert.doesNotMatch((await w.move({ name: "site", as: "brand", dryRun: true })).text, says, "a paid company");
+    (w.companies.c2.apps as any).tier = async () => "free";
+    assert.match((await w.move({ name: "site", as: "brand", dryRun: true })).text, says);
+    assert.doesNotMatch((await w.move({ name: "site", dryRun: true })).text, says);
+  } finally {
+    w.cleanup();
+  }
+});
+
 await test("kind repo: copied, then the old one to its trash (its read token revoked either way); a name there, a dry run or a failed copy leave the old one as it was; the answer has both page addresses and the new clone address", async () => {
   const w = world();
   try {

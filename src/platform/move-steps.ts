@@ -20,8 +20,9 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
   const apps = d.apps;
   const s = (v: unknown) => String(v ?? "");
   const objectOf = (o: any) => ({ env: o?.env === "preview" ? ("preview" as const) : ("production" as const), cls: s(o?.cls), name: s(o?.name) });
-  // The app's name and folder where it goes (app-move.ts MoveAs)
-  const as = { name: s(a.as?.name), folder: s(a.as?.folder), tag: s(a.as?.tag) };
+  // The app's name and folder where it goes (app-move.ts MoveAs); a worker
+  // from before it says nothing (during a deploy): the same as here
+  const as = { name: s(a.as?.name || a.name), folder: s(a.as?.folder), tag: s(a.as?.tag || "0") };
   const read = (out: unknown) => ({ out, changed: false });
   const wrote = (out: unknown) => ({ out, changed: true });
   switch (step) {
@@ -76,14 +77,14 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
         appSecrets: Array.isArray(a.appSecrets) ? a.appSecrets.map(s) : []
       });
       // The files copied so far go too (queued: the cron finishes it)
-      if (a.files) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));
+      if (a.files && out.removed) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));
       return wrote(out);
     }
     // The app's files (R2): its size, one page copied here from the old company (there it is fromApp)
     case "filesSize":
       return read(await appFilesSize(d.env, d.companyId, s(a.name)));
     case "filesPage":
-      return read(await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, onlyChanged: a.onlyChanged === true }));
+      return read(await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, onlyChanged: a.onlyChanged === true }));
     // The apps here and what they serve (a domain's move checks its target app)
     case "appsState":
       return read(apps.moveTargets((Array.isArray(a.names) ? a.names : []).map(s)));
