@@ -1861,6 +1861,55 @@ await test("joined: which AI, then the first task to copy (never in a link); the
   assert.ok(!(await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text()).includes("whyco"));
 });
 
+await test("connecting an AI: no question about a first company for who is in a company or has an open invite to their own verified address; their AI isn't told to make one", async () => {
+  const reg = await call(ORIGIN + "/oauth/register", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ client_name: "Agent", redirect_uris: ["http://localhost:3000/cb"] }) });
+  const u = new URL(ORIGIN + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: (await reg.json() as any).client_id, redirect_uri: "http://localhost:3000/cb", code_challenge: "c".repeat(43), code_challenge_method: "S256" })) u.searchParams.set(k, v);
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u55', 'Nia', 'Nia@example.org', 1, ?, ?)`).run(nowIso, nowIso);
+  const cookie = await sessionCookie("u55");
+  const asked = async () => {
+    const html = await (await call(String(u), { headers: { cookie } })).text();
+    assert.notEqual(html.includes('value="allow"'), html.includes('name="step"'), "one or the other");
+    return html.includes('name="step"');
+  };
+  assert.equal(await asked(), true, "new, and in nothing");
+  const inv = await tool(owner.token, "members", { action: "invite", email: "nia@example.org", company: "whyco" });
+  assert.equal(inv.isError, false, JSON.stringify(inv.data));
+  assert.equal(await asked(), false, "an open invite");
+  const set = (sql: string, ...a: any[]) => main.prepare(sql).run(...a);
+  set(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u55'`);
+  assert.equal(await asked(), true, "not their address for sure");
+  set(`UPDATE "user" SET emailVerified = 1 WHERE id = 'u55'`);
+  const { expires_at } = q(`SELECT expires_at FROM company_invite WHERE email = 'nia@example.org'`)[0];
+  set(`UPDATE company_invite SET expires_at = 1 WHERE email = 'nia@example.org'`);
+  assert.equal(await asked(), true, "expired");
+  set(`UPDATE company_invite SET expires_at = ?, revoked_at = 1 WHERE email = 'nia@example.org'`, expires_at);
+  assert.equal(await asked(), true, "withdrawn");
+  set(`UPDATE company_invite SET revoked_at = NULL WHERE email = 'nia@example.org'`);
+  // Joined, with an idea of their own still waiting from before
+  const join = await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(cookie) });
+  assert.equal(join.headers.get("location"), "/start/ai");
+  assert.equal(await asked(), false, "a member");
+  set(`UPDATE "user" SET onboarding = ? WHERE id = 'u55'`, JSON.stringify({ method: "idea", text: "Own bakery", at: new Date().toISOString() }));
+  const nia = connect("u55");
+  const who = await tool(nia.token, "whoami");
+  assert.match(who.data.company, /\(whyco\)/);
+  assert.ok(!/Own bakery|createCompany \{/.test(JSON.stringify(who.data) + JSON.stringify(await rpc(nia.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } }))));
+  const { onboardingForAgent, pendingOnboarding } = await import("../src/platform/onboarding");
+  assert.equal(await onboardingForAgent(DB, "u55"), null);
+  assert.equal((await pendingOnboarding(DB, "u55"))?.text, "Own bakery", "still theirs on /start");
+  // A form that has a choice in it anyway stores none for a member
+  set(`UPDATE "user" SET onboarding = NULL WHERE id = 'u55'`);
+  const fields = Object.fromEntries([...(await (await call(String(u), { headers: { cookie } })).text()).matchAll(/type="hidden" name="([^"]*)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  const allow = await call(ORIGIN + "/oauth/consent", { method: "POST", headers: sameSite(cookie), body: new URLSearchParams({ ...fields, onboarding: "idea", onboarding_text: "Own bakery", decision: "allow" }).toString() });
+  assert.match(allow.headers.get("location") ?? "", /^http:\/\/localhost:3000\/cb\?code=/);
+  assert.equal(q(`SELECT onboarding FROM "user" WHERE id = 'u55'`)[0].onboarding, null);
+  // Out again, with nothing of their own: a new start
+  set(`DELETE FROM company_member WHERE user_id = 'u55'`);
+  assert.equal(await asked(), true);
+  set(`DELETE FROM company_invite WHERE email = 'nia@example.org'`);
+});
+
 await test("the dashboard's bin: only in the rows of companies they own; its page deletes for the owner, with the name typed", async () => {
   // What the dashboard reads (move-test.ts has its checks)
   for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0096_company_repo", "0110_domain_hostnames", "0080_phone"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));

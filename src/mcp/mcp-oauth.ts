@@ -19,9 +19,10 @@
 //   a one-time code. The founder picks no company there: a grant is the
 //   user's, and each MCP session works on one of their companies (mcp.ts,
 //   mcp-account.ts: the latest paid and active one, switchCompany). A user
-//   with no company yet also says what their first company is in the same
-//   form (optional, stored on Allow only: onboarding.ts); the signature
-//   and the PKCE flow are the same for everyone.
+//   in no company yet, not invited to one and who didn't say it on /start
+//   is first asked what they want to do, a question a page, each with Skip
+//   (nextQuestion; optional, stored on Allow only: onboarding.ts). The Allow
+//   page, its signature and the PKCE flow are the same for everyone.
 //
 // The rules: PKCE with S256 only; tokens only for this server's /mcp (the
 // `resource` parameter, RFC 8707: any other value is refused; /mcp?ref=<store>
@@ -62,12 +63,16 @@ import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { ipLimitKey } from "../capabilities/git/repos-host";
 import { alertAdmins, alertOwner } from "../platform/owner-alert";
 import { escapeHtml } from "../platform/types";
-import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
+import { askPageHTML, consentPageHTML, type Ask, type LinePage } from "./pages/connect-pages";
+import { oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
 import type { Env } from "../platform/types";
 import { withOAuthTouch } from "../platform/signup-source";
+import { langOf, type Lang } from "../platform/strings";
 import { recordCountry } from "../platform/founder-country";
-import { clearOnboarding, hasNoCompany, onboardingFromForm, pendingOnboarding, saveOnboarding, type OnboardingInput } from "../platform/onboarding";
+import { answerOf, asksFirstCompany } from "../platform/start-flow";
+import type { AnswerError } from "../platform/pages/start-pages";
+import { ONBOARDING_TEXT_MAX, clearOnboarding, inNoCompany, onboardingFromForm, saveOnboarding, type Onboarding } from "../platform/onboarding";
 
 export const MCP_PATH = "/mcp";
 export const ACCESS_TTL_MS = 3600_000;
@@ -80,7 +85,7 @@ export const REFRESH_GRACE_MS = 60_000;
 /** An MCP session idle this long is gone (mcp-account.ts) */
 export const SESSION_IDLE_MS = 30 * 86400_000;
 const CODE_TTL_MS = 5 * 60_000;
-/** The consent form's signature is good this long */
+/** A form's signature (Allow, or a question before it) is good this long */
 const CONSENT_TTL_MS = 60 * 60_000;
 export const MAX_GRANTS_PER_USER = 20;
 /** New clients registered per IP address (or IPv6 /64) and day (also
@@ -964,50 +969,85 @@ function redirectWith(uri: string, params: Record<string, string>): Response {
 
 const errorPage = (message: string, status = 400) => new Response(oauthErrorPageHTML(message), { status, headers: CONSENT_HEADERS });
 
-/** The signature that ties the consent form to this request and this user
- *  (the ref only when there is one: forms without one sign as before). */
-const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
-  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
+/** What a signed form may do: allow, or only go on in the questions before it */
+type FormKind = "full" | "ask";
 
-/** The consent page. A user with no company yet also gets "Your first
- *  company" (onboarding.ts) in the same form, with what they typed (after
- *  an error); not when they already said it (/start, or an earlier
- *  connection): the stored choice stays as it is. */
-async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200, typed?: OnboardingInput): Promise<Response> {
+/** The signature that ties a form to this request and this user
+ *  (the ref only when there is one: forms without one sign as before). */
+const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest, kind: FormKind) =>
+  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-" + kind, userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
+
+/** The request as a form's hidden fields, signed now: every page gets its
+ *  own CONSENT_TTL_MS, so time spent on a question is not taken off Allow's. */
+async function signedFields(env: Env, userId: string, r: AuthRequest, kind: FormKind): Promise<Record<string, string>> {
   const ts = String(Date.now());
-  let onboarding: OnboardingInput | null | undefined;
-  if (await hasNoCompany(env.DB, userId)) {
-    onboarding = typed ?? ((await pendingOnboarding(env.DB, userId)) ? undefined : null);
-  }
-  const back = new URL(r.redirect_uri);
-  const web = back.protocol === "https:" && !isLoopback(back.hostname);
-  const html = consentPageHTML({
-    clientName: r.client.client_name,
-    redirectHost: redirectHostOf(r.redirect_uri),
-    verifiedHost: r.client.kind === "cimd" ? new URL(r.client.client_id).host : undefined,
-    known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
-    webRedirect: web,
-    hidden: {
-      client_id: r.client.client_id,
-      redirect_uri: r.redirect_uri,
-      response_type: "code",
-      code_challenge: r.code_challenge,
-      code_challenge_method: "S256",
-      state: r.state,
-      // The ref goes back in the resource, as the client sent it
-      resource: r.resource + (r.ref ? `?ref=${r.ref}` : ""),
-      ts,
-      sig: await consentSig(env, userId, ts, r)
-    },
-    error,
-    onboarding
-    // The page's own text in the brand of the issuer the request is for
-    // (r.resource is <issuer>/mcp, checked); the request itself as it is
-  }, brandOfHost(new URL(r.resource).hostname));
-  return new Response(html, { status, headers: CONSENT_HEADERS });
+  return {
+    client_id: r.client.client_id,
+    redirect_uri: r.redirect_uri,
+    response_type: "code",
+    code_challenge: r.code_challenge,
+    code_challenge_method: "S256",
+    state: r.state,
+    // The ref goes back in the resource, as the client sent it
+    resource: r.resource + (r.ref ? `?ref=${r.ref}` : ""),
+    ts,
+    sig: await consentSig(env, userId, ts, r, kind)
+  };
 }
 
-/** POST /oauth/consent: the founder's answer. */
+/** The pages' own text in the brand of the issuer the request is for
+ *  (r.resource is <issuer>/mcp, checked); the request itself as it is */
+const brandOfRequest = (r: AuthRequest) => brandOfHost(new URL(r.resource).hostname);
+
+/** The Allow page. answer: what they said about their first company, sent
+ *  along; back: where they said it (or skipped it). */
+async function consentPage(env: Env, userId: string, r: AuthRequest, o: { error?: string; answer?: Onboarding | null; back?: Ask | null } = {}): Promise<Response> {
+  const back = new URL(r.redirect_uri);
+  const web = back.protocol === "https:" && !isLoopback(back.hostname);
+  const html = consentPageHTML(
+    {
+      clientName: r.client.client_name,
+      redirectHost: redirectHostOf(r.redirect_uri),
+      verifiedHost: r.client.kind === "cimd" ? new URL(r.client.client_id).host : undefined,
+      known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
+      webRedirect: web,
+      hidden: await signedFields(env, userId, r, "full"),
+      error: o.error,
+      answer: o.answer,
+      back: o.back ? { hidden: await signedFields(env, userId, r, "ask"), ask: o.back } : null
+    },
+    brandOfRequest(r)
+  );
+  return new Response(html, { status: o.error ? 400 : 200, headers: CONSENT_HEADERS });
+}
+
+/** A question before the Allow page (connect-pages.ts). */
+async function askPage(env: Env, userId: string, r: AuthRequest, lang: Lang, ask: Ask, error?: AnswerError): Promise<Response> {
+  const html = askPageHTML(ask, { hidden: await signedFields(env, userId, r, "ask"), brand: brandOfRequest(r), lang, error });
+  return new Response(html, { status: error ? 400 : 200, headers: CONSENT_HEADERS });
+}
+
+/** A click on a question page (or Back on the Allow page): the next page.
+ *  It stores nothing, makes no code and never leaves this site; what they
+ *  typed goes along in the form only. */
+async function nextQuestion(request: Request, env: Env, userId: string, r: AuthRequest, p: URLSearchParams): Promise<Response> {
+  // Not asked any more (they joined a company meanwhile, or said it on /start)
+  const asks = await asksFirstCompany(env.DB, userId, request);
+  if (!asks) return consentPage(env, userId, r);
+  const linePage = (v: string | null): LinePage | null => (v === "new" || v === "grow" ? v : null);
+  const page = linePage(p.get("page"));
+  const at: Ask = { page: page ?? "choose", typed: page ?? linePage(p.get("typed")) ?? "new", text: (p.get("onboarding_text") || "").slice(0, ONBOARDING_TEXT_MAX) };
+  const step = p.get("step");
+  if (step === "skip") return consentPage(env, userId, r, { back: at });
+  if (step === "choose" || linePage(step)) return askPage(env, userId, r, asks.lang, { ...at, page: linePage(step) ?? "choose" });
+  if (step || !page) return askPage(env, userId, r, asks.lang, at);
+  const given = answerOf(p, page);
+  if ("error" in given) return askPage(env, userId, r, asks.lang, { ...at, text: given.text }, given.error);
+  return consentPage(env, userId, r, { answer: given.answer, back: at });
+}
+
+/** POST /oauth/consent: the founder's answer, on the Allow page or on a
+ *  question before it (those forms say which page they are). */
 async function consent(request: Request, env: Env, auth: Auth, issuer: string): Promise<Response> {
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return errorPage("You're signed out. Connect again from the app.", 401);
@@ -1018,25 +1058,34 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   const ts = p.get("ts") || "";
   const sig = p.get("sig") || "";
   const age = Date.now() - Number(ts);
-  if (!(age >= 0 && age < CONSENT_TTL_MS) || !timingSafeEqual(sig, await consentSig(env, session.user.id, ts, r))) {
+  const asking = p.has("page");
+  if (!(age >= 0 && age < CONSENT_TTL_MS) || !timingSafeEqual(sig, await consentSig(env, session.user.id, ts, r, asking ? "ask" : "full"))) {
     return errorPage("This page expired. Connect again from the app.");
   }
+  if (asking) return nextQuestion(request, env, session.user.id, r, p);
   if (p.get("decision") !== "allow") return redirectWith(r.redirect_uri, { error: "access_denied", error_description: "The founder said no", state: r.state, iss: issuer });
   // No company is picked here: the grant is the user's (a company_id the
   // form may still send is ignored)
-  // A user with no company yet: their first company, from the same signed
-  // form (onboarding.ts); a line that can't be taken shows the page again
-  const fresh = await hasNoCompany(env.DB, session.user.id);
-  const first = fresh ? onboardingFromForm(p) : null;
-  if (first && "error" in first) return consentPage(env, session.user.id, r, first.error, 400, first.input);
+  // Someone in no company yet: what they said about their first one. (A page
+  // from before the questions had their own pages asked it in this form, also
+  // with a link about them: one that can't be read is left out)
+  const said = p.has("onboarding_text") && (await inNoCompany(env.DB, session.user.id).catch(() => false)) ? onboardingFromForm(p) : null;
+  let answer: Onboarding | null = null;
+  if (said && "error" in said) {
+    if (said.input.method !== "surprise") {
+      const page = said.input.method === "existing" ? "grow" : "new";
+      return askPage(env, session.user.id, r, langOf(request), { page, typed: page, text: said.input.text }, "long");
+    }
+    answer = { method: "surprise", at: new Date().toISOString() };
+  } else if (said) answer = said.onboarding;
   if ((await activeGrantCount(env.DB, session.user.id)) >= MAX_GRANTS_PER_USER) {
-    return consentPage(env, session.user.id, r, `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/mcp) first.`, 400, first?.input);
+    return consentPage(env, session.user.id, r, { error: `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/mcp) first.`, answer });
   }
   // Never in the way of the connection: a choice that can't be stored is
-  // lost. Emptied (the page showed a stored one): nothing waits any more
-  if (first) {
-    const store = first.onboarding ? saveOnboarding(env.DB, session.user.id, first.onboarding) : p.has("onboarding_text") ? clearOnboarding(env.DB, session.user.id) : null;
-    await store?.catch((e) => console.error("onboarding not stored", String(e).slice(0, 120)));
+  // lost. Left empty (only on such an older page): nothing waits any more
+  if (said) {
+    const store = answer ? saveOnboarding(env.DB, session.user.id, answer) : clearOnboarding(env.DB, session.user.id);
+    await store.catch((e) => console.error("onboarding not stored", String(e).slice(0, 120)));
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   // Allow sits under "you agree to the Terms and the Privacy policy": the
@@ -1055,7 +1104,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
 }
 
-/** GET /oauth/authorize: sign in (the sign-in page: Google, Microsoft or an emailed link; back here), then the consent page. */
+/** GET /oauth/authorize: sign in (the sign-in page: Google, Microsoft or an emailed link; back here), then the consent page; someone with no company yet is first asked what they want to do. */
 async function authorize(request: Request, env: Env, url: URL, auth: Auth, issuer: string): Promise<Response> {
   const r = await checkAuthRequest(env.DB, issuer, url.searchParams, request.headers.get("cf-connecting-ip"));
   if ("page" in r) return errorPage(r.page);
@@ -1066,7 +1115,8 @@ async function authorize(request: Request, env: Env, url: URL, auth: Auth, issue
     // its source (signup-source.ts)
     return withOAuthTouch(request, url, signIn, { name: r.client.client_name, redirectHost: redirectHostOf(r.redirect_uri) });
   }
-  return consentPage(env, session.user.id, r);
+  const asks = await asksFirstCompany(env.DB, session.user.id, request);
+  return asks ? askPage(env, session.user.id, r, asks.lang, { page: "choose", typed: "new", text: "" }) : consentPage(env, session.user.id, r);
 }
 
 /** The OAuth routes on the platform host, or null for any other path. */

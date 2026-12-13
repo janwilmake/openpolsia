@@ -1,12 +1,12 @@
-// The first company of a brand-new founder, asked on the MCP consent page
-// (pages/mcp-consent.ts, mcp-oauth.ts): only for a user with no company
-// yet, optional, part of the same signed consent form (nothing new to
-// trust: the form's signature and the same-origin rule cover it, and only
-// an Allow stores it). The choice waits on the user (user.onboarding,
-// migration 0051) until the agent's first call: whoami and the server
-// instructions (mcp-account.ts, mcp.ts) tell it to make the company with
-// createCompany and put its landing page with a sign-up form live at once.
-// createCompany clears it; once the founder has any company it is ignored.
+// The first company of a brand-new founder: what they want to do, and one
+// line about it. Asked on /start (start-flow.ts), or when they connect an AI
+// without having been there (the pages before Allow: connect-pages.ts,
+// mcp-oauth.ts; only an Allow stores it). The choice waits on the user
+// (user.onboarding, migration 0051) until the agent's first call: whoami and
+// the server instructions (mcp-account.ts, mcp.ts) tell it to make the
+// company with createCompany and put its landing page with a sign-up form
+// live at once. createCompany clears it; once the founder has any company,
+// or is in someone else's, the agent isn't told.
 //
 // No imports: the pages and mcp.ts use it as it is.
 
@@ -34,7 +34,7 @@ export interface OnboardingInput {
 const oneLine = (v: unknown) =>
   typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, " ").replace(/\s+/g, " ").trim() : "";
 
-/** The consent form's onboarding fields (onboarding: the method,
+/** A form's onboarding fields (onboarding: the method,
  *  onboarding_text: the founder's line, or the link for "surprise").
  *  null: skipped (nothing chosen, or "idea"/"existing" left empty).
  *  An error says what to fix; input is what to show again. */
@@ -62,6 +62,11 @@ export async function hasNoCompany(db: D1Database, userId: string): Promise<bool
   return !(await db.prepare(`SELECT 1 AS x FROM "company" WHERE user_id = ? LIMIT 1`).bind(userId).first());
 }
 
+/** ... and is in nobody else's either (members.ts). */
+export async function inNoCompany(db: D1Database, userId: string): Promise<boolean> {
+  return !(await db.prepare(`SELECT 1 AS x FROM "company" WHERE user_id = ?1 UNION ALL SELECT 1 FROM company_member WHERE user_id = ?1 LIMIT 1`).bind(userId).first());
+}
+
 /** Store the choice, only while the user has no company. */
 export async function saveOnboarding(db: D1Database, userId: string, o: Onboarding): Promise<void> {
   await db
@@ -85,26 +90,35 @@ export function parseOnboarding(raw: string | null | undefined): Onboarding | nu
   }
 }
 
-/** The choice waiting for the agent: stored, and the user still has no
- *  company. null otherwise (also when it can't be read). */
 /** How long a stored choice waits for its company. */
 export const ONBOARDING_TTL_MS = 7 * 24 * 3600 * 1000;
 
+/** A stored choice that still waits. It is for the first company, made soon
+ *  after connecting: an old one (say, left behind when clearing failed and
+ *  every company was later deleted) never starts a company by itself. */
+export function waitingChoice(raw: string | null | undefined): Onboarding | null {
+  const o = parseOnboarding(raw);
+  return o && Date.now() - Date.parse(o.at) < ONBOARDING_TTL_MS ? o : null;
+}
+
+/** The choice that waits: stored, and the user still has no company of
+ *  their own. null otherwise (also when it can't be read). */
 export async function pendingOnboarding(db: D1Database, userId: string): Promise<Onboarding | null> {
   try {
     const row = await db
       .prepare(`SELECT onboarding FROM "user" WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?1)`)
       .bind(userId)
       .first<{ onboarding: string | null }>();
-    const o = parseOnboarding(row?.onboarding);
-    // A choice is for the first company, made soon after connecting: an old
-    // one (say, left behind when clearing failed and every company was
-    // later deleted) never starts a company by itself
-    if (o && !(Date.now() - Date.parse(o.at) < ONBOARDING_TTL_MS)) return null;
-    return o;
+    return waitingChoice(row?.onboarding);
   } catch {
     return null;
   }
+}
+
+/** ... as the agent is told it: never to someone in another's company, who
+ *  came to work there. */
+export async function onboardingForAgent(db: D1Database, userId: string): Promise<Onboarding | null> {
+  return (await inNoCompany(db, userId).catch(() => false)) ? pendingOnboarding(db, userId) : null;
 }
 
 /** createCompany made a company: nothing is pending any more. */

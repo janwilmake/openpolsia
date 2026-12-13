@@ -29,7 +29,8 @@ export const nl: Strings = {
     empty: "Schrijf eerst één regel.",
     long: "Maximaal 500 tekens.",
     many: "Dat zijn veel nieuwe bedrijven op één dag. Ga morgen verder, of via je dashboard.",
-    back: "Terug"
+    back: "Terug",
+    skip: "Overslaan"
   },
   ai: {
     title: "Welke AI gebruik je?",

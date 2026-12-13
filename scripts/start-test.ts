@@ -1007,6 +1007,46 @@ await test("countries are in one place only; only company-place.ts gives a hint,
   for (const { f, s } of inserts) assert.match(s.slice(s.indexOf('INSERT INTO "company"')).match(/newCompanyObject\(|COMPANY_DO\.get\(/)![0], /newCompanyObject/, f);
 });
 
+await test("connecting an AI first (/oauth/authorize): the same question, only for who didn't answer it here; answered there, /start goes on", async () => {
+  if (!q(`SELECT 1 FROM sqlite_master WHERE name = 'company_invite'`).length) main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
+  // A code without a company (0042; only its table here)
+  main.exec("DROP TABLE mcp_code");
+  main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8").match(/CREATE TABLE mcp_code_new[\s\S]*?\n\);/)![0].replace("_new", "") + "ALTER TABLE mcp_code ADD COLUMN ref TEXT");
+  main.prepare(`INSERT INTO mcp_client (client_id, client_name, redirect_uris, kind, created_at) VALUES ('op_flow', 'Agent', '["http://localhost:3000/cb"]', 'dcr', ?)`).run(new Date().toISOString());
+  const path = "/oauth/authorize?" + new URLSearchParams({ response_type: "code", client_id: "op_flow", redirect_uri: "http://localhost:3000/cb", code_challenge: "c".repeat(43), code_challenge_method: "S256" });
+  const open = async (b: Browser) => (await b.get(path)).text();
+  const asks = (html: string) => html.includes('name="step"') && !html.includes('value="allow"');
+  const fields = (html: string) => Object.fromEntries([...html.match(/<form[\s\S]*?<\/form>/)![0].matchAll(/type="hidden" name="([^"]*)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  // Answered on /start, also long ago, with nothing waiting any more
+  const b = new Browser();
+  await b.post("/start/new", { onboarding: "idea", onboarding_text: "Canoes" });
+  await signIn(b, "cleo@example.com");
+  assert.equal(asks(await open(b)), false);
+  main.prepare(`UPDATE "user" SET onboarding = NULL WHERE email = 'cleo@example.com'`).run();
+  assert.equal(asks(await open(b)), false);
+  // There, but left without an answer: asked, in the language they had there
+  const c = new Browser();
+  await signIn(c, "cato@example.com");
+  main.prepare(`UPDATE start_flow SET lang = 'nl' WHERE user_id = ?`).run(userId("cato@example.com"));
+  assert.equal(flowOf("cato@example.com").method, null);
+  const html = await open(c);
+  assert.equal(asks(html), true);
+  assert.ok(html.includes(LANGS.nl.start.choose), html.slice(html.indexOf("<main")));
+  assert.ok(html.includes(`>${LANGS.nl.start.skip}</button>`), "Skip");
+  const line = await (await c.post("/oauth/consent", { ...fields(html), step: "grow" })).text();
+  assert.equal(line.includes(LANGS.nl.start.growHint), true);
+  const typed = "Zeilschool in Sneek";
+  const allow = await (await c.post("/oauth/consent", { ...fields(line), onboarding: "existing", onboarding_text: typed })).text();
+  assert.equal(onboardingOf("cato@example.com"), null, "not before Allow");
+  assert.equal((await c.get("/start")).headers.get("location"), null);
+  const done = await c.post("/oauth/consent", { ...fields(allow), decision: "allow" });
+  assert.match(done.headers.get("location")!, /^http:\/\/localhost:3000\/cb\?code=/);
+  assert.equal(onboardingOf("cato@example.com").text, typed);
+  assert.equal(asks(await open(c)), false, "once");
+  assert.equal((await c.go("/start")).path, "/start/ai", "not asked here either");
+  assert.ok(!c.seen.concat(logs).some((x) => /Zeilschool/.test(decodeURIComponent(x))), "in no address or log");
+});
+
 await test("without its tables (the migration not applied yet) the flow still runs", async () => {
   main.exec("DROP TABLE start_flow; DROP TABLE start_count");
   const b = new Browser();
