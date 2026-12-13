@@ -9,13 +9,16 @@
 //
 // - The target may not have phone: two accounts don't merge (refused). One
 //   it closed before is put away, as turning phone on again does.
-// - The switch is one D1 batch. Twilio isn't asked anything in it: its
+// - The switch is one D1 batch, which checks again that one person owns
+//   both companies and that the target isn't being deleted: the app's copy
+//   before it can take minutes. Twilio isn't asked anything in it: its
 //   requests to the old addresses find the account by its SID
 //   (phone-hook.ts), so calls go on before, during and after it.
 // - Money: the last days are charged before the switch; what that misses is
 //   charged from the new company, by the same day rows (chargeDay), and a
 //   number's month is charged by its own date (renewNumber): nothing twice,
 //   nothing lost.
+import { mayMoveSql } from "../../platform/delete-lock";
 import { open, seal } from "../../platform/secrets";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "./phone-keys";
 import { DAY_MS, PHONE, chargeDay, liveNumbers, nameSubaccount, notifyPhoneChanged, phoneAccount, pointAtCompany, subCreds, type PhoneEnv } from "./phone";
@@ -98,8 +101,8 @@ export async function chargeBeforeMove(env: PhoneEnv, companyId: string, now = D
 }
 
 /** The switch: every row of the account to the other company, in one
- *  batch. All of it or nothing. */
-export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id: string }, to: { id: string }, now = Date.now()): Promise<{ ok: true } | { ok: false; error: string }> {
+ *  batch. All of it or nothing. back: a move that can't finish, undone. */
+export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id: string }, to: { id: string }, now = Date.now(), back = false): Promise<{ ok: true } | { ok: false; error: string }> {
   const db = env.DB;
   const row = await phoneAccount(db, from.id);
   if (!row || row.account_sid !== accountSid || row.status !== "active") return { ok: false, error: "The phone changed meanwhile: try again." };
@@ -112,7 +115,8 @@ export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id:
   const [token, key] = [await again(PHONE_AUTH_NAME, row.auth_token_sealed), await again(PHONE_KEY_NAME, row.key_secret_sealed)];
   if (!token || !key) return { ok: false, error: "The phone's credentials couldn't be read: turn phone on again (it finishes the setup), then try again." };
   const at = new Date(now).toISOString();
-  const mine = `EXISTS (SELECT 1 FROM phone_account WHERE company_id = ?1 AND account_sid = ?3 AND status = 'active')`;
+  const may = mayMoveSql("?1", "?2", back);
+  const mine = `EXISTS (SELECT 1 FROM phone_account WHERE company_id = ?1 AND account_sid = ?3 AND status = 'active') AND ${may}`;
   const moved = `EXISTS (SELECT 1 FROM phone_account WHERE company_id = ?2 AND account_sid = ?3)`;
   const bind = (sql: string) => db.prepare(sql).bind(from.id, to.id, accountSid);
   const done = await db.batch([
@@ -122,14 +126,14 @@ export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id:
     db
       .prepare(
         `UPDATE phone_account SET company_id = ?2, auth_token_sealed = ?4, key_secret_sealed = ?5, updated_at = ?6
-          WHERE company_id = ?1 AND account_sid = ?3 AND status = 'active' AND auth_token_sealed = ?7 AND key_secret_sealed = ?8 AND NOT EXISTS (SELECT 1 FROM phone_account WHERE company_id = ?2)`
+          WHERE company_id = ?1 AND account_sid = ?3 AND status = 'active' AND auth_token_sealed = ?7 AND key_secret_sealed = ?8 AND NOT EXISTS (SELECT 1 FROM phone_account WHERE company_id = ?2) AND ${may}`
       )
       .bind(from.id, to.id, accountSid, token, key, at, row.auth_token_sealed, row.key_secret_sealed),
     bind(`UPDATE phone_number SET company_id = ?2 WHERE company_id = ?1 AND ${moved}`),
     bind(`UPDATE phone_usage_day SET company_id = ?2 WHERE company_id = ?1 AND ${moved}`),
     bind(`UPDATE phone_compliance SET company_id = ?2 WHERE company_id = ?1 AND ${moved}`)
   ]);
-  if (!done[2]?.meta?.changes) return { ok: false, error: "The phone changed meanwhile: try again." };
+  if (!done[2]?.meta?.changes) return { ok: false, error: "The phone, or one of the two companies, changed meanwhile: try again." };
   await Promise.all([notifyPhoneChanged(env, from.id), notifyPhoneChanged(env, to.id)]);
   return { ok: true };
 }

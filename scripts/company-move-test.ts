@@ -586,7 +586,7 @@ await test("kind repo: copied, then the old one to its trash (its read token rev
     assert.ok(!dry.text.includes("tok-secret"), "the token never shows");
     w.db.prepare(`INSERT INTO company_repo (company_id, name) VALUES ('c2', 'shop')`).run();
     const clash = await repo();
-    assert.match(clash.body.error, /beta already has a repo named "shop"\. Moves never rename/);
+    assert.match(clash.body.error, /beta already has a repo named "shop", and a move keeps the name: delete that one there first/);
     w.db.exec(`DELETE FROM company_repo`);
     copyFails = true;
     const bad = await repo();

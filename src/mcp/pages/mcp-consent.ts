@@ -175,11 +175,14 @@ export interface DeleteChoiceView {
   moveHint: string;
   deleteLabel: string;
   deleteHint: string;
+  /** Bought domains are in it: the choice says where they go */
+  domains: boolean;
   targets: { id: string; name: string }[];
   notes: string[];
   /** What this page shows, sent back with the click */
   seen: string;
   stripe: boolean;
+  /** Why the click stopped, and what it did */
   error?: string;
   with: string;
   to: string;
@@ -212,11 +215,11 @@ export function deleteConfirmPageHTML(companyName: string, action: string, wrong
     `Delete ${companyName}`,
     `<h1>Delete ${name}?</h1>
 ${byAgent ? `<p class="muted">Your agent asked to delete this company.</p>
-<ul class="gone"><li>Its documents, emails, tasks, chat, apps and their data, repos, files and secrets</li><li>Its website and app addresses, own domains and email domain</li><li>Its Stripe connection on ${escapeHtml(brand.name)}</li></ul>
+<ul class="gone"><li>Its documents, emails, tasks, chat, apps and their data, repos, files and secrets</li><li>Its website and app addresses${choice?.domains ? "" : ", own domains"} and email domain</li><li>Its Stripe connection on ${escapeHtml(brand.name)}</li></ul>
 ` : ""}<div class="box">This can't be undone.</div>
 ${choice?.stripe ? `<p class="can">Live Stripe subscriptions keep charging: cancel them in your own Stripe.</p>` : ""}<form method="post" action="${escapeHtml(action)}">
 ${choice ? choiceHTML(choice) : ""}<label class="type">Type <strong>${name}</strong> to confirm<input name="confirm" required autocomplete="off" spellcheck="false"></label>
-${choice?.error ? `<p class="wrong">${escapeHtml(choice.error)} Nothing was deleted.</p>` : ""}${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was deleted.</p>` : ""}
+${choice?.error ? `<p class="wrong">${escapeHtml(choice.error)}</p>` : ""}${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was deleted.</p>` : ""}
 <div class="actions"><button type="submit" class="primary">Delete ${name}</button></div>
 </form>
 <p class="can"><a href="/dashboard">Keep it</a></p>`

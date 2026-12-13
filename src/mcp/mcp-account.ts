@@ -86,7 +86,8 @@ import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
-import { choiceProblem, choiceView, deleteLock, doChoice, keepsOf, leftOver, readKeeps } from "./delete-keeps";
+import { choiceProblem, choiceView, doChoice, keepsOf, leftOver, readKeeps } from "./delete-keeps";
+import { deleteLock } from "../platform/delete-lock";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
 import { planState } from "../platform/paywall";
@@ -785,8 +786,9 @@ const sameName = (typed: string, name: string) => typed.trim().toLowerCase() ===
  *  to its bought domains and numbers (delete-keeps.ts: done first; what
  *  fails there stops the delete). Whose company it is, and what it has, is
  *  read after the body arrived, so a handover or a purchase meanwhile
- *  counts. One click at a time. claim: the link's one use, taken last; a
- *  Response refuses. */
+ *  counts; the owner once more right before the delete (a move can take
+ *  minutes). One click at a time (delete-lock.ts). claim: the link's one
+ *  use, taken last; a Response refuses. */
 async function confirmDelete(
   request: Request,
   env: Env,
@@ -800,32 +802,43 @@ async function confirmDelete(
   const company = await owned();
   if (!company) return o.gone();
   const f = new URLSearchParams(body.length <= DELETE_BODY_MAX ? body : "");
-  const form = async (status = 200, v: { wrongName?: boolean; error?: string } = {}) =>
+  const form = async (status = 200, v: { wrongName?: boolean; error?: string; did?: string } = {}) =>
     new Response(
-      deleteConfirmPageHTML(company.name, url.pathname, v.wrongName, brandOfHost(url.hostname), o.byAgent, choiceView(await readKeeps(env, company.id, o.userId), { f, error: v.error })),
+      deleteConfirmPageHTML(company.name, url.pathname, v.wrongName, brandOfHost(url.hostname), o.byAgent, choiceView(await readKeeps(env, company.id, o.userId), { f, error: v.error, did: v.did })),
       { status, headers: CONSENT_HEADERS }
     );
   if (!post) return form();
   if (!sameName(f.get("confirm") ?? "", company.name)) return form(400, { wrongName: true });
   const lock = await deleteLock(env.DB, company.id);
-  if (!lock) return pageOf("Deleting", `${company.name} is being deleted already.`, 409);
+  const busy = () => pageOf("Deleting", `${company.name} is being deleted already.`, 409);
+  if (!lock) return busy();
   const work = async () => {
     try {
       // (the click before this one may have finished it)
       if (!(await owned())) return o.gone();
       const keeps = await readKeeps(env, company.id, o.userId);
-      const error = choiceProblem(keeps, f) ?? (await doChoice(env, { companyId: company.id, userId: o.userId, origin: url.origin, keeps, f, between: lock.renew }));
+      const error = choiceProblem(keeps, f);
       if (error) return await form(409, { error });
-      if (await leftOver(env, company.id, f)) return await form(409, { error: "This changed while the page was open." });
+      const out = await doChoice(env, { companyId: company.id, userId: o.userId, origin: url.origin, keeps, f, between: lock.renew });
+      // Handed over meanwhile: the new owner's, whatever else happened
+      if (!(await owned())) return o.gone();
+      if ("error" in out) return await form(409, out);
+      if (await leftOver(env, company.id, f)) return await form(409, { error: "This changed while the page was open.", did: out.did });
+      if (!(await lock.renew())) return busy();
       const refused = await o.claim?.();
       if (refused) return refused;
+      if (!(await owned())) return o.gone();
       await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, o.userId);
       return o.done(company.name);
     } finally {
       await lock.release().catch((e) => console.log("delete lock not released", String(e).slice(0, 120)));
     }
   };
-  // Also when the browser goes away: a move isn't left half-way
+  // A browser that goes away leaves it about 30 seconds more: enough for a
+  // domain, or an app with little data. A longer copy stops then. Nothing
+  // is lost: the company is still here (its delete comes last), the app's
+  // writes work again by themselves (app-move.ts MOVE_LIMITS), the lock
+  // runs out, and a later click clears the half copy and does it again
   const running = work();
   ctx.waitUntil(running.then(() => {}, () => {}));
   return running;

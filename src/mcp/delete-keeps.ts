@@ -15,7 +15,7 @@ import { formatPhone } from "../capabilities/phone/phone-format";
 import { closePhone, liveNumbers, type PhoneEnv } from "../capabilities/phone/phone";
 import { PHONE_TAKEN_SQL, phoneStuck } from "../capabilities/phone/phone-move";
 import { setDomainAutoRenew } from "../capabilities/domains/domain-manage";
-import { connectRuns, type RegRow } from "../capabilities/domains/domain-sales";
+import { DOMAIN_SALES, connectRuns, type RegRow } from "../capabilities/domains/domain-sales";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 import { effectiveParents, placementRows } from "../platform/company-tree";
 import { answered, runMoveTool, type Mover } from "./mcp-move";
@@ -84,28 +84,32 @@ export async function readKeeps(env: Env, companyId: string, userId: string): Pr
 }
 
 /** For the page (null: nothing to say, the page as it always was). */
-export function choiceView(k: Keeps, o: { f?: URLSearchParams; error?: string } = {}): DeleteChoiceView | null {
+export function choiceView(k: Keeps, o: { f?: URLSearchParams; error?: string; did?: string } = {}, now = Date.now()): DeleteChoiceView | null {
   const keys = keysOf(k);
   if (!keys.length && !k.stripe && !o.error) return null;
   const [d, n] = [k.domains.length, k.numbers.length];
   const ends = k.domains.map((r) => ({ domain: r.domain, end: endOf(r) }));
+  // No transfer in a new domain's first 60 days (domain-sales.ts requestTransferOut)
+  const free = Math.max(0, ...k.domains.map((r) => (r.registered_at ? Date.parse(r.registered_at) + DOMAIN_SALES.transferLockDays * 86_400_000 : 0)));
+  const code = d === 1 ? "its transfer code" : "their transfer codes";
   return {
     title: [d ? (d === 1 ? "domain" : "domains") : "", n ? (n === 1 ? "phone number" : "phone numbers") : ""].filter(Boolean).join(" and "),
     items: [...k.domains.map((r) => r.domain), ...k.numbers.map((x) => formatPhone(x.number, x.country))],
-    moveHint: k.numbers.some((x) => x.app) ? "With the app that answers the calls." : "",
+    moveHint: k.numbers.some((x) => x.app) ? "With the app that answers the calls. Keep this page open while it moves." : "",
     deleteLabel: keys.length === 1 ? "Delete it too" : "Delete them too",
     deleteHint: [
       n ? (n === 1 ? "The number is gone for good." : "The numbers are gone for good.") : "",
       ...ends.map((e) => `${e.domain} isn't renewed and ends on ${e.end ?? "its date"}.`),
-      d ? `Until then your AI can get ${d === 1 ? "its transfer code" : "their transfer codes"}.` : ""
+      d ? (free > now ? `Your AI can get ${code} from ${new Date(free).toISOString().slice(0, 10)} (${DOMAIN_SALES.transferLockDays} days after buying).` : `Until then your AI can get ${code}.`) : ""
     ]
       .filter(Boolean)
       .join(" "),
+    domains: d > 0,
     targets: k.targets,
     notes: k.notes,
     seen: keys.join(" "),
     stripe: k.stripe,
-    error: o.error,
+    error: o.error && `${o.error} ${o.did || "Nothing was deleted."}`,
     with: o.f?.get("with") ?? "",
     to: o.f?.get("to") ?? ""
   };
@@ -129,17 +133,25 @@ export function choiceProblem(k: Keeps, f: URLSearchParams): string | null {
   return k.targets.some((t) => t.id === f.get("to")) ? null : "Choose where to move it.";
 }
 
+/** What stopped a click, and what it did already (else: nothing) */
+interface Stopped {
+  error: string;
+  did?: string;
+}
+
 /** The founder's choice, done before anything of the company is deleted.
- *  An error: what didn't go and why. between: called between the steps. */
-export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; keeps: Keeps; f: URLSearchParams; between: () => Promise<unknown> }): Promise<string | null> {
+ *  Stopped: what didn't go and why. between: called between the steps;
+ *  false: another click took over. */
+export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; keeps: Keeps; f: URLSearchParams; between: () => Promise<boolean> }): Promise<Stopped | { did?: string }> {
   const { keeps: k } = o;
-  if (!keysOf(k).length) return null;
+  if (!keysOf(k).length) return {};
   if (o.f.get("with") === "move") {
     const to = o.f.get("to")!;
     const mover: Mover = { grant: { user_id: o.userId, client_name: "the delete page" }, origin: o.origin };
+    const toName = k.targets.find((t) => t.id === to)?.name ?? "";
     const move = async (a: { kind: string; name: string }, dryRun: boolean) => {
       const r = await runMoveTool(env, mover, { ...a, from: o.companyId, to, dryRun }, { onlyRegistration: true });
-      return "isError" in r && r.isError ? String(answered(r).error) : null;
+      return "isError" in r && r.isError ? String(answered(r).error).replace(/\bthe target company\b/gi, () => toName) : null;
     };
     const all = [
       // The phone first: its app may take its own addresses on the domain along
@@ -148,52 +160,36 @@ export async function doChoice(env: Env, o: { companyId: string; userId: string;
     ];
     for (const dryRun of [true, false]) {
       for (const { what, ...a } of all) {
-        await o.between();
+        if (!(await o.between())) return { error: BUSY };
         const why = await move(a, dryRun);
-        if (why) return `${what} didn't move: ${why}`;
+        if (why) return { error: `${what} didn't move: ${why}` };
       }
     }
-    return null;
+    return {};
   }
   // The phone first: only Twilio can refuse here
+  let did: string | undefined;
   if (k.numbers.length) {
     await closePhone(env as PhoneEnv, o.companyId, "company deleted");
-    if ((await liveNumbers(env.DB, o.companyId)).length) return `${some(k.numbers.map((n) => formatPhone(n.number, n.country)))}: the phone company didn't close it. Try again in a few minutes.`;
+    if ((await liveNumbers(env.DB, o.companyId)).length) return { error: `${some(k.numbers.map((n) => formatPhone(n.number, n.country)))}: the phone company didn't close it. Try again in a few minutes.` };
+    did = `The ${k.numbers.length === 1 ? "number is" : "numbers are"} gone, the company is still here.`;
   }
   for (const d of k.domains) {
     // This year's renewal paid already: Cloudflare carries it out, and the
     // next one finds no company (domain-sales.ts runDomainRenewals)
     if (renewalPaid(d)) continue;
+    if (!(await o.between())) return { error: BUSY, did };
     const r = await setDomainAutoRenew(env, d, false, o.origin);
-    if (!r.ok) return `${d.domain}: ${r.error}`;
+    if (!r.ok) return { error: `${d.domain}: ${r.error}`, did };
   }
-  return null;
+  return { did };
 }
+
+const BUSY = "Another click is deleting it.";
 
 /** After the choice: what came since, or didn't go (the delete stops). */
 export async function leftOver(env: Env, companyId: string, f: URLSearchParams): Promise<boolean> {
   const now = await keepsOf(env.DB, companyId);
   const seen = new Set((f.get("seen") ?? "").split(" "));
   return now.numbers.length > 0 || now.domains.some((d) => f.get("with") !== "delete" || !seen.has(d.domain));
-}
-
-// ---------- One delete at a time ----------
-
-/** A delete that stopped without a word is taken over after this long */
-const LOCK_MS = 10 * 60_000;
-
-/** One delete of a company at a time: a row of daily_cap (n: when), under a
- *  "day" its daily prune never reaches. null: another click runs. */
-export async function deleteLock(db: D1Database, companyId: string): Promise<{ renew: () => Promise<unknown>; release: () => Promise<unknown> } | null> {
-  const kind = `company_delete:${companyId}`;
-  const now = Date.now();
-  const got = await db
-    .prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock', ?1, ?2) ON CONFLICT (day, kind) DO UPDATE SET n = excluded.n WHERE daily_cap.n < ?3 RETURNING n`)
-    .bind(kind, now, now - LOCK_MS)
-    .first();
-  if (!got) return null;
-  return {
-    renew: () => db.prepare(`UPDATE daily_cap SET n = ? WHERE day = 'lock' AND kind = ?`).bind(Date.now(), kind).run(),
-    release: () => db.prepare(`DELETE FROM daily_cap WHERE day = 'lock' AND kind = ?`).bind(kind).run()
-  };
 }

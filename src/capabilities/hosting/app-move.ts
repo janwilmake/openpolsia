@@ -510,8 +510,12 @@ export class MoveIn {
     const name = plan.name;
     const there = this.p.app(name);
     if (there && !this.stale(there)) {
-      if (there.disabled_by === "move") return err(`"${name}" is being moved into the target company right now.`);
-      return err(`The target company already has an app named "${name}". Moves never rename: delete or rename that one there first, or move into another company.`);
+      if (there.disabled_by === "move") {
+        // Or a move that was cut off: cleared by the next one, from then on (stale)
+        const until = new Date(Date.parse(there.created_at) + MOVE_LIMITS.staleMs).toISOString().slice(11, 16);
+        return err(`"${name}" is being moved into the target company already. If that stopped half-way, try again after ${until} UTC.`);
+      }
+      return err(`The target company already has an app named "${name}", and a move keeps the name: delete that one there first, or move to another company.`);
     }
     const t = inTrash(this.p.sql, "app", name);
     if (t) return err(`An app named "${name}" is in the target company's trash (until ${t.purge_at.slice(0, 10)}). Restore and delete it for good there, or wait until it is purged.`);

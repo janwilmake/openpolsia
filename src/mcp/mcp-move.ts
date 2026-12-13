@@ -201,7 +201,7 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
   };
   if (clash) {
     await done(false);
-    return { ok: false, answer: fail(`${c.to.slug} already has a repo named "${source.name}". Moves never rename: delete or rename that one there first.`), what };
+    return { ok: false, answer: fail(`${c.to.slug} already has a repo named "${source.name}", and a move keeps the name: delete that one there first, or move to another company.`), what };
   }
   if (c.dryRun) {
     await done(false);
@@ -265,7 +265,7 @@ async function movePhoneKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnsw
   if (c.dryRun) return { ok: true, what, answer: answer({ dryRun: true, ...body, moves, next: "Call again without dryRun to move it." }) };
   if (!plan.done) {
     await chargeBeforeMove(c.env, c.from.id);
-    const phone = { go: () => switchPhone(c.env, plan.accountSid, c.from, c.to), back: () => switchPhone(c.env, plan.accountSid, c.to, c.from) };
+    const phone = { go: () => switchPhone(c.env, plan.accountSid, c.from, c.to), back: () => switchPhone(c.env, plan.accountSid, c.to, c.from, Date.now(), true) };
     if (app) {
       const moved = await moveAppKind({ ...c, name: app }, true, phone);
       if (!moved.ok) return { ...moved, what };

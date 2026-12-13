@@ -10,8 +10,10 @@
 // the app that answers, the domain with its email and "*" left behind; a
 // failure on the way, the click again; bought while the page was open; "Delete
 // them too"; a target with phone; calls during and after a move; money: no
-// month or day twice, no last day lost; two clicks at once; long names; the
-// Stripe line; the domain of a deleted company.
+// month or day twice, no last day lost; what happens meanwhile (a handover,
+// the target deleted, a number bought, the phone paused or closed, its key
+// replaced, a run cut off); two clicks at once; long names; the Stripe line;
+// the domain of a deleted company.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +28,9 @@ import * as hookModule from "../src/capabilities/phone/phone-hook";
 import * as phone from "../src/capabilities/phone/phone";
 import { loadPhoneKey } from "../src/capabilities/phone/phone-keys";
 import { twilioSignature } from "../src/capabilities/phone/twilio";
+import { switchPhone } from "../src/capabilities/phone/phone-move";
+import { deleteLock } from "../src/platform/delete-lock";
+import { completeTransfer } from "../src/platform/members";
 import { saveSecret, seal } from "../src/platform/secrets";
 import { domainSalesTick, runDomainRenewals } from "../src/capabilities/domains/domain-sales";
 import { pruneDailyCaps } from "../src/platform/caps";
@@ -309,7 +314,7 @@ await test("both ways in list the domain and the number by name, the parent firs
     const { html } = await w.open(path);
     assert.equal(
       textOf(box(html)),
-      `Its domain and phone number acme.example.com +1 415 555 0100 Move to Gamma Beta With the app that answers the calls. Delete them too The number is gone for good. acme.example.com isn't renewed and ends on ${end}. Until then your AI can get its transfer code.`
+      `Its domain and phone number acme.example.com +1 415 555 0100 Move to Gamma Beta With the app that answers the calls. Keep this page open while it moves. Delete them too The number is gone for good. acme.example.com isn't renewed and ends on ${end}. Until then your AI can get its transfer code.`
     );
     assert.doesNotMatch(box(html), / checked| selected/);
     assert.equal((box(html).match(/<input type="radio"[^>]* required>/g) || []).length, 2, "the browser asks too");
@@ -699,6 +704,302 @@ await test("metering that read the account before the move charges nothing for a
   assert.equal(w.spent().filter((l) => l.ref.startsWith("phone:number:")).length, 1);
 }));
 
+// ---------- What happens meanwhile ----------
+
+const toOthers = (w: World, co: string) => () => w.run(`UPDATE "company" SET user_id = 'u2' WHERE id = ?`, co);
+/** fn sees each request first; a Response answers it */
+const hooked = async <T>(fn: (req: Request, url: URL) => Promise<Response | null>, run: () => Promise<T>): Promise<T> => {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (i: any, n?: any) => {
+    const r = new Request(i, n);
+    return (await fn(r.clone(), new URL(r.url))) ?? real(r);
+  }) as typeof fetch;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = real;
+  }
+};
+const A = { id: "c1" };
+const B = { id: "c2" };
+
+await test("handed over while the phone's app is copied: the new owner's company stays whole, number and app included", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp();
+  w.run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'admin', 'u1', '')`);
+  w.run(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, expires_at, created_at) VALUES ('c1', 'h', 'u1', 'u2', ?, ?)`, Date.now() + DAY, Date.now());
+  let got: unknown;
+  w.before.set("outFreeze", async () => void (got ??= await completeTransfer(w.env.DB, "c1", "h", "u2")));
+  const r = await w.click({ with: "move", to: "c2" });
+  assert.deepEqual(w.q(`SELECT user_id FROM "company" WHERE id = 'c1'`), [{ user_id: "u2" }], JSON.stringify(got));
+  assert.deepEqual([r.status, w.destroyed], [404, []]);
+  assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM phone_number`), [{ company_id: "c1" }, { company_id: "c1" }]);
+  assert.match(await (await w.call("/api/phone/c1/phone/live/phone/voice")).text(), /c1\/phone\/live 1</);
+}));
+
+await test("handed over right after the last thing moved, or as the link is used up: still not deleted", using(undefined, async (w) => {
+  w.domain("acme.example.com");
+  const real = w.env.DB.batch;
+  w.env.DB.batch = async (l: any[]) => {
+    const out = await real(l);
+    if (w.q(`SELECT 1 FROM domain_registration WHERE company_id = 'c2'`).length) toOthers(w, "c1")();
+    return out;
+  };
+  assert.equal((await w.click({ with: "move", to: "c2" })).status, 404);
+  w.env.DB.batch = real;
+  assert.deepEqual([w.there(), w.destroyed], [true, []]);
+  w.run(`UPDATE "company" SET user_id = 'u1'`);
+  const link = await w.makeLink();
+  const prepare = w.env.DB.prepare;
+  w.env.DB.prepare = (sql: string) => {
+    if (/^UPDATE mcp_delete_link/.test(sql)) toOthers(w, "c1")();
+    return prepare(sql);
+  };
+  assert.equal((await w.click({}, link)).status, 404);
+  w.env.DB.prepare = prepare;
+  assert.deepEqual([w.there(), w.destroyed], [true, []]);
+}));
+
+await test("the target handed over meanwhile: the number and the domain stay, and nothing is deleted", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  w.domain("acme.example.com");
+  await w.phoneApp();
+  w.before.set("outFreeze", toOthers(w, "c2"));
+  const r = await w.click({ with: "move", to: "c2" });
+  assert.equal(r.status, 409);
+  assert.match(textOf(r.html), /didn't move: .*one of the two companies, changed meanwhile.* Nothing was deleted\./);
+  assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM phone_number UNION ALL SELECT company_id FROM domain_registration`), Array(3).fill({ company_id: "c1" }));
+  assert.equal(w.cos.c2.apps.list("beta").some((a: any) => a.name === "phone"), false, "no copy of the app there either");
+  // A domain alone: between the plan and the switch
+  w.before.clear();
+  w.run(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c2'`);
+  const real = w.env.DB.batch;
+  w.env.DB.batch = async (l: any[]) => (toOthers(w, "c2")(), real(l));
+  const d = await w.tool({ kind: "domain", name: "acme.example.com" });
+  w.env.DB.batch = real;
+  assert.match(d.body.error, /nothing moved\. Try again/);
+  assert.deepEqual(w.q(`SELECT company_id FROM domain_registration`), [{ company_id: "c1" }]);
+}));
+
+await test("the target deleted meanwhile, or being deleted: nothing moves into it, the number isn't released", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  w.domain("acme.example.com");
+  await w.phoneApp();
+  let other: { status: number } | null = null;
+  w.before.set("outFreeze", async () => {
+    w.before.clear();
+    other = await w.click({}, "/dashboard/c2/delete", "Beta");
+  });
+  const r = await w.click({ with: "move", to: "c2" });
+  assert.deepEqual([other!.status, r.status, w.destroyed], [303, 409, ["c2"]]);
+  await phone.phoneTick(w.env);
+  assert.deepEqual(w.q(`SELECT company_id, released_at FROM phone_number`), [{ company_id: "c1", released_at: null }]);
+  assert.deepEqual(w.q(`SELECT company_id FROM domain_registration`), [{ company_id: "c1" }]);
+  assert.match(await (await w.call("/api/phone/c1/phone/live/phone/voice")).text(), /c1\/phone\/live 1</);
+  // Its delete runs right now (the agent's move tool too); a lock left behind long ago doesn't hold
+  const lock = (await deleteLock(w.env.DB, "c3"))!;
+  assert.match((await w.tool({ kind: "phone", name: NUMBER, to: "c3" })).body.error, /changed meanwhile/);
+  assert.match((await w.tool({ kind: "domain", name: "acme.example.com", to: "c3" })).body.error, /nothing moved/);
+  await lock.release();
+  w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock', 'company_delete:c3', ?)`, Date.now() - 11 * 60_000);
+  assert.equal((await w.click({ with: "move", to: "c3" })).status, 303);
+  assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM domain_registration`), [{ company_id: "c3" }, { company_id: "c3" }]);
+}));
+
+/** Twilio sells a number; meanwhile runs during its answer */
+const buying = (w: World, meanwhile: () => Promise<unknown>) =>
+  hooked(
+    async (req, url) => {
+      if (url.hostname === "lookups.twilio.com") return Response.json({ country_code: "US" });
+      if (url.hostname === "pricing.twilio.com") return Response.json({ price_unit: "USD", phone_number_prices: [{ number_type: "local", base_price: "1.15", current_price: "1.15" }] });
+      if (req.method !== "POST" || !url.pathname.endsWith("/IncomingPhoneNumbers.json")) return null;
+      await meanwhile();
+      return Response.json({ sid: "PN" + "b".repeat(32) });
+    },
+    () => phone.buyNumber(w.env, "c1", { number: "+14155550199" })
+  );
+
+await test("a number bought while the phone moves is where the phone is, with that company's addresses; the old company can go", using(undefined, async (w) => {
+  await w.account("c1");
+  const b = await buying(w, async () => assert.deepEqual(await switchPhone(w.env, sidOf("a"), A, B), { ok: true }));
+  assert.equal(b.ok, true, JSON.stringify(b));
+  assert.deepEqual(w.q(`SELECT company_id, number, released_at FROM phone_number ORDER BY number`), [NUMBER, "+14155550199"].map((number) => ({ company_id: "c2", number, released_at: null })));
+  assert.match(sent(/POST .*IncomingPhoneNumbers\/PNb+\.json/).at(-1)!.form.VoiceUrl, /\/api\/phone\/c2\//);
+  assert.equal((await w.click()).status, 303);
+}));
+
+await test("a number bought while the phone closes went with it: said so, and the company can be deleted", using(undefined, async (w) => {
+  await w.account("c1");
+  const b = await buying(w, () => phone.closePhone(w.env, "c1", "company deleted"));
+  assert.match((b as { error: string }).error, /Phone was closed meanwhile: \+14155550199 went with it\./);
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM phone_number WHERE released_at IS NULL`)[0].n, 0);
+  assert.equal((await w.click()).status, 303);
+}));
+
+await test("paused, resumed, closed or its cap set while it moves: what Twilio did is on the account's row in the new company", using(undefined, async (w) => {
+  const during = (status: string, from: { id: string }, to: { id: string }) => async (req: Request, url: URL) => {
+    if (req.method === "POST" && url.pathname === `/2010-04-01/Accounts/${sidOf("a")}.json` && (await req.text()).includes("Status=" + status)) w.run(`UPDATE phone_account SET company_id = ? WHERE company_id = ?`, to.id, from.id), w.run(`UPDATE phone_number SET company_id = ? WHERE company_id = ?`, to.id, from.id);
+    return null;
+  };
+  const row = () => w.q(`SELECT company_id, status FROM phone_account`)[0];
+  await w.account("c1");
+  assert.equal(await hooked(during("suspended", A, B), () => phone.suspendPhone(w.env, "c1", "wallet")), true);
+  assert.deepEqual(row(), { company_id: "c2", status: "suspended" });
+  assert.equal(w.q(`SELECT release_after IS NOT NULL AS r FROM phone_number`)[0].r, 1);
+  assert.match(sent(/resend/).at(-1)!.form.subject, /\(Beta\)/, "the email names the company it is in");
+  assert.equal(await hooked(during("active", B, A), () => phone.resumePhone(w.env, "c2")), true);
+  assert.deepEqual(row(), { company_id: "c1", status: "active" });
+  assert.equal(w.q(`SELECT release_after FROM phone_number`)[0].release_after, null);
+  const cap = await hooked(
+    async (req, url) => {
+      if (req.method === "DELETE" && /Triggers/.test(url.pathname)) return assert.deepEqual(await switchPhone(w.env, sidOf("a"), A, B), { ok: true }), new Response(null, { status: 204 });
+      return url.pathname.endsWith("/Usage/Triggers.json") ? Response.json({ sid: "UT2" }) : null;
+    },
+    () => phone.setDailyCap(w.env, "c1", 1000)
+  );
+  assert.equal(cap.ok, true);
+  assert.deepEqual(w.q(`SELECT company_id, daily_cap_cents, trigger_sid FROM phone_account`), [{ company_id: "c2", daily_cap_cents: 1000, trigger_sid: "UT2" }]);
+  assert.equal(await hooked(during("closed", B, A), () => phone.closePhone(w.env, "c2", "closed by the founder")), true);
+  assert.deepEqual(row(), { company_id: "c1", status: "closed" });
+  assert.equal(w.q(`SELECT released_at IS NOT NULL AS r FROM phone_number`)[0].r, 1);
+}));
+
+await test("the apps' key replaced while the phone moves: the new one opens in the new company, only the old one is deleted; not saved, the old one stays", using(undefined, async (w) => {
+  await w.account("c1");
+  const deleted: string[] = [];
+  const rotate = (co: string, sid: string, meanwhile: () => unknown) =>
+    hooked(
+      async (req, url) => {
+        if (url.hostname !== "iam.twilio.com") return null;
+        if (req.method === "DELETE") return deleted.push(url.pathname.split("/").at(-1)!), new Response(null, { status: 204 });
+        await meanwhile();
+        return Response.json({ sid, secret: "new-" + sid.slice(2, 4) });
+      },
+      () => phone.rotateAppKey(w.env, co)
+    );
+  const [old, one, two] = ["a", "8", "9"].map((c) => "SK" + c.repeat(32));
+  assert.deepEqual(await rotate("c1", one, () => switchPhone(w.env, sidOf("a"), A, B)), { ok: true });
+  assert.equal((await loadPhoneKey(w.env, "c2"))?.keySecret, "new-88");
+  assert.deepEqual(deleted, [old]);
+  const no = await rotate("c2", two, () => w.run(`UPDATE phone_account SET status = 'closed'`));
+  assert.match((no as { error: string }).error, /the old key stays/);
+  assert.deepEqual(deleted, [old, two]);
+}));
+
+await test("a lock taken over: the first run lets go of nothing but its own, stops, and deletes nothing", using(undefined, async (w) => {
+  const age = () => w.run(`UPDATE daily_cap SET n = n - 660000 WHERE day = 'lock'`);
+  const a = (await deleteLock(w.env.DB, "c3"))!;
+  assert.equal(await a.renew(), true);
+  age();
+  const b = (await deleteLock(w.env.DB, "c3"))!;
+  assert.equal(await a.renew(), false);
+  await a.release();
+  assert.equal(await deleteLock(w.env.DB, "c3"), null, "a third, while the second holds it");
+  assert.equal(await b.renew(), true);
+  await b.release();
+  assert.equal(w.q(`SELECT 1 FROM daily_cap WHERE day = 'lock'`).length, 0);
+  // In the page: the second click, to another company, while the first still copies
+  await w.account("c1", { app: "phone" });
+  w.domain("acme.example.com");
+  await w.phoneApp();
+  let second: { status: number; html: string } | null = null;
+  w.before.set("outFreeze", async () => {
+    w.before.clear();
+    age();
+    second = await w.click({ with: "move", to: "c3" });
+  });
+  const first = await w.click({ with: "move", to: "c2" });
+  assert.equal(second!.status, 409);
+  assert.match(textOf(second!.html), /is being moved already.* Nothing was deleted\./);
+  assert.notEqual(first.status, 500);
+  // One of the two finished, or neither: never the company gone with something left in it
+  assert.equal(w.there(), w.q(`SELECT 1 FROM domain_registration WHERE company_id = 'c1' UNION ALL SELECT 1 FROM phone_account WHERE company_id = 'c1'`).length > 0);
+}));
+
+await test("a copy cut off (the browser closed): the company stays, calls go on, the page says from when, and a click then finishes it", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  w.domain("acme.example.com");
+  await w.phoneApp();
+  // The run stops here for good
+  await new Promise<void>((stopped) => {
+    w.before.set("inObject", () => (stopped(), new Promise(() => {})));
+    void w.click({ with: "move", to: "c2" });
+  });
+  w.before.clear();
+  assert.equal((await w.click({ with: "move", to: "c2" })).status, 409);
+  w.run(`UPDATE daily_cap SET n = n - 360000 WHERE day = 'lock'`);
+  const soon = await w.click({ with: "move", to: "c2" });
+  assert.match(textOf(soon.html), /"phone" is being moved into Beta already\. If that stopped half-way, try again after \d\d:\d\d UTC\. Nothing was deleted\./);
+  assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM domain_registration`), [{ company_id: "c1" }, { company_id: "c1" }]);
+  const real = Date.now;
+  Date.now = () => real() + 61 * 60_000;
+  try {
+    const r = await w.click({ with: "move", to: "c2" });
+    assert.equal(r.status, 303, textOf(r.html));
+    assert.match(await (await w.call("/api/phone/c1/phone/live/phone/voice")).text(), /c2\/phone\/live 1</, "whole, and once");
+  } finally {
+    Date.now = real;
+  }
+  assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM domain_registration`), [{ company_id: "c2" }, { company_id: "c2" }]);
+}));
+
+await test("cut off right after the phone switched: the page lists only the rest, and the next click finishes", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  w.domain("acme.example.com");
+  assert.deepEqual(await switchPhone(w.env, sidOf("a"), A, B), { ok: true });
+  assert.match(textOf(box((await w.open("/dashboard/c1/delete")).html)), /^Its domain acme\.example\.com Move to/);
+  assert.equal((await w.click({ with: "move", to: "c3" })).status, 303);
+  assert.deepEqual(w.q(`SELECT company_id FROM phone_number UNION ALL SELECT company_id FROM domain_registration`), [{ company_id: "c2" }, { company_id: "c3" }]);
+}));
+
+await test("only the owner, and only to their own: an admin or a member gets what a stranger gets", using(undefined, async (w) => {
+  w.domain("acme.example.com");
+  toOthers(w, "c1")();
+  const f = { confirm: "Acme", with: "delete", seen: "acme.example.com" };
+  for (const role of ["admin", "member"]) {
+    w.run(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u1', ?, 'u2', '')`, role);
+    const link = await w.makeLink();
+    assert.deepEqual([(await w.open("/dashboard/c1/delete")).status, (await w.open("/dashboard/c1/delete", f)).status, (await w.open(link, f)).status], [404, 404, 404], role);
+  }
+  w.run(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+  w.run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('x1', 'u1', 'admin', 'u2', '')`);
+  assert.equal((await w.click({ with: "move", to: "x1" })).status, 409);
+  assert.deepEqual(w.destroyed, []);
+}));
+
+// ---------- What it says ----------
+
+await test("after the number is gone the page never says nothing was deleted", using(undefined, async (w) => {
+  await w.account("c1");
+  w.domain("acme.example.com");
+  const d = await hooked(
+    async (req, url) => {
+      if (req.method === "POST" && url.pathname.endsWith(`${sidOf("a")}.json`) && !w.q(`SELECT 1 FROM domain_registration WHERE domain = 'late.example.com'`).length) w.domain("late.example.com");
+      return null;
+    },
+    () => w.click({ with: "delete" })
+  );
+  assert.equal(d.status, 409);
+  assert.match(textOf(d.html), /This changed while the page was open\. The number is gone, the company is still here\./);
+  assert.doesNotMatch(d.html, /Nothing was deleted/);
+}));
+
+await test("plain words: the agent's list leaves the domains to the choice; a new domain's transfer code has its first day; a name that is taken", using(undefined, async (w) => {
+  const link = await w.makeLink();
+  assert.match(textOf((await w.open(link)).html), /Its website and app addresses, own domains and email domain/, "nothing bought here: as it was");
+  const bought = Date.now() - 10 * DAY;
+  w.domain("acme.example.com", "c1", { registered_at: new Date(bought).toISOString() });
+  const { html } = await w.open(link);
+  assert.match(textOf(html), /Its website and app addresses and email domain /);
+  assert.doesNotMatch(html, /own domains/);
+  assert.match(textOf(box(html)), new RegExp(`Your AI can get its transfer code from ${new Date(bought + 60 * DAY).toISOString().slice(0, 10)} \\(60 days after buying\\)\\.`));
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp();
+  w.cos.c2.write("apps/phone/index.html", "<p>hi</p>");
+  await w.cos.c2.apps.deploy({ name: "phone", goLive: true }, "beta");
+  assert.match(textOf((await w.click({ with: "move", to: "c2" }, link)).html), /didn't move: Beta already has an app named "phone", and a move keeps the name: delete that one there first, or move to another company\. Nothing was deleted\./);
+}));
+
 // ---------- The small ones ----------
 
 await test("two clicks at once: one delete, the other is told; a delete that stopped without a word is taken over later", using(undefined, async (w) => {
@@ -711,7 +1012,7 @@ await test("two clicks at once: one delete, the other is told; a delete that sto
   assert.deepEqual(w.destroyed, ["c1"]);
   assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'move'`)[0].n, 1, "one move");
   assert.equal(w.q(`SELECT 1 FROM daily_cap WHERE day = 'lock'`).length, 0, "let go");
-  // A row left by one that died: the daily prune leaves it, 10 minutes free it
+  // A row left by one that died: the daily prune leaves it, 5 minutes free it
   w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock', 'company_delete:c3', ?)`, Date.now() - 60_000);
   await pruneDailyCaps(w.env.DB);
   assert.equal((await w.click({}, "/dashboard/c3/delete", "Gamma")).status, 409);
@@ -741,4 +1042,5 @@ await test("live payments: one line that subscriptions keep charging; not for a 
 }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
-if (failed) process.exit(1);
+// A run cut off on purpose still has its timer
+process.exit(failed ? 1 : 0);

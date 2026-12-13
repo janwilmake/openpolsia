@@ -260,6 +260,22 @@ async function update(db: D1Database, companyId: string, sets: Record<string, un
     .run();
 }
 
+/** The same by the account, for what waits on Twilio in between: it may
+ *  move to another company meanwhile (phone-move.ts). Nothing sealed here:
+ *  that is for one company (rotateAppKey). Answers the company it is in
+ *  now (null: the row is gone). */
+async function updateAccount(db: D1Database, row: PhoneAccountRow, sets: Record<string, unknown>, now = Date.now()): Promise<string | null> {
+  const keys = Object.keys(sets);
+  const r = await db
+    .prepare(`UPDATE phone_account SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE ${row.account_sid ? "account_sid" : "company_id"} = ? RETURNING company_id`)
+    .bind(...keys.map((k) => sets[k] ?? null), nowIso(now), row.account_sid ?? row.company_id)
+    .first<{ company_id: string }>();
+  return r?.company_id ?? null;
+}
+
+/** An account's live numbers, wherever it is now */
+const NUMBERS_OF = `company_id = (SELECT company_id FROM phone_account WHERE account_sid = ?) AND released_at IS NULL`;
+
 /**
  * Turn phone on for a company, or finish a setup that stopped half-way:
  * each step is skipped when it was done before. Answers the account's
@@ -466,7 +482,9 @@ export async function createAppKey(creds: TwilioCreds, companyId: string): Promi
 }
 
 /** A new restricted key for the apps (a leaked one): the new one made and
- *  given to the apps first, then the old one deleted at Twilio. */
+ *  given to the apps first, then the old one deleted at Twilio. Sealed for
+ *  the company the account is in when it is saved; not saved: the new one
+ *  is deleted and the old one stays. */
 export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.now()): Promise<{ ok: true } | { ok: false; error: string }> {
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status !== "active" || !row.key_sid) return { ok: false, error: "Phone isn't on (and active) for this company." };
@@ -474,8 +492,20 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
   if (!creds) return { ok: false, error: "Phone's credentials couldn't be read." };
   try {
     const key = await createAppKey(creds, companyId);
-    await update(env.DB, companyId, { key_sid: key.sid, key_secret_sealed: await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_KEY_NAME, key.secret) }, now);
-    await notifyPhoneChanged(env, companyId);
+    let at: string | null = null;
+    for (let i = 0; i < 3 && !at; i++) {
+      const co = (await phoneAccountBySid(env.DB, creds.user))?.company_id;
+      if (!co) break;
+      const r = await env.DB.prepare(`UPDATE phone_account SET key_sid = ?1, key_secret_sealed = ?2, updated_at = ?3 WHERE account_sid = ?4 AND company_id = ?5 AND key_sid = ?6`)
+        .bind(key.sid, await seal(env.BETTER_AUTH_SECRET, co, PHONE_KEY_NAME, key.secret), nowIso(now), creds.user, co, row.key_sid)
+        .run();
+      if (r.meta?.changes) at = co;
+    }
+    if (!at) {
+      await twilio(creds, "DELETE", `${TWILIO_HOSTS.iam}/Keys/${key.sid}`).catch((e) => console.error("phone: new key not deleted", String(e).slice(0, 200)));
+      return { ok: false, error: "Phone changed meanwhile: the old key stays. Try again." };
+    }
+    await notifyPhoneChanged(env, at);
     await twilio(creds, "DELETE", `${TWILIO_HOSTS.iam}/Keys/${row.key_sid}`).catch((e) => console.error("phone: old key not deleted", String(e).slice(0, 200)));
   } catch (e) {
     return { ok: false, error: String((e as Error)?.message || e).slice(0, 300) };
@@ -518,7 +548,7 @@ export async function setDailyCap(env: PhoneEnv, companyId: string, cents: numbe
   if (cents > Math.round(monthCap * 100)) {
     return { ok: false, error: `The daily cap can't be above the company's monthly wallet cap (${money(monthCap)}): raise that first with setWalletCap (a confirm link for the founder).` };
   }
-  await update(env.DB, companyId, { daily_cap_cents: cents }, now);
+  await updateAccount(env.DB, row, { daily_cap_cents: cents }, now);
   const creds = await subCreds(env, row);
   if (creds && row.trigger_sid) {
     try {
@@ -526,9 +556,9 @@ export async function setDailyCap(env: PhoneEnv, companyId: string, cents: numbe
     } catch (e) {
       if (!(e instanceof TwilioError && e.status === 404)) console.error("phone: old trigger not deleted", String(e).slice(0, 200));
     }
-    await update(env.DB, companyId, { trigger_sid: null }, now);
+    const at = (await updateAccount(env.DB, row, { trigger_sid: null }, now)) ?? companyId;
     try {
-      await update(env.DB, companyId, { trigger_sid: await createCapTrigger(env, creds, companyId, cents) }, now);
+      await updateAccount(env.DB, row, { trigger_sid: await createCapTrigger(env, creds, at, cents) }, now);
     } catch (e) {
       // The 15-minute check still holds the cap; enablePhone makes it again
       console.error("phone: trigger not made", String(e).slice(0, 200));
@@ -577,10 +607,10 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   }
   if (creds) await endCalls(creds, row.account_sid, undefined, accountsCreds(env) || main);
   const firstStop = row.status !== "suspended";
-  await update(env.DB, companyId, { status: "suspended", suspend_reason: reason, suspended_at: firstStop ? nowIso(now) : row.suspended_at }, now);
+  const at = (await updateAccount(env.DB, row, { status: "suspended", suspend_reason: reason, suspended_at: firstStop ? nowIso(now) : row.suspended_at }, now)) ?? companyId;
   if (reason === "wallet" || reason === "plan") {
-    await env.DB.prepare(`UPDATE phone_number SET release_after = COALESCE(release_after, ?), updated_at = ? WHERE company_id = ? AND released_at IS NULL`)
-      .bind(nowIso(now + PHONE.graceDays * DAY_MS), nowIso(now), companyId)
+    await env.DB.prepare(`UPDATE phone_number SET release_after = COALESCE(release_after, ?), updated_at = ? WHERE ${NUMBERS_OF}`)
+      .bind(nowIso(now + PHONE.graceDays * DAY_MS), nowIso(now), row.account_sid)
       .run();
   }
   const releaseDay = dayOf(now + PHONE.graceDays * DAY_MS);
@@ -600,8 +630,8 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
               `Add one on the billing page and they start again within 15 minutes. Otherwise the company's phone numbers are released on ${releaseDay}.`
             ]
           : ["Calls and texts of your company's phone were stopped by OpenPolsia support. Reply to this email to ask why."];
-  await emailOwner(env, row, "Your company's phone is paused", lines, `phone-stop-${companyId}-${reason}-${dayOf(now)}`);
-  await update(env.DB, companyId, { warned_at: nowIso(now) }, now);
+  await emailOwner(env, { ...row, company_id: at }, "Your company's phone is paused", lines, `phone-stop-${at}-${reason}-${dayOf(now)}`);
+  await updateAccount(env.DB, row, { warned_at: nowIso(now) }, now);
   return true;
 }
 
@@ -649,8 +679,8 @@ export async function resumePhone(env: PhoneEnv, companyId: string, now = Date.n
     console.error("phone: resume failed", companyId, String(e).slice(0, 200));
     return false;
   }
-  await update(env.DB, companyId, { status: "active", suspend_reason: null, suspended_at: null }, now);
-  await env.DB.prepare(`UPDATE phone_number SET release_after = NULL, updated_at = ? WHERE company_id = ? AND released_at IS NULL`).bind(nowIso(now), companyId).run();
+  await updateAccount(env.DB, row, { status: "active", suspend_reason: null, suspended_at: null }, now);
+  await env.DB.prepare(`UPDATE phone_number SET release_after = NULL, updated_at = ? WHERE ${NUMBERS_OF}`).bind(nowIso(now), row.account_sid).run();
   return true;
 }
 
@@ -693,9 +723,9 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     }
   }
   // A support stop stays one (enablePhone opens it only through support)
-  await update(env.DB, companyId, { status: "closed", suspend_reason: row.suspend_reason === "admin" ? "admin" : why.slice(0, 40), key_secret_sealed: null }, now);
-  await env.DB.prepare(`UPDATE phone_number SET released_at = ?, updated_at = ? WHERE company_id = ? AND released_at IS NULL`).bind(nowIso(now), nowIso(now), companyId).run();
-  await notifyPhoneChanged(env, companyId);
+  const at = (await updateAccount(env.DB, row, { status: "closed", suspend_reason: row.suspend_reason === "admin" ? "admin" : why.slice(0, 40), key_secret_sealed: null }, now)) ?? companyId;
+  await env.DB.prepare(`UPDATE phone_number SET released_at = ?, updated_at = ? WHERE company_id = ? AND released_at IS NULL`).bind(nowIso(now), nowIso(now), at).run();
+  await notifyPhoneChanged(env, at);
   return true;
 }
 
@@ -911,13 +941,22 @@ export async function buyNumber(
     await sendReceipt(env, spend).catch((e) => console.error("phone: receipt not sent", String(e).slice(0, 120)));
   }
   const paidUntil = addMonth(now);
-  await env.DB.prepare(
-    `INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  // Where its account is now: that may have moved to another company
+  // meanwhile (phone-move.ts), or be closed (the number went with it)
+  const saved = await env.DB.prepare(
+    `INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at, released_at)
+     SELECT ?1, a.company_id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, CASE a.status WHEN 'closed' THEN ?9 END FROM phone_account a WHERE a.account_sid = ?2 RETURNING *`
   )
-    .bind(bought.sid, companyId, number, country, type, o.app || null, price, nowIso(paidUntil), nowIso(now), nowIso(now))
-    .run();
+    .bind(bought.sid, a.creds.user, number, country, type, o.app || null, price, nowIso(paidUntil), nowIso(now))
+    .first<PhoneNumberRow>();
   await walletCheck(env as any, a.row.user_id, now).catch(() => {});
-  return { ok: true, number: (await env.DB.prepare(`SELECT * FROM phone_number WHERE sid = ?`).bind(bought.sid).first<PhoneNumberRow>())! };
+  if (!saved || saved.released_at) return { ok: false, error: `Phone was closed meanwhile: ${number} went with it.` };
+  if (saved.company_id !== companyId) {
+    // Its addresses say the old company (they work: phone-hook.ts finds the account by its SID)
+    const set = await assignNumber(env, saved.company_id, { number, app: o.app || null, routes: o.routes || null }, now);
+    if (!set.ok) console.error("phone: a bought number's addresses not set after a move", set.error.slice(0, 200));
+  }
+  return { ok: true, number: saved };
 }
 
 /** The country of an E.164 number (Lookup, free), or null. */
@@ -1147,7 +1186,7 @@ async function renewNumber(env: PhoneEnv, n: PhoneNumberRow, now: number): Promi
 }
 
 async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): Promise<void> {
-  await update(env.DB, row.company_id, { checked_at: nowIso(now) }, now);
+  await updateAccount(env.DB, row, { checked_at: nowIso(now) }, now);
   // The company gone: closed at once
   const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?`).bind(row.company_id).first();
   if (!company) {
@@ -1166,7 +1205,7 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
     return;
   }
   // The owner who pays, kept here too (a deleted company's last charge)
-  if (row.paid_by !== el.company.user_id) await env.DB.prepare(`UPDATE phone_account SET user_id = ? WHERE company_id = ?`).bind(el.company.user_id, row.company_id).run();
+  if (row.paid_by !== el.company.user_id) await env.DB.prepare(`UPDATE phone_account SET user_id = ? WHERE company_id = ? AND account_sid = ?`).bind(el.company.user_id, row.company_id, row.account_sid).run();
   const available = await availableUsd(env.DB, row.user_id);
   const creds = await subCreds(env, row);
   const monthCap = await companyCap(env.DB, row.company_id);
