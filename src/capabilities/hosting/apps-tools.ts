@@ -152,7 +152,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       description:
         "Ask the founder (a card) to undo one production script run on an app's LIVE database. The run's undo (appScriptRuns) says how: " +
         "rows puts back only what the script changed, and what was saved since stays. A row changed again since may stay as it is, and then nothing the script added is removed; " +
-        "when a row it deleted can't come back (its id is taken), the undo is refused, nothing changes and the answer says which. After a script that deletes and reloads a table, one change since is enough for that; " +
+        "the undo is refused, nothing changes and the answer says why, when a row it deleted can't come back (its id is taken), when a row saved since refers to one it added, deleted or gave another id, or when a table it changed has other columns or triggers since (undo the script that did that first). After a script that deletes and reloads a table, one change since is enough for that; " +
         "full puts the whole database back to right before the run, and everything saved since is lost, visitors' data included. " +
         "Nothing changes until the founder approves. Use it only when a run went wrong and another script can't fix it.",
       inputSchema: z.object({

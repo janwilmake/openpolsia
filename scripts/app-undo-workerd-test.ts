@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
 import { OP_HEADER, RESTORE_OP, SCRIPT_OP, WRAPPER_MODULE, wrapperSource } from "../src/capabilities/hosting/app-runtime";
 import { FROZEN } from "../src/capabilities/hosting/runtimes/index";
-import { BACKUP_LIMITS, splitSql } from "../src/capabilities/hosting/app-scripts";
+import { BACKUP_LIMITS, splitSql, undoneText } from "../src/capabilities/hosting/app-scripts";
 
 let passed = 0;
 let failed = 0;
@@ -37,7 +37,8 @@ const arg = (v) => (v && v.$b ? new Uint8Array(v.$b).buffer : v);
 export class App extends DurableObject {
   async fetch(request) {
     const sql = this.ctx.storage.sql;
-    const { steps, read, quick, count, next } = await request.json();
+    const { steps, read, quick, count, next, kv } = await request.json();
+    if (kv) await this.ctx.storage.put("a", 1);
     const out = { results: [] };
     if (next) globalThis.__next = next; // for STEPS, in the same sandbox
     // Rows as Cloudflare bills them, of every statement since the last count
@@ -480,27 +481,20 @@ await test("a deleted row that can't come back: refused, with which and why", as
   let d = await start();
   let run = await d.run("DELETE FROM people WHERE id = 1; UPDATE people SET name = 'C' WHERE id = 3");
   await d.app(["INSERT INTO people (email) VALUES ('a@x.io')"]);
-  await refused(d, run, /CANT_UNDO: people: 1 row \(1\), their key or another unique value is taken(\n|$)/);
+  await refused(d, run, /CANT_UNDO: people: 1 row \(1\) can't come back, their key or another unique value is taken(\n|$)/);
   // Its parent gone
   d = await start();
   run = await d.run("DELETE FROM orders WHERE id = 1");
   await d.app(["DELETE FROM product WHERE id = 1"]);
-  await refused(d, run, /orders: 1 row \(1\), a row they refer to is gone/);
+  await refused(d, run, /orders: 1 row \(1\) can't come back, a row they refer to is gone/);
   // The new key referred to since, and a row changed under its new key
   d = await start();
   await d.app(["DELETE FROM orders WHERE id = 1"]);
   run = await d.run("UPDATE product SET id = 9 WHERE id = 1");
   await d.app(["INSERT INTO orders VALUES (3, 9, 1)"]);
-  await refused(d, run, /product: 1 row \(9\), newer rows refer to their new key/);
+  await refused(d, run, /orders: 1 row \(3\) refers to a row of product that goes or gets its old key back/);
   await d.app(["DELETE FROM orders WHERE id = 3", "UPDATE product SET name = 'mug' WHERE id = 9"]);
-  await refused(d, run, /product: 1 row \(9\), changed or deleted since under their new key/);
-  // Its table gone, or without its key
-  for (const drop of [["DROP TABLE people"], ["CREATE TABLE fresh (id, email, name, plan)", "INSERT INTO fresh SELECT * FROM people", "DROP TABLE people", "ALTER TABLE fresh RENAME TO people"]]) {
-    d = await start();
-    run = await d.run("DELETE FROM people WHERE id = 1");
-    await d.app(drop);
-    await refused(d, run, drop.length > 1 ? /people: 1 row \(1\), the table was made again without their key/ : /people: 1 row \(1\), the table is gone/);
-  }
+  await refused(d, run, /product: 1 row \(9\) can't come back, changed or deleted since under their new key/);
 });
 
 await test("a changed row that stays, or newer rows that refer to what the script made: those stay, with all the script added in the first case", async () => {
@@ -512,37 +506,258 @@ await test("a changed row that stays, or newer rows that refer to what the scrip
     "INSERT INTO orders VALUES (1, 1, 1), (2, 2, 1)"
   );
   const made = "INSERT INTO product VALUES (3, 'bot'), (4, 'bot'); CREATE TABLE tag (id INTEGER PRIMARY KEY); INSERT INTO tag VALUES (1); CREATE TABLE unused (a)";
-  const later = ["INSERT INTO orders VALUES (3, 4, 1)", "CREATE TABLE tagged (tag REFERENCES tag (id))", "INSERT INTO tagged VALUES (1)"];
+  const later = ["CREATE TABLE tagged (tag REFERENCES tag (id))", "INSERT INTO tagged VALUES (1)"];
   let run = await d.run("UPDATE people SET name = 'C' WHERE id = 3; " + made);
   await d.app(later);
+  await refused(d, run, /CANT_UNDO: tag: something newer uses it(\n|$)/);
+  await d.app(["DROP TABLE tagged"]);
   let undo = (await d.restore(run)).restored;
   let rows = await d.app(["SELECT id FROM product ORDER BY id", "SELECT name FROM people WHERE id = 3"]);
-  assert.deepEqual([rows[0].map((r: any) => r.id), rows[1][0].name], [[1, 2, 4], "Cas"]);
-  assert.deepEqual([undo.back, undo.left, undo.partial, undo.stayed, undo.removed.map((r: any) => r.name)], [2, 1, false, ["tag"], ["unused"]], JSON.stringify(undo));
+  assert.deepEqual([rows[0].map((r: any) => r.id), rows[1][0].name], [[1, 2], "Cas"]);
+  assert.deepEqual([undo.back, undo.left, undo.partial, undo.stayed, undo.removed.map((r: any) => r.name)], [3, 0, false, [], ["tag", "unused"]], JSON.stringify(undo));
   assert.equal((await d.read()).broken, 0);
   // A value taken, a parent gone: the changed rows stay, so nothing added goes
-  await d.app(["DROP TABLE tagged", "DROP TABLE tag", "DELETE FROM orders WHERE id = 3", "DELETE FROM product WHERE id > 2"]);
-  run = await d.run(made + "; UPDATE people SET email = 'bob@moved.io' WHERE id = 2; UPDATE people SET name = 'C' WHERE id = 3; UPDATE orders SET product = 3 WHERE id = 2");
+    run = await d.run(made + "; UPDATE people SET email = 'bob@moved.io' WHERE id = 2; UPDATE people SET name = 'C' WHERE id = 3; UPDATE orders SET product = 1 WHERE id = 2");
   assert.equal(run.ok, true, JSON.stringify(run));
   await d.app(["INSERT INTO people (email) VALUES ('b@x.io')", "DELETE FROM product WHERE id = 2"]);
   undo = (await d.restore(run)).restored;
   rows = await d.app(["SELECT email FROM people ORDER BY id", "SELECT id FROM product ORDER BY id", "SELECT id, product FROM orders ORDER BY id", "SELECT name FROM people WHERE id = 3"]);
-  assert.deepEqual(rows.map((l: any) => l.map((r: any) => Object.values(r).join(">"))), [["a@x.io", "bob@moved.io", "c@x.io", "b@x.io"], ["1", "3", "4"], ["1>1", "2>3"], ["Cas"]]);
+  assert.deepEqual(rows.map((l: any) => l.map((r: any) => Object.values(r).join(">"))), [["a@x.io", "bob@moved.io", "c@x.io", "b@x.io"], ["1", "3", "4"], ["1>1", "2>1"], ["Cas"]]);
   assert.deepEqual([undo.back, undo.left, undo.kept, undo.partial, undo.stayed, undo.removed], [1, 2, 2, true, ["tag", "unused"], []], JSON.stringify(undo));
 });
 
-await test("after the script: a deploy that adds or drops a column, or the table itself", async () => {
-  const d = await db(...PEOPLE);
-  let run = await d.run("UPDATE people SET name = 'X', plan = 'pro'; DELETE FROM people WHERE id = 3; INSERT INTO people (email) VALUES ('bot')");
-  await d.app(["ALTER TABLE people ADD COLUMN seen INTEGER NOT NULL DEFAULT 7", "UPDATE people SET seen = 8 WHERE id = 1", "ALTER TABLE people DROP COLUMN plan"]);
-  // (What was in the dropped column can't come back: rule 2, the bot stays)
-  assert.deepEqual((({ back, left, kept }) => [back, left, kept])((await d.restore(run)).restored), [3, 0, 1]);
-  const rows = await d.app(["SELECT id, name, seen FROM people ORDER BY id"]);
-  assert.deepEqual(rows[0].map((r: any) => Object.values(r).join(" ")), ["1 Ann 8", "2 Bob 7", "3 Cas 7", "4  7"]);
-  run = await d.run("UPDATE people SET name = 'X'");
-  await d.app(["DROP TABLE people"]);
-  const gone = (await d.restore(run)).restored;
-  assert.deepEqual([gone.back, gone.left, gone.tables[0].gone], [0, 4, true]);
+/** The same table, made again with these columns in place of `name` */
+const AGAIN = (name: string) => [`CREATE TABLE fresh (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, ${name} TEXT, plan TEXT DEFAULT 'free')`, "INSERT INTO fresh SELECT * FROM people", "DROP TABLE people", "ALTER TABLE fresh RENAME TO people"];
+const TRIGGER = "CREATE TRIGGER fu AFTER UPDATE ON people BEGIN UPDATE other SET n = n + 1; END";
+
+await test("shape: a table the script changed has other columns since, was made again, renamed or dropped, or has a new trigger: refused, with the difference", async () => {
+  const setup = [...PEOPLE, "CREATE TABLE other (n)", "INSERT INTO other VALUES (1)"];
+  for (const script of ["DELETE FROM people WHERE id = 1", "UPDATE people SET name = NULL", "ALTER TABLE people ADD COLUMN score", "INSERT INTO people (email) VALUES ('bot')"]) {
+    const more = script.includes("score") ? ["INSERT INTO people (email) VALUES ('late')"] : [];
+    for (const [later, why] of [
+      [["ALTER TABLE people RENAME COLUMN name TO full_name"], /people has other columns since: name is gone, full_name is new/],
+      [["ALTER TABLE people ADD COLUMN tel", "UPDATE people SET tel = name", "ALTER TABLE people DROP COLUMN name"], /people has other columns since: name is gone, tel is new/],
+      [["ALTER TABLE people ADD COLUMN seen INTEGER NOT NULL DEFAULT 7"], /people has other columns since: seen is new/],
+      [["ALTER TABLE people RENAME COLUMN name TO x", "ALTER TABLE people RENAME COLUMN plan TO name", "ALTER TABLE people RENAME COLUMN x TO plan"], /people has other columns since: plan is another kind of column, name is another kind of column/],
+      ...(more.length ? [] : [[["ALTER TABLE people DROP COLUMN plan", "ALTER TABLE people ADD COLUMN plan INTEGER"], /people has other columns since: plan is another kind of column/]]),
+      ...(more.length ? [] : [[AGAIN("full_name"), /people was made again since/], [AGAIN("name"), /people was made again since/]]),
+      [["DROP TABLE people"], /people is gone/],
+      [["ALTER TABLE people RENAME TO folk"], /people is called folk now/],
+      [["ALTER TABLE people RENAME TO folk", PEOPLE[0]], /people is called folk now/],
+      [[TRIGGER], /people has a trigger added or changed since: fu/]
+    ] as [string[], RegExp][]) {
+      const d = await db(...setup);
+      const run = await d.run(script);
+      assert.equal(run.backup.kind, "rows");
+      await d.app([...more, ...later]);
+      await refused(d, run, why);
+    }
+  }
+  // By a newer script: undone first, the older one goes back whole
+  let d = await db(...setup);
+  const was = await d.read();
+  let run = await d.run("UPDATE people SET name = NULL; DELETE FROM people WHERE id = 1");
+  const two = await d.run("ALTER TABLE people ADD COLUMN tel; UPDATE people SET tel = name; ALTER TABLE people DROP COLUMN name");
+  await refused(d, run, /people has other columns since: name is gone, tel is new/);
+  assert.equal((await d.restore(two)).ok, true);
+  assert.equal((await d.restore(run)).ok, true);
+  same(was, await d.read());
+  // A trigger that was there, changed; columns of the same kind that changed names; its UNIQUE index gone
+  d = await db(...setup, TRIGGER, "CREATE TABLE apart (n)", "CREATE TABLE u (a TEXT NOT NULL, b TEXT, c TEXT)", "CREATE UNIQUE INDEX ua ON u (a)", "INSERT INTO u VALUES ('1', 'b', 'c')");
+  run = await d.run("UPDATE people SET name = 'x'; UPDATE u SET b = 'x'");
+  await d.app(["DROP TRIGGER fu", TRIGGER.replace("+ 1", "+ 2")]);
+  await refused(d, run, /people has a trigger added or changed since: fu(\n|$)/);
+  await d.app(["DROP TRIGGER fu", TRIGGER, "ALTER TABLE u RENAME COLUMN b TO x", "ALTER TABLE u RENAME COLUMN c TO b", "ALTER TABLE u RENAME COLUMN x TO c"]);
+  await refused(d, run, /CANT_UNDO: u has other columns since: another order/);
+  await d.app(["ALTER TABLE u RENAME COLUMN b TO x", "ALTER TABLE u RENAME COLUMN c TO b", "ALTER TABLE u RENAME COLUMN x TO c", "DROP INDEX ua"]);
+  await refused(d, run, /CANT_UNDO: u lost its unique key a/);
+  // All as it was again, and tables the script left alone in any shape: fine
+  await d.app(["CREATE UNIQUE INDEX ua ON u (a)", "ALTER TABLE people ADD COLUMN z", "ALTER TABLE people DROP COLUMN z", "ALTER TABLE apart ADD COLUMN m", "CREATE TRIGGER ot AFTER UPDATE ON apart BEGIN DELETE FROM u; END"]);
+  const undo = await d.restore(run);
+  assert.deepEqual([undo.restored?.back, undo.restored?.left], [5, 0], JSON.stringify(undo));
+  // A table it made: changed, renamed or made again since; dropped since is fine
+  for (const [later, why] of [[["ALTER TABLE m ADD COLUMN x"], /m has other columns since: x is new/], [["ALTER TABLE m RENAME TO mine"], /m is called mine now/], [["DROP TABLE m", "CREATE TABLE m (a)"], /m was made again since/], [["DROP TABLE m"], null]] as [string[], RegExp | null][]) {
+    d = await db(...setup);
+    run = await d.run("CREATE TABLE m (a); INSERT INTO m VALUES (1); UPDATE people SET name = 'x'");
+    await d.app(later);
+    if (why) await refused(d, run, why);
+    else assert.deepEqual((({ back, left, removed }) => [back, left, removed])((await d.restore(run)).restored), [3, 0, []]);
+  }
+  // Something newer uses a column it added
+  d = await db(...setup);
+  run = await d.run("ALTER TABLE people ADD COLUMN score; UPDATE people SET score = 1");
+  await d.app(["CREATE VIEW best AS SELECT score FROM people"]);
+  await refused(d, run, /people: something newer uses its column score/);
+});
+
+await test("identity: a row saved since that refers, by a declared foreign key, to a key the script gave to another row: refused, with which", async () => {
+  const CASCADE = "REFERENCES cust (id) ON UPDATE CASCADE ON DELETE CASCADE";
+  const owners = async (d: Db) => (await d.app(["SELECT ord.id || ' ' || what || ' of ' || coalesce(name, '?') AS o FROM ord LEFT JOIN cust ON cust.id = ord.cust ORDER BY ord.id"]))[0].map((r: any) => r.o);
+  const RELOAD = { js: `export default async (db) => { const all = db.exec("SELECT name FROM cust ORDER BY name DESC").toArray(); db.exec("DELETE FROM cust"); let i = 1; for (const x of all) db.exec("INSERT INTO cust VALUES (?, ?)", i++, x.name); }` };
+  for (const [key, ref, script, later, which] of [
+    // Ann deleted and the gap closed; Bob, now 1, orders; or his old order is paid
+    ["INTEGER PRIMARY KEY", CASCADE, "DELETE FROM cust WHERE id = 1; UPDATE cust SET id = 1 WHERE id = 2; UPDATE cust SET id = 2 WHERE id = 3", "INSERT INTO ord VALUES (2, 1, 'cup')", "2"],
+    ["INTEGER PRIMARY KEY", CASCADE, "DELETE FROM cust WHERE id = 1; UPDATE cust SET id = 1 WHERE id = 2; UPDATE cust SET id = 2 WHERE id = 3", "UPDATE ord SET what = 'hat, paid' WHERE id = 1", "1"],
+    // Loaded again with new numbers
+    ["INTEGER PRIMARY KEY", CASCADE, RELOAD, "INSERT INTO ord VALUES (2, 1, 'for Cas'), (3, 3, 'for Ann')", "2, 3"],
+    // The last one deleted, and the script's own new one gets its number
+    ["INTEGER PRIMARY KEY", CASCADE, "DELETE FROM cust WHERE id = 3; INSERT INTO cust VALUES (3, 'Dora')", "INSERT INTO ord VALUES (2, 3, 'by Dora')", "2"],
+    // A new one it added; one it gave a number nobody had
+    ["INTEGER PRIMARY KEY", CASCADE, "INSERT INTO cust VALUES (9, 'Dora')", "INSERT INTO ord VALUES (2, 9, 'by Dora')", "2"],
+    ["INTEGER PRIMARY KEY", CASCADE, "UPDATE cust SET id = id + 100", "INSERT INTO ord VALUES (2, 101, 'by Ann')", "2"],
+    // Two text keys swapped
+    ["TEXT PRIMARY KEY", CASCADE, "UPDATE cust SET id = 't' WHERE id = '1'; UPDATE cust SET id = '1' WHERE id = '2'; UPDATE cust SET id = '2' WHERE id = 't'", "INSERT INTO ord VALUES (2, '1', 'for Bob')", "2"],
+    // REPLACE: the rows it left alone count as they were
+    ["INTEGER PRIMARY KEY", "REFERENCES cust (id)", "INSERT OR REPLACE INTO cust VALUES (2, 'Bea')", "INSERT INTO ord VALUES (2, 2, 'by Bea')", "2"],
+    ["INTEGER PRIMARY KEY", "REFERENCES cust (id)", "INSERT OR REPLACE INTO cust VALUES (2, 'Bea')", "UPDATE ord SET what = 'hat, paid' WHERE id = 1", "1"]
+  ] as [string, string, string | { js: string }, string, string][]) {
+    for (const auto of key.startsWith("TEXT") ? [""] : ["", " AUTOINCREMENT"]) {
+      for (const type of ["", " INTEGER", " TEXT"]) {
+        const setup = [`CREATE TABLE cust (id ${key}${auto}, name)`, `CREATE TABLE ord (id INTEGER PRIMARY KEY${auto}, cust${type} ${ref}, what)`, "INSERT INTO cust VALUES (1, 'Ann'), (2, 'Bob'), (3, 'Cas')", "INSERT INTO ord VALUES (1, 2, 'hat')"];
+        const d = await db(...setup);
+        await roundTrip(d, script);
+        const run = await d.run(script);
+        await d.app([later]);
+        await refused(d, run, new RegExp(`ord: \\d rows? \\(${which}\\) refers? to a row of cust that goes or gets its old key back(\\n|$)`));
+      }
+    }
+  }
+  // A child's value of another type, by a visitor: 2.0 and '2' are 2
+  for (const v of ["2.0", "'2'"]) {
+    const d = await db("CREATE TABLE cust (id INTEGER PRIMARY KEY, name)", "CREATE TABLE ord (id INTEGER PRIMARY KEY, cust REFERENCES cust (id), what)", "INSERT INTO cust VALUES (1, 'Ann'), (2, 'Bob')");
+    const run = await d.run("UPDATE cust SET id = 3 WHERE id = 1; UPDATE cust SET id = 1 WHERE id = 2; UPDATE cust SET id = 2 WHERE id = 3");
+    await d.app([`INSERT INTO ord VALUES (1, ${v}, 'cup')`]);
+    await refused(d, run, /ord: 1 row \(1\) refers to a row of cust/);
+  }
+  // Not by the primary key; by two columns, in a table made since
+  let d = await db("CREATE TABLE cust (id INTEGER PRIMARY KEY, email TEXT UNIQUE, name)", "CREATE TABLE ord (id INTEGER PRIMARY KEY, email REFERENCES cust (email), what)", "INSERT INTO cust VALUES (1, 'a@x.io', 'Ann'), (2, 'b@x.io', 'Bob')");
+  let run = await d.run("UPDATE cust SET email = 't' WHERE id = 1; UPDATE cust SET email = 'a@x.io' WHERE id = 2; UPDATE cust SET email = 'b@x.io' WHERE id = 1");
+  await d.app(["INSERT INTO ord VALUES (1, 'a@x.io', 'by Bob')"]);
+  await refused(d, run, /ord: 1 row \(1\) refers to a row of cust/);
+  d = await db("CREATE TABLE seat (hall, nr, who, PRIMARY KEY (hall, nr)) WITHOUT ROWID", "INSERT INTO seat VALUES ('a', 1, 'Ann'), ('a', 2, 'Bob')");
+  run = await d.run("UPDATE seat SET nr = 0 WHERE nr = 1; UPDATE seat SET nr = 1 WHERE nr = 2");
+  await d.app(["CREATE TABLE ticket (code TEXT PRIMARY KEY, h, n, FOREIGN KEY (h, n) REFERENCES seat)", "INSERT INTO ticket VALUES ('for Bob', 'a', 1)"]);
+  await refused(d, run, /ticket: 1 row \("for Bob"\) refers to a row of seat/);
+  // Rows the script added that stay (rule 2) count too: theirs was the new Bob
+  d = await db("CREATE TABLE cust (id INTEGER PRIMARY KEY, name)", `CREATE TABLE ord (id INTEGER PRIMARY KEY, cust ${CASCADE}, what)`, "CREATE TABLE note (id TEXT PRIMARY KEY, text)", "INSERT INTO cust VALUES (1, 'Ann'), (2, 'Bob')", "INSERT INTO note VALUES ('n', 'old')");
+  run = await d.run("DELETE FROM cust WHERE id = 1; UPDATE cust SET id = 1 WHERE id = 2; INSERT INTO ord VALUES (1, 1, 'gift for Bob'); UPDATE note SET text = 'new'");
+  await d.app(["UPDATE note SET text = 'newer'"]);
+  await refused(d, run, /ord: 1 row \(1\) refers to a row of cust/);
+  // Ordinary changes: a parent whose other columns the script changed
+  d = await db("CREATE TABLE cust (id INTEGER PRIMARY KEY, name)", `CREATE TABLE ord (id INTEGER PRIMARY KEY, cust ${CASCADE}, what)`, "INSERT INTO cust VALUES (1, 'Ann'), (2, 'Bob'), (3, 'Cas')", "INSERT INTO ord VALUES (1, 2, 'hat')");
+  run = await d.run("UPDATE cust SET name = upper(name); DELETE FROM cust WHERE id = 1; INSERT INTO cust VALUES (9, 'bot')");
+  await d.app(["INSERT INTO ord VALUES (2, 3, 'cup')", "UPDATE ord SET what = 'hat, paid' WHERE id = 1"]);
+  const undo = (await d.restore(run)).restored;
+  assert.deepEqual([await owners(d), undo.back, undo.left], [["1 hat, paid of Bob", "2 cup of Cas"], 4, 0]);
+  // (What an object keeps besides its tables is in one SQL can't look at)
+  d = await db(...PEOPLE);
+  await d.call({}, { kv: true });
+  await roundTrip(d, "DELETE FROM people WHERE id = 1");
+});
+
+await test("more ordinary and odd cases: what is refused, what goes back", async () => {
+  const rows = async (d: Db, q: string) => (await d.app([q]))[0].map((r: any) => Object.values(r).join(" "));
+  for (const [setup, script, later, read, end] of [
+    // A doubled row removed, with a unique index for later
+    [["CREATE TABLE s (email TEXT NOT NULL, since)", "INSERT INTO s VALUES ('a', 1), ('a', 2), ('b', 3)"], "DELETE FROM s WHERE rowid NOT IN (SELECT MIN(rowid) FROM s GROUP BY email); CREATE UNIQUE INDEX su ON s (email)", ["INSERT INTO s VALUES ('c', 4)"], "SELECT rowid, * FROM s", ["1 a 1", "2 a 2", "3 b 3", "4 c 4"]],
+    // Ids past 2^53
+    [["CREATE TABLE a (id INTEGER PRIMARY KEY, v)", "CREATE TABLE b (id INTEGER PRIMARY KEY, a REFERENCES a (id) ON DELETE CASCADE)", "INSERT INTO a VALUES (9007199254740993, 'x'), (9007199254740992, 'y')", "INSERT INTO b VALUES (1, 9007199254740993)"], "DELETE FROM a WHERE id = 9007199254740993; UPDATE a SET v = 'q'", ["UPDATE a SET v = 'mine'"], "SELECT CAST(a.id AS TEXT), v, b.id FROM a LEFT JOIN b ON b.a = a.id ORDER BY a.id", ["9007199254740992 mine ", "9007199254740993 x 1"]],
+    // NULLs in a unique key
+    [["CREATE TABLE u (a, b, v, UNIQUE (a, b))", "INSERT INTO u VALUES (NULL, 1, 'p'), (NULL, 1, 'q'), (1, 1, 'r')"], "UPDATE u SET v = v || '!'; DELETE FROM u WHERE v = 'q!'", ["INSERT INTO u VALUES (NULL, 1, 'new')", "UPDATE u SET v = 'mine' WHERE a = 1"], "SELECT rowid, * FROM u", ["1  1 p", "2  1 q", "3 1 1 mine", "4  1 new"]],
+    // A unique index on an expression, of some rows
+    [["CREATE TABLE e (id INTEGER PRIMARY KEY, email, off DEFAULT 0)", "CREATE UNIQUE INDEX ee ON e (lower(email)) WHERE off = 0", "INSERT INTO e (email) VALUES ('Ann'), ('Bob')"], "UPDATE e SET off = 1 WHERE id = 1; DELETE FROM e WHERE id = 2; INSERT INTO e (email) VALUES ('script')", ["INSERT INTO e (id, email) VALUES (9, 'ANN')"], "", /e: 1 row \(2\) can't come back, their key or another/],
+    // REPLACE is a deletion and an addition
+    [["CREATE TABLE s (k TEXT PRIMARY KEY, v)", "INSERT INTO s VALUES ('a', 1), ('b', 2)"], "INSERT OR REPLACE INTO s VALUES ('a', 10), ('c', 30); UPDATE s SET v = 20 WHERE k = 'b'", ["UPDATE s SET v = 11 WHERE k = 'a'"], "", /s: 1 row \(a\) can't come back, their key or another/],
+    // A trigger since that keeps a count, or a search index
+    [["CREATE TABLE org (id INTEGER PRIMARY KEY, n DEFAULT 0)", "CREATE TABLE m (id INTEGER PRIMARY KEY, org)", "INSERT INTO org VALUES (1, 0)"], "INSERT INTO m VALUES (2, 1), (3, 1)", ["UPDATE org SET n = 2", "CREATE TRIGGER md AFTER DELETE ON M BEGIN UPDATE org SET n = n - 1 WHERE id = old.org; END"], "", /CANT_UNDO: m has a trigger added or changed since: md/],
+    [PEOPLE, "UPDATE people SET name = 'zzz'", ["CREATE VIRTUAL TABLE f USING fts5 (name)", "INSERT INTO f (rowid, name) SELECT id, name FROM people", "CREATE TRIGGER fu AFTER UPDATE ON people BEGIN UPDATE f SET name = new.name WHERE rowid = new.id; END"], "", /CANT_UNDO: people has a trigger added or changed since: fu/],
+    // Each step of the undo frees the next one's value, 130 long
+    [["CREATE TABLE n (id INTEGER PRIMARY KEY AUTOINCREMENT, s UNIQUE)", "WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 130) INSERT INTO n SELECT i, i FROM c"], "UPDATE n SET s = -s; UPDATE n SET s = 1 - s", ["UPDATE n SET s = 1000 WHERE id = 130", "INSERT INTO n (s) VALUES (1)"], "", /over more than 100 steps/],
+    // A key of 1.2 MB
+    [["CREATE TABLE w (k BLOB PRIMARY KEY, v) WITHOUT ROWID", "INSERT INTO w VALUES (zeroblob(1200000), 1)"], "UPDATE w SET v = 2", [], "SELECT length(k), v FROM w", ["1200000 1"]]
+  ] as [string[], string, string[], string, string[] | RegExp][]) {
+    const d = await db(...setup);
+    const run = await d.run(script);
+    assert.equal(run.backup?.kind, "rows", script);
+    if (later.length) await d.app(later);
+    const was = await d.read();
+    const undo = await d.restore(run);
+    if (end instanceof RegExp) {
+      assert.match(String(undo.error), end);
+      same(was, await d.read(), script);
+    } else assert.deepEqual([undo.error, await rows(d, read)], [undefined, end], script);
+  }
+});
+
+await test("an undo refused twice, then with room made for the row; one stopped halfway; and visitors writing meanwhile", async () => {
+  const setup = [
+    "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, email UNIQUE, v)", "CREATE TABLE kid (id INTEGER PRIMARY KEY AUTOINCREMENT, t REFERENCES t (id) ON DELETE CASCADE, v)",
+    "WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 9000) INSERT INTO t SELECT i, 'e' || i, 'v' FROM c", "INSERT INTO kid SELECT id, id, 'k' FROM t WHERE id <= 3000"
+  ];
+  let d = await db(...setup);
+  let run = await d.run("UPDATE t SET v = 'x' WHERE id < 4000; DELETE FROM t WHERE id IN (5, 6000)");
+  await d.app(["INSERT INTO t (email) VALUES ('e6000')"]);
+  // (Ours too: the restore points and their tables)
+  const ours = async () => JSON.stringify(await d.app(["SELECT type, name, sql FROM sqlite_master ORDER BY name", "SELECT * FROM _openpolsia_backups"]));
+  const was = await ours();
+  for (let i = 0; i < 2; i++) await refused(d, run, /t: 1 row \(6000\) can't come back/);
+  assert.equal(await ours(), was);
+  await d.app(["DELETE FROM t WHERE email = 'e6000'"]);
+  assert.deepEqual((({ back, left }) => [back, left])((await d.restore(run)).restored), [4001, 0]);
+  for (const ms of [1, 15, 40, 90]) {
+    d = await db(...setup);
+    const before = JSON.stringify((await d.read(true)).tables);
+    run = await d.run("UPDATE t SET v = 'x' || id; DELETE FROM kid WHERE id < 2000");
+    const after = JSON.stringify((await d.read(true)).tables);
+    await d.call({ [OP_HEADER]: RESTORE_OP }, { backup: run.backup.id }, undefined, ms);
+    const now = await d.read(true);
+    assert.ok([before, after].includes(JSON.stringify(now.tables)), `stopped after ${ms} ms: all or nothing`);
+    assert.deepEqual([now.settings, now.broken], [[1, 0], 0]);
+    assert.equal((await d.restore(run)).ok, true);
+    assert.equal(JSON.stringify((await d.read(true)).tables), before);
+  }
+  d = await db(...setup);
+  run = await d.run("UPDATE t SET v = 'x' || id; DELETE FROM kid WHERE id < 2000");
+  const undo = d.restore(run);
+  const all = await Promise.all(Array.from({ length: 30 }, (_, j) => d.app([`INSERT INTO t (email, v) VALUES ('n${j}', 'n')`, `DELETE FROM t WHERE id = ${7000 + j}`, "INSERT INTO kid (t) VALUES (9999999)"], true)));
+  assert.equal((await undo).ok, true);
+  assert.ok(all.every((x: any) => /FOREIGN KEY/.test(x[2].error)), "foreign keys hold for visitors");
+  assert.deepEqual(Object.values((await d.app(["SELECT SUM(v = 'n') AS n, SUM(id BETWEEN 7000 AND 7029) AS g FROM t"]))[0][0]), [30, 0]);
+});
+
+await test("a table or view the script made, and something newer uses it: refused, whatever the order; without that, gone", async () => {
+  for (const [later, why] of [
+    ["CREATE TABLE c (id INTEGER PRIMARY KEY, b REFERENCES b (id))", /b: something newer uses it/],
+    ["CREATE VIEW w AS SELECT id FROM a", /a: something newer uses it/],
+    ["CREATE VIEW w AS SELECT * FROM v", /v: something newer uses it/]
+  ] as [string, RegExp][]) {
+    // (Their names in what was there already say nothing)
+    const d = await db(...PEOPLE, "CREATE VIEW old AS SELECT email AS a, name AS b, plan AS v FROM people", "CREATE TRIGGER t AFTER DELETE ON people WHEN old.name = 'a' BEGIN SELECT 1 AS b; END");
+    const before = await d.read();
+    const run = await d.run("CREATE TABLE a (id INTEGER PRIMARY KEY); CREATE TABLE b (id INTEGER PRIMARY KEY, a REFERENCES a (id)); CREATE VIEW v AS SELECT id FROM b; UPDATE people SET name = 'x'");
+    await d.app([later]);
+    await refused(d, run, why);
+    await d.app([later.startsWith("CREATE VIEW") ? "DROP VIEW w" : "DROP TABLE c"]);
+    assert.equal((await d.restore(run)).ok, true);
+    same(before, await d.read());
+  }
+});
+
+await test("what is refused or stays is named: keys with spaces, of two columns, long ones, rows without a key", async () => {
+  for (const [table, row, names] of [
+    ["k TEXT PRIMARY KEY, v", "'Ann Smith', 1", '"Ann Smith"'], ["a, b, v, PRIMARY KEY (a, b)", "'a', 1, 1", "a / 1"], ["a, b, v, PRIMARY KEY (a, b)) WITHOUT ROWID --", "'a b', 1, 1", '"a b" / 1'],
+    ["k TEXT PRIMARY KEY, v", "'" + "x".repeat(90) + "', 1", `"${"x".repeat(40)}..."`], ["k TEXT PRIMARY KEY, v", "'<b>\"hi\"`', 1", '"?b??hi??"'], ["k UNIQUE, v", "'u', 1", "u"]
+  ]) {
+    const d = await db(`CREATE TABLE s (${table}${table.includes("WITHOUT") ? "\n" : ")"}`, `INSERT INTO s VALUES (${row})`);
+    const run = await d.run("DELETE FROM s");
+    await d.app([`INSERT INTO s VALUES (${row})`]);
+    const undo = await d.restore(run);
+    assert.ok(undo.error.includes(`s: 1 row (${names}) can't come back, their key or another unique value is taken`), undo.error);
+  }
+  const d = await db("CREATE TABLE s (v, w)", "INSERT INTO s VALUES (1, 1), (2, 2)");
+  const run = await d.run("UPDATE s SET v = 0");
+  await d.app(["UPDATE s SET w = 5 WHERE rowid = 2"]);
+  assert.match(undoneText("s.sql", "2026-12-12T10:00", (await d.restore(run)).restored), /1 row put back\. 1 row stays as now, or went back only partly, because of what was saved since \(s: 1 \(row 2\)\)/);
 });
 
 await test("two runs: each undone on its own, in either order, also one recorded by row and one a full copy; the newest two are kept", async () => {
@@ -579,7 +794,7 @@ const WERE = ["o2 new a2", "o3 paid a3", "o4 packed a4", "o5 lost a5"];
 const SHIPPED = "UPDATE orders SET status = 'shipped'";
 
 for (const key of [" PRIMARY KEY", " NOT NULL UNIQUE"]) {
-  await test(`a table made again since, with its own key (${key.trim()}): after a full copy put back, or by a deploy, each row gets its own value back`, async () => {
+  await test(`a table made again since, with its own key (${key.trim()}): by a full copy put back: each row gets its own value back; by a deploy or r34: refused`, async () => {
     // (a) A newer run with a full copy, undone first
     let d = await db(...ORDERS(key));
     let one = await d.run(SHIPPED);
@@ -589,23 +804,17 @@ for (const key of [" PRIMARY KEY", " NOT NULL UNIQUE"]) {
     let undo = (await d.restore(one)).restored;
     assert.deepEqual(await orders(d), WERE);
     assert.deepEqual([undo.back, undo.left], [4, 0]);
-    // The same with r34's full copy, which gives new rowids
-    d = await db(...ORDERS(key));
-    one = await d.run(SHIPPED);
-    d.runtime = "r34";
-    two = await d.run("ALTER TABLE orders DROP COLUMN note");
-    assert.equal((await d.restore(two)).ok, true);
-    d.runtime = "now";
-    undo = (await d.restore(one)).restored;
-    assert.deepEqual(await orders(d), WERE);
-    assert.deepEqual([undo.back, undo.left], [4, 0]);
-    // (b) A deploy that makes the table again, and changes by visitors
-    d = await db(...ORDERS(key));
-    one = await d.run(SHIPPED + "; DELETE FROM orders WHERE id = 'o4'; INSERT INTO orders VALUES ('bot1', 'x', 'b', 'n'), ('bot2', 'x', 'b', 'n')");
-    await d.app([...REBUILD(key), "INSERT INTO orders (id, status, email) VALUES ('o6', 'shipped', 'a6')", "UPDATE orders SET email = 'a3b' WHERE id = 'o3'", "UPDATE orders SET status = 'back' WHERE id = 'o5'", "UPDATE orders SET id = 'bot3' WHERE id = 'bot2'"]);
-    undo = (await d.restore(one)).restored;
-    assert.deepEqual(await orders(d), ["bot1 x b", "bot3 x b", "o2 new a2", "o3 paid a3b", "o4 packed a4", "o5 back a5", "o6 shipped a6"]);
-    assert.deepEqual([undo.back, undo.left, undo.kept, undo.tables[0].ids], [3, 1, 1, ["o5"]], JSON.stringify(undo));
+    // After r34's full copy (which doesn't know the mark), or a deploy that
+    // makes the table again: refused
+    for (const how of ["r34", "deploy"]) {
+      d = await db(...ORDERS(key));
+      one = await d.run(SHIPPED);
+      d.runtime = how === "r34" ? "r34" : "now";
+      if (how === "r34") assert.equal((await d.restore(await d.run("ALTER TABLE orders DROP COLUMN note"))).ok, true);
+      else await d.app(REBUILD(key));
+      d.runtime = "now";
+      await refused(d, one, /CANT_UNDO: orders was made again since(\n|$)/);
+    }
   });
 }
 
@@ -614,7 +823,7 @@ await test("a key changed or gone since: a row that isn't found is left and coun
   let d = await db(...ORDERS(" PRIMARY KEY"));
   let run = await d.run("UPDATE orders SET id = 'x' || id, status = 'shipped'");
   await d.app(["UPDATE orders SET id = 'mine' WHERE id = 'xo3'", "INSERT INTO orders VALUES ('o3', 'fresh', 'z', 'n')"]);
-  await refused(d, run, /orders: 1 row \(xo3\), changed or deleted since under their new key/);
+  await refused(d, run, /orders: 1 row \(xo3\) can't come back, changed or deleted since under their new key/);
   let undo: any;
   // Two keys swapped by visitors: the key says which row it is
   d = await db(...ORDERS(" PRIMARY KEY"));
@@ -622,30 +831,13 @@ await test("a key changed or gone since: a row that isn't found is left and coun
   await d.app(["UPDATE orders SET id = 't' WHERE id = 'o2'", "UPDATE orders SET id = 'o2' WHERE id = 'o3'", "UPDATE orders SET id = 'o3' WHERE id = 't'"]);
   await d.restore(run);
   assert.deepEqual(await orders(d), ["o2 new a3", "o3 paid a2", "o4 packed a4", "o5 lost a5"]);
-  // Made again without the key
-  d = await db(...ORDERS(" PRIMARY KEY"));
+  // A NULL in the key: found by its rowid
+  d = await db(...ORDERS(" PRIMARY KEY"), "INSERT INTO orders VALUES (NULL, 'null1', 'e1', 'n'), (NULL, 'null2', 'e2', 'n')");
   run = await d.run(SHIPPED);
-  await d.app(REBUILD(""));
-  const before = await d.read();
   undo = (await d.restore(run)).restored;
-  assert.deepEqual([undo.back, undo.left], [0, 4]);
-  same(before, await d.read());
-  // Made again with a number as its key, the old one still UNIQUE
-  d = await db(...ORDERS(" PRIMARY KEY"));
-  run = await d.run(SHIPPED + "; DELETE FROM orders WHERE id = 'o3'");
-  await d.app(["CREATE TABLE fresh (nr INTEGER PRIMARY KEY, id TEXT UNIQUE, status TEXT, email TEXT, note TEXT)", "INSERT INTO fresh (id, status, email, note) SELECT id, status, email, note FROM orders ORDER BY id DESC", "DROP TABLE orders", "ALTER TABLE fresh RENAME TO orders"]);
-  undo = (await d.restore(run)).restored;
-  assert.deepEqual([await orders(d), undo.back, undo.left], [WERE, 4, 0]);
-  // A NULL in the key: found by its rowid in the same table, left in another
-  for (const rebuild of [false, true]) {
-    d = await db(...ORDERS(" PRIMARY KEY"), "INSERT INTO orders VALUES (NULL, 'null1', 'e1', 'n'), (NULL, 'null2', 'e2', 'n')");
-    run = await d.run(SHIPPED);
-    if (rebuild) await d.app(REBUILD(" PRIMARY KEY"));
-    undo = (await d.restore(run)).restored;
-    const nulls = (await d.app(["SELECT status FROM orders WHERE id IS NULL ORDER BY email"]))[0].map((r: any) => r.status);
-    assert.deepEqual([nulls, undo.back, undo.left], rebuild ? [["shipped", "shipped"], 4, 2] : [["null1", "null2"], 6, 0]);
-    assert.deepEqual((await orders(d)).filter(Boolean), WERE);
-  }
+  const nulls = (await d.app(["SELECT status FROM orders WHERE id IS NULL ORDER BY email"]))[0].map((r: any) => r.status);
+  assert.deepEqual([nulls, undo.back, undo.left], [["null1", "null2"], 6, 0]);
+  assert.deepEqual((await orders(d)).filter(Boolean), WERE);
 });
 
 await test("a table without a key: undone after a newer full copy; made again by a deploy or an older runtime, the undo is refused with nothing changed", async () => {
@@ -666,7 +858,7 @@ await test("a table without a key: undone after a newer full copy; made again by
   two = await d.run(REBUILD("").join("; "));
   assert.equal(two.backup.kind, "full");
   let before = await d.read();
-  assert.match((await d.restore(one)).error, /^(Error: )?NO_RESTORE_POINT: the table orders was made again after the script, and its rows have no key of their own to find them by/);
+  assert.match((await d.restore(one)).error, /CANT_UNDO: orders was made again since/);
   same(before, await d.read());
   await d.restore(two);
   assert.equal((await d.restore(one)).restored.back, 4);
@@ -683,7 +875,7 @@ await test("a table without a key: undone after a newer full copy; made again by
       d.runtime = "now";
     }
     before = await d.read();
-    assert.match((await d.restore(one)).error, /the table orders was made again/);
+    assert.match((await d.restore(one)).error, /CANT_UNDO: orders was made again since/);
     same(before, await d.read(), how);
   }
   // Made again in place: rows that aren't wholly as the script left them stay
@@ -697,12 +889,6 @@ await test("a table without a key: undone after a newer full copy; made again by
   assert.ok(mark);
   for (let i = 0; i < 2; i++) await d.run("CREATE TABLE IF NOT EXISTS z (a INTEGER PRIMARY KEY); INSERT INTO z DEFAULT VALUES");
   assert.ok(!(await marks()).includes(mark));
-  // Only deleted rows: they come back whatever became of the table
-  d = await db(...ORDERS(""));
-  one = await d.run("DELETE FROM orders WHERE id IN ('o2', 'o4')");
-  await d.app(REBUILD(""));
-  undo = (await d.restore(one)).restored;
-  assert.deepEqual([await orders(d), undo.back, undo.left], [WERE, 2, 0]);
 });
 
 await test("an id given again since: the new row stays as it is", async () => {
@@ -715,19 +901,7 @@ await test("an id given again since: the new row stays as it is", async () => {
   // Deleted by the script, its id used again
   run = await d.run("DELETE FROM post WHERE id = 3");
   await d.app(["INSERT INTO post (title) VALUES ('newer')"]);
-  await refused(d, run, /post: 1 row \(3\), their key or another unique value is taken/);
-});
-
-await test("a numbered table made again: rows numbered anew aren't taken for the old ones; with the same numbers they go back", async () => {
-  for (const anew of [true, false]) {
-    const d = await db("CREATE TABLE post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, state TEXT)", "INSERT INTO post VALUES (2, 'two', 'a'), (3, 'three', 'b'), (4, 'four', 'c')");
-    const run = await d.run("UPDATE post SET state = 'live'");
-    const cols = anew ? "title, state" : "id, title, state";
-    await d.app(["CREATE TABLE fresh (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, state TEXT, seen)", `INSERT INTO fresh (${cols}) SELECT ${cols} FROM post ORDER BY id`, "DROP TABLE post", "ALTER TABLE fresh RENAME TO post", "UPDATE post SET title = title || '!' WHERE title = 'four'"]);
-    const undo = (await d.restore(run)).restored;
-    const now = (await d.app(["SELECT id || title || state AS p FROM post ORDER BY id"]))[0].map((r: any) => r.p);
-    assert.deepEqual([now, undo.back, undo.left], anew ? [["1twolive", "2threelive", "3four!live"], 0, 3] : [["2twoa", "3threeb", "4four!live"], 2, 1]);
-  }
+  await refused(d, run, /post: 1 row \(3\) can't come back, their key or another unique value is taken/);
 });
 
 await test("text that names our tables is only text; a table of ours named in any way is refused", async () => {
@@ -906,10 +1080,33 @@ await test(`random scripts on random schemas: every table as before after the un
 });
 
 type Rows = Record<string, string[]>;
-/** What the rules at the top of app-undo.ts give for a table, worked out
- *  apart: whether a row can't come back (rule 1), whether a changed one stays
- *  (rule 2), and its rows when the added ones go, and when they stay */
-function ruled(t: Table, cols: string[], rebuilt: boolean, B: Rows, A: Rows, N: Rows) {
+/** Rows by the tag each has for life */
+function byTag(rows: string[][], tag: (x: string[]) => string) {
+  const out = new Map<string, string[][]>();
+  for (const x of rows) out.set(tag(x), [...(out.get(tag(x)) || []), x]);
+  return out;
+}
+type Tagged = ReturnType<typeof byTag>;
+/** When the founder's text doesn't say that something stayed, each row the
+ *  script changed or deleted is byte for byte what it was (a column it left
+ *  alone: or what a visitor made of it) */
+const SAID = /stays? as now|stays too/;
+function whole(undo: any, B: Tagged, A: Tagged, N: Tagged, R: Tagged, tell: (why: string) => string) {
+  if (SAID.test(undoneText("s", "2026-12-12T10:00", undo.restored))) return false;
+  for (const [tag, was] of B) {
+    // (Without the columns the script added)
+    const [a, n, r] = [A, N, R].map((x) => (x.get(tag) || []).map((l) => l.slice(0, was[0].length)));
+    // (Two with a tag: a copy, as of a row a visitor gave another key)
+    if (was.length > 1 || a.length > 1 || n.length > 1 || String(a) === String(was)) continue;
+    const ok = r.some((x) => String(x) === String(was[0]) || (a.length && n.length && was[0].every((v, i) => x[i] === v || (a[0][i] === v && x[i] === n[0][i]))));
+    assert.ok(ok, tell(`${tag}: ${was} is ${r} after the undo, and the text doesn't say so`));
+  }
+  return true;
+}
+/** What rules 1 and 2 at the top of app-undo.ts give for a table, worked out
+ *  apart: whether a row can't come back, whether a changed one stays, and
+ *  its rows when the added ones go, and when they stay */
+function ruled(t: Table, cols: string[], B: Rows, A: Rows, N: Rows) {
   const eq = (x: string[], y: string[]) => x.join("|") === y.join("|");
   const key = (x: string[]) => {
     const k = t.uk?.map((c) => x[cols.indexOf(c)]);
@@ -917,7 +1114,7 @@ function ruled(t: Table, cols: string[], rebuilt: boolean, B: Rows, A: Rows, N: 
   };
   const tag = cols.indexOf("tag");
   const now = Object.entries(N).map(([id, row]) => ({ id, was: row, row: row as string[] | null, added: false }));
-  const find = (id: string, a: string[]) => (key(a) !== null ? now.find((n) => key(n.was) === key(a)) : rebuilt ? undefined : now.find((n) => n.id === id && eq(n.was, a)));
+  const find = (id: string, a: string[]) => (key(a) !== null ? now.find((n) => key(n.was) === key(a)) : now.find((n) => n.id === id && eq(n.was, a)));
   const back: string[][] = [];
   let refused = false, partial = false;
   const gone = new Set(Object.keys(B));
@@ -929,7 +1126,7 @@ function ruled(t: Table, cols: string[], rebuilt: boolean, B: Rows, A: Rows, N: 
     if (b && from === id && (t.uk || []).every((c) => b[cols.indexOf(c)] === a[cols.indexOf(c)])) {
       // Changed
       gone.delete(id);
-      if (!n || !(whole || (!t.again && !(rebuilt && t.auto)))) { partial = true; continue; }
+      if (!n || !(whole || !t.again)) { partial = true; continue; }
       if (n.was.some((x, i) => b[i] !== a[i] && x !== a[i])) partial = true;
       n.row = n.was.map((x, i) => (x === a[i] ? b[i] : x));
     } else if (b) {
@@ -947,8 +1144,8 @@ function ruled(t: Table, cols: string[], rebuilt: boolean, B: Rows, A: Rows, N: 
   };
   return { refused, partial, must: back.length > 0 || refused, rows: (stay: boolean) => rows(stay).map((x) => x.join("|")).sort(), clash };
 }
-await test(`random scripts, then random changes by visitors and deploys that make a table again: each row as the rule says, or as it is now when it can't go back (${RUNS})`, async () => {
-  let rows = 0, kept = 0, refused = 0, again = 0, no = 0;
+await test(`random scripts, then random changes by visitors and deploys that change a table: each row as the rules say, or the undo refused (${RUNS})`, async () => {
+  let rows = 0, kept = 0, refused = 0, no = 0, full = 0;
   for (const seed of seeds(RUNS)) {
     const r = random(seed + 100_000);
     const plain = seed % 2 === 0;
@@ -963,35 +1160,38 @@ await test(`random scripts, then random changes by visitors and deploys that mak
     if (!run.ok || run.backup.kind !== "rows") continue;
     const A = await d.read();
     const later = Array.from({ length: 1 + r.int(8) }, () => change(r, r.pick(s.tables)));
-    // (Without foreign keys: a DROP TABLE would run their actions)
-    const rebuilt = plain && r.chance(0.6) ? r.pick(s.tables) : null;
-    if (rebuilt) {
-      const cols = [...(rebuilt.auto ? ["id"] : []), ...rebuilt.cols, "tag"].join(", ");
-      const more = r.chance(0.5) ? rebuilt.defs.replace(/(, (?:PRIMARY KEY|UNIQUE) \(c0[^)]*\))?\)( WITHOUT ROWID)?$/, ", seen DEFAULT 5$1)$2") : rebuilt.defs;
-      later.splice(r.int(later.length + 1), 0, `CREATE TABLE fresh ${more}; INSERT INTO fresh (${cols}) SELECT ${cols} FROM "${rebuilt.name}" ORDER BY ${r.pick(["c1", "c0 DESC", "random()"])}; DROP TABLE "${rebuilt.name}"; ALTER TABLE fresh RENAME TO "${rebuilt.name}"`);
-      again++;
+    // Another shape (with foreign keys, a DROP TABLE would run their actions)
+    const shaped = r.chance(0.4) ? r.pick(s.tables) : null;
+    if (shaped) {
+      const T = `"${shaped.name}"`, cols = [...(shaped.auto ? ["id"] : []), ...shaped.cols, "tag"].join(", ");
+      later.push(r.pick([
+        `ALTER TABLE ${T} ADD COLUMN seen DEFAULT 5`, `ALTER TABLE ${T} RENAME COLUMN c1 TO cc`, `ALTER TABLE ${T} DROP COLUMN c1`, `CREATE TRIGGER late AFTER DELETE ON ${T} BEGIN SELECT 1; END`,
+        ...(plain ? [`ALTER TABLE ${T} RENAME TO renamed`, `CREATE TABLE fresh ${shaped.defs}; INSERT INTO fresh (${cols}) SELECT ${cols} FROM ${T} ORDER BY ${r.pick(["c1", "c0 DESC", "random()"])}; DROP TABLE ${T}; ALTER TABLE fresh RENAME TO ${T}`] : [])
+      ]));
     }
     await d.app(later, true);
     const N = await d.read();
     const tell = () => `OP_UNDO_SEED=${seed}\n${s.sql.join(";\n")};\n-- script\n${statements.join(";\n")};\n-- later\n${later.join(";\n")}\n`;
     const undo = await d.restore(run);
     const R = await d.read();
-    const changedIn = (name: string) => Object.keys(A.tables[name].rows).some((k) => JSON.stringify(A.tables[name].rows[k]) !== JSON.stringify(B.tables[name].rows[k]));
-    if (rebuilt && !rebuilt.uk && changedIn(rebuilt.name)) {
-      assert.match(String(undo.error), /NO_RESTORE_POINT: the table .* was made again after the script/, tell());
+    const changedIn = (name: string) => JSON.stringify(A.tables[name].rows) !== JSON.stringify(B.tables[name].rows);
+    const other = shaped && (later.at(-1)!.startsWith("CREATE TABLE") || String(N.schema) !== String(A.schema));
+    if (other && changedIn(shaped.name)) {
+      assert.match(String(undo.error), /CANT_UNDO: .*(has other columns since|has a trigger added|was made again|is called renamed now)/, tell());
       same(N, R, tell());
       refused++;
       continue;
     }
+    const tables = s.tables.filter((t) => !other || t !== shaped);
     const cut = (x: Read, t: Table): Rows => Object.fromEntries(Object.entries(x.tables[t.name].rows as Rows).map(([k, v]) => [k, colsOf(t).map((c) => v[x.tables[t.name].cols.indexOf(c)])]));
     const colsOf = (t: Table): string[] => B.tables[t.name].cols.filter((c: string) => c !== "g");
-    const wants = s.tables.map((t) => ruled(t, colsOf(t), rebuilt === t, cut(B, t), cut(A, t), cut(N, t)));
+    const wants = tables.map((t) => ruled(t, colsOf(t), cut(B, t), cut(A, t), cut(N, t)));
     const partial = wants.some((w) => w.partial);
     if (undo.error) {
       // Rule 1 (or a constraint, or two rows that want one key)
       assert.match(undo.error, /CANT_UNDO/, tell());
       same(N, R, tell());
-      assert.ok(wants.some((w) => w.refused || w.clash(partial) || (!plain && w.must)), tell() + undo.error);
+      assert.ok(wants.some((w) => w.refused || w.clash(partial) || (!plain && w.must)) || (!plain && /refers? to a row of|rows refer to rows of|has other columns|has a trigger/.test(undo.error)), tell() + undo.error);
       no++;
       continue;
     }
@@ -999,7 +1199,9 @@ await test(`random scripts, then random changes by visitors and deploys that mak
     if (partial) assert.equal(undo.restored.partial, true, tell() + JSON.stringify(undo));
     if (!B.broken && !A.broken && !N.broken) assert.equal(R.broken, 0, tell() + JSON.stringify([undo, N.tables, R.tables]));
     assert.deepEqual([R.settings, R.schema], [[1, 0], N.schema], tell() + JSON.stringify([R.settings, R.schema, undo.restored]));
-    for (const [i, t] of s.tables.entries()) {
+    for (const [i, t] of tables.entries()) {
+      const tags = (x: Read) => byTag(Object.values(cut(x, t)), (v) => v[colsOf(t).indexOf("tag")]);
+      if (whole(undo, tags(B), tags(A), tags(N), tags(R), (why) => `${tell()}${t.name}: ${why} ${JSON.stringify(undo)}`)) full++;
       const want = wants[i].rows(undo.restored.partial);
       const got = Object.values(cut(R, t)).map((v) => v.join("|")).sort();
       rows += got.length;
@@ -1012,8 +1214,8 @@ await test(`random scripts, then random changes by visitors and deploys that mak
       kept++;
     }
   }
-  console.log(`     ${rows} rows compared; ${again} tables made again, ${refused} undos refused for it, ${no} as a row couldn't come back; in ${kept} tables more rows stayed as they were`);
-  if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(again > RUNS / 10 && refused > 0);
+  console.log(`     ${rows} rows compared; ${refused} undos refused for a table's shape, ${no} for rows; ${full} tables wholly back; in ${kept} more rows stayed as they were`);
+  if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(refused > RUNS / 20 && no > 0 && full > RUNS / 5);
 });
 
 // ---------- Whose values ----------
@@ -1032,7 +1234,7 @@ await test("rows deleted and added again: a value never lands in another row, an
     d = await db(`CREATE TABLE products (id ${key}, name, stock)`, "INSERT INTO products VALUES ('a', 'Apple', 10), ('b', 'Bread', 20), ('c', 'Cheese', 30)");
     run = await d.run("DELETE FROM products; INSERT INTO products VALUES ('c', 'Cheese', 30), ('b', 'Bread', 25), ('a', 'Apple', 10)");
     await d.app(["UPDATE products SET stock = stock - 1 WHERE id = 'c'"]);
-    await refused(d, run, /products: 1 row \(c\), their key or another unique value is taken/);
+    await refused(d, run, /products: 1 row \(c\) can't come back, their key or another unique value is taken/);
     await d.app(["UPDATE products SET stock = stock + 1 WHERE id = 'c'"]);
     undo = (await d.restore(run)).restored;
     assert.deepEqual(await rows(d, "SELECT * FROM products ORDER BY id"), ["a Apple 10", "b Bread 20", "c Cheese 30"]);
@@ -1046,7 +1248,7 @@ await test("rows deleted and added again: a value never lands in another row, an
       let d = await start();
       let run = await d.run(script);
       await d.app(["INSERT INTO c VALUES (7, 'Bob', 3)"]);
-      await refused(d, run, /c: 1 row \(7\), their key or another unique value is taken/);
+      await refused(d, run, /c: 1 row \(7\) can't come back, their key or another unique value is taken/);
       d = await start();
       run = await d.run(script);
       const undo = (await d.restore(run)).restored;
@@ -1057,13 +1259,13 @@ await test("rows deleted and added again: a value never lands in another row, an
       const d = await start();
       const run = await d.run("UPDATE c SET code = 107 WHERE code = 7; INSERT INTO c VALUES (7, 'Carl', 2)");
       await d.app([`UPDATE c SET ${change} WHERE code = 107`]);
-      await refused(d, run, /c: 1 row \(107\), changed or deleted since under their new key/);
+      await refused(d, run, /c: 1 row \(107\) can't come back, changed or deleted since under their new key/);
     }
     // Under the same key, but another row
     const d = await start();
     const run = await d.run("DELETE FROM c WHERE code = 7; INSERT INTO c VALUES (7, 'Carl', 2)");
     await d.app(["UPDATE c SET amount = 3 WHERE code = 7"]);
-    await refused(d, run, /c: 1 row \(7\), their key/);
+    await refused(d, run, /c: 1 row \(7\) can't come back, their key/);
   }
 });
 
@@ -1156,6 +1358,8 @@ await test(`random deletes, inserts, reloads, new keys and REPLACE, by the scrip
       for (const c of ["v", "w"] as const) if (was.length && !has(was, (a) => a[c] === x[c])) assert.ok(has(R, (y) => y.tag === x.tag && y[c] === x[c]), tell(`${x.all}: what a visitor saved is gone`));
     }
     for (const b of B) if (!has(R, (y) => y.tag === b.tag)) assert.ok(has(A, (a) => a.tag === b.tag), tell(`${b.all}: not back, and not told`));
+    const own = (l: Row[]) => byTag(l.map((x) => [x.tag, x.key, x.v, x.w]), (x) => x[0]);
+    whole(undo, own(B), own(A), own(N), own(R), tell);
     left += undo.restored.left;
   }
   console.log(`     ${untouched} with nothing since, ${full} full copies, ${no} refused, ${left} rows left as they were`);
@@ -1171,7 +1375,7 @@ await test("what a script moved to another table or column is never lost, and no
     const d = await db("CREATE TABLE orders (id INTEGER PRIMARY KEY, what)", "CREATE TABLE arch (id INTEGER, what)", "INSERT INTO orders VALUES (1, 'cup'), (2, 'hat')");
     const run = await d.run(arch + "; DELETE FROM orders");
     await d.app(["INSERT INTO orders (what) VALUES ('new')"]);
-    await refused(d, run, /orders: 1 row \(1\), their key or another unique value is taken/);
+    await refused(d, run, /orders: 1 row \(1\) can't come back, their key or another unique value is taken/);
     await d.app(["DELETE FROM orders"]);
     assert.equal((await d.restore(run)).restored.left, 0);
     assert.deepEqual(await rows(d, "SELECT * FROM orders"), ["1 cup", "2 hat"]);
@@ -1180,7 +1384,7 @@ await test("what a script moved to another table or column is never lost, and no
   let d = await db("CREATE TABLE subs (email UNIQUE, since)", "CREATE TABLE old_subs (email, since)", "INSERT INTO subs VALUES ('a@x.io', 2020), ('b@x.io', 2021)");
   let run = await d.run("INSERT INTO old_subs SELECT * FROM subs; DELETE FROM subs");
   await d.app(["INSERT INTO subs VALUES ('a@x.io', 2026)"]);
-  await refused(d, run, /subs: 1 row, their key or another unique value is taken/);
+  await refused(d, run, /subs: 1 row \(a@x\.io\) can't come back, their key or another unique value is taken/);
   // A value copied to another table, a new table or a new column, and emptied
   for (const [key, copy, where] of [
     ["INTEGER PRIMARY KEY", "INSERT INTO addr SELECT id, address FROM cust", "addr WHERE cust = 1"], ["INTEGER PRIMARY KEY", "CREATE TABLE addr2 AS SELECT id AS cust, address FROM cust", "addr2 WHERE cust = 1"], ["INTEGER PRIMARY KEY", "ALTER TABLE cust ADD COLUMN addr; UPDATE cust SET addr = address", "cust WHERE id = 1"],
@@ -1209,7 +1413,7 @@ await test("what a script moved to another table or column is never lost, and no
     d = await db("CREATE TABLE cust (id INTEGER PRIMARY KEY, name)", `CREATE TABLE ord (id INTEGER PRIMARY KEY, cust INTEGER ${ref}, what)`, "INSERT INTO cust VALUES (1, 'Ann'), (2, 'Bob')", "INSERT INTO ord VALUES (1, 1, 'cup'), (2, 2, 'hat')");
     run = await d.run(script);
     await d.app([script.includes("102") ? "INSERT INTO cust VALUES (2, 'Cas')" : "INSERT INTO cust (name) VALUES ('Cas')"]);
-    await refused(d, run, /cust: 1 row \(2\), their key or another unique value is taken/);
+    await refused(d, run, /cust: 1 row \(2\) can't come back, their key or another unique value is taken/);
   }
   // A number the script used isn't given out again
   d = await db("CREATE TABLE cust (id INTEGER PRIMARY KEY AUTOINCREMENT, name)", "CREATE TABLE ord (cust, what)", "INSERT INTO cust (name) VALUES ('Ann')");
@@ -1224,7 +1428,7 @@ await test("what a script moved to another table or column is never lost, and no
  *  written for, also where a script copies or moves it, and each child the
  *  tag of its parent. */
 await test(`random scripts that copy and move rows and values across tables: each value is still somewhere, and none under another row or parent (${RUNS * 2})`, async () => {
-  let full = 0, no = 0, partial = 0, whole = 0;
+  let full = 0, no = 0, partial = 0, done = 0, four = 0;
   for (const seed of seeds(RUNS * 2)) {
     const r = random(seed + 900_000);
     const number = r.chance(0.7);
@@ -1243,6 +1447,20 @@ await test(`random scripts that copy and move rows and values across tables: eac
       () => [`DELETE FROM p WHERE ${which()}`], () => [`DELETE FROM c WHERE ${which("p")}`]
     ])();
     let made = 0;
+    const both = (set: (c: string) => string[]) => [...set("k").map((q) => `UPDATE OR IGNORE p SET ${q}`), ...(fk ? [] : set("p").map((q) => `UPDATE c SET ${q}`))];
+    const keys = (): string[] => {
+      if (!number) return both((c) => [`${c} = 't' WHERE ${c} = 'a'`, `${c} = 'a' WHERE ${c} = 'b'`, `${c} = 'b' WHERE ${c} = 't'`]);
+      const a = 1 + r.int(6), t = `'s${++tags}'`;
+      return r.pick([
+        () => both((c) => [`${c} = ${c} + 100`]),
+        () => both((c) => [`${c} = -${c}`, `${c} = 1 - ${c}`]),
+        () => both((c) => [`${c} = -1 WHERE ${c} = ${a}`, `${c} = ${a} WHERE ${c} = ${a + 1}`, `${c} = ${a + 1} WHERE ${c} = -1`]),
+        // One deleted and the gap closed; the last one's number given again
+        () => [`DELETE FROM p WHERE k = ${a}`, ...both((c) => Array.from({ length: 7 - a }, (_, i) => `${c} = ${c} - 1 WHERE ${c} = ${a + i + 1}`))],
+        () => [`INSERT OR REPLACE INTO p (k, email, tag, v, w) VALUES ((SELECT MAX(k) FROM p), 'new@x.io', ${t}, ${val(t)}, ${val(t)})`],
+        () => ["DELETE FROM p WHERE k = (SELECT MAX(k) FROM p)", `INSERT INTO p (k, email, tag, v, w) VALUES ((SELECT coalesce(MAX(k), 0) + 1 FROM p), 'new@x.io', ${t}, ${val(t)}, ${val(t)})`]
+      ])();
+    };
     const script = (): string[] => {
       const w = which(), n = ++made;
       return r.pick([
@@ -1256,7 +1474,7 @@ await test(`random scripts that copy and move rows and values across tables: eac
         () => [`CREATE TABLE made${n} AS SELECT k, tag, w AS v, NULL AS w FROM p`, "UPDATE p SET w = NULL"],
         () => [`ALTER TABLE p ADD COLUMN more${n}`, `UPDATE p SET more${n} = v, v = NULL WHERE ${w}`],
         // Other keys, and the children with them
-        () => (number && !fk ? ["UPDATE p SET k = k + 100", "UPDATE c SET p = p + 100"] : number ? [`UPDATE p SET k = k + 100 WHERE ${w}`] : common("s")),
+        keys, keys, keys,
         // Loaded again
         () => [`INSERT INTO arch (k, email, seen, tag, v, w) SELECT k, email, seen, tag, v, w FROM p`, ...(fk ? [] : ["DELETE FROM p", "INSERT OR IGNORE INTO p (k, email, seen, tag, v, w) SELECT k, email, seen, tag, v, w FROM arch WHERE email IS NOT NULL ORDER BY tag DESC"]), "DELETE FROM arch WHERE email IS NOT NULL"]
       ])();
@@ -1278,13 +1496,15 @@ await test(`random scripts that copy and move rows and values across tables: eac
         void t;
       }
       const wrong = children.filter((x) => keys.has(x.key) && keys.get(x.key) !== x.ptag);
-      return { all, keys, cells, values: new Set(cells.map((x) => x.value)), wrong };
+      return { all, keys, children, cells, values: new Set(cells.map((x) => x.value)), wrong };
     };
     const B = await read();
     const steps = Array.from({ length: 1 + r.int(3) }, script).flat();
     const run = await runEach(d, steps);
     const A = await read();
     const later = r.chance(0.1) ? [] : Array.from({ length: 2 + r.int(5) }, () => common("n")).flat();
+    const shaped = r.chance(0.12) ? r.pick(["p", "c"]) : "";
+    if (shaped) later.push(r.pick([`ALTER TABLE ${shaped} RENAME COLUMN v TO vv`, `ALTER TABLE ${shaped} ADD COLUMN seen2 DEFAULT 5`, `ALTER TABLE ${shaped} ADD COLUMN vv; UPDATE ${shaped} SET vv = v; ALTER TABLE ${shaped} DROP COLUMN v`, `CREATE TRIGGER late AFTER DELETE ON ${shaped} BEGIN SELECT 1; END`]));
     for (const s of later) await d.app([s], true);
     const N = await read();
     const undo = run.ok ? await d.restore(run) : run;
@@ -1292,28 +1512,51 @@ await test(`random scripts that copy and move rows and values across tables: eac
     const tell = (why: string) => `${why}\nOP_UNDO_SEED=${seed}\n${setup.join(";\n")};\n-- script\n${steps.join(";\n")};\n-- later\n${later.join(";\n")}\n${JSON.stringify({ B: content(B.all), A: content(A.all), N: content(N.all), R: content(R.all), undo })}`;
     assert.equal(run.ok, true, tell("the script"));
     if (run.backup.kind !== "rows") { full++; continue; }
+    const rowsOf = (x: typeof B, t: string) => Object.entries(x.all.tables[t].rows as Rows).map(([id, v]) => [t === "c" ? id : "", ...v]);
+    if (shaped && String(content(B.all)[shaped].rows) !== "" && JSON.stringify(rowsOf(A, shaped)) !== JSON.stringify(rowsOf(B, shaped))) {
+      assert.match(String(undo.error), new RegExp(`CANT_UNDO: (.*; )?${shaped} has (other columns|a trigger)`), tell("another shape"));
+    }
+    // Rule 4, worked out apart: whose key it was, and which children aren't as
+    // the script left them
+    const low = (k: string) => k.toLowerCase();
+    // (a and A count as one key, as in the undo; A that became a changed)
+    const at = (x: typeof B) => { const m = new Map<string, string>(); for (const [k, t] of [...x.keys].sort()) m.set(low(k), (m.get(low(k)) || "") + k + ":" + t + " "); return m; };
+    const [was, is] = [at(B), at(A)];
+    const left = new Set(rowsOf(A, "c").map(String));
+    const tagAt = A.all.tables.c.cols.indexOf("tag") + 1;
+    const since = new Set(rowsOf(N, "c").filter((x) => !left.has(String(x))).map((x) => x[tagAt]));
+    const enc = (t: string) => "t" + Buffer.from(t).toString("hex").toUpperCase();
+    const mixed = fk ? N.children.filter((x) => was.get(low(x.key)) !== is.get(low(x.key)) && since.has(enc(x.tag))) : [];
+    if (mixed.length) assert.match(String(undo.error), /CANT_UNDO/, tell(`${mixed[0].tag}: refers to a key that was another row's`));
     if (undo.error) {
       assert.ok(later.length && /CANT_UNDO/.test(undo.error), tell("refused"));
+      if (/CANT_UNDO: c: [^;]* refers? to a row of p[^;]*(\n|$)/.test(undo.error)) {
+        // (Or a row the script added, with rule 2)
+        assert.ok(mixed.length || N.children.some((x) => x.tag.startsWith("s")), tell("refused for rule 4 without need"));
+        four++;
+      }
       same(N.all, R.all, tell("refused"));
       no++;
       continue;
     }
+    for (const t of ["p", "c"]) {
+      const own = (x: typeof B) => byTag(rowsOf(x, t), (v) => v[x.all.tables[t].cols.indexOf("tag") + 1]);
+      if (t !== shaped) whole(undo, own(B), own(A), own(N), own(R), tell);
+    }
     if (!later.length) same(B.all, R.all, tell("nothing since: all as before"));
     for (const x of R.cells) assert.ok(x.value.startsWith(x.tag + ":"), tell(`${x.value} is in ${x.in} of ${x.tag}`));
     // (Not seen: a parent the script left alone, replaced by visitors; and,
-    // with no foreign key declared, a child added since whose own parent was
-    // added and deleted again since, so it refers to nobody)
-    const orphan = (x: { key: string; tag: string }) => !fk && x.tag.startsWith("n") && !N.keys.has(x.key);
-    for (const x of R.wrong) assert.ok(N.wrong.some((y) => y.tag === x.tag) || A.keys.get(x.key) === x.ptag || orphan(x), tell(`${x.tag}: under another parent`));
+    // with no foreign key declared, a child saved since)
+    for (const x of R.wrong) assert.ok(N.wrong.some((y) => y.tag === x.tag) || (was.get(low(x.key)) === is.get(low(x.key)) && /^[^ ]*:([^ ]*) $/.exec(is.get(low(x.key)) || "")?.[1] === x.ptag) || (!fk && since.has(enc(x.tag))), tell(`${x.tag}: under another parent`));
     for (const v of N.values) if (B.values.has(v) || !A.values.has(v)) assert.ok(R.values.has(v), tell(`${v}: lost`));
     for (const v of B.values) if (!A.values.has(v) && !R.values.has(v)) assert.ok(undo.restored.left > 0, tell(`${v}: not back, and not told`));
     if (undo.restored.partial) {
       partial++;
       for (const v of N.values) assert.ok(R.values.has(v) || N.cells.some((x) => x.value === v && R.cells.some((y) => y.tag === x.tag && y.in === x.in)), tell(`${v}: removed by a partial undo`));
-    } else whole++;
+    } else done++;
   }
-  console.log(`     ${whole} undone, ${partial} in part, ${no} refused, ${full} full copies`);
-  if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(whole > RUNS / 5 && partial > RUNS / 8 && no > RUNS / 8);
+  console.log(`     ${done} undone, ${partial} in part, ${no} refused (${four} for rule 4 alone), ${full} full copies`);
+  if (RUNS >= 100 && !process.env.OP_UNDO_SEED) assert.ok(done > RUNS / 5 && partial > RUNS / 12 && no > RUNS / 8 && four > RUNS / 30);
 });
 
 // ---------- Generated databases: what it costs ----------

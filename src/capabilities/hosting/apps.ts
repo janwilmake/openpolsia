@@ -6350,7 +6350,7 @@ export class CompanyApps {
       out.restorePoint = !undo
         ? "None (withoutUndo)."
         : undo.kind === "rows"
-          ? `Made (run ${id}). If this turns out wrong, restoreAppDb {app, run} asks the founder to undo what this script changed; what others save meanwhile stays. Check the result now: once its rows are changed or their ids taken, the undo is partial or refused.`
+          ? `Made (run ${id}). If this turns out wrong, restoreAppDb {app, run} asks the founder to undo what this script changed; what others save meanwhile stays. Check the result now: once its rows or tables are changed, or new rows refer to them, the undo is partial or refused.`
           : `Made before the run (run ${id}), as a copy of the whole database. If this turns out wrong, restoreAppDb {app, run} asks the founder to put it back; what is saved after the run is then lost, so check the result now.`;
     }
     out.next = noBackup
@@ -6462,8 +6462,9 @@ export class CompanyApps {
               `What was saved since stays.` +
               (undo.added?.length ? ` What the script added is removed, with everything saved in it: ${undo.added.join(", ")}.` : "") +
               ` If one of its rows was changed since, that row may stay as it is now, and then nothing the script added is removed. ` +
-              `If a row it deleted can't come back (its id or email is taken), nothing changes and you see why. ` +
-              `The undo can't see a value the script moved between two existing rows, or an id or email that is someone else's by now. This can't be undone.`
+              `If a row it deleted can't come back, a row saved since belongs to one it added, deleted or gave another id, or one of its tables was changed since or is used by something newer, nothing changes and you see why. ` +
+              `The undo can't see a value the script moved between two existing rows, an id or email that is someone else's by now, ` +
+              `or, where the app declares no foreign key, a row saved since that belongs to one the script added or gave another id. This can't be undone.`
             : `This puts the live database of ${a.name} back to how it was right before ${run.path} ran (${at} UTC). ` +
               `Everything saved after that is lost: the script's changes, later script runs, and what visitors saved since (sign-ups, orders, messages). This can't be undone.`,
         payload: { app: a.name, run: run.id, undo: undo.kind, _action: APP_RESTORE_DB_ACTION }
@@ -6534,7 +6535,7 @@ export class CompanyApps {
       await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Undo of ${run.path} failed: ${msg.slice(0, 700)}` }]);
       // (Its database settings start fresh: __withoutKeys)
       this.stopFacet(a, "production", obj);
-      if (msg.startsWith("CANT_UNDO: ")) return { error: refusedText(run.path, msg.slice(11, 900)) };
+      if (msg.startsWith("CANT_UNDO: ")) return { error: refusedText(run.path, msg.slice(11)) };
       return { error: `Nothing was changed: ${msg.replace(/^NO_RESTORE_POINT: /, "").slice(0, 300)}`, close: gone };
     }
     const now = new Date().toISOString();

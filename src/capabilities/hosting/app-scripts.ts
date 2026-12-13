@@ -265,6 +265,9 @@ export function dbNames(list: unknown, max = 10): string[] {
   return list.length > max ? [...names, `${list.length - max} more`] : names;
 }
 
+/** What the sandbox says about rows (their keys too), safe in a sentence */
+const plain = (s: unknown, max: number) => String(s).replace(/[^\p{L}\p{N} .,:;'"()@+_#/-]/gu, "?").slice(0, max);
+
 /** The undo a run reported (app-runtime.ts __scriptOp), to store */
 export function undoOf(backup: any): ScriptUndo {
   if (backup?.kind !== "rows") return { kind: "full" };
@@ -293,7 +296,7 @@ export function undoneText(path: string, startedAt: string, r: any): string {
   if (left) {
     const where = (Array.isArray(r.tables) ? r.tables : []).filter((t: any) => Number(t.left) > 0);
     const list = where.slice(0, 5).map((t: any) => {
-      const ids = dbNames(t.ids, 5);
+      const ids = (Array.isArray(t.ids) ? t.ids : []).slice(0, 5).map((id: unknown) => plain(id, 200));
       return `${dbNames([t.name])[0]}: ${Number(t.left)}${ids.length ? ` (row ${ids.join(", ")}${Number(t.left) > ids.length ? ", ..." : ""})` : ""}`;
     });
     if (where.length > 5) list.push(`${where.length - 5} more tables`);
@@ -305,14 +308,13 @@ export function undoneText(path: string, startedAt: string, r: any): string {
   if (partial) {
     const added = [...(Number(r.kept) ? [countRows(Number(r.kept))] : []), ...stayed];
     if (added.length) out.push(`What the script added stays too, as it may hold the only copy of an old value: ${added.join(", ")}.`);
-  } else if (stayed.length) out.push(`Still there, because something newer uses it: ${stayed.join(", ")}.`);
+  }
   return out.join(" ");
 }
 
-/** Why an undo changed nothing: rows that can't come back (`list`: from
- *  app-undo.ts). */
+/** Why an undo changed nothing (`list`: from app-undo.ts). */
 export function refusedText(path: string, list: string): string {
-  return `Nothing was changed. ${path} deleted these rows or gave them another key, and they can't come back: ${list}. Make room for them and approve again, or put the data right with a new script.`;
+  return `Nothing was changed. Undoing ${path} would lose or mix up data now: ${plain(list, 1500)}. Put that right and approve again, or correct the data with a new script.`;
 }
 
 /** A run as the AI and the dashboard see it (no output: that is untrusted

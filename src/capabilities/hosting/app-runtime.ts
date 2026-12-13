@@ -426,9 +426,8 @@ function __backup(sql, b, { objs, seq, why, from }) {
       if (key && key.rid) o.rid = key.rid;
       o.marks = __marksOn(sql, o.name);
     }
-    ${/* (A result has at most 100 columns, the rowid too; no mark then, as the
-       rows get new ones) */ ""}
-    if (!o.rid || o.cols.length > 99) { o.rid = null; o.marks = []; }
+    ${/* (A result has at most 100 columns, the rowid too) */ ""}
+    if (o.cols.length > 99) o.rid = null;
     bytes += __dataBytes(sql, o.name, o.cols, from && from(o));
   }
   if (bytes > b.maxBytes) throw no("the data is about " + __mb(bytes) + "; restore points are made up to " + __mb(b.maxBytes) + ".");
