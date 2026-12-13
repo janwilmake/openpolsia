@@ -397,7 +397,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The current spec of an object, for its alarm (null: do nothing). */
-  async appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }> {
+  async appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string; ms?: number } | { gone: string }> {
     if (!this.hasApps()) return { gone: "This company has no apps." };
     await this.ensureInit();
     return this.apps.hostSpec(String(app), this.envOf(env), String(cls), String(name), String(incarnation));

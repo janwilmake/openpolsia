@@ -88,6 +88,8 @@ import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
+import { choiceProblem, choiceView, doChoice, keepsOf, leftOver, readKeeps } from "./delete-keeps";
+import { lockCompany, type LockFor } from "../platform/company-lock";
 import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
@@ -391,7 +393,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "deleteCompany",
-    description: `Ask to delete one of the founder's companies (slug or id). Nothing is deleted here: the answer is a confirm link for the founder, one use, ${DELETE_LINK_TTL_MS / 60_000} minutes. They open it signed in to OpenPolsia, type the company's name and click Delete. It can't be undone: its documents, apps and their data, repos, files, secrets, domains and email go.`,
+    description: `Ask to delete one of the founder's companies (slug or id). Nothing is deleted here: the answer is a confirm link for the founder, one use, ${DELETE_LINK_TTL_MS / 60_000} minutes. They open it signed in to OpenPolsia, type the company's name and click Delete. It can't be undone: its documents, apps and their data, repos, files, secrets, domains and email go. A domain or phone number bought here: the founder chooses on that page, move to another company of theirs or delete too (boughtHere lists them).`,
     inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
   },
   {
@@ -415,7 +417,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   MEMBERS_TOOL,
   // The domains bought or moved here, across the founder's companies (mcp-domains.ts)
   DOMAINS_TOOL,
-  // One domain, app or repo to another company of the founder's (mcp-move.ts)
+  // One domain, app, repo or the phone to another company of the founder's (mcp-move.ts)
   MOVE_TOOL,
   // The daily ideas: what happened, the email, an idea's start (platform/ideas/)
   ...IDEAS_TOOLS,
@@ -756,12 +758,17 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         .prepare(`INSERT INTO mcp_delete_link (token_hash, grant_id, user_id, company_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
         .bind(await hashOf("delete", token), state.grant.id, userId, c.id, new Date(now).toISOString(), now + DELETE_LINK_TTL_MS)
         .run();
+      const has = await keepsOf(db, c.id);
+      const keeps = [...has.domains.map((d) => d.domain), ...has.numbers.map((n) => n.number)];
       await note(env, c.id, `asked to delete this company: a confirm link waits for your click (${DELETE_LINK_TTL_MS / 60_000} minutes)`);
       return answer({
         url: state.origin + DELETE_LINK_PATH + token,
         company: companyView(c),
         expiresInMinutes: DELETE_LINK_TTL_MS / 60_000,
-        note: "Give the founder this link. Nothing is deleted until they open it, signed in, type the company's name and click Delete. It works once."
+        ...(keeps.length ? { boughtHere: keeps } : {}),
+        note: `Give the founder this link. Nothing is deleted until they open it, signed in, type the company's name and click Delete. It works once.${
+          keeps.length ? ` ${keeps.join(", ")}: bought here. On the page the founder chooses: move to another company of theirs, or delete too. Tell them.` : ""
+        }`
       });
     }
   }
@@ -772,14 +779,22 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
 
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
 
+/** A click's form: a name of any length, the choice and the list shown */
+const DELETE_BODY_MAX = 100_000;
+
 /** The company's name as the founder types it: case and outer spaces don't count. */
 const sameName = (typed: string, name: string) => typed.trim().toLowerCase() === name.trim().toLowerCase();
 
 /** The one confirm page and its click, for the agent's link and the
  *  dashboard's page. A GET shows the form and changes nothing. A POST
- *  deletes when the name is typed right. Whose company it is, is read after
- *  the body arrived, so a handover meanwhile counts. claim: the link's one
- *  use, taken last; a Response refuses. */
+ *  deletes when the name is typed right and the founder chose what happens
+ *  to its bought domains and numbers (delete-keeps.ts: done first; what
+ *  fails there stops the delete). Whose company it is, and what it has, is
+ *  read after the body arrived, so a handover or a purchase meanwhile
+ *  counts; the owner once more right before the delete (a move can take
+ *  minutes). One click at a time, and never while something moves in or out
+ *  of the company (company-lock.ts). claim: the link's one use, taken last;
+ *  a Response refuses. */
 async function confirmDelete(
   request: Request,
   env: Env,
@@ -789,17 +804,51 @@ async function confirmDelete(
 ): Promise<Response> {
   const post = request.method === "POST";
   const body = post ? await request.text().catch(() => "") : "";
-  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(o.companyId, o.userId).first<Company>();
+  const owned = () => env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(o.companyId, o.userId).first<Company>();
+  const company = await owned();
   if (!company) return o.gone();
-  const form = (wrongName: boolean) =>
-    new Response(deleteConfirmPageHTML(company.name, url.pathname, wrongName, brandOfHost(url.hostname), o.byAgent), { status: wrongName ? 400 : 200, headers: CONSENT_HEADERS });
-  if (!post) return form(false);
-  const typed = body.length <= 2000 ? new URLSearchParams(body).get("confirm") ?? "" : "";
-  if (!sameName(typed, company.name)) return form(true);
-  const refused = await o.claim?.();
-  if (refused) return refused;
-  await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, o.userId);
-  return o.done(company.name);
+  const f = new URLSearchParams(body.length <= DELETE_BODY_MAX ? body : "");
+  const form = async (status = 200, v: { wrongName?: boolean; error?: string; did?: string } = {}) =>
+    new Response(
+      deleteConfirmPageHTML(company.name, url.pathname, v.wrongName, brandOfHost(url.hostname), o.byAgent, choiceView(await readKeeps(env, company.id, o.userId), { f, error: v.error, did: v.did })),
+      { status, headers: CONSENT_HEADERS }
+    );
+  if (!post) return form();
+  if (!sameName(f.get("confirm") ?? "", company.name)) return form(400, { wrongName: true });
+  const busy = (by: LockFor) =>
+    by === "delete" ? pageOf("Deleting", `${company.name} is being deleted already.`, 409) : pageOf("Not now", `Something is moving in or out of ${company.name}. Nothing was deleted. Try again in a few minutes.`, 409);
+  const lock = await lockCompany(env.DB, company.id, "delete");
+  if ("busy" in lock) return busy(lock.busy);
+  const work = async () => {
+    try {
+      // (the click before this one may have finished it)
+      if (!(await owned())) return o.gone();
+      const keeps = await readKeeps(env, company.id, o.userId);
+      const error = choiceProblem(keeps, f);
+      if (error) return await form(409, { error });
+      const out = await doChoice(env, { companyId: company.id, userId: o.userId, origin: url.origin, keeps, f, lock });
+      // Handed over meanwhile: the new owner's, whatever else happened
+      if (!(await owned())) return o.gone();
+      if ("error" in out) return await form(409, out);
+      if (await leftOver(env, company.id, f)) return await form(409, { error: "This changed while the page was open.", did: out.did });
+      if (!(await lock.renew())) return busy("delete");
+      const refused = await o.claim?.();
+      if (refused) return refused;
+      if (!(await owned())) return o.gone();
+      await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, o.userId);
+      return o.done(company.name);
+    } finally {
+      await lock.release();
+    }
+  };
+  // A browser that goes away leaves it about 30 seconds more: enough for a
+  // domain, or an app with little data. A longer copy stops then. Nothing
+  // is lost: the company is still here (its delete comes last), the app's
+  // writes work again by themselves (app-move.ts MOVE_LIMITS), the lock
+  // runs out, and a later click clears the half copy and does it again
+  const running = work();
+  ctx.waitUntil(running.then(() => {}, () => {}));
+  return running;
 }
 
 /** /dashboard/<company id>/delete: the owner deletes it in the browser. A

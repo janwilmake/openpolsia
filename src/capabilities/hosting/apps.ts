@@ -264,7 +264,7 @@ import { hostOp, hostStub } from "./app-host";
 import { codeId, copyTag, nearOn, type BuiltCode } from "./app-copies";
 import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from "./app-region";
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
-import { MoveIn, MoveOut, type MovePort } from "./app-move";
+import { APP_MOVE_IN_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import { validAppName } from "./company-host";
 import { late } from "../../late";
@@ -960,6 +960,7 @@ export function ensureAppTables(sql: any) {
   sql.exec(APP_LOG_TABLE_SQL);
   sql.exec(APP_SCRIPT_RUN_SQL);
   sql.exec(APP_CRON_SQL);
+  sql.exec(APP_MOVE_IN_SQL);
   // Deleted apps wait in the trash (trash.ts)
   sql.exec(TRASH_SQL);
   // Payment keys of the apps and the AI (stripe-apps.ts)
@@ -5082,7 +5083,7 @@ export class CompanyApps {
    *  and plan now). "gone": the app (this incarnation) or the class is
    *  gone, the alarm is dropped; "wait": turned off or without the plan,
    *  the alarm comes back later. */
-  async hostSpec(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }> {
+  async hostSpec(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string; ms?: number } | { gone: string }> {
     const a = validAppName(name) ? this.app(name) : undefined;
     // Deleted, but in the trash: its alarm waits (a restore brings it back)
     if (!a && validAppName(name) && this.trashedIncarnation(name, incarnation)) return { wait: "The app is in the trash." };
@@ -5101,6 +5102,9 @@ export class CompanyApps {
     if (row?.missing_since) this.sql.exec("UPDATE app_object SET missing_since = NULL WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName);
     if (!v) return { gone: "No version." };
     if (a.disabled_at) return { wait: "The app is turned off." };
+    // Moved here, the old copy not put away yet: usually seconds
+    const ms = await this.moveIn.waits(name);
+    if (ms) return { wait: "The app is still moving here.", ms };
     if ((await this.tier()) !== "paid") return { wait: "Worker apps need the trial or subscription." };
     if ((await this.usageStatus()).reached) return { wait: "The company's monthly budget for apps is reached." };
     const payments = this.stripeOf(v);
@@ -5598,15 +5602,17 @@ export class CompanyApps {
    * phone-hook.ts) to an app environment's path, signed with the app's
    * PHONE_SECRET (x-phone-signature), through the same door as webhook
    * deliveries. The app's answer (TwiML, mostly) goes back to Twilio: its
-   * status, type and body (at most 256 KB), within 12 seconds.
+   * status, type and body (at most 256 KB), within 12 seconds. moving: it
+   * failed while the app moves to another company (phone-hook.ts asks again).
    */
   async deliverPhone(
     name: string,
     env: AppEnv,
     req: { method: string; path: string; query: string; contentType: string; body: string },
     slug: string
-  ): Promise<{ status: number; contentType: string; body: string; error?: string }> {
-    const fail = (error: string, status = 502) => ({ status, contentType: "text/plain; charset=utf-8", body: "", error });
+  ): Promise<{ status: number; contentType: string; body: string; error?: string; moving?: true }> {
+    const moving = () => (this.moveOut.isMoving(name) ? { moving: true as const } : {});
+    const fail = (error: string, status = 502) => ({ status, contentType: "text/plain; charset=utf-8", body: "", error, ...(status >= 500 ? moving() : {}) });
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.disabled_at) return fail("The app doesn't exist or is turned off.", 404);
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
@@ -5637,7 +5643,7 @@ export class CompanyApps {
       ]).finally(() => clearTimeout(timer));
       const buf = new Uint8Array(await res.arrayBuffer());
       if (buf.byteLength > 256 * 1024) return fail("The app's answer is larger than 256 KB.");
-      return { status: res.status, contentType: res.headers.get("content-type") || "text/xml", body: new TextDecoder().decode(buf) };
+      return { status: res.status, contentType: res.headers.get("content-type") || "text/xml", body: new TextDecoder().decode(buf), ...(res.status >= 500 ? moving() : {}) };
     } catch (e) {
       return fail((await this.masker())(String((e as Error)?.message || e)).slice(0, 300));
     }
@@ -6768,7 +6774,7 @@ export class CompanyApps {
     const pause = this.cronPause(now);
     if (pause?.reason === "plan") return null;
     const r = [...this.sql.exec(
-      "SELECT MIN(c.next_at) AS at FROM app_cron c JOIN app a ON a.name = c.app WHERE a.disabled_at IS NULL AND a.production_version IS NOT NULL"
+      `SELECT MIN(MAX(c.next_at, ${MOVE_IN_WAITS_SQL})) AS at FROM app_cron c JOIN app a ON a.name = c.app WHERE a.disabled_at IS NULL AND a.production_version IS NOT NULL`
     )][0] as { at: number | null } | undefined;
     const at = r && r.at !== null && r.at !== undefined ? Number(r.at) : null;
     if (at === null || pause?.reason !== "limit") return at;
@@ -6819,7 +6825,7 @@ export class CompanyApps {
     // Paused (plan or today's limit): nothing is looked at, no plan check
     if (this.cronPause(now)) return none("ok");
     const due = [...this.sql.exec(
-      "SELECT c.app, c.name, c.schedule, c.next_at FROM app_cron c JOIN app a ON a.name = c.app WHERE c.next_at <= ? AND a.disabled_at IS NULL AND a.production_version IS NOT NULL ORDER BY c.next_at",
+      `SELECT c.app, c.name, c.schedule, c.next_at FROM app_cron c JOIN app a ON a.name = c.app WHERE MAX(c.next_at, ${MOVE_IN_WAITS_SQL}) <= ? AND a.disabled_at IS NULL AND a.production_version IS NOT NULL ORDER BY c.next_at`,
       now
     )] as { app: string; name: string; schedule: string; next_at: number }[];
     if (!due.length) return none("ok");
@@ -6840,7 +6846,15 @@ export class CompanyApps {
     const budgetReached = (await this.usageStatus()).reached;
     // Each to its next time, unless something changed it meanwhile (then
     // it isn't run here)
-    const claimed = due.filter((c) => {
+    // Moved here, the old copy perhaps still there: not yet, and once that
+    // is known gone they start at their next time
+    const waiting = new Set<string>();
+    for (const name of new Set(due.map((c) => c.app))) {
+      if (!this.moveIn.came(name)) continue;
+      await this.moveIn.waits(name);
+      waiting.add(name);
+    }
+    const claimed = due.filter((c) => !waiting.has(c.app)).filter((c) => {
       const next = nextRunOf(c.schedule, now);
       if (next === null) {
         this.sql.exec("DELETE FROM app_cron WHERE app = ? AND name = ? AND next_at = ?", c.app, c.name, c.next_at);
