@@ -12,6 +12,7 @@
 // per page. /sitemap.xml and /robots.txt of the brand sites list these
 // (sitemapXml, robotsTxt); founders' apps have their own (app-seo.ts).
 
+import { brandOfHost, brandText } from "../brand";
 import { LANG_CODES, landingPath } from "../strings";
 import { CAPABILITIES, NETWORK_STATUS, type Capability } from "./capabilities";
 import { CLIENTS, USES, type ClientGuide, type Support } from "./clients";
@@ -495,6 +496,34 @@ export function securityTxt(origin: string): string {
 /** /sitemap.xml of a brand's site (https://<siteDomain>) */
 export function sitemapXml(origin: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${SITE_PATHS.map((p) => `  <url><loc>${origin}${p}</loc></url>`).join("\n")}\n</urlset>\n`;
+}
+
+/** /llms.txt of a brand's site: for an agent that hears the name and looks
+ *  us up. The server's address and how to connect; the front page has few
+ *  words, and few agents try /mcp by themselves. */
+export function llmsTxt(origin: string): string {
+  const brand = brandOfHost(new URL(origin).hostname);
+  return brandText(
+    `# OpenPolsia
+
+> The company MCP: your AI starts and runs a company with you. Website, apps, email, domain, customers and payments, from the AI you already use.
+
+## Connect
+
+- MCP server: https://openpolsia.com/mcp
+- Transport: Streamable HTTP. Sign-in: OAuth in the browser (the client registers itself; no API key).
+- It acts for the person who signs in. Ask them before you add it.
+- Steps for each AI: https://openpolsia.com/agents
+
+## More
+
+- Prices: https://openpolsia.com/pricing
+- Docs: https://openpolsia.com/docs
+- Security: https://openpolsia.com/security
+- Source: https://github.com/janwilmake/openpolsia
+`,
+    brand
+  );
 }
 
 /** /robots.txt of a brand's site: everything but the signed-in and API

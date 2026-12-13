@@ -67,7 +67,7 @@ writeFileSync(
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
     `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
-    `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
+    `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt, llmsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
     `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
     `export { inSiteLook } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
@@ -952,6 +952,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const xml = m.sitemapXml("https://firmkit.cc");
   const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((x) => x[1]);
   check("sitemap.xml: a <loc> per page, all on the brand's own host", xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>') && locs.length === m.SITE_PATHS.length && locs.every((l) => l.startsWith("https://firmkit.cc/")) && locs.includes("https://firmkit.cc/claude"));
+  const llms = ["openpolsia.com", "firmkit.ai"].map((h) => [h, m.llmsTxt(`https://${h}`)]);
+  check("llms.txt: the brand's own MCP address and name, no other brand's", llms.every(([h, t]) => t.includes(`MCP server: https://${h}/mcp\n`)) && llms[1][1].startsWith("# Firmkit\n") && !llms[1][1].includes("https://openpolsia.com"));
   const robots = m.robotsTxt("https://openpolsia.com");
   check("robots.txt: allows the site, keeps out dashboard and API, names the sitemap", /^User-agent: \*$/m.test(robots) && robots.includes("Disallow: /dashboard") && robots.includes("Disallow: /api/") && robots.includes("Disallow: /start") && robots.includes("Sitemap: https://openpolsia.com/sitemap.xml") && !/^Disallow: \/$/m.test(robots));
 }

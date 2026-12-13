@@ -1,5 +1,5 @@
 // The pages of the start flow (start-flow.ts): one question or one task a
-// page, in the landing page's paper, ink and forest, light and dark. They
+// page, in the landing page's colours, light and dark. They
 // are forms and links, and work without script up to the install step; the
 // one small script copies, notes the install click and waits for the
 // connection. Every text is in strings/; brand names come from the brand
@@ -82,7 +82,6 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;pa
 main{flex:1;width:100%;max-width:560px;margin:0 auto;padding:clamp(32px,9vh,96px) 20px 40px;position:relative;z-index:1}
 main.wide{max-width:860px}
 h1{font:700 clamp(32px,6vw,46px)/1.12 var(--serif);letter-spacing:-1px;margin-bottom:28px;text-wrap:balance;overflow-wrap:break-word}
-.trees{display:block;width:100%;height:clamp(56px,11vh,110px);color:var(--forest);opacity:.16;flex:none}
 .opts{display:grid;gap:12px;list-style:none;padding:0}
 .opt{display:flex;align-items:center;gap:14px;width:100%;min-height:72px;padding:14px 20px;border:1px solid var(--rule);border-radius:16px;background:var(--card);color:inherit;font:600 19px/1.25 var(--sans);text-align:left;text-decoration:none;cursor:pointer;transition:border-color .15s,background-color .15s}
 .opt:disabled{background:none;color:var(--muted);opacity:1;cursor:default}
@@ -162,18 +161,6 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 @media (prefers-reduced-motion:reduce){.wait i{animation:none}}
 `;
 
-/** A row of firs along the bottom of the page */
-const TREES = (() => {
-  let d = "";
-  for (let i = 0, x = -10; x < 1640; i++) {
-    const h = 46 + ((i * 37) % 48);
-    const w = h * 0.44;
-    for (const [top, size] of [[0, 0.5], [0.26, 0.76], [0.52, 1]] as const) d += `M${x.toFixed(0)} ${(110 - h + top * h).toFixed(0)}l${((w * size) / 2).toFixed(1)} ${(h * 0.48).toFixed(1)}h-${(w * size).toFixed(1)}z`;
-    x += w * 0.9 + ((i * 13) % 26);
-  }
-  return `<svg class="trees" viewBox="0 0 1600 110" preserveAspectRatio="xMidYMax slice" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
-})();
-
 function shell(v: StartView, title: string, body: string, o: { script?: string; wide?: boolean; both?: boolean; /** No language menu: the page isn't at an address of its own */ still?: boolean } = {}): string {
   return `<!doctype html>
 <html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -184,7 +171,6 @@ function shell(v: StartView, title: string, body: string, o: { script?: string; 
 <main${o.wide ? ` class="wide${o.both ? " both" : ""}"` : ""}>
 ${body}
 </main>
-${TREES}
 ${o.script ? `<script nonce="${v.nonce}">${o.script}</script>` : ""}
 </body></html>`;
 }
