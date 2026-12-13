@@ -17,9 +17,10 @@
 //    refunded at once (Stripe idempotency key per registration).
 // 3. Registered: its zone in the registrar account gets the CNAMEs www and @ to
 //    fallback.openpolsia.com (DNS only, as Connect with Cloudflare makes
-//    them) and the website (or the app chosen) gets www.<domain> and the
-//    bare domain through the usual custom hostnames (domains.ts): the same
-//    path as a founder's own domain on Cloudflare, nothing new to serve.
+//    them) and the website (or the app chosen) gets the domain itself, with
+//    www.<domain> sent on to it (domain-setup.ts bareIsMain), through the
+//    usual custom hostnames (domains.ts): the same path as a founder's own
+//    domain on Cloudflare, nothing new to serve.
 //    An app that already has a domain keeps it as its main address: the
 //    bought one is added next to it and serves the app too (setupDomain
 //    primary: true makes it the main one).
@@ -77,7 +78,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { createOrGetCustomer, getStripe } from "../payments/stripe";
 import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
-import { addBareDomain, MAIN_APP, type DomainRow } from "./domain-setup";
+import { addAlias, bareIsMain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
 import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
@@ -1432,7 +1433,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
       `It is registered in your name at Cloudflare, Inc. until ${day(done.expires_at) || "next year"}.`,
       "Cloudflare (the registrar) emails you to confirm your email address: click its link within 15 days, or the domain is suspended.",
       connected?.ok
-        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`} now, with its www address: that takes minutes. Your AI can check it (checkDomain).`
+        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`} now (www goes there too): that takes minutes. Your AI can check it (checkDomain).`
         : connected
           ? `It isn't on your website yet: ${connected.error} Ask your AI to set it up (setupDomain).`
           : "",
@@ -1442,9 +1443,11 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
   );
 }
 
-/** The zone (in the registrar account), the app's www.<domain> and bare
- *  domain as custom hostnames on the platform's Cloudflare for SaaS zone
- *  (the platform token, as for any founder's domain), then the two CNAMEs
+/** The zone (in the registrar account), the app's address (the domain
+ *  itself; www.<domain> for one moved in, or connected on www before) and
+ *  the other one of the two sent on to it, as custom hostnames on the
+ *  platform's Cloudflare for SaaS zone (the platform token, as for any
+ *  founder's domain), then the two CNAMEs
  *  to fallback.openpolsia.com (only once the custom hostname exists, so a
  *  CNAME never points at nothing of ours).
  *  The zones are in different accounts, so a PROXIED CNAME would make it
@@ -1479,22 +1482,22 @@ export async function connectBought(env: Env, row: RegRow): Promise<{ ok: true }
     missing.push(name);
   }
   const target = { app: row.app_name, env: "production" as const };
-  const www = "www." + row.domain;
+  const address = (await bareIsMain(env.DB, row.company_id, row.domain)) ? row.domain : "www." + row.domain;
   // Added next to an address the app has (that one stays its main address)
-  const r = await connectDomain(env, row.company_id, www, target);
+  const r = await connectDomain(env, row.company_id, address, target);
   if (!r.ok) return fail(r.error);
   const now = nowIso();
   // Our own zone proves ownership, as Connect with Cloudflare does
   await env.DB.prepare(
     `UPDATE custom_domain SET setup_method = 'cloudflare', zone = ?1, provider = 'cloudflare', verified_at = COALESCE(verified_at, ?2), updated_at = ?2 WHERE hostname = ?3 AND company_id = ?4`
   )
-    .bind(row.domain, now, www, row.company_id)
+    .bind(row.domain, now, address, row.company_id)
     .run();
-  const fresh = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(www).first<CustomDomainRow>();
+  const fresh = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(address).first<CustomDomainRow>();
   const refreshed = fresh ? ((await refreshDomain(env, fresh, true)) as DomainRow | null) : null;
   if (refreshed) {
-    const b = await addBareDomain(env, { ...refreshed, zone: row.domain } as DomainRow, { verified: true, pointed: true });
-    if (!b.ok) console.log("bought domain: bare domain skipped", b.status);
+    const b = await addAlias(env, { ...refreshed, zone: row.domain } as DomainRow, { verified: true, pointed: true });
+    if (!b.ok) console.log("bought domain: the other one of www and bare skipped", b.status);
   }
   for (const name of missing) {
     const a = await addDns(env, z.id, { type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
@@ -2559,7 +2562,18 @@ export async function requestTransferOut(env: Env, o: { companyId: string; domai
 <p>When it has left our account, the daily check marks it transferred out (renewals stop; a renewal paid but not carried out is refunded).</p>`,
     60_000
   );
-  await emailFounder(env, row, `${row.domain}: transfer requested`, [`We got your request to move ${row.domain} to another registrar. You get its authorization code by email by ${due}. Until it has moved, nothing changes.`], `domain-transfer-${row.id}-${now}`);
+  // A bare address needs more of the next DNS than www does (a CNAME isn't enough)
+  const bare = await env.DB.prepare(`SELECT 1 AS x FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(row.domain, row.company_id).first();
+  await emailFounder(
+    env,
+    row,
+    `${row.domain}: transfer requested`,
+    [
+      `We got your request to move ${row.domain} to another registrar. You get its authorization code by email by ${due}. Until it has moved, nothing changes.`,
+      ...(bare ? [`Your app is at ${row.domain}, without www. Pick DNS that can point that to us: Cloudflare, or a provider with ALIAS records.`] : [])
+    ],
+    `domain-transfer-${row.id}-${now}`
+  );
   return { ok: true };
 }
 

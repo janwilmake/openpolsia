@@ -509,8 +509,8 @@ export async function releaseDomain(env: Env, row: CustomDomainRow, force: boole
   return { ok: true };
 }
 
-/** The bare domain (example.com) of a www address goes with it (domain_alias,
- *  see domain-setup.ts): its Cloudflare hostname and its row. */
+/** The other one of www and the bare domain, sent on to this address, goes
+ *  with it (domain_alias, see domain-setup.ts): its Cloudflare hostname and its row. */
 async function releaseBareDomains(env: Env, primaryHostname: string) {
   const { results } = await env.DB.prepare(`SELECT hostname, cf_id FROM domain_alias WHERE primary_hostname = ?`)
     .bind(primaryHostname)
@@ -587,7 +587,7 @@ export async function connectDomain(
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
   const primary = !!(opts.primary || opts.replace);
 
-  // A bare domain that already sends its visitors on to a www address
+  // A bare domain (or www) that already sends its visitors on to the other
   // (domain_alias, see domain-setup.ts)
   const alias = await env.DB.prepare(`SELECT company_id, primary_hostname FROM domain_alias WHERE hostname = ?`)
     .bind(hostname)

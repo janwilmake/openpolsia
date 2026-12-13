@@ -8,6 +8,10 @@
 //   its own custom hostname whose visitors are sent on to www,
 //   aliasRedirect) and its record is in the same table; elsewhere it's the
 //   registrar's forwarding (one step) or one line (see domain-guide.ts)
+// - a domain bought here is the other way round: its DNS is ours, so the
+//   bare domain always works and is the address, and www is the domain_alias
+//   sent on to it (bareIsMain). An explicit www stays www, and a domain
+//   connected on www before stays there
 // - status for the domain page, the dashboard card (domainSummary: a pill
 //   and one problem line) and the AI: the Cloudflare stage plus a live DNS
 //   diagnosis, cached for a few seconds
@@ -30,9 +34,9 @@
 // preview (e.g. preview.example.com). An app version can have several
 // addresses (example.com and api.example.com; or example.com and
 // www.example.com, both serving it): each serves it directly, one is its
-// main address (domains.ts, is_primary). Only a production www address has a
-// bare domain that redirects to it (domain_alias); a bare domain connected as
-// an address of its own serves the app itself.
+// main address (domains.ts, is_primary). Only a production address that is
+// www.<domain> or the domain itself has the other one redirect to it
+// (domain_alias); both connected as addresses of their own serve the app.
 
 import { getDomain } from "tldts";
 import { escapeHtml, type Env } from "../../platform/types";
@@ -170,7 +174,23 @@ export async function getAlias(db: D1Database, primaryHostname: string): Promise
   return db.prepare(`SELECT * FROM domain_alias WHERE primary_hostname = ?`).bind(primaryHostname).first<AliasRow>();
 }
 
-// --- The website address: www by default ---
+// --- The website address: www by default, the bare domain when bought here ---
+
+/** A domain typed without www is its own address: bought here (the zone is
+ *  ours, so the bare domain can always point to us; not one moved in or
+ *  registered elsewhere), or set up that way already. Never when its www is
+ *  an address of the company: a connected domain stays as it is. */
+export async function bareIsMain(db: D1Database, companyId: string, domain: string): Promise<boolean> {
+  const r = await db
+    .prepare(
+      `SELECT 1 AS x WHERE NOT EXISTS (SELECT 1 FROM custom_domain WHERE hostname = 'www.' || ?1 AND company_id = ?2)
+         AND (EXISTS (SELECT 1 FROM domain_registration WHERE domain = ?1 AND company_id = ?2 AND state = 'registered' AND sandbox = 0 AND imported_at IS NULL)
+           OR EXISTS (SELECT 1 FROM domain_alias WHERE hostname = 'www.' || ?1 AND primary_hostname = ?1 AND company_id = ?2))`
+    )
+    .bind(domain, companyId)
+    .first();
+  return !!r;
+}
 
 /** What the founder typed, as the hostname to connect: a bare domain
  *  (example.com) becomes www.example.com (preview.example.com for a preview
@@ -193,23 +213,25 @@ export async function canonicalHostname(
   return { hostname: n.hostname, zone: z.zone, provider, bareTyped: false };
 }
 
-/** Connect a hostname for one app version: www by default, then the
- *  existing connect (domains.ts: ownership rule, Cloudflare hostname, added
- *  next to the addresses the app version has; primary: its main address;
- *  replace: instead of its main address). Remembers zone and provider. The
- *  bare domain of a www address is not a custom_domain row of its own but a
- *  domain_alias row (it redirects to www). */
+/** Connect a hostname for one app version: www by default (the bare domain
+ *  when bareIsMain), then the existing connect (domains.ts: ownership rule,
+ *  Cloudflare hostname, added next to the addresses the app version has;
+ *  primary: its main address; replace: instead of its main address).
+ *  Remembers zone and provider. The
+ *  other one of www and the bare domain is not a custom_domain row of its
+ *  own but a domain_alias row (it redirects to the address). */
 export async function connectAppDomain(
   env: Env,
   companyId: string,
   app: string,
   domainEnv: DomainEnv,
   input: unknown,
-  /** bare: the bare domain comes along (default); exact: connect the
-   *  hostname as typed (a bare domain stays bare, not www); move: move
+  /** other: the bare domain of a www address comes along, or www of the
+   *  bare one (default); exact: connect the hostname as typed (a bare
+   *  domain stays bare, not www); move: move
    *  without downtime (default: when the address serves a site elsewhere
    *  now); primary, replace: see connectDomain */
-  opts: { bare?: boolean; exact?: boolean; move?: boolean; primary?: boolean; replace?: boolean } = {}
+  opts: { other?: boolean; exact?: boolean; move?: boolean; primary?: boolean; replace?: boolean } = {}
 ): Promise<{ ok: true; row: DomainRow | null } | { ok: false; error: string; status: number }> {
   let c = await canonicalHostname(input, domainEnv);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
@@ -219,6 +241,8 @@ export async function connectAppDomain(
     if (p.apex !== "flatten" && p.apex !== "alias") {
       return { ok: false, error: `${p.key === "other" ? "Your provider" : p.name} can't point ${c.zone} itself to us. Tick www too.`, status: 400 };
     }
+    c = { ...c, hostname: c.zone };
+  } else if (domainEnv === "production" && c.bareTyped && (await bareIsMain(env.DB, companyId, c.zone))) {
     c = { ...c, hostname: c.zone };
   }
   // Still serving a site elsewhere: hostname and certificate first, then
@@ -231,15 +255,15 @@ export async function connectAppDomain(
   // Connected before, not live yet, and serving elsewhere: it moves now
   if (row && move && !row.move && !row.active_at) row = (await startMove(env, row)) as DomainRow;
   // The bare domain comes along (not a step of its own) where the provider
-  // can point it to us; addBareDomain keeps its own checks (in use
-  // elsewhere, TXT proof when it was another company's). When it can't,
-  // the domain page says so in one line.
+  // can point it to us, www of a bare address anywhere; addAlias keeps its
+  // own checks (in use elsewhere, TXT proof when it was another company's).
+  // When it can't, the domain page says so in one line.
   const alias = row ? await getAlias(env.DB, row.hostname) : null;
-  if (opts.bare === false) {
+  if (opts.other === false) {
     if (alias) await releaseAlias(env, alias, true);
-  } else if (row && bareCanPoint(row) && !alias) {
-    const b = await addBareDomain(env, row);
-    if (!b.ok) console.log("bare domain with www skipped", b.status);
+  } else if (row && !alias && (bareCanPoint(row) || (await wwwOffer(env.DB, row)))) {
+    const b = await addAlias(env, row);
+    if (!b.ok) console.log(`${bareOf(row) ? "bare domain with www" : "www with the bare domain"} skipped`, b.status);
   }
   return { ok: true, row: row && (await getRow(env.DB, row.hostname)) };
 }
@@ -307,8 +331,11 @@ export async function setupDomain(
   const primary = !!opts.primary;
   if (sub) {
     if (ticks.bare || ticks.www) note(await connectAppDomain(env, companyId, app, "production", sub, { primary }));
-  } else if (ticks.www) note(await connectAppDomain(env, companyId, app, "production", "www." + zone, { bare: !!ticks.bare, primary }));
-  else if (ticks.bare) note(await connectAppDomain(env, companyId, app, "production", zone, { exact: true, primary }));
+  } else if (ticks.www) {
+    // Both, typed without www: connectAppDomain picks which one is the address
+    const typed = ticks.bare ? n.hostname : "www." + zone;
+    note(await connectAppDomain(env, companyId, app, "production", typed, { other: !!ticks.bare, primary }));
+  } else if (ticks.bare) note(await connectAppDomain(env, companyId, app, "production", zone, { exact: true, other: false, primary }));
   if (ticks.preview) note(await connectAppDomain(env, companyId, app, "preview", sub ? previewOf(sub, zone) : "preview." + zone));
   if (ticks.wildcard) note(await addWildcard(env, companyId, zone));
   if (ticks.email) {
@@ -402,43 +429,49 @@ export function bareOf(row: { hostname: string; zone?: string | null; env?: stri
   return row.zone && envOf(row) === "production" && row.hostname === "www." + row.zone ? row.zone : null;
 }
 
-// --- The bare domain (domain_alias) ---
+/** www of a bare domain that is the address (bareIsMain), when it isn't
+ *  used now; null for any other address. */
+export async function wwwOffer(db: D1Database, row: { hostname: string; company_id: string; zone?: string | null; env?: string | null }): Promise<string | null> {
+  if (!row.zone || envOf(row) !== "production" || row.hostname !== row.zone) return null;
+  return (await bareIsMain(db, row.company_id, row.zone)) && !(await getAlias(db, row.hostname)) ? "www." + row.zone : null;
+}
 
-/** Add the bare domain of a www address (with www, "Use it too", or by
- *  Connect with Cloudflare). `verified`: ownership is already proven (the
- *  founder's Cloudflare account has the zone). `pointed`: its record to us
+// --- The other one of www and the bare domain (domain_alias) ---
+
+/** Add the bare domain of a www address, or www of a bare one (wwwOffer):
+ *  with the address, "Use it too", or by Connect with Cloudflare.
+ *  `verified`: ownership is already proven (the founder's Cloudflare
+ *  account has the zone). `pointed`: its record to us
  *  was just made, so its Cloudflare hostname can be created now; otherwise
  *  that waits until DNS shows the record (refreshAlias). */
-export async function addBareDomain(
+export async function addAlias(
   env: Env,
   primary: DomainRow,
   opts: { verified?: boolean; pointed?: boolean } = {}
 ): Promise<{ ok: true; alias: AliasRow | null } | { ok: false; error: string; status: number }> {
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
-  const bare = bareOf(primary);
-  if (!bare) return { ok: false, error: "Only a www address has a bare domain to add.", status: 400 };
-  const existing = await getAliasByHostname(env.DB, bare);
-  if (existing && existing.primary_hostname === primary.hostname) {
-    return { ok: true, alias: await refreshAlias(env, existing, primary, true, { pointed: opts.pointed }) };
-  }
-  if (existing) return { ok: false, error: `${bare} is already connected to another website.`, status: 409 };
-  if (await getRow(env.DB, bare)) return { ok: false, error: `${bare} is already connected on OpenPolsia.`, status: 409 };
+  const added = await getAlias(env.DB, primary.hostname);
+  if (added) return { ok: true, alias: await refreshAlias(env, added, primary, true, { pointed: opts.pointed }) };
+  const other = bareOf(primary) || (await wwwOffer(env.DB, primary));
+  if (!other) return { ok: false, error: "Only a www address has a bare domain to add.", status: 400 };
+  if (await getAliasByHostname(env.DB, other)) return { ok: false, error: `${other} is already connected to another website.`, status: 409 };
+  if (await getRow(env.DB, other)) return { ok: false, error: `${other} is already connected on OpenPolsia.`, status: 409 };
   const now = new Date().toISOString();
-  const verifiedAt = opts.verified || !(await needsOwnershipProof(env, bare, primary.company_id)) ? now : null;
-  // The www address moves without downtime and the bare domain serves a site
-  // elsewhere too: it moves the same way (made now, switched with www)
-  const move = primary.move === MOVE_WAITING && !opts.pointed && (await servesElsewhere(bare)) ? MOVE_WAITING : null;
+  const verifiedAt = opts.verified || !(await needsOwnershipProof(env, other, primary.company_id)) ? now : null;
+  // The address moves without downtime and the other one serves a site
+  // elsewhere too: it moves the same way (made now, switched with it)
+  const move = primary.move === MOVE_WAITING && !opts.pointed && (await servesElsewhere(other)) ? MOVE_WAITING : null;
   try {
     await env.DB.prepare(
       `INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, created_at, updated_at, move) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)`
     )
-      .bind(bare, primary.hostname, primary.company_id, verifiedAt, now, move)
+      .bind(other, primary.hostname, primary.company_id, verifiedAt, now, move)
       .run();
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     throw e;
   }
-  const alias = (await getAliasByHostname(env.DB, bare))!;
+  const alias = (await getAliasByHostname(env.DB, other))!;
   return { ok: true, alias: await refreshAlias(env, alias, primary, true, { pointed: opts.pointed }) };
 }
 
@@ -621,8 +654,8 @@ function storedDiagnosis(row: DomainRow): Diagnosis | null {
   }
 }
 
-/** The guide for a row (steps for its provider). */
-export function guideFor(row: DomainRow, alias: AliasRow | null, extra: RecordRow[] = []): Guide {
+/** The guide for a row (steps for its provider). `offer`: www could be added (wwwOffer) */
+export function guideFor(row: DomainRow, alias: AliasRow | null, extra: RecordRow[] = [], offer: string | null = null): Guide {
   return buildGuide({
     extra,
     hostname: row.hostname,
@@ -632,6 +665,7 @@ export function guideFor(row: DomainRow, alias: AliasRow | null, extra: RecordRo
     apexTxt: alias && !alias.verified_at ? { name: txtName(alias.hostname), value: txtValue(row.token) } : null,
     // Only a production www address has a bare domain
     bare: envOf(row) === "production",
+    www: !!offer || alias?.hostname === "www." + row.hostname,
     // Its record (and "delete what's at @") only when it's ours to point:
     // added for this address (not stopped, not connected elsewhere)
     bareInTable: !!alias && alias.primary_hostname === row.hostname,
@@ -779,8 +813,9 @@ export interface DomainStatus {
   setupMethod: string | null;
   guide: Guide;
   diagnosis: Diagnosis | null;
-  /** The bare domain. `possible`: this address has one; `added`: it is
-   *  connected (redirects to www); `note`: why it isn't, in one line */
+  /** The other one of www and the bare domain: the bare domain of a www
+   *  address, www of a bare one. `possible`: this address has one; `added`:
+   *  it is connected (redirects here); `note`: why it isn't, in one line */
   bare: { possible: boolean; hostname: string | null; added: boolean; live: boolean; ok: boolean; mode: string | null; note?: string | null };
   /** For the dashboard card: the status pill, and what's wrong in one line */
   badge: DomainBadge;
@@ -827,14 +862,14 @@ export async function domainStatus(env: Env, row: DomainRow, opts: { refresh?: b
       await maybeEmailLive(env, r);
     }
   }
-  const s = statusOf(r, alias, diagnosis, await extrasFor(env.DB, r));
+  const s = statusOf(r, alias, diagnosis, await extrasFor(env.DB, r), await wwwOffer(env.DB, r));
   s.inMain = await inMainTable(env.DB, r);
   if (s.bare.possible && !s.bare.added && s.bare.hostname) s.bare.note = await bareNote(env.DB, r, s.bare.hostname);
   return s;
 }
 
-/** Why a www address has no bare domain, when that's not by choice: it's
- *  connected somewhere else. null: it can simply be added. */
+/** Why an address has no bare domain (or www) next to it, when that's not
+ *  by choice: it's connected somewhere else. null: it can simply be added. */
 async function bareNote(db: D1Database, row: DomainRow, bare: string): Promise<string | null> {
   const other = await getAliasByHostname(db, bare);
   if ((other && other.primary_hostname !== row.hostname) || (await getRow(db, bare))) {
@@ -849,7 +884,7 @@ export async function storedDomainStatuses(db: D1Database, companyId: string): P
   const { results } = await db.prepare(`SELECT * FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<DomainRow>();
   const out: DomainStatus[] = [];
   for (const row of results || []) {
-    const s = statusOf(row, await getAlias(db, row.hostname), storedDiagnosis(row), await extrasFor(db, row));
+    const s = statusOf(row, await getAlias(db, row.hostname), storedDiagnosis(row), await extrasFor(db, row), await wwwOffer(db, row));
     s.inMain = await inMainTable(db, row);
     out.push(s);
   }
@@ -882,14 +917,14 @@ export const MOVE_LABELS = {
   switch: "Ready. Step 2: change the record now.",
 };
 
-function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | null, extras?: Extras): DomainStatus {
+function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | null, extras?: Extras, offer: string | null = null): DomainStatus {
   // The same rule as the redirect (app-address.ts): the card and the
   // openpolsia.app address agree on whether this is the app's address
   const live = isActiveDomain(r);
   const sendsTo = (!live && diagnosis?.redirectsTo) || null;
   const move = live || sendsTo ? null : moveView(r, alias, diagnosis?.moveSeen);
   const stage: Stage = live ? "live" : !move && r.verified_at && (r.status === "active" || diagnosis?.recordOk) ? "ssl" : "record";
-  const guide = guideFor(r, alias, extras?.records || []);
+  const guide = guideFor(r, alias, extras?.records || [], offer);
   if (move) {
     // Not proven yet: our ownership TXT is the first record of step 1 (its
     // Cloudflare hostname, and so the other records, come after it)
@@ -898,7 +933,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
     move.records.unshift(...own.map((x) => ({ ...x, note: undefined, seen: seen && x.fqdn! in seen ? !!seen[x.fqdn!] : null })));
     if (own.length) move.step = "records";
   }
-  const bare = bareOf(r);
+  const bare = bareOf(r) || alias?.hostname || offer;
   // A move's address still points elsewhere on purpose: no problem line for that
   const problem = live || move ? null : problemLine(diagnosis);
   // Its record couldn't be read just now (our side): nothing to ask for
@@ -1044,6 +1079,11 @@ export async function boughtHere(db: D1Database, companyId: string, row: { hostn
  *  since that ISO time): platform emails don't name it yet (NEW_DOMAIN_QUIET_MS). */
 const FRESHLY_BOUGHT_SQL = `EXISTS (SELECT 1 FROM domain_registration g WHERE g.company_id = d.company_id AND g.domain = d.zone AND g.state = 'registered' AND g.registered_at > ?1)`;
 
+/** The other one of www and the bare domain, for the AI: under the name of what it is. */
+export function otherAddress<T>(s: Pick<DomainStatus, "bare" | "zone">, view: T): { bareDomain?: T; wwwAddress?: T } {
+  return !s.bare.possible ? {} : s.bare.hostname === "www." + s.zone ? { wwwAddress: view } : { bareDomain: view };
+}
+
 /** Same diagnosis as the dashboard, for the AI (uses the stored Cloudflare
  *  status and checks DNS now). */
 export async function checkDomainForAi(db: D1Database, companyId: string, app?: string | null, env?: string | null, platform?: Env) {
@@ -1085,9 +1125,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       stage: s.stage,
       status: s.live ? "live" : s.stageLabel,
       summary: s.live ? liveLine : settling(s.hostname, !!r.active_at),
-      bareDomain: s.bare.possible
-        ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, ...(s.bare.live ? {} : { note: settling(s.bare.hostname || s.hostname, !!alias?.active_at) }) }
-        : undefined,
+      ...otherAddress(s, { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, ...(s.bare.live ? {} : { note: settling(s.bare.hostname || s.hostname, !!alias?.active_at) }) }),
       ...(otherAddresses ? { otherAddresses } : {}),
       subdomains,
       note: "Bought here: we manage its DNS. Never ask the founder to change DNS records for it.",
@@ -1121,7 +1159,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     status: s.live ? "live" : here?.status || s.stageLabel,
     summary: s.live ? liveLine : here?.status ? here.steps : diagnosis.summary,
     diagnosis: s.live || here?.status ? undefined : diagnosisText(diagnosis),
-    bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text } : undefined,
+    ...otherAddress(s, { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text }),
     steps: s.live ? undefined : here ? here.steps : guideText(s.guide),
     releaseAt: s.releaseAt || undefined,
     ...(otherAddresses ? { otherAddresses } : {}),
@@ -1429,7 +1467,7 @@ async function shareUrl(env: Env, row: DomainRow): Promise<string> {
 export async function checkPendingDomains(env: Env): Promise<void> {
   const now = Date.now();
 
-  // Bare domains left without their www domain (removed, released, company deleted)
+  // Bare domains (or www) left without the address they go to (removed, released, company deleted)
   const { results: orphans } = await env.DB.prepare(
     `SELECT a.* FROM domain_alias a LEFT JOIN custom_domain d ON d.hostname = a.primary_hostname WHERE d.hostname IS NULL LIMIT 20`
   ).all<AliasRow>();
@@ -1590,8 +1628,8 @@ export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<nu
   return emailed;
 }
 
-/** Bare domains that were live once (they redirect to their www address),
- *  read again at Cloudflare about hourly like live domains: one that
+/** Bare domains (and www of a bare address) that were live once (they
+ *  redirect to their address), read again at Cloudflare about hourly like live domains: one that
  *  stopped being served is seen (the redirect stops, aliasRedirect), and
  *  one Cloudflare marked "moved" is asked to check again once it points to
  *  us (refreshAlias, movedBack). */

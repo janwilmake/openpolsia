@@ -5,7 +5,7 @@
 //   GET    /api/company/:id/domains/:app/:env/status[?force=1]
 //   POST   /api/company/:id/domains/:app/:env/connect   {hostname} (instead of its main address)
 //   DELETE /api/company/:id/domains/:app/:env[?hostname=]  (its main address, or that one of its addresses)
-//   POST   /api/company/:id/domains/:app/:env/bare      (DELETE: stop using it)
+//   POST   /api/company/:id/domains/:app/:env/bare      (the bare domain, or www of a bare address; DELETE: stop using it)
 //   POST   /api/company/:id/domains/:app/:env/share     -> {url, text}
 //   POST   /api/company/:id/domains/:app/setup          {domain, bare, www, preview, email, wildcard}
 //          (what the founder ticked, each on its own) -> {zone, errors}
@@ -31,7 +31,7 @@ import { type createAuth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { companyPassesGate } from "../../platform/plan";
 import {
-  addBareDomain,
+  addAlias,
   cleanAppName,
   MAIN_APP,
   cleanEnv,
@@ -135,7 +135,7 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   if (!row) return json({ error: "Connect a domain first." }, 404);
 
   if (action === "bare" && request.method === "POST") {
-    const r = await addBareDomain(env, row);
+    const r = await addAlias(env, row);
     if (!r.ok) return json({ error: r.error }, r.status);
     return respond(row, false, true);
   }
