@@ -370,15 +370,15 @@ export async function usedBytes(db: D1Database, companyId: string): Promise<numb
 // ---------- Bodies ----------
 
 /** A stream that errors when it carries more or fewer bytes than declared.
- *  beforeEnd: awaited before its last bytes go on; throwing, the stream
+ *  beforeEnd: called before its last bytes go on; throwing, the stream
  *  fails and nothing is stored (what the path held stays). */
-export function exactly(stream: ReadableStream, size: number, beforeEnd?: () => Promise<void>): ReadableStream {
+export function exactly(stream: ReadableStream, size: number, beforeEnd?: () => void): ReadableStream {
   let seen = 0;
   const counted = stream.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
-      async transform(chunk, ctl) {
+      transform(chunk, ctl) {
         seen += chunk.byteLength;
-        if (seen === size) await beforeEnd?.();
+        if (seen === size) beforeEnd?.();
         if (seen > size) ctl.error(new FilesError(413, `The body is larger than the size given (${size} bytes).`));
         else ctl.enqueue(chunk);
       },
@@ -401,7 +401,7 @@ interface Body {
 }
 
 /** What put() takes: text, bytes, or a stream with its size. */
-function toBody(body: unknown, size: unknown, beforeEnd?: () => Promise<void>): Body {
+function toBody(body: unknown, size: unknown, beforeEnd?: () => void): Body {
   if (typeof body === "string") {
     const b = new TextEncoder().encode(body);
     return { value: b, size: b.byteLength };
@@ -461,7 +461,7 @@ export interface ScopedFilesOptions {
   /** The app was deleted: it stores nothing any more (asked when a put
    *  starts and before a stream's last bytes). A file stored after the
    *  app went would outlive it, and the next app of the name would get it */
-  appGone?: () => boolean | Promise<boolean>;
+  appGone?: () => boolean;
 }
 
 /** The files of one company in one scope (its company files, or one app
@@ -573,23 +573,20 @@ export class ScopedFiles {
   async put(path: string, body: unknown, options: { contentType?: string; size?: number } = {}): Promise<FileInfo> {
     const key = this.key(path);
     const contentType = contentTypeFor(path, options?.contentType, true);
-    const still = async () => {
-      if (await this.o.appGone?.()) throw new FilesError(409, "The app was deleted, so the file wasn't stored.");
+    const still = () => {
+      if (this.o.appGone?.()) throw new FilesError(409, "The app was deleted, so the file wasn't stored.");
     };
+    still();
     const b = toBody(body, options?.size, still);
     if (b.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
-    const cancel = () => {
-      if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
-    };
-    await still().catch((e) => {
-      cancel();
-      throw e;
-    });
     await this.op("write");
     // Free: the fixed limit. Paid: none (billed per MB-day). Either way,
     // while the budget has stopped the apps or can't pay for more storage
     // this month the files can't grow (smaller replacements still fit)
     const fixed = fileQuotaBytes(this.o.tier);
+    const cancel = () => {
+      if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
+    };
     let blocked: Blocked;
     let quota: number | null;
     let r: Reservation | null;
