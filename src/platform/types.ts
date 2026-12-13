@@ -162,6 +162,10 @@ export interface Env {
   CF_EDGE_PLATFORM_TOKEN?: string;
   /** Where the edge worker forwards to (default BETTER_AUTH_URL's origin) */
   EDGE_PLATFORM_ORIGIN?: string;
+  /** Secret: search on the public web (exa.ts). Unset: we look nobody up
+   *  (founder-lookup.ts). Set it only 30 days after the email about a new
+   *  sub-processor (the DPA, §5). */
+  EXA_API_KEY?: string;
   /** Phone (src/capabilities/phone/): our main Twilio account's SID (a
    *  var or secret) and a Main API key on it (SID and secret: secrets;
    *  Main, not Standard, since only Main keys manage subaccounts). Unset:

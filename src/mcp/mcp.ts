@@ -49,7 +49,7 @@
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
-import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { bashSummary } from "./tools/bash";
 import { textBooleans } from "./arg-help";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
@@ -84,6 +84,7 @@ import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } fro
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
 import { emailOf, recordAudit } from "../platform/audit";
+import { introStep } from "../platform/founder-intro";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import {
@@ -286,12 +287,14 @@ const MASKED_ARGS: Record<string, string[]> = {
   // Why someone is invited: about a person (invite-why.ts)
   members: ["why", "task"],
   // Phone paperwork: the business's and its representative's details (phone-compliance.ts)
-  phoneCompliance: ["fields"]
+  phoneCompliance: ["fields"],
+  // Who the founder is (mcp-founder-intro.ts): only theirs
+  founderIntro: ["intro", "links"]
 };
 /** Tools of which only these arguments are logged: the others hold a
  *  document's text, also in a call with other names for them (oldText or
  *  old_string beside the path) */
-const LOGGED_ARGS: Record<string, string[]> = { editFile: ["title", "path", "id", "company"] };
+const LOGGED_ARGS: Record<string, string[]> = { editFile: ["title", "path", "id", "company"], founderIntro: ["skip"] };
 /** Tools whose path's query is masked: a Stripe path (stripeRequest: the
  *  old name), an app's (callApp) */
 const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest", "callApp"];
@@ -796,7 +799,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           // A fresh stage for the instructions (stageOf)
           if (name === "whoami") rememberStage(target.id, nextSkillOf(answer));
           // A trial's whoami says so, with the claim link
-          if (name === "whoami" && trialInfo) answer = withTrial(answer, trialInfo);
+          if (name === "whoami" && trialInfo) answer = withFields(answer, (v) => ({ trial: trialInfo, ...v }));
         } else answer = companyTool ? noCompanyAnswer() : { unknownTool: true };
       } catch (e) {
         thrown = String((e as Error)?.message || e).slice(0, 200);
@@ -829,8 +832,15 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // meant another one sees it
       if (worked && !badRef && !lostRefused && (companyTool || name === "members")) answer = namedAnswer(answer, worked);
       const ok = !("unknownTool" in answer) && !answer.isError;
+      const wentLive = name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true);
+      // Who the founder is (founder-intro.ts): their AI asks once something
+      // of their own is live; never in a trial, an eval run or Jan's build
+      if (ok && (name === "whoami" || wentLive) && worked?.role === "owner" && !trial && !isBoundGrant(grant)) {
+        const step = await introStep(env.DB, grant.user_id, { companyId, live: wentLive });
+        if (step) answer = withFields(answer, (v) => ({ ...v, founderIntro: step }));
+      }
       // The funnel: an app put live (the first one is "first site live")
-      if (ok && companyId && (name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true))) {
+      if (ok && companyId && wentLive) {
         const app = (args as Record<string, unknown>).app;
         ctx.waitUntil(recordFunnel(env.DB, worked?.owner_id || grant.user_id, "site_live", { feature: typeof app === "string" ? app : "", companyId }));
       }
@@ -908,14 +918,14 @@ export function namedAnswer(answer: McpCallAnswer, c: Pick<McpCompany, "id" | "n
   return { ...answer, content: [...answer.content, { type: "text", text: `Company: ${label}` }], _meta: meta };
 }
 
-/** whoami's answer with the agent trial in it (left as it is when it isn't
- *  a JSON object). */
-function withTrial(answer: McpCallAnswer, trial: Record<string, unknown>): McpCallAnswer {
+/** A tool's answer with more in it (whoami: the agent trial; who the
+ *  founder is, to ask); left as it is when it isn't a JSON object. */
+function withFields(answer: McpCallAnswer, add: (v: Record<string, unknown>) => Record<string, unknown>): McpCallAnswer {
   if ("unknownTool" in answer || answer.isError || answer.content[0]?.type !== "text") return answer;
   try {
     const v = JSON.parse(answer.content[0].text);
     if (!v || typeof v !== "object" || Array.isArray(v)) return answer;
-    return { ...answer, content: [{ type: "text", text: JSON.stringify({ trial, ...v }, null, 1) }, ...answer.content.slice(1)] };
+    return { ...answer, content: [{ type: "text", text: JSON.stringify(add(v), null, 1) }, ...answer.content.slice(1)] };
   } catch {
     return answer;
   }

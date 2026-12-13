@@ -69,6 +69,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   domains: destructive("Domains", false, true),
   // One domain, app or repo to another company of the founder's (mcp-move.ts)
   move: destructive("Move", false, true),
+  // A few lines about themselves, which they approved (mcp-founder-intro.ts)
+  founderIntro: write("About the Founder", true),
 
   // MCP apps (mcp-apps.ts): titles are set there; decideCard and stripeRule
   // set all four hints there too

@@ -389,6 +389,11 @@ function historyHTML(f: Finances): string {
   // One row per month (and company, across companies), its kinds in small
   const groups = new Map<string, { month: string; companyId: string | null; total: number; kinds: string[] }>();
   for (const u of f.uses) {
+    // The account's, of no company: a row of its own
+    if (u.kind === "search") {
+      groups.set(`${u.month}|search`, { month: u.month, companyId: null, total: u.usdMicros, kinds: [USE_KINDS.search] });
+      continue;
+    }
     const key = all ? `${u.month}|${u.companyId}` : u.month;
     const g = groups.get(key) ?? { month: u.month, companyId: u.companyId, total: 0, kinds: [] };
     g.total += u.usdMicros;
@@ -398,7 +403,7 @@ function historyHTML(f: Finances): string {
   const uses = groups.size
     ? `<section class="card"><h3>Wallet use${pays ? "" : csv}</h3><table class="tight">${[...groups.values()]
         .slice(0, 24)
-        .map((g) => `<tr><td>${escapeHtml(g.month)}${all ? ` ${escapeHtml(nameOf(f, g.companyId))}` : ""} <small>${escapeHtml(g.kinds.join(", "))}</small></td><td>${um(g.total)}</td></tr>`)
+        .map((g) => `<tr><td>${escapeHtml(g.month)}${all && g.kinds[0] !== USE_KINDS.search ? ` ${escapeHtml(nameOf(f, g.companyId))}` : ""} <small>${escapeHtml(g.kinds.join(", "))}</small></td><td>${um(g.total)}</td></tr>`)
         .join("")}</table></section>`
     : "";
   return pays && uses ? `<div class="grid">${pays}${uses}</div>` : pays || uses;
