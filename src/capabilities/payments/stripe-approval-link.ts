@@ -27,7 +27,9 @@
 // company DO decides the card on the founder's path: the stored request is
 // sent once (the card's own idempotency key and stripe_sent_request record
 // it), or the rule is stored, and the result is stored on the card. The agent can't use the link:
-// it needs the founder's browser session.
+// it needs the founder's browser session. One exception, off by default:
+// "Confirm in the chat" (mcp/confirm-in-chat.ts) runs the same page and
+// click for the founder's yes in the chat.
 import { recordAudit } from "../../platform/audit";
 import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
@@ -55,7 +57,8 @@ export const APPROVAL_LINKS_PER_DAY = 50;
 export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, ADS_CAMPAIGN_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION];
 const TOKEN = /^opap_[A-Za-z0-9_-]{43}$/;
 const MINUTES = APPROVAL_LINK_TTL_MS / 60_000;
-const hashOf = (token: string) => sha256Hex("stripe-approval:" + token);
+export const approvalLinkHash = (token: string) => sha256Hex("stripe-approval:" + token);
+const hashOf = approvalLinkHash;
 
 /** What deciding a card over MCP gets (decideCard, company-do.ts
  *  mcpFounderCard): the founder's path without the link-only actions, so
@@ -101,7 +104,7 @@ export async function pruneApprovalLinks(db: D1Database): Promise<void> {
 /** The company DO's methods the link uses (company-do.ts). */
 export interface ApprovalLinkStub {
   mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }>;
-  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject", by?: string): Promise<FounderCardAnswer>;
+  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject", by?: string, via?: "link" | "chat"): Promise<FounderCardAnswer>;
 }
 
 const STRIPE_ID = /\b(?:cus|ch|py|pi|re|in|ii|sub|si|price|prod|plink|cs|promo|seti|pm|src|dp|txn|cn|bps)_[A-Za-z0-9]+\b/g;
@@ -155,8 +158,14 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
     return signInRedirect(request, url.pathname);
   }
-  const userId = session.user.id;
-  const hash = await hashOf(token);
+  return approvalPage(request, env, url, await hashOf(token), { id: session.user.id, email: session.user.email, via: "link" }, ctx);
+}
+
+/** The page and its click for a link's hash, once it is known who does it:
+ *  the signed-in founder (via "link"), or the founder's yes in the chat
+ *  (via "chat": confirm-in-chat.ts, the only other caller). */
+export async function approvalPage(request: Request, env: Env, url: URL, hash: string, who: { id: string; email?: string | null; via: "link" | "chat" }, ctx?: ExecutionContext): Promise<Response> {
+  const userId = who.id;
   const now = Date.now();
   const why = async () => {
     const row = await env.DB.prepare(`SELECT user_id, used_at FROM stripe_approval_link WHERE token_hash = ?`).bind(hash).first<{ user_id: string; used_at: number | null }>();
@@ -188,6 +197,10 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   const rule = action === STRIPE_APP_RULE_ACTION;
   // An ad campaign (ads-tools.ts): its card's lines, exactly what is approved
   const ads = action === ADS_CAMPAIGN_ACTION;
+  const ipCountry = String((request as any).cf?.country || request.headers.get("cf-ipcountry") || "");
+  // In the chat the request is the AI's: where the founder is comes from
+  // their account, and without it (or with a region we can't tell) ads stay on the page
+  if (ads && who.via === "chat" && ["", "UA"].includes(ipCountry.toUpperCase())) return pageOf("On the page", "We can't tell which country you're in from here: open the link to approve ads.", 409);
 
   // The founder's own account (stripe-owner.ts): making it, and the links of
   // a company on it. Its first link asks whose the company is, per company
@@ -225,7 +238,7 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   const confirmed = askWhose && decision === "approve";
   if (confirmed && form.get("mine") !== "yes") return pageOf("Nothing done", `Tick the box first: your own Stripe account is only for companies that are yours. A client's company gets its own (ask your agent).`, 400);
   // An ad campaign: the boxes ticked, stored with the approval before it is decided (the link stays unused when they aren't)
-  const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), ipCountry: String((request as any).cf?.country || request.headers.get("cf-ipcountry") || ""), ipRegion: String((request as any).cf?.regionCode || ""), userAgent: request.headers.get("user-agent") } : null;
+  const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), ipCountry, ipRegion: String((request as any).cf?.regionCode || ""), userAgent: request.headers.get("user-agent") } : null;
   if (adsApproval) {
     // The boxes first (the link stays unused when they aren't ticked)
     const ok = await checkApproval(env.DB, adsApproval);
@@ -254,14 +267,14 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   if (confirmed && !(await startSharing(env.DB, { companyId: company.id, userId, accountId: holder!.account_id, text: whose! })) && !(await isSharing(env.DB, company.id))) {
     return pageOf("Not possible", "This company can't sell through your own Stripe account: somebody else is, was or is invited in it, it was set up for a client, or Stripe paused your account. It can get its own account (ask your agent). Nothing was sent.", 409);
   }
-  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, session.user.email || undefined);
+  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via);
   // The company's activity (audit.ts): the owner's click, done or not
   await recordAudit(env.DB, {
     companyId: company.id,
     kind: "user",
     actorId: userId,
-    label: session.user.email || null,
-    via: "link",
+    label: who.email || null,
+    via: who.via,
     action: `card.${decision}`,
     detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: action, ...(confirmed ? { soldBy: holder!.seller, notForClient: true, confirmed: whose } : {}) }),
     ok: out.status === 200 && !!out.body.card

@@ -105,6 +105,7 @@ const TESTS = {
   "company-tree": ["company-tree-test"], // a company under another, per person (company-tree.ts): set, clear, move, the depth limit, loops, others' companies, per person, lost access, a handover; updateCompany and createCompany parent, listCompanies under; the company page's Under form (same origin); /dashboard's tree; the real worker, D1 on SQLite
   payer: ["payer-test"], // someone in the team pays for a company (payer.ts): the right, accepting, the switch in a month, the owner's 7 days, failures, leaks; the real worker and CompanyDO
   "founder-intro": ["founder-intro-test"], // who the founder is (founder-intro.ts): founderIntro, saveFounderIntro, /account, the question; the real worker, D1 on SQLite
+  "confirm-in-chat": ["confirm-in-chat-test"], // "Confirm in the chat" (confirm-switch.ts, confirm-in-chat.ts): the switch, each action on and off, whose a code is, used, expired, changed, the database failing, ChatGPT, a secret's value in no log; the real worker, every migration
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
   blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo

@@ -137,6 +137,13 @@ const check = (name, ok, detail) => {
       m.dashboardHTML({ email, companies: [] }).includes('href="/start">Get started</a>')
   );
   {
+    const sw = (on) => m.accountPageHTML({ email, confirmInChat: on }).match(/<label class="sw"><input[^>]*>[^<]*<\/label>/)?.[0] ?? "";
+    check(
+      "account: one switch, Confirm in the chat, off unless it is on, with the risk in one line",
+      sw(true).includes(" checked") && !sw(false).includes(" checked") && !sw(undefined).includes(" checked") && sw(false).endsWith(">Confirm in the chat</label>") && m.accountPageHTML({ email }).includes("At your own risk")
+    );
+  }
+  {
     const claude = { ref: "claude", name: "Claude", host: "" };
     const odd = { ref: null, name: 'Bot"><img src=x>', host: "bot.example" };
     const on = (clients, companies = [company]) => m.dashboardHTML({ email, companies, routines: { clients, lang: "en", phone: false } });

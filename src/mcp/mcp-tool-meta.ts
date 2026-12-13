@@ -61,6 +61,10 @@ export const TOOL_META: Record<string, ToolMeta> = {
   topUpLink: write("Wallet Top-Up Link", false, true),
   setWalletCap: destructive("Set Wallet Cap", true),
   autoRecharge: destructive("Wallet Auto-Recharge", true, true),
+  // What waits for the founder, after their yes in the chat (confirm-in-chat.ts): money too
+  confirmAction: destructive("Confirm for the Founder", false, true),
+  // (it saves the codes it gives)
+  listInvites: write("Invites to Accept", false),
   // The team (mcp-members.ts): invites email people, remove and transfer
   // take access away or give the company away (transfer: a link only)
   members: destructive("Team Members", false, true),

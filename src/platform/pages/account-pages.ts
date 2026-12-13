@@ -122,6 +122,22 @@ function introSave(form) {
   return false;
 }`;
 
+// Confirm in the chat (confirm-switch.ts; POST /api/account/confirm-in-chat,
+// account-routes.ts). The line beside the switch is kept with each time it
+// was turned on: what they agreed to
+export const CONFIRM_LABEL = "Confirm in the chat";
+export const CONFIRM_RISK =
+  "Your AI can do what now needs your click (payments, limits, keys, handovers) once you say yes in the chat. At your own risk: an AI can get it wrong or be tricked.";
+const CONFIRM_SCRIPT = `function confirmInChat(box) {
+  var on = box.checked;
+  box.disabled = true;
+  var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
+  fetch('/api/account/confirm-in-chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { if (d && d.ok) box.disabled = false; else back(); })
+    .catch(back);
+}`;
+
 // The Secrets card: Move to… and the owner's switch for their account
 // secrets here (POST /api/company/<id>/secrets/..., worker.ts; names and
 // levels only, never a value)
@@ -273,6 +289,13 @@ ul.rows{list-style:none}
 .links a{color:var(--forest)}
 .empty{padding:28px 0 8px;display:grid;gap:14px;justify-items:start}
 .act{display:grid;gap:6px;justify-items:start;padding:16px 0}
+.sw{display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer}
+.sw input{appearance:none;flex:none;width:38px;height:22px;margin:0;border-radius:11px;background:var(--muted);position:relative;cursor:pointer;transition:background .15s}
+.sw input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--paper);transition:left .15s}
+.sw input:checked{background:var(--forest)}
+.sw input:checked::after{left:19px}
+.sw input:focus-visible{outline:2px solid var(--forest);outline-offset:2px}
+.sw input:disabled{opacity:.6}
 .about{display:grid;gap:10px;justify-items:start;padding:2px 0 14px}
 .about[hidden]{display:none}
 .about p{white-space:pre-line;overflow-wrap:anywhere}
@@ -759,13 +782,15 @@ function aboutCard(intro: FounderIntro | null): string {
 <form class="about" id="intro-form" hidden onsubmit="return introSave(this)"><label>Who you are<textarea id="intro-text" name="intro" rows="4" maxlength="${INTRO_MAX}">\n${escapeHtml(intro?.text ?? "")}</textarea></label><label>Links, one per line<textarea name="links" rows="${Math.max(2, links.length)}" spellcheck="false" autocapitalize="off" placeholder="linkedin.com/in/you">\n${escapeHtml(links.join("\n"))}</textarea></label><div class="btns"><button type="submit">Save</button><button type="button" onclick="introEdit(false)">Cancel</button></div></form><p class="hint" id="intro-line" role="status"></p></div>`;
 }
 
-/** /account: who the founder is, and their data. Export and Delete each
+/** /account: who the founder is, whether their AI may confirm for them
+ *  (confirm-switch.ts), and their data. Export and Delete each
  *  email a link (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 ${aboutCard(i.intro ?? null)}
+<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)}</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT] });
 }

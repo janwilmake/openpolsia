@@ -30,7 +30,7 @@ import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from ".
 import { WALLET, companyCap, expiringView, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "./agent-spend";
-import { changeMonthly, firstChargeAt, monthlyOf, monthlyView } from "./monthly-topup";
+import { changeMonthly, linkHasTrial, monthlyOf, monthlyView } from "./monthly-topup";
 import { MONTHLY } from "../../platform/pricing";
 import { expiryRule } from "./credit-lots";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
@@ -42,7 +42,8 @@ const LINKS_PER_DAY = 50;
 const TOP_UP_LINKS_PER_DAY = 30;
 const TOKEN = /^opwl_[A-Za-z0-9_-]{43}$/;
 const MINUTES = WALLET_LINK_TTL_MS / 60_000;
-const hashOf = (token: string) => sha256Hex("wallet-link:" + token);
+export const walletLinkHash = (token: string) => sha256Hex("wallet-link:" + token);
+const hashOf = walletLinkHash;
 
 export const WALLET_TOOLS: McpToolDef[] = [
   {
@@ -287,9 +288,7 @@ async function monthlyTool(env: Env, c: WalletCaller, a: Record<string, any>): P
     // Whole dollars (the link and the billing page take those)
     const usd = Math.max(MONTHLY.min, Math.min(MONTHLY.max, Math.round(cents! / 100)));
     const url = `${c.origin}/billing?monthly=${usd}`;
-    // The link's trial (monthlyLinkCheckout): Checkout needs 48 hours
-    const firstAt = live ? null : await firstChargeAt(env.DB, c.userId);
-    const trial = !!firstAt && firstAt > Date.now() + 49 * 3600_000;
+    const trial = !live && (await linkHasTrial(env.DB, c.userId));
     return answer({
       url,
       amountUsd: usd,
@@ -340,8 +339,12 @@ export async function handleWalletLink(request: Request, env: Env, url: URL, aut
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
     return signInRedirect(request, url.pathname);
   }
-  const userId = session.user.id;
-  const hash = await hashOf(token);
+  return walletPage(request, env, url, await hashOf(token), session.user.id);
+}
+
+/** The page and its click for a link's hash, for the founder: signed in, or
+ *  by their yes in the chat (mcp/confirm-in-chat.ts, the only other caller). */
+export async function walletPage(request: Request, env: Env, url: URL, hash: string, userId: string): Promise<Response> {
   const now = Date.now();
   const why = async () => {
     const row = await env.DB.prepare(`SELECT user_id, used_at FROM wallet_confirm_link WHERE token_hash = ?`).bind(hash).first<{ user_id: string; used_at: number | null }>();

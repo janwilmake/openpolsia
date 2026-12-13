@@ -733,7 +733,7 @@ export const ONE_CLICK_BUSY_MS = 30 * 60_000;
  */
 export async function startPurchase(
   env: Env,
-  o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null; agent?: boolean }
+  o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null; agent?: boolean; yes?: boolean }
 ): Promise<PurchaseResult & { charged?: boolean; fallback?: boolean; spendId?: string }> {
   if (!registrarConfigured(env)) return { ok: false, error: "Buying domains isn't available yet." };
   const el = await eligibility(env, o.companyId);
@@ -887,7 +887,7 @@ export async function startPurchase(
   // While Stripe Tax is on, VAT is added on Stripe's page: no off-session charge
   if (o.agent && taxOn(env)) limitNote = "VAT is added on the payment page: the founder pays there.";
   else if (o.agent) {
-    const r = await reservePurchase(env.DB, { userId: o.userId, companyId: o.companyId, kind: "domain", ref: `domain:${id}`, what: `${c.domain} (${years} year${years > 1 ? "s" : ""})`, cents: q.priceCents });
+    const r = await reservePurchase(env.DB, { userId: o.userId, companyId: o.companyId, kind: "domain", ref: `domain:${id}`, what: `${c.domain} (${years} year${years > 1 ? "s" : ""})`, cents: q.priceCents, yes: o.yes });
     const card = r.ok ? await savedCard(env, o.userId) : null;
     if (r.ok && card) {
       const paid = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years, offSession: true });
@@ -946,10 +946,12 @@ export async function startPurchase(
  * the owner's saved card, in the owner's own name from the company's saved
  * details, within the limits (agent-spend.ts). The answer says plainly
  * whether it was charged, or gives the founder Stripe's page and why.
+ * yes: they said yes in the chat to this name, years and price, above
+ * their limit for one purchase (confirm-in-chat.ts).
  */
 export async function agentBuyDomain(
   env: Env,
-  o: { userId: string; userEmail: string; companyId: string; domain: string; years: number; origin: string; brand: Brand; price?: number }
+  o: { userId: string; userEmail: string; companyId: string; domain: string; years: number; origin: string; brand: Brand; price?: number; yes?: boolean }
 ): Promise<Record<string, unknown>> {
   if (!(await completeIdentity(env.DB, o.companyId))) return { error: "The company's details (registrant: name, address, phone, email) are incomplete: updateCompany identity first, or give the founder buyUrl." };
   const r = await startPurchase(env, {
@@ -960,7 +962,8 @@ export async function agentBuyDomain(
     origin: o.origin,
     brand: o.brand,
     ip: "agent",
-    agent: true
+    agent: true,
+    yes: o.yes
   });
   if (!r.ok) return { error: r.error };
   if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, note: "Charged to the founder's saved card; a receipt was emailed. It is registered and put on the website by itself in a few minutes (checkDomain with name shows it)." };

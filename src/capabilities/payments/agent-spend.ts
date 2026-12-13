@@ -90,15 +90,22 @@ export type Reserve =
   | { ok: true; id: string }
   | { ok: false; reason: "not_ready" | "purchase_limit" | "month_limit" | "duplicate"; text: string; limits: SpendLimits };
 
+/** The start of a purchase_limit refusal, with its price (confirm-in-chat.ts
+ *  reads it from a tool's answer; text below) */
+export const OVER_PURCHASE_LIMIT = /^\$(\d+\.\d\d) is above the founder's limit for one purchase/;
+
 /**
  * Claim a purchase the agent makes on its own, against both limits and
  * auto-charge ready, in one conditional INSERT. ref is the purchase's own
  * id (a repeat of it is "duplicate"). On ok the caller charges, then
  * settles it (settlePurchase) and the receipt goes (sendReceipt).
+ * yes: the founder said yes in the chat to this very purchase
+ * (confirm-in-chat.ts): instead of their limit for one purchase, the most
+ * that limit can be. The month's limit counts as always.
  */
 export async function reservePurchase(
   db: D1Database,
-  o: { userId: string; companyId: string | null; kind: "domain" | "phone_number"; ref: string; what: string; cents: number; now?: number }
+  o: { userId: string; companyId: string | null; kind: "domain" | "phone_number"; ref: string; what: string; cents: number; now?: number; yes?: boolean }
 ): Promise<Reserve> {
   const now = o.now ?? Date.now();
   const id = `ap_${crypto.randomUUID()}`;
@@ -109,7 +116,7 @@ export async function reservePurchase(
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?8
         WHERE ${AUTO_CHARGE_READY_SQL("?2")}
           AND NOT EXISTS (SELECT 1 FROM wallet WHERE user_id = ?2 AND recharge_failed_at IS NOT NULL)
-          AND ?7 <= ${PURCHASE_LIMIT("?2")}
+          AND ?7 <= ${o.yes ? AGENT_SPEND.maxCents : PURCHASE_LIMIT("?2")}
           AND ${SPENT("?2", "?9")} + ?7 <= ${MONTH_LIMIT("?2")}
        ON CONFLICT(ref) DO NOTHING`
     )
@@ -123,8 +130,9 @@ export async function reservePurchase(
   const failed = await db.prepare(`SELECT recharge_failed_at AS f FROM wallet WHERE user_id = ?`).bind(o.userId).first<{ f: string | null }>().catch(() => null);
   if (failed?.f) return { ok: false, reason: "not_ready", text: "The founder's last auto-recharge failed: nothing is bought on the card until it is paid (their billing page has the payment link).", limits };
   if (ready?.r !== 1) return { ok: false, reason: "not_ready", text: "No saved card with auto-recharge on: the founder pays on the page instead (or adds a card once: topUpLink with saveCard: true, then autoRecharge on).", limits };
-  if (cents > limits.purchaseCents) {
-    return { ok: false, reason: "purchase_limit", text: `${usdText(cents)} is above the founder's limit for one purchase by their AI (${usdText(limits.purchaseCents)}): the founder confirms it on the page instead.`, limits };
+  const most = o.yes ? AGENT_SPEND.maxCents : limits.purchaseCents;
+  if (cents > most) {
+    return { ok: false, reason: "purchase_limit", text: `${usdText(cents)} is above the founder's limit for one purchase by their AI (${usdText(most)}): the founder confirms it on the page instead.`, limits };
   }
   return {
     ok: false,

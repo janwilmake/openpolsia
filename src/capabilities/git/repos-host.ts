@@ -489,7 +489,7 @@ async function renamedSlug(env: Env, slug: string): Promise<string | null> {
 
 /** The company DO's /repos-host/* routes (repos.ts handleRepoHostRoute).
  *  `member`: may see private repos and do what the worker allowed. */
-function companyDO(env: Env, company: HostCompany) {
+function companyDO(env: Env, company: Pick<HostCompany, "id" | "slug">) {
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id));
   return (path: string, member: boolean, body?: unknown) =>
     stub.fetch(
@@ -755,6 +755,15 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
   }
   const signIn = viewer ? undefined : { href: `${REPO_SIGN_IN_PATH}?r=${encodeURIComponent(safeRepoPath(p))}`, label: "In this company? Sign in" };
   return html(404, reposMessagePageHTML("Not found", "There is no repository at this address.", signIn));
+}
+
+/** The page's Public switch for the repo of all documents, its name typed,
+ *  by an admin or the owner's yes in the chat (confirm-in-chat.ts). */
+export async function makeRepoPublic(env: Env, company: Pick<HostCompany, "id" | "slug">, repo: string, who: RepoViewer): Promise<{ ok: boolean; error?: string }> {
+  if (!atLeast(await roleOf(env.DB, company.id, who.userId), ACTION_ROLE.public)) return { ok: false, error: "Only the company's admins and owner can do this." };
+  const res = await companyDO(env, company)("action/public", true, { name: repo, public: true, confirmName: repo });
+  await recordAudit(env.DB, { companyId: company.id, kind: "user", actorId: who.userId, label: who.email || null, via: "chat", action: "repo.public", detail: JSON.stringify({ repo, public: true }), ok: res.ok });
+  return res.ok ? { ok: true } : { ok: false, error: String(((await res.json().catch(() => null)) as { error?: string } | null)?.error || "Something went wrong.") };
 }
 
 /** POST /api/repo/<slug>/<repo>/<action>: JSON, from the site's own page,

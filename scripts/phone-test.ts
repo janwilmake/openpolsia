@@ -987,5 +987,25 @@ await test("number search answers: a type Twilio doesn't offer names the ones it
   assert.match(us.note, /^US local numbers for calls need no paperwork/);
 });
 
+await test("a number above the limit for one purchase: refused for the AI, bought with the founder's yes to that price (confirm-in-chat.ts); a higher price, the month's limit and an empty card still stop it", async () => {
+  resetTwilio();
+  const { db, d1 } = freshDb(12);
+  const env = envOf(d1);
+  assert.ok((await enablePhone(env, "c1")).ok);
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, purchase_limit_cents, created_at, updated_at) VALUES ('u1', 1, 'pm_1', 'visa 4242', 100, ?, ?) ON CONFLICT(user_id) DO UPDATE SET auto_on = 1, payment_method_id = 'pm_1', purchase_limit_cents = 100`).run(at, at);
+  const buy = (yes?: number) => (db.exec(`DELETE FROM daily_cap`), buyNumber(env, "c1", { number: "+14155550100", yes }) as Promise<any>);
+  const bought = () => callsTo(/IncomingPhoneNumbers\.json/, "POST").length;
+  assert.match((await buy()).error, /^\$1\.27 is above the founder's limit for one purchase/);
+  assert.match((await buy(100)).error, /The price changed: now \$1\.27/);
+  db.prepare(`UPDATE wallet SET month_limit_cents = 50`).run();
+  assert.ok((await buy(127)).error, "the month's limit");
+  db.prepare(`UPDATE wallet SET month_limit_cents = NULL`).run();
+  assert.equal(bought(), 0);
+  const r = await buy(127);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(bought(), 1);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

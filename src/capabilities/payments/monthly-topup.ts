@@ -31,11 +31,11 @@
 //   back from Stripe, so the webhook endpoint's old API version doesn't
 //   matter.
 import { MONTHLY, pricingV3BillingOn } from "../../platform/pricing";
-import { reserveDailyLimit } from "../../platform/caps";
+import { lockFor, reserveDailyLimit } from "../../platform/caps";
 import { late } from "../../late";
 import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
 import { ensureWalletStatement, money } from "./wallet";
-import { notifyCompanies } from "./wallet-stripe";
+import { cardUnusable, notifyCompanies, surelyRefused } from "./wallet-stripe";
 import type { Brand } from "../../platform/brand";
 import type { Env } from "../../platform/types";
 
@@ -150,6 +150,16 @@ export const monthlyStripe = {
   async create(env: MonthlyEnv, params: Record<string, unknown>, key: string): Promise<MonthlySub> {
     return subOf(await (await late()).getStripe(env as Env).subscriptions.create(params as any, { idempotencyKey: key }));
   },
+  /** Before a new one is started on the saved card: the customer's open
+   *  Checkout pages for one are closed (an error when one can't be: being
+   *  paid), and the one that runs at Stripe by now is named (paid on such a
+   *  page, its webhook not in yet). */
+  async before(env: MonthlyEnv, customer: string): Promise<string | null> {
+    const stripe = (await late()).getStripe(env as Env);
+    const ours = (o: { metadata?: Record<string, string> | null }) => o.metadata?.op_kind === MONTHLY_KIND;
+    for (const s of (await stripe.checkout.sessions.list({ customer, status: "open", limit: 100 })).data) if (ours(s)) await stripe.checkout.sessions.expire(s.id);
+    return (await stripe.subscriptions.list({ customer, limit: 100 })).data.find((s) => ours(s) && live(s.status))?.id ?? null;
+  },
   async update(env: MonthlyEnv, id: string, params: Record<string, unknown>): Promise<MonthlySub> {
     return subOf(await (await late()).getStripe(env as Env).subscriptions.update(id, params as any));
   },
@@ -202,6 +212,12 @@ export async function firstChargeAt(db: D1Database, userId: string, now = Date.n
   }
   return r?.pm ? null : now + days;
 }
+
+/** The trial a Checkout page gets (unix seconds), or null: it must end at
+ *  least 48 hours from now. */
+const trialEndOf = (end: number | null, now: number): number | null => (end && end > now + 49 * 3600_000 ? Math.floor(end / 1000) : null);
+/** Whether the link (monthlyLinkCheckout) would start with a trial now. */
+export const linkHasTrial = async (db: D1Database, userId: string, now = Date.now()): Promise<boolean> => trialEndOf(await firstChargeAt(db, userId, now), now) !== null;
 
 // ---------- The subscription mirrored ----------
 
@@ -401,9 +417,8 @@ const itemPrice = (env: Pick<Env, "STRIPE_TAX">, product: string, cents: number)
 /** The Checkout that saves the card and starts the subscription. Pure. */
 export function monthlyCheckoutParams(env: Pick<Env, "STRIPE_TAX">, o: { customer: string; cents: number; userId: string; product: string; trialEnd: number | null; returnUrl: string; brand: Brand; now?: number }) {
   const metadata = { op_kind: MONTHLY_KIND, user_id: o.userId };
-  const now = o.now ?? Date.now();
-  // Checkout's trial must end at least 48 hours from now; shorter: none
-  const trial = o.trialEnd && o.trialEnd > now + 49 * 3600_000 ? { trial_end: Math.floor(o.trialEnd / 1000) } : {};
+  const trialEnd = trialEndOf(o.trialEnd, o.now ?? Date.now());
+  const trial = trialEnd ? { trial_end: trialEnd } : {};
   return {
     mode: "subscription" as const,
     customer: o.customer,
@@ -421,7 +436,8 @@ export function monthlyCheckoutParams(env: Pick<Env, "STRIPE_TAX">, o: { custome
 export const MONTHLY_TERMS = (brand: Brand, cents: number) =>
   `${money(cents / 100)} of ${brand.name} usage credit added to your wallet every month, until you pause or stop it. A $${MONTHLY.bonusUsd} bonus on your first card. With this card your AI may also buy domains and phone numbers within your limits, with a receipt for each.`;
 
-export type MonthlyOutcome = { ok: true; text: string; redirect?: string } | { ok: false; error: string };
+/** pending: Stripe gave no clear answer, so it may have started */
+export type MonthlyOutcome = { ok: true; text: string; redirect?: string; pending?: boolean } | { ok: false; error: string };
 
 /**
  * Start, raise, change or resume the monthly top-up at `cents`: only from
@@ -429,12 +445,33 @@ export type MonthlyOutcome = { ok: true; text: string; redirect?: string } | { o
  * changed (from its next charge) and resumed; else it starts with the
  * first charge now (no trial: they typed the amount there), on the saved
  * card, or on Stripe's Checkout (no card, or the card or VAT needs the
- * founder).
+ * founder: then nothing was charged). One at a time per user: two yeses, or
+ * a yes and /billing, with two amounts are two idempotency keys, and one
+ * key for both would still let two start around its minute.
  */
 export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number }): Promise<MonthlyOutcome> {
-  const now = o.now ?? Date.now();
   if (!Number.isInteger(cents) || cents < MONTHLY.min * 100 || cents > MONTHLY.max * 100) return { ok: false, error: `An amount from $${MONTHLY.min} to $${MONTHLY.max} a month.` };
   if (!env.STRIPE_SECRET_KEY) return { ok: false, error: "Payments aren't available right now. Try again later." };
+  let release: (() => Promise<void>) | null;
+  try {
+    release = await lockFor(env.DB, `monthly:${user.id}`);
+  } catch (e) {
+    console.error("monthly top-up: no lock", String((e as Error)?.message || e).slice(0, 160));
+    return { ok: false, error: "Something went wrong on our side. Nothing was started or charged. Try again in a minute." };
+  }
+  if (!release) return { ok: false, error: "Another change of the monthly top-up is running. Nothing was started or charged for this one. See what it is in a few minutes." };
+  let out: MonthlyOutcome | null = null;
+  try {
+    out = await setMonthlyLocked(env, user, cents, o);
+    return out;
+  } finally {
+    // (no clear answer from Stripe: kept till it ends, so none starts beside it)
+    if (!(out?.ok && out.pending)) await release();
+  }
+}
+
+async function setMonthlyLocked(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number }): Promise<MonthlyOutcome> {
+  const now = o.now ?? Date.now();
   const db = env.DB;
   const had = await monthlyOf(db, user.id);
   const product = await monthlyStripe.product(env);
@@ -450,8 +487,20 @@ export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; e
   const w = await db.prepare(`SELECT payment_method_id FROM wallet WHERE user_id = ?`).bind(user.id).first<{ payment_method_id: string | null }>();
   const returnUrl = o.origin + "/billing";
   if (w?.payment_method_id) {
+    let runs: string | null;
     try {
-      const sub = await monthlyStripe.create(
+      runs = await monthlyStripe.before(env, customer);
+    } catch (e) {
+      console.error("monthly top-up: not started, Stripe's pages not closed", String((e as Error)?.message || e).slice(0, 200));
+      return { ok: false, error: "Stripe couldn't say whether one was just started on its page, so nothing was started or charged now. Try again in a few minutes." };
+    }
+    if (runs) {
+      await syncMonthly(env, runs, now).catch((e) => console.error("monthly top-up: left to the webhook", String(e).slice(0, 160)));
+      return { ok: false, error: "A monthly top-up was just started on Stripe's page. Nothing more was started or charged now." };
+    }
+    let sub: MonthlySub | null = null;
+    try {
+      sub = await monthlyStripe.create(
         env,
         {
           customer,
@@ -466,11 +515,21 @@ export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; e
         },
         `monthly-${user.id}-${cents}-${Math.floor(now / 60_000)}`
       );
-      await syncMonthly(env, sub.id, now, sub);
-      return { ok: true, text: `Monthly top-up on: ${money(cents / 100)} a month on your saved card, the first now.` };
     } catch (e) {
-      // The card needs the founder (3-D Secure, declined) or VAT needs an address: Stripe's page
-      console.error("monthly top-up: not started on the saved card", String((e as Error)?.message || e).slice(0, 200));
+      const err = e as { type?: string; code?: string; message?: string };
+      console.error("monthly top-up: not started on the saved card", String(err?.message || e).slice(0, 200));
+      // The card needs the founder (3-D Secure, declined) or VAT needs an
+      // address: nothing was charged, so Stripe's page. Anything else (a
+      // time-out) may have started it: never a second page to pay on
+      if (!cardUnusable(err) && !["customer_tax_location_invalid", "subscription_payment_intent_requires_action"].includes(String(err?.code))) {
+        if (surelyRefused(err)) return { ok: false, error: "Stripe refused it. Nothing was started or charged. Try again later, or write to support." };
+        return { ok: true, pending: true, text: `Stripe is confirming the monthly top-up of ${money(cents / 100)}: it shows on the billing page when it has started. Don't start it again now.` };
+      }
+    }
+    if (sub) {
+      // (failed: the webhook mirrors it)
+      await syncMonthly(env, sub.id, now, sub).catch((e) => console.error("monthly top-up: started, left to the webhook", String(e).slice(0, 160)));
+      return { ok: true, text: `Monthly top-up on: ${money(cents / 100)} a month on your saved card, the first now.` };
     }
   }
   const url = await monthlyStripe.checkout(env, monthlyCheckoutParams(env, { customer, cents, userId: user.id, product, trialEnd: null, returnUrl, brand: o.brand, now }));

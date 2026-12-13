@@ -109,7 +109,7 @@ export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<E
 /** A recharge's PaymentIntent: the credit, plus the VAT of a Stripe Tax
  *  calculation when there is one (linked, so Stripe records the tax
  *  transaction and reverses it on refunds). Pure. */
-export function rechargeParams(o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }, tax: TaxCalculation | null) {
+export function rechargeParams(o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand; topUp?: boolean }, tax: TaxCalculation | null) {
   return {
     amount: tax ? tax.amountTotal : o.cents,
     currency: "usd",
@@ -117,8 +117,8 @@ export function rechargeParams(o: { customer: string; paymentMethod: string; cen
     payment_method: o.paymentMethod,
     off_session: true,
     confirm: true,
-    description: `${o.brand.name} usage credit (auto-recharge)`,
-    metadata: { op_kind: RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key, ...(tax ? { tax_calculation: tax.id } : {}) },
+    description: `${o.brand.name} usage credit${o.topUp ? "" : " (auto-recharge)"}`,
+    metadata: { op_kind: o.topUp ? TOPUP_KIND : RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key, ...(tax ? { tax_calculation: tax.id } : {}) },
     ...(tax ? { hooks: { inputs: { tax: { calculation: tax.id } } } } : {})
   };
 }
@@ -137,6 +137,21 @@ export const walletStripe = {
     const stripe = (await late()).getStripe(env as Env);
     const session = await stripe.checkout.sessions.create(topUpSessionParams(env, o));
     return session.url!;
+  },
+  /** Close an open Checkout page, so it can't be paid any more. Not open
+   *  (paid, or closed before): Stripe's error. */
+  async closeSession(env: WalletEnv, id: string): Promise<boolean> {
+    const stripe = (await late()).getStripe(env as Env);
+    return (await stripe.checkout.sessions.expire(id)).status === "expired";
+  },
+  /** The customer's top-up pages of the last hour that are open, or were
+   *  paid (payment: its PaymentIntent). */
+  async recentTopUps(env: WalletEnv, customer: string): Promise<{ id: string; open: boolean; cents: number; payment: string | null }[]> {
+    const stripe = (await late()).getStripe(env as Env);
+    const list = await stripe.checkout.sessions.list({ customer, created: { gte: Math.floor(Date.now() / 1000) - 3600 }, limit: 100 });
+    return list.data
+      .filter((s) => s.metadata?.op_kind === TOPUP_KIND && s.status !== "expired")
+      .map((s) => ({ id: s.id, open: s.status === "open", cents: Number(s.metadata?.credit_cents) || 0, payment: typeof s.payment_intent === "string" ? s.payment_intent : (s.payment_intent?.id ?? null) }));
   },
   /** VAT on a recharge of `cents` (exclusive, the SaaS tax code) for the
    *  customer's saved address and tax ids, or with `country` (no address
@@ -159,7 +174,7 @@ export const walletStripe = {
     return typeof pm.card?.country === "string" && /^[A-Z]{2}$/.test(pm.card.country) ? pm.card.country : null;
   },
   /** An off-session charge of the saved card (auto-recharge). */
-  async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }, tax: TaxCalculation | null = null): Promise<WalletPayment> {
+  async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand; topUp?: boolean }, tax: TaxCalculation | null = null): Promise<WalletPayment> {
     const stripe = (await late()).getStripe(env as Env);
     const pi = await stripe.paymentIntents.create(rechargeParams(o, tax), { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
@@ -275,12 +290,21 @@ export const RECHARGE_BACKOFF_MS = 15 * 60_000;
 
 /** Whether a Stripe error means the saved card can't be charged (declined,
  *  needs authentication, detached or gone): auto-recharge goes off. */
-function cardUnusable(err: { type?: string; code?: string; param?: string }): boolean {
+export function cardUnusable(err: { type?: string; code?: string; param?: string }): boolean {
   if (err?.type === "StripeCardError") return true;
   if (["authentication_required", "card_declined", "expired_card", "payment_method_unactivated", "payment_method_not_available", "payment_intent_payment_attempt_failed"].includes(String(err?.code))) return true;
   // The payment method itself is missing, detached or of another customer
   return err?.type === "StripeInvalidRequestError" && (err.param === "payment_method" || /^resource_missing$|^payment_method_/.test(String(err.code)));
 }
+
+/** Whether Stripe surely refused a charge call: it answered 4xx. Not when
+ *  the same idempotency key was there before (409, or with other settings),
+ *  or for too many calls (429): Stripe's library tries again by itself, and
+ *  an earlier try may have charged. */
+export const surelyRefused = (err: { type?: string; statusCode?: number } | null | undefined): boolean => {
+  const s = Number(err?.statusCode);
+  return s >= 400 && s < 500 && s !== 409 && s !== 429 && err?.type !== "StripeIdempotencyError";
+};
 
 /** VAT on a recharge: by the customer's saved address (and tax ids), else
  *  by the saved card's country. Throws customer_tax_location_invalid when
@@ -378,6 +402,38 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
   }
   await rechargeFailed(env, userId, claim, pi.status);
   return "failed";
+}
+
+/** A top-up on the saved card, by the founder's yes in the chat
+ *  (confirm-in-chat.ts): the recharge's own charge (VAT too), booked as a
+ *  top-up. key: one per yes. "page": the card or its VAT needs the founder
+ *  on Stripe's page; nothing was charged. "refused": Stripe said no, nothing
+ *  was charged. "pending": Stripe settles it (the webhook books it). */
+export async function topUpOnCard(env: WalletEnv, userId: string, cents: number, key: string): Promise<"charged" | "pending" | "page" | "refused"> {
+  const w = await env.DB.prepare(`SELECT w.payment_method_id AS pm, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ?`).bind(userId).first<{ pm: string | null; customer: string | null }>();
+  if (!w?.pm || !w.customer || !env.STRIPE_SECRET_KEY) return "page";
+  const to = await owner(env.DB, userId);
+  const card = { customer: w.customer, paymentMethod: w.pm, cents, key };
+  let tax: TaxCalculation | null = null;
+  try {
+    tax = stripeTaxOn(env) ? await rechargeTax(env, card) : null;
+  } catch {
+    return "page";
+  }
+  let pi: WalletPayment;
+  try {
+    pi = await walletStripe.recharge(env, { ...card, userId, brand: to?.brand || brandOf(null), topUp: true }, tax);
+  } catch (e) {
+    if (cardUnusable(e as { type?: string })) return "page";
+    console.error("wallet: top-up on the card failed", String((e as Error)?.message || e).slice(0, 200));
+    return surelyRefused(e as { statusCode?: number }) ? "refused" : "pending";
+  }
+  if (pi.status === "succeeded") {
+    // (failed: the webhook books it)
+    await settlePayment(env, pi.id, pi).catch((e) => console.error("wallet: top-up paid, left to the webhook", String(e).slice(0, 160)));
+    return "charged";
+  }
+  return pi.status === "processing" ? "pending" : "page";
 }
 
 /** A recharge failed: auto-recharge off, nothing in flight, and one email
