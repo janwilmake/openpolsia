@@ -84,6 +84,7 @@ function freshDb() {
     CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, stripe_customer_id TEXT, subscription_status TEXT, stripe_subscription_id TEXT, subscribed_company_count INTEGER);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
     CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT, ref TEXT);
+    CREATE TABLE mcp_client (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, redirect_uris TEXT NOT NULL, secret_hash TEXT, kind TEXT NOT NULL DEFAULT 'dcr', created_at TEXT NOT NULL, fetched_at TEXT);
     CREATE TABLE stripe_charge (charge_id TEXT PRIMARY KEY, company_id TEXT NOT NULL, mode TEXT NOT NULL, currency TEXT NOT NULL, captured INTEGER NOT NULL DEFAULT 0, refunded INTEGER NOT NULL DEFAULT 0, disputed_lost INTEGER NOT NULL DEFAULT 0, fee INTEGER, fee_refunded INTEGER NOT NULL DEFAULT 0, description TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE stripe_fee_rebate (company_id TEXT NOT NULL, mode TEXT NOT NULL, month TEXT NOT NULL, currency TEXT NOT NULL, rebated INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (company_id, mode, month, currency));
     CREATE TABLE ad_invoice (company_id TEXT NOT NULL, period TEXT NOT NULL, fee_micros INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, PRIMARY KEY (company_id, period));

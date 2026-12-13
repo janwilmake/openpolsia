@@ -1422,6 +1422,7 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   const token = "sk-ant-oat01-MailRoutineToken_0123456789";
   // (the founder's connection that set them, mcp-oauth.ts)
   db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
+  db.exec(`CREATE TABLE mcp_client (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, redirect_uris TEXT NOT NULL, secret_hash TEXT, kind TEXT NOT NULL DEFAULT 'dcr', created_at TEXT NOT NULL, fetched_at TEXT)`);
   // 0050: the grant's ref (this test has no mcp_code table)
   for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) db.exec(st);
   db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
@@ -2208,6 +2209,7 @@ await test("copies: never a founder instruction, never waiting for a reply, no r
   db.prepare(`UPDATE "user" SET email = 'founder@gmail.com' WHERE id = 'u1'`).run();
   const { env, doCalls } = envFor(db);
   db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
+  db.exec(`CREATE TABLE mcp_client (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, redirect_uris TEXT NOT NULL, secret_hash TEXT, kind TEXT NOT NULL DEFAULT 'dcr', created_at TEXT NOT NULL, fetched_at TEXT)`);
   for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) db.exec(st);
   db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
   for (const event of ["email", "founder_email"]) {

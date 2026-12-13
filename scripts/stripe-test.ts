@@ -2236,6 +2236,7 @@ await test("a live payment, refund or dispute starts the founder's Claude routin
   const live = acctOf("c1", "live");
   // (the founder's connection that set them, mcp-oauth.ts)
   d1db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
+  d1db.exec(`CREATE TABLE mcp_client (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, redirect_uris TEXT NOT NULL, secret_hash TEXT, kind TEXT NOT NULL DEFAULT 'dcr', created_at TEXT NOT NULL, fetched_at TEXT)`);
   // 0050: the grant's ref (this test has no mcp_code table)
   for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) d1db.exec(st);
   d1db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
