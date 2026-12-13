@@ -5420,6 +5420,28 @@ await test("copyFile: an app's preview file into its live files on the server (p
   assert.ok(![...r2.objects.keys()].some((k) => k.startsWith("c2/apps/c2only/production/")), "nothing in c2's app");
 });
 
+await test("an app in the trash takes no files (an upload, a restored file) until it is back; files without an app can be listed and deleted", async () => {
+  const bin = new Uint8Array([0, 255, 1, 254]);
+  const key = "c1/apps/blog/preview/data/x.bin";
+  const uploaded = async () => (await (await put(await uploadLink(build.access_token, { folder: "apps/blog" }), tgz(tarEntry("data/x.bin", bin)))).json()) as any;
+  assert.equal((await uploaded()).saved.length, 1);
+  const file = await s7("deleteFile", { path: "apps/blog/preview/data/x.bin" });
+  const app = await s7("deleteApp", { app: "blog" });
+  assert.equal(app.isError, false, JSON.stringify(app.json));
+  assert.match(JSON.stringify((await uploaded()).notSaved), /the app blog is in the trash: restore the app first/);
+  assert.match((await s7("restoreFromTrash", { id: file.json.trashed[0].id })).json.error, /blog is in the trash: restore the app first/);
+  assert.ok(!r2.objects.has(key));
+  assert.equal((await s7("restoreFromTrash", { id: app.json.trashed[0].id })).isError, false);
+  assert.equal((await s7("restoreFromTrash", { id: file.json.trashed[0].id })).isError, false);
+  assert.ok(r2.objects.has(key));
+  // Left under a name no app has (a move there says: delete those first)
+  await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "left", env: "production" } }).put("old.bin", bin);
+  assert.match((await s7("listFiles", { folder: "apps/left/" })).json.note, /apps\/left\/production\//);
+  assert.deepEqual((await s7("listFiles", { folder: "apps/left/production/" })).json.files.map((f: any) => f.path), ["old.bin"]);
+  assert.equal((await s7("deleteFile", { path: "apps/left/production/old.bin" })).isError, false);
+  assert.match((await s7("listFiles", { folder: "apps/left/production/" })).json.error, /No app named/);
+});
+
 await test("files by path: listFiles shows a folder's documents (path, id, kind, size) with its files and subfolders; copyFile renames a document; deleteFile and deleteDocuments take paths (into the trash)", async () => {
   const b64 = Buffer.from(PNG).toString("base64");
   companies.c1.write("posts/test-image.png", b64);

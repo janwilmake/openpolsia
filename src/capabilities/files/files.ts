@@ -369,13 +369,16 @@ export async function usedBytes(db: D1Database, companyId: string): Promise<numb
 
 // ---------- Bodies ----------
 
-/** A stream that errors when it carries more or fewer bytes than declared. */
-export function exactly(stream: ReadableStream, size: number): ReadableStream {
+/** A stream that errors when it carries more or fewer bytes than declared.
+ *  beforeEnd: called before its last bytes go on; throwing, the stream
+ *  fails and nothing is stored (what the path held stays). */
+export function exactly(stream: ReadableStream, size: number, beforeEnd?: () => void): ReadableStream {
   let seen = 0;
   const counted = stream.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, ctl) {
         seen += chunk.byteLength;
+        if (seen === size) beforeEnd?.();
         if (seen > size) ctl.error(new FilesError(413, `The body is larger than the size given (${size} bytes).`));
         else ctl.enqueue(chunk);
       },
@@ -398,7 +401,7 @@ interface Body {
 }
 
 /** What put() takes: text, bytes, or a stream with its size. */
-function toBody(body: unknown, size: unknown): Body {
+function toBody(body: unknown, size: unknown, beforeEnd?: () => void): Body {
   if (typeof body === "string") {
     const b = new TextEncoder().encode(body);
     return { value: b, size: b.byteLength };
@@ -411,12 +414,12 @@ function toBody(body: unknown, size: unknown): Body {
       throw new FilesError(411, "A stream needs its size: put(path, stream, { size }) (e.g. the request's Content-Length), or pass text or bytes.");
     }
     if (n > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
-    return { value: exactly(body as ReadableStream, n), size: n };
+    return { value: exactly(body as ReadableStream, n, beforeEnd), size: n };
   }
   if (body && typeof (body as Blob).stream === "function" && typeof (body as Blob).size === "number") {
     const blob = body as Blob;
     if (blob.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
-    return { value: exactly(blob.stream(), blob.size), size: blob.size };
+    return { value: exactly(blob.stream(), blob.size, beforeEnd), size: blob.size };
   }
   throw new FilesError(400, "put() takes text, an ArrayBuffer or Uint8Array, or a ReadableStream with { size }.");
 }
@@ -455,6 +458,10 @@ export interface ScopedFilesOptions {
    *  a delete): storage is billed from the new size at once (apps.ts
    *  noteFilesDelta, or usageBuffer.addFiles from a worker) */
   onSize?: (delta: number) => void;
+  /** The app was deleted: it stores nothing any more (asked when a put
+   *  starts and before a stream's last bytes). A file stored after the
+   *  app went would outlive it, and the next app of the name would get it */
+  appGone?: () => boolean;
 }
 
 /** The files of one company in one scope (its company files, or one app
@@ -566,7 +573,11 @@ export class ScopedFiles {
   async put(path: string, body: unknown, options: { contentType?: string; size?: number } = {}): Promise<FileInfo> {
     const key = this.key(path);
     const contentType = contentTypeFor(path, options?.contentType, true);
-    const b = toBody(body, options?.size);
+    const still = () => {
+      if (this.o.appGone?.()) throw new FilesError(409, "The app was deleted, so the file wasn't stored.");
+    };
+    still();
+    const b = toBody(body, options?.size, still);
     if (b.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
     await this.op("write");
     // Free: the fixed limit. Paid: none (billed per MB-day). Either way,
@@ -871,7 +882,8 @@ const infoJson = (f: FileInfo) => ({ path: f.path, size: f.size, contentType: f.
 export interface FilesCaller {
   companyId: string;
   tier: FilesTier;
-  /** Only existing apps have files (a deleted app's folder is cleaned up) */
+  /** Only existing apps get files; what is stored under another name can be
+   *  listed, read and deleted (a move there refuses until it is gone) */
   hasApp?: (name: string) => boolean;
   /** Company files changed (the dashboard refreshes) */
   onChange?: () => void;
@@ -882,9 +894,9 @@ export interface FilesCaller {
   trash?: (f: TrashedFile) => { id: string; line: string; purgeAt: string };
 }
 
-function scoped(env: FilesBindings, caller: { companyId: string; tier: FilesTier; onSize?: (delta: number) => void }, scope: FileScope): ScopedFiles {
+function scoped(env: FilesBindings, caller: Pick<FilesCaller, "companyId" | "tier" | "onSize" | "hasApp">, scope: FileScope): ScopedFiles {
   if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
-  return new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: caller.companyId, tier: caller.tier, scope, onSize: caller.onSize });
+  return new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: caller.companyId, tier: caller.tier, scope, onSize: caller.onSize, appGone: () => scope.kind === "app" && !!caller.hasApp && !caller.hasApp(scope.app) });
 }
 
 /** A request body as one file: the body itself, or the first file of a
@@ -955,9 +967,9 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
   const t = parseFilesTarget(url.pathname.slice(FILES_API_PATH.length) || "/");
   if ("error" in t) return json(400, { error: t.error });
   const appMissing = (s: FileScope) => s.kind === "app" && caller.hasApp && !caller.hasApp(s.app);
-  if (appMissing(t.scope)) return json(404, { error: `No app named "${(t.scope as { app: string }).app}".` });
   const method = request.method.toUpperCase();
   try {
+    if (t.scope.kind === "app" && appMissing(t.scope) && (method === "PUT" || method === "POST" || !(await appFilesSize(env, caller.companyId, t.scope.app)).files)) return json(404, { error: `No app named "${t.scope.app}".` });
     const files = scoped(env, caller, t.scope);
     if (method === "GET" || method === "HEAD") {
       if (t.folder) {
@@ -1096,8 +1108,10 @@ export async function moveObject(env: FilesBindings, from: string, to: string, o
 
 /** The trash's handler for files (trash.ts). Every key it touches is this
  *  company's: the entry's own trash key, and a path in a scope of this
- *  company. `appKept`: the app still exists, or is in the trash itself. */
-export function fileTrashHandler(env: FilesBindings, companyId: string, appKept: (name: string) => boolean): TrashHandler {
+ *  company. `appHere`: the app exists, or is in the trash itself (its
+ *  file stays in the trash until the app is back: stored now, it would
+ *  outlive the app). */
+export function fileTrashHandler(env: FilesBindings, companyId: string, appHere: (name: string) => boolean | "trashed"): TrashHandler {
   const entry = (row: { id: string; data: string }) => {
     let d: any = {};
     try {
@@ -1121,7 +1135,14 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appKept:
       } catch (err) {
         return { error: String((err as Error)?.message || err) };
       }
-      if (e.scope.kind === "app" && !appKept(e.scope.app)) return { error: `The app ${e.scope.app} doesn't exist anymore, so its file can't come back.` };
+      const { scope } = e;
+      const refused = () => {
+        const here = scope.kind !== "app" || appHere(scope.app);
+        if (scope.kind !== "app" || here === true) return null;
+        return { error: here ? `The app ${scope.app} is in the trash: restore the app first, then this file.` : `The app ${scope.app} doesn't exist anymore, so its file can't come back.` };
+      };
+      const no = refused();
+      if (no) return no;
       if (!(await env.FILES.head(e.key))) return { error: "The file isn't in the trash anymore." };
       // Its path, or "name (2).ext" when a file took it meanwhile (also
       // between the look and the write: the write is conditional)
@@ -1134,6 +1155,9 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appKept:
         // With " (2)" it may pass a limit: then nobody could open or delete it
         if (filePathError(path) || new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "A newer file has this name, and the name is too long to add a number: rename or delete the newer one first." };
         if (await env.FILES.head(e.prefix + path)) continue;
+        // (deleted since the start of this restore?)
+        const gone = refused();
+        if (gone) return gone;
         const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true });
         if (moved === "taken") continue;
         if (!moved) return { error: "The file isn't in the trash anymore." };

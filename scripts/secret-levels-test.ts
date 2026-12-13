@@ -446,10 +446,14 @@ await test("an app's move: its own secrets stay its own, the company's go to the
     // The new company takes them at their levels
     const d = fakeCompany({ companyId: "c2" });
     try {
+      assert.match(((await d.apps.moveIn.secrets([out.sealed[1]], "shop")) as any).error, /isn't being moved here/);
+      const incarnation = new Date().toISOString();
+      const now = { created_at: incarnation, updated_at: incarnation };
+      assert.ok(!("error" in (await d.apps.moveIn.begin({ name: "shop", folder: "apps/shop", kind: "worker", ...now } as any, incarnation))));
       const got = (await d.apps.moveIn.secrets(out.sealed, "shop")) as any;
-      assert.deepEqual([got.added, got.addedApp], [["BKEY"], ["CKEY"]]);
+      assert.deepEqual(got, { ok: true, added: ["BKEY"] });
       same((await secretValuesFor(d.sql, AUTH, "c2", null, "shop", ["BKEY", "CKEY"])).CKEY, V.app, "the app's own there");
-      d.apps.moveIn.abort("shop", { secrets: got.added, appSecrets: got.addedApp });
+      d.apps.moveIn.abort("shop", { incarnation, secrets: got.added });
       assert.equal(Object.keys(await secretValuesFor(d.sql, AUTH, "c2", null, "shop")).length, 0, "an abort takes them out again");
     } finally {
       d.cleanup();
