@@ -1520,7 +1520,7 @@ for (const order of ["one script", "two scripts, the newest undone first", "two 
     };
     // (A new row can take the place, all a table without a key knows a row by)
     const place = (w: Write) => w.counts && !w.from && tables.some((t) => !t.keyed && w.hits[0].startsWith(t.name + "|") && [...touched].some((k) => k.startsWith(t.name + "|")));
-    const near = new Set<string>(), kin = children(touched, tables, reads);
+    const near = new Set<string>(), kin = children(moved, tables, reads);
     let related = false;
     for (const w of writes) {
       const of = rowsOf(w);
