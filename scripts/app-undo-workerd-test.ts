@@ -67,7 +67,9 @@ export class App extends DurableObject {
         const wr = sql.exec("SELECT wr FROM pragma_table_list(?)", t.name).one().wr;
         const cols = info.map((c) => c.name);
         const rid = wr ? null : ["rowid", "_rowid_", "oid"].find((r) => !cols.some((c) => c.toLowerCase() === r));
-        const pk = info.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => cols.indexOf(c.name));
+        let pk = info.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => cols.indexOf(c.name));
+        // (No key, and columns took the names of the rowid: by all its values)
+        if (!rid && !pk.length) pk = cols.map((_, i) => i);
         const enc = (c) => "CASE typeof(" + c + ") WHEN 'text' THEN 't' || hex(" + c + ") WHEN 'blob' THEN 'b' || hex(" + c + ") WHEN 'null' THEN 'null' ELSE typeof(" + c + ") || quote(" + c + ") END";
         const rows = {};
         let n = 0, h = 5381;
@@ -116,7 +118,7 @@ export class Host extends DurableObject {
   }
 }
 export default { fetch(request, env) { return env.HOST.get(env.HOST.idFromName(new URL(request.url).pathname)).fetch(request); } };`;
-const mf = new Miniflare({
+const server = () => new Miniflare({
   workers: [
     {
       config: {
@@ -129,6 +131,7 @@ const mf = new Miniflare({
     }
   ]
 } as any);
+let mf = server();
 
 let nth = 0;
 const MAXED = { rows: { maxRows: BACKUP_LIMITS.rows.maxRows, maxBytes: BACKUP_LIMITS.rows.maxBytes }, maxBytes: BACKUP_LIMITS.maxBytes };
@@ -408,6 +411,7 @@ await test("limits: too many rows or bytes take a full copy of a small database,
   assert.match(many.error, /NO_BACKUP: it changes more than 100 rows, so its undo needs a full copy of the data: the data is about/);
   assert.match((await d.run({ js: `export default async (db) => { try { db.exec("UPDATE n SET v = 'x'"); } catch (e) {} db.exec("SELECT 1"); }` })).error, /NO_BACKUP/, "caught by the script, not forgotten");
   assert.match((await d.run({ js: `export default async (db) => { db.exec("SELECT 1; UPDATE n SET v = 'x'"); }` })).error, /NO_BACKUP: a db.exec has several statements, so its undo needs a full copy of the data/);
+  assert.match((await d.run("INSERT INTO n VALUES (1, 'a'), (2, 'b') ON CONFLICT (i) DO UPDATE SET v = excluded.v")).error, /NO_BACKUP: ON CONFLICT is recorded for one row per statement, so its undo needs a full copy/);
   assert.match((await d.run("ALTER TABLE n DROP COLUMN v")).error, /NO_BACKUP: it can't record "ALTER TABLE n \.\.\.", so its undo needs/);
   same(before, await d.read());
   assert.equal((await d.run("UPDATE n SET v = 'x' WHERE i = 5")).backup.kind, "rows", "a small one still runs");
@@ -625,6 +629,39 @@ await test("the list: a table that isn't an ordinary one, or that a foreign key 
   ] as [string[], "rows" | "full", unknown[][]?][]) assert.equal(await asBefore(setup, q), want, setup.join("; ") + " then " + q);
   // (What total_changes() starts at hangs on the copy, also on r34)
   await roundTrip(await db("CREATE TABLE k (id INTEGER PRIMARY KEY, w DEFAULT (total_changes()))"), "INSERT INTO k (id) VALUES (7), (8)", "full");
+});
+
+await test("columns called null, nothing or rowid: a unique index on an expression, a foreign key and a refusal still see them", async () => {
+  const Z = (name: string) => [`CREATE TABLE z (${name}, a, n)`, "INSERT INTO z VALUES (1, 'a', 3), (2, 'b', 2), (3, 'c', 1)", "CREATE INDEX zn ON z (n)", "CREATE UNIQUE INDEX ze ON z (lower(a))"];
+  for (const name of ['"null"', '"undefined"', '""', "x"]) assert.equal(await asBefore(Z(name), [["UPDATE z SET a = CASE a WHEN 'c' THEN 'b' WHEN 'b' THEN 'a' ELSE 'z' END WHERE n > 0"]]), "full", name);
+  // A cascade from a key without a name
+  for (const type of ["TEXT", "INTEGER"]) for (const to of ['("")', ""]) {
+    const d = await db(`CREATE TABLE p ("" ${type} PRIMARY KEY, v)`, "INSERT INTO p VALUES (1, 'x'), (2, 'y')", `CREATE TABLE c (id INTEGER PRIMARY KEY, p REFERENCES p ${to} ON DELETE CASCADE)`, "INSERT INTO c VALUES (1, '1'), (2, '2')");
+    const { after } = await roundTrip(d, "DELETE FROM p WHERE v = 'x'");
+    assert.equal(Object.keys(after.tables.c.rows).length, 1);
+  }
+  // A child whose rowid has no name left
+  const P = ["CREATE TABLE p (id INTEGER PRIMARY KEY, v)", "INSERT INTO p VALUES (1, 1)", "CREATE TABLE three (rowid, oid, _rowid_, p REFERENCES p (id))"];
+  await against(P, "INSERT INTO p VALUES (10, 1)", ["INSERT INTO three VALUES ('r', 2, 3, 10)"], /1 row of three \(r\) was saved, and belongs to a row of p that the script added/);
+  await against(P, "INSERT INTO p VALUES (10, 1)", ["INSERT INTO three VALUES ('r', 2, 3, 1)"], "undone");
+});
+
+await test("db.exec with something else than a text: read once, as on r34", async () => {
+  const setup = ["CREATE TABLE a (v)", "INSERT INTO a VALUES (1)", "CREATE TABLE b (v)", "INSERT INTO b VALUES (1)"];
+  for (const [arg, kind] of [["{ toString: () => (i++ ? 'DELETE FROM b' : 'UPDATE a SET v = 2') }", "rows"], ["{ toString: () => (i++ ? 'UPDATE a SET v = 2' : 'DELETE FROM b; DELETE FROM a') }", "full"], ["new String('UPDATE a SET v = 3')", "rows"], ["['UPDATE a SET v = 3']", "rows"], ["{ [Symbol.toPrimitive]: (h) => (h === 'string' ? 'UPDATE a SET v = 5' : 'DELETE FROM b') }", "rows"], ["", "full"], ["null", "full"], ["5", "full"], ["{}", "full"], ["Symbol('x')", "rows"], ["{ toString() { throw new Error('mine'); } }", "rows"]]) {
+    const runs: any[] = [];
+    for (const runtime of ["r34", "now"]) {
+      const d = await db(...setup), before = await d.read();
+      d.runtime = runtime;
+      const run = await d.run({ js: `export default async (db) => { let i = 0; try { db.exec(${arg}); } catch (e) { return e.name + ": " + e.message; } return i; }` });
+      runs.push([run.ok, run.value, run.rowsChanged, (await d.read()).tables]);
+      if (runtime === "r34") continue;
+      assert.equal(run.backup.kind, kind, arg);
+      assert.equal((await d.restore(run)).ok, true);
+      same(before, await d.read(), arg);
+    }
+    assert.deepEqual(runs[1], runs[0], arg);
+  }
 });
 
 await test("the order of the rows and last_insert_rowid() inside a statement: as on r34, by a copy first", async () => {
@@ -1027,6 +1064,9 @@ await test("r34: its full copies are restored by this runtime; it runs and clean
   assert.deepEqual(await of("table"), [], "r34 dropped the log with its point");
 });
 
+// (A server keeps the sandbox of every script it ran: after about a thousand it is out of memory)
+await mf.dispose();
+mf = server();
 await test("25 scripts as a founder's AI writes them, on 13 MB: recorded, refused with nothing changed, or recorded once written as NO_BACKUP says", async () => {
   const d = await db(
     "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT, plan TEXT DEFAULT 'free', created_at TEXT)", "CREATE TABLE orders (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, status TEXT NOT NULL, total INTEGER, note TEXT, created_at TEXT)", "CREATE INDEX orders_user ON orders(user_id)",

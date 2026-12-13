@@ -525,9 +525,11 @@ async function __scriptOp(ctx, env, op, request, raw) {
   const mark = "${BACKUP_TABLE_PREFIX}mark", rolledBack = "The script rolled its own work back (ROLLBACK).";
   let risky = false, lost = false;
   const unmark = () => { try { sql.exec("DROP TABLE IF EXISTS " + mark); } catch (e) {} };
-  const scriptExec = (q, ...b) => {
+  const scriptExec = (text, ...b) => {
     if (lost) throw new Error(rolledBack);
-    risky = risky || /\\brollback\\b/i.test(String(q));
+    ${/* Once, as SQLite's own exec does: what is checked is what runs */ ""}
+    const q = \`\${text}\`;
+    risky = risky || /\\brollback\\b/i.test(q);
     if (!risky) return exec(q, ...b);
     sql.exec("CREATE TABLE IF NOT EXISTS " + mark + " (x)");
     try { return exec(q, ...b); } catch (e) { lost = !__exists(sql, mark); throw e; } finally { unmark(); }

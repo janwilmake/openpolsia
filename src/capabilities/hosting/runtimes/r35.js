@@ -1,5 +1,5 @@
 // Frozen app runtime r35: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 906366b4), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 57c3c725), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r35 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/hosting/app-undo.ts
@@ -68,7 +68,7 @@ function __links(sql) {
     const columns = __columnsOf(sql, parent), pk = columns.find((c) => Number(c.pk) === Number(f.seq) + 1);
     const target = f.target === null ? pk : columns.find((c) => String(c.name).toLowerCase() === String(f.target).toLowerCase());
     link.from.push(String(f.source));
-    link.to.push(target ? String(target.name) : "");
+    link.to.push(target ? String(target.name) : null);
     ${/* SQLite compares them as the parent's type. So without the child's own
  (+), unless it is the same: then an index of the child can be used */
 ""}
@@ -76,7 +76,7 @@ function __links(sql) {
     link.bare.push(target && source && String(source.type).toLowerCase() === String(target.type).toLowerCase() ? "" : "+");
     links.set(id, link);
   }
-  return [...links.values()].filter((l) => l.to.every(Boolean));
+  return [...links.values()].filter((l) => !l.to.includes(null));
 }
 function __sequences(sql) {
   try { return __exists(sql, "sqlite_sequence") ? sql.exec("SELECT name, seq FROM sqlite_sequence").toArray() : []; } catch (e) { return []; }
@@ -168,7 +168,8 @@ function __undoPlan(sql, undo, q) {
     let rows = 0;
     fine = (tokens[i] !== "(" || names()) && is("values");
     while (fine && (!rows || is(","))) { fine = list(() => expr(none, [])); rows++; }
-    if (fine && rows === 1 && is("on", "conflict")) {
+    if (fine && is("on", "conflict")) {
+      if (rows > 1) return { why: "ON CONFLICT is recorded for one row per statement" };
       const own = Object.assign(new Set(t.own), { also: "excluded" });
       fine = (tokens[i] !== "(" || names()) && is("do") && (is("nothing") || (is("update", "set") && set(own) && where(own)));
     }
@@ -205,8 +206,8 @@ function __undoTable(sql, undo, name) {
   for (const r of ["rowid", "_rowid_", "oid"]) t.own.add(r);
   if (t.alias) t.unique.add(t.alias);
   for (const i of sql.exec("PRAGMA index_list(" + __q(o.name) + ")").toArray()) if (Number(i.unique)) {
-    const cols = sql.exec("PRAGMA index_xinfo(" + __q(i.name) + ")").toArray().filter((c) => Number(c.key)).map((c) => String(c.name));
-    ${/* (Of an expression, a generated column or some rows: any column can matter) */
+    const cols = sql.exec("PRAGMA index_xinfo(" + __q(i.name) + ")").toArray().filter((c) => Number(c.key)).map((c) => c.name);
+    ${/* (Of an expression (null), a generated column or some rows: any column can matter) */
 ""}
     for (const c of Number(i.partial) || cols.some((c) => !t.cols.includes(c)) ? t.cols : cols) t.unique.add(c);
   }
@@ -517,7 +518,7 @@ ${/** "2 rows of orders (o1, o2)", or "" for none. live: rows of the table (as
 function __rowsText(sql, table, live, from) {
   const n = Number(sql.exec("SELECT COUNT(*) AS n" + from).toArray()[0].n);
   if (!n) return "";
-  const key = table.key ? table.key.cols.map((c) => (live ? "T." + __q(c) : "S." + __slot(table, c))) : [live ? "T." + table.rowid : "S.id"];
+  const key = table.key ? table.key.cols.map((c) => (live ? "T." + __q(c) : "S." + __slot(table, c))) : [live ? "T." + (table.rowid || "rowid") : "S.id"];
   const ids = sql.exec("SELECT " + key.map((c, i) => "substr(CAST(" + c + " AS TEXT), 1, 41) AS k" + i).join(", ") + from + " LIMIT 5").toArray().map((r) => Object.values(r).map(__plain).join(" / "));
   return n + (n === 1 ? " row of " : " rows of ") + __plain(table.name) + " (" + ids.join(", ") + (n > ids.length ? " and " + (n - ids.length) + " more" : "") + ")";
 }
@@ -1186,9 +1187,12 @@ async function __scriptOp(ctx, env, op, request, raw) {
   const mark = "${BACKUP_TABLE_PREFIX}mark", rolledBack = "The script rolled its own work back (ROLLBACK).";
   let risky = false, lost = false;
   const unmark = () => { try { sql.exec("DROP TABLE IF EXISTS " + mark); } catch (e) {} };
-  const scriptExec = (q, ...b) => {
+  const scriptExec = (text, ...b) => {
     if (lost) throw new Error(rolledBack);
-    risky = risky || /\\brollback\\b/i.test(String(q));
+    ${/* Once, as SQLite's own exec does: what is checked is what runs */
+""}
+    const q = \`\${text}\`;
+    risky = risky || /\\brollback\\b/i.test(q);
     if (!risky) return exec(q, ...b);
     sql.exec("CREATE TABLE IF NOT EXISTS " + mark + " (x)");
     try { return exec(q, ...b); } catch (e) { lost = !__exists(sql, mark); throw e; } finally { unmark(); }
