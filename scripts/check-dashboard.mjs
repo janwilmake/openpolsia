@@ -139,9 +139,9 @@ const check = (name, ok, detail) => {
     const odd = { ref: null, name: 'Bot"><img src=x>', host: "bot.example" };
     const on = (clients, companies = [company]) => m.dashboardHTML({ email, companies, routines: { clients, lang: "en", phone: false } });
     check(
-      "dashboard: Set up routines next to Add to Claude, in the head; not without a company",
-      on([claude]).includes('href="https://claude.ai/new?q=') && on([claude]).indexOf("Set up routines<") < on([claude]).indexOf("Add to Claude</a>") &&
-        on([]).includes('href="/start/ai">Set up routines</a>') && !on([claude], []).includes("Set up routines") && !html.includes("Set up routines")
+      "dashboard: Turn on daily ideas next to Add to Claude, in the head; not without a company",
+      on([claude]).includes('href="https://claude.ai/new?q=') && on([claude]).indexOf("Turn on daily ideas<") < on([claude]).indexOf("Add to Claude</a>") &&
+        on([]).includes('href="/start/ai">Turn on daily ideas</a>') && !on([claude], []).includes("Turn on daily ideas") && !html.includes("Turn on daily ideas")
     );
     const menu = on([claude, odd]);
     check("dashboard: an AI that names itself is text in the menu, without a link", menu.includes("Bot&quot;&gt;&lt;img") && !menu.includes("<img src=x") && !/href="[^"]*bot\.example/.test(menu));

@@ -15,12 +15,15 @@ export const utcDay = (ms: number) => iso(ms).slice(0, 10);
 /** One D1 read for several companies: ?1 is their ids as JSON */
 const IDS = `(SELECT value FROM json_each(?1))`;
 
+/** What a failed read gives: no rows, and not the same as none */
+const UNREAD: never[] = [];
+
 async function rows<T>(what: string, p: Promise<D1Result<T>>): Promise<T[]> {
   try {
     return (await p).results ?? [];
   } catch (e) {
     console.error("ideas", what, "not read", String((e as Error)?.message || e).slice(0, 160));
-    return [];
+    return UNREAD;
   }
 }
 
@@ -130,16 +133,23 @@ export interface Money {
 export interface Numbers {
   visitors: number;
   visitorsBefore: number;
+  /** Forms sent: every form a visitor posted, log-ins and spam included */
   signups: number;
   signupsBefore: number;
   revenue: Money[];
   revenueBefore: Money[];
+  /** Its visitors were counted before these 7 days: without that (new here) a zero is no comparison */
+  measuredBefore: boolean;
+  /** Read, and next to nothing in the 14 days: under 10 visitors, no forms sent, no revenue */
+  quiet: boolean;
 }
-export const noNumbers = (): Numbers => ({ visitors: 0, visitorsBefore: 0, signups: 0, signupsBefore: 0, revenue: [], revenueBefore: [] });
-export const moneyLine = (m: Money[]): string => m.map((x) => moneyText(x.amount, x.currency)).join(" + ") || "0";
+export const noNumbers = (): Numbers => ({ visitors: 0, visitorsBefore: 0, signups: 0, signupsBefore: 0, revenue: [], revenueBefore: [], measuredBefore: false, quiet: false });
+/** Nothing is a zero in the currency of `like`: "$0" next to "$2.99" */
+export const moneyLine = (m: Money[], like: Money[] = []): string =>
+  m.map((x) => moneyText(x.amount, x.currency)).join(" + ") || (like.length ? moneyText(0, like[0].currency).replace(/\.0+/, "") : "0");
 
 /** Each company's last 7 days (today included) and the 7 before: visitors
- *  and sign-ups as its analytics count them (company_traffic_day), revenue
+ *  and forms sent (signups: every form post, not who signed up) as its analytics count them (company_traffic_day), revenue
  *  as the dashboard does (live charges less refunds and lost disputes) */
 export async function numbersOf(db: D1Database, ids: string[], now = Date.now()): Promise<Map<string, Numbers>> {
   const out = new Map(ids.map((id) => [id, noNumbers()]));
@@ -147,13 +157,13 @@ export async function numbersOf(db: D1Database, ids: string[], now = Date.now())
   const week = utcDay(now - 6 * DAY);
   const before = utcDay(now - 13 * DAY);
   const [traffic, revenue] = await Promise.all([
-    rows<{ company_id: string; v: number; vb: number; s: number; sb: number }>(
+    rows<{ company_id: string; v: number; vb: number; s: number; sb: number; first: string }>(
       "traffic",
       db
         .prepare(
-          `SELECT company_id, SUM(CASE WHEN day >= ?2 THEN visitors ELSE 0 END) AS v, SUM(CASE WHEN day < ?2 THEN visitors ELSE 0 END) AS vb,
-                  SUM(CASE WHEN day >= ?2 THEN signups ELSE 0 END) AS s, SUM(CASE WHEN day < ?2 THEN signups ELSE 0 END) AS sb
-             FROM company_traffic_day WHERE company_id IN ${IDS} AND day >= ?3 AND day <= ?4 GROUP BY company_id`
+          `SELECT company_id, SUM(CASE WHEN day >= ?2 THEN visitors ELSE 0 END) AS v, SUM(CASE WHEN day >= ?3 AND day < ?2 THEN visitors ELSE 0 END) AS vb,
+                  SUM(CASE WHEN day >= ?2 THEN signups ELSE 0 END) AS s, SUM(CASE WHEN day >= ?3 AND day < ?2 THEN signups ELSE 0 END) AS sb, MIN(day) AS first
+             FROM company_traffic_day WHERE company_id IN ${IDS} AND day <= ?4 GROUP BY company_id`
         )
         .bind(JSON.stringify(ids), week, before, utcDay(now))
         .all()
@@ -171,9 +181,10 @@ export async function numbersOf(db: D1Database, ids: string[], now = Date.now())
   ]);
   for (const t of traffic) {
     const n = out.get(t.company_id);
-    if (n) Object.assign(n, { visitors: Number(t.v) || 0, visitorsBefore: Number(t.vb) || 0, signups: Number(t.s) || 0, signupsBefore: Number(t.sb) || 0 });
+    if (n) Object.assign(n, { visitors: Number(t.v) || 0, visitorsBefore: Number(t.vb) || 0, signups: Number(t.s) || 0, signupsBefore: Number(t.sb) || 0, measuredBefore: t.first < week });
   }
   for (const r of revenue) if (Number(r.amount) > 0) out.get(r.company_id)?.[Number(r.now) ? "revenue" : "revenueBefore"].push({ currency: r.currency, amount: Number(r.amount) });
+  if (traffic !== UNREAD && revenue !== UNREAD) for (const n of out.values()) n.quiet = n.visitors + n.visitorsBefore < 10 && !(n.signups + n.signupsBefore) && !n.revenue.length && !n.revenueBefore.length;
   return out;
 }
 

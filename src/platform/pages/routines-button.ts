@@ -1,8 +1,7 @@
-// "Set up routines" on the dashboard: opens the founder's own AI with a
-// message that sets up the scheduled tasks for their companies (the
-// setup-routines skill does the rest). The message is in the founder's
-// language and theirs to change before they send it: there they leave a
-// company out, so there is no picker here.
+// "Turn on daily ideas" on the dashboard: opens the founder's own AI with a
+// message that sets up the one scheduled task (the setup-routines skill does
+// the rest). The message is in the founder's language and theirs to change
+// before they send it. Once the task is on (ideas/state.ts): one quiet line.
 //
 // One connected AI: the button opens it (and names it, where there is room). Several: a small menu of them.
 // None: the start flow's "Which AI do you use?".
@@ -23,11 +22,10 @@
 import type { AppRef, NamedClient } from "../../mcp/mcp-clients";
 import type { Brand } from "../brand";
 import { fill, stringsOf, type Lang } from "../strings";
+import { daysToEmail, justOn, type IdeasStatus } from "../ideas/state";
 import { escapeHtml } from "../types";
 
-/** The message, for one company or several */
-export const routinesMessage = (brand: Brand, lang: Lang, companies: number): string =>
-  fill(stringsOf(lang).routines[companies > 1 ? "many" : "one"], { brand: brand.name });
+export const turnOnMessage = (brand: Brand, lang: Lang): string => fill(stringsOf(lang).ideas.turnOnMessage, { brand: brand.name });
 
 /** (also the daily ideas' links: ideas/links.ts) */
 export const LINKS: Partial<Record<AppRef, { href: (message: string) => string; copy?: true; computer?: true }>> = {
@@ -37,14 +35,31 @@ export const LINKS: Partial<Record<AppRef, { href: (message: string) => string; 
   cursor: { href: (m) => `https://cursor.com/link/prompt?text=${encodeURIComponent(m)}`, computer: true }
 };
 
-export interface RoutinesButton {
-  clients: NamedClient[];
-  companies: number;
-  lang: Lang;
-  phone: boolean;
+/** One link that turns it on, for an email or a page without our script: the
+ *  app itself where a link is sure to fill the message in, else the
+ *  dashboard, which has the button */
+export function turnOnUrl(brand: Brand, lang: Lang, app: string | null): string {
+  const link = app ? LINKS[app as AppRef] : undefined;
+  return link && !link.copy && !link.computer ? link.href(turnOnMessage(brand, lang)) : `https://${brand.siteDomain}/dashboard`;
 }
 
-const LABEL = "Set up routines";
+export interface RoutinesButton {
+  clients: NamedClient[];
+  /** null: not known */
+  ideas?: IdeasStatus | null;
+  lang: Lang;
+  phone: boolean;
+  /** Where the founder is, null: not known */
+  timeZone?: string | null;
+}
+
+const LABEL = "Turn on daily ideas";
+
+/** "today", "yesterday" (UTC days, as the runs are kept) */
+function lastRun(at: string, now: number): string {
+  const days = Math.round((Date.parse(new Date(now).toISOString().slice(0, 10)) - Date.parse(at.slice(0, 10))) / 86400_000);
+  return new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-days, "day");
+}
 
 /** A link that fills the message in, or a button that copies it */
 function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string, label: string): string {
@@ -57,9 +72,16 @@ function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string,
   return `<a class="${cls}" href="${escapeHtml(href)}"${href.startsWith("https:") ? ' target="_blank" rel="noopener"' : ""}${copy}>${label}</a>`;
 }
 
-export function routinesButton(b: RoutinesButton, brand: Brand): string {
+export function routinesButton(b: RoutinesButton, brand: Brand, now = Date.now()): string {
+  const s = b.ideas;
+  // Just turned on: not asked again, not called on yet, and when the next email can come
+  if (s && justOn(s)) {
+    const days = daysToEmail(s.nextFrom, b.timeZone ?? null, now);
+    return `<span class="ideas-on">Daily ideas start ${new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(days, "day")}</span>`;
+  }
+  if (s?.lastRun && s.state === "on") return `<span class="ideas-on">Daily ideas on<small>last run ${lastRun(s.lastRun, now)}</small></span>`;
   if (!b.clients.length) return `<a class="cta sec" href="/start/ai">${LABEL}</a>`;
-  const message = routinesMessage(brand, b.lang, b.companies);
+  const message = turnOnMessage(brand, b.lang);
   const [only] = b.clients;
   if (b.clients.length === 1) return opener(only, b, message, "cta sec", only.ref ? `${LABEL}<span class="in"> in ${escapeHtml(only.name)}</span>` : LABEL);
   const item = (c: NamedClient) => opener(c, b, message, "it", `<span>${escapeHtml(c.name || "Other")}</span>${c.host ? `<small>${escapeHtml(c.host)}</small>` : ""}`);
@@ -73,6 +95,8 @@ export const ROUTINES_CSS = `
 .acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .cta.sec{background:transparent;color:var(--ink);border:1px solid var(--rule);padding:8px 17px;cursor:pointer;font:600 14px var(--sans)}
 .cta.sec:hover{border-color:var(--muted)}
+.ideas-on{font-size:14px;color:var(--muted)}
+.ideas-on small{margin-left:8px;font-size:12.5px}
 .rt{position:relative}
 .rt summary{list-style:none}
 .rt summary::-webkit-details-marker{display:none}
