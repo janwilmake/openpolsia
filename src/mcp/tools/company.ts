@@ -36,6 +36,7 @@ import { connectionApp } from "../mcp-clients";
 import { weeklyReviewState } from "../../platform/weekly-review";
 import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
+import { mailNumbers, mailNumbersForAi } from "../../capabilities/email/mail-numbers";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
@@ -182,7 +183,7 @@ export function companyInfoTools(ctx: ToolContext) {
 
     getAnalytics: tool({
       description:
-        'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (5xx, app crashes included, are the real errors; 4xx such as 404s, per path) and app crashes, and scanner probes (requests for /.env, /wp-admin and the like: never visitors or errors). Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: queryAppDb. Never invent or estimate numbers: if there is no traffic, say so.',
+        'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (5xx, app crashes included, are the real errors; 4xx such as 404s, per path) and app crashes, and scanner probes (requests for /.env, /wp-admin and the like: never visitors or errors). Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: queryAppDb. With app "site" also the email sent in the last 30 days, per kind: people mailed, delivered, bounced, replied, marked as spam, unsubscribed. Never invent or estimate numbers: if there is no traffic, say so.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name; "site" is the company website'),
         range: z.enum(["7d", "30d"]).default("7d"),
@@ -233,7 +234,8 @@ export function companyInfoTools(ctx: ToolContext) {
           errors: list("errors visitors got, status and path", s.errors.map((e) => ({ key: `${e.status ?? ""} ${e.path}`.trim(), n: e.n }))),
           appCrashes: list("paths where the app crashed", s.exceptions),
           scannerProbes: list("paths scanners probed", s.probes),
-          otherBots: list("other bot names", s.bots)
+          otherBots: list("other bot names", s.bots),
+          ...(app === MAIN_APP && env === "production" && ctx.db ? { email: mailNumbersForAi(await mailNumbers(ctx.db, ctx.companyId)) } : {})
         };
       }
     }),

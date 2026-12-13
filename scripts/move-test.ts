@@ -974,7 +974,7 @@ const doReq = (d: any, path: string, method = "POST", body: unknown = {}) =>
   d.fetch(new Request("https://do" + path, { method, headers: { "content-type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) }));
 
 await test("deleting a company: its last email counts go to D1 first; D1 failing doesn't stop the delete", async () => {
-  main.exec(readFileSync(join(ROOT, "migrations/0124_mail_record.sql"), "utf8"));
+  for (const m of ["0124_mail_record", "0131_mail_replies"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const error = console.error;
   for (const down of [false, true]) {
     const st = doStorage();
