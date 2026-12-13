@@ -1718,7 +1718,7 @@ await test("cut off before the company's row moved: the wallet's month is still 
 const panelTools = (w: World) => {
   const used: { name: string; args: any }[] = [];
   const state = { grant: { id: "g1", user_id: "u1", client_name: "Claude", scopes: "", company_id: null }, sessionHash: null, company: null, origin: ORIGIN, showsApps: true } as any;
-  const raw = (name: string, args: any) => (name === "restoreFromTrash" ? restoreCompanyCall(w.env, state.grant, args.id) : runAccountTool(w.env, (p) => void w.waits.push(p), state, name, args)) as Promise<any>;
+  const raw = (name: string, args: any) => (name === "restoreFromTrash" ? restoreCompanyCall(w.env, state.grant, args.id) : runAccountTool(w.env, { waitUntil: (p) => void w.waits.push(p) } as any, state, name, args)) as Promise<any>;
   const tool = (name: string) => (args: any) => (used.push({ name, args: { ...args } }), raw(name, args));
   return { used, raw, tools: Object.fromEntries(["deleteCompany", "listCompanies", "members", "restoreFromTrash"].map((n) => [n, tool(n)])) };
 };
