@@ -54,7 +54,8 @@ export async function ideasStatus(db: D1Database, userId: string, now = Date.now
 export const justOn = (s: IdeasStatus): boolean => s.state === "tried" && s.fresh;
 
 /** The status for an answer to the founder's AI; built: something of theirs
- *  is there to look at, so it may be time to offer. Of two calls at once one offers. */
+ *  is there to look at, so it may be time to offer. Of two calls at once one offers.
+ *  (lang, skip_at: a run left them; the runs themselves are kept for half a year) */
 export async function ideasForAnswer(db: D1Database, userId: string, built: boolean, now = Date.now()): Promise<{ state: IdeasOn; lastRun?: string; offer?: true }> {
   const s = await ideasStatus(db, userId, now);
   const out = { state: s.state, ...(s.lastRun ? { lastRun: s.lastRun } : {}) };
@@ -63,7 +64,7 @@ export async function ideasForAnswer(db: D1Database, userId: string, built: bool
     .prepare(
       `INSERT INTO ideas_state (user_id, first_offered_at, offered_at) SELECT ?1, ?2, ?2 WHERE NOT EXISTS (SELECT 1 FROM ideas_run WHERE user_id = ?1)
        ON CONFLICT(user_id) DO UPDATE SET first_offered_at = COALESCE(first_offered_at, ?2), offered_at = ?2
-       WHERE stopped_at IS NULL AND (offered_at IS NULL
+       WHERE stopped_at IS NULL AND lang IS NULL AND skip_at IS NULL AND (offered_at IS NULL
           OR (offered_at = first_offered_at AND offered_at <= ?3 AND NOT EXISTS (SELECT 1 FROM ideas_taste t WHERE t.user_id = ?1))
           OR (offered_at <= ?4 AND julianday(offered_at) - julianday(first_offered_at) < 7)) RETURNING user_id`
     )

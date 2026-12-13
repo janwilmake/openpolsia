@@ -1162,6 +1162,15 @@ await test("offered by their own AI: once something is built, three times at mos
     run(`INSERT INTO ideas_state (user_id, first_offered_at, offered_at) VALUES ('ann', ?1, ?1)`, iso(T0 - HOUR));
     assert.equal(await offer(T0 + 30 * DAY), false, `offered before, asked ${asked}`);
   }
+  // Also when its runs were pruned
+  reset();
+  await skip("ann", T0);
+  run(`DELETE FROM ideas_run`);
+  assert.equal(await offer(T0 + 200 * DAY), false, "ran long ago: a skip");
+  reset();
+  await send("ann", [idea("a1")], T0);
+  run(`DELETE FROM ideas_run`);
+  assert.equal(await offer(T0 + 200 * DAY), false, "ran long ago: an email");
   reset();
   await tool("ann", "setDailyIdeas", { on: false });
   assert.equal(await offer(T0 + 300 * DAY), false);
