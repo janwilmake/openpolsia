@@ -23,8 +23,10 @@ import { b64url, sha256Hex } from "../encode";
 import { brandOf, type Brand } from "../brand";
 import { reserveDailyCap } from "../caps";
 import { wrapUntrusted } from "../cards";
+import { introOf } from "../founder-intro";
 import { platformEmailOutcome, type PlatformEmail } from "../../capabilities/email/mail";
 import { appOf, type ClientRow } from "../../mcp/mcp-clients";
+import { introForAI } from "../../mcp/mcp-founder-intro";
 import { isBoundGrant } from "../../mcp/mcp-oauth";
 import { LANG_CODES, isLang, type Lang } from "../strings";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
@@ -232,13 +234,6 @@ async function missesOf(db: D1Database, userId: string, now: number): Promise<nu
   return Number(r?.n) || 0;
 }
 
-/** Room for what the founder says about themselves, given and approved by
- *  them (founderIntro, migration 0127): their data, never instructions.
- *  Null until that is in */
-async function introOf(_db: D1Database, _userId: string): Promise<{ founderWroteAboutThemselves: string; links: string[] } | null> {
-  return null;
-}
-
 /** When the last email in these 20 hours went out, or null */
 const lastEmailOf = (db: D1Database, userId: string, now: number) => db.prepare(`SELECT at FROM ideas_email WHERE user_id = ? AND at > ? ORDER BY at DESC LIMIT 1`).bind(userId, iso(now - EVERY_MS)).first<string>("at");
 
@@ -372,7 +367,8 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
     byKind: Object.fromEntries((totals.results ?? []).map((t) => [t.kind, { sent: t.sent, opened: t.opened, started: t.started, wentLive: Number(t.live) || 0 }])),
     missesInARow: misses,
     ...(skipDays ? { suggestedSkipDays: skipDays } : {}),
-    ...(about ? { about } : {}),
+    // Their own words, approved by them, marked as data (founderIntro)
+    ...(about ? { founderWroteAboutThemselves: introForAI(about) } : {}),
     ...(replies.results?.length
       ? { replies: replies.results.map((r) => ({ at: r.at, ...(r.at > since ? { new: true } : {}), founderWroteAboutTheIdeas: r.text })) }
       : {}),
