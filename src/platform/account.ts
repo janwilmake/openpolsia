@@ -383,6 +383,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // Which terms they accepted, and the notices we emailed them (notices.ts)
       terms: cleanAll(await rows(db, `SELECT * FROM user_terms WHERE user_id = ? ORDER BY at`, userId)),
       notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId)),
+      // Who they are, as they told us (founder-intro.ts)
+      intro: cleanAll(await rows(db, `SELECT intro, links, updated_at, skipped_at, asked_at FROM founder_intro WHERE user_id = ?`, userId)),
       // The daily ideas (ideas/): the days it ran, the emails, the ideas, their answers to them
       dailyIdeas: {
         runs: cleanAll(await rows(db, `SELECT day, asked, at FROM ideas_run WHERE user_id = ? ORDER BY day`, userId)),
@@ -700,6 +702,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM signup_source WHERE user_id = ?`,
     `DELETE FROM funnel_event WHERE user_id = ?`,
     `DELETE FROM start_flow WHERE user_id = ?`,
+    `DELETE FROM founder_intro WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     ...["ideas_run", "ideas_email", "idea", "ideas_fact", "ideas_reply", "ideas_state", "ideas_taste"].map((t) => `DELETE FROM ${t} WHERE user_id = ?`),

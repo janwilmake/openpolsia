@@ -20,7 +20,8 @@
 //   address), its repos and its domain pages; for admins and the owner
 //   its secrets with their level and Move to… (the owner's account
 //   secrets and their switch here: the owner only).
-// - /account: Export my data and Delete my account, each only emails the
+// - /account: About you (who the founder is, founder-intro.ts: text, links,
+//   Edit, Delete); Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
 // - /mcp in a browser, signed in: the connected agents with Revoke (POST
@@ -35,6 +36,7 @@ import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
 import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
+import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 import { ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
@@ -96,6 +98,25 @@ const ACCOUNT_SCRIPT = `function account(btn, path, done) {
     .then(function(r) { return r.json(); })
     .then(function(d) { line.textContent = d && d.ok ? done : (d && d.error) || 'Try again.'; if (!(d && d.ok)) btn.disabled = false; })
     .catch(function() { line.textContent = 'Try again.'; btn.disabled = false; });
+}`;
+
+// About you (POST /api/account/intro, account-routes.ts)
+const INTRO_SCRIPT = `function introEdit(on) {
+  document.getElementById('intro-form').hidden = !on;
+  document.getElementById('intro-view').hidden = on;
+  if (on) document.getElementById('intro-text').focus();
+}
+function introSend(btn, body) {
+  var line = document.getElementById('intro-line');
+  btn.disabled = true;
+  fetch('/api/account/intro', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(body) })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { if (d && d.ok) { location.reload(); return; } line.textContent = (d && d.error) || 'Try again.'; btn.disabled = false; })
+    .catch(function() { line.textContent = 'Try again.'; btn.disabled = false; });
+}
+function introSave(form) {
+  introSend(form.querySelector('button'), { intro: form.intro.value, links: form.links.value.split(/\\s+/).filter(Boolean) });
+  return false;
 }`;
 
 // The Secrets card: Move to… and the owner's switch for their account
@@ -206,6 +227,14 @@ ul.rows{list-style:none}
 .links a{color:var(--forest)}
 .empty{padding:28px 0 8px;display:grid;gap:14px;justify-items:start}
 .act{display:grid;gap:6px;justify-items:start;padding:16px 0}
+.about{display:grid;gap:10px;justify-items:start;padding:2px 0 14px}
+.about[hidden]{display:none}
+.about p{white-space:pre-line;overflow-wrap:anywhere}
+.about ul{list-style:none;display:grid;gap:2px;font-size:14px}
+.about ul a{color:var(--forest);overflow-wrap:anywhere}
+.about label{display:grid;gap:4px;width:100%;font-size:13px;color:var(--muted)}
+.about textarea{font:15px/1.5 var(--sans);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:9px 12px;width:100%;resize:vertical}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
 .card.danger{border-color:var(--red)}
 button.red{background:var(--red);border-color:var(--red);color:#fff}
 button.red:hover{border-color:var(--red);filter:brightness(1.08)}
@@ -615,12 +644,25 @@ export function agentsPageHTML(i: { email: string; me?: Me; grants: GrantListIte
   return shell({ title: "Connected agents", brand, current: "agents", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
 }
 
-/** /account: the founder's data. Export and Delete each email a link
- *  (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand }): string {
+/** Who the founder is (founder-intro.ts): their words and links, escaped;
+ *  a link only as https (introLink) */
+function aboutCard(intro: FounderIntro | null): string {
+  const links = intro?.links ?? [];
+  const view = intro
+    ? `${intro.text ? `<p>${escapeHtml(intro.text)}</p>` : ""}${links.length ? `<ul>${links.map((l) => `<li><a href="${escapeHtml(l)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(l.replace(/^https:\/\/(www\.)?|\/$/g, ""))}</a></li>`).join("")}</ul>` : ""}`
+    : "";
+  return `<div class="card"><h2>About you</h2>
+<div class="about" id="intro-view">${view}<div class="btns"><button type="button" onclick="introEdit(true)">Edit</button>${intro ? `<button type="button" onclick="if(confirm('Delete this?'))introSend(this,{delete:true})">Delete</button>` : ""}</div></div>
+<form class="about" id="intro-form" hidden onsubmit="return introSave(this)"><label>Who you are<textarea id="intro-text" name="intro" rows="4" maxlength="${INTRO_MAX}">\n${escapeHtml(intro?.text ?? "")}</textarea></label><label>Links, one per line<textarea name="links" rows="${Math.max(2, links.length)}" spellcheck="false" autocapitalize="off" placeholder="linkedin.com/in/you">\n${escapeHtml(links.join("\n"))}</textarea></label><div class="btns"><button type="submit">Save</button><button type="button" onclick="introEdit(false)">Cancel</button></div></form><p class="hint" id="intro-line" role="status"></p></div>`;
+}
+
+/** /account: who the founder is, and their data. Export and Delete each
+ *  email a link (account.ts): the export's download, the deletion's confirm page. */
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
+${aboutCard(i.intro ?? null)}
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT] });
 }

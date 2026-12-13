@@ -24,6 +24,8 @@
 // the default choice. Their companies as a member count everywhere here;
 // the owner-only account tools (deleteCompany, the wallet)
 // take only companies they own. members: the team (mcp-members.ts).
+// founderIntro and saveFounderIntro: who the founder is
+// (mcp-founder-intro.ts).
 //
 // Tools here (in the worker, not the company DO): listCompanies,
 // switchCompany, createCompany (no setup tasks or routines: the founder's
@@ -88,6 +90,7 @@ import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { choiceProblem, choiceView, doChoice, keepsOf, leftOver, readKeeps } from "./delete-keeps";
 import { lockCompany, type LockFor } from "../platform/company-lock";
+import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
 import { planState } from "../platform/paywall";
@@ -417,7 +420,8 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   // One domain, app, repo or the phone to another company of the founder's (mcp-move.ts)
   MOVE_TOOL,
   // The daily ideas: what happened, the email, an idea's start (platform/ideas/)
-  ...IDEAS_TOOLS
+  ...IDEAS_TOOLS,
+  ...FOUNDER_TOOLS
 ];
 
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
@@ -524,7 +528,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   // wouldn't be an eval company (its mail would really go out), and a
   // company named in the call must be its own
   if (isEvalGrant(state.grant)) {
-    if (name === "switchCompany" || name === "createCompany" || name === "domains" || name === "move") return fail("This is an eval run's connection: it works only on its eval company.");
+    if (name === "switchCompany" || name === "createCompany" || name === "domains" || name === "move" || FOUNDER_TOOL_NAMES.includes(name)) return fail("This is an eval run's connection: it works only on its eval company.");
     for (const ref of [a.company, a.replace]) {
       if (ref === undefined || ref === null) continue;
       const c = await findCompany(db, userId, ref);
@@ -534,6 +538,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
   if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
+  if (FOUNDER_TOOL_NAMES.includes(name)) return runFounderTool(db, { userId, origin: state.origin }, name, a);
   const ideas = await runIdeasTool(env, { userId, grant: state.grant, origin: state.origin }, name, a);
   if (ideas) return ideas;
   if (WALLET_TOOL_NAMES.includes(name)) {

@@ -69,6 +69,10 @@ export const TOOL_META: Record<string, ToolMeta> = {
   domains: destructive("Domains", false, true),
   // One domain, app, repo or the phone to another company of the founder's (mcp-move.ts)
   move: destructive("Move", false, true),
+  // Who they are, a few lines they approved (mcp-founder-intro.ts). Saving
+  // replaces the earlier ones
+  founderIntro: read("About the Founder"),
+  saveFounderIntro: destructive("Save About the Founder", true),
 
   // The daily ideas (platform/ideas/). Email only to the founder's own
   // address: not destructive, so a scheduled run doesn't stop to ask

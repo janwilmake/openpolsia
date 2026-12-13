@@ -186,6 +186,9 @@ export const TOOL_ROLES: Record<string, Need> = {
   domains: "self",
   // Only between companies the caller owns (mcp-move.ts)
   move: "self",
+  // The caller's own intro, whatever company they work on
+  founderIntro: "self",
+  saveFounderIntro: "self",
   // The daily ideas, only of companies the caller owns (ideas/)
   dailyIdeas: "self",
   sendIdeas: "self",
