@@ -35,12 +35,6 @@ export interface ToolContext {
   transact?: <T>(fn: () => T) => T;
   /** The company's apps (deployApp and friends, see apps.ts) */
   apps?: CompanyApps;
-  /** The delete budget these calls share (trash.ts DELETE_LIMITS; MCP: one
-   *  per grant and UTC day) */
-  deleteBudgetId?: string;
-  /** The founder confirmed an unlock link for this connection and company
-   *  (delete-unlock.ts): deletes don't count for now (mcp-tools.ts) */
-  deletesUnlocked?: boolean;
   /** Who uses the tools, recorded with app script runs ("mcp:<client>") */
   runBy?: string;
   /** The worker's bindings (domains, files, Stripe) */

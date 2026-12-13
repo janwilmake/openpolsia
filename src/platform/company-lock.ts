@@ -51,6 +51,12 @@ export async function lockCompany(db: D1Database, companyId: string, what: LockF
   };
 }
 
+/** The companies that are being deleted now (ids). */
+export async function beingDeleted(db: D1Database): Promise<Set<string>> {
+  const { results } = await db.prepare(`SELECT substr(day, 6) AS id FROM daily_cap WHERE day >= 'lock:' AND day < 'lock;' AND ${ANY_DELETE} AND n > ?`).bind(Date.now() - LOCK_MS).all<{ id: string }>();
+  return new Set((results ?? []).map((r) => r.id));
+}
+
 /** SQL: what is in company `from` may go to `to` now: both exist with one
  *  owner (no handover came in between), and `to` isn't being deleted. The
  *  arguments are parameters (?1). back: what just moved returns to where it
