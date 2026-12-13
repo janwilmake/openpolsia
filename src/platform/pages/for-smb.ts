@@ -49,7 +49,7 @@ export const SAAS_PRICES: { need: string; tool: string; usd: number; ours: strin
   { need: "Website", tool: "Squarespace Basic", usd: 25, ours: "Free" },
   { need: "Forms", tool: "Typeform Basic", usd: 39, ours: "Sign-up form free; other forms: usage" },
   { need: "Support inbox", tool: "Zendesk Support Team", usd: 19, ours: "Help page, contact form, assistant: usage" },
-  { need: "Automations", tool: "Zapier Professional", usd: 29.99, ours: "Your AI does it; routines and crons: usage" },
+  { need: "Automations", tool: "Zapier Professional", usd: 29.99, ours: "Your AI does it; crons: usage" },
   { need: "Business phone", tool: "Quo Starter", usd: 19, ours: "Number $1.27 a month, about 2.5¢ a forwarded minute" },
   { need: "Link in bio", tool: "Linktree Starter", usd: 9, ours: "A page on your site: free" },
   { need: "Video calls", tool: "Zoom Pro", usd: 16.99, ours: "$0.0022 a person a minute" }

@@ -1,21 +1,25 @@
 // Finding a founder's public page, so that "Is this you?" is often enough
-// and they needn't look up a link (mcp-founder-intro.ts asks it). Through
-// Exa (exa.ts), only when their AI is about to ask them (founder-intro.ts
-// takeAsk) and at most once in 30 days (takeLookup). Paid like any other
+// and they needn't look up a link. Through Exa (exa.ts), only by the tool
+// findFounder (mcp-founder-intro.ts), after the question was handed out and
+// at most once in 30 days (founder-intro.ts takeLookup). Paid like any other
 // search of theirs (search-pay.ts): nothing left, no search.
 //
 // What goes into the search: their name, their company's name and
-// description, and of their email the domain when it is their own, else its
-// first part when it looks like a username: never both, so never the
-// address, and never an id. What comes
+// description, and of their email at most one half: the domain when it is
+// their own, or its first part when it looks like a username. The whole
+// address must not be in it, also not in pieces: "Sanne" beside smitbouw.nl
+// is sanne@smitbouw.nl. So the domain stays here when their name or their
+// company's words could be the part before the @ (couldBe), and an address
+// or that domain is taken out of the other texts. Never an id. What comes
 // out is a question, not a fact: nothing of it is stored or logged.
 //
 // A search on a name alone gives other people with a similar one, so a page
 // only counts when their full name, username or domain really is on it, and
 // when it is unclear which of several people it is, the answer is none.
 import { SearchRefused, paidSearch } from "../capabilities/payments/search-pay";
-import { exaOn, exaSearch, type ExaResult } from "./exa";
+import { exaSearch, type ExaResult } from "./exa";
 import { hostBlockReason } from "./net-guard";
+import { withoutEmails } from "./private-text";
 import type { Env } from "./types";
 
 export interface Candidate {
@@ -27,7 +31,10 @@ export interface Known {
   name: string;
   company: string;
   about: string;
-  /** Their own domain, "" for a mail provider's */
+  /** Their own domain, "" for a mail provider's. Only to judge what comes
+   *  back (fit); never in the search by itself */
+  own: string;
+  /** The same when it may be in the search, else "" */
   domain: string;
   /** "" when it doesn't look like a username */
   handle: string;
@@ -57,17 +64,66 @@ const words = (s: string): string =>
     .trim();
 const has = (text: string, phrase: string): boolean => !!phrase && ` ${words(text)} `.includes(` ${words(phrase)} `);
 
+/** Letters and digits only, in the ways a name is written in an address:
+ *  Jörg as jorg and as joerg */
+const SPELLED: Record<string, string> = { ß: "ss", æ: "ae", œ: "oe", ø: "o", ł: "l", đ: "d", ð: "d", þ: "th", ı: "i" };
+const GERMAN: Record<string, string> = { ä: "ae", ö: "oe", ü: "ue", å: "aa", ø: "oe" };
+const plain = (s: string): string => words(s.toLowerCase().replace(/[ßæœøłđðþı]/g, (c) => SPELLED[c]));
+const spellings = (s: string): string[] => [...new Set([plain(s), plain(s.normalize("NFC").toLowerCase().replace(/[äöüåø]/g, (c) => GERMAN[c]))])];
+const joined = (s: string): string => plain(s).replace(/ /g, "");
+
+/** Whether `local` is made of beginnings of these words, each used once, in
+ *  any order: jan, jansmit, jsmit, smitj, jds */
+const madeOf = (local: string, parts: string[]): boolean =>
+  !local ||
+  parts.some((w, i) => {
+    for (let n = Math.min(w.length, local.length); n > 0; n--) if (local.startsWith(w.slice(0, n)) && madeOf(local.slice(n), parts.filter((_, j) => j !== i))) return true;
+    return false;
+  });
+
+/** Whether someone could read the part before the @ from their name. Loose
+ *  on purpose: a domain left out costs a search, not a person's address. */
+function couldBe(local: string, name: string): boolean {
+  if (!name) return false;
+  // A name in another script: how they write it in an address isn't known
+  if (/[^\p{Script=Latin}\P{L}]/u.test(name)) return true;
+  // jan85 is Jan's too
+  const l = joined(local).replace(/^\d+|\d+$/g, "") || joined(local);
+  return spellings(name).some((n) => n.replace(/ /g, "").includes(l) || madeOf(l, n.split(" ").slice(0, 6)));
+}
+/** Whether a text has it as a word, or as words in a row (smit bouw) */
+const says = (local: string, text: string): boolean =>
+  spellings(text).some((t) => {
+    const w = t.split(" ");
+    const l = joined(local);
+    return w.some((_, i) => [1, 2, 3].some((n) => w.slice(i, i + n).join("") === l));
+  });
+
 export function knownOf(v: { name: string; email: string; company: string; about: string }): Known {
   const at = v.email.lastIndexOf("@");
   const local = v.email.slice(0, at).toLowerCase().replace(/\+.*$/, "");
-  const domain = v.email.slice(at + 1).toLowerCase();
-  const own = at > 0 && !MAIL_PROVIDERS.has(domain) && !PROVIDER_FAMILY.test(domain) && !hostBlockReason(domain);
+  const mailDomain = v.email.slice(at + 1).toLowerCase();
+  const own = at > 0 && !MAIL_PROVIDERS.has(mailDomain) && !PROVIDER_FAMILY.test(mailDomain) && !hostBlockReason(mailDomain) ? mailDomain : "";
+  // A text without any address or website in it, and "" when it still has
+  // their domain in other spelling ("Smitbouw (dot) nl")
+  const clean = (s: string, max: number) => {
+    const out = withoutEmails(s.slice(0, 2000)).replace(/(?:https?:\/\/)?(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}])(?:\/\S*)?/giu, " ").replace(/\s+/g, " ").trim().slice(0, max);
+    return [joined(out), joined(out.replace(/\bdot\b/gi, ""))].some((t) => t.includes(joined(mailDomain))) ? "" : out;
+  };
+  // The sign-in gave no name: ours is then the part before the @ (auth.ts)
+  const ours = !/\s/.test(v.name.trim()) && joined(v.name.replace(/\+.*$/, "")) === joined(local);
+  const name = ours ? "" : clean(v.name, 80);
+  const company = clean(v.company, 80);
+  const about = clean(v.about, 160);
   // One word of letters and digits that isn't just their first or last name
-  const username = /^[a-z][a-z0-9_-]{4,29}$/.test(local) && !ROLE_NAMES.test(local) && !words(v.name).split(" ").includes(local);
-  // An address someone wrote in a description stays here
-  const clean = (s: string, max: number) => s.replace(/\S+@\S+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
-  return { name: clean(v.name, 80), company: clean(v.company, 80), about: clean(v.about, 160), domain: own ? domain : "", handle: username && !own ? local : "" };
+  const username = /^[a-z][a-z0-9_-]{4,29}$/.test(local) && !ROLE_NAMES.test(local) && !!name && !words(name).split(" ").includes(local);
+  const tells = !name || couldBe(local, name) || says(local, company) || says(local, about);
+  return { name, company, about, own, domain: own && !tells ? own : "", handle: username && !own ? local : "" };
 }
+
+/** Enough to find one person: without a name, or with a first name alone,
+ *  it would be a guess */
+export const searchable = (k: Known): boolean => !!k.name && (words(k.name).includes(" ") || !!k.domain || !!k.handle);
 
 /** How sure a page is theirs: 0 no, 1 only their name fits, 2 something only
  *  they have does too. It must be about them, not just mention them: their
@@ -85,12 +141,12 @@ export function fit(k: Known, r: ExaResult): 0 | 1 | 2 {
   const all = `${head} ${r.highlight} ${r.text}`;
   const full = words(k.name);
   const named = full.includes(" ") && (has(head, full) || has(r.url, full.replace(/ /g, "")));
-  const onDomain = !!k.domain && (host === k.domain || host.endsWith(`.${k.domain}`));
+  const onDomain = !!k.own && (host === k.own || host.endsWith(`.${k.own}`));
   // A username is often a word too: only as a whole part of the address, or @it
   const profile = !!k.handle && (new RegExp(`@${k.handle}(?![\\w-])`, "i").test(head) || [...host.split("."), ...new URL(r.url).pathname.toLowerCase().split("/")].includes(k.handle));
   if (onDomain || profile) return 2;
   if (!named) return 0;
-  return has(all, k.domain) || has(all, k.company) ? 2 : 1;
+  return has(all, k.own) || has(all, k.company) ? 2 : 1;
 }
 
 /** Whose page it is: a profile's address, else the site */
@@ -125,7 +181,7 @@ type Payer = Parameters<typeof paidSearch>[1];
 /** Search for them: the open web first, people's profiles only when that
  *  gives nothing. */
 export async function searchFor(env: Env, o: Payer, k: Known): Promise<Candidate[]> {
-  if (!words(k.name).includes(" ") && !k.handle && !k.domain) return [];
+  if (!searchable(k)) return [];
   // Both searches together: a lone profile with the name is no answer when
   // the web already showed others
   const all: ExaResult[] = [];
@@ -138,22 +194,27 @@ export async function searchFor(env: Env, o: Payer, k: Known): Promise<Candidate
   return [];
 }
 
-/** Candidates for a founder, or none: also when Exa is off, slow or down.
- *  The caller counted it (founder-intro.ts takeLookup). */
-export async function lookUpFounder(env: Env, o: Payer): Promise<Candidate[]> {
-  if (!exaOn(env)) return [];
+/** What we may search with for this founder; null: not enough to find them */
+export async function knownFounder(db: D1Database, userId: string): Promise<Known | null> {
+  // Their own company: one they work on for a client (company_parent) last
+  const r = await db
+    .prepare(
+      `SELECT u.name, u.email, c.name AS company, c.description AS about FROM "user" u LEFT JOIN "company" c ON c.user_id = u.id
+        WHERE u.id = ?1 ORDER BY EXISTS (SELECT 1 FROM company_parent p WHERE p.user_id = ?1 AND p.company_id = c.id),
+          NOT EXISTS (SELECT 1 FROM company_app a WHERE a.company_id = c.id AND a.live > 0), c.created_at LIMIT 1`
+    )
+    .bind(userId)
+    .first<{ name: string | null; email: string; company: string | null; about: string | null }>();
+  if (!r) return null;
+  const k = knownOf({ name: r.name ?? "", email: r.email, company: r.company ?? "", about: r.about ?? "" });
+  return searchable(k) ? k : null;
+}
+
+/** Candidates, or none: also when Exa is slow or down, or nothing is left
+ *  to pay it. The caller counted it (founder-intro.ts takeLookup). */
+export async function lookUpFounder(env: Env, o: Payer, k: Known): Promise<Candidate[]> {
   try {
-    // Their own company: one they work on for a client (company_parent) last
-    const r = await env.DB
-      .prepare(
-        `SELECT u.name, u.email, c.name AS company, c.description AS about FROM "user" u LEFT JOIN "company" c ON c.user_id = u.id
-          WHERE u.id = ?1 ORDER BY EXISTS (SELECT 1 FROM company_parent p WHERE p.user_id = ?1 AND p.company_id = c.id),
-            NOT EXISTS (SELECT 1 FROM company_app a WHERE a.company_id = c.id AND a.live > 0), c.created_at LIMIT 1`
-      )
-      .bind(o.userId)
-      .first<{ name: string | null; email: string; company: string | null; about: string | null }>();
-    if (!r) return [];
-    return await searchFor(env, o, knownOf({ name: r.name ?? "", email: r.email, company: r.company ?? "", about: r.about ?? "" }));
+    return await searchFor(env, o, k);
   } catch (e) {
     // The reason only: never the query or what came back
     if (!(e instanceof SearchRefused)) console.error("founder lookup failed", String((e as Error)?.message || e).slice(0, 80));

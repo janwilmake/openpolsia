@@ -37,6 +37,7 @@ import { MAIN_APP, type AppEnv } from "../hosting/apps";
 import { normalizeHostname, targetOf } from "./hostname";
 import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
+import { beforeMigration } from "./host-routes";
 
 export { MAX_HOSTNAME_LENGTH, isPlatformHost, isServable, normalizeHostname, targetOf } from "./hostname";
 
@@ -396,8 +397,10 @@ export async function wildcardOwner(db: D1Database, hostname: string): Promise<s
 
 /** A hostname was created at Cloudflare for this company. */
 export async function recordConnected(env: Env, hostname: string, companyId: string) {
+  // (Only while it is: released meanwhile, the history stays as it is)
   await env.DB.prepare(
-    `INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES (?, ?, ?)
+    `INSERT INTO domain_history (hostname, last_company_id, first_connected_at) SELECT ?1, ?2, ?3
+     WHERE EXISTS (SELECT 1 FROM custom_domain WHERE hostname = ?1 AND company_id = ?2) OR EXISTS (SELECT 1 FROM domain_alias WHERE hostname = ?1 AND company_id = ?2)
      ON CONFLICT(hostname) DO UPDATE SET last_company_id = excluded.last_company_id`
   )
     .bind(hostname, companyId, new Date().toISOString())
@@ -411,11 +414,40 @@ export async function recordReleased(env: Env, hostname: string) {
     .run();
 }
 
+/** Whose a name in a domain bought here is, for this company; null: it isn't
+ *  in one. "ours": bought for this company, or for another company of the
+ *  same owner (the account that owns both now, never a member or admin) with
+ *  that owner as the registrant, not a client. "theirs": anyone else's. Read
+ *  from D1 each time: after a handover it is the new owner's. */
+export async function boughtBy(db: D1Database, hostname: string, companyId: string): Promise<"ours" | "theirs" | null> {
+  const names = suffixesOf(hostname);
+  const r = await db
+    .prepare(
+      `SELECT r.company_id = ?1 OR EXISTS (
+           SELECT 1 FROM "company" b JOIN "company" a ON a.user_id = b.user_id JOIN "user" u ON u.id = b.user_id
+           WHERE b.id = ?1 AND a.id = r.company_id AND r.user_id = b.user_id AND (r.registrant_email IS NULL OR lower(r.registrant_email) = lower(u.email))
+         ) AS ours
+       FROM domain_registration r WHERE r.domain IN (${names.map((_, i) => `?${i + 2}`).join(", ")}) AND r.state = 'registered' AND r.sandbox = 0 AND r.imported_at IS NULL LIMIT 1`
+    )
+    .bind(companyId, ...names)
+    .first<{ ours: number }>()
+    .catch(beforeMigration(null));
+  return r && (r.ours ? "ours" : "theirs");
+}
+
+/** SQL: domain_history's last company isn't company `c`; in a domain that is
+ *  "ours" (boughtBy, `ours` = 1) another company of the same owner doesn't
+ *  count either. */
+export const USED_BY_OTHER_SQL = (c: string, ours: string) =>
+  `(last_company_id IS NULL OR (last_company_id != ${c} AND NOT (${ours} = 1 AND last_company_id IN (SELECT o.id FROM "company" o JOIN "company" m ON m.user_id = o.user_id WHERE m.id = ${c}))))`;
+
 /** The TXT ownership record is needed only when the hostname, or "*" of
  *  one of its parent domains, was connected on OpenPolsia before by a
  *  different company (a CNAME to us may be left over from them: a "*"
- *  record makes every name under it reach us). New hostnames, or ones
- *  coming back to the same company, only need the CNAME. A company that
+ *  record makes every name under it reach us), or when it is in a domain
+ *  bought here by someone else (boughtBy). New hostnames, or ones
+ *  coming back to the same company, (in a domain bought here: to the same owner)
+ *  only need the CNAME. A company that
  *  proved a parent domain with a TXT record or Connect with Cloudflare
  *  ("*", domain-wildcard.ts) needs nothing more for the names under it. */
 export async function needsOwnershipProof(env: Env, hostname: string, companyId: string): Promise<boolean> {
@@ -428,11 +460,13 @@ export async function needsOwnershipProof(env: Env, hostname: string, companyId:
       .first();
     if (proven) return false;
   }
+  const bought = await boughtBy(env.DB, hostname, companyId);
+  if (bought === "theirs") return true;
   const names = [hostname.toLowerCase(), ...parents.map((z) => "*." + z)];
   const h = await env.DB.prepare(
-    `SELECT 1 FROM domain_history WHERE hostname IN (${names.map(() => "?").join(", ")}) AND (last_company_id IS NULL OR last_company_id != ?) LIMIT 1`
+    `SELECT 1 FROM domain_history WHERE hostname IN (${names.map((_, i) => `?${i + 3}`).join(", ")}) AND ${USED_BY_OTHER_SQL("?1", "?2")} LIMIT 1`
   )
-    .bind(...names, companyId)
+    .bind(companyId, bought ? 1 : 0, ...names)
     .first();
   return !!h;
 }
@@ -509,8 +543,8 @@ export async function releaseDomain(env: Env, row: CustomDomainRow, force: boole
   return { ok: true };
 }
 
-/** The bare domain (example.com) of a www address goes with it (domain_alias,
- *  see domain-setup.ts): its Cloudflare hostname and its row. */
+/** The other one of www and the bare domain, sent on to this address, goes
+ *  with it (domain_alias, see domain-setup.ts): its Cloudflare hostname and its row. */
 async function releaseBareDomains(env: Env, primaryHostname: string) {
   const { results } = await env.DB.prepare(`SELECT hostname, cf_id FROM domain_alias WHERE primary_hostname = ?`)
     .bind(primaryHostname)
@@ -587,7 +621,7 @@ export async function connectDomain(
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
   const primary = !!(opts.primary || opts.replace);
 
-  // A bare domain that already sends its visitors on to a www address
+  // A bare domain (or www) that already sends its visitors on to the other
   // (domain_alias, see domain-setup.ts)
   const alias = await env.DB.prepare(`SELECT company_id, primary_hostname FROM domain_alias WHERE hostname = ?`)
     .bind(hostname)
@@ -615,7 +649,11 @@ export async function connectDomain(
   if (taken && taken.company_id === companyId) {
     const t = targetOf(taken);
     if (t.app === target.app && t.env === target.env) {
-      // Already this app's: made main when asked, and checked again
+      // Already this app's: made main when asked, and checked again. Waiting
+      // for a proof it doesn't need (anymore): the same owner bought the domain
+      if (!taken.verified_at && (await boughtBy(env.DB, hostname, companyId)) === "ours" && !(await needsOwnershipProof(env, hostname, companyId))) {
+        await env.DB.prepare(`UPDATE custom_domain SET verified_at = ? WHERE hostname = ? AND company_id = ? AND verified_at IS NULL`).bind(new Date().toISOString(), hostname, companyId).run();
+      }
       if (primary) {
         const was = await getTargetDomain(env, companyId, target);
         await setPrimary(env.DB, taken);
@@ -678,7 +716,10 @@ export async function connectDomain(
     }
     throw e;
   }
-  const row = (await getDomainByHostname(env, hostname))!;
+  // Bought by someone else between the check and the row: now it needs the proof
+  if (verifiedAt && (await needsOwnershipProof(env, hostname, companyId))) await env.DB.prepare(`UPDATE custom_domain SET verified_at = NULL WHERE hostname = ? AND company_id = ?`).bind(hostname, companyId).run();
+  const row = await getDomainByHostname(env, hostname);
+  if (row?.company_id !== companyId) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
   return { ok: true, row: await refreshDomain(env, row, true) };
 }
 

@@ -785,7 +785,7 @@ await test("our weekly reminders wait while Jan builds, and go on after Ready wi
   const later = Date.now() + 3 * 86400_000;
   main.prepare(`UPDATE "user" SET brand = 'firmkit'`).run();
   await sendWeeklyNudges(env, later, { pauseMs: 0 });
-  assert.deepEqual(mails.map((m) => m.to).sort(), ["has@example.com", "mail@example.com", "sanne@example.com", "three@example.com"], "not two: Jan builds it");
+  assert.deepEqual(mails.map((m) => m.to).sort(), ["has@example.com", "sanne@example.com", "three@example.com"], "not two: Jan builds it");
   assert.equal(inIt(companyOf("sanne@example.com").id).length, 1);
 });
 

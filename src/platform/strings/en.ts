@@ -135,6 +135,30 @@ export const en = {
     one: "Set up my {brand} routines to build my business.",
     many: "Set up my {brand} routines to build my business, for all my businesses."
   },
+  // The daily ideas (ideas/): the email the founder's own AI writes, its link's page, the stop link
+  ideas: {
+    active: "Last active {when}",
+    visitors: "visitors {n} (was {before})",
+    signups: "sign-ups {n} (was {before})",
+    revenue: "revenue {n} (was {before})",
+    week: "7 days: ",
+    message: "Let's do this idea from {brand}: {title} ({code})",
+    remove: "Delete {company}",
+    ask: "Reply with a link about you, or what you'd rather work on.",
+    footer: "Written by your own AI from what happened in your companies. Reply with what you'd rather work on, or {stop}.",
+    stop: "stop these emails",
+    paste: "Copy this into {ai}",
+    yourAi: "your AI",
+    copy: "Copy",
+    copyOpen: "Copy and open {ai}",
+    copied: "Copied",
+    off: "Daily ideas are off",
+    backOn: "Turn them back on: {url}",
+    stopAsk: "Stop your daily ideas?",
+    stopNow: "Stop the emails",
+    stopped: "Stopped",
+    stoppedLine: "You won't get these emails again. Want them back? Ask your AI for your daily ideas."
+  },
   mail: {
     subject: "Sign in to {brand}",
     hi: "Hi,",

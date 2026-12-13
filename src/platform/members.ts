@@ -42,6 +42,7 @@
 // owner alone (membersMissing): nothing breaks, teams just aren't on.
 import { refusedBySharing, sharingBlocker } from "../capabilities/payments/stripe-sharing";
 import { isPaidCompany, paidCeiling } from "./paid-limits";
+import { forgetCompanyIdeas } from "./ideas/forget";
 
 export type Role = "owner" | "admin" | "member";
 /** The roles a member row can have (the owner is company.user_id) */
@@ -139,7 +140,8 @@ export async function roleByEmail(db: D1Database, companyId: string, email: stri
 /** SQL: the role of user ?U in company c ("owner", the member row's, or
  *  NULL), and the condition that they have one. ?U is the placeholder. */
 export const roleSql = (u: string) => `CASE WHEN c.user_id = ${u} THEN 'owner' ELSE (SELECT m.role FROM company_member m WHERE m.company_id = c.id AND m.user_id = ${u}) END`;
-export const accessSql = (u: string) => `(c.user_id = ${u} OR EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = c.id AND m.user_id = ${u}))`;
+// (IN, not EXISTS: so a list of someone's companies uses the indexes of both, 0126 and 0072)
+export const accessSql = (u: string) => `(c.user_id = ${u} OR c.id IN (SELECT m.company_id FROM company_member m WHERE m.user_id = ${u}))`;
 
 /** The company row (columns of c) with the user's role, when they have at
  *  least `need`; null otherwise. */
@@ -186,9 +188,16 @@ export const TOOL_ROLES: Record<string, Need> = {
   move: "self",
   // The caller's own intro, whatever company they work on
   founderIntro: "self",
+  saveFounderIntro: "self",
+  findFounder: "self",
   // The caller pays (search-pay.ts)
   webSearch: "self",
   webContent: "self",
+  // The daily ideas, only of companies the caller owns (ideas/)
+  dailyIdeas: "self",
+  sendIdeas: "self",
+  startIdea: "self",
+  setDailyIdeas: "self",
   // Reads
   whoami: "member",
   readFile: "member",
@@ -809,6 +818,9 @@ async function handOverAny(db: D1Database, way: HandoverWay, v: { companyId: str
   // check, if they lack the gate too (outside the batch: before migration
   // 0109 there is no such table)
   if (done) await db.prepare(`DELETE FROM mail_domain_pause WHERE company_id = ?`).bind(v.companyId).run().catch(() => null);
+  // The old owner's daily ideas about it (they are by owner already: a
+  // second lock), and the facts the new owner's own run would read
+  if (done) await forgetCompanyIdeas(db, v.companyId).catch((e) => console.error("ideas forget on handover failed", String(e).slice(0, 160)));
   return done;
 }
 

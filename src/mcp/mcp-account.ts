@@ -24,8 +24,9 @@
 // the default choice. Their companies as a member count everywhere here;
 // the owner-only account tools (deleteCompany, the wallet)
 // take only companies they own. members: the team (mcp-members.ts).
-// founderIntro: who the founder is (mcp-founder-intro.ts). webSearch and
-// webContent: the public web, only with EXA_API_KEY (mcp-web.ts).
+// founderIntro, saveFounderIntro and findFounder: who the founder is
+// (mcp-founder-intro.ts). webSearch and webContent: the public web, only with
+// EXA_API_KEY (mcp-web.ts).
 //
 // Tools here (in the worker, not the company DO): listCompanies,
 // switchCompany, createCompany (no setup tasks or routines: the founder's
@@ -82,6 +83,7 @@ import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
+import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
@@ -89,7 +91,7 @@ import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { exaOn } from "../platform/exa";
 import { WEB_TOOL_NAMES, runWebTool, webTools } from "./mcp-web";
-import { FOUNDER_INTRO_TOOL, founderIntroTool, runFounderIntro } from "./mcp-founder-intro";
+import { FIND_FOUNDER, FOUNDER_TOOL_NAMES, founderTools, runFounderTool } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
 import { planState } from "../platform/paywall";
@@ -218,7 +220,7 @@ const CHOICES_MAX = 20;
 export function chooseCompany(choices: McpCompany[], lost = false): McpCallAnswer {
   const more = choices.length - CHOICES_MAX;
   return fail(
-    `Nothing was done: ${lost ? "the company this connection worked on is gone, and " : ""}this call names no company. The founder has more than one and this chat has no MCP session, so make the same call again with company (an id from companies), and pass it on every call. Use the one the founder or the task names; if none is named, ask.`,
+    `Nothing was done: ${lost ? "the company this connection worked on is gone, and " : ""}this call names no company. The founder has more than one and this chat has no MCP session, so make the same call again with company (an id from companies), and pass it on every call. Use the one the founder or the task names; if none is named, ask; a scheduled run stops and says so.`,
     {
       companies: choices.slice(0, CHOICES_MAX).map((c) => ({ ...companyView(c), ...(c.role !== "owner" ? { role: c.role } : {}) })),
       ...(more > 0 ? { more: `${more} more: listCompanies shows them all.` } : {})
@@ -418,12 +420,12 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   DOMAINS_TOOL,
   // One domain, app or repo to another company of the founder's (mcp-move.ts)
   MOVE_TOOL,
-  // Who the founder is, a few lines they approved (mcp-founder-intro.ts)
-  FOUNDER_INTRO_TOOL
+  // The daily ideas: what happened, the email, an idea's start (platform/ideas/)
+  ...IDEAS_TOOLS
 ];
 
-/** All of them, also the two that are only there while web search is on */
-export const ACCOUNT_TOOL_NAMES = [...ACCOUNT_TOOLS.map((t) => t.name), ...WEB_TOOL_NAMES];
+/** All of them, also the ones that are only there while web search is on */
+export const ACCOUNT_TOOL_NAMES = [...ACCOUNT_TOOLS.map((t) => t.name), ...FOUNDER_TOOL_NAMES, ...WEB_TOOL_NAMES];
 
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). payers: the
@@ -431,10 +433,10 @@ export const ACCOUNT_TOOL_NAMES = [...ACCOUNT_TOOLS.map((t) => t.name), ...WEB_T
  *  search is on (exa.ts exaOn). */
 export const accountTools = (chatgpt = false, payers = false, search = false): McpToolDef[] => [
   ...ACCOUNT_TOOLS.map((t) => {
-    if (t.name === FOUNDER_INTRO_TOOL.name) return founderIntroTool(search, chatgpt);
     if (t.name !== MEMBERS_TOOL.name) return { ...t };
     return chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t };
   }),
+  ...founderTools(search, chatgpt),
   ...(search ? webTools(chatgpt) : [])
 ];
 
@@ -527,14 +529,14 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   // Web search off: no such tool
-  if (WEB_TOOL_NAMES.includes(name) && !exaOn(env)) return null;
+  if ((name === FIND_FOUNDER || WEB_TOOL_NAMES.includes(name)) && !exaOn(env)) return null;
   const argSchema = accountTools(!!state.chatgpt, payersOn(env), exaOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
   if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
   // An eval run's grant stays on its eval company: a company made here
   // wouldn't be an eval company (its mail would really go out), and a
   // company named in the call must be its own
   if (isEvalGrant(state.grant)) {
-    if (name === "switchCompany" || name === "createCompany" || name === "domains" || name === "move" || name === FOUNDER_INTRO_TOOL.name || WEB_TOOL_NAMES.includes(name)) return fail("This is an eval run's connection: it works only on its eval company.");
+    if (name === "switchCompany" || name === "createCompany" || name === "domains" || name === "move" || FOUNDER_TOOL_NAMES.includes(name) || WEB_TOOL_NAMES.includes(name)) return fail("This is an eval run's connection: it works only on its eval company.");
     for (const ref of [a.company, a.replace]) {
       if (ref === undefined || ref === null) continue;
       const c = await findCompany(db, userId, ref);
@@ -544,8 +546,10 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
   if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
-  if (name === FOUNDER_INTRO_TOOL.name) return runFounderIntro(env, userId, state.origin, waitUntil, a);
+  if (FOUNDER_TOOL_NAMES.includes(name)) return runFounderTool(env, { userId, origin: state.origin, background: waitUntil }, name, a);
   if (WEB_TOOL_NAMES.includes(name)) return runWebTool(env, { userId, origin: state.origin, background: waitUntil, chatgpt: !!state.chatgpt }, name, a);
+  const ideas = await runIdeasTool(env, { userId, grant: state.grant, origin: state.origin }, name, a);
+  if (ideas) return ideas;
   if (WALLET_TOOL_NAMES.includes(name)) {
     return runWalletTool(
       env,

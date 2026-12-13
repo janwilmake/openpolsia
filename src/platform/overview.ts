@@ -29,8 +29,8 @@ export interface OverviewDomain {
   env: "production" | "preview";
   /** Hostname and certificate active at Cloudflare (app-address.ts activeOwnDomains) */
   live: boolean;
-  /** The bare domain sent on to it (domain_alias: www.example.com's
-   *  example.com), if any */
+  /** The bare domain or www sent on to it (domain_alias: www.example.com's
+   *  example.com, or the other way round), if any */
   alias: string | null;
   /** Not live yet: where the app runs meanwhile (its address on the apps
    *  domain, app-address.ts platformAppUrl). Null for a preview, whose

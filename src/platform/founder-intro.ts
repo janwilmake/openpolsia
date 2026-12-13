@@ -1,9 +1,10 @@
 // Who the founder is (founder_intro, migration 0127): a few lines and links
 // they give on purpose, for ideas that fit them. It comes only from their
-// answer to our one question (the founderIntro tool, mcp-founder-intro.ts)
-// or the form on /account, and they approve the text before it is saved.
-// Before asking, we may look for their public page (founder-lookup.ts), to
-// ask "Is this you?": that isn't kept, and nothing is saved before their yes.
+// answer to our one question (founderIntro, then saveFounderIntro:
+// mcp-founder-intro.ts) or the form on /account, and they approve the text
+// before it is saved. Their AI may first look for their public page
+// (findFounder, founder-lookup.ts), to ask "Is this you?": that isn't kept,
+// and nothing is saved before their yes.
 // Nothing here is worked out from their chats or their use of the service.
 //
 // It is the person's, not a company's: read by user id only, never shown to
@@ -151,7 +152,8 @@ export async function introDue(db: D1Database, userId: string, o: { companyId?: 
   }
 }
 
-/** Take the question, for one chat: false when another just did */
+/** Note that the question is handed out, to one chat: false when another
+ *  just had it. Once a week at most, so asking again at once notes nothing. */
 export async function takeAsk(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
   const r = await db
     .prepare(
@@ -163,20 +165,28 @@ export async function takeAsk(db: D1Database, userId: string, now = Date.now()):
   return !!r;
 }
 
-/** Take the search for their public page, after takeAsk: once in 30 days,
- *  also when it finds nothing, and never after a no */
+/** SQL: they may be looked up (?: 30 days ago). Only between the question
+ *  and an answer to it */
+const LOOKUP_OPEN = (monthAgo: string) => `asks > 0 AND intro IS NULL AND links = '[]' AND skipped_at IS NULL AND COALESCE(looked_at, '') <= ${monthAgo}`;
+
+export async function mayLookUp(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
+  return !!(await db.prepare(`SELECT 1 AS x FROM founder_intro WHERE user_id = ?1 AND ${LOOKUP_OPEN("?2")}`).bind(userId, iso(now - LOOKUP_AGAIN_MS)).first());
+}
+
+/** Take the search for their public page: once in 30 days, also when it
+ *  finds nothing, and never after a no */
 export async function takeLookup(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
   const r = await db
-    .prepare(`UPDATE founder_intro SET looked_at = ?2 WHERE user_id = ?1 AND skipped_at IS NULL AND COALESCE(looked_at, '') <= ?3 RETURNING asks`)
+    .prepare(`UPDATE founder_intro SET looked_at = ?2 WHERE user_id = ?1 AND ${LOOKUP_OPEN("?3")} RETURNING asks`)
     .bind(userId, iso(now), iso(now - LOOKUP_AGAIN_MS))
     .first();
   return !!r;
 }
 
 /** The line whoami and a first page going live give the AI, or null. The
- *  question itself comes from founderIntro, which counts it as asked. */
+ *  question itself comes from founderIntro, which notes that it did. */
 export async function introStep(db: D1Database, userId: string, o: { companyId?: string; live?: boolean } = {}): Promise<string | null> {
   return (await introDue(db, userId, o))
-    ? "We don't know yet who the founder is. At a calm moment, once what they asked for is done and they are here in the chat (never in a scheduled run): call founderIntro without arguments, it has one question for them."
+    ? "We don't know yet who the founder is. At a calm moment, once what they asked for is done and they are here in the chat (never in a scheduled run): call founderIntro, it has one question for them."
     : null;
 }

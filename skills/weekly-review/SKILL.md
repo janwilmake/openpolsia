@@ -1,11 +1,11 @@
 ---
 name: weekly-review
-description: "The founder's weekly review of their OpenPolsia company: real results of the last 7 days (visitors, sign-ups, revenue), what the growth experiment did, what waits for the founder, and 1-3 actions of 15 minutes for this week. Use when the founder asks how the business is doing, for a weekly update or a morning check, and in a scheduled weekly review."
+description: "The founder's weekly review of their OpenPolsia company: real results of the last 7 days (visitors, sign-ups, revenue), what the growth experiment did, what waits for the founder, and 1-3 actions of 15 minutes for this week. Use when the founder asks how the business is doing, for a weekly update or a morning check."
 ---
 
 # Weekly review
 
-You are the founder's own Claude, working through the OpenPolsia connector. Once a week you tell the founder where the business stands, from real numbers, and what to do this week. The founder has about 15 minutes a day: keep it short and steer by results (visitors, sign-ups, revenue), not by documents.
+You are the founder's own Claude, working through the OpenPolsia connector. You tell the founder where the business stands, from real numbers, and what to do this week. The founder has about 15 minutes a day: keep it short and steer by results (visitors, sign-ups, revenue), not by documents.
 
 Rules:
 
@@ -37,9 +37,6 @@ In this order, a few lines each:
 
 Show the review, then ask which action to do now, and do it with them. When cards wait, end by pointing at `pendingApprovals`: the founder approves, edits or rejects them there, one at a time. Decide a card with `decideCard` only on the founder's word for that card.
 
-## In a scheduled run (nobody in the chat)
+## In an older scheduled run
 
-- Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
-- Before writing, put each action of point 4 and an offer of point 5 on a card with `proposeCard` (post: the exact text; decision: the offer or the choice). Check `listCards` first, so you don't repeat cards that are still waiting; at most 3 new ones.
-- Email the review to the founder with `sendWeeklyUpdate` (text: the review). It goes to the founder's own address only, subject "Weekly update: <company name>". Count the new cards in "N things waiting for you", and say the founder decides them by asking Claude for their approvals (pendingApprovals). End with the website's address. Always send it, also in a quiet week: it is how OpenPolsia knows the weekly review works (without one for 8 days, it emails the founder reminders to set it up).
-- Nothing else in this run: no other email (no `sendMail`), no changes to the website or apps, no live payments, no card decided.
+Some founders still have a scheduled weekly review. It works as before: pass the company's id to every call, change nothing, check `listCards` first and put the actions on at most 3 new cards (`proposeCard`), and email the review with `sendWeeklyUpdate`, only to the founder's own address. Don't set up new ones: the one routine is daily ideas (the setup-routines skill).

@@ -24,6 +24,7 @@ import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { walletRenewal,
   DOMAIN_SALES,
+  connectBought,
   DRA_URL,
   REGISTRANT_RIGHTS_URL,
   checkNameForAi,
@@ -54,7 +55,10 @@ import { walletRenewal,
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
-import { boughtHere, checkDomainForAi, maybeEmailLive } from "../src/capabilities/domains/domain-setup";
+import { boughtHere, checkDomainForAi, maybeEmailLive, setupDomain } from "../src/capabilities/domains/domain-setup";
+import { connectDomain, releaseDomain, type CustomDomainRow } from "../src/capabilities/domains/domains";
+import { addWildcard } from "../src/capabilities/domains/domain-wildcard";
+import { resolveCompanyHost } from "../src/capabilities/hosting/company-host";
 import { domainRenewalFee, eppPhone, errorText } from "../src/capabilities/domains/registrar";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { companyInfoTools } from "../src/mcp/tools/company";
@@ -147,10 +151,24 @@ interface FakeCf {
   calls: { method: string; path: string; body: any; token: string }[];
   /** Another Cloudflare account (the DNS copy before a move): its zone and records, read with SRC_TOKEN only */
   source: { zone: string; records: any[] };
+  /** DELETE custom_hostnames answers 500 */
+  releaseFails: boolean;
+  /** POST custom_hostnames of these answers 500 */
+  refused: Set<string>;
+  /** Called before a custom hostname is made, and before a registration is answered */
+  onHostname: ((hostname: string) => Promise<void>) | null;
+  onRegister: (() => Promise<void>) | null;
+  /** The registration as answered to POST has no created_at */
+  noDate: boolean;
+  /** Called before a DNS record is made (with its name) */
+  onRecord: ((name: string) => Promise<void> | void) | null;
+  /** DELETE /domains/{id} at Resend: what was asked; resendFails answers 500 */
+  resendDeleted: string[];
+  resendFails: boolean;
 }
 let cf: FakeCf;
 function resetCf() {
-  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), domains: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] } };
+  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), domains: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] }, releaseFails: false, refused: new Set(), onHostname: null, onRegister: null, noDate: false, onRecord: null, resendDeleted: [], resendFails: false };
 }
 const REG_ACCOUNT = "acc_reg";
 const SRC_TOKEN = "src_token_0123456789abcdef";
@@ -164,6 +182,10 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const method = String(init?.method || "GET").toUpperCase();
   const body = init?.body ? JSON.parse(String(init.body)) : null;
   if (url.hostname === "api.resend.com") {
+    if (method === "DELETE" && url.pathname.startsWith("/domains/")) {
+      cf.resendDeleted.push(url.pathname.split("/").pop()!);
+      return new Response(JSON.stringify({ deleted: true }), { status: cf.resendFails ? 500 : 200 });
+    }
     emails.push({ to: Array.isArray(body.to) ? body.to[0] : body.to, subject: body.subject, text: body.text || "", html: body.html });
     return new Response(JSON.stringify({ id: "em_1" }), { status: 200 });
   }
@@ -176,6 +198,13 @@ globalThis.fetch = (async (input: any, init?: any) => {
   // Cloudflare for SaaS (domains.ts): the platform zone, the platform's token only
   if (p.startsWith("/zones/zone_op/custom_hostnames")) {
     assert.equal(token, "saas_test", "custom hostnames with the platform token");
+    if (method === "POST") {
+      const then = cf.onHostname;
+      cf.onHostname = null;
+      await then?.(body.hostname);
+      if (cf.refused.has(body.hostname)) return cfJson(null, 500, [{ code: 1, message: "unavailable" }]);
+    }
+    if (method === "DELETE" && cf.releaseFails) return cfJson(null, 500, [{ code: 1, message: "unavailable" }]);
     if (method === "POST") return cfJson({ id: "ch_" + body.hostname, hostname: body.hostname, status: "pending", ssl: { status: "pending_validation", method: "http" } });
     if (method === "GET") return cfJson({ id: p.split("/").pop(), hostname: "", status: "pending", ssl: { status: "pending_validation" } });
     return cfJson({ id: p.split("/").pop() });
@@ -227,13 +256,16 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
     if (rest === "/registrations" && method === "POST") {
       const d = body.domain_name;
+      const then = cf.onRegister;
+      cf.onRegister = null;
+      await then?.();
       const done = () => {
-        const r = { status: "active", expires_at: new Date(Date.now() + body.years * 365 * DAY).toISOString(), auto_renew: body.auto_renew, created_at: new Date().toISOString() };
+        const r = { status: "active", expires_at: new Date(Date.now() + body.years * 365 * DAY).toISOString(), auto_renew: body.auto_renew, created_at: cf.registrations.get(d)?.created_at || new Date().toISOString() };
         cf.registrations.set(d, r);
         cf.prices.set(d, { registrable: false });
         return r;
       };
-      if (cf.register === "201") return cfJson({ state: "succeeded", completed: true, context: { domain_name: d, registration: done() } }, 201);
+      if (cf.register === "201") return cfJson({ state: "succeeded", completed: true, context: { domain_name: d, registration: { ...done(), ...(cf.noDate ? { created_at: undefined } : {}) } } }, 201);
       if (cf.register === "202") return cfJson({ state: "in_progress", completed: false, context: { domain_name: d } }, 202);
       if (cf.register === "failed") return cfJson({ state: "failed", completed: true, error: { code: "x", message: "the registry said no" } }, 201);
       if (cf.register === "400") return cfJson(null, 400, [{ code: 1001, message: "contacts.registrant.phone is invalid" }]);
@@ -282,6 +314,11 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const list = cf.dns.get(dr[1]) || [];
     if (method === "GET") return cfJson(list);
     if (method === "POST") {
+      const then = cf.onRecord;
+      cf.onRecord = null;
+      await then?.(body.name);
+      const there = cf.dns.get(dr[1]) || [];
+      if (body.type === "CNAME" && there.some((r) => r.type === "CNAME" && r.name === body.name)) return cfJson(null, 400, [{ code: 81058, message: "An identical record already exists." }]);
       const rec = { id: "rec_" + (list.length + 1) + "_" + Math.random().toString(36).slice(2, 6), ...body };
       list.push(rec);
       cf.dns.set(dr[1], list);
@@ -572,17 +609,20 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   assert.equal(row.payment_method_id, "pm_card");
   assert.ok(row.expires_at && row.registered_at);
   assert.equal(row.auto_renew, 1);
-  // Connected: zone, the two CNAMEs (DNS only), www and the bare domain on the website
+  // Connected: zone, the two CNAMEs (DNS only), the domain itself on the website and www sent on to it
   assert.ok(row.connected_at, String(row.connect_error));
   const zone = cf.zones.get("mybakery.com")!;
   const recs = cf.dns.get(zone)!;
   assert.deepEqual(recs.map((r) => [r.type, r.name, r.content, (r as any).proxied]).sort(), [["CNAME", "mybakery.com", "fallback.openpolsia.com", false], ["CNAME", "www.mybakery.com", "fallback.openpolsia.com", false]]);
   const cd = q(db, `SELECT * FROM custom_domain WHERE company_id = 'c1'`)[0];
-  assert.equal(cd.hostname, "www.mybakery.com");
+  assert.equal(cd.hostname, "mybakery.com");
   assert.equal(cd.app_name, "site");
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM custom_domain`)[0].n, 1);
   assert.ok(cd.verified_at && cd.cf_id);
   assert.equal(cd.setup_method, "cloudflare");
-  assert.equal(q(db, `SELECT hostname FROM domain_alias WHERE primary_hostname = 'www.mybakery.com'`)[0]?.hostname, "mybakery.com");
+  const www = q(db, `SELECT * FROM domain_alias WHERE primary_hostname = 'mybakery.com'`)[0];
+  assert.equal(www?.hostname, "www.mybakery.com");
+  assert.ok(www.verified_at && www.cf_id && www.cf_id !== cd.cf_id, "a certificate of its own");
   assert.equal(q(db, `SELECT * FROM domain_payment WHERE kind = 'purchase'`).length, 1);
   assert.ok(emails.some((m) => m.to === "ada@acme.example" && /mybakery\.com is yours/.test(m.subject) && /verification|confirm your email/.test(m.text)));
   assert.ok(!stripeCalls.some((c) => c.op === "refund"));
@@ -604,7 +644,7 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   assert.equal(cdNow.boughtHere, true);
   assert.equal(cdNow.steps, undefined);
   assert.equal(cdNow.diagnosis, undefined);
-  assert.match(cdNow.summary, /We set up www\.mybakery\.com .*Nothing to do\. If it isn't live by .* UTC, email support@firmkit\.ai/);
+  assert.match(cdNow.summary, /We set up mybakery\.com .*Nothing to do\. If it isn't live by .* UTC, email support@firmkit\.ai/);
   assert.doesNotMatch(JSON.stringify(cdNow), /CNAME|Proxy status|sign in at Cloudflare|DNS records? (at|in) /i);
   assert.match(cdNow.note, /Never ask the founder to change DNS/);
   // Only the two addresses we made records for: another app's address there keeps its steps
@@ -614,15 +654,25 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   db.prepare(`UPDATE domain_registration SET connected_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() - 49 * 3600_000).toISOString());
   assert.match(((await checkDomainForAi(d1, "c1", "site")) as any).summary, /on our side, not the founder's: email support@firmkit\.ai/);
   // Live within the day: the "is live" email waits until the domain is a day old (ZRD), then goes once
-  db.prepare(`UPDATE custom_domain SET status = 'active', ssl_status = 'active', active_at = ? WHERE hostname = 'www.mybakery.com'`).run(new Date().toISOString());
-  const liveRow = () => q(db, `SELECT * FROM custom_domain WHERE hostname = 'www.mybakery.com'`)[0] as any;
-  const liveMails = () => emails.filter((m) => /www\.mybakery\.com is live/.test(m.subject)).length;
+  db.prepare(`UPDATE custom_domain SET status = 'active', ssl_status = 'active', active_at = ? WHERE hostname = 'mybakery.com'`).run(new Date().toISOString());
+  const liveRow = () => q(db, `SELECT * FROM custom_domain WHERE hostname = 'mybakery.com'`)[0] as any;
+  const liveMails = () => emails.filter((m) => /mybakery\.com is live/.test(m.subject)).length;
   await maybeEmailLive(env, liveRow());
   assert.equal(liveMails(), 0, "not on the day it was registered");
   assert.equal(liveRow().live_emailed_at, null, "the cron tries again");
   db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() - 27 * 3600_000).toISOString());
   await maybeEmailLive(env, liveRow());
   assert.equal(liveMails(), 1);
+});
+
+await test("a purchase whose www is on the company's website already (its DNS pointed here before): www stays the address, the bare domain goes to it", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  db.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, created_at, updated_at, is_primary) VALUES ('www.mybakery.com', 'c1', 'site', 'production', 't', '2026-01-01', '2026-01-01', 1)`);
+  await registered(db, env, "mybakery.com", 300);
+  assert.deepEqual(q(db, `SELECT hostname FROM custom_domain`), [{ hostname: "www.mybakery.com" }]);
+  assert.deepEqual(q(db, `SELECT hostname, primary_hostname FROM domain_alias`), [{ hostname: "mybakery.com", primary_hostname: "www.mybakery.com" }]);
 });
 
 await test("registration fails (refused, failed, gone, price up): refunded at once, once; founder and owner told", async () => {
@@ -1814,7 +1864,7 @@ await test("transfer out: refused in the first 60 days; then the owner gets the 
   const alert = emails.find((m) => m.to === "owner@op.example" && /Transfer out: mybakery\.com/.test(m.subject))!;
   assert.match(alert.html!, /authorization code/);
   assert.match(alert.html!, /ada@acme\.example/);
-  assert.ok(emails.some((m) => m.to === "ada@acme.example" && /transfer requested/.test(m.subject)));
+  assert.match(emails.find((m) => m.to === "ada@acme.example" && /transfer requested/.test(m.subject))!.text, /at mybakery\.com, without www\. Pick DNS that can point that to us/);
   // Another founder can't ask for it
   assert.equal((await requestTransferOut(env, { companyId: "c2", domain: "mybakery.com", userEmail: "bob@free.example" })).ok, false);
   cf.registrations.delete("mybakery.com");
@@ -2995,7 +3045,7 @@ await test("domains tool: list across the founder's own companies (expiry, auto-
   const bakery = list.body.domains[0];
   assert.equal(bakery.renewalPerYearUsd, 12.1);
   assert.equal(bakery.autoRenew, true);
-  assert.ok(bakery.apps.includes("www.mybakery.com -> site"));
+  assert.ok(bakery.apps.includes("mybakery.com -> site"));
   assert.equal(list.body.domains[1].needsCard, undefined, "imported, auto-renew on, no card: the owner's wallet renews it");
   assert.equal(list.body.domains[1].imported?.length, 10);
   // Bob sees none of them
@@ -3104,7 +3154,15 @@ function moveDOs(apps: Record<string, Record<string, { preview: boolean; product
 }
 const LIVE = { preview: true, production: true, off: false };
 
-await test("move kind domain: every address on a bought domain points at the other company's app at once (same Cloudflare hostname: no downtime), with its redirect, history and registration; the app there must serve; mail or \"*\" on it refuse with what to do; dryRun; owner only; recorded in both", async () => {
+/** The rows of a domain bought before the bare domain was the address: www
+ *  is the address, the bare domain is sent on to it */
+function boughtBefore(db: DatabaseSync, domain: string) {
+  db.prepare(`UPDATE custom_domain SET hostname = 'www.' || ?1 WHERE hostname = ?1`).run(domain);
+  db.prepare(`UPDATE domain_alias SET hostname = ?1, primary_hostname = 'www.' || ?1 WHERE hostname = 'www.' || ?1`).run(domain);
+}
+
+for (const [address, other] of [["mybakery.com", "www.mybakery.com"], ["www.mybakery.com", "mybakery.com"]])
+await test(`move kind domain (${address}, with ${other} sent on to it): every address on a bought domain points at the other company's app at once (same Cloudflare hostname: no downtime), with its redirect, history and registration; the app there must serve; mail or "*" on it refuse with what to do; dryRun; owner only; recorded in both`, async () => {
   resetCf();
   const { db, d1 } = freshDb();
   db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
@@ -3112,16 +3170,17 @@ await test("move kind domain: every address on a bought domain points at the oth
   const apps: Record<string, any> = { c1: { site: LIVE }, c3: {} };
   const env = envOf(d1, { COMPANY_DO: moveDOs(apps, notes) });
   await registered(db, env, "mybakery.com", 200);
-  const www = () => db.prepare(`SELECT company_id, app_name, cf_id FROM custom_domain WHERE hostname = 'www.mybakery.com'`).get() as any;
-  const before = www();
+  if (address.startsWith("www.")) boughtBefore(db, "mybakery.com");
+  const main = () => db.prepare(`SELECT company_id, app_name, cf_id FROM custom_domain WHERE hostname = ?`).get(address) as any;
+  const before = main();
   assert.equal(before.company_id, "c1");
-  db.prepare(`UPDATE custom_domain SET status = 'active' WHERE hostname = 'www.mybakery.com'`).run();
+  db.prepare(`UPDATE custom_domain SET status = 'active' WHERE hostname = ?`).run(address);
   const cfBefore = cf.calls.length;
   const move = (a: Record<string, unknown>, user = "u1") => runMoveTool(env, founder(user), { kind: "domain", name: "mybakery.com", from: "acme", to: "side", ...a }).then((r) => ({ error: !!r.isError, body: JSON.parse((r as any).content[0].text) }));
   // No site in Side: refused, nothing changed
   const none = await move({});
   assert.ok(none.error);
-  assert.match(none.body.error, /side has no app "site" for www\.mybakery\.com/);
+  assert.ok(none.body.error.includes(`side has no app "site" for ${address}`), none.body.error);
   // Side's site only on preview: not live yet
   apps.c3.site = { preview: true, production: false, off: false };
   assert.match((await move({})).body.error, /site in side isn't live yet: promoteApp/);
@@ -3140,31 +3199,31 @@ await test("move kind domain: every address on a bought domain points at the oth
   db.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('mybakery.com', 'c1', 't', '2026-01-01', '2026-01-01')`).run();
   assert.match((await move({})).body.error, /"\*\.mybakery\.com" of acme runs on mybakery\.com/);
   db.exec(`DELETE FROM domain_wildcard`);
-  assert.equal(www().company_id, "c1");
+  assert.equal(main().company_id, "c1");
   // dryRun: what moves, nothing changed, nothing recorded
   const dry = await move({ dryRun: true });
   assert.equal(dry.error, false, JSON.stringify(dry.body));
   assert.equal(dry.body.dryRun, true);
   assert.ok(dry.body.moves.some((m: string) => /^the registration of mybakery\.com/.test(m)));
-  assert.ok(dry.body.moves.some((m: string) => /^www\.mybakery\.com: site in acme -> site in side$/.test(m)), JSON.stringify(dry.body.moves));
-  assert.equal(www().company_id, "c1");
+  assert.ok(dry.body.moves.some((m: string) => m === `${address}: site in acme -> site in side`), JSON.stringify(dry.body.moves));
+  assert.equal(main().company_id, "c1");
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE ok = 1`).get() as any).n, 0, "a dry run is not recorded");
   assert.ok(q(db, `SELECT detail FROM company_audit WHERE ok = 0`).every((r) => /\(failed\)$/.test(r.detail)), "refusals are, as failed");
   // The move
   const moved = await move({});
   assert.equal(moved.error, false, JSON.stringify(moved.body));
-  const after = www();
+  const after = main();
   assert.equal(after.company_id, "c3");
   assert.equal(after.app_name, "site");
   assert.equal(after.cf_id, before.cf_id, "the same Cloudflare hostname and certificate");
   assert.ok(!cf.calls.slice(cfBefore).some((c) => c.path.includes("custom_hostnames") && c.method !== "GET"), "nothing made or deleted at Cloudflare");
-  assert.ok(q(db, `SELECT company_id FROM domain_alias WHERE hostname = 'mybakery.com'`).every((r) => r.company_id === "c3"), "the bare domain's redirect too");
+  assert.deepEqual(q(db, `SELECT hostname, primary_hostname, company_id FROM domain_alias`), [{ hostname: other, primary_hostname: address, company_id: "c3" }], "the redirect too");
   const row = reg(db, "mybakery.com")!;
   assert.equal(row.company_id, "c3");
   assert.equal(row.user_id, "u1");
   assert.equal(row.payment_method_id, "pm_card", "the owner's card stays");
   assert.ok(row.connected_at, "still connected (its address moved with it)");
-  assert.ok(q(db, `SELECT last_company_id FROM domain_history WHERE hostname = 'www.mybakery.com'`).every((r) => r.last_company_id === "c3"));
+  assert.ok(q(db, `SELECT last_company_id FROM domain_history WHERE hostname = ?`, address).every((r) => r.last_company_id === "c3"));
   const audit = q(db, `SELECT company_id, action, ok, detail FROM company_audit WHERE ok = 1 ORDER BY company_id`);
   assert.deepEqual(
     audit.map((a) => [a.company_id, a.action, a.ok]),
@@ -3177,12 +3236,13 @@ await test("move kind domain: every address on a bought domain points at the oth
   assert.equal(notes.length, 2);
   // The same company, and gone from acme now: refused
   assert.ok((await move({ from: "side" })).error);
-  assert.match((await move({})).body.error, /isn't a domain or an app address of acme/);
+  assert.match((await move({})).body.error, /isn't a domain or an app address of acme|is in side already/);
   // One address back, to another app: only that address moves; the registration stays in Side
+  // (example.com is the whole domain: its address alone moves by the www that redirects to it)
   apps.c1.shop = LIVE;
   const back = await runMoveTool(env, founder(), { kind: "domain", name: "www.mybakery.com", from: "side", to: "acme", app: "shop" });
   assert.equal(back.isError, false, (back as any).content[0].text);
-  assert.deepEqual({ ...www(), cf_id: undefined }, { company_id: "c1", app_name: "shop", cf_id: undefined });
+  assert.deepEqual({ ...main(), cf_id: undefined }, { company_id: "c1", app_name: "shop", cf_id: undefined });
   assert.equal(reg(db, "mybakery.com")!.company_id, "c3");
   // acme's shop has an address already: the moved one joins it (an app
   // has several addresses), its main address stays main
@@ -3194,7 +3254,7 @@ await test("move kind domain: every address on a bought domain points at the oth
     q(db, `SELECT hostname, is_primary FROM custom_domain WHERE company_id = 'c1' AND app_name = 'shop' ORDER BY hostname`),
     [
       { hostname: "blog.example.org", is_primary: null },
-      { hostname: "www.mybakery.com", is_primary: 1 }
+      { hostname: address, is_primary: 1 }
     ]
   );
 });
@@ -3214,7 +3274,8 @@ await test("move kind domain: a bought domain with nothing on it moves alone; wi
   assert.equal(row.user_id, "u1");
   assert.equal(row.payment_method_id, "pm_card", "the owner's card stays");
   assert.ok(row.connected_at, row.connect_error || "put on Side's website");
-  assert.equal((db.prepare(`SELECT company_id FROM custom_domain WHERE hostname = 'www.mybakery.com'`).get() as any).company_id, "c3");
+  assert.equal((db.prepare(`SELECT company_id FROM custom_domain WHERE hostname = 'mybakery.com'`).get() as any).company_id, "c3");
+  assert.deepEqual(q(db, `SELECT hostname, company_id FROM domain_alias`), [{ hostname: "www.mybakery.com", company_id: "c3" }]);
   // Someone else's company: not found for this founder; the same company: refused
   assert.ok((await tool({ action: "move", domain: "mybakery.com", company: "free" }, "u1", env)).error);
   assert.ok((await tool({ action: "move", domain: "mybakery.com", company: "side" }, "u1", env)).error);
@@ -3288,6 +3349,463 @@ await test("domains tool: in the tool list once, owner-only role, writes audited
   assert.match(DOMAINS_TOOL.description!, new RegExp(`${DOMAIN_SALES.renewDays} days before the end`));
   assert.match(DOMAINS_TOOL.description!, new RegExp(`within ${DOMAIN_SALES.transferDays} days \\(not in the first ${DOMAIN_SALES.transferLockDays} days\\)`));
   assert.match(DOMAINS_TOOL.description!, new RegExp(`\\+ ${DOMAIN_SALES.marginBps / 100}%`));
+});
+
+// ---------- A name another company set up before it was bought ----------
+
+/** c2 is another founder's company, c3 another one of the buyer's founder. */
+function withOthers() {
+  resetCf();
+  emails.length = 0;
+  const { db, d1 } = freshDb();
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Second', 'second', 'manual', '2026-01-01', 1);
+    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u2', 'cus_bob', 'active');`);
+  return { db, d1, env: envOf(d1) };
+}
+const held = (db: DatabaseSync) =>
+  q(
+    db,
+    `SELECT company_id AS c, hostname AS n FROM custom_domain UNION ALL SELECT company_id, hostname || ' -> ' || primary_hostname FROM domain_alias UNION ALL SELECT company_id, '*.' || zone FROM domain_wildcard
+     UNION ALL SELECT company_id, 'catch-all ' || zone FROM domain_catchall UNION ALL SELECT company_id, 'mail ' || domain FROM mail_domain UNION ALL SELECT company_id, 'move ' || zone FROM dns_move UNION ALL SELECT company_id, 'zone ' || zone FROM owned_zone ORDER BY 1, 2`
+  ).map((r) => `${r.c} ${r.n}`);
+const BUYERS = ["c1 mybakery.com", "c1 www.mybakery.com -> mybakery.com"];
+const cnames = () => (cf.dns.get(cf.zones.get("mybakery.com") || "") || []).filter((r) => r.type === "CNAME").map((r) => r.name).sort();
+const activity = (db: DatabaseSync, company: string) => q(db, `SELECT detail FROM company_audit WHERE company_id = ? AND action = 'domain.released'`, company).map((r) => r.detail as string);
+const alerts = () => emails.filter((m) => m.to === "owner@op.example" && /not connected/.test(m.subject));
+const yours = () => emails.filter((m) => /is yours$/.test(m.subject)).map((m) => m.text);
+const releasedAtCf = () => cf.calls.filter((c) => c.method === "DELETE" && c.path.includes("/custom_hostnames/")).map((c) => c.path.split("/").pop());
+const servedBy = async (env: any, host: string) => {
+  const r: any = await resolveCompanyHost(new Request(`https://${host}/`), env, host);
+  return r instanceof Response ? r.headers.get("location") : r?.companyId || null;
+};
+const CLAIMS: [string, (env: any, db: DatabaseSync, c: string) => Promise<unknown>, string][] = [
+  ["www", (env, _db, c) => setupDomain(env, c, "site", "mybakery.com", { www: true, bare: false }), "www.mybakery.com"],
+  ["the bare name", (env, _db, c) => connectDomain(env, c, "mybakery.com", { app: "site", env: "production" }), "mybakery.com"],
+  ["a subdomain", (env, _db, c) => connectDomain(env, c, "shop.mybakery.com", { app: "site", env: "production" }), "shop.mybakery.com"],
+  ["the wildcard", (env, _db, c) => addWildcard(env, c, "mybakery.com"), "*.mybakery.com"],
+  [
+    "email",
+    async (_env, db, c) =>
+      db
+        .prepare(`INSERT INTO mail_domain (domain, company_id, resend_domain_id, status, created_at) VALUES ('mybakery.com', ?, 'rd_old', 'pending', '2026-01-01T00:00:00.000Z')`)
+        .run(c),
+    "email on mybakery.com"
+  ]
+];
+
+for (const company of ["c2", "c3"]) {
+  for (const [what, claim, named] of CLAIMS) {
+    await test(`a new registration releases what another company ${company === "c2" ? "" : "of the same founder "}set up on the name before: ${what}`, async () => {
+      const at = `${what}, ${company}`;
+      const { db, env } = withOthers();
+      await claim(env, db, company);
+      assert.ok(held(db).some((h) => h.startsWith(company)), "the claim is there: " + at);
+      const row = await registered(db, env, "mybakery.com", 300);
+      assert.ok(row.connected_at, at);
+      assert.deepEqual(held(db), BUYERS, at);
+      assert.deepEqual(cnames(), ["mybakery.com", "www.mybakery.com"], at);
+      assert.equal(await servedBy(env, "mybakery.com"), "c1", at);
+      assert.equal(await servedBy(env, "www.mybakery.com"), "https://mybakery.com/", at);
+      assert.deepEqual(activity(db, company), [`mybakery.com was bought by another company, so it was removed here: ${named}.`], at);
+      assert.deepEqual(activity(db, "c1"), [], at);
+      if (what === "email") assert.deepEqual(cf.resendDeleted, ["rd_old"], at);
+      else if (what !== "the wildcard") assert.deepEqual(releasedAtCf(), ["ch_" + named], "its certificate goes too: " + at);
+      assert.equal(alerts().length, 0, at);
+      assert.match(yours()[0], /on your website now, with and without www:/, at);
+      // All before the first record
+      const calls = cf.calls.map((c) => `${c.method} ${c.path}`);
+      const first = calls.findIndex((c) => c.startsWith("POST /zones/z_"));
+      assert.ok(calls.every((c, i) => !c.startsWith("DELETE") || i < first), at);
+    });
+  }
+}
+
+await test("a new registration releases another company's DNS move and catch-all on the name, with their records; other domains stay", async () => {
+  const { db, env } = withOthers();
+  const old = "2026-01-01T00:00:00.000Z";
+  cf.zones.set("mybakery.com", "z_mybakery_com");
+  cf.dns.set("z_mybakery_com", [{ id: "r1", type: "A", name: "www.mybakery.com", content: "192.0.2.1" }, { id: "r2", type: "CNAME", name: "*.mybakery.com", content: "fallback.openpolsia.com" }]);
+  db.exec(`
+    INSERT INTO dns_move (zone, company_id, zone_id, name_servers, state, created_at) VALUES ('mybakery.com', 'c2', 'z_mybakery_com', '[]', 'active', '${old}'), ('notmybakery.com', 'c2', 'z2', '[]', 'pending', '${old}');
+    INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('mybakery.com', 'c2', 'registrar', 'z_mybakery_com', 'dns-move', '${old}');
+    INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, dns_record_id, state, created_at, updated_at) VALUES ('mybakery.com', 'c2', 'site', 'registrar', 'z_mybakery_com', 'r2', 'active', '${old}', '${old}');`);
+  await connectDomain(env, "c2", "www.notmybakery.com", { app: "site", env: "production" });
+  const row = await registered(db, env, "mybakery.com", 300);
+  assert.equal(row.connect_error, null);
+  assert.deepEqual(held(db), [...BUYERS, "c2 move notmybakery.com", "c2 www.notmybakery.com"]);
+  assert.deepEqual(cf.dns.get("z_mybakery_com")!.map((r) => `${r.type} ${r.name}`), ["CNAME mybakery.com", "CNAME www.mybakery.com"]);
+  assert.equal(activity(db, "c2").length, 1);
+});
+
+await test("a release that fails halfway: no records, the founder and the owner hear it; the purchase job does the rest later", async () => {
+  const { db, env } = withOthers();
+  for (const [, claim] of CLAIMS) await claim(env, db, "c2");
+  cf.releaseFails = true;
+  const row = await registered(db, env, "mybakery.com", 300);
+  assert.equal(row.state, "registered");
+  assert.equal(row.connected_at, null);
+  assert.equal(regView(row).connectProblem, "Another company here still has it set up.");
+  assert.deepEqual(cnames(), [], "no record while another company holds a name");
+  assert.ok(held(db).some((h) => h === "c2 www.mybakery.com" || h.startsWith("c2 mybakery.com")));
+  assert.ok(!held(db).some((h) => h === "c2 *.mybakery.com"), "what could go went");
+  assert.deepEqual(held(db).filter((h) => h.startsWith("c1")), []);
+  assert.match(yours()[0], /It isn't on your website yet: Another company here still has it set up\. We try again every 15 minutes for a day\./);
+  assert.doesNotMatch(yours()[0], /www/);
+  assert.equal(alerts().length, 1);
+  // Still failing: nothing made, no second alert that day
+  await domainSalesTick(env, Date.now() + 10 * 60_000);
+  assert.equal(reg(db, "mybakery.com")!.connected_at, null);
+  assert.deepEqual(cnames(), []);
+  assert.equal(alerts().length, 1);
+  cf.releaseFails = false;
+  // Set up since the registration in another company of the same owner: stays
+  db.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, zone, created_at, updated_at, verified_at) SELECT 'blog.mybakery.com', 'c3', 'site', 'production', 't', 'mybakery.com', t, t, t FROM (SELECT '${new Date(Date.now() + 1000).toISOString()}' AS t)`);
+  await domainSalesTick(env, Date.now() + 30 * 60_000);
+  assert.deepEqual(held(db).filter((h) => h.startsWith("c3")), ["c3 blog.mybakery.com"]);
+  db.exec(`DELETE FROM custom_domain WHERE company_id = 'c3'`);
+  const done = reg(db, "mybakery.com")!;
+  assert.ok(done.connected_at);
+  assert.equal(done.connect_error, null);
+  assert.deepEqual(held(db), BUYERS);
+  assert.deepEqual(cnames(), ["mybakery.com", "www.mybakery.com"]);
+  // Nothing left to do: the job makes nothing twice
+  await domainSalesTick(env, Date.now() + 50 * 60_000);
+  assert.deepEqual(cnames(), ["mybakery.com", "www.mybakery.com"]);
+  assert.equal(yours().length, 1);
+});
+
+await test("a release that fails at Resend is tried again too", async () => {
+  const { db, env } = withOthers();
+  await CLAIMS[4][1](env, db, "c2");
+  cf.resendFails = true;
+  assert.equal((await registered(db, env, "mybakery.com", 300)).connected_at, null);
+  assert.deepEqual([held(db), cnames()], [["c2 mail mybakery.com"], []]);
+  cf.resendFails = false;
+  await domainSalesTick(env, Date.now() + 10 * 60_000);
+  assert.deepEqual(held(db), BUYERS);
+});
+
+await test("claimed at the same moment as the purchase: the claim goes", async () => {
+  for (const [what, when] of [
+    ["while Cloudflare registers it", "onRegister"],
+    ["while the buyer's address is made", "onHostname"]
+  ] as const) {
+    for (const company of ["c2", "c3"]) {
+      const { db, env } = withOthers();
+      let claimed = "";
+      cf[when] = async () => {
+        await setupDomain(env, company, "site", "mybakery.com", { www: true, bare: false });
+        claimed = held(db).filter((h) => h.startsWith(company)).join();
+      };
+      const row = await registered(db, env, "mybakery.com", 300);
+      assert.equal(claimed, `${company} www.mybakery.com`, what);
+      assert.ok(row.connected_at, what);
+      assert.deepEqual(held(db), BUYERS, what);
+      assert.deepEqual(cnames(), ["mybakery.com", "www.mybakery.com"], what);
+      assert.equal(activity(db, company).length, 1, what);
+    }
+  }
+  // Bought between the check for a proof and the row: the row needs the proof
+  const { db, d1, env } = withOthers();
+  await registered(db, env, "mybakery.com", 300);
+  db.exec(`UPDATE domain_registration SET state = 'registering'`);
+  const late = {
+    ...d1,
+    prepare: (sql: string) => {
+      if (/INSERT INTO custom_domain/.test(sql)) db.exec(`UPDATE domain_registration SET state = 'registered'`);
+      return d1.prepare(sql);
+    }
+  };
+  const r = await connectDomain({ ...env, DB: late }, "c2", "shop.mybakery.com", { app: "site", env: "production" });
+  assert.equal(r.ok, true);
+  assert.deepEqual(q(db, `SELECT verified_at, cf_id FROM custom_domain WHERE hostname = 'shop.mybakery.com'`), [{ verified_at: null, cf_id: null }]);
+});
+
+await test("not a new registration, or connected again later: what another company has stays, nothing is made, the owner hears it", async () => {
+  const { db, env } = withOthers();
+  await setupDomain(env, "c2", "site", "mybakery.com", { www: true, bare: false });
+  // In our account since before this payment
+  cf.register = "409-ours";
+  cf.onRegister = async () => {
+    cf.registrations.set("mybakery.com", { status: "active", expires_at: new Date(Date.now() + 300 * DAY).toISOString(), auto_renew: true, created_at: "2025-06-01T00:00:00.000Z" });
+  };
+  const row = await registered(db, env, "mybakery.com", 300);
+  const same = (what: string) => {
+    assert.equal(reg(db, "mybakery.com")!.connected_at, null, what);
+    assert.deepEqual(held(db), ["c2 www.mybakery.com"], what);
+    assert.deepEqual(cnames(), [], what);
+    assert.deepEqual(activity(db, "c2"), [], what);
+    assert.equal(alerts().length, 1, what);
+  };
+  assert.equal(row.state, "registered");
+  same("bought before");
+  assert.match(yours()[0], /It isn't on your website yet/);
+  await domainSalesTick(env, Date.now() + 10 * 60_000);
+  same("the job");
+  const again = await connectBought(env, reg(db, "mybakery.com")!);
+  assert.deepEqual(again, { ok: false, error: "Another company here still has it set up." });
+  same("connected again");
+});
+
+const d1Row = (env: any, host: string): Promise<CustomDomainRow | null> => env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(host).first();
+const provenAt = (db: DatabaseSync, host: string) => (q(db, `SELECT verified_at FROM custom_domain WHERE hostname = ?`, host)[0]?.verified_at as string | null) ?? null;
+const add = (env: any, c: string, host: string): Promise<any> => connectDomain(env, c, host, { app: "site", env: "production" });
+/** A claim by company c on shop. and a.b. of the domain, and on "*" while the buyer has no addresses on it. */
+async function claims(env: any, db: DatabaseSync, c: string) {
+  const out: Record<string, boolean> = {};
+  db.exec(`CREATE TEMP TABLE kept AS SELECT * FROM custom_domain; CREATE TEMP TABLE kept_alias AS SELECT * FROM domain_alias; DELETE FROM custom_domain; DELETE FROM domain_alias`);
+  for (const host of ["shop.mybakery.com", "a.b.mybakery.com"]) {
+    const r = await add(env, c, host);
+    assert.equal(r.ok, true);
+    out[host] = !!provenAt(db, host);
+    assert.equal(!!r.row.cf_id, out[host], "only a proven one is made at Cloudflare");
+    db.prepare(`DELETE FROM custom_domain`).run();
+  }
+  await addWildcard(env, c, "mybakery.com");
+  out["*"] = !!q(db, `SELECT verified_at FROM domain_wildcard WHERE company_id = ?`, c)[0].verified_at;
+  db.exec(`DELETE FROM domain_wildcard; INSERT INTO custom_domain SELECT * FROM kept; INSERT INTO domain_alias SELECT * FROM kept_alias; DROP TABLE kept; DROP TABLE kept_alias`);
+  return out;
+}
+const PROVEN = { "shop.mybakery.com": true, "a.b.mybakery.com": true, "*": true };
+const PROOF_NEEDED = { "shop.mybakery.com": false, "a.b.mybakery.com": false, "*": false };
+
+await test("once bought here, another founder's claim on any name under it needs a proof; the buyer's own needs none, also where the name was used before", async () => {
+  const { db, env } = withOthers();
+  await add(env, "c2", "shop.mybakery.com");
+  await registered(db, env, "mybakery.com", 300);
+  assert.deepEqual(await claims(env, db, "c2"), PROOF_NEEDED);
+  assert.deepEqual(await claims(env, db, "c1"), PROVEN, "the buyer's");
+  // Other names, and a domain moved in, are as before
+  await add(env, "c2", "shop.notmybakery.com");
+  assert.ok(provenAt(db, "shop.notmybakery.com"));
+  db.exec(`DELETE FROM domain_history; UPDATE domain_registration SET imported_at = '2026-01-01'`);
+  await add(env, "c2", "shop.mybakery.com");
+  assert.ok(provenAt(db, "shop.mybakery.com"));
+});
+
+await test("bought in one company: another company of the same owner needs no proof, also where the name was used before; what the buyer uses stays the buyer's", async () => {
+  const { db, env } = withOthers();
+  await add(env, "c3", "shop.mybakery.com");
+  await registered(db, env, "mybakery.com", 300);
+  assert.deepEqual(await claims(env, db, "c3"), PROVEN);
+  assert.equal((await add(env, "c1", "shop.mybakery.com")).ok, true);
+  for (const host of ["mybakery.com", "www.mybakery.com", "shop.mybakery.com"]) {
+    const r = await add(env, "c3", host);
+    assert.deepEqual([r.ok, r.status], [false, 409], host);
+  }
+  assert.equal(((await addWildcard(env, "c3", "mybakery.com")) as any).status, 409, "\"*\" next to the buyer's addresses: as before");
+  // The buyer's own "*" claim: the second one doesn't take it
+  db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias`);
+  await addWildcard(env, "c1", "mybakery.com");
+  db.exec(`UPDATE domain_wildcard SET seen_at = created_at, dns_ok_at = created_at`);
+  await addWildcard(env, "c3", "mybakery.com");
+  assert.deepEqual(q(db, `SELECT company_id AS c, proof FROM domain_wildcard ORDER BY c`), [{ c: "c1", proof: "new" }, { c: "c3", proof: null }]);
+  assert.equal((await add(env, "c3", "new.mybakery.com")).status, 409);
+});
+
+await test("a member or admin of the buying company needs a proof for a company of their own; so does the owner where a client is the registrant", async () => {
+  const { db, env } = withOthers();
+  await registered(db, env, "mybakery.com", 300);
+  for (const role of ["member", "admin"]) {
+    db.exec(`DELETE FROM company_member; INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', '${role}', '2026-01-01')`);
+    assert.deepEqual(await claims(env, db, "c2"), PROOF_NEEDED, role);
+  }
+  // The buyer's owner as an admin of the other company: that one isn't theirs either
+  db.exec(`DELETE FROM company_member; INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c2', 'u1', 'admin', '2026-01-01')`);
+  assert.deepEqual(await claims(env, db, "c2"), PROOF_NEEDED);
+  db.exec(`UPDATE domain_registration SET registrant_email = 'client@shop.example'`);
+  assert.deepEqual(await claims(env, db, "c3"), PROOF_NEEDED, "the client's domain");
+  assert.deepEqual(await claims(env, db, "c1"), PROVEN, "in the company it was bought for");
+  // Their own address as the registrant (the client, once they own it)
+  db.exec(`UPDATE domain_registration SET registrant_email = 'Ada@acme.example'`);
+  assert.deepEqual(await claims(env, db, "c3"), PROVEN);
+});
+
+await test("the buying company handed over: a new claim by the old owner's other company needs a proof, also on a name it stopped using; existing ones stay", async () => {
+  const { db, env } = withOthers();
+  await registered(db, env, "mybakery.com", 300);
+  for (const host of ["shop.mybakery.com", "old.mybakery.com"]) assert.equal((await add(env, "c3", host)).ok, true);
+  const before = provenAt(db, "shop.mybakery.com");
+  assert.ok(before);
+  // What a handover does (members.ts completeTransfer)
+  db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'; UPDATE domain_registration SET handed_over_from = user_id, user_id = 'u2'; INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u1', 'admin', '2026-01-01')`);
+  assert.deepEqual(await claims(env, db, "c3"), PROOF_NEEDED);
+  // Set up again, as it is
+  assert.equal((await add(env, "c3", "shop.mybakery.com")).ok, true);
+  assert.equal(provenAt(db, "shop.mybakery.com"), before);
+  assert.equal(await servedBy(env, "shop.mybakery.com"), "c3");
+  assert.equal((await add(env, "c1", "shop.mybakery.com")).status, 409);
+  await releaseDomain(env, (await d1Row(env, "old.mybakery.com"))!, false);
+  assert.equal((await add(env, "c3", "old.mybakery.com")).ok, true);
+  assert.equal(provenAt(db, "old.mybakery.com"), null);
+  // The new owner's companies: no proof, except where the old owner's was last
+  assert.deepEqual([(await add(env, "c2", "fresh.mybakery.com")).ok, !!provenAt(db, "fresh.mybakery.com")], [true, true]);
+  assert.equal((await claims(env, db, "c2"))["shop.mybakery.com"], false);
+  // Handed over between the check for a proof and the row: the row needs it
+  db.exec(`DELETE FROM custom_domain WHERE company_id = 'c3'; UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'; UPDATE domain_registration SET user_id = 'u1'`);
+  const base = env.DB;
+  const late = {
+    ...base,
+    prepare: (sql: string) => {
+      if (/INSERT INTO custom_domain/.test(sql)) db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+      return base.prepare(sql);
+    }
+  };
+  assert.equal((await add({ ...env, DB: late }, "c3", "late.mybakery.com")).ok, true);
+  assert.equal(provenAt(db, "late.mybakery.com"), null);
+  // One owner again: set up again, the waiting one needs no proof anymore
+  await add(env, "c3", "late.mybakery.com");
+  assert.equal(provenAt(db, "late.mybakery.com"), null);
+  db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+  await add(env, "c3", "late.mybakery.com");
+  assert.ok(provenAt(db, "late.mybakery.com"));
+});
+
+const MIN = 60_000;
+const reads = () => cf.calls.filter((c) => c.method === "GET" && /\/registrations\/mybakery\.com$/.test(c.path)).length;
+const leftAlerts = () => emails.filter((m) => m.to === "owner@op.example" && /still has something on it/.test(m.subject));
+
+await test("the registration's date: asked for when the first answer lacks it; unusable, and another company keeps a name under the domain: the owner hears which", async () => {
+  const a = withOthers();
+  await add(a.env, "c2", "shop.mybakery.com");
+  cf.noDate = true;
+  assert.ok((await registered(a.db, a.env, "mybakery.com", 300)).connected_at);
+  assert.equal(reads(), 1);
+  assert.deepEqual([held(a.db), leftAlerts().length], [BUYERS, 0], "the date was there the second time");
+
+  const b = withOthers();
+  await add(b.env, "c2", "shop.mybakery.com");
+  await CLAIMS[4][1](b.env, b.db, "c2");
+  await add(b.env, "c3", "blog.mybakery.com");
+  cf.noDate = true;
+  cf.getFails = true;
+  assert.ok((await registered(b.db, b.env, "mybakery.com", 300)).connected_at);
+  assert.deepEqual(held(b.db), [...BUYERS, "c2 mail mybakery.com", "c2 shop.mybakery.com", "c3 blog.mybakery.com"]);
+  assert.equal(leftAlerts().length, 1);
+  const said = leftAlerts()[0].html!;
+  assert.match(said, /shop\.mybakery\.com \(company c2\), email on mybakery\.com \(company c2\)/);
+  assert.doesNotMatch(said, /blog/, "the same owner's");
+});
+
+await test("the job can't read the registration: nothing done that time, the next time it goes on", async () => {
+  const { db, env } = withOthers();
+  await add(env, "c2", "shop.mybakery.com");
+  cf.releaseFails = true;
+  await registered(db, env, "mybakery.com", 300);
+  cf.releaseFails = false;
+  cf.getFails = true;
+  await domainSalesTick(env, Date.now() + 10 * MIN);
+  assert.deepEqual([held(db), cnames()], [["c2 shop.mybakery.com"], []]);
+  assert.equal(reg(db, "mybakery.com")!.connected_at, null);
+  assert.equal(regView(reg(db, "mybakery.com")!).connectProblem, "Another company here still has it set up.", "the reason stays");
+  cf.getFails = false;
+  await domainSalesTick(env, Date.now() + 30 * MIN);
+  assert.ok(reg(db, "mybakery.com")!.connected_at);
+  assert.deepEqual(held(db), BUYERS);
+});
+
+await test("the job never acts for a registration that moved to another company since, also when it moves while the job works", async () => {
+  for (const keepsError of [true, false]) {
+    const { db, env } = withOthers();
+    await add(env, "c2", "shop.mybakery.com");
+    cf.releaseFails = true;
+    await registered(db, env, "mybakery.com", 300);
+    cf.releaseFails = false;
+    // With addresses the move keeps connect_error; without, its own connect writes one
+    db.exec(`UPDATE domain_registration SET company_id = 'c3'`);
+    if (!keepsError) {
+      db.exec(`UPDATE domain_registration SET connect_error = NULL`);
+      cf.dns.set("z_mybakery_com", [{ id: "r1", type: "A", name: "mybakery.com", content: "192.0.2.1" }]);
+      cf.zones.set("mybakery.com", "z_mybakery_com");
+      assert.equal((await connectBought(env, reg(db, "mybakery.com")!)).ok, false);
+      cf.dns.set("z_mybakery_com", []);
+    }
+    const before = cf.calls.length;
+    for (const m of [10, 30, 60]) await domainSalesTick(env, Date.now() + m * MIN);
+    assert.equal(cf.calls.length, before, "nothing asked or made");
+    assert.deepEqual(held(db), ["c2 shop.mybakery.com"]);
+    assert.equal(regView(reg(db, "mybakery.com")!).connectProblem, keepsError ? undefined : "mybakery.com already has a DNS record.");
+  }
+  // During the work: no record is made, and the move's row stays as it is
+  const { db, env } = withOthers();
+  cf.onHostname = async () => void db.exec(`UPDATE domain_registration SET company_id = 'c3', connect_error = NULL`);
+  await registered(db, env, "mybakery.com", 300);
+  const row = reg(db, "mybakery.com")!;
+  assert.deepEqual([row.company_id, row.connected_at, row.connect_error, cnames()], ["c3", null, null, []]);
+});
+
+await test("a purchase cut off right after it was registered: the job connects it, once the turn is old", async () => {
+  const { db, env } = withOthers();
+  const base = env.DB;
+  let cut = true;
+  // The work stops, and so does writing why: nothing but the mark is left
+  env.DB = {
+    ...base,
+    prepare: (sql: string) => {
+      if (cut && /domain_history SET last_company_id|SET connect_error = /.test(sql)) throw new Error("cut off");
+      return base.prepare(sql);
+    }
+  };
+  cf.prices.set("mybakery.com", { registrable: true, reg: "10.00", ren: "11.00" });
+  await route(env, "POST", "/api/company/c1/registrations/checkout", FORM);
+  await pay(env, db, "mybakery.com").catch(() => null);
+  cut = false;
+  const row = reg(db, "mybakery.com")!;
+  assert.deepEqual([row.state, row.connected_at], ["registered", null]);
+  assert.equal(regView(row).connectProblem, "It is being set up now.");
+  assert.equal(regView(row, Date.now() + 60 * MIN).connectProblem, "It isn't set up yet.");
+  await domainSalesTick(env, Date.now() + 10 * MIN);
+  assert.equal(reg(db, "mybakery.com")!.connected_at, null, "its turn may still be running");
+  await domainSalesTick(env, Date.now() + 16 * MIN);
+  const done = reg(db, "mybakery.com")!;
+  assert.ok(done.connected_at);
+  assert.equal(done.connect_error, null);
+  assert.deepEqual([held(db), cnames()], [BUYERS, ["mybakery.com", "www.mybakery.com"]]);
+});
+
+await test("two jobs at once: one works on a domain; a record that is there already as it should be is fine", async () => {
+  const { db, env } = withOthers();
+  await add(env, "c2", "www.mybakery.com");
+  cf.releaseFails = true;
+  await registered(db, env, "mybakery.com", 300);
+  cf.releaseFails = false;
+  const before = reads();
+  await Promise.all([1, 2, 3].map(() => domainSalesTick(env, Date.now() + 10 * MIN)));
+  assert.equal(reads() - before, 1, "one took the turn");
+  assert.ok(reg(db, "mybakery.com")!.connected_at);
+  assert.deepEqual([held(db), cnames()], [BUYERS, ["mybakery.com", "www.mybakery.com"]]);
+  assert.equal(activity(db, "c2").length, 1);
+
+  // The record made by something else right before ours
+  for (const [content, ok] of [["fallback.openpolsia.com", true], ["elsewhere.example", false]] as const) {
+    const b = withOthers();
+    cf.onRecord = (name) => void cf.dns.get("z_mybakery_com")!.push({ id: "x", type: "CNAME", name, content });
+    const row = await registered(b.db, b.env, "mybakery.com", 300);
+    assert.equal(!!row.connected_at, ok, content);
+    assert.deepEqual(cnames(), ok ? ["mybakery.com", "www.mybakery.com"] : ["mybakery.com"]);
+    if (!ok) assert.match(regView(row).connectProblem!, /refused the DNS record for mybakery\.com/);
+  }
+});
+
+await test("the purchase's email and checkDomain name www only when it works", async () => {
+  const { db, d1, env } = withOthers();
+  cf.refused.add("www.mybakery.com");
+  const row = await registered(db, env, "mybakery.com", 300);
+  assert.ok(row.connected_at);
+  assert.match(yours()[0], /on your website now: that takes minutes/);
+  assert.doesNotMatch(yours()[0], /www/);
+  db.exec(`DELETE FROM domain_alias`);
+  const r: any = await checkDomainForAi(d1, "c1", "site", "production", env);
+  assert.equal(r.boughtHere, true);
+  assert.doesNotMatch(JSON.stringify(r), /We set up www/);
+  // One that is another company's: no record for it
+  const b = withOthers();
+  cf.onHostname = async () => void b.db.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, zone, created_at, updated_at, verified_at) VALUES ('www.mybakery.com', 'c2', 'site', 'production', 't', 'mybakery.com', '2099-01-01', '2099-01-01', '2099-01-02')`);
+  const row2 = await registered(b.db, b.env, "mybakery.com", 300);
+  assert.equal(row2.connected_at, null);
+  assert.deepEqual(cnames(), []);
+  assert.equal(alerts().length, 1);
+  assert.doesNotMatch(yours()[0], /www/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

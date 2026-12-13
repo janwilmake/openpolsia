@@ -1,7 +1,8 @@
 // Where an address without an app of its own goes: a bare domain on to its
-// www address, a subdomain to its domain's catch-all. Read for a visit
-// (company-host.ts), so apart from domain-setup.ts and domain-catchall.ts,
-// which serving an app doesn't need (check:app-part).
+// www address (www on to the bare one of a domain bought here), a subdomain
+// to its domain's catch-all. Read for a visit (company-host.ts), so apart
+// from domain-setup.ts and domain-catchall.ts, which serving an app doesn't
+// need (check:app-part).
 import type { Env } from "../../platform/types";
 import type { AliasRow, DomainRow } from "./domain-setup";
 
@@ -15,8 +16,8 @@ export async function getAliasByHostname(db: D1Database, hostname: string): Prom
 
 const SERVE_STATUSES = new Set(["active", "pending", "active_redeploying", "provisioned", "pending_provisioned"]);
 
-/** Visitors of a connected bare domain go to its www address (302, not cached: it can change), keeping
- *  path and query. null when the hostname is not a bare domain we serve.
+/** Visitors of a connected bare domain go to its www address, or of www to the bare one (domain_alias; 302,
+ *  not cached: it can change), keeping path and query. null when the hostname is no alias we serve.
  *  For the custom hostname routing in worker.ts. */
 export async function aliasRedirect(env: Env, hostname: string, url: URL): Promise<Response | null> {
   const alias = await getAliasByHostname(env.DB, hostname);

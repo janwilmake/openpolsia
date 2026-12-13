@@ -667,10 +667,16 @@ export interface LedgerRow {
   created_at: string;
 }
 
-/** `searches` false: without the web searches, a row each */
-export async function ledgerRows(db: D1Database, userId: string, limit = 10, searches = true): Promise<LedgerRow[]> {
+/** The web searches of a month are one row, their sum, at the last one */
+export async function ledgerRows(db: D1Database, userId: string, limit = 10): Promise<LedgerRow[]> {
   const { results } = await db
-    .prepare(`SELECT * FROM wallet_ledger WHERE user_id = ?${searches ? "" : " AND kind != 'search'"} ORDER BY id DESC LIMIT ?`)
+    .prepare(
+      `SELECT id, kind, amount_micros, company_id, day, ref, stripe_id, note, actor, created_at FROM wallet_ledger WHERE user_id = ?1 AND kind != 'search'
+       UNION ALL
+       SELECT MAX(id), 'search', SUM(amount_micros), NULL, NULL, 'search:' || substr(created_at, 1, 7), NULL, 'web searches', NULL, MAX(created_at)
+         FROM wallet_ledger WHERE user_id = ?1 AND kind = 'search' GROUP BY substr(created_at, 1, 7) HAVING SUM(amount_micros) != 0
+       ORDER BY id DESC LIMIT ?2`
+    )
     .bind(userId, Math.max(1, Math.min(500, limit)))
     .all<LedgerRow>();
   return results ?? [];
@@ -702,7 +708,7 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
       )
       .bind(userId, month)
       .all<{ id: string; slug: string; active: number | null; cap_cents: number | null; held: number | null; included: number | null; counted: number | null; cost: number | null; wallet: number | null }>(),
-    ledgerRows(db, userId, o.ledger ?? 10, false),
+    ledgerRows(db, userId, o.ledger ?? 10),
     db
       .prepare(`SELECT COALESCE(-SUM(amount_micros), 0) AS n FROM wallet_ledger WHERE user_id = ? AND kind = 'search' AND created_at >= ?`)
       .bind(userId, nowIso(monthStart(now)))

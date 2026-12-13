@@ -45,6 +45,8 @@ import { getDomain } from "tldts";
 import { isOpenPolsiaHost } from "../../platform/hosts";
 import {
   ELIGIBLE_SQL,
+  USED_BY_OTHER_SQL,
+  boughtBy,
   cfConfigured,
   connectDomain,
   getDomainByHostname,
@@ -149,14 +151,17 @@ async function usedByOther(db: D1Database, zone: string, companyId: string): Pro
  *  be dropped and change nothing). */
 const OTHER_CLAIMS_SQL = `SELECT 1 FROM domain_wildcard WHERE zone = ?1 AND company_id != ?3 AND (verified_at IS NOT NULL OR created_at > ?4)`;
 
-/** Another company had a hostname (or "*") in this zone before, or claims "*" on it now: the TXT proof is needed. */
+/** Another company had a hostname (or "*") in this zone before, or claims "*" on it now: the TXT proof is needed. Bought here
+ *  by someone else: always; by the same owner (boughtBy): their own companies don't count in what was before. */
 async function zoneNeedsProof(db: D1Database, zone: string, companyId: string): Promise<boolean> {
+  const bought = await boughtBy(db, zone, companyId);
+  if (bought === "theirs") return true;
   const row = await db
     .prepare(
-      `SELECT 1 FROM domain_history WHERE (hostname = ?1 OR hostname LIKE ?2) AND (last_company_id IS NULL OR last_company_id != ?3)
+      `SELECT 1 FROM domain_history WHERE (hostname = ?1 OR hostname LIKE ?2) AND ${USED_BY_OTHER_SQL("?3", "?5")}
        UNION ALL ${OTHER_CLAIMS_SQL} LIMIT 1`
     )
-    .bind(zone, "%." + zone, companyId, new Date(Date.now() - WILDCARD_GIVE_UP_MS).toISOString())
+    .bind(zone, "%." + zone, companyId, new Date(Date.now() - WILDCARD_GIVE_UP_MS).toISOString(), bought ? 1 : 0)
     .first();
   return !!row;
 }
@@ -220,6 +225,10 @@ export async function addWildcard(
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     throw e;
+  }
+  // Bought by someone else meanwhile: no longer new
+  if (proof === "new" && (await boughtBy(env.DB, zone, companyId)) === "theirs") {
+    await env.DB.prepare(`UPDATE domain_wildcard SET verified_at = NULL, proof = NULL WHERE zone = ? AND company_id = ? AND proof = 'new'`).bind(zone, companyId).run();
   }
   // Now there are two claims: a "new" proof of another company no longer counts
   await demoteNewClaims(env.DB, zone, companyId);

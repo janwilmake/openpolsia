@@ -567,7 +567,7 @@ await test("/account: Export my data and Delete my account, each a button for th
   assert.match(html, /<div class="card danger"><div class="act"><button type="button" class="red" [^>]*onclick="account\(this, '\/api\/account\/delete-link', [^"]*\)">Delete my account<\/button><span class="hint" id="delete-line">We email you a link to confirm\. Nothing is deleted before you do\.<\/span>/);
   assert.ok(!/\/account\/(export|delete)\//.test(html), "no export or delete link on the page itself");
   const buttons = [...html.replace(menuOf(html), "").matchAll(/<button[^>]*>([^<]*)/g)].map((m) => m[1]);
-  assert.deepEqual(buttons, ["Edit", "Save", "Cancel", "Export my data", "Delete my account"], "About you's, then these two (Log out is in the menu)");
+  assert.deepEqual(buttons, ["Edit", "Don't look me up", "Save", "Cancel", "Export my data", "Delete my account"], "About you's, then these two (Log out is in the menu)");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
   // Signed out: Google sign-in, back to /account
   const out = await call("/account");

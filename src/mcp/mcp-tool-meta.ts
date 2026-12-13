@@ -69,11 +69,22 @@ export const TOOL_META: Record<string, ToolMeta> = {
   domains: destructive("Domains", false, true),
   // One domain, app or repo to another company of the founder's (mcp-move.ts)
   move: destructive("Move", false, true),
-  // A few lines about themselves, which they approved; may search the web for their page (mcp-founder-intro.ts)
-  founderIntro: write("About the Founder", true, true),
-  // The public web (mcp-web.ts)
+  // Who they are, a few lines they approved (mcp-founder-intro.ts). Saving
+  // replaces the earlier ones; finding searches the web, paid, once a month
+  founderIntro: read("About the Founder"),
+  saveFounderIntro: destructive("Save About the Founder", true),
+  findFounder: write("Find the Founder's Page", false, true),
+  // The public web (mcp-web.ts): reads that cost a little usage, as testApp's
   webSearch: read("Find People and Companies", true),
   webContent: read("Read a Public Page", true),
+
+  // The daily ideas (platform/ideas/). Email only to the founder's own
+  // address: not destructive, so a scheduled run doesn't stop to ask
+  dailyIdeas: read("Daily Ideas"),
+  sendIdeas: write("Email Daily Ideas", false, true),
+  // The founder's own yes or no to these emails: never something to allow once and for all
+  setDailyIdeas: destructive("Daily Ideas On or Off", true),
+  startIdea: write("Start an Idea", true),
 
   // MCP apps (mcp-apps.ts): titles are set there; decideCard and stripeRule
   // set all four hints there too

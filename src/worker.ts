@@ -19,6 +19,9 @@ import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } 
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
+import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
+import { pruneIdeas, retryIdeas, settleIdeas } from "./platform/ideas/ideas";
+import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
@@ -99,7 +102,6 @@ import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 import { handleAccountRoutes } from "./platform/account-routes";
 import { introOf, introSkipped } from "./platform/founder-intro";
-import { exaOn } from "./platform/exa";
 import { finishAccountDeletions, pruneAccountLinks } from "./platform/account";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -246,8 +248,8 @@ function formerSiteRedirect(request: Request, url: URL, hostname: string): Respo
 }
 
 const worker = {
-  // Monitoring: daily report at 07:00 UTC (also the weekly review
-  // reminders, weekly-review.ts); custom domains that aren't live
+  // Monitoring: daily report at 07:00 UTC (also the reminder to connect
+  // an AI, weekly-review.ts); custom domains that aren't live
   // yet are checked every 15 minutes. Hourly: the monthly refund of
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
   // companies per run.
@@ -293,6 +295,8 @@ const worker = {
           .then(() => pruneMcpCalls(env.DB))
           .catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120)))
       );
+      // Daily ideas (ideas/): what came of the started ones, from the call log, and old rows
+      ctx.waitUntil(settleIdeas(env.DB).then(() => pruneIdeas(env.DB)).catch((e) => console.log("ideas cron failed", String(e).slice(0, 120))));
       // The companies' activity older than a year (audit.ts)
       ctx.waitUntil(pruneAudit(env.DB).catch((e) => console.log("audit prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSkillUse(env.DB).catch((e) => console.log("skill use prune failed", String(e).slice(0, 120))));
@@ -343,8 +347,8 @@ const worker = {
           .then((r) => r && r.sent && console.log("billing notices sent", r.sent))
           .catch((e) => console.log("billing notices failed", String(e).slice(0, 120)))
       );
-      // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
-      ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("weekly review reminders sent", n)).catch((e) => console.log("weekly review reminders failed", String(e).slice(0, 120))));
+      // Reminders to connect an AI (weekly-review.ts)
+      ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("connect reminders sent", n)).catch((e) => console.log("connect reminders failed", String(e).slice(0, 120))));
       // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)
       ctx.waitUntil(sendOnboardingReminders(env).then((r) => r.sent && console.log("stripe onboarding reminders sent", r.sent)).catch((e) => console.log("stripe onboarding reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
@@ -403,6 +407,8 @@ const worker = {
       ctx.waitUntil(expireTrials(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("agent trials expired", n)).catch((e) => console.log("agent trial expiry failed", String(e).slice(0, 120))));
       // Account deletions cut off half-way, and wallet refunds of deleted accounts (account.ts)
       ctx.waitUntil(finishAccountDeletions(env, (p) => ctx.waitUntil(p)).catch((e) => console.log("account deletions failed", String(e).slice(0, 120))));
+      // Daily ideas emails without a clear answer from the mail service (ideas/)
+      ctx.waitUntil(retryIdeas(env).then((n) => n && console.log("ideas emails sent again", n)).catch((e) => console.log("ideas retry failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
     }
@@ -547,9 +553,13 @@ const worker = {
     if (url.pathname.startsWith(FILE_TRANSFER_PATH)) return handleFileTransfer(request, env, ctx, url);
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
-    // The weekly review reminders' stop link (signed; GET from the email,
-    // POST from a mail client's one-click unsubscribe: weekly-review.ts)
+    // The connect reminders' stop link (signed; GET shows its button, the
+    // POST stops, also from a mail client's one-click unsubscribe: weekly-review.ts)
     if (url.pathname.startsWith(WEEKLY_REVIEW_STOP_PATH)) return handleWeeklyReviewStop(request, env, url);
+    // The daily ideas email's two links (no sign-in: ideas/links.ts): an
+    // idea's button, and stop
+    if (url.pathname.startsWith(IDEA_PATH)) return handleIdeaLink(request, env, url);
+    if (url.pathname.startsWith(IDEAS_STOP_PATH)) return handleIdeasStop(request, env, url);
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
     if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
 
@@ -914,7 +924,7 @@ const worker = {
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
-      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), canLookUp: exaOn(env) && !(await introSkipped(env.DB, session.user.id)) }), {
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), canOptOut: !(await introSkipped(env.DB, session.user.id)) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }
@@ -1012,6 +1022,11 @@ const worker = {
   // mail to <slug>@openpolsia.com, if that zone still routes it here, is
   // refused.
   async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
+    // ideas@ a brand's site: answers to the daily ideas (ideas/replies.ts)
+    if (isIdeasAddress(message.to)) {
+      console.log("ideas mail", await handleIdeasMail(message, env));
+      return;
+    }
     const slug = slugOfCompanyAddress(message.to);
     console.log("incoming email", slug);
     if (!slug) {

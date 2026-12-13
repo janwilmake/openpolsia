@@ -33,7 +33,7 @@ import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
 import { billingUrl } from "../mcp-chatgpt";
 import { connectionApp } from "../mcp-clients";
-import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
+import { weeklyReviewState } from "../../platform/weekly-review";
 import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
@@ -82,7 +82,7 @@ export function companyInfoTools(ctx: ToolContext) {
     }),
 
     listTasks: tool({
-      description: "The company's older tasks, newest first, optionally by status: a record only, nothing runs them now. Recurring ones can become Claude scheduled tasks (the setup-routines skill).",
+      description: "The company's older tasks, newest first, optionally by status: a record only, nothing runs them now.",
       inputSchema: z.object({
         status: z
           .string()
@@ -462,7 +462,7 @@ async function buyAsAgent(ctx: ToolContext, name: string, years: number): Promis
 export function whoamiTool(ctx: ToolContext) {
   return tool({
     description:
-      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), whether its weekly review emails the founder (weeklyReview), and its documents (id and title, for readFile). Call it first (with company, when the founder has more than one). listCompanies shows the others.",
+      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill) and its documents (id and title, for readFile). Call it first (with company, when the founder has more than one). listCompanies shows the others.",
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;
@@ -522,18 +522,8 @@ export function whoamiTool(ctx: ToolContext) {
             }
           : {}),
         nextSkill: nextSkill(stage),
-        ...(weekly
-          ? {
-              weeklyReview: weekly.setUp
-                ? { setUp: true, lastUpdate: weekly.lastUpdateAt }
-                : {
-                    setUp: false,
-                    lastUpdate: weekly.lastUpdateAt,
-                    // Claude's scheduled tasks: not offered to a ChatGPT connection
-                    ...(ctx.mcp?.chatgpt ? {} : { next: `No weekly update reached the founder in the last ${FRESH_DAYS} days. Once the work at hand is done, offer to set up the weekly review (the setup-routines skill): a Claude scheduled task that emails the founder with sendWeeklyUpdate. Until it does, the founder gets reminders by email.` })
-                  }
-            }
-          : {}),
+        // Only for who still has the older weekly review running
+        ...(weekly?.setUp ? { weeklyReview: { setUp: true, lastUpdate: weekly.lastUpdateAt } } : {}),
         plan: "free (companies are free; usage from the wallet above the allowance)",
         ...(account ?? {}),
         // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)

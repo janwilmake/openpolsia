@@ -31,7 +31,7 @@ export interface NextSkill {
 
 /** The rules, as the server instructions say them. */
 export const STAGE_RULES =
-  "No company or no live website: start-my-business. A live website without sign-ups: grow. Sign-ups but no live payments: launch. Otherwise: weekly-review.";
+  "No company or no live website: start-my-business. A live website without sign-ups: grow. Sign-ups but no live payments: launch. Otherwise: grow again.";
 
 /** The skill for this stage (null: the founder has no company). */
 export function nextSkill(facts: StageFacts | null): NextSkill {
@@ -41,5 +41,5 @@ export function nextSkill(facts: StageFacts | null): NextSkill {
   if (!facts.liveWebsite) return { skill: "start-my-business", why: "The website isn't live yet." };
   if (facts.signUps <= 0) return { skill: "grow", why: "The website is live but has no sign-ups yet." };
   if (!facts.livePayments) return { skill: "launch", why: "There are sign-ups, but live payments aren't set up yet." };
-  return { skill: "weekly-review", why: "The website is live, with sign-ups and live payments." };
+  return { skill: "grow", why: "The website is live, with sign-ups and live payments: bring more customers." };
 }

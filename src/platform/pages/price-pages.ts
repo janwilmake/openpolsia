@@ -29,7 +29,7 @@ import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
 import { usageMarkupOn } from "../usage";
-import { exaOn, exaPrice } from "../exa";
+import { EXA_ADDED, exaOn, exaPrice } from "../exa";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../pricing";
 import { bvSignsUp, entityTexts } from "../entity";
 import { CREDIT_VALID } from "../../capabilities/payments/credit-lots";
@@ -100,6 +100,6 @@ export async function renderPricePage(path: string, html: string, env: Env, now 
   const flat = flatFeeOn(env, now);
   // The terms change on the notice's date (v3's billing part)
   const picked = entityBlocks(v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env)), bvSignsUp(env, now));
-  const out = fillMarkers(pickBlocks(picked, exaOn(env), "search", "nosearch"), { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env) });
+  const out = fillMarkers(pickBlocks(picked, exaOn(env), "search", "nosearch"), { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env), "{{EXA_ADDED}}": EXA_ADDED });
   return path === "/terms" ? withFeeDates(out, env) : out;
 }
