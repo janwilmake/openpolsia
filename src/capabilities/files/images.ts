@@ -30,15 +30,10 @@ export function base64Bytes(b64: string): number {
   return Math.max(0, Math.floor((s.length * 3) / 4) - pad);
 }
 
-/** The website's folder (MAIN_APP_FOLDER in apps.ts; not imported, to keep
- *  this module free of the apps runtime). */
-const SITE_FOLDER = "apps/site/";
-
 /** Public URL of a document of an app folder once that app is deployed
- *  (apps/site/x on the website, apps/<app>/x on the app's address; the
- *  app's own domain when it is active), or null. */
+ *  (apps/<app>/x on the app's address; its own domain when that is
+ *  active), or null. */
 export function publicUrl(slug: string, title: string, own?: OwnDomains | null, sitesDomain?: string): string | null {
-  if (title.startsWith(SITE_FOLDER)) return `${appAddress("site", slug, "production", null, own, sitesDomain)}/${title.slice(SITE_FOLDER.length)}`;
   const m = title.match(/^apps\/([a-z0-9-]{2,30})\/(.+)$/);
   if (m && !m[1].includes("--")) return `${appAddress(m[1], slug, "production", null, own, sitesDomain)}/${m[2]}`;
   return null;

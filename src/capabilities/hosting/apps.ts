@@ -171,7 +171,7 @@ import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_E
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
 import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "../payments/stripe-connect";
-import { FilesError, filesCleanupPending, ScopedFiles } from "../files/files";
+import { appFilesSize, FilesError, filesCleanupPending, ScopedFiles } from "../files/files";
 import {
   CF_API_GAP_MS,
   importKvFromCloudflare,
@@ -366,25 +366,24 @@ import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSe
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
 export { MAIN_APP, APP_COMPAT_DATE, APP_LIMITS, APP_DAILY_REQUESTS, type AppEnv, type AppLoader, type AppTarget, type CapturedLog } from "./app-serve";
-export const MAIN_APP_FOLDER = "apps/site";
 
 // ---------- Limits ----------
 
-/** Apps besides the main app (the website doesn't count). */
-export const MAX_APPS_FREE = 1;
-/** Past the gate (pricing.ts): no plan limit, only an abuse cap per company
- *  (apps besides the website), as Cloudflare's 500 Workers per account */
+/** Apps of a company, the website one of them. */
+export const MAX_APPS_FREE = 3;
+/** Past the gate (pricing.ts): no plan limit, only an abuse cap per company,
+ *  as Cloudflare's 500 Workers per account */
 export const MAX_APPS_PAID = 500;
-export const MAX_APP_FILES = 100;
+export const MAX_APP_FILES = 300;
 /** Total stored size of one version (images count as their base64 text);
  *  also keeps every app_file row far below the ~2 MB row limit. */
 export const MAX_APP_BYTES = 2 * 1024 * 1024;
 /** With the trial or subscription (worker apps): the monthly budget governs
  *  what they cost (usage.ts). Each file stays under MAX_SAVED_DOC_BYTES. */
 export const MAX_APP_BYTES_PAID = 10 * 1024 * 1024;
-/** The main app holds the website's images too, so it may be larger. */
-export const MAX_MAIN_APP_FILES = 300;
-export const MAX_MAIN_APP_BYTES = 8 * 1024 * 1024;
+/** The website on the free plan (it holds its images): the one free app
+ *  that may be this large, so what a free company stores stays bounded */
+export const MAX_FREE_SITE_BYTES = 8 * 1024 * 1024;
 /** A built worker (app-build.ts): its files, the built copies and the npm
  *  packages together, all loaded into its sandbox */
 export const MAX_APP_CODE_BYTES = 16 * 1024 * 1024;
@@ -997,7 +996,9 @@ export function ensureAppTables(sql: any) {
     // The runner slot of a cron run (app-cron-runner.ts), and whether its
     // runner's report came (its logs and metering are taken once)
     ["app_cron_run", "slot", "INTEGER"],
-    ["app_cron_run", "reported", "INTEGER"]
+    ["app_cron_run", "reported", "INTEGER"],
+    // The app's name where it came from (app-move.ts); NULL: the same
+    ["app_move_in", "from_app", "TEXT"]
   ];
   for (const [table, col, def] of columns) {
     try {
@@ -1580,7 +1581,7 @@ export interface AppsHostOptions {
   /** An app was deleted for good (purged from the trash): release what
    *  lives outside this DO (its custom domains, payment keys and rules,
    *  files in R2, analytics). */
-  onAppDeleted?: (name: string) => void;
+  onAppDeleted?: (name: string, deletedAt?: string) => void;
   /** The live crons changed (the next alarm may have to come earlier). */
   onCronsChanged?: () => void;
   /** Send a promote's changed pages to IndexNow (submitIndexNow in
@@ -3283,11 +3284,10 @@ export class CompanyApps {
     }
     // The addresses in the result: an active own domain where there is one
     await this.ownDomains();
-    const main = name === MAIN_APP;
     const existing = this.app(name);
     if (existing?.disabled_at) return { error: `${offLine(existing)}. It can't be deployed.` };
-    // "./apps/site/", "apps/site/." and "apps/./site" are all apps/site
-    let folder = String(input.folder || existing?.folder || (main ? MAIN_APP_FOLDER : `apps/${name}`))
+    // "./apps/shop/", "apps/shop/." and "apps/./shop" are all apps/shop
+    let folder = String(input.folder || existing?.folder || `apps/${name}`)
       .trim()
       .replace(/^\.?\/+/, "")
       .replace(/\/+$/, "")
@@ -3297,32 +3297,22 @@ export class CompanyApps {
     if (!folder || folder.split("/").some((s) => !s || s === "." || s === "..")) {
       return { error: `Invalid folder "${input.folder}": give a folder of documents, e.g. "apps/${name}".` };
     }
-    if (!main && (folder === MAIN_APP_FOLDER || folder.startsWith(MAIN_APP_FOLDER + "/"))) {
-      return { error: `${MAIN_APP_FOLDER} is the website's folder. Deploy it as the app "${MAIN_APP}", or use another folder for "${name}".` };
-    }
     const tier = await this.tier();
 
-    const trashed = !existing && !main ? inTrash(this.sql, "app", name) : undefined;
+    const trashed = !existing ? inTrash(this.sql, "app", name) : undefined;
     if (trashed) {
       return { error: `An app named "${name}" is in the trash (until ${trashed.purge_at.slice(0, 10)}). Restore it with restoreFromTrash {id: "${trashed.id}"}, or pick another name.` };
     }
-    if (!existing && !main && (await filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name))) {
+    if (!existing && (await filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name))) {
       return { error: `The files of an earlier app named "${name}" are still being deleted. Try again in a few minutes, or pick another name.` };
     }
 
-    if (!existing && !main && (name.length > MAX_NEW_APP_NAME_LENGTH || previewLabelLength(name, slug) > HOST_LABEL_MAX)) {
+    if (!existing && (name.length > MAX_NEW_APP_NAME_LENGTH || previewLabelLength(name, slug) > HOST_LABEL_MAX)) {
       return { error: `A new app's name is at most ${MAX_NEW_APP_NAME_LENGTH} characters (its preview address must fit in a host name). Pick a shorter name.` };
     }
 
-    if (!existing && !main) {
-      const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;
-      const max = tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
-      if (count >= max) {
-        const names = ([...this.sql.exec("SELECT name FROM app WHERE name != ? ORDER BY created_at", MAIN_APP)] as any[]).map((r) => r.name);
-        const error = `This plan allows ${max} app${max === 1 ? "" : "s"} besides the website (existing: ${names.join(", ")}). Deploy a new version of an existing app instead${tier === "paid" ? "" : `, or add a card with auto-recharge (up to ${MAX_APPS_PAID} apps)`}.`;
-        return tier === "paid" ? { error } : { error, ...paywall("more_apps") };
-      }
-    }
+    const full = !existing && this.appsFull(tier, "Deploy a new version of an existing app instead");
+    if (full) return full;
 
     // The newest document per path wins (titles aren't unique)
     const prefix = folder + "/";
@@ -3351,11 +3341,10 @@ export class CompanyApps {
       }
     }
     scripts.sort();
-    const maxFiles = main ? MAX_MAIN_APP_FILES : MAX_APP_FILES;
-    const maxBytes = main ? MAX_MAIN_APP_BYTES : (await this.tier()) === "paid" ? MAX_APP_BYTES_PAID : MAX_APP_BYTES;
+    const maxBytes = (await this.tier()) === "paid" ? MAX_APP_BYTES_PAID : name === MAIN_APP ? MAX_FREE_SITE_BYTES : MAX_APP_BYTES;
     if (badPaths.length) return { error: `Invalid file paths: ${badPaths.slice(0, 5).join(", ")}. Use paths like ${prefix}index.html.` };
     if (!byPath.size) return { error: `No files in ${prefix}. Write the app's files there first (writeFile with titles like ${prefix}index.html).` };
-    if (byPath.size > maxFiles) return { error: `${byPath.size} files in ${prefix}; an app can have at most ${maxFiles}.` };
+    if (byPath.size > MAX_APP_FILES) return { error: `${byPath.size} files in ${prefix}; an app can have at most ${MAX_APP_FILES}.` };
 
     const files = [...byPath.entries()].map(([path, content]) => ({ path, content })).sort((a, b) => (a.path < b.path ? -1 : 1));
     // Stored size (an image counts as its base64 text)
@@ -3625,7 +3614,7 @@ export class CompanyApps {
     if (existing && (!rowNow || rowNow.created_at !== existing.created_at)) {
       return { error: `${name} was deleted while this deploy ran, so nothing was deployed. Restore it with restoreFromTrash, or deploy under another name.` };
     }
-    if (!rowNow && !main) {
+    if (!rowNow) {
       const t = inTrash(this.sql, "app", name);
       if (t) return { error: `An app named "${name}" is in the trash (until ${t.purge_at.slice(0, 10)}). Restore it with restoreFromTrash {id: "${t.id}"}, or pick another name.` };
     }
@@ -3913,7 +3902,6 @@ export class CompanyApps {
    *  purgeTrashedApp. Returns what the AI tells the founder: an active custom
    *  domain or live payments are named. */
   async deleteApp(name: string, slug: string, by = "ai"): Promise<Record<string, unknown>> {
-    if (name === MAIN_APP) return { error: "The website can't be deleted. Deploy new files to change it." };
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) {
@@ -3971,6 +3959,15 @@ export class CompanyApps {
     return out;
   }
 
+  /** Why the plan has no place for another app, or null. instead: what to do. */
+  private appsFull(tier: Tier, instead: string) {
+    const max = tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
+    const names = ([...this.sql.exec("SELECT name FROM app ORDER BY created_at")] as any[]).map((r) => r.name);
+    if (names.length < max) return null;
+    const error = `This plan allows ${max} apps (existing: ${names.join(", ")}). ${instead}${tier === "paid" ? "" : `, or add a card with auto-recharge (up to ${MAX_APPS_PAID} apps)`}.`;
+    return tier === "paid" ? { error } : { error, ...paywall("more_apps") };
+  }
+
   /** Set an app aside for the trash: its row goes (the record, the edge and
    *  crons find nothing), running code stops, its payment keys are revoked
    *  (made again when it serves after a restore). Its data stays.
@@ -4010,7 +4007,7 @@ export class CompanyApps {
     if (!row || typeof row.name !== "string" || !validAppName(row.name)) return { error: "This trash entry has no app." };
     const name = row.name;
     if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it. Delete or rename that one first.`, keep: true };
-    const max = (await this.tier()) === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
+    const tier = await this.tier();
     // Its custom domains (only released by the purge, unless the founder
     // removed one meanwhile)
     let domains: string[] = [];
@@ -4026,16 +4023,8 @@ export class CompanyApps {
     // From here on no await: the app row comes back and the trash row goes
     // in one step (one atomic write in the Durable Object)
     if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it. Delete or rename that one first.`, keep: true };
-    if (name !== MAIN_APP) {
-      const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;
-      if (count >= max) {
-        return {
-          error: `Not restored: this plan allows ${max} app${max === 1 ? "" : "s"} besides the website, and there ${count === 1 ? "is" : "are"} ${count}. Delete one first${max === MAX_APPS_FREE ? `, or add a card with auto-recharge (up to ${MAX_APPS_PAID} apps)` : ""}.`,
-          keep: true,
-          ...(max === MAX_APPS_FREE ? paywall("more_apps") : {})
-        };
-      }
-    }
+    const full = this.appsFull(tier, "Delete one first");
+    if (full) return { ...full, keep: true };
     const have = new Set<string>(this.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
     // Moved to another company (the move tool): it comes back turned off,
     // so it never runs (crons, email) next to the copy there
@@ -4069,7 +4058,7 @@ export class CompanyApps {
   /** The trash's purge of an app: everything it kept goes for good (its
    *  objects' data, facets, versions, logs, runs; then, outside this DO, its
    *  domains, payment keys and rules, files, analytics: onAppDeleted). */
-  purgeTrashedApp(data: Record<string, any>) {
+  purgeTrashedApp(data: Record<string, any>, deletedAt?: string) {
     const row = data?.row as AppRow | undefined;
     if (!row || typeof row.name !== "string" || !validAppName(row.name)) return;
     const live = this.app(row.name);
@@ -4081,9 +4070,9 @@ export class CompanyApps {
       this.destroyHosts(row);
       return;
     }
-    this.removeAppData(row);
+    this.removeAppData(row, deletedAt);
     try {
-      this.o.onAppDeleted?.(row.name);
+      this.o.onAppDeleted?.(row.name, deletedAt);
     } catch (e) {
       console.error("apps: onAppDeleted failed", String(e).slice(0, 200));
     }
@@ -4094,7 +4083,7 @@ export class CompanyApps {
   trashHandler(slug: () => string | Promise<string>): TrashHandler {
     return {
       restore: async (row) => this.restoreTrashedApp(trashData(row), await slug(), row.id),
-      purge: (row) => this.purgeTrashedApp(trashData(row))
+      purge: (row) => this.purgeTrashedApp(trashData(row), row.deleted_at)
     };
   }
 
@@ -4115,8 +4104,9 @@ export class CompanyApps {
   }
 
   /** Everything an app has in this DO and its AppHosts, for good (a purge
-   *  from the trash, the company deleted). */
-  private removeAppData(a: AppRow) {
+   *  from the trash, the company deleted). before: its secrets saved until
+   *  then (later ones are for the next app of the name). */
+  private removeAppData(a: AppRow, before?: string) {
     const name = a.name;
     this.recordsChanged();
     // Its Durable Objects (AppHosts) and their data go, in the background
@@ -4128,7 +4118,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_import_page WHERE job IN (SELECT id FROM app_import_job WHERE app = ?)", name);
     this.sql.exec("DELETE FROM app_import_job WHERE app = ?", name);
     // Its own secrets (kept masked a while): a later app of the name never gets them
-    forgetAppSecrets(this.sql, name);
+    forgetAppSecrets(this.sql, name, before);
     this.maskCache = null;
     try {
       this.usage.noteStorage("sqlite", name, 0);
@@ -4159,10 +4149,12 @@ export class CompanyApps {
 
   /** The facet key for a new app: its own name (stored as NULL), unless an
    *  app renamed away from that name (by the earlier website move) still
-   *  uses it for its databases; then "_<name>" (app names can't start with
-   *  "_"). */
+   *  uses it for its databases, also in the trash; then "_<name>" (app names
+   *  can't start with "_"). */
   private freeFacetKey(name: string): string | null {
-    const taken = [...this.sql.exec("SELECT 1 FROM app WHERE facet_key = ? OR (name = ? AND facet_key IS NULL) LIMIT 1", name, name)][0];
+    const taken = [
+      ...this.sql.exec("SELECT 1 FROM app WHERE facet_key = ?1 OR (name = ?1 AND facet_key IS NULL) UNION SELECT 1 FROM trash WHERE kind = 'app' AND json_extract(data, '$.row.facet_key') = ?1", name)
+    ][0];
     return taken ? `_${name}` : null;
   }
 
@@ -4539,7 +4531,8 @@ export class CompanyApps {
    *  key. Preview and live never share memory, a plan change gets new
    *  gateway limits, and a replaced or deleted secret (their dates are
    *  hashed in) or a new payment key starts a new sandbox. Also what the
-   *  platform builds into it (sandboxShape). Synchronous; call after
+   *  platform builds into it (sandboxShape), and the move it came with
+   *  (app-move.ts MoveAs.tag, the end of its id). Synchronous; call after
    *  stripe.ensureApp. app-stores.ts reads the runtime from its place. */
   private sandboxId(companyId: string, name: string, env: AppEnv, v: VersionRow, tier: Tier, script?: SandboxScript): string {
     // Each listed name's level and date (resolveSecrets; the owner's
@@ -4560,7 +4553,7 @@ export class CompanyApps {
     const cpuMs = this.cpuOf(v).cpuMs;
     const cpuTag = cpuMs ? `:cpu${cpuMs}` : "";
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${cpuTag}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
@@ -4999,7 +4992,7 @@ export class CompanyApps {
       },
       scriptBusy: (name) => [...this.scriptBusy.keys()].some((k) => k.startsWith(name + ":")),
       filesCleanupPending: async (name) => filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name),
-      mainApp: MAIN_APP
+      filesOf: async (name) => (await appFilesSize(this.o.env as any, await this.o.companyId(), name)).files
     };
   }
 

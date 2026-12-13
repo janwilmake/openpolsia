@@ -1093,10 +1093,6 @@ async function ticksAndWildcard() {
 
   console.log("\n# the AI puts apps on subdomains (assignDomain)");
   fresh();
-  for (const [version, says] of [["preview", 'For the website use setupDomain {domain: "test.example.com", env: "preview"}.'], ["production", 'For the website use setupDomain {domain: "test.example.com"}, on the founder\'s word (env: "preview" for its preview).']] as const) {
-    const w = await assignSubdomain(env, "c1", "site", version, "https://Test.example.com/");
-    ok(!w.ok && w.error === says, "the website: refused, with the call that works: " + (!w.ok && w.error));
-  }
   {
     const p: any = await setupDomain(env, "c1", "site", "test.example.com", { www: true, bare: true }, { env: "preview" });
     ok(p.ok && rows().join() === "test.example.com:site:preview" && aliases().length === 0, "setupDomain env preview: only test.example.com, for the preview: " + rows().join());
@@ -1449,7 +1445,6 @@ async function claimRace() {
   await check("c1");
   ownRecordNames.add("taken.example.com");
   await assignSubdomain(env, "c1", "shop", "production", "taken.example.com");
-  await assignSubdomain(env, "c1", "site", "production", "x.example.com");
   ok(!sqlite.prepare(`SELECT 1 FROM daily_cap WHERE kind = 'assign_domain:c1'`).get(), "refused assignments use none of the cap");
   await assignSubdomain(env, "c1", "shop", "production", "shop.example.com");
   ok((sqlite.prepare(`SELECT n FROM daily_cap WHERE kind = 'assign_domain:c1'`).get() as any)?.n === 1, "one made: one counted");
@@ -1582,6 +1577,9 @@ async function quietUnderWildcard() {
   addr("shop-preview.example.com", "c1", "shop", "preview");
   await maybeEmailLive(quietEnv, rowOf("shop-preview.example.com"));
   ok(liveMails("shop-preview.example.com") === 0 && !!rowOf("shop-preview.example.com").live_emailed_at, "a preview address under *: no email");
+  addr("home.example.com", "c1", "site");
+  await maybeEmailLive(quietEnv, rowOf("home.example.com"));
+  ok(liveMails("home.example.com") === 0 && !!rowOf("home.example.com").live_emailed_at, "the website under *: as any app, no email");
   addr("docs.example.com", "c1", "docs");
   sqlite.exec(`UPDATE custom_domain SET active_at = '${ago(60_000)}' WHERE hostname = 'docs.example.com'`);
   await checkPendingDomains(quietEnv);
@@ -1594,7 +1592,6 @@ async function quietUnderWildcard() {
   const cases: [string, string, string, string][] = [
     ["www.example.com", "c1", "web", "www of the zone"],
     ["example.com", "c1", "api", "the zone itself"],
-    ["home.example.com", "c1", "site", "the website's address under *"],
     ["shop.example.org", "c1", "store", "a zone without *"],
     ["shop.example.io", "c1", "cart", "under the company's * that isn't live"],
     ["shop.example.net", "c1", "deals", "under another company's live *"],

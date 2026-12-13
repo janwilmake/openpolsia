@@ -60,7 +60,7 @@ import { argsSummary, logMcpCall, redactError } from "./mcp";
 import { MCP_NOTE_LABEL } from "./mcp-note";
 import { noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
-import { MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES } from "../capabilities/hosting/apps";
+import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
 
 /** App folders keep the limits deployApp checks (apps.ts; the larger,
@@ -68,8 +68,7 @@ import type { Env } from "../platform/types";
 export const appFolderLimit: FolderLimit = (title) => {
   const m = title.match(/^apps\/([a-z0-9-]{2,30})\//);
   if (!m || m[1].includes("--")) return null;
-  const main = m[1] === MAIN_APP;
-  return { folder: `apps/${m[1]}`, maxFiles: main ? MAX_MAIN_APP_FILES : MAX_APP_FILES, maxBytes: main ? MAX_MAIN_APP_BYTES : MAX_APP_BYTES_PAID };
+  return { folder: `apps/${m[1]}`, maxFiles: MAX_APP_FILES, maxBytes: MAX_APP_BYTES_PAID };
 };
 
 export const UPLOAD_PATH = "/mcp/upload/";

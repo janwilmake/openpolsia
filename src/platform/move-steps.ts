@@ -20,6 +20,9 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
   const apps = d.apps;
   const s = (v: unknown) => String(v ?? "");
   const objectOf = (o: any) => ({ env: o?.env === "preview" ? ("preview" as const) : ("production" as const), cls: s(o?.cls), name: s(o?.name) });
+  // The app's name and folder where it goes (app-move.ts MoveAs); a worker
+  // from before it says nothing (during a deploy): the same as here
+  const as = { name: s(a.as?.name || a.name), folder: s(a.as?.folder), tag: s(a.as?.tag || "0") };
   const read = (out: unknown) => ({ out, changed: false });
   const wrote = (out: unknown) => ({ out, changed: true });
   switch (step) {
@@ -27,9 +30,9 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     case "outPlan":
       return read(apps.moveOut.plan(s(a.name)));
     case "outRows":
-      return read(apps.moveOut.rowsPage(s(a.name), s(a.incarnation), Array.isArray(a.cursor) ? [Number(a.cursor[0]) || 0, Number(a.cursor[1]) || 0] : null));
+      return read(apps.moveOut.rowsPage(s(a.name), s(a.incarnation), Array.isArray(a.cursor) ? [Number(a.cursor[0]) || 0, Number(a.cursor[1]) || 0] : null, as));
     case "outSecrets":
-      return read(await apps.moveOut.secrets((Array.isArray(a.names) ? a.names : []).map(s), s(a.to), s(a.name)));
+      return read(await apps.moveOut.secrets((Array.isArray(a.names) ? a.names : []).map(s), s(a.to), s(a.name), as.name));
     case "outHold":
       return read(apps.moveOut.hold(s(a.name), s(a.incarnation), s(a.fingerprint)));
     case "outFreeze":
@@ -40,10 +43,10 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     case "outObject":
       return read(await apps.moveOut.objectOp(s(a.name), s(a.incarnation), objectOf(a.object), a.op === "counts" ? "counts" : "export", a.cursor ?? null));
     case "outFinish":
-      return wrote(await apps.moveOut.finish(s(a.name), s(a.incarnation), { slug: s(a.toSlug), name: s(a.toName) }, Number(a.signupsAfter) || 0, s(a.fingerprint)));
+      return wrote(await apps.moveOut.finish(s(a.name), s(a.incarnation), { slug: s(a.toSlug), name: s(a.toName) }, Number(a.signupsAfter) || 0, s(a.fingerprint), a.renamed === true ? as : undefined));
     // An app comes in (app-move.ts MoveIn)
     case "inCheck":
-      return read(await apps.moveIn.check(a.plan, Array.isArray(a.sealed) ? a.sealed : []));
+      return read(await apps.moveIn.check(a.plan, Array.isArray(a.sealed) ? a.sealed : [], a.renamed === true));
     case "inBegin":
       return wrote(await apps.moveIn.begin(a.app, s(a.incarnation)));
     case "inRows":
@@ -58,7 +61,7 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
           s(a.name),
           a.off === true,
           (Array.isArray(a.alarms) ? a.alarms : []).map((x: any) => ({ ...objectOf(x), at: Number(x?.at) })).filter((x: { at: number }) => Number.isFinite(x.at)),
-          { company: s(a.from), incarnation: s(a.source) }
+          { company: s(a.from), app: s(a.fromApp), incarnation: s(a.source) }
         )
       );
     case "inDone":
@@ -74,14 +77,14 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
         appSecrets: Array.isArray(a.appSecrets) ? a.appSecrets.map(s) : []
       });
       // The files copied so far go too (queued: the cron finishes it)
-      if (a.files) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));
+      if (a.files && out.removed) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));
       return wrote(out);
     }
-    // The app's files (R2): its size, one page copied here from the old company
+    // The app's files (R2): its size, one page copied here from the old company (there it is fromApp)
     case "filesSize":
       return read(await appFilesSize(d.env, d.companyId, s(a.name)));
     case "filesPage":
-      return read(await copyAppFilesPage(d.env, { from: s(a.from), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, onlyChanged: a.onlyChanged === true }));
+      return read(await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, onlyChanged: a.onlyChanged === true }));
     // The apps here and what they serve (a domain's move checks its target app)
     case "appsState":
       return read(apps.moveTargets((Array.isArray(a.names) ? a.names : []).map(s)));

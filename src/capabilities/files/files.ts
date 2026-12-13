@@ -1168,30 +1168,34 @@ export function cleanupPrefix(companyId: string, app?: string): string {
 }
 const CLEANUP_PREFIX = /^[A-Za-z0-9_-]{1,80}\/(apps\/[a-z0-9-]{2,30}\/)?$/;
 
-/** Delete everything under a prefix, in batches of 1000 (list, delete, list
- *  again from the start: safe to repeat after an interruption), and their
- *  usage rows as they go. */
-export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts: { maxBatches?: number } = {}): Promise<{ deleted: number; done: boolean }> {
+/** Delete everything under a prefix, in batches of 1000 (safe to repeat
+ *  after an interruption), and their usage rows as they go. until (ms):
+ *  files stored after it stay. */
+export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts: { maxBatches?: number; until?: number } = {}): Promise<{ deleted: number; done: boolean }> {
   if (!CLEANUP_PREFIX.test(prefix)) throw new Error(`files cleanup: refusing prefix ${JSON.stringify(prefix)}`);
   if (!env.FILES) return { deleted: 0, done: false };
   let deleted = 0;
+  let startAfter: string | undefined;
   for (let i = 0; i < (opts.maxBatches ?? 50); i++) {
-    const r = await env.FILES.list({ prefix, limit: MAX_LIST });
-    if (!r.objects.length) return { deleted, done: true };
-    const keys = r.objects.map((o) => o.key);
-    await env.FILES.delete(keys);
-    deleted += keys.length;
-    await forgetObjects(env.DB, keys);
+    const r = await env.FILES.list({ prefix, limit: MAX_LIST, ...(startAfter ? { startAfter } : {}) });
+    const keys = r.objects.filter((o) => !(o.uploaded.getTime() > (opts.until ?? Infinity))).map((o) => o.key);
+    if (keys.length) {
+      await env.FILES.delete(keys);
+      deleted += keys.length;
+      await forgetObjects(env.DB, keys);
+    }
     if (!r.truncated) return { deleted, done: true };
+    startAfter = r.objects.at(-1)?.key;
   }
   return { deleted, done: false };
 }
 
 /** Remember a prefix to delete (before anything is deleted), so the cron
- *  finishes it if this request doesn't. */
-export async function queueFilesCleanup(db: D1Database, prefix: string): Promise<void> {
+ *  finishes it if this request doesn't. at: when the app went; files stored
+ *  since are the next app's and stay. */
+export async function queueFilesCleanup(db: D1Database, prefix: string, at = new Date().toISOString()): Promise<void> {
   if (!CLEANUP_PREFIX.test(prefix)) throw new Error(`files cleanup: refusing prefix ${JSON.stringify(prefix)}`);
-  await db.prepare("INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)").bind(prefix, prefix.slice(0, prefix.indexOf("/")), new Date().toISOString()).run();
+  await db.prepare("INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)").bind(prefix, prefix.slice(0, prefix.indexOf("/")), at).run();
 }
 
 /** Is an app's folder still being deleted? Then no new app may take its
@@ -1205,6 +1209,10 @@ export async function filesCleanupPending(db: D1Database | undefined, companyId:
     return false;
   }
 }
+
+/** What an app stored this long after it went is still its own (requests
+ *  that were running, the clocks of D1 and R2). */
+const CLEANUP_LATE_MS = 60_000;
 
 /** After an error, wait longer each time: 15 minutes, doubling, at most a day. */
 const cleanupBackoffMs = (attempts: number) => Math.min(15 * 60_000 * 2 ** Math.max(0, attempts), 24 * 3600_000);
@@ -1228,8 +1236,11 @@ export async function runFilesCleanup(env: FilesBindings, prefix: string, opts: 
     }
   }
   let out: { deleted: number; done: boolean };
+  let until: number | undefined;
   try {
-    out = await deleteFilesUnder(env, prefix, opts);
+    const row = prefix === `${companyId}/` ? null : await env.DB.prepare("SELECT created_at FROM file_cleanup WHERE prefix = ?").bind(prefix).first<{ created_at: string }>();
+    if (row) until = Date.parse(row.created_at) + CLEANUP_LATE_MS;
+    out = await deleteFilesUnder(env, prefix, { ...opts, until });
   } catch (e) {
     const row = await env.DB.prepare("SELECT attempts FROM file_cleanup WHERE prefix = ?").bind(prefix).first<{ attempts: number }>().catch(() => null);
     const attempts = Number(row?.attempts) || 0;
@@ -1242,17 +1253,17 @@ export async function runFilesCleanup(env: FilesBindings, prefix: string, opts: 
   if (out.done) {
     await env.DB.prepare("DELETE FROM file_cleanup WHERE prefix = ?").bind(prefix).run().catch(() => {});
     // Rows of keys R2 no longer lists (a put that was still running)
-    await env.DB.prepare("DELETE FROM file_object WHERE company_id = ? AND substr(key, 1, ?) = ?").bind(companyId, prefix.length, prefix).run().catch(() => {});
+    await env.DB.prepare("DELETE FROM file_object WHERE company_id = ? AND substr(key, 1, ?) = ? AND updated_at <= ?").bind(companyId, prefix.length, prefix, until === undefined ? "9" : new Date(until).toISOString()).run().catch(() => {});
     if (prefix === `${companyId}/`) await env.DB.prepare("DELETE FROM file_reconcile WHERE company_id = ?").bind(companyId).run().catch(() => {});
   }
   return out;
 }
 
-/** Queue and start: app deleted, company deleted (after its row is gone).
- *  Never throws. */
-export async function cleanupFiles(env: FilesBindings, prefix: string): Promise<void> {
+/** Queue and start: app deleted (at: queueFilesCleanup), company deleted
+ *  (after its row is gone). Never throws. */
+export async function cleanupFiles(env: FilesBindings, prefix: string, at?: string): Promise<void> {
   try {
-    await queueFilesCleanup(env.DB, prefix);
+    await queueFilesCleanup(env.DB, prefix, at);
     const out = await runFilesCleanup(env, prefix);
     console.log(JSON.stringify({ files_cleanup: prefix.split("/").length > 2 ? "app" : "company", deleted: out.deleted, done: out.done, ...(out.skipped ? { skipped: true } : {}) }));
   } catch (e) {
@@ -1375,10 +1386,10 @@ export async function appFilesSize(env: FilesBindings, companyId: string, app: s
  *  operation of the platform, checked against the quota before it starts. */
 export async function copyAppFilesPage(
   env: FilesBindings,
-  o: { from: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
+  o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
 ): Promise<{ copied: number; bytes: number; cursor: string | null }> {
   if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
-  const fromPrefix = cleanupPrefix(o.from, o.app);
+  const fromPrefix = cleanupPrefix(o.from, o.fromApp);
   const toPrefix = cleanupPrefix(o.to, o.app);
   const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { cursor: o.cursor } : {}) });
   let copied = 0;

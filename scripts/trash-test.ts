@@ -32,7 +32,7 @@ import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/
 import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/platform/doc-store";
 import { CARD_TABLE_SQL, createCard } from "../src/platform/cards";
-import { SECRET_TABLE_SQL } from "../src/platform/secrets";
+import { SECRET_TABLE_SQL, saveSecret } from "../src/platform/secrets";
 import { sqlShim, fakeCompany } from "./app-fakes";
 import { mcpRunTool } from "../src/mcp/mcp-tools";
 import { forgetPaidAccounts, PAID_CEILING } from "../src/platform/paid-limits";
@@ -274,8 +274,67 @@ await test("apps: deleteApp needs no card: offline at once, its data, versions a
     const again = await c.apps.deploy({ name: "shop" }, "acme");
     assert.match(String(again.error), /is in the trash/);
     assert.match(String((await c.apps.deleteApp("shop", "acme")).error), /already in the trash/);
-    assert.match(String((await c.apps.deleteApp("site", "acme")).error), /website can't be deleted/);
     void trash;
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("apps: the website too: in the trash its address says Not live yet, its name is taken, and it comes back; purged, an address connected since is kept", async () => {
+  const { c, trash } = await appCompany();
+  try {
+    c.write("apps/site/index.html", "<h1>home</h1>");
+    assert.equal((await c.apps.deploy({ name: "site", goLive: true }, "acme")).error, undefined);
+    const home = async () => (await c.apps.serveForCompany({ app: "site", env: "production", via: "subdomain" }, new Request("https://acme.openpolsia.app/"))).text();
+    assert.match(await home(), /home/);
+    const out = await c.apps.deleteApp("site", "acme");
+    assert.equal(out.error, undefined, String(out.error));
+    assert.match(await home(), /Not live yet/);
+    assert.match(String((await c.apps.deploy({ name: "site" }, "acme")).error), /is in the trash/);
+    const back = (await trash().restore(String(out.trashId))) as any;
+    assert.equal(back.restored, "app site", JSON.stringify(back));
+    assert.match(await home(), /home/);
+    // Its secrets go with it; one saved for the next website stays
+    const save = (name: string) => saveSecret(c.sql, "test-auth-secret", "c1", { name, value: "a-secret-value-1234" }, "app:site");
+    assert.ok(!("error" in (await save("OLD_KEY"))));
+    const again = await c.apps.deleteApp("site", "acme");
+    c.sql.exec("UPDATE trash SET deleted_at = ? WHERE id = ?", new Date().toISOString(), String(again.trashId));
+    await new Promise((r) => setTimeout(r, 5));
+    assert.ok(!("error" in (await save("NEW_KEY"))));
+    let since: string | undefined;
+    (c.apps as any).o.onAppDeleted = (_: string, at?: string) => (since = at);
+    const row = trashRow(c.sql, String(again.trashId))!;
+    assert.ok("purged" in (await trash().purge(row.id)));
+    assert.equal(since, row.deleted_at);
+    assert.deepEqual([...c.sql.exec("SELECT name FROM app_secret WHERE app = 'site'")].map((r: any) => r.name), ["NEW_KEY"]);
+    assert.equal((await c.apps.deploy({ name: "site", goLive: true }, "acme")).error, undefined, "its name is free again");
+    assert.match(await home(), /home/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("apps: an app named like the key of a trashed app's data gets its own: both run", async () => {
+  const { c, hit, trash } = await appCompany();
+  try {
+    await hit("POST");
+    // As the earlier website move left one: "site", its data under "old"
+    c.write("apps/site/index.js", COUNTER_APP);
+    c.write("apps/site/openpolsia.json", SETTINGS);
+    assert.equal((await c.apps.deploy({ name: "site", goLive: true }, "acme")).error, undefined);
+    c.sql.exec("UPDATE app SET facet_key = 'old' WHERE name = 'site'");
+    (c.apps as any).changed();
+    const count = async (app: string, method = "GET") => (await c.apps.serve(app, "production", new Request(`https://${app}--acme.openpolsia.app/`, { method }))).response.text();
+    assert.equal(await count("site", "POST"), "hits 1");
+    const out = await c.apps.deleteApp("site", "acme");
+    c.write("apps/old/index.js", COUNTER_APP);
+    c.write("apps/old/openpolsia.json", SETTINGS);
+    const d = await c.apps.deploy({ name: "old", goLive: true }, "acme");
+    assert.equal(d.error, undefined, String(d.error));
+    assert.equal(await count("old"), "hits 0");
+    assert.ok(!("error" in ((await trash().restore(String(out.trashId))) as any)));
+    assert.equal(await count("site"), "hits 1", "the old one's data as it was");
+    assert.equal(await count("old", "POST"), "hits 1");
   } finally {
     c.cleanup();
   }
