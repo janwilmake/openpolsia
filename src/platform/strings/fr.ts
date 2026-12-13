@@ -37,7 +37,6 @@ export const fr: Strings = {
     claude: "Toutes les offres, même Free",
     gemini: "Compte personnel, en anglais",
     grok: "Sur le web ou dans l'app",
-    text: "Par iMessage ou WhatsApp",
     us: "États-Unis uniquement",
     notOnPhone: "Non disponible sur mobile",
     onComputer: "Sur un ordinateur ? Ouvrez-y *{url}*."
@@ -67,7 +66,9 @@ export const fr: Strings = {
     geminiAdd: "*+ Custom* (sur un téléphone : *+*). Collez l'adresse, puis *Next*.",
     geminiSave: "Cochez la case, *Connect*, *Agree and continue*, et connectez-vous. Puis encore une fois *Connect*.",
     pokeSteps: "Ensuite : *Create Integration*, connectez-vous et autorisez l'accès.",
-    pallySay: "Envoyez ceci à Pally :",
+    say: "Envoyez ceci à {ai} :",
+    museSteps: "Puis connectez-vous et autorisez.",
+    museMoney: "Les paiements et le portefeuille restent sur notre site.",
     pallySteps: "Répondez oui à son avertissement, puis touchez le lien de connexion.",
     terminal: "Collez ceci dans votre terminal. Un navigateur s'ouvre : connectez-vous et autorisez l'accès.",
     terminalNote: "Pas de commande login ? Tapez /mcp dans Claude Code.",

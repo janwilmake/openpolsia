@@ -17,6 +17,9 @@ export interface Grant {
   client_name: string;
   /** The store it came from (cleanRef), or null */
   ref: string | null;
+  /** Its client's redirect addresses, JSON (mcp_client): where its sign-in
+   *  code goes. None for a trial or a connection token */
+  redirect_uris?: string | null;
 }
 
 /** A grant that may be used now: not revoked, of the one access level (an
@@ -24,9 +27,9 @@ export interface Grant {
 export async function liveGrant(db: D1Database, grantId: string): Promise<Grant | null> {
   const g = await retryRead(() =>
     db
-      .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, ref, revoked_at FROM mcp_grant WHERE id = ?`)
+      .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, ref, revoked_at, (SELECT redirect_uris FROM mcp_client c WHERE c.client_id = mcp_grant.client_id) AS redirect_uris FROM mcp_grant WHERE id = ?`)
       .bind(grantId)
-      .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null }>(),
+      .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null; redirect_uris: string | null }>(),
     "mcp_grant:" + grantId
   );
   if (!g || g.revoked_at) return null;
@@ -34,7 +37,7 @@ export async function liveGrant(db: D1Database, grantId: string): Promise<Grant 
     await revokeGrant(db, g.id);
     return null;
   }
-  return { id: g.id, user_id: g.user_id, company_id: g.company_id || null, client_id: g.client_id, client_name: g.client_name, ref: g.ref ?? null };
+  return { id: g.id, user_id: g.user_id, company_id: g.company_id || null, client_id: g.client_id, client_name: g.client_name, ref: g.ref ?? null, redirect_uris: g.redirect_uris ?? null };
 }
 
 /** Revoke a grant (optionally only of this user): its tokens stop at once

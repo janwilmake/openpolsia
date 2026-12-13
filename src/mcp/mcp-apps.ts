@@ -84,6 +84,8 @@ import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { linkSite } from "../platform/brand";
+import type { NoMoneyApp } from "./mcp-chatgpt";
+import { MUSE_OVERVIEW_OUT, museRefusal } from "./mcp-no-money";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
@@ -958,6 +960,8 @@ export interface AppToolContext {
   actor?: string;
   /** The caller's email when they aren't the owner (byOf: the owner's too) */
   who?: string;
+  /** Muse: no cards about money, no revenue (mcp-no-money.ts) */
+  noMoney?: NoMoneyApp | null;
 }
 
 /** tools/call of an app tool; null: not one of them. */
@@ -973,7 +977,8 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   const company: McpAppCompany = { id: x.company.id, slug: x.company.slug, name: x.company.name };
   switch (name) {
     case "pendingApprovals": {
-      const { cards } = await x.stub.mcpAppData(company, "cards", x.origin);
+      const all = (await x.stub.mcpAppData(company, "cards", x.origin)).cards;
+      const cards = x.noMoney === "Muse" ? all.filter((c) => !OWNER_CARD_ACTIONS.includes(actionOf(c))) : all;
       const conn = await connectedChannels(x.env, company.id);
       const views = cards.map((c) => cardView(c, x.origin, conn.channels, conn.labels));
       await withMediaLinks(x, company.id, cards.map((c, i) => [c, views[i]]));
@@ -988,7 +993,8 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       const text = views.length
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
-      return answer(text, { company: { name: company.name }, cards: views }, editableMeta(cards));
+      const elsewhere = all.length - cards.length;
+      return answer(elsewhere ? `${text}\n\n${elsewhere} more about payments or ads: on our website, ${x.origin}.` : text, { company: { name: company.name }, cards: views }, editableMeta(cards));
     }
     case "decideCard":
       return decide(x, company, a);
@@ -1024,6 +1030,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const card = (await x.stub.mcpAppData(company, "cards")).cards.find((c) => c.id === id);
   if (!card) return fail("No card with this id waits for the founder (pendingApprovals lists them).");
   const action = actionOf(card);
+  if (x.noMoney === "Muse" && OWNER_CARD_ACTIONS.includes(action)) return fail(museRefusal(x.origin));
   // Who may approve or edit it (cardApprover): money and the live Stripe
   // account only the owner; anyone else who decides cards may reject it
   if (decision !== "reject" && cardApprover(card) === "owner" && x.company.role !== "owner") {
@@ -1159,12 +1166,13 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
 const monthStart = (now = new Date()) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 
 async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpCallAnswer> {
+  const noMoney = x.noMoney === "Muse";
   const [inDo, domains, payments, plan] = await Promise.all([
     x.stub.mcpAppData(company, "overview", x.origin),
     storedDomainSummaries(x.env.DB, company.id).catch(() => []),
     // As the old dashboard's Payments section: a mode whose webhook events
     // may not arrive is read from Stripe first
-    x.env.STRIPE_TEST_SECRET_KEY
+    x.env.STRIPE_TEST_SECRET_KEY && !noMoney
       ? paymentsSummary(x.env, company.id, { fromStripe: true, waitMs: 1_500, waitUntil: x.waitUntil, since: monthStart() }).catch(() => null)
       : Promise.resolve(null),
     // The company's plan is its owner's (members.ts)
@@ -1206,6 +1214,7 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
     domains: domains.map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
     usage: inDo.usage
   };
+  if (noMoney) return answer(overviewText(data, null), Object.fromEntries(Object.entries(data).filter(([k]) => !MUSE_OVERVIEW_OUT.includes(k))));
   // While trialing: the price Stripe charges after it (stripe.ts planPriceText)
   return answer(overviewText(data, trialEndsAt && x.env ? await planPriceText(x.env) : PLAN_PRICE), data);
 }
@@ -1214,14 +1223,15 @@ const money = (lines: { currency: string; gross: number; fee: number; net: numbe
   lines.map((r) => `${moneyText(r.gross, r.currency)} from ${r.payments} payment${r.payments === 1 ? "" : "s"} (fee ${moneyText(r.fee, r.currency)}, net ${moneyText(r.net, r.currency)})`).join("; ");
 const usd = (n: number) => (n >= 100 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`);
 
-function overviewText(d: any, price = PLAN_PRICE): string {
+/** price null: without the plan, the revenue and the usage */
+function overviewText(d: any, price: string | null = PLAN_PRICE): string {
   const ends = trialEndsIn(d.plan.trialEndsAt);
   const plan = d.plan.subscribed
     ? ends
       ? `on the trial (${ends}; then ${price}, or without a card with auto-recharge apps with code pause)`
       : "subscribed"
     : `free plan${d.plan.tier === "paid" ? " (trial)" : ""}`;
-  const lines = [`${d.company.name} (${d.company.slug}) · ${plan}`, "", "Apps (last 7 days):"];
+  const lines = [`${d.company.name} (${d.company.slug})${price === null ? "" : ` · ${plan}`}`, "", "Apps (last 7 days):"];
   for (const a of d.apps as AppLine[]) {
     const state = a.state === "live" ? "live" : a.state === "preview" ? "preview only" : a.state === "off" ? "turned off" : "not made yet";
     const nums =
@@ -1233,17 +1243,21 @@ function overviewText(d: any, price = PLAN_PRICE): string {
   const r = d.revenue;
   lines.push(
     "",
+    ...(price === null ? [] : [
     !r
       ? "Revenue: payments aren't available here."
       : r.liveRevenue.length
         ? `Revenue this month (live): ${money(r.liveRevenue)}.${r.brackets.length ? ` Platform fee by the brackets: ${r.brackets.map((b: { text: string }) => b.text).join(" ")}` : ""}`
-        : `Revenue this month: none live${r.live === "none" ? " (live payments not set up: setupPayments)" : r.live === "setting_up" ? " (Stripe verification not finished)" : ""}${r.testRevenue.length ? `; test mode: ${money(r.testRevenue)}` : ""}.`,
+        : `Revenue this month: none live${r.live === "none" ? " (live payments not set up: setupPayments)" : r.live === "setting_up" ? " (Stripe verification not finished)" : ""}${r.testRevenue.length ? `; test mode: ${money(r.testRevenue)}` : ""}.`
+    ]),
     `Waiting: ${d.waiting.cards} card${d.waiting.cards === 1 ? "" : "s"} (pendingApprovals), ${d.waiting.mail} customer email${d.waiting.mail === 1 ? "" : "s"} to answer (listMail).`,
     ...(d.social?.length ? [`Posts, last 30 days: ${d.social.map((s: { line: string }) => s.line).join("; ")}.`] : []),
     `Domains: ${d.domains.length ? d.domains.map((x: any) => `${x.hostname} (${x.app}${x.env === "preview" ? " preview" : ""}, ${x.live ? "live" : x.problem || "setting up"})`).join("; ") : "none"}.`,
+    ...(price === null ? [] : [
     d.usage
       ? `Usage this month: ${usd(d.usage.usd)}${d.usage.budgetUsd === null ? "" : ` of ${usd(d.usage.budgetUsd)}`}${d.usage.reached ? " (reached: apps paused until the month ends)" : d.usage.warn ? " (over 80%)" : ""}${d.usage.topApps.length ? `; top apps: ${d.usage.topApps.map((t: any) => `${t.app} ${usd(t.usd)}`).join(", ")}` : ""}.`
       : "Usage this month: unknown."
+    ])
   );
   return lines.join("\n");
 }

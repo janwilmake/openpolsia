@@ -49,6 +49,8 @@ export interface ClientGuide {
   phone: boolean | "iphone";
   /** Nothing shows that it can add us: not in the start flow, nor on /phone */
   unproven?: true;
+  /** It gets no tools about money (mcp-no-money.ts): its page promises none */
+  noMoney?: true;
   /** The hero's gradient: light corner, middle, dark corner */
   colors: [string, string, string];
   ui: ClientUi;
@@ -87,6 +89,8 @@ const signIn = "Sign in with Google and allow the connection. One connection rea
 export const CLAUDE_CONNECTORS_URL = "https://claude.ai/customize/connectors/yours";
 /** Its tools without a tap each time: per group, no switch for all at once */
 const ALWAYS_ALLOW = `Open OpenPolsia in <a href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">your connectors</a>. Under <strong>Tool permissions</strong>, set each group to <strong>Always allow</strong>, so Claude doesn't ask at every step.`;
+/** What Muse gets to connect: with its scope, or it stops (mcp-no-money.ts) */
+export const museSay = (brand: string, url: string) => `Create a custom connector for ${brand} at ${url}. Only its non-payment tools: websites, files and email.`;
 const FIRST_PROMPT = "Start a company for my idea: [your idea]. Put a landing page live.";
 
 // The colours of each client's own UI, for its window mock
@@ -112,6 +116,7 @@ const UI = {
   grok: { kind: "chat", bg: "#0f0f10", panel: "#1a1a1c", ink: "#ededed", muted: "#8a8a8f", accent: "#d6d6d6", me: "#232326" },
   lechat: { kind: "chat", bg: "#fffaf5", panel: "#fbefe6", ink: "#1c1b1a", muted: "#7a726b", accent: "#e8500f", me: "#f5e4d6" },
   kimi: { kind: "terminal", bg: "#0d0f14", panel: "#151922", ink: "#e6e9ef", muted: "#8a91a0", accent: "#5b93ff", me: "#1b2030" },
+  muse: { kind: "chat", bg: "#ffffff", panel: "#f1f4f9", ink: "#1c2b33", muted: "#65727c", accent: "#0064e0", me: "#e3eefc" },
   // Texting assistants: a message thread
   pally: { kind: "chat", bg: "#f7f7f5", panel: "#ffffff", ink: "#111111", muted: "#6e6e6a", accent: "#2f6df6", me: "#e7efff" },
   instinct: { kind: "chat", bg: "#faf8f4", panel: "#ffffff", ink: "#161514", muted: "#76726b", accent: "#d4572a", me: "#f6e6dc" },
@@ -1218,6 +1223,60 @@ export const CLIENTS: ClientGuide[] = [
       ["Does kimi.com's chat work?", "We found no official docs for custom MCP servers in the kimi.com chat; this guide is for Kimi Code, CLI and desktop."],
       ["How do I sign in?", "<code>/mcp-config login OpenPolsia</code> opens the browser."],
       ["I changed mcp.json and nothing happened", "Changes apply to new sessions: start one."]
+    ]
+  },
+  // ---------------------------------- Muse (Meta's, tried on a phone 13 Dec 2026)
+  // It sets up no connector with payment accounts or a stored balance, only
+  // one for the other tools: so the message says that scope, and the
+  // connection has no money tools (mcp-no-money.ts). Where it is: Meta's own
+  // posts (about.fb.com/news, 8 Sep, 24 Nov and 7 Dec 2026).
+  {
+    path: "/muse",
+    ref: "muse",
+    phone: true,
+    noMoney: true,
+    name: "Muse",
+    maker: "Meta",
+    logo: { si: "muse" },
+    colors: ["#b9d7ff", "#0064e0", "#04204a"],
+    ui: UI.muse,
+    title: "OpenPolsia for Muse: run your company from its app",
+    description: "Send Muse one message to connect OpenPolsia, then run your company from its app: website, files and email. Payments and the wallet stay on our website.",
+    h1: "Run your company with Muse",
+    bullets: ["One message to connect", "Works in the app, on your phone", "Website, files and email"],
+    hint: "Free to start. Payments and the wallet stay on our website.",
+    hero: { ask: "Start a company for my idea: guided bike tours. Put a landing page live.", slug: "spoke", domain: "spoke.tours" },
+    line: "Send Muse one message; sign in and allow it.",
+    connects: "A message to Muse with the address",
+    auth: "OAuth sign-in",
+    apps: "no",
+    connect: { text: "Send this to Muse:", label: "Message", box: museSay("OpenPolsia", urlFor("muse")) },
+    ask: { prompt: "Start a company for my idea: guided bike tours. Put a landing page live.", reply: "Spoke has a landing page with a sign-up form. Here's the preview. Put it live?", tools: ["createCompany", "deployApp", "testApp"] },
+    steps: `<ol>
+        <li>Open the Muse app or <a href="https://muse.ai" target="_blank" rel="noopener">muse.ai</a>.</li>
+        <li>Send the message from step 1.</li>
+        <li>${signIn}</li>
+        <li>Ask for what you want, for example: <em>${FIRST_PROMPT}</em></li>
+      </ol>`,
+    more: `<p>Muse sets up no connector that reaches payment accounts or a wallet. So it gets OpenPolsia without those tools: payments, the wallet, ads, phone numbers and buying a domain stay on our website.</p>
+      <p>Meta offers Muse in the US, the UK and the EU, among others, for people of 18 and over.</p>
+      <p class="note">Other ways to use it on your phone: <a href="/phone">your phone</a>.</p>`,
+    works: [
+      ["Tools", "Website, files, email and more; none about money", "yes"],
+      ["Payments and the wallet", "On our website", "no"],
+      ["Skills", "As the readSkill tool", "yes"]
+    ],
+    uses: [
+      { id: "landing", prompt: "Start a company for my idea: guided bike tours. Put a landing page live." },
+      { id: "signup", prompt: "Add a form so people can ask for a date." },
+      { id: "inbox", prompt: "Any customer email? Draft the replies." },
+      { id: "social", prompt: "Write an Instagram post about the first tour; I'll approve it." }
+    ],
+    usesSub: "Ask it in the app, between two other things.",
+    faq: [
+      ["Do I need a computer?", "No. Connect, sign in and run it from the Muse app."],
+      ["Why no payments?", "Muse doesn't set up connectors that reach payment accounts or a wallet. You handle those on our website, or with another AI."],
+      ["How do I disconnect?", "Revoke the connection on your OpenPolsia account page."]
     ]
   },
   // ------------------------------------------- Pally (texting, checked 7 Dec 2026)

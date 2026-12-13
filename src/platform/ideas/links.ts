@@ -21,7 +21,7 @@ import { ideaTokenHash, stopIdeas } from "./ideas";
 export const IDEA_PATH = "/i/";
 export const IDEAS_STOP_PATH = "/ideas/stop/";
 const TOKEN = /^[A-Za-z0-9_-]{24}$/;
-const AI_NAME: Partial<Record<AppRef, string>> = { claude: "Claude", chatgpt: "ChatGPT", "claude-code": "Claude Code", cursor: "Cursor", perplexity: "Perplexity", pally: "Pally", poke: "Poke" };
+const AI_NAME: Partial<Record<AppRef, string>> = { claude: "Claude", chatgpt: "ChatGPT", "claude-code": "Claude Code", cursor: "Cursor", perplexity: "Perplexity", pally: "Pally", poke: "Poke", muse: "Muse" };
 const SCANNERS = /barracuda|proofpoint|mimecast|safelinks|trendmicro|symantec|forcepoint|zscaler|fireeye|sophos|fortinet|googleimageproxy/i;
 const HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow", "X-Content-Type-Options": "nosniff" };
 

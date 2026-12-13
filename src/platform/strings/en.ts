@@ -40,7 +40,6 @@ export const en = {
     claude: "Every plan, also Free",
     gemini: "Personal account, in English",
     grok: "On the web or in the app",
-    text: "By iMessage or WhatsApp",
     us: "US only",
     notOnPhone: "Not available on mobile",
     onComputer: "On a computer? Open *{url}* there."
@@ -70,7 +69,9 @@ export const en = {
     geminiAdd: "*+ Custom* (on a phone: *+*). Paste the address, then *Next*.",
     geminiSave: "Tick the box, *Connect*, *Agree and continue*, and sign in. Then *Connect* once more.",
     pokeSteps: "Then: *Create Integration*, sign in and allow it.",
-    pallySay: "Send this to Pally:",
+    say: "Send this to {ai}:",
+    museSteps: "Then sign in and allow it.",
+    museMoney: "Payments and the wallet stay on our website.",
     pallySteps: "Say yes to its warning, then tap the sign-in link.",
     terminal: "Paste this in your terminal. A browser opens: sign in and allow it.",
     terminalNote: "No login command? Type /mcp in Claude Code.",

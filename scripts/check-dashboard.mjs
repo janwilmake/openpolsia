@@ -791,7 +791,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       html.includes(`--c1:${g.colors[0]};--c2:${g.colors[1]};--c3:${g.colors[2]}`) &&
         html.includes(`<span>${g.name}</span><span class="plus">+</span>`) &&
         g.bullets.length === 3 &&
-        (g.add ? html.includes(`>${g.add.label}</a>`) : html.includes("Copy connector URL")) &&
+        (g.add ? html.includes(`>${g.add.label}</a>`) : html.includes(g.noMoney ? "Copy the message" : "Copy connector URL")) &&
         html.includes(">Start free") &&
         html.includes('class="mock ')
     );
@@ -812,6 +812,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const faqs = m.CLIENT_GUIDES.flatMap((g) => g.faq.map((f) => f[0]));
   check("client pages: their own prompts and questions (no copy with the name swapped)", new Set(m.CLIENT_GUIDES.map((g) => g.h1)).size === m.CLIENT_GUIDES.length && new Set(m.CLIENT_GUIDES.map((g) => g.usesSub)).size === m.CLIENT_GUIDES.length && new Set(faqs).size > faqs.length * 0.85 && new Set(prompts).size > prompts.length * 0.75);
   check("/chatgpt: says stripeRead, stripeWrite and billing aren't there", /Not in ChatGPT: <code>stripeRead<\/code>, <code>stripeWrite<\/code> and <code>billing<\/code>/.test(m.GUIDE_PAGES["/chatgpt"]));
+  const muse = m.GUIDE_PAGES["/muse"];
+  check("/muse: the message with its scope, where payments are, and no payment tool promised", muse.includes("Only its non-payment tools: websites, files and email.") && muse.includes("Payments and the wallet stay on our website.") && !/setupPayments|stripe/i.test(muse.split("<h1>")[1].split("</main>")[0]), muse.split("<h1>")[1].match(/.{40}(setupPayments|stripe).{20}/i)?.[0]);
   check("/copilot: says the cloud agent can't use it", /cloud agent[^<]*can't use OpenPolsia/.test(m.GUIDE_PAGES["/copilot"]));
 
   // Capability pages
@@ -917,7 +919,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
   const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);
   check("Also works in: client pages and +N to /agents", alsoLinks.length >= 6 && alsoLinks.slice(0, -1).every((h) => m.CLIENT_GUIDES.some((g) => g.path === h)) && alsoLinks.at(-1) === "/agents" && plus === m.CLIENT_GUIDES.length - alsoLinks.length, alsoLinks.join(", ") + " +" + plus);
-  check("Also works in: the ones for a phone first, then ChatGPT; no developer tools", alsoLinks.join() === "/grok,/poke,/pally,/gemini,/grok-bot,/raycast,/chatgpt,/perplexity,/agents", alsoLinks.join(", "));
+  check("Also works in: the well-known ones first; no developer tools", alsoLinks.join() === "/grok,/gemini,/muse,/chatgpt,/perplexity,/raycast,/poke,/pally,/agents", alsoLinks.join(", "));
   // /phone: the same clients as the start flow on a phone (clients.ts phone)
   const phone = m.GUIDE_PAGES["/phone"].split("<h1>")[1].split("</section>")[0];
   const onPhone = m.CLIENT_GUIDES.filter((g) => phone.includes(`href="${g.path}"`) && g.phone).length;

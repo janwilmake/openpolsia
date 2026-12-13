@@ -15,7 +15,7 @@
 // The text is the same on both brands (no brand name in it; links on the
 // connection's own host).
 import type { McpCallAnswer } from "../mcp/mcp-tools";
-import { pricingUrl } from "../mcp/mcp-chatgpt";
+import { pricingUrl, type NoMoneyApp } from "../mcp/mcp-chatgpt";
 import { CARD_HOW, CARD_WHY } from "./pricing";
 
 export const TRIAL_DAYS = 3;
@@ -105,13 +105,14 @@ export async function planState(db: D1Database, userId: string, companyId: strin
 }
 
 /** The hint for a refusal: the card gate, for this founder and connection. */
-export function cardHint(feature: PaywallFeature, o: { origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean }): Record<string, unknown> {
+export function cardHint(feature: PaywallFeature, o: { origin: string; noMoney?: NoMoneyApp | null; claimUrl?: string; notOwner?: boolean }): Record<string, unknown> {
   const why = PAYWALL_WHY[feature];
   if (o.claimUrl) {
     return { feature, why, claim: { link: o.claimUrl, note: "An agent trial: the founder keeps the company first with this link (sign in with Google, one click). Give them the link now." } };
   }
   if (o.notOwner) return { feature, why, askOwner: "The company's owner pays for it: tell the founder to ask the owner (members lists who) to add a card with auto-recharge." };
-  if (o.chatgpt) return { feature, why, pricing: pricingUrl(o.origin) };
+  if (o.noMoney === "Muse") return { feature, why: `This needs something the founder sets up on our website first: ${o.origin}.` };
+  if (o.noMoney) return { feature, why, pricing: pricingUrl(o.origin) };
   return {
     feature,
     why,
@@ -136,7 +137,7 @@ export async function expandPaywall(
   answer: McpCallAnswer,
   /** notOwner: the caller is in the team but isn't the owner (members.ts):
    *  no offer for them, only who to ask */
-  o: { origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean }
+  o: { origin: string; noMoney?: NoMoneyApp | null; claimUrl?: string; notOwner?: boolean }
 ): Promise<{ answer: McpCallAnswer; feature: PaywallFeature | null }> {
   if ("unknownTool" in answer) return { answer, feature: null };
   const first = answer.content[0];

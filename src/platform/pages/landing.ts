@@ -13,7 +13,7 @@ import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 /** The clients in the "Also works in" row, in the start flow's order: the
  *  ones that work on a phone, then ChatGPT; no developer tools. The rest are
  *  "+N" */
-const ALSO = ["/grok", "/poke", "/pally", "/gemini", "/grok-bot", "/raycast", "/chatgpt", "/perplexity"];
+const ALSO = ["/grok", "/gemini", "/muse", "/chatgpt", "/perplexity", "/raycast", "/poke", "/pally"];
 
 /** The "Also works in" row's look, with the logos' (needs the page's
  *  --sans, --muted, --rule and --ink) */

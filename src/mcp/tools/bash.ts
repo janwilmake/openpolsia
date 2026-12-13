@@ -200,7 +200,7 @@ async function run(ctx: ToolContext, command: string, save: boolean): Promise<Re
   };
   if (!(await reserve(`mcp_upload:${ctx.companyId}`, bytes, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, bytes > 0 && (await isPaidCompany(ctx.db, ctx.companyId)))))) {
     await giveBack();
-    return nothing(`what is written and uploaded would pass ${MCP_UPLOAD_BYTES_PER_DAY / 1024 / 1024} MB today (UTC).${payLifts(ctx.mcp?.origin, ctx.mcp?.chatgpt)}`);
+    return nothing(`what is written and uploaded would pass ${MCP_UPLOAD_BYTES_PER_DAY / 1024 / 1024} MB today (UTC).${payLifts(ctx.mcp?.origin, ctx.mcp?.noMoney)}`);
   }
   if (ctx.mcp && !(await reserve(`mcp_versions:${ctx.mcp.grantId}`, versions, MCP_VERSIONS_PER_DAY))) {
     await giveBack();

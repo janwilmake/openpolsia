@@ -69,7 +69,7 @@ import { MONTHLY } from "../platform/pricing";
 import { createOrGetCustomer, createPortalSession } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, deletedPageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
-import { BILLING_PATH, billingUrl } from "./mcp-chatgpt";
+import { BILLING_PATH, billingUrl, type NoMoneyApp } from "./mcp-chatgpt";
 import { BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
@@ -134,9 +134,9 @@ export interface McpState {
   company: McpCompany | null;
   /** The platform origin (links point there) */
   origin: string;
-  /** A ChatGPT connection (mcp-chatgpt.ts): no billing tool, plan answers
+  /** A ChatGPT or Muse connection (mcp-no-money.ts): no billing tool, plan answers
    *  point to the pricing page */
-  chatgpt?: boolean;
+  noMoney?: NoMoneyApp | null;
   /** The client says it shows MCP apps (mcp-apps.ts) */
   showsApps?: boolean;
   /** The company stored for this session (or connection) is gone
@@ -442,12 +442,12 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
 
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
 
-/** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
+/** The account tools; a ChatGPT or Muse connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). payers: the
  *  owner may let someone in the team pay (payer-of.ts payersOn). */
-export const accountTools = (chatgpt = false, payers = false): McpToolDef[] =>
+export const accountTools = (noMoney: NoMoneyApp | boolean | null = null, payers = false): McpToolDef[] =>
   ACCOUNT_TOOLS.map((t) =>
-    t.name !== MEMBERS_TOOL.name ? { ...t } : chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t }
+    t.name !== MEMBERS_TOOL.name ? { ...t } : noMoney ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t }
   );
 
 /** Stripe for billing, replaced in the checks (no network there). */
@@ -539,7 +539,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   const userId = state.grant.user_id;
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
-  const argSchema = accountTools(!!state.chatgpt, payersOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
+  const argSchema = accountTools(state.noMoney, payersOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
   if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
   // An eval run's grant stays on its eval company: a company made here
   // wouldn't be an eval company (its mail would really go out), and a
@@ -558,7 +558,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
   if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
   if (FOUNDER_TOOL_NAMES.includes(name)) return runFounderTool(db, { userId, origin: state.origin }, name, a);
-  const ideas = await runIdeasTool(env, { userId, grant: state.grant, origin: state.origin }, name, a);
+  const ideas = await runIdeasTool(env, { userId, grant: state.grant, origin: state.origin, noMoney: state.noMoney }, name, a);
   if (ideas) return ideas;
   if (WALLET_TOOL_NAMES.includes(name)) {
     return runWalletTool(
@@ -659,7 +659,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       const user = await founder(env, userId);
       if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
       if (!(await mayMakeCompany(db, userId))) {
-        return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).${payLifts(state.origin, state.chatgpt)}`);
+        return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).${payLifts(state.origin, state.noMoney)}`);
       }
       // Made over firmkit.ai (or firmkit.cc): a Firmkit company, whatever host the founder
       // signed up on; over openpolsia.com: the founder's brand, as before

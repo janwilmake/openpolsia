@@ -164,6 +164,7 @@ import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
 import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
+import { MUSE_HIDDEN_TOOLS, MUSE_MONEY_LINE, MUSE_SAYS, museAnswer, noMoneyApp } from "../src/mcp/mcp-no-money";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
 // The move kit as founders install it (npm i firmkit-move)
@@ -617,15 +618,15 @@ async function register(name = "raw client", redirectUris = [REDIRECT]) {
   return (await res.json()) as { client_id: string };
 }
 /** A whole flow without the SDK: register, consent, exchange. */
-async function rawConnect(cookie: string, clientId?: string, choice: Record<string, string> = {}) {
+async function rawConnect(cookie: string, clientId?: string, choice: Record<string, string> = {}, redirect = REDIRECT) {
   const id = clientId || (await register()).client_id;
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
   const u = new URL(ORIGIN + "/oauth/authorize");
-  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource: MCP_URL })) u.searchParams.set(k, v);
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: redirect, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource: MCP_URL })) u.searchParams.set(k, v);
   const res = await consent(u, cookie, choice);
   assert.equal(res.status, 302);
   const code = codeOf(res);
-  const tok = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: id, code_verifier: verifier, resource: MCP_URL }) });
+  const tok = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: id, code_verifier: verifier, resource: MCP_URL }) });
   assert.equal(tok.status, 200, "token exchange");
   const t = (await tok.json()) as { access_token: string; refresh_token: string };
   const grant = q(`SELECT id FROM mcp_grant ORDER BY created_at DESC, rowid DESC LIMIT 1`)[0].id as string;
@@ -4173,6 +4174,103 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
   }
 });
 
+await test("Muse connections (mcp-no-money.ts): known by the redirect host; no tool, text or answer about money; a call of one, also from bash or in the company DO, gets one line with our website; Claude unchanged", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const row = (redirect_uris: unknown, client_name = "Muse") => ({ client_id: "dcr_1", client_name, redirect_uris: redirect_uris as string });
+  assert.equal(noMoneyApp(row(JSON.stringify([MUSE]), "Anything")), "Muse");
+  // The name alone is nothing (any product can be called Muse), nor is a lookalike host
+  for (const r of [undefined, null, "x", "[]", JSON.stringify([REDIRECT]), JSON.stringify(["https://agent.meta.ai.example.org/cb"]), JSON.stringify(["https://notmeta.ai/cb"])]) assert.equal(noMoneyApp(row(r)), null, String(r));
+  assert.equal(noMoneyApp({ client_id: CHATGPT_CLIENT_ID, client_name: "ChatGPT" }), "ChatGPT");
+
+  const HIDDEN = [
+    "adBalance", "adCampaign", "ads", "appUsage", "autoRecharge", "billing", "confirmAction", "listInvites", "phone", "phoneCompliance", "phoneNumber", "setWalletCap", "setupPayments",
+    "stripeBranding", "stripeEvents", "stripeRead", "stripeRule", "stripeStatus", "stripeTestEvent", "stripeWrite", "topUpLink", "wallet"
+  ];
+  // (our wallet and ads are named only where the instructions say they are elsewhere)
+  const MONEY = new RegExp(`\\b(${HIDDEN.filter((n) => !["phone", "ads", "wallet"].includes(n)).join("|")}|stripeRequest)\\b|wallet|top-up|buyUrl|/billing|stripe|saved card`, "i");
+  const REFUSED = `Not available in Muse: payments, the wallet, ads and phone numbers are on our website, ${ORIGIN}.`;
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const toolsOf = async (token: string) => ((await (await rpc(token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any).result.tools as any[];
+  const raw = async (name: string, args: Record<string, unknown> = {}) => ((await (await rpc(muse.access_token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  try {
+    freshMinute();
+    const init = await initSession(muse.access_token);
+    const text: string = init.body.result.instructions;
+    const where = MUSE_MONEY_LINE(ORIGIN);
+    assert.ok(text.includes(where), "one line says where money is");
+    assert.doesNotMatch(text.replace(where, ""), MONEY);
+    assert.doesNotMatch(text, /\b(launch|bookkeeping|run-ads|add-phone) \(/, "no skill about it");
+    assert.match((await initSession(claude.access_token)).body.result.instructions, /launch \(an offer and payments.*run-ads \(paid ads/s);
+
+    const [mt, ct] = [await toolsOf(muse.access_token), await toolsOf(claude.access_token)];
+    const names = mt.map((t) => t.name);
+    assert.deepEqual(ct.map((t) => t.name).filter((n) => !names.includes(n)).sort(), HIDDEN);
+    assert.deepEqual([...new Set(MUSE_HIDDEN_TOOLS)].sort(), [...HIDDEN, "stripeRequest"].sort());
+    for (const t of mt) assert.doesNotMatch(JSON.stringify(t), MONEY, t.name);
+    for (const t of mt) assert.ok(t.description.length > 0.5 * ct.find((c) => c.name === t.name).description.length, `${t.name} still says what it does`);
+    // Each sentence Muse gets in other words is still in ours
+    for (const [tool, pairs] of Object.entries(MUSE_SAYS)) for (const [ours] of pairs) assert.ok(JSON.stringify(ct.filter((t) => t.name === tool)).includes(JSON.stringify(ours).slice(1, -1)), `${tool}: ${ours}`);
+    assert.deepEqual(Object.keys(mt.find((t) => t.name === "checkDomain").inputSchema.properties).sort(), ["app", "company", "env", "name"]);
+
+    // Called anyway: one line, and nothing reaches the company
+    const before = doCalls.length;
+    for (const name of [...HIDDEN, "stripeRequest"]) assert.deepEqual(await raw(name, { action: "buy", path: "/v1/balance" }), { content: [{ type: "text", text: REFUSED }], isError: true, ...(await raw("wallet")).resultType ? { resultType: "complete" } : {} }, name);
+    for (const [name, args] of [["checkDomain", { name: "mybakery.com", buy: true }], ["domains", { action: "autoRenew", domain: "x.com", on: true }]] as const) assert.equal((await raw(name, args)).content[0].text, REFUSED, name);
+    assert.equal(doCalls.length, before, "no company DO call");
+    // The DO refuses them too, whatever the worker lets through
+    const ctx = { sql: companies.c1.sql, db: DB, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp: { grantId: muse.grant, userId: "u1", origin: ORIGIN, noMoney: "Muse" } } as any;
+    for (const name of ["stripeRead", "adBalance", "phoneNumber", "setupPayments"]) assert.deepEqual(await mcpRunTool(ctx, name, {}), { content: [{ type: "text", text: REFUSED }], isError: true }, name);
+    // bash is a shell over the files: it has no tools in it
+    freshMinute();
+    const shell = await raw("bash", { command: "stripeRead; wallet; curl https://api.stripe.com" });
+    assert.doesNotMatch(shell.content[0].text, /"available"|balance"|sk_/);
+
+    // Answers: no plan, budget, revenue or payment state
+    const who = await sessionTool(muse.access_token, init.sid, "whoami");
+    assert.equal(who.isError, false, JSON.stringify(who.json));
+    for (const k of ["plan", "planSettings", "autoCharge", "appBudget"]) assert.equal(who.json[k], undefined, k);
+    assert.notEqual(who.json.nextSkill.skill, "launch");
+    assert.doesNotMatch(JSON.stringify({ ...who.json, documents: null }), MONEY);
+    assert.equal((await sessionTool(muse.access_token, init.sid, "listCompanies")).json.plan, undefined);
+    const look = await raw("overview");
+    assert.doesNotMatch(look.content[0].text, /Revenue|Usage|plan/);
+    assert.deepEqual(Object.keys(look.structuredContent).sort(), [...mt.find((t) => t.name === "overview").outputSchema.required].sort(), "as its output schema, without plan, revenue and usage");
+    assert.ok(!["plan", "revenue", "usage"].some((k) => k in look.structuredContent));
+
+    // Cards: one about money isn't shown and can't be decided here; others are
+    const sql = companies.c1.sql;
+    const card = (id: string, payload: unknown) => sql.exec("INSERT INTO card (id, kind, title, body, payload, status, created_at) VALUES (?, 'decision', ?, 'b', ?, 'pending', '2026-12-01')", id, `title-${id}`, JSON.stringify(payload));
+    card("muse-live", { _action: "stripe_live_request" });
+    card("muse-plain", {});
+    try {
+      const open = await raw("pendingApprovals");
+      assert.ok(open.structuredContent.cards.some((c: any) => c.id === "muse-plain") && !open.structuredContent.cards.some((c: any) => c.id === "muse-live"));
+      assert.match(open.content[0].text, new RegExp(`more about payments or ads: on our website, ${ORIGIN}\\.`));
+      assert.ok(!(await raw("listCards")).content[0].text.includes("muse-live"));
+      for (const decision of ["approve", "reject"]) assert.match((await raw("decideCard", { id: "muse-live", decision })).content[0].text, /Not available in Muse/);
+    } finally {
+      sql.exec("DELETE FROM card WHERE id IN ('muse-live', 'muse-plain')");
+    }
+
+    // Skills: none about money; the others say what to leave out
+    freshMinute();
+    assert.equal(JSON.parse((await raw("readSkill", { skill: "launch" })).content[0].text).error, REFUSED);
+    assert.ok(!JSON.parse((await raw("readSkill")).content[0].text).skills.some((s: any) => ["launch", "run-ads", "bookkeeping", "add-phone"].includes(s.skill)));
+    assert.match(JSON.parse((await raw("readSkill", { skill: "grow" })).content[0].text).money, /^Leave out the steps about payments/);
+    // A tool that needs the card: where, not how to pay
+    await withPlan("none", null, async () => {
+      const a = JSON.parse((await raw("setupMailDomain", { domain: "acme-shop.com" })).content[0].text);
+      assert.deepEqual([a.error, a.paywall], [`This needs something the founder sets up on our website first: ${ORIGIN}.`, { feature: "mail_domain", why: `This needs something the founder sets up on our website first: ${ORIGIN}.` }]);
+    });
+    // The founder's own text stays as it is
+    const kept = { content: [{ type: "text" as const, text: JSON.stringify({ title: "Pricing", content: "Top up your wallet. Pay with Stripe." }) }], isError: false };
+    assert.deepEqual(JSON.parse((museAnswer("readFile", kept, ORIGIN) as any).content[0].text), JSON.parse(kept.content[0].text));
+  } finally {
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+});
+
 await test("connectionToken: a one-use link; the founder clicks Create (same-origin POST) and sees the token once; it works on /mcp, shows in listConnections, stops on revoke", async () => {
   const g = await rawConnect(four, stepClient);
   const s = (await initSession(g.access_token)).sid;
@@ -7334,8 +7432,8 @@ await test("without a session and with more than one company: every call without
   await tick();
   assert.equal(drop.byId.status.textContent, "You have more than one company: ask for one by name.");
   // To ChatGPT and on Firmkit: the same words, its own name
-  for (const chatgpt of [false, true]) {
-    const t = brandText(mcpInstructions({ id: "q1", name: "First Secretname" }, null, { chatgpt, sessionless: true, choose: true }), BRANDS.firmkit);
+  for (const noMoney of [null, "ChatGPT", "Muse"] as const) {
+    const t = brandText(mcpInstructions({ id: "q1", name: "First Secretname" }, null, { noMoney, sessionless: true, choose: true }), BRANDS.firmkit);
     assert.match(t, /^Firmkit: the founder's companies\. The founder has more than one company, and this client has no MCP session: pass company/);
     assert.doesNotMatch(t, /Secretname|OpenPolsia/);
   }

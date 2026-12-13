@@ -32,7 +32,8 @@ const FIT_TEXT: Record<Fit, string> = {
 
 /** How the founder adds a server in the client that calls (one line). */
 export function addLine(ctx: Pick<ToolContext, "mcp" | "runBy">): string {
-  if (ctx.mcp?.chatgpt) return "ChatGPT: chatgpt.com/plugins, + → Add custom MCP server, paste the URL, OAuth.";
+  if (ctx.mcp?.noMoney === "Muse") return "Muse: tell it \"Create a custom connector for <name> at <url>\", then sign in.";
+  if (ctx.mcp?.noMoney) return "ChatGPT: chatgpt.com/plugins, + → Add custom MCP server, paste the URL, OAuth.";
   if (/claude[ -]?code/i.test(ctx.runBy || "")) return "Claude Code: claude mcp add --transport http <name> <url>, then /mcp to sign in.";
   return "Claude: Customize → Connectors → + Add → Add custom connector, paste the URL, sign in at the vendor (search the Connectors directory for the name first). Other clients: add the URL as a remote MCP server.";
 }

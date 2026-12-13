@@ -37,7 +37,6 @@ export const nl: Strings = {
     claude: "Elk abonnement, ook Free",
     gemini: "Privéaccount, in het Engels",
     grok: "Op het web of in de app",
-    text: "Via iMessage of WhatsApp",
     us: "Alleen in de VS",
     notOnPhone: "Niet beschikbaar op mobiel",
     onComputer: "Op een computer? Open daar *{url}*."
@@ -67,7 +66,9 @@ export const nl: Strings = {
     geminiAdd: "*+ Custom* (op een telefoon: *+*). Plak het adres, dan *Next*.",
     geminiSave: "Vink het vakje aan, *Connect*, *Agree and continue*, en log in. Daarna nog een keer *Connect*.",
     pokeSteps: "Daarna: *Create Integration*, log in en geef toestemming.",
-    pallySay: "Stuur dit naar Pally:",
+    say: "Stuur dit naar {ai}:",
+    museSteps: "Log daarna in en sta het toe.",
+    museMoney: "Betalingen en de wallet blijven op onze website.",
     pallySteps: "Zeg ja op de waarschuwing en tik op de inloglink.",
     terminal: "Plak dit in je terminal. Er opent een browser: log in en geef toestemming.",
     terminalNote: "Geen login-commando? Typ /mcp in Claude Code.",

@@ -671,7 +671,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     return {
       status: 429,
       takenAt,
-      body: { error: `This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was saved. Try again tomorrow, or upload less.${payLifts(caller.origin, caller.chatgpt)}` }
+      body: { error: `This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was saved. Try again tomorrow, or upload less.${payLifts(caller.origin, caller.noMoney)}` }
     };
   }
   if (versions.length && !(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, versions.length, MCP_VERSIONS_PER_DAY))) {

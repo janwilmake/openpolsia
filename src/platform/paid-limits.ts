@@ -20,7 +20,7 @@
 // refunds aren't recorded here, so a plan invoice counts only while its
 // subscription is active. A company is paid when its owner is, or who pays
 // for it now (payer-of.ts). Kept a minute per isolate.
-import { billingUrl } from "../mcp/mcp-chatgpt";
+import { billingUrl, type NoMoneyApp } from "../mcp/mcp-chatgpt";
 import { ARRANGEMENT_SQL } from "../capabilities/payments/payer-of";
 
 /** A lifted limit (an integer D1 binds; never reached) */
@@ -45,10 +45,10 @@ export const paidCeiling = (limit: number, paid: boolean): number => (paid ? lim
 
 /** The one line a free account's refusal ends with (`raises`: a limit
  *  with a paid ceiling, or how many times higher it gets); the billing page's link when the caller's site is
- *  known. None for ChatGPT, which sees no plan, upgrade or pay text
+ *  known. None for ChatGPT and Muse, which see no plan, upgrade or pay text
  *  (mcp-chatgpt.ts). */
-export const payLifts = (origin?: string | null, chatgpt = false, raises: boolean | number = false): string => {
-  if (chatgpt) return "";
+export const payLifts = (origin?: string | null, noMoney: NoMoneyApp | boolean | null = null, raises: boolean | number = false): string => {
+  if (noMoney) return "";
   const does = raises ? `raises this limit ${raises === true ? PAID_CEILING : raises}×` : "lifts this limit";
   return origin ? ` Paying ${does} (a wallet top-up, topUpLink, or the billing page: ${billingUrl(origin)}).` : ` Paying (a wallet top-up or the plan) ${does}.`;
 };

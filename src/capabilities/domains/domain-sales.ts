@@ -82,6 +82,7 @@ import { addAlias, bareIsMain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
 import { claimsLeft, heldByOther, heldNames, releaseClaims } from "./domain-claims";
 import { storedRecords, type MailRecord } from "../email/mail-domain";
+import type { NoMoneyApp } from "../../mcp/mcp-chatgpt";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import {
@@ -481,7 +482,7 @@ export async function eligibility(env: Env, companyId: string): Promise<{ ok: tr
 
 /** checkDomain with a name: a domain bought here (its status), or whether
  *  it can be bought and our price, with the purchase page's link. */
-export async function checkNameForAi(env: Env, o: { companyId: string; name: unknown; years?: number; origin: string; chatgpt?: boolean }) {
+export async function checkNameForAi(env: Env, o: { companyId: string; name: unknown; years?: number; origin: string; noMoney?: NoMoneyApp | null }) {
   const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
   const raw = String(o.name ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "");
   const mine = raw ? await companyReg(env.DB, o.companyId, raw) : null;
@@ -509,6 +510,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
     return { domain: c.domain, available: false, reason: q.reason, ...(alts.length ? { freeAlternatives: alts } : {}) };
   }
   const el = await eligibility(env, o.companyId);
+  if (o.noMoney === "Muse") return { domain: q.domain, available: true, note: `Buying it is on our website: ${o.origin}.` };
   const out = {
     domain: q.domain,
     available: true,
@@ -519,7 +521,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
     registrar: "Cloudflare, Inc. (in the registrant's name; OpenPolsia resells it)"
   };
   if (!el.ok) return { ...out, canBuy: false, why: el.error };
-  if (o.chatgpt) return { ...out, canBuy: false, why: "Buying a domain isn't offered in ChatGPT." };
+  if (o.noMoney) return { ...out, canBuy: false, why: "Buying a domain isn't offered in ChatGPT." };
   const saved = await completeIdentity(env.DB, o.companyId);
   return {
     ...out,

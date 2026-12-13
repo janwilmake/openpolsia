@@ -309,7 +309,7 @@ async function firstCall(x: SaveFileContext, params: Record<string, unknown>, ar
   const perDay = dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(db, x.company.id));
   const today = await db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), `mcp_upload:${x.company.id}`).first<{ n: number }>();
   if ((Number(today?.n) || 0) + plan.bytes > perDay) {
-    return refuse(`This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was sent. Try again tomorrow, or send less.${payLifts(x.origin, x.caller.chatgpt)}`);
+    return refuse(`This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was sent. Try again tomorrow, or send less.${payLifts(x.origin, x.caller.noMoney)}`);
   }
   const paid = await isPaidAccount(db, x.caller.userId);
   const now = Date.now();

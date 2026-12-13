@@ -25,6 +25,8 @@ import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
+import type { NoMoneyApp } from "./mcp-chatgpt";
+import { noMoneyRefusal } from "./mcp-no-money";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -37,9 +39,9 @@ export interface McpCaller {
   inSession?: boolean;
   /** The call named its company (the company argument, mcp.ts) */
   companyArg?: boolean;
-  /** A ChatGPT connection (mcp-chatgpt.ts): plan answers point to the
+  /** A ChatGPT or Muse connection (mcp-no-money.ts): plan answers point to the
    *  pricing page, never to billing */
-  chatgpt?: boolean;
+  noMoney?: NoMoneyApp | null;
   /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
    *  what trial-rules.ts allows, also when mcp.ts already checked */
   trial?: boolean;
@@ -144,7 +146,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       onSecretChange: d.onSecretChange,
       inSession: caller.inSession,
       companyArg: caller.companyArg,
-      chatgpt: caller.chatgpt,
+      noMoney: caller.noMoney,
       trial: caller.trial,
       build: caller.build,
       seen: caller.seen,
@@ -390,6 +392,9 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
   // An agent trial: its rules again here, whatever the worker let through
   const trialProblem = ctx.mcp?.trial ? trialArgsProblem(name, args) : null;
   if (trialProblem) return text({ error: `${trialProblem} is locked in an agent trial until the founder claims the company (claimLink).` }, true);
+  // Muse and ChatGPT: the tools about money, as the worker (mcp.ts) refuses them
+  const noMoney = noMoneyRefusal(ctx.mcp?.noMoney, name, (args ?? {}) as Record<string, unknown>, ctx.mcp?.origin ?? "");
+  if (noMoney) return text(noMoney, true);
   const t = tools[name];
   const schema = asSchema(t.inputSchema);
   // Renamed arguments (mcp.ts does it too, before the role checks)
