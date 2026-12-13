@@ -598,10 +598,9 @@ await test("two changes of the monthly top-up at once with different amounts: on
   db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
   // Two at once with different amounts: one starts, the other is told
   calls.length = 0;
-  let go = () => {};
-  createWaits = new Promise((r) => (go = r));
+  createWaits = new Promise((r) => setTimeout(r, 50));
   const one = start();
-  const other = (await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 5000, o).finally(() => setTimeout(go))) as any;
+  const other = (await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 5000, o)) as any;
   assert.equal(other.ok, false);
   assert.match(other.error, /Another change of the monthly top-up is running\. Nothing was started or charged for this one/);
   assert.equal((await one).ok, true);
