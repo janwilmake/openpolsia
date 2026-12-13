@@ -121,7 +121,7 @@ export const IDEAS_TOOLS: McpToolDef[] = [
         lang: { type: "string", enum: LANG_CODES, description: "The founder's language" },
         skip: { type: "string", description: "Instead of ideas: why no email, in a few words" },
         days: { type: "integer", minimum: 1, maximum: SKIP_MAX, description: "With skip: for how many days, today included" },
-        when: { type: "string", enum: ["now", "tomorrow"], description: "tomorrow: once, for a founder with something live who doesn't have daily ideas yet, so they see what it is like: at the end of a chat, only after they said yes here to one email tomorrow morning" },
+        when: { type: "string", enum: ["now", "tomorrow"], description: "tomorrow: once, for a founder who built something here and doesn't have daily ideas yet, so they see what it is like: at the end of a chat, only after they said yes here to one email tomorrow morning" },
         timeZone: { type: "string", description: "With tomorrow: theirs, such as Europe/Amsterdam, if they gave it" },
         founderAsks: { type: "boolean", description: "true when the founder asked for these ideas in this chat. Never in a scheduled run" },
         learned: { type: "string", maxLength: LEARNED_MAX, description: "For the next run: which ideas work and which don't. About ideas, never about the person" }
@@ -511,7 +511,7 @@ async function sendIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>,
   if (!user?.email) return fail("This account has no email address.");
   if (!user.verified) return fail("The founder's email address isn't confirmed, so nothing is sent to it. They confirm it by signing in with a link to that address.");
   if (a.when === "tomorrow") {
-    if (!(await mayTaste(db, userId, now))) return fail("Tomorrow is only for a founder with something live who never had daily ideas by email. Nothing was planned.");
+    if (!(await mayTaste(db, userId, now))) return fail("Tomorrow is only for a founder who built something here and never had daily ideas by email. Nothing was planned.");
     const sendAt = iso(nextMorning(validTimeZone(a.timeZone), now));
     const email: Draft = { subject, lang, ideas: picked.map(({ company, ...p }) => ({ ...p, company: company!.id })) };
     const planned = await db
@@ -659,7 +659,7 @@ export async function retryIdeas(env: Env, now = Date.now()): Promise<number> {
 }
 
 /** The hourly cron: the emails planned for this morning. Checked again:
- *  something live, no stop, no routine or other email since, a confirmed
+ *  something built, no stop, no routine or other email since, a confirmed
  *  address, still their companies. One that was refused is tried every hour
  *  for half a day, then dropped. */
 export async function sendTastes(env: Env, now = Date.now()): Promise<number> {

@@ -49,7 +49,7 @@ import { withFirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { notEvalUser } from "./evals";
 import { whyOfMember } from "./invite-why";
-import { ideasStatus, somethingLive } from "./ideas/state";
+import { ideasStatus, somethingBuilt } from "./ideas/state";
 import { turnOnUrl } from "./pages/routines-button";
 import { CLIENTS, type ClientGuide } from "./pages/clients";
 import { START_DRAFT, type StartStep, type StartUser } from "./start-hooks";
@@ -413,11 +413,11 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   return page(donePageHTML(view, { guide, name: clientOf(live), grow, message, plan, ideas, draft: draft?.html, company: message ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
 }
 
-/** Connecting an AI with something live already: the daily ideas have
+/** Connecting an AI with something built already: the daily ideas have
  *  something to say, unless they are on or were stopped (ideas/state.ts) */
 async function offerIdeasHere(db: D1Database, userId: string): Promise<boolean> {
   const { state } = await ideasStatus(db, userId);
-  return state === "never" && (await somethingLive(db, userId));
+  return state === "never" && (await somethingBuilt(db, userId));
 }
 
 /** The answer in a form of /start/new or /start/grow (also asked when
