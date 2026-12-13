@@ -31,7 +31,7 @@ import type { Env } from "../platform/types";
 import { type Auth } from "../platform/auth";
 import { recordAudit } from "../platform/audit";
 import { companyBrand, linkSite } from "../platform/brand";
-import { capDay, releaseDailyAmount, reserveDailyAmount, reserveDailyLimit } from "../platform/caps";
+import { capDay, lockFor, releaseDailyAmount, reserveDailyAmount, reserveDailyLimit } from "../platform/caps";
 import { wrapUntrusted } from "../platform/cards";
 import { completeIdentity } from "../platform/company-identity";
 import { CONFIRM_LABEL, CONFIRM_MINUTES, isOn, tellFounder } from "../platform/confirm-switch";
@@ -222,10 +222,16 @@ async function look(x: X, a: Act): Promise<Look | null> {
       };
     }
     case "topup": {
-      const [w, today] = await Promise.all([walletSettings(env.DB, who.id), env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), topUpKey(who.id)).first<{ n: number }>()]);
+      const [w, today, last] = await Promise.all([
+        walletSettings(env.DB, who.id),
+        env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), topUpKey(who.id)).first<{ n: number }>(),
+        env.DB.prepare(`SELECT amount_micros AS micros, created_at AS at FROM wallet_ledger WHERE user_id = ? AND kind = 'topup' AND created_at > ? ORDER BY id DESC LIMIT 1`).bind(who.id, new Date(Date.now() - 3600_000).toISOString()).first<{ micros: number; at: string }>()
+      ]);
       // Above the day's most: only the link
       if (!w.paymentMethod || (today?.n ?? 0) + a.cents > TOP_UP_CENTS_PER_DAY) return null;
-      return { company: null, shown: `Charge ${usdText(a.cents)}${stripeTaxOn(env) ? " plus VAT where due" : ""} to the saved card (${w.card || "card"}) now, as credit in the usage wallet. The payment link stops working then.\n${CREDIT_TERMS(linkSite(who.origin).brand)}` };
+      // One of the last hour is named: paid on another link, maybe, as what they said yes to
+      const another = last ? `This is another one: ${usdText(Math.round(last.micros / 10_000))} was added at ${last.at.slice(11, 16)} UTC.\n` : "";
+      return { company: null, shown: `Charge ${usdText(a.cents)}${stripeTaxOn(env) ? " plus VAT where due" : ""} to the saved card (${w.card || "card"}) now, as credit in the usage wallet. Top-up links of the last hour stop working then.\n${another}${CREDIT_TERMS(linkSite(who.origin).brand)}` };
     }
     case "domain": {
       const [c, id, card, limits] = await Promise.all([ownCompany(x, a.company), completeIdentity(env.DB, a.company), savedCard(env, who.id), spendLimits(env.DB, who.id)]);
@@ -252,6 +258,50 @@ async function look(x: X, a: Act): Promise<Look | null> {
   return null;
 }
 
+/** The founder's other top-up links of the last hour, closed. The cents of
+ *  one that was paid and isn't in the wallet yet, or null: there is none.
+ *  Throws when Stripe can't say it, or one can't be closed (being paid). */
+async function otherTopUp(x: X): Promise<number | null> {
+  const { env, who } = x;
+  for (const s of await walletStripe.recentTopUps(env, await walletStripe.customer(env, who.id, who.email))) {
+    if (s.open) {
+      if (!(await walletStripe.closeSession(env, s.id))) throw new Error("a top-up page stays open");
+    } else if (!s.payment || !(await env.DB.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE user_id = ? AND stripe_id = ?`).bind(who.id, s.payment).first())) return s.cents;
+  }
+  return null;
+}
+
+/** The yes to a top-up: its link and the others closed, then the saved card. */
+async function topUp(x: X, a: Extract<Act, { k: "topup" }>, key: string): Promise<Done> {
+  const { env, who } = x;
+  if (!(await reserveDailyLimit(env.DB, `confirm_topup:${who.id}`, TOP_UPS_PER_DAY))) return { ok: false, text: `Limit: ${TOP_UPS_PER_DAY} top-ups a day in the chat. The link still works.` };
+  const day = capDay();
+  if (!(await reserveDailyAmount(env.DB, topUpKey(who.id), a.cents, TOP_UP_CENTS_PER_DAY, day))) return { ok: false, text: `Limit: ${usdText(TOP_UP_CENTS_PER_DAY)} of top-ups a day in the chat. The link still works.` };
+  const notCharged = () => releaseDailyAmount(env.DB, topUpKey(who.id), a.cents, day);
+  // The link first: closed, it can't be paid too. Not closed: it may be paid
+  if (!(await walletStripe.closeSession(env, a.session).catch(() => false))) {
+    await notCharged();
+    return { ok: false, text: "The payment link was paid already, or it couldn't be closed. The card wasn't charged for this yes. Check with wallet whether the credit is in before you ask the founder again." };
+  }
+  // The other links of the last hour too; one that was paid, its credit
+  // not in yet (the webhook), wasn't named when they said yes
+  const other = await otherTopUp(x).catch(() => "unknown" as const);
+  if (other !== null) {
+    await notCharged();
+    return {
+      ok: false,
+      text: `${other === "unknown" ? "Another top-up link of the last hour couldn't be checked or closed: it may be paid now." : `Another top-up of ${usdText(other)} was just paid on its link; its credit is on its way.`} The card wasn't charged for this yes. Check with wallet first; topUpLink again if the founder still wants one more.`
+    };
+  }
+  const out = await topUpOnCard(env, who.id, a.cents, `topup-${key}`);
+  if (out === "charged") return { ok: true, text: `${usdText(a.cents)} of credit is in the wallet.` };
+  if (out === "pending") return { ok: true, pending: true, text: "Stripe is confirming the payment: wallet shows the credit when it is in. Don't ask for it again now." };
+  await notCharged();
+  if (out === "refused") return { ok: false, text: "Stripe refused the payment. Nothing was charged. topUpLink gives a new link." };
+  const customer = await walletStripe.customer(env, who.id, who.email);
+  return { ok: false, text: "The card needs the founder: they pay on Stripe's page.", url: await walletStripe.topUpSession(env, { customer, cents: a.cents, userId: who.id, saveCard: true, returnUrl: who.origin + "/dashboard", brand: linkSite(who.origin).brand }) };
+}
+
 /** It, once: the code was just used up. seen: what look gave. key: one per yes. */
 async function run(x: X, a: Act, seen: Look, key: string, value: string | null): Promise<Done> {
   const { env, who } = x;
@@ -275,21 +325,17 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
       return out.redirect ? { ok: false, text: "The card needs the founder: they finish it on Stripe's page.", url: out.redirect } : { ok: true, text: out.text, pending: out.pending };
     }
     case "topup": {
-      if (!(await reserveDailyLimit(env.DB, `confirm_topup:${who.id}`, TOP_UPS_PER_DAY))) return { ok: false, text: `Limit: ${TOP_UPS_PER_DAY} top-ups a day in the chat. The link still works.` };
-      const day = capDay();
-      if (!(await reserveDailyAmount(env.DB, topUpKey(who.id), a.cents, TOP_UP_CENTS_PER_DAY, day))) return { ok: false, text: `Limit: ${usdText(TOP_UP_CENTS_PER_DAY)} of top-ups a day in the chat. The link still works.` };
-      const notCharged = () => releaseDailyAmount(env.DB, topUpKey(who.id), a.cents, day);
-      // The link first: closed, it can't be paid too. Not closed: it may be paid
-      if (!(await walletStripe.closeSession(env, a.session).catch(() => false))) {
-        await notCharged();
-        return { ok: false, text: "The payment link was paid already, or it couldn't be closed. The card wasn't charged for this yes. Check with wallet whether the credit is in before you ask the founder again." };
+      // One at a time: two yeses at once would each miss the other's
+      const release = await lockFor(env.DB, `topup:${who.id}`);
+      if (!release) return { ok: false, text: "Another top-up in the chat is running. The card wasn't charged for this yes. Check with wallet in a few minutes." };
+      let out: Done | null = null;
+      try {
+        out = (await look(x, a))?.shown === seen.shown ? await topUp(x, a, key) : { ok: false, text: "Another top-up was just added. The card wasn't charged for this yes. Check with wallet first." };
+        return out;
+      } finally {
+        // (being confirmed: kept till it ends)
+        if (!out?.pending) await release();
       }
-      const out = await topUpOnCard(env, who.id, a.cents, `topup-${key}`);
-      if (out === "charged") return { ok: true, text: `${usdText(a.cents)} of credit is in the wallet.` };
-      if (out === "pending") return { ok: true, pending: true, text: "Stripe is confirming the payment: wallet shows the credit when it is in. Don't ask for it again now." };
-      await notCharged();
-      const customer = await walletStripe.customer(env, who.id, who.email);
-      return { ok: false, text: "The card needs the founder: they pay on Stripe's page.", url: await walletStripe.topUpSession(env, { customer, cents: a.cents, userId: who.id, saveCard: true, returnUrl: who.origin + "/dashboard", brand }) };
     }
     case "domain": {
       const r = await agentBuyDomain(env, { userId: who.id, userEmail: who.email, companyId: a.company, domain: a.domain, years: a.years, origin: who.origin, brand: await companyBrand(env.DB, a.company), price: a.cents, yes: true });
@@ -536,7 +582,8 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
 
 /** Companies handed to this user and teams they are invited to, by their
  *  own verified address: each with its code, or why it can't be accepted
- *  here. Its own tool: confirmAction does things, this only reads. */
+ *  here. Its own tool: confirmAction does things, this accepts nothing (it
+ *  saves the codes it gives, so it isn't marked read-only). */
 export async function runInvitesTool(env: Env, ctx: ExecutionContext, o: { grant: Grant; origin: string; chatgpt?: boolean }): Promise<McpCallAnswer> {
   if (o.chatgpt || !mayConfirm(o.grant)) return fail("Not with this connection: the founder opens the link in their email.");
   try {

@@ -69,10 +69,10 @@ export const CONFIRM_TOOL: McpToolDef = {
   }
 };
 
-/** Apart from confirmAction: it only reads. */
+/** Apart from confirmAction: it accepts nothing. */
 export const INVITES_TOOL: McpToolDef = {
   name: "listInvites",
-  description: `The companies handed over to the founder and the teams they are invited to, that wait for them to accept. Only with their switch "${CONFIRM_LABEL}" on: each comes with what accepting does and a code for confirmAction. Off: they open the link in the email they got. Changes nothing.`,
+  description: `The companies handed over to the founder and the teams they are invited to, that wait for them to accept. Only with their switch "${CONFIRM_LABEL}" on: each comes with what accepting does and a code for confirmAction. Off: they open the link in the email they got. It accepts nothing itself.`,
   inputSchema: { type: "object", properties: {}, additionalProperties: false }
 };
 

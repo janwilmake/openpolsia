@@ -723,7 +723,8 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
   const site = linkSite(url.origin);
   const connect = `In Claude or ChatGPT, connect ${site.host}/mcp, then ask it to switch to ${row.name}.`;
   // In: on to connecting their AI, then the first message (start-flow.ts)
-  const onward = async (userId: string) => new Response(null, { status: 303, headers: { Location: await startForMember(env, request, userId, row.company_id, site.brand), "Cache-Control": "no-store" } });
+  // (the chat only looking, confirm-in-chat.ts: nothing noted)
+  const onward = async (userId: string) => new Response(null, { status: 303, headers: { Location: chat && request.method === "GET" ? "/start/ai" : await startForMember(env, request, userId, row.company_id, site.brand), "Cache-Control": "no-store" } });
   const shut = () =>
     row.accepted_at
       ? pageOf("Link used", "This invite was used already.", 410)

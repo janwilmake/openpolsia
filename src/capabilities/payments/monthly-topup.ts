@@ -31,11 +31,11 @@
 //   back from Stripe, so the webhook endpoint's old API version doesn't
 //   matter.
 import { MONTHLY, pricingV3BillingOn } from "../../platform/pricing";
-import { reserveDailyLimit } from "../../platform/caps";
+import { lockFor, reserveDailyLimit } from "../../platform/caps";
 import { late } from "../../late";
 import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
 import { ensureWalletStatement, money } from "./wallet";
-import { cardUnusable, notifyCompanies } from "./wallet-stripe";
+import { cardUnusable, notifyCompanies, surelyRefused } from "./wallet-stripe";
 import type { Brand } from "../../platform/brand";
 import type { Env } from "../../platform/types";
 
@@ -445,12 +445,33 @@ export type MonthlyOutcome = { ok: true; text: string; redirect?: string; pendin
  * changed (from its next charge) and resumed; else it starts with the
  * first charge now (no trial: they typed the amount there), on the saved
  * card, or on Stripe's Checkout (no card, or the card or VAT needs the
- * founder: only then is it sure that nothing was charged).
+ * founder: then nothing was charged). One at a time per user: two yeses, or
+ * a yes and /billing, with two amounts are two idempotency keys, and one
+ * key for both would still let two start around its minute.
  */
 export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number }): Promise<MonthlyOutcome> {
-  const now = o.now ?? Date.now();
   if (!Number.isInteger(cents) || cents < MONTHLY.min * 100 || cents > MONTHLY.max * 100) return { ok: false, error: `An amount from $${MONTHLY.min} to $${MONTHLY.max} a month.` };
   if (!env.STRIPE_SECRET_KEY) return { ok: false, error: "Payments aren't available right now. Try again later." };
+  let release: (() => Promise<void>) | null;
+  try {
+    release = await lockFor(env.DB, `monthly:${user.id}`);
+  } catch (e) {
+    console.error("monthly top-up: no lock", String((e as Error)?.message || e).slice(0, 160));
+    return { ok: false, error: "Something went wrong on our side. Nothing was started or charged. Try again in a minute." };
+  }
+  if (!release) return { ok: false, error: "Another change of the monthly top-up is running. Nothing was started or charged for this one. See what it is in a few minutes." };
+  let out: MonthlyOutcome | null = null;
+  try {
+    out = await setMonthlyLocked(env, user, cents, o);
+    return out;
+  } finally {
+    // (no clear answer from Stripe: kept till it ends, so none starts beside it)
+    if (!(out?.ok && out.pending)) await release();
+  }
+}
+
+async function setMonthlyLocked(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number }): Promise<MonthlyOutcome> {
+  const now = o.now ?? Date.now();
   const db = env.DB;
   const had = await monthlyOf(db, user.id);
   const product = await monthlyStripe.product(env);
@@ -501,6 +522,7 @@ export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; e
       // address: nothing was charged, so Stripe's page. Anything else (a
       // time-out) may have started it: never a second page to pay on
       if (!cardUnusable(err) && !["customer_tax_location_invalid", "subscription_payment_intent_requires_action"].includes(String(err?.code))) {
+        if (surelyRefused(err)) return { ok: false, error: "Stripe refused it. Nothing was started or charged. Try again later, or write to support." };
         return { ok: true, pending: true, text: `Stripe is confirming the monthly top-up of ${money(cents / 100)}: it shows on the billing page when it has started. Don't start it again now.` };
       }
     }

@@ -22,6 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeStorage } from "./app-fakes";
 import worker from "../src/worker";
 import { CompanyDO } from "../src/platform/company-do";
+import { reached } from "./no-network";
 import { accountStripe, buildExport, deleteAccount } from "../src/platform/account";
 import { deleteCompanyEverything } from "../src/platform/companies";
 import { accountTools } from "../src/mcp/mcp-account";
@@ -113,6 +114,7 @@ globalThis.fetch = (async (input: any, init?: RequestInit) => {
   throw new Error("no network in checks: " + url);
 }) as typeof fetch;
 accountStripe.endPlan = async () => "none";
+accountStripe.invoices = async () => [];
 /** The emails about who pays (not the budget's own: usage, the wallet) */
 const about = () => mails.filter((m) => !/free usage is used up|apps are paused|[Aa]uto-recharge|card was declined|wallet is low/.test(m.subject));
 const topUps: any[] = [];
@@ -1367,6 +1369,8 @@ await test("what stays the owner's, and the recharge that fails for the owner, l
   await w.book("c1");
   near(w.spent("pete"), 2, "Pete's");
 });
+
+await test("nothing unfaked: no request of these checks reached the network (api.stripe.com)", () => assert.deepEqual(reached, []));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

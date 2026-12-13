@@ -134,6 +134,24 @@ export async function reserveDailyLimit(db: D1Database, key: string, limit: numb
   }
 }
 
+/** One at a time for `what` (a charge of one user): its release, or null
+ *  while another one runs. Ends by itself after FOR_MS: a call that died, or
+ *  one that keeps it on purpose. A row of daily_cap: day "lock-<what>" (the
+ *  daily prune never reaches that), n since when (ms). Throws when D1 fails. */
+const FOR_MS = 5 * 60_000;
+export async function lockFor(db: D1Database, what: string): Promise<(() => Promise<void>) | null> {
+  const day = `lock-${what}`;
+  const at = Date.now();
+  const got = await db
+    .prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?1, 'lock', ?2) ON CONFLICT(day, kind) DO UPDATE SET n = ?2 WHERE n < ?3 RETURNING n`)
+    .bind(day, at, at - FOR_MS)
+    .first();
+  if (!got) return null;
+  return async () => {
+    await db.prepare(`DELETE FROM daily_cap WHERE day = ? AND n = ?`).bind(day, at).run().catch((e) => console.error("lock not released", String(e).slice(0, 120)));
+  };
+}
+
 /** Today's UTC day, the day key of daily_cap ("2026-12-06"). */
 export function capDay(now = Date.now()): string {
   return new Date(now).toISOString().slice(0, 10);

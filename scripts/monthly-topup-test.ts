@@ -161,7 +161,9 @@ monthlyStripe.cancel = async (_env, id) => {
 let beforeSays: string | null = null;
 monthlyStripe.before = async (_env, customer) => (calls.push({ op: "before", params: { customer } } as any), beforeSays);
 let createFails: Error | null = null;
+let createWaits: Promise<void> | null = null;
 monthlyStripe.create = async (_env, params, key) => {
+  if (createWaits) await createWaits;
   if (createFails) throw createFails;
   calls.push({ op: "create", params, key });
   const s = sub({ id: `sub_${subs.size + 1}`, userId: params.metadata.user_id, status: params.trial_end ? "trialing" : "active", cents: params.items[0].price_data.unit_amount, card: { id: params.default_payment_method, label: "visa 4242", fingerprint: null } });
@@ -577,11 +579,13 @@ await test("/billing's button: Stripe gives no clear answer on the saved card: b
   const o = { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada" };
   const start = () => setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, o);
   db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
-  for (const e of [{ type: "StripeConnectionError" }, { type: "StripeAPIError", code: undefined }, { type: "StripeIdempotencyError" }, {}]) {
+  for (const e of [{ type: "StripeConnectionError" }, { type: "StripeAPIError", statusCode: 500 }, { type: "StripeAPIError", statusCode: 409 }, { type: "StripeIdempotencyError", statusCode: 400 }, {}]) {
     calls.length = 0;
     createFails = Object.assign(new Error("timeout"), e);
     const out = (await start()) as any;
     assert.ok(out.ok && out.pending && !out.redirect, JSON.stringify(out));
+    assert.match(((await start()) as any).error, /Another change of the monthly top-up is running/, "none beside one that may have started");
+    db.exec("DELETE FROM daily_cap");
     assert.match(out.text, /Stripe is confirming.*Don't start it again now/);
     assert.ok(!calls.some((c) => c.op === "checkout"), JSON.stringify(e));
   }
@@ -589,7 +593,33 @@ await test("/billing's button: Stripe gives no clear answer on the saved card: b
     createFails = Object.assign(new Error("no"), e);
     assert.equal(((await start()) as any).redirect, "https://checkout.stripe.com/c/pay/cs_test_monthly", e.code);
   }
+  // A sure no (4xx): said so, no page
+  for (const e of [{ type: "StripeInvalidRequestError", statusCode: 400 }, { type: "StripeAuthenticationError", statusCode: 401 }]) {
+    calls.length = 0;
+    createFails = Object.assign(new Error("No such product"), e);
+    const no = (await start()) as any;
+    assert.equal(no.ok, false, JSON.stringify(no));
+    assert.match(no.error, /Stripe refused it\. Nothing was started or charged/);
+    assert.ok(!calls.some((c) => c.op === "checkout"));
+  }
   createFails = null;
+  // Two at once with different amounts: one starts, the other is told
+  calls.length = 0;
+  let go = () => {};
+  createWaits = new Promise((r) => (go = r));
+  const one = start();
+  const other = (await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 5000, o).finally(() => setTimeout(go))) as any;
+  assert.equal(other.ok, false);
+  assert.match(other.error, /Another change of the monthly top-up is running\. Nothing was started or charged for this one/);
+  assert.equal((await one).ok, true);
+  createWaits = null;
+  assert.equal(calls.filter((c) => c.op === "create").length, 1);
+  assert.equal(q(db, `SELECT * FROM daily_cap WHERE day LIKE 'lock-%'`).length, 0, "released");
+  // One that died: it ends by itself
+  db.exec("DELETE FROM monthly_topup");
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock-monthly:u1', 'lock', ?)`).run(Date.now() - 5 * 60_000 - 1);
+  assert.equal(((await start()) as any).ok, true);
+  db.exec("DELETE FROM monthly_topup");
   calls.length = 0;
   beforeSays = "sub_paid_on_a_page";
   const two = (await start()) as any;
