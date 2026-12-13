@@ -217,3 +217,27 @@ export async function skillResources(brand: Brand = DEFAULT_BRAND): Promise<Reco
     )
   );
 }
+
+/** What readSkill answers (tools/skill.ts in the company DO; mcp.ts for a
+ *  founder without a company, who needs start-my-business most). */
+export async function skillText(brand: Brand, skill?: string, file?: string): Promise<Record<string, unknown>> {
+  const skills = await servedSkills(brand);
+  if (!skill) {
+    return {
+      skills: skills.map((s) => ({ skill: s.name, for: s.frontmatter.description })),
+      next: "Call readSkill with the one that fits (whoami's nextSkill), then follow it."
+    };
+  }
+  const s = skills.find((x) => x.name === skill);
+  if (!s) return { error: `No skill ${skill}.` };
+  const path = String(file || "SKILL.md").replace(/^\.?\/+/, "").replace(new RegExp(`^${s.name}/`), "");
+  const f = s.files.find((x) => x.path === path);
+  const others = s.files.filter((x) => x.path !== "SKILL.md").map((x) => x.path);
+  if (!f) return { error: `${skill} has no file ${path}. Its files: SKILL.md${others.length ? ", " + others.join(", ") : ""}.` };
+  return {
+    skill,
+    file: f.path,
+    text: f.text,
+    ...(f.path === "SKILL.md" && others.length ? { files: others, filesNote: "When the instructions name one of these, read it with readSkill {skill, file}." } : {})
+  };
+}
