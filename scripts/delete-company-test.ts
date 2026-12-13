@@ -29,7 +29,9 @@ import * as phone from "../src/capabilities/phone/phone";
 import { loadPhoneKey } from "../src/capabilities/phone/phone-keys";
 import { twilioSignature } from "../src/capabilities/phone/twilio";
 import { switchPhone } from "../src/capabilities/phone/phone-move";
-import { deleteLock } from "../src/platform/delete-lock";
+import { lockCompany, type CompanyLock } from "../src/platform/company-lock";
+import { applyDomainMove, planDomainMove } from "../src/capabilities/domains/domain-manage";
+import { CompanyTrash } from "../src/platform/trash";
 import { completeTransfer } from "../src/platform/members";
 import { saveSecret, seal } from "../src/platform/secrets";
 import { domainSalesTick, runDomainRenewals } from "../src/capabilities/domains/domain-sales";
@@ -192,6 +194,7 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
       }
     })
   };
+  for (const c of Object.values(cos)) c.workerEnv.COMPANY_DO = COMPANY_DO as any;
   const env = {
     DB, FILES: r2, COMPANY_DO, BETTER_AUTH_SECRET: SECRET, BETTER_AUTH_URL: ORIGIN, RESEND_API_KEY: "re_test", ADMIN_EMAILS: "ops@example.com",
     TWILIO_ACCOUNT_SID: MAIN, TWILIO_API_KEY_SID: "SK" + "1".repeat(32), TWILIO_API_KEY_SECRET: "s", TWILIO_AUTH_TOKEN: "t", CF_REGISTRAR_TOKEN: "cf", CF_REGISTRAR_ACCOUNT_ID: "acc"
@@ -221,14 +224,21 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
       );
   };
   /** The app that answers, live, with one call in its log */
-  const phoneApp = async (co = "c1") => {
+  const phoneApp = async (cron = false, co = "c1") => {
     const c = cos[co];
     assert.ok(!("error" in (await saveSecret(c.sql, SECRET, co, { name: "API_KEY", value: "s3cret-value-0123456789" }))));
-    c.write("apps/phone/openpolsia.json", JSON.stringify({ phone: true, secrets: ["API_KEY"] }));
-    c.write("apps/phone/index.js", PHONE_APP);
+    c.write("apps/phone/openpolsia.json", JSON.stringify({ phone: true, secrets: ["API_KEY"], ...(cron ? { crons: [{ name: "tick", schedule: "* * * * *" }] } : {}) }));
+    c.write("apps/phone/index.js", cron ? PHONE_APP.replace("  async fetch(", "  async scheduled(event) {}\n  async fetch(") : PHONE_APP);
     const v = await c.apps.deploy({ name: "phone", goLive: true }, slug(co));
     assert.equal(v.error, undefined, String(v.error));
     assert.match(await (await call(`/api/phone/${co}/phone/live/phone/done`)).text(), / 1</);
+  };
+  /** The company's alarm: how many runs of the cron come of it */
+  const ticks = async (co: string) => {
+    const n = () => Number(([...cos[co].sql.exec("SELECT COUNT(*) AS n FROM app_cron_run WHERE app = 'phone'")][0] as any).n);
+    const had = n();
+    for (let i = 0; i < 2; i++) await cos[co].apps.runDueCrons(async () => true, Math.max(Date.now(), cos[co].apps.nextCronAt() ?? 0));
+    return Math.min(1, n() - had);
   };
   /** Twilio asks for a call */
   const call = async (path: string, sid = sidOf("a")) => {
@@ -268,7 +278,7 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
     return { error: !!r.isError, body: JSON.parse(r.content[0].text) };
   };
   const spent = () => q(`SELECT company_id, ref, amount_micros FROM wallet_ledger WHERE kind = 'phone' ORDER BY id`);
-  return { db, env, q, run, cos, destroyed, steps, failing, before, domain, account, phoneApp, call, makeLink, open, click, seenOf, there, tool, spent, waits, done: () => Object.values(cos).forEach((c) => c.cleanup()) };
+  return { db, env, q, run, cos, destroyed, steps, failing, before, domain, account, phoneApp, ticks, call, makeLink, open, click, seenOf, there, tool, spent, waits, done: () => Object.values(cos).forEach((c) => c.cleanup()) };
 }
 type World = ReturnType<typeof world>;
 const using = (names: Record<string, string> | undefined, fn: (w: World) => Promise<void>) => async () => {
@@ -505,7 +515,8 @@ await test("a domain or a number bought while the page was open stops the delete
   const real = w.env.DB.batch;
   w.env.DB.batch = async (l: any[]) => {
     const out = await real(l);
-    if (!w.q(`SELECT 1 FROM domain_registration WHERE domain = 'late.example.com'`).length) w.domain("late.example.com");
+    const moved = w.q(`SELECT 1 FROM domain_registration WHERE domain = 'new.example.com' AND company_id = 'c2'`).length;
+    if (moved && !w.q(`SELECT 1 FROM domain_registration WHERE domain = 'late.example.com'`).length) w.domain("late.example.com");
     return out;
   };
   const r3 = await w.click({ with: "move", to: "c2" });
@@ -720,6 +731,14 @@ const hooked = async <T>(fn: (req: Request, url: URL) => Promise<Response | null
     globalThis.fetch = real;
   }
 };
+const held = async (w: World, co: string, what: "delete" | "move" = "delete") => {
+  const l = await lockCompany(w.env.DB, co, what);
+  assert.ok(!("busy" in l), JSON.stringify(l));
+  return l as CompanyLock;
+};
+/** The locks fall silent */
+const age = (w: World) => w.run(`UPDATE daily_cap SET n = n - 660000 WHERE day LIKE 'lock:%'`);
+const locks = (w: World) => w.q(`SELECT day FROM daily_cap WHERE day LIKE 'lock%'`);
 const A = { id: "c1" };
 const B = { id: "c2" };
 
@@ -781,29 +800,96 @@ await test("the target handed over meanwhile: the number and the domain stay, an
   assert.deepEqual(w.q(`SELECT company_id FROM domain_registration`), [{ company_id: "c1" }]);
 }));
 
-await test("the target deleted meanwhile, or being deleted: nothing moves into it, the number isn't released", using(undefined, async (w) => {
+await test("the target can't be deleted while something moves into it; nothing moves into one that is being deleted, also when its lock was lost", using(undefined, async (w) => {
   await w.account("c1", { app: "phone" });
   w.domain("acme.example.com");
   await w.phoneApp();
-  let other: { status: number } | null = null;
+  const before = () => assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM phone_number UNION ALL SELECT company_id FROM domain_registration`), Array(3).fill({ company_id: "c1" }));
+  // Its delete runs: refused before anything is copied, for the agent too
+  const lock = await held(w, "c2");
+  assert.match(textOf((await w.click({ with: "move", to: "c2" })).html), /didn't move: Beta is being deleted: nothing moved\. Nothing was deleted\./);
+  for (const a of [{ kind: "phone", name: NUMBER }, { kind: "domain", name: "acme.example.com" }]) assert.match((await w.tool(a)).body.error, /Beta is being deleted/);
+  await lock.release();
+  before();
+  // It starts once the copy runs (the move's lock ran out): the switch itself refuses
+  w.before.set("outFreeze", () => {
+    w.before.clear();
+    age(w);
+    w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c2', 'delete other', ?)`, Date.now());
+  });
+  assert.match((await w.tool({ kind: "phone", name: NUMBER })).body.error, /changed meanwhile/);
+  before();
+  assert.match(await (await w.call("/api/phone/c1/phone/live/phone/voice")).text(), /c1\/phone\/live 1</);
+  w.run(`DELETE FROM daily_cap WHERE day LIKE 'lock:%'`);
+  // The other way round; one left behind long ago doesn't hold
+  w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c2', 'delete old', ?)`, Date.now() - 11 * 60_000);
+  let other: { status: number; html: string } | null = null;
   w.before.set("outFreeze", async () => {
     w.before.clear();
     other = await w.click({}, "/dashboard/c2/delete", "Beta");
   });
-  const r = await w.click({ with: "move", to: "c2" });
-  assert.deepEqual([other!.status, r.status, w.destroyed], [303, 409, ["c2"]]);
+  assert.equal((await w.click({ with: "move", to: "c2" })).status, 303);
+  assert.equal(other!.status, 409);
+  assert.match(textOf(other!.html), /Something is moving in or out of Beta\. Nothing was deleted\. Try again in a minute\./);
+  assert.deepEqual(w.q(`SELECT company_id, released_at FROM phone_number`), [{ company_id: "c2", released_at: null }]);
+  assert.deepEqual([w.destroyed, locks(w)], [["c1"], []]);
+}));
+
+await test("the agent moves the phone and the founder deletes the old company before the end: refused until it is over; a move out of one being deleted is too", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp();
+  let click: { status: number; html: string } | null = null;
+  // The number is in the new company already: the page lists nothing
+  w.before.set("outFinish", async () => {
+    w.before.clear();
+    assert.deepEqual(w.q(`SELECT company_id FROM phone_number`), [{ company_id: "c2" }]);
+    click = await w.click();
+    w.failing.set("outFinish", 1);
+  });
+  assert.equal((await w.tool({ kind: "phone", name: "phone" })).error, true);
+  assert.equal(click!.status, 409);
+  assert.match(textOf(click!.html), /Something is moving in or out of Acme\./);
   await phone.phoneTick(w.env);
-  assert.deepEqual(w.q(`SELECT company_id, released_at FROM phone_number`), [{ company_id: "c1", released_at: null }]);
-  assert.deepEqual(w.q(`SELECT company_id FROM domain_registration`), [{ company_id: "c1" }]);
-  assert.match(await (await w.call("/api/phone/c1/phone/live/phone/voice")).text(), /c1\/phone\/live 1</);
-  // Its delete runs right now (the agent's move tool too); a lock left behind long ago doesn't hold
-  const lock = (await deleteLock(w.env.DB, "c3"))!;
-  assert.match((await w.tool({ kind: "phone", name: NUMBER, to: "c3" })).body.error, /changed meanwhile/);
-  assert.match((await w.tool({ kind: "domain", name: "acme.example.com", to: "c3" })).body.error, /nothing moved/);
+  assert.deepEqual(w.q(`SELECT company_id, released_at FROM phone_number`), [{ company_id: "c1", released_at: null }], "back, and the company is there");
+  assert.deepEqual([w.there(), w.destroyed, locks(w)], [true, [], []]);
+  const lock = await held(w, "c1");
+  assert.match((await w.tool({ kind: "phone", name: "phone" })).body.error, /Acme is being deleted/);
   await lock.release();
-  w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock', 'company_delete:c3', ?)`, Date.now() - 11 * 60_000);
-  assert.equal((await w.click({ with: "move", to: "c3" })).status, 303);
-  assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM domain_registration`), [{ company_id: "c3" }, { company_id: "c3" }]);
+  // Two things at once may move out of one company
+  const one = await held(w, "c1", "move");
+  assert.equal((await w.tool({ kind: "phone", name: "phone" })).error, false);
+  await one.release();
+}));
+
+await test("nothing is put back into a company that someone else is deleting: the number stays where it went, and its app runs there", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp(true);
+  w.before.set("outFinish", () => {
+    w.before.clear();
+    age(w);
+    w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c1', 'delete other', ?)`, Date.now());
+    w.failing.set("outFinish", 1);
+  });
+  assert.match((await w.tool({ kind: "phone", name: "phone" })).body.error, /^Half moved: phone runs in beta/);
+  w.run(`DELETE FROM "company" WHERE id = 'c1'`);
+  await phone.phoneTick(w.env);
+  assert.deepEqual(w.q(`SELECT company_id, released_at FROM phone_number`), [{ company_id: "c2", released_at: null }]);
+  assert.match(await (await w.call("/api/phone/c2/phone/live/phone/voice")).text(), /c2\/phone\/live 1</);
+  assert.equal(await w.ticks("c2"), 1);
+}));
+
+await test("a domain's move that finds one address moved already puts back only its own", using(undefined, async (w) => {
+  const now = new Date().toISOString();
+  for (const h of ["a", "b"]) w.run(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES (?, 'c1', 'shop', 'production', 'active', 't', ?, ?, ?)`, h + ".example.com", "cf" + h, now, now);
+  const [from, to] = [{ id: "c1", slug: "acme" }, { id: "c2", slug: "beta" }] as any[];
+  w.domain("example.com");
+  const plan = await planDomainMove(w.env.DB, { userId: "u1", from, to, name: "example.com", app: null, targetApps: async () => ({ shop: { preview: true, production: true, off: false } }) } as any);
+  assert.ok(!("error" in plan) && plan.hostnames.length === 2, JSON.stringify(plan));
+  w.run(`UPDATE custom_domain SET company_id = 'c2' WHERE hostname = 'a.example.com'`);
+  const out = await applyDomainMove(w.env, plan as any, from, to);
+  assert.match((out as { error: string }).error, /nothing moved/);
+  assert.deepEqual(w.q(`SELECT hostname, company_id FROM custom_domain ORDER BY hostname`), [{ hostname: "a.example.com", company_id: "c2" }, { hostname: "b.example.com", company_id: "c1" }]);
+  assert.deepEqual(w.q(`SELECT company_id FROM domain_registration`), [{ company_id: "c1" }]);
 }));
 
 /** Twilio sells a number; meanwhile runs during its answer */
@@ -887,17 +973,31 @@ await test("the apps' key replaced while the phone moves: the new one opens in t
 }));
 
 await test("a lock taken over: the first run lets go of nothing but its own, stops, and deletes nothing", using(undefined, async (w) => {
-  const age = () => w.run(`UPDATE daily_cap SET n = n - 660000 WHERE day = 'lock'`);
-  const a = (await deleteLock(w.env.DB, "c3"))!;
-  assert.equal(await a.renew(), true);
-  age();
-  const b = (await deleteLock(w.env.DB, "c3"))!;
-  assert.equal(await a.renew(), false);
-  await a.release();
-  assert.equal(await deleteLock(w.env.DB, "c3"), null, "a third, while the second holds it");
-  assert.equal(await b.renew(), true);
-  await b.release();
-  assert.equal(w.q(`SELECT 1 FROM daily_cap WHERE day = 'lock'`).length, 0);
+  // Two in the same millisecond are two
+  const real = Date.now;
+  const t = real();
+  Date.now = () => t;
+  try {
+    const a = await held(w, "c3");
+    w.run(`DELETE FROM daily_cap WHERE day = 'lock:c3'`);
+    const b = await held(w, "c3");
+    assert.equal(await a.renew(), false);
+    await a.release();
+    assert.deepEqual(await lockCompany(w.env.DB, "c3", "delete"), { busy: "delete" }, "a third, while the second holds it");
+    assert.deepEqual(await lockCompany(w.env.DB, "c3", "move"), { busy: "delete" });
+    assert.equal(await b.renew(), true);
+    assert.equal(await b.renew(), true);
+    await b.release();
+  } finally {
+    Date.now = real;
+  }
+  const moving = await held(w, "c3", "move");
+  assert.deepEqual(await lockCompany(w.env.DB, "c3", "delete"), { busy: "move" });
+  age(w);
+  await (await held(w, "c3")).release();
+  assert.equal(await moving.renew(), false);
+  await moving.release();
+  assert.deepEqual(locks(w), []);
   // In the page: the second click, to another company, while the first still copies
   await w.account("c1", { app: "phone" });
   w.domain("acme.example.com");
@@ -905,7 +1005,7 @@ await test("a lock taken over: the first run lets go of nothing but its own, sto
   let second: { status: number; html: string } | null = null;
   w.before.set("outFreeze", async () => {
     w.before.clear();
-    age();
+    age(w);
     second = await w.click({ with: "move", to: "c3" });
   });
   const first = await w.click({ with: "move", to: "c2" });
@@ -927,7 +1027,7 @@ await test("a copy cut off (the browser closed): the company stays, calls go on,
   });
   w.before.clear();
   assert.equal((await w.click({ with: "move", to: "c2" })).status, 409);
-  w.run(`UPDATE daily_cap SET n = n - 360000 WHERE day = 'lock'`);
+  age(w);
   const soon = await w.click({ with: "move", to: "c2" });
   assert.match(textOf(soon.html), /"phone" is being moved into Beta already\. If that stopped half-way, try again after \d\d:\d\d UTC\. Nothing was deleted\./);
   assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM domain_registration`), [{ company_id: "c1" }, { company_id: "c1" }]);
@@ -941,6 +1041,94 @@ await test("a copy cut off (the browser closed): the company stays, calls go on,
     Date.now = real;
   }
   assert.deepEqual(w.q(`SELECT company_id FROM phone_account UNION ALL SELECT company_id FROM domain_registration`), [{ company_id: "c2" }, { company_id: "c2" }]);
+}));
+
+/** The move stops for good at fn's moment */
+const cutOff = async (w: World, at: "before the switch" | "outFinish") => {
+  const real = w.env.DB.batch;
+  await new Promise<void>((stopped) => {
+    const stop = () => (stopped(), new Promise<any>(() => {}));
+    if (at === "outFinish") w.before.set(at, stop);
+    else w.env.DB.batch = async (l: any[]) => (w.steps.includes("c2:inEnable") ? stop() : real(l));
+    void w.tool({ kind: "phone", name: "phone" });
+  });
+  w.env.DB.batch = real;
+  w.before.clear();
+};
+const later = async (minutes: number, fn: () => Promise<void>) => {
+  const real = Date.now;
+  Date.now = () => real() + minutes * 60_000;
+  try {
+    await fn();
+  } finally {
+    Date.now = real;
+  }
+};
+const specOf = (w: World, co: string) => {
+  const [a] = [...w.cos[co].sql.exec("SELECT created_at FROM app WHERE name = 'phone'")] as any[];
+  return w.cos[co].apps.hostSpec("phone", "production", "App", "main", a.created_at) as Promise<any>;
+};
+
+await test("cut off with the copy on, before the phone switched: its crons and alarms wait; the next click to the same company replaces it", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp(true);
+  await cutOff(w, "before the switch");
+  assert.deepEqual(w.q(`SELECT company_id FROM phone_number`), [{ company_id: "c1" }]);
+  assert.equal(w.cos.c2.apps.list("beta").some((a: any) => a.name === "phone"), true);
+  assert.match((await specOf(w, "c2")).wait, /still moving here/);
+  assert.equal((await specOf(w, "c2")).ms, 60_000);
+  assert.equal(await w.ticks("c2"), 0);
+  // Also much later: the old one is still the one in use
+  await later(61, async () => {
+    assert.equal(await w.ticks("c2"), 0);
+    assert.match((await specOf(w, "c2")).wait, /still moving here/);
+    assert.equal(await w.ticks("c1"), 1, "the old one's run");
+  });
+  await later(11, async () => {
+    // One call more in the old one's log
+    assert.match(await (await w.call("/api/phone/c1/phone/live/phone/done")).text(), /c1\/phone\/live 2</);
+    const r = await w.click({ with: "move", to: "c2" });
+    assert.equal(r.status, 303, textOf(r.html));
+    assert.match(await (await w.call("/api/phone/c2/phone/live/phone/voice")).text(), /c2\/phone\/live 2</, "the old one's data, not the cut copy's");
+    assert.ok((await specOf(w, "c2")).spec);
+    assert.equal(await w.ticks("c2"), 1);
+  });
+}));
+
+await test("a copy that was changed there since isn't replaced", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp();
+  await cutOff(w, "before the switch");
+  w.cos.c2.write("apps/phone/index.js", PHONE_APP + "// mine");
+  assert.equal((await w.cos.c2.apps.deploy({ name: "phone" }, "beta")).error, undefined);
+  await later(11, async () => assert.match(textOf((await w.click({ with: "move", to: "c2" })).html), /Beta already has an app named "phone"/));
+  assert.deepEqual([w.there(), w.q(`SELECT company_id FROM phone_number`)], [true, [{ company_id: "c1" }]]);
+}));
+
+await test("cut off after the phone switched: the app there is the one in use, never replaced, and its crons start within the hour", using(undefined, async (w) => {
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp(true);
+  await cutOff(w, "outFinish");
+  assert.equal(await w.ticks("c2"), 0);
+  await later(11, async () => assert.match((await w.tool({ kind: "app", name: "phone" })).body.error, /already has an app named "phone"/));
+  await later(61, async () => {
+    assert.ok((await specOf(w, "c2")).spec);
+    assert.equal(await w.ticks("c2"), 1);
+  });
+}));
+
+await test("the last word lost after the old app was put away: that one restored later never replaces the app that runs", using(undefined, async (w) => {
+  // An app that nothing points at
+  await w.account("c1", { app: "phone" });
+  await w.phoneApp(true);
+  w.run(`DELETE FROM phone_number`);
+  w.run(`DELETE FROM phone_account`);
+  w.failing.set("inDone", 1);
+  assert.equal((await w.tool({ kind: "app", name: "phone" })).error, false);
+  const trash = new CompanyTrash(w.cos.c1.sql, { app: w.cos.c1.apps.trashHandler(() => "acme") });
+  const id = (trash.list() as any[]).find((t) => t.kind === "app").id;
+  assert.equal((await trash.restore(id) as any).error, undefined);
+  assert.match((await w.tool({ kind: "app", name: "phone" })).body.error, /already has an app named "phone"/);
 }));
 
 await test("cut off right after the phone switched: the page lists only the rest, and the next click finishes", using(undefined, async (w) => {
@@ -1011,12 +1199,12 @@ await test("two clicks at once: one delete, the other is told; a delete that sto
   assert.match(textOf((a.status === 409 ? a : b).html), /Acme is being deleted already\./);
   assert.deepEqual(w.destroyed, ["c1"]);
   assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'move'`)[0].n, 1, "one move");
-  assert.equal(w.q(`SELECT 1 FROM daily_cap WHERE day = 'lock'`).length, 0, "let go");
+  assert.deepEqual(locks(w), [], "let go");
   // A row left by one that died: the daily prune leaves it, 5 minutes free it
-  w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock', 'company_delete:c3', ?)`, Date.now() - 60_000);
+  w.run(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c3', 'delete x', ?)`, Date.now() - 60_000);
   await pruneDailyCaps(w.env.DB);
   assert.equal((await w.click({}, "/dashboard/c3/delete", "Gamma")).status, 409);
-  w.run(`UPDATE daily_cap SET n = ? WHERE day = 'lock'`, Date.now() - 11 * 60_000);
+  age(w);
   assert.equal((await w.click({}, "/dashboard/c3/delete", "Gamma")).status, 303);
 }));
 

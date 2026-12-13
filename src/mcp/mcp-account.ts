@@ -87,7 +87,7 @@ import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMember
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { choiceProblem, choiceView, doChoice, keepsOf, leftOver, readKeeps } from "./delete-keeps";
-import { deleteLock } from "../platform/delete-lock";
+import { lockCompany, type LockFor } from "../platform/company-lock";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
 import { planState } from "../platform/paywall";
@@ -787,8 +787,9 @@ const sameName = (typed: string, name: string) => typed.trim().toLowerCase() ===
  *  fails there stops the delete). Whose company it is, and what it has, is
  *  read after the body arrived, so a handover or a purchase meanwhile
  *  counts; the owner once more right before the delete (a move can take
- *  minutes). One click at a time (delete-lock.ts). claim: the link's one
- *  use, taken last; a Response refuses. */
+ *  minutes). One click at a time, and never while something moves in or out
+ *  of the company (company-lock.ts). claim: the link's one use, taken last;
+ *  a Response refuses. */
 async function confirmDelete(
   request: Request,
   env: Env,
@@ -809,9 +810,10 @@ async function confirmDelete(
     );
   if (!post) return form();
   if (!sameName(f.get("confirm") ?? "", company.name)) return form(400, { wrongName: true });
-  const lock = await deleteLock(env.DB, company.id);
-  const busy = () => pageOf("Deleting", `${company.name} is being deleted already.`, 409);
-  if (!lock) return busy();
+  const busy = (by: LockFor) =>
+    by === "delete" ? pageOf("Deleting", `${company.name} is being deleted already.`, 409) : pageOf("Not now", `Something is moving in or out of ${company.name}. Nothing was deleted. Try again in a minute.`, 409);
+  const lock = await lockCompany(env.DB, company.id, "delete");
+  if ("busy" in lock) return busy(lock.busy);
   const work = async () => {
     try {
       // (the click before this one may have finished it)
@@ -819,19 +821,19 @@ async function confirmDelete(
       const keeps = await readKeeps(env, company.id, o.userId);
       const error = choiceProblem(keeps, f);
       if (error) return await form(409, { error });
-      const out = await doChoice(env, { companyId: company.id, userId: o.userId, origin: url.origin, keeps, f, between: lock.renew });
+      const out = await doChoice(env, { companyId: company.id, userId: o.userId, origin: url.origin, keeps, f, lock });
       // Handed over meanwhile: the new owner's, whatever else happened
       if (!(await owned())) return o.gone();
       if ("error" in out) return await form(409, out);
       if (await leftOver(env, company.id, f)) return await form(409, { error: "This changed while the page was open.", did: out.did });
-      if (!(await lock.renew())) return busy();
+      if (!(await lock.renew())) return busy("delete");
       const refused = await o.claim?.();
       if (refused) return refused;
       if (!(await owned())) return o.gone();
       await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, o.userId);
       return o.done(company.name);
     } finally {
-      await lock.release().catch((e) => console.log("delete lock not released", String(e).slice(0, 120)));
+      await lock.release();
     }
   };
   // A browser that goes away leaves it about 30 seconds more: enough for a

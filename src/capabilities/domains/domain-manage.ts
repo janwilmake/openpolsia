@@ -17,7 +17,7 @@
 // Owner only: the caller must own the company the domain is in (and the
 // target company).
 import type { Env } from "../../platform/types";
-import { mayMoveSql } from "../../platform/delete-lock";
+import { mayMoveSql } from "../../platform/company-lock";
 import { pricingV3BillingOn } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, connectBought, getReg, nextRenewalPriceCents, regView, type DnsRow, type RegRow } from "./domain-sales";
@@ -200,8 +200,9 @@ export interface DomainMovePlan {
   registration: RegRow | null;
   /** What stays in the old company, said to the founder */
   stays: string[];
-  /** A move that can't finish, undone (reverseDomainMove) */
-  back?: boolean;
+  /** A move that can't finish, undone (reverseDomainMove); holder: the
+   *  delete it ran for (company-lock.ts) */
+  back?: { holder?: string };
 }
 
 /** A host name as typed: lower case, no scheme, path or final dot (www
@@ -366,15 +367,15 @@ export async function planDomainMove(
 }
 
 /** The same addresses back where they were (a move that couldn't finish). */
-export function reverseDomainMove(plan: DomainMovePlan): DomainMovePlan {
-  return { ...plan, hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })), registration: null, back: true };
+export function reverseDomainMove(plan: DomainMovePlan, holder?: string): DomainMovePlan {
+  return { ...plan, hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })), registration: null, back: { holder } };
 }
 
 /** The plan carried out: every routing row (address, bare-domain
  *  redirect, history, registration) points at the new company in one D1
  *  batch, checked; put back when one of them changed meanwhile. Each only
  *  while one person owns both companies and the new one isn't being
- *  deleted (delete-lock.ts). With
+ *  deleted (company-lock.ts). With
  *  connectApp and nothing on the domain: put on that app there, as after a
  *  purchase. */
 export async function applyDomainMove(
@@ -424,7 +425,9 @@ export async function applyDomainMove(
   if (!forward.length) return { ok: false, error: "Nothing to move." };
   const results = await db.batch(forward);
   if (results.some((r) => (r.meta?.changes ?? 1) !== 1)) {
-    await db.batch(back).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
+    // Only what this run moved: a row another run moved there stays there
+    const mine = back.filter((_, i) => (results[i].meta?.changes ?? 0) === 1);
+    if (mine.length) await db.batch(mine).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
     return { ok: false, error: "It changed meanwhile (an address, or one of the companies): nothing moved. Try again." };
   }
   // The app environments they left: the oldest address left is main there

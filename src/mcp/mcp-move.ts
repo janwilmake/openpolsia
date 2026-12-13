@@ -11,15 +11,17 @@
 // the target, checked there, only then taken out of the source (into its
 // trash for 7 days, so restoreFromTrash there undoes the source side); a
 // failure before the switch deletes the target's copy again and leaves the
-// source as it was. dryRun says what would move and what would stay. Each
-// move is recorded in both companies' activity (members activity) and
-// noted in their chats. Secret values never leave the company DOs (the
+// source as it was. Neither company can be deleted meanwhile, and nothing
+// moves in or out of one that is being deleted (company-lock.ts). dryRun
+// says what would move and what would stay. Each move is recorded in both
+// companies' activity (members activity) and noted in their chats. Secret values never leave the company DOs (the
 // source seals them for the target).
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
 import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
 import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
+import { lockCompany, type CompanyLock } from "../platform/company-lock";
 import { recordAudit, emailOf } from "../platform/audit";
 import { repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
@@ -76,6 +78,8 @@ interface Ctx {
   to: McpCompany;
   name: string;
   dryRun: boolean;
+  /** The delete it runs for (company-lock.ts) */
+  holder?: string;
 }
 
 /** Recorded in both companies' activity and chats (not for a dry run). */
@@ -98,8 +102,9 @@ async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
 export type Mover = Pick<McpState, "origin"> & { grant: Pick<McpState["grant"], "user_id" | "client_name"> };
 
 /** onlyRegistration (the delete page, never the tool): a bought domain
- *  without its addresses, email and "*" (domain-manage.ts planDomainMove). */
-export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>, o: { onlyRegistration?: boolean } = {}): Promise<McpCallAnswer> {
+ *  without its addresses, email and "*" (domain-manage.ts planDomainMove).
+ *  lock: the source's, held by the delete it runs for. */
+export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>, o: { onlyRegistration?: boolean; lock?: CompanyLock } = {}): Promise<McpCallAnswer> {
   const userId = state.grant.user_id;
   if (!KINDS.includes(a.kind)) return fail(`kind: ${KINDS.map((k) => `"${k}"`).join(", ")}`);
   const kind = a.kind as Kind;
@@ -113,13 +118,21 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   for (const c of [from, to]) if (c.role !== "owner") return fail(`Only between companies the founder owns: they are ${c.role === "admin" ? "an admin" : "a member"} of ${c.name}.`);
   // Within one company: only an address to another app
   if (from.id === to.id && !(kind === "domain" && typeof a.app === "string" && a.app)) return fail(kind === "domain" ? "from and to are the same company: give app (the app of the company the address should serve) to move it there." : "from and to are the same company.");
-  const c: Ctx = { env, state, from, to, name: a.name.trim(), dryRun: a.dryRun === true };
+  const c: Ctx = { env, state, from, to, name: a.name.trim(), dryRun: a.dryRun === true, holder: o.lock?.holder };
+  const locks: CompanyLock[] = [];
   let out: { ok: boolean; answer: McpCallAnswer; what: string };
   try {
+    for (const co of c.dryRun ? [] : new Set([...(o.lock ? [] : [from.id]), to.id])) {
+      const l = await lockCompany(env.DB, co, "move");
+      if ("busy" in l) return fail(`${(co === to.id ? to : from).name} is being deleted: nothing moved.`);
+      locks.push(l);
+    }
     out = kind === "domain" ? await moveDomainKind(c, a.app, o.onlyRegistration) : kind === "repo" ? await moveRepoKind(c) : kind === "phone" ? await movePhoneKind(c) : await moveAppKind(c, a.withDomains === true);
   } catch (e) {
     console.error("move failed", kind, String((e as Error)?.stack || e).slice(0, 500));
     out = { ok: false, answer: fail(`The move stopped on an unexpected error: ${String((e as Error)?.message || e).slice(0, 200)}. Check both companies (listApps, listRepos, domains list) before trying again.`), what: `${kind} ${c.name}` };
+  } finally {
+    for (const l of locks) await l.release();
   }
   await record(c, kind, out.ok, out.what);
   return out.answer;
@@ -265,7 +278,7 @@ async function movePhoneKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnsw
   if (c.dryRun) return { ok: true, what, answer: answer({ dryRun: true, ...body, moves, next: "Call again without dryRun to move it." }) };
   if (!plan.done) {
     await chargeBeforeMove(c.env, c.from.id);
-    const phone = { go: () => switchPhone(c.env, plan.accountSid, c.from, c.to), back: () => switchPhone(c.env, plan.accountSid, c.to, c.from, Date.now(), true) };
+    const phone = { go: () => switchPhone(c.env, plan.accountSid, c.from, c.to), back: () => switchPhone(c.env, plan.accountSid, c.to, c.from, Date.now(), { holder: c.holder }) };
     if (app) {
       const moved = await moveAppKind({ ...c, name: app }, true, phone);
       if (!moved.ok) return { ...moved, what };
@@ -338,7 +351,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   }
   const sec = await src("outSecrets", { names: plan.secrets, to: c.to.id, name });
   if (isErr(sec)) return { ok: false, answer: fail(sec.error), what };
-  const check = await dst("inCheck", { plan, sealed: sec.sealed });
+  const check = await dst("inCheck", { plan, sealed: sec.sealed, from: c.from.id });
   if (isErr(check)) return { ok: false, answer: fail(check.error), what };
 
   // What moves and what stays, in words
@@ -419,7 +432,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       for (const g of page.rows) if (g.table === "static_signup") for (const r of g.rows) signupsAfter = Math.max(signupsAfter, Number(r.id) || 0);
       if (page.app) {
         began = true;
-        const b = await dst("inBegin", { app: page.app, incarnation });
+        const b = await dst("inBegin", { app: page.app, incarnation, from: c.from.id });
         if (isErr(b)) return abort(b.error);
       }
       const r = await dst("inRows", { name, text });
@@ -472,7 +485,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     await copyFiles(true);
     const [have, want] = await Promise.all([dst("filesSize", { name }), src("filesSize", { name })]);
     if (!isErr(have) && !isErr(want) && have.files < want.files) return abort(`its files didn't all copy (${have.files} of ${want.files}).`);
-    const en = await dst("inEnable", { name, off: plan.off, alarms });
+    const en = await dst("inEnable", { name, off: plan.off, alarms, from: c.from.id, source: plan.incarnation });
     if (isErr(en)) return abort(en.error);
   } catch (e) {
     return abort(String((e as Error)?.message || e).slice(0, 300));
@@ -502,7 +515,9 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       const wait = MOVE_SWITCH.waitMs ?? EDGE_LIMITS.hostMs + EDGE_LIMITS.freshMs + 1_000;
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     }
-    fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter, fingerprint: plan.fingerprint });
+    // From here on the next move never replaces this copy (MoveIn.keep)
+    fin = await dst("inKeep", { name });
+    if (!isErr(fin)) fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter, fingerprint: plan.fingerprint });
   } catch (e) {
     fin = { error: String((e as Error)?.message || e).slice(0, 200) };
   }
@@ -511,9 +526,10 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     const lost = (e: unknown) => ({ ok: false as const, error: String(e) });
     if (switched || alsoSwitched) {
       let back: { ok: boolean; error?: string } = alsoSwitched ? await also!.back().catch(lost) : { ok: true };
-      if (back.ok && switched) back = await applyDomainMove(c.env, reverseDomainMove(domains!), c.to, c.from).catch(lost);
+      if (back.ok && switched) back = await applyDomainMove(c.env, reverseDomainMove(domains!, c.holder), c.to, c.from).catch(lost);
       if (!back.ok) {
         console.error("move: not switched back", back.error);
+        await dst("inDone", { name }).catch(() => {});
         return {
           ok: false,
           what,
@@ -525,6 +541,9 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     }
     return abort(`${why} (${fin.error}).`);
   }
+  // The old copy is away: this one's crons and alarms run from here on (it
+  // asks the old company itself when this doesn't arrive: MoveIn.waits)
+  await dst("inDone", { name }).catch((e: unknown) => console.error("move: crons not started yet", String(e).slice(0, 200)));
   const freezeSeconds = frozenAt ? Math.round((Date.now() - frozenAt) / 100) / 10 : 0;
   // Sign-ups saved in the old company during the copy
   if (fin.lateRows) {

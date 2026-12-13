@@ -18,7 +18,7 @@
 //   charged from the new company, by the same day rows (chargeDay), and a
 //   number's month is charged by its own date (renewNumber): nothing twice,
 //   nothing lost.
-import { mayMoveSql } from "../../platform/delete-lock";
+import { mayMoveSql } from "../../platform/company-lock";
 import { open, seal } from "../../platform/secrets";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "./phone-keys";
 import { DAY_MS, PHONE, chargeDay, liveNumbers, nameSubaccount, notifyPhoneChanged, phoneAccount, pointAtCompany, subCreds, type PhoneEnv } from "./phone";
@@ -101,8 +101,9 @@ export async function chargeBeforeMove(env: PhoneEnv, companyId: string, now = D
 }
 
 /** The switch: every row of the account to the other company, in one
- *  batch. All of it or nothing. back: a move that can't finish, undone. */
-export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id: string }, to: { id: string }, now = Date.now(), back = false): Promise<{ ok: true } | { ok: false; error: string }> {
+ *  batch. All of it or nothing. back: a move that can't finish, undone
+ *  (holder: the delete it ran for, company-lock.ts). */
+export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id: string }, to: { id: string }, now = Date.now(), back?: { holder?: string }): Promise<{ ok: true } | { ok: false; error: string }> {
   const db = env.DB;
   const row = await phoneAccount(db, from.id);
   if (!row || row.account_sid !== accountSid || row.status !== "active") return { ok: false, error: "The phone changed meanwhile: try again." };

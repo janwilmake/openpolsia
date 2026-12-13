@@ -17,6 +17,7 @@ import { PHONE_TAKEN_SQL, phoneStuck } from "../capabilities/phone/phone-move";
 import { setDomainAutoRenew } from "../capabilities/domains/domain-manage";
 import { DOMAIN_SALES, connectRuns, type RegRow } from "../capabilities/domains/domain-sales";
 import { getAccount } from "../capabilities/payments/stripe-connect";
+import type { CompanyLock } from "../platform/company-lock";
 import { effectiveParents, placementRows } from "../platform/company-tree";
 import { answered, runMoveTool, type Mover } from "./mcp-move";
 import type { DeleteChoiceView } from "./pages/mcp-consent";
@@ -140,9 +141,9 @@ interface Stopped {
 }
 
 /** The founder's choice, done before anything of the company is deleted.
- *  Stopped: what didn't go and why. between: called between the steps;
- *  false: another click took over. */
-export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; keeps: Keeps; f: URLSearchParams; between: () => Promise<boolean> }): Promise<Stopped | { did?: string }> {
+ *  Stopped: what didn't go and why. lock: the delete's own, renewed between
+ *  the steps; gone: another click took over. */
+export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; keeps: Keeps; f: URLSearchParams; lock: CompanyLock }): Promise<Stopped | { did?: string }> {
   const { keeps: k } = o;
   if (!keysOf(k).length) return {};
   if (o.f.get("with") === "move") {
@@ -150,7 +151,7 @@ export async function doChoice(env: Env, o: { companyId: string; userId: string;
     const mover: Mover = { grant: { user_id: o.userId, client_name: "the delete page" }, origin: o.origin };
     const toName = k.targets.find((t) => t.id === to)?.name ?? "";
     const move = async (a: { kind: string; name: string }, dryRun: boolean) => {
-      const r = await runMoveTool(env, mover, { ...a, from: o.companyId, to, dryRun }, { onlyRegistration: true });
+      const r = await runMoveTool(env, mover, { ...a, from: o.companyId, to, dryRun }, { onlyRegistration: true, lock: o.lock });
       return "isError" in r && r.isError ? String(answered(r).error).replace(/\bthe target company\b/gi, () => toName) : null;
     };
     const all = [
@@ -160,7 +161,7 @@ export async function doChoice(env: Env, o: { companyId: string; userId: string;
     ];
     for (const dryRun of [true, false]) {
       for (const { what, ...a } of all) {
-        if (!(await o.between())) return { error: BUSY };
+        if (!(await o.lock.renew())) return { error: BUSY };
         const why = await move(a, dryRun);
         if (why) return { error: `${what} didn't move: ${why}` };
       }
@@ -178,7 +179,7 @@ export async function doChoice(env: Env, o: { companyId: string; userId: string;
     // This year's renewal paid already: Cloudflare carries it out, and the
     // next one finds no company (domain-sales.ts runDomainRenewals)
     if (renewalPaid(d)) continue;
-    if (!(await o.between())) return { error: BUSY, did };
+    if (!(await o.lock.renew())) return { error: BUSY, did };
     const r = await setDomainAutoRenew(env, d, false, o.origin);
     if (!r.ok) return { error: `${d.domain}: ${r.error}`, did };
   }

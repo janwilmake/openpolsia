@@ -23,7 +23,8 @@
 // read, writes fail, alarms and crons wait); each object copied page by
 // page and its counts checked (rows and bytes per table, keys); the files
 // again (what changed meanwhile); the new app turned on, its addresses
-// moved (withDomains), the old app to the trash. Any failure before the
+// moved (withDomains), the old app to the trash, the new one's crons and
+// alarms let go. Any failure before the
 // switch: the new company's copy is deleted again (abort) and the old app
 // unfrozen: as before.
 import { MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode, type Tier } from "./app-serve";
@@ -170,6 +171,21 @@ export interface MoveOutPlan {
   fingerprint: string;
 }
 
+/** An app that came in and is on, while its old copy isn't put away yet:
+ *  where that is, and what this one was then (a copy changed since is never
+ *  replaced; '': never, MoveIn.keep). Its crons and alarms wait (MoveIn.waits). Only for the app
+ *  with this incarnation. */
+export const APP_MOVE_IN_SQL = `CREATE TABLE IF NOT EXISTS app_move_in (
+  app TEXT PRIMARY KEY,
+  incarnation TEXT NOT NULL,
+  from_company TEXT NOT NULL,
+  from_incarnation TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  at INTEGER NOT NULL
+)`;
+/** SQL: from when the crons of app `a` may run (0: any time) */
+export const MOVE_IN_WAITS_SQL = `COALESCE((SELECT m.at + ${MOVE_LIMITS.staleMs} FROM app_move_in m WHERE m.app = a.name AND m.incarnation = a.created_at), 0)`;
+
 type Err = { error: string };
 const err = (error: string): Err => ({ error });
 
@@ -186,6 +202,10 @@ export class MoveOut {
     if (until > Date.now()) return true;
     this.moving.delete(name);
     return false;
+  }
+
+  has(name: string, incarnation: string): boolean {
+    return this.p.app(name)?.created_at === incarnation;
   }
 
   private objectsOf(a: MoveAppRow): { objects: MoveObject[]; orphans: MoveObject[] } {
@@ -295,7 +315,7 @@ export class MoveOut {
   hold(name: string, incarnation: string, fingerprint: string): { ok: true } | Err {
     const a = this.p.app(name);
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
-    if (this.isMoving(name)) return err(`${name} is being moved already.`);
+    if (this.isMoving(name)) return err(`${name} is being moved already. If that stopped half-way, try again after ${new Date(this.moving.get(name)!).toISOString().slice(11, 16)} UTC.`);
     if (this.fingerprint(a) !== fingerprint) return err(`${name} changed since the plan (a deploy, a document or a new object): try again.`);
     if (this.p.scriptBusy(name)) return err(`A script runs on ${name} right now: move it after the script is done.`);
     this.moving.set(name, Date.now() + MOVE_LIMITS.holdMs);
@@ -501,15 +521,88 @@ async function objectRequest(p: MovePort, a: MoveAppRow, v: MoveVersionRow, o: {
 
 /** The target company's half. */
 export class MoveIn {
-  constructor(private p: MovePort) {}
+  constructor(
+    private p: MovePort,
+    private out: MoveOut
+  ) {}
+
+  private cameIn(a: MoveAppRow): { from_company: string; from_incarnation: string; fingerprint: string; at: number } | undefined {
+    return [...this.p.sql.exec("SELECT * FROM app_move_in WHERE app = ? AND incarnation = ?", a.name, a.created_at)][0] as any;
+  }
+
+  /** The numbers or an own domain go to the app here: it is the one in use */
+  private async inUse(name: string): Promise<boolean> {
+    return !!(await this.p.env.DB.prepare(
+      `SELECT 1 AS x FROM phone_number WHERE company_id = ?1 AND app = ?2 AND released_at IS NULL UNION ALL SELECT 1 FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 LIMIT 1`
+    )
+      .bind(await this.p.companyId(), name)
+      .first());
+  }
+
+  /** The copy of a move that was cut off before its switch, with the same
+   *  app still in the old company: the next move may replace it. Not when
+   *  anything here changed since, or goes to it. */
+  private async unfinished(a: MoveAppRow, from: string, source: string): Promise<boolean> {
+    const m = this.cameIn(a);
+    return !!m && m.from_company === from && m.from_incarnation === source && m.fingerprint === this.out.fingerprint(a) && !(await this.inUse(a.name));
+  }
+
+  /** Whether the app's crons and alarms wait: it came in, and the old copy
+   *  isn't put away as far as we know. After staleMs the old company is
+   *  asked (a move that was cut off): gone there, or in use here, it is
+   *  done; else asked again after that long. How long until it is worth
+   *  another look (ms), 0: they run. */
+  async waits(name: string): Promise<number> {
+    const a = this.p.app(name);
+    const m = a && this.cameIn(a);
+    if (!m) return 0;
+    const age = Date.now() - Number(m.at);
+    if (age < MOVE_LIMITS.staleMs) return age < 5 * 60_000 ? 60_000 : MOVE_LIMITS.staleMs;
+    try {
+      const { COMPANY_DO, DB } = this.p.env;
+      const there = async () => {
+        if (!(await DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(m.from_company).first())) return false;
+        const r = await COMPANY_DO.get(COMPANY_DO.idFromName(m.from_company)).moveStep(m.from_company, "outHas", { name, incarnation: m.from_incarnation });
+        if (typeof r?.here !== "boolean") throw new Error(String(r?.error || "no answer"));
+        return r.here as boolean;
+      };
+      if ((await this.inUse(name)) || !(await there())) {
+        this.done(name);
+        return 0;
+      }
+    } catch (e) {
+      console.error("move: the old company not asked", String(e).slice(0, 200));
+    }
+    this.p.sql.exec("UPDATE app_move_in SET at = ? WHERE app = ? AND incarnation = ?", Date.now(), name, a.created_at);
+    return MOVE_LIMITS.staleMs;
+  }
+
+  came(name: string): boolean {
+    const a = this.p.app(name);
+    return !!a && !!this.cameIn(a);
+  }
+
+  /** The old copy is about to be put away: whatever comes back there later
+   *  (a restore from the trash), this one is the founder's, never replaced. */
+  keep(name: string): { ok: true } {
+    this.p.sql.exec("UPDATE app_move_in SET fingerprint = '' WHERE app = ?", name);
+    return { ok: true };
+  }
+
+  /** The old copy is put away: the crons start at their next time. */
+  done(name: string): { ok: true } {
+    if ([...this.p.sql.exec("DELETE FROM app_move_in WHERE app = ? RETURNING app", name)].length && this.p.app(name)) this.p.afterEnable(name);
+    return { ok: true };
+  }
 
   /** Whether the app can come here: a free name (no app, nothing in the
    *  trash under it, no documents in its folder), the plan and the limits,
-   *  and no secret of the same name with another value. */
-  async check(plan: MoveOutPlan, sealed: MoveSecret[]): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | Err> {
+   *  and no secret of the same name with another value. An unfinished copy
+   *  of the same app doesn't count: begin clears it. */
+  async check(plan: MoveOutPlan, sealed: MoveSecret[], from: string): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | Err> {
     const name = plan.name;
     const there = this.p.app(name);
-    if (there && !this.stale(there)) {
+    if (there && !this.stale(there) && !(await this.unfinished(there, from, plan.incarnation))) {
       if (there.disabled_by === "move") {
         // Or a move that was cut off: cleared by the next one, from then on (stale)
         const until = new Date(Date.parse(there.created_at) + MOVE_LIMITS.staleMs).toISOString().slice(11, 16);
@@ -568,9 +661,9 @@ export class MoveIn {
     return a.disabled_by === "move" && Date.parse(a.created_at) < Date.now() - MOVE_LIMITS.staleMs;
   }
 
-  async begin(app: MoveAppRow, incarnation: string): Promise<{ ok: true } | Err> {
+  async begin(app: MoveAppRow, incarnation: string, from: string): Promise<{ ok: true } | Err> {
     const left = this.p.app(app.name);
-    if (left && this.stale(left)) {
+    if (left && (this.stale(left) || (await this.unfinished(left, from, app.created_at)))) {
       this.p.removeAppData(left);
       const prefix = left.folder + "/";
       this.p.sql.exec("DELETE FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix);
@@ -677,8 +770,9 @@ export class MoveIn {
 
   /** The copy is in: the objects start again from their data (their
    *  constructors run again), the app turns on (unless it came turned off:
-   *  then it stays off, the founder's), its crons are scheduled. */
-  async enable(name: string, off: boolean, alarms: { env: AppEnv; cls: string; name: string; at: number }[] = []): Promise<{ ok: true } | Err> {
+   *  then it stays off, the founder's). Its crons and alarms are set, but
+   *  wait until the old copy is put away (done, waits). */
+  async enable(name: string, off: boolean, alarms: { env: AppEnv; cls: string; name: string; at: number }[], source: { company: string; incarnation: string }): Promise<{ ok: true } | Err> {
     const a = this.p.app(name);
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const companyId = await this.p.companyId();
@@ -696,6 +790,15 @@ export class MoveIn {
     }
     if (off) this.p.sql.exec("UPDATE app SET disabled_reason = NULL, disabled_by = 'founder' WHERE name = ?", name);
     else this.p.sql.exec("UPDATE app SET disabled_at = NULL, disabled_reason = NULL, disabled_by = NULL WHERE name = ?", name);
+    this.p.sql.exec(
+      "INSERT OR REPLACE INTO app_move_in (app, incarnation, from_company, from_incarnation, fingerprint, at) VALUES (?, ?, ?, ?, ?, ?)",
+      name,
+      a.created_at,
+      source.company,
+      source.incarnation,
+      this.out.fingerprint(this.p.app(name)!),
+      Date.now()
+    );
     this.p.afterEnable(name);
     return { ok: true };
   }
@@ -708,6 +811,7 @@ export class MoveIn {
     // Marked as moving, or this move's own copy (turned on already)
     if (a && (a.disabled_by === "move" || (!!o.incarnation && a.created_at === o.incarnation))) {
       this.p.removeAppData(a);
+      this.p.sql.exec("DELETE FROM app_move_in WHERE app = ?", name);
       try {
         this.p.sql.exec("DELETE FROM an_day WHERE app = ?", name);
         this.p.sql.exec("DELETE FROM an_dim WHERE app = ?", name);
