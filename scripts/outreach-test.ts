@@ -514,6 +514,19 @@ await test("contacted elsewhere, the limits: 5 a day per company, 10 per founder
   assert.deepEqual([kindPlaces(d, "elsewhere"), kindPlaces(d, "to:v@x.example"), founderVia(d)], [0, 0, 0]);
 });
 
+await test("a later no or stop renews a block and keeps its reason: the click on the opt-out link and a complaint hold app email for longer than a no", async () => {
+  const t = setup();
+  const why = (a: string) => [...t.c.sql.exec("SELECT reason FROM outreach_suppression WHERE address = ?", a)].map((x: any) => x.reason)[0];
+  for (const first of ["optout", "complained", "bounced", "no"] as const) {
+    for (const reason of [first, "no", "stop"] as const) outreachSuppress(t.c.sql, `${first}@x.example`, reason);
+    assert.equal(why(`${first}@x.example`), first);
+  }
+  for (const reason of ["stop", "no", "optout"] as const) {
+    outreachSuppress(t.c.sql, "up@x.example", reason);
+    assert.equal(why("up@x.example"), reason, "the one that holds more wins");
+  }
+});
+
 await test("contacted elsewhere changes nothing for who said no, opted out, bounced, complained or unsubscribed, the platform's list, the company's pause or the breaker", async () => {
   const t = setup();
   for (const reason of ["no", "optout", "bounced", "complained"] as const) {

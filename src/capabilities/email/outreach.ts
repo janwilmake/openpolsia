@@ -426,8 +426,10 @@ export async function pruneOutreach(db: D1Database): Promise<void> {
 
 // ---------- Blocks (said no, bounced, complained) ----------
 
-/** An automatic stop renews the block that is there and keeps its reason. */
-const BLOCK_AGAIN = (table: string) => `reason = CASE WHEN excluded.reason = 'stop' THEN ${table}.reason ELSE excluded.reason END, at = excluded.at`;
+/** An automatic stop renews the block that is there and keeps its reason; so
+ *  does a no, except over a stop (the others hold app email for longer). */
+const BLOCK_AGAIN = (table: string) =>
+  `reason = CASE WHEN excluded.reason = 'stop' OR (excluded.reason = 'no' AND ${table}.reason != 'stop') THEN ${table}.reason ELSE excluded.reason END, at = excluded.at`;
 
 /** Put an address on the company's outreach suppression list (its SQLite). */
 export function outreachSuppress(sql: any, address: string, reason: OutreachSuppressReason): { ok: true } {
