@@ -884,8 +884,8 @@ await test("a domain bought here by another company: email on it only with proof
   reset();
   const db = setupDb();
   db.exec(`CREATE TABLE IF NOT EXISTS domain_history (hostname TEXT PRIMARY KEY, last_company_id TEXT);
-    CREATE TABLE domain_registration (domain TEXT, company_id TEXT, state TEXT, sandbox INTEGER, imported_at TEXT);
-    INSERT INTO domain_registration VALUES ('acme.com', 'c2', 'registered', 0, NULL)`);
+    CREATE TABLE domain_registration (domain TEXT, company_id TEXT, state TEXT, sandbox INTEGER, imported_at TEXT, user_id TEXT, registrant_email TEXT);
+    INSERT INTO domain_registration VALUES ('acme.com', 'c2', 'registered', 0, NULL, 'u2', NULL)`);
   const { env } = envFor(db);
   let r: any = await createMailDomain(env, "c1", { domain: "acme.com" });
   assert.deepEqual([r.ok, r.status, r.takeover], [false, 409, true]);
@@ -894,6 +894,14 @@ await test("a domain bought here by another company: email on it only with proof
   assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok, "its website runs on it");
   db.exec(`DELETE FROM mail_domain; DELETE FROM custom_domain`);
   assert.ok((await createMailDomain(env, "c2", { domain: "acme.com" })).ok, "the buyer");
+  // The same account owns both companies: no proof, unless a client is the registrant
+  const owner = db.prepare(`SELECT user_id FROM company WHERE id = 'c2'`).get() as { user_id: string };
+  db.exec(`DELETE FROM mail_domain; UPDATE domain_registration SET user_id = 'u1'; UPDATE company SET user_id = 'u1' WHERE id = 'c2'`);
+  assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok, "the same owner");
+  db.exec(`DELETE FROM mail_domain; UPDATE domain_registration SET registrant_email = 'client@shop.example'`);
+  assert.equal(((await createMailDomain(env, "c1", { domain: "acme.com" })) as any).status, 409, "a client's");
+  db.prepare(`UPDATE company SET user_id = ? WHERE id = 'c2'`).run(owner.user_id);
+  db.prepare(`UPDATE domain_registration SET user_id = ?, registrant_email = NULL`).run(owner.user_id);
   // Registered right when the row is made: no row, nothing at Resend
   db.exec(`DELETE FROM mail_domain; UPDATE domain_registration SET state = 'registering'`);
   calls = [];

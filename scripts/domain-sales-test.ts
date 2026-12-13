@@ -56,7 +56,7 @@ import { walletRenewal,
 } from "../src/capabilities/domains/domain-sales";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
 import { boughtHere, checkDomainForAi, maybeEmailLive, setupDomain } from "../src/capabilities/domains/domain-setup";
-import { connectDomain } from "../src/capabilities/domains/domains";
+import { connectDomain, releaseDomain, type CustomDomainRow } from "../src/capabilities/domains/domains";
 import { addWildcard } from "../src/capabilities/domains/domain-wildcard";
 import { resolveCompanyHost } from "../src/capabilities/hosting/company-host";
 import { domainRenewalFee, eppPhone, errorText } from "../src/capabilities/domains/registrar";
@@ -3449,8 +3449,8 @@ await test("a release that fails halfway: no records, the founder and the owner 
   assert.deepEqual(cnames(), []);
   assert.equal(alerts().length, 1);
   cf.releaseFails = false;
-  // The buyer's own, moved to another company of theirs since: stays
-  db.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, zone, created_at, updated_at, verified_at) SELECT 'blog.mybakery.com', 'c3', 'site', 'production', 't', 'mybakery.com', t, t, t FROM (SELECT '${new Date(Date.now() + 2 * 3600_000).toISOString()}' AS t)`);
+  // Set up since the registration in another company of the same owner: stays
+  db.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, zone, created_at, updated_at, verified_at) SELECT 'blog.mybakery.com', 'c3', 'site', 'production', 't', 'mybakery.com', t, t, t FROM (SELECT '${new Date(Date.now() + 1000).toISOString()}' AS t)`);
   await domainSalesTick(env, Date.now() + 30 * 60_000);
   assert.deepEqual(held(db).filter((h) => h.startsWith("c3")), ["c3 blog.mybakery.com"]);
   db.exec(`DELETE FROM custom_domain WHERE company_id = 'c3'`);
@@ -3538,35 +3538,118 @@ await test("not a new registration, or connected again later: what another compa
   same("connected again");
 });
 
-await test("once bought here, another company's claim on any name under it needs a proof; the buyer's own needs none, also where the name was used before", async () => {
-  const { db, env } = withOthers();
-  const now = new Date().toISOString();
-  await connectDomain(env, "c2", "shop.mybakery.com", { app: "site", env: "production" });
-  await registered(db, env, "mybakery.com", 300);
-  const proven = (host: string) => q(db, `SELECT verified_at FROM custom_domain WHERE hostname = ?`, host)[0]?.verified_at ?? null;
-  for (const c of ["c2", "c3"]) {
-    for (const host of ["shop.mybakery.com", "a.b.mybakery.com"]) {
-      const r: any = await connectDomain(env, c, host, { app: "site", env: "production" });
-      assert.equal(r.ok, true);
-      assert.deepEqual([proven(host), r.row.cf_id], [null, null], `${host} ${c}`);
-      db.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).run(host);
-    }
-    assert.equal(((await addWildcard(env, c, "mybakery.com")) as any).status, 409, "the buyer's addresses are on it");
-    db.exec(`CREATE TEMP TABLE kept AS SELECT * FROM custom_domain; DELETE FROM custom_domain`);
-    db.exec(`CREATE TEMP TABLE kept_alias AS SELECT * FROM domain_alias; DELETE FROM domain_alias`);
-    await addWildcard(env, c, "mybakery.com");
-    db.exec(`INSERT INTO custom_domain SELECT * FROM kept; INSERT INTO domain_alias SELECT * FROM kept_alias; DROP TABLE kept; DROP TABLE kept_alias`);
-    assert.deepEqual(q(db, `SELECT verified_at, proof FROM domain_wildcard WHERE company_id = ?`, c), [{ verified_at: null, proof: null }]);
+const d1Row = (env: any, host: string): Promise<CustomDomainRow | null> => env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(host).first();
+const provenAt = (db: DatabaseSync, host: string) => (q(db, `SELECT verified_at FROM custom_domain WHERE hostname = ?`, host)[0]?.verified_at as string | null) ?? null;
+const add = (env: any, c: string, host: string): Promise<any> => connectDomain(env, c, host, { app: "site", env: "production" });
+/** A claim by company c on shop. and a.b. of the domain, and on "*" while the buyer has no addresses on it. */
+async function claims(env: any, db: DatabaseSync, c: string) {
+  const out: Record<string, boolean> = {};
+  db.exec(`CREATE TEMP TABLE kept AS SELECT * FROM custom_domain; CREATE TEMP TABLE kept_alias AS SELECT * FROM domain_alias; DELETE FROM custom_domain; DELETE FROM domain_alias`);
+  for (const host of ["shop.mybakery.com", "a.b.mybakery.com"]) {
+    const r = await add(env, c, host);
+    assert.equal(r.ok, true);
+    out[host] = !!provenAt(db, host);
+    assert.equal(!!r.row.cf_id, out[host], "only a proven one is made at Cloudflare");
+    db.prepare(`DELETE FROM custom_domain`).run();
   }
-  db.exec(`DELETE FROM domain_wildcard`);
-  await connectDomain(env, "c1", "shop.mybakery.com", { app: "site", env: "production" });
-  assert.ok(proven("shop.mybakery.com") >= now, "the buyer's");
+  await addWildcard(env, c, "mybakery.com");
+  out["*"] = !!q(db, `SELECT verified_at FROM domain_wildcard WHERE company_id = ?`, c)[0].verified_at;
+  db.exec(`DELETE FROM domain_wildcard; INSERT INTO custom_domain SELECT * FROM kept; INSERT INTO domain_alias SELECT * FROM kept_alias; DROP TABLE kept; DROP TABLE kept_alias`);
+  return out;
+}
+const PROVEN = { "shop.mybakery.com": true, "a.b.mybakery.com": true, "*": true };
+const PROOF_NEEDED = { "shop.mybakery.com": false, "a.b.mybakery.com": false, "*": false };
+
+await test("once bought here, another founder's claim on any name under it needs a proof; the buyer's own needs none, also where the name was used before", async () => {
+  const { db, env } = withOthers();
+  await add(env, "c2", "shop.mybakery.com");
+  await registered(db, env, "mybakery.com", 300);
+  assert.deepEqual(await claims(env, db, "c2"), PROOF_NEEDED);
+  assert.deepEqual(await claims(env, db, "c1"), PROVEN, "the buyer's");
   // Other names, and a domain moved in, are as before
-  await connectDomain(env, "c2", "shop.notmybakery.com", { app: "site", env: "production" });
-  assert.ok(proven("shop.notmybakery.com"));
-  db.exec(`DELETE FROM custom_domain WHERE hostname = 'shop.mybakery.com'; DELETE FROM domain_history; UPDATE domain_registration SET imported_at = '2026-01-01'`);
-  await connectDomain(env, "c2", "shop.mybakery.com", { app: "site", env: "production" });
-  assert.ok(proven("shop.mybakery.com"));
+  await add(env, "c2", "shop.notmybakery.com");
+  assert.ok(provenAt(db, "shop.notmybakery.com"));
+  db.exec(`DELETE FROM domain_history; UPDATE domain_registration SET imported_at = '2026-01-01'`);
+  await add(env, "c2", "shop.mybakery.com");
+  assert.ok(provenAt(db, "shop.mybakery.com"));
+});
+
+await test("bought in one company: another company of the same owner needs no proof, also where the name was used before; what the buyer uses stays the buyer's", async () => {
+  const { db, env } = withOthers();
+  await add(env, "c3", "shop.mybakery.com");
+  await registered(db, env, "mybakery.com", 300);
+  assert.deepEqual(await claims(env, db, "c3"), PROVEN);
+  assert.equal((await add(env, "c1", "shop.mybakery.com")).ok, true);
+  for (const host of ["mybakery.com", "www.mybakery.com", "shop.mybakery.com"]) {
+    const r = await add(env, "c3", host);
+    assert.deepEqual([r.ok, r.status], [false, 409], host);
+  }
+  assert.equal(((await addWildcard(env, "c3", "mybakery.com")) as any).status, 409, "\"*\" next to the buyer's addresses: as before");
+  // The buyer's own "*" claim: the second one doesn't take it
+  db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias`);
+  await addWildcard(env, "c1", "mybakery.com");
+  db.exec(`UPDATE domain_wildcard SET seen_at = created_at, dns_ok_at = created_at`);
+  await addWildcard(env, "c3", "mybakery.com");
+  assert.deepEqual(q(db, `SELECT company_id AS c, proof FROM domain_wildcard ORDER BY c`), [{ c: "c1", proof: "new" }, { c: "c3", proof: null }]);
+  assert.equal((await add(env, "c3", "new.mybakery.com")).status, 409);
+});
+
+await test("a member or admin of the buying company needs a proof for a company of their own; so does the owner where a client is the registrant", async () => {
+  const { db, env } = withOthers();
+  await registered(db, env, "mybakery.com", 300);
+  for (const role of ["member", "admin"]) {
+    db.exec(`DELETE FROM company_member; INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', '${role}', '2026-01-01')`);
+    assert.deepEqual(await claims(env, db, "c2"), PROOF_NEEDED, role);
+  }
+  // The buyer's owner as an admin of the other company: that one isn't theirs either
+  db.exec(`DELETE FROM company_member; INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c2', 'u1', 'admin', '2026-01-01')`);
+  assert.deepEqual(await claims(env, db, "c2"), PROOF_NEEDED);
+  db.exec(`UPDATE domain_registration SET registrant_email = 'client@shop.example'`);
+  assert.deepEqual(await claims(env, db, "c3"), PROOF_NEEDED, "the client's domain");
+  assert.deepEqual(await claims(env, db, "c1"), PROVEN, "in the company it was bought for");
+  // Their own address as the registrant (the client, once they own it)
+  db.exec(`UPDATE domain_registration SET registrant_email = 'Ada@acme.example'`);
+  assert.deepEqual(await claims(env, db, "c3"), PROVEN);
+});
+
+await test("the buying company handed over: a new claim by the old owner's other company needs a proof, also on a name it stopped using; existing ones stay", async () => {
+  const { db, env } = withOthers();
+  await registered(db, env, "mybakery.com", 300);
+  for (const host of ["shop.mybakery.com", "old.mybakery.com"]) assert.equal((await add(env, "c3", host)).ok, true);
+  const before = provenAt(db, "shop.mybakery.com");
+  assert.ok(before);
+  // What a handover does (members.ts completeTransfer)
+  db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'; UPDATE domain_registration SET handed_over_from = user_id, user_id = 'u2'; INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u1', 'admin', '2026-01-01')`);
+  assert.deepEqual(await claims(env, db, "c3"), PROOF_NEEDED);
+  // Set up again, as it is
+  assert.equal((await add(env, "c3", "shop.mybakery.com")).ok, true);
+  assert.equal(provenAt(db, "shop.mybakery.com"), before);
+  assert.equal(await servedBy(env, "shop.mybakery.com"), "c3");
+  assert.equal((await add(env, "c1", "shop.mybakery.com")).status, 409);
+  await releaseDomain(env, (await d1Row(env, "old.mybakery.com"))!, false);
+  assert.equal((await add(env, "c3", "old.mybakery.com")).ok, true);
+  assert.equal(provenAt(db, "old.mybakery.com"), null);
+  // The new owner's companies: no proof, except where the old owner's was last
+  assert.deepEqual([(await add(env, "c2", "fresh.mybakery.com")).ok, !!provenAt(db, "fresh.mybakery.com")], [true, true]);
+  assert.equal((await claims(env, db, "c2"))["shop.mybakery.com"], false);
+  // Handed over between the check for a proof and the row: the row needs it
+  db.exec(`DELETE FROM custom_domain WHERE company_id = 'c3'; UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'; UPDATE domain_registration SET user_id = 'u1'`);
+  const base = env.DB;
+  const late = {
+    ...base,
+    prepare: (sql: string) => {
+      if (/INSERT INTO custom_domain/.test(sql)) db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+      return base.prepare(sql);
+    }
+  };
+  assert.equal((await add({ ...env, DB: late }, "c3", "late.mybakery.com")).ok, true);
+  assert.equal(provenAt(db, "late.mybakery.com"), null);
+  // One owner again: set up again, the waiting one needs no proof anymore
+  await add(env, "c3", "late.mybakery.com");
+  assert.equal(provenAt(db, "late.mybakery.com"), null);
+  db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+  await add(env, "c3", "late.mybakery.com");
+  assert.ok(provenAt(db, "late.mybakery.com"));
 });
 
 await test("the purchase's email and checkDomain name www only when it works", async () => {

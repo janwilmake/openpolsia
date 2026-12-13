@@ -654,7 +654,7 @@ await test("every other domain keeps www: registered elsewhere, moved in, its DN
     ["moved in", () => owned(db, "twin-co.com", { imported: true })],
     ["DNS here", () => db.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('twin-co.com', 'c1', 'platform', 'z1', 'admin', ?)`).run(now)],
     ["being registered", () => owned(db, "twin-co.com", { state: "registering" })],
-    ["another company's", () => owned(db, "twin-co.com", { company: "c3" })]
+    ["another founder's", () => owned(db, "twin-co.com", { company: "c2" })]
   ];
   for (const [what, make] of cases) {
     db.exec(`DELETE FROM custom_domain; DELETE FROM domain_alias; DELETE FROM domain_registration; DELETE FROM owned_zone; DELETE FROM domain_history`);

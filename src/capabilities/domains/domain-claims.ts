@@ -8,7 +8,8 @@
 // company too. Each gets one line in its activity.
 //
 // A claim made later stays only when it was proven with the domain's own
-// DNS (needsOwnershipProof in domains.ts asks for that from then on).
+// DNS, or when the same account owns both companies (needsOwnershipProof and
+// boughtBy in domains.ts, from then on).
 // Routing follows D1: an address is kept at most 10 s by an isolate or a
 // region (app-edge.ts hostMs, app-region.ts hostsMs), so there is nothing
 // to clear; the companies' own lists are read again within their minute.
@@ -28,19 +29,18 @@ interface Bought {
   registered_at: string | null;
 }
 
-/** The domain (?1) or a name under it (?2), of another company (?3).
- *  (No LIKE: D1 takes patterns up to 50 bytes) */
-const UNDER = (column: string) => `(${column} = ?1 OR substr(${column}, -length(?2)) = ?2) AND company_id != ?3`;
+/** The domain (?1) or a name under it (?2), of another company (?3);
+ *  tried again (?6): not what the same owner set up since. (No LIKE: D1
+ *  takes patterns up to 50 bytes) */
+const UNDER = (column: string) => `(${column} = ?1 OR substr(${column}, -length(?2)) = ?2) AND company_id != ?3
+  AND (?6 = 0 OR COALESCE(created_at, '') < ?4 OR company_id NOT IN (SELECT id FROM "company" WHERE user_id = (SELECT user_id FROM "company" WHERE id = ?3)))`;
 /** Made before the registration (?4), or by ?5 without a proof (connectDomain
  *  marks an address that needs none verified the moment it is made). */
 const UNPROVEN = `(COALESCE(created_at, '') < ?4 OR verified_at IS NULL OR (verified_at = created_at AND created_at < ?5))`;
 
-async function claimsOn(db: D1Database, b: Bought, until: string) {
-  const args = [b.domain, "." + b.domain, b.company_id, b.registered_at || until, until];
-  const all = async <T>(sql: string) => {
-    const used = Math.max(...[...sql.matchAll(/\?(\d)/g)].map((m) => Number(m[1])));
-    return (await db.prepare(sql).bind(...args.slice(0, used)).all<T>()).results || [];
-  };
+async function claimsOn(db: D1Database, b: Bought, o: { until: string; again: boolean }) {
+  const args = [b.domain, "." + b.domain, b.company_id, b.registered_at || o.until, o.until, o.again ? 1 : 0];
+  const all = async <T>(sql: string) => (await db.prepare(sql).bind(...args).all<T>()).results || [];
   const [aliases, addresses, wildcards, catchalls, mail, zones, moves] = await Promise.all([
     all<AliasRow>(`SELECT * FROM domain_alias WHERE ${UNDER("hostname")} AND ${UNPROVEN}`),
     all<CustomDomainRow>(`SELECT * FROM custom_domain WHERE ${UNDER("hostname")} AND ${UNPROVEN}`),
@@ -56,7 +56,7 @@ async function claimsOn(db: D1Database, b: Bought, until: string) {
 }
 
 /** From now on the names under the domain were last the buyer's: the buyer
- *  needs no proof for them, every other company does. */
+ *  needs no proof for them. */
 async function historyTo(db: D1Database, b: Bought) {
   await db
     .prepare(`UPDATE domain_history SET last_company_id = ?3 WHERE (hostname = ?1 OR substr(hostname, -length(?2)) = ?2) AND last_company_id IS NOT ?3`)
@@ -90,8 +90,10 @@ async function releaseZone(env: Env, z: { zone: string; company_id: string; zone
  *  meanwhile goes too. ok only when none is left. `until`: one made after
  *  the registration without a proof goes when it is from before this (we
  *  didn't know yet that it was bought); later ones needed a proof, or are
- *  the buyer's, moved to another company. */
-export async function releaseClaims(env: Env, b: Bought, until: string): Promise<Released> {
+ *  the buyer's, moved to another company. `again`: a release tried again:
+ *  what the same owner's companies set up since the registration stays (the
+ *  owner may, without a proof: boughtBy in domains.ts). */
+export async function releaseClaims(env: Env, b: Bought, o: { until: string; again: boolean }): Promise<Released> {
   const gone = new Map<string, Set<string>>();
   let failed: string | null = null;
   const release = async (companyId: string, what: string, run: () => Promise<Released>) => {
@@ -104,7 +106,7 @@ export async function releaseClaims(env: Env, b: Bought, until: string): Promise
   let left = true;
   for (let pass = 0; left && !failed && pass < 3; pass++) {
     await historyTo(env.DB, b);
-    const c = await claimsOn(env.DB, b, until);
+    const c = await claimsOn(env.DB, b, o);
     left = Object.values(c).some((rows) => rows.length);
     for (const z of [...c.zones, ...c.moves]) await release(z.company_id, `the DNS move of ${z.zone}`, () => releaseZone(env, z));
     for (const w of c.wildcards) await release(w.company_id, wildcardName(w.zone), async () => (await removeWildcard(env.DB, w.company_id, w.zone), { ok: true }));

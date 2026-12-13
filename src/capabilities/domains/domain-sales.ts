@@ -1454,7 +1454,7 @@ async function connectNew(env: Env, row: RegRow, createdAt: string | null | unde
   const fresh = !!created && !!row.paid_at && !row.imported_at && Date.parse(created) >= Date.parse(row.paid_at) - 5 * 60_000;
   // Until when claims made without a proof go (releaseClaims)
   const until = new Date((again ? Date.parse(row.registered_at || created || "") : Date.now()) + 3600_000);
-  return connectBought(env, row, { fresh: fresh ? until.toISOString() : undefined });
+  return connectBought(env, row, { fresh: fresh ? { until: until.toISOString(), again } : undefined });
 }
 
 type Connected =
@@ -1487,7 +1487,7 @@ type Connected =
  *  Nothing is made while another company holds the domain or its www
  *  (`fresh`: a first registration, theirs are released, see releaseClaims), and a record only
  *  for a name that is this company's by then. */
-export async function connectBought(env: Env, row: RegRow, opts: { fresh?: string } = {}): Promise<Connected> {
+export async function connectBought(env: Env, row: RegRow, opts: { fresh?: { until: string; again: boolean } } = {}): Promise<Connected> {
   const fail = async (error: string) => {
     await env.DB.prepare(`UPDATE domain_registration SET connect_error = ?, updated_at = ? WHERE id = ?`).bind(error.slice(0, 300), nowIso(), row.id).run();
     await alertOwner(
