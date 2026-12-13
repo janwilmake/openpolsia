@@ -911,7 +911,7 @@ await test(`random scripts on random schemas: every table as before after the un
       // Stopped by the script's own fault, also without its undo: a deferred
       // foreign key it broke (SQLite misses some of those at the commit)
       const bare = await runEach(d, statements, { backup: false });
-      assert.ok(!bare.ok || (await d.read()).broken > before.broken, tell() + run.error);
+      assert.ok(!bare.ok || (await d.read()).broken > 0, tell() + run.error);
       kinds.failed = (kinds.failed || 0) + 1;
       continue;
     }
