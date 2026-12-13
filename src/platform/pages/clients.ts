@@ -211,10 +211,10 @@ export const CLIENTS: ClientGuide[] = [
     more: `<p><strong>Plans</strong>: OpenAI names Business, Enterprise and Edu, where an admin adds it or allows it. It isn't clear about Plus and Pro. On another plan, <a href="/claude">Claude</a> works, also its free one.</p>
       <p><strong>On your phone</strong>: it can't be added there ("web only", says OpenAI).</p>
       <p><strong>Codex in the ChatGPT desktop app</strong> has its own list: <a href="/codex">Codex guide</a>.</p>
-      <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code> and the wallet tools. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>`,
+      <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code>, <code>wallet</code> and <code>walletSettings</code>. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>`,
     works: [
       ["Tools", "Websites and apps, files, Git repos, email, domains, analytics, approvals", "yes"],
-      ["Payments", "Not in ChatGPT: stripeRead, stripeWrite and billing. Use openpolsia.com or Claude for those", "no"],
+      ["Payments", "Not in ChatGPT: stripeRead, stripeWrite, wallet and walletSettings. Use openpolsia.com or Claude for those", "no"],
       ["Where", "ChatGPT on the web; workspaces need an admin's OK for plugins with MCPs", "part"]
     ],
     uses: [
