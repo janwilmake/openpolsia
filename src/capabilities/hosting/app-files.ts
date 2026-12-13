@@ -27,43 +27,18 @@ export interface AppFilesProps {
 
 /** The ScopedFiles behind an app's env.FILES (throws when the props or the
  *  binding are missing). */
-export function appFilesFor(env: Pick<Env, "DB" | "FILES" | "COMPANY_DO">, props: Partial<AppFilesProps> | undefined, onSize?: (delta: number) => void): ScopedFiles {
+export function appFilesFor(env: Pick<Env, "DB" | "FILES">, props: Partial<AppFilesProps> | undefined, onSize?: (delta: number) => void): ScopedFiles {
   if (!env.FILES) throw new FilesError(503, "Files aren't available here.");
   const p = props || {};
   if (!p.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) throw new FilesError(503, "Files aren't available for this app.");
-  const { companyId, app } = p;
   return new ScopedFiles({
     bucket: env.FILES,
     db: env.DB,
-    companyId,
+    companyId: p.companyId,
     tier: p.tier === "paid" ? "paid" : "free",
-    scope: { kind: "app", app, env: p.env },
-    onSize,
-    appGone: () => appGone(env, companyId, app)
+    scope: { kind: "app", app: p.app, env: p.env },
+    onSize
   });
-}
-
-/** Asked of the company at most this often per app and isolate: well within
- *  the minute after a delete in which what is stored still goes with the
- *  app (files.ts CLEANUP_LATE_MS) */
-const APP_SEEN_MS = 20_000;
-const seen = new Map<string, number>();
-
-/** Is the app in the trash? A request that was running goes on there, and
- *  an upload can take minutes. No answer: the put goes on. */
-async function appGone(env: Pick<Env, "COMPANY_DO">, companyId: string, app: string): Promise<boolean> {
-  const key = `${companyId}/${app}`;
-  const now = Date.now();
-  if (now - (seen.get(key) ?? 0) < APP_SEEN_MS) return false;
-  try {
-    const company = env.COMPANY_DO?.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appTrashed(app: string): Promise<boolean> } | undefined;
-    if (await company?.appTrashed(app)) return true;
-  } catch (e) {
-    console.error("app files: the company didn't answer", String(e).slice(0, 200));
-  }
-  if (seen.size > 5000) seen.clear();
-  seen.set(key, now);
-  return false;
 }
 
 /** Files one company's apps store or delete in 10 seconds (the FILES_RATE

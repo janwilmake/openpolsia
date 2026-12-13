@@ -261,37 +261,20 @@ try {
 } catch (e) {
   ok(!(e instanceof FilesError) && /path/i.test(String((e as Error).message)), "AppFiles errors reach the app as a plain Error with the reason", String(e));
 }
-// An app in the trash: an upload that was running doesn't end in a stored file
+// An app deleted while a stream arrives (copyFile, an import): not stored
 {
-  let trashed = false;
-  let asked = 0;
-  const company = { appTrashed: async () => (asked++, trashed), usageAdd() {}, addFiles() {} };
-  const late = new AppFiles() as any;
-  Object.assign(late, { env: { ...env, COMPANY_DO: { idFromName: (x: string) => x, get: () => company } }, ctx: { props: { companyId: "c1", app: "late", env: "production", tier: "paid" } } });
-  const realNow = Date.now;
-  try {
-    await late.put("v.txt", "old");
-    await late.put("w.txt", "old");
-    ok(asked === 1, "the company is asked once in a while, not per file", asked);
-    const slow = new ReadableStream({
-      pull(c) {
-        c.enqueue(new TextEncoder().encode("new"));
-        c.close();
-        // Deleted two minutes ago when the last byte arrives
-        trashed = true;
-        Date.now = () => realNow() + 120_000;
-      }
-    }, { highWaterMark: 0 });
-    await throws(() => late.put("v.txt", slow, { size: 3 }), /app was deleted/, "an upload that ends after the delete is refused");
-    ok(r2.text("c1/apps/late/production/v.txt") === "old", "what was there stays, for a restore");
-    await throws(() => late.put("x.txt", "new"), /app was deleted/, "and one that starts after it");
-    ok(!r2.objects.has("c1/apps/late/production/x.txt"), "nothing is stored");
-    trashed = false;
-    await late.put("x.txt", "new");
-    ok(r2.text("c1/apps/late/production/x.txt") === "new", "restored, it stores again");
-  } finally {
-    Date.now = realNow;
-  }
+  let gone = false;
+  const late = new ScopedFiles({ bucket: r2 as any, db, companyId: "c1", tier: "paid", scope: { kind: "app", app: "late", env: "production" }, appGone: () => gone });
+  await late.put("v.txt", "old");
+  const slow = new ReadableStream({
+    pull(c) {
+      c.enqueue(new TextEncoder().encode("new"));
+      c.close();
+      gone = true;
+    }
+  }, { highWaterMark: 0 });
+  await throws(() => late.put("v.txt", slow, { size: 3 }), /app was deleted/, "a stream that ends after the app was deleted is refused", 409);
+  ok(r2.text("c1/apps/late/production/v.txt") === "old", "what was there stays, for a restore");
 }
 const noProps = new AppFiles() as any;
 Object.assign(noProps, { env, ctx: { props: {} } });
