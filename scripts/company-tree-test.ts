@@ -429,11 +429,25 @@ await test("/dashboard: children right under their parent, indented a step per l
   reset();
   for (const [c, p] of [["k3", "a1"], ["k1", "a1"], ["k2", "k1"], ["k4", "k2"]]) assert.ok("ok" in (await setCompanyParent(DB, "u1", c, p)), c);
   const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
-  const rows = [...html.matchAll(/<li(?: class="(d\d)")?><span class="co"><a class="name" href="\/dashboard\/([^"]+)">/g)].map((m) => `${m[2]}:${m[1] || "d0"}`);
+  const rows = [...html.matchAll(/<li(?: class="(d\d)")?>(?:<button type="button" class="tg".*?<\/button>)?<span class="co"><a class="name" href="\/dashboard\/([^"]+)">/g)].map((m) => `${m[2]}:${m[1] || "d0"}`);
   assert.deepEqual(rows, ["a1:d0", "k1:d1", "k2:d2", "k4:d3", "k3:d1", "h1:d0", "k5:d0"]);
   assert.ok(/\.rows\.cos li\.d1\{margin-left:20px/.test(html) && /@media \(max-width:640px\)\{[\s\S]*\.rows\.cos li\.d1\{margin-left:12px\}/.test(html), "the indent shrinks on a phone");
   const bobs = await (await call("/dashboard", { headers: { cookie: bobCookie } })).text();
   assert.ok(!/<li class="d\d">/.test(bobs));
+  // The arrow: only on a company with others under it, with how many at every level
+  const arrows = (page: string) => [...page.matchAll(/ data-id="([^"]+)" data-n="(\d+)"/g)].map((m) => `${m[1]}:${m[2]}`);
+  assert.deepEqual(arrows(html), ["a1:4", "k1:2", "k2:1"]);
+  assert.match(html, /data-me="u1"/, "closed ones are kept per account");
+  assert.deepEqual(arrows(bobs), []);
+  // Bob's parent of b1 goes out of his sight: b1 at the top, no arrow anywhere
+  const bobsPage = async () => (await call("/dashboard", { headers: { cookie: bobCookie } })).text();
+  assert.ok("ok" in (await setCompanyParent(DB, "u2", "b1", "a1")));
+  assert.deepEqual(arrows(await bobsPage()), ["a1:1"]);
+  main.prepare(`DELETE FROM company_member WHERE company_id = 'a1' AND user_id = 'u2'`).run();
+  const without = await bobsPage();
+  assert.ok(without.includes('href="/dashboard/b1"') && !/<li class="d\d">/.test(without));
+  assert.deepEqual(arrows(without), []);
+  member("a1", "u2");
 });
 
 // ---------- /dashboard: social accounts ----------

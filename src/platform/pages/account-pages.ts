@@ -10,9 +10,11 @@
 //   its MCP calls a day this week as a sparkline (when any), this month's
 //   visitors (with a trend) and forms sent, revenue and cost (the owner's),
 //   its phone numbers, its connected social accounts (the network's logo
-//   and the handle, to the profile); for its owner a bin to its delete
-//   page (/dashboard/<company>/delete, mcp-account.ts); Turn on daily ideas (routines-button.ts)
-//   and Add to Claude.
+//   and the handle, to the profile); a company with others under it has an
+//   arrow that closes it to one line of totals (totalsHtml, TREE_SCRIPT);
+//   for its owner a bin to its delete page (/dashboard/<company>/delete,
+//   mcp-account.ts); Turn on daily ideas (routines-button.ts) and Add to
+//   Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
@@ -41,6 +43,7 @@ import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 import { ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
 import { SIMPLE_ICONS } from "./brand-icons";
+import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 
 export const ADD_TO_CLAUDE_URL =
@@ -146,6 +149,39 @@ const REVOKE_SCRIPT = `function revoke(btn) {
     .catch(function() { btn.disabled = false; });
 }`;
 
+// Closes and opens a company with others under it, kept in localStorage per
+// account: the ids of the closed ones. Stands before the list and follows it
+// as it comes in, so a closed one is closed at the first paint. Without
+// script: no arrows, all open. data-n: how many rows are under it.
+const TREE_SCRIPT = `(function () {
+  var card = document.currentScript.parentNode, key = 'closed-companies:' + card.getAttribute('data-me'), closed;
+  try { closed = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+  if (!Array.isArray(closed)) closed = [];
+  function draw() {
+    var until = 0;
+    card.querySelectorAll('.cos > li').forEach(function (li, i) {
+      var btn = li.querySelector('.tg'), under = i < until;
+      li.hidden = under;
+      if (!btn) return;
+      var shut = closed.indexOf(btn.getAttribute('data-id')) >= 0;
+      btn.hidden = false;
+      btn.setAttribute('aria-expanded', String(!shut));
+      if (shut && !under) until = i + 1 + Number(btn.getAttribute('data-n'));
+    });
+  }
+  var coming = new MutationObserver(draw);
+  coming.observe(card, { childList: true, subtree: true });
+  document.addEventListener('DOMContentLoaded', function () { coming.disconnect(); draw(); });
+  card.addEventListener('click', function (e) {
+    var btn = e.target.closest('.tg');
+    if (!btn) return;
+    var id = btn.getAttribute('data-id'), at = closed.indexOf(id);
+    if (at < 0) closed.push(id); else closed.splice(at, 1);
+    draw();
+    try { localStorage.setItem(key, JSON.stringify(closed)); } catch (e) {}
+  });
+})();`;
+
 // The billing page's tokens (pages/billing.ts, public/pricing.html)
 const STYLE = `
 :root{--red:#b42318;--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46;--leaf:rgba(47,93,70,.08);--leaf-line:rgba(47,93,70,.28);--rule:rgba(20,19,15,.14);--card:#fffdf8;--amber:#b7791f;--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--serif:Georgia,'Times New Roman',serif}
@@ -192,6 +228,13 @@ ul.rows{list-style:none}
 .bin svg{width:16px;height:16px}
 .bin:hover{color:var(--ink)}
 .bin:focus-visible{color:var(--ink);outline:2px solid var(--forest);outline-offset:-2px}
+/* the arrow of a company with others under it; closed: its totals for its list */
+.tg{position:absolute;top:6px;left:-9px;display:grid;place-items:center;width:28px;height:28px;padding:0 0 0 4px;border:0;border-radius:8px;color:var(--muted)}
+.tg svg{width:14px;height:14px}
+.tg:hover{color:var(--ink)}
+.tg:focus-visible{color:var(--ink);outline:2px solid var(--forest);outline-offset:-2px}
+.tg[aria-expanded=true] svg{transform:rotate(90deg)}
+.tg:not([hidden])~.co{padding-left:20px}
 .doms{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;min-width:0}
 .doms a{color:var(--forest);overflow-wrap:anywhere}
 .doms .dim,.doms .dim a{color:var(--muted)}
@@ -214,6 +257,8 @@ ul.rows{list-style:none}
 .soc .up{color:var(--forest)}
 .soc .down{color:var(--amber)}
 .soc .spark svg{width:60px;height:16px;color:var(--forest)}
+.doms.sum,.tg[aria-expanded=false]~.doms{display:none}
+.tg[aria-expanded=false]~.doms.sum{display:flex}
 .rows.adr li{flex-wrap:wrap}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -251,6 +296,7 @@ footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
   .card{padding:4px 16px}
   .rows.cos li{grid-template-columns:1fr;gap:4px}
   .bin{top:0;right:-14px;width:44px;height:44px}
+  .tg{top:0;left:-16px;width:35px;height:44px;padding-left:11px}
   .rows.cos li.d1,.rows.cos li.d2,.rows.cos li.d3{grid-template-columns:1fr}
   .rows.cos li.d1{margin-left:12px}
   .rows.cos li.d2{margin-left:24px}
@@ -269,7 +315,7 @@ const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 
 /** A signed-in page: the menu, the body, the footer, the page's scripts. */
 /** The signed-in person's name and picture, for the menu (account-nav.ts) */
-export type Me = { name?: string | null; image?: string | null } | null;
+export type Me = { id?: string; name?: string | null; image?: string | null } | null;
 
 function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[] }): string {
   const t = brandTemplate(o.brand);
@@ -330,13 +376,15 @@ const link = (href: string, text: string, attrs = "") => `<a${attrs} href="${esc
 const repoIcon = (r: OverviewRepo) => `<a class="ri" href="${escapeHtml(r.url)}" target="_blank" rel="noopener" title="${escapeHtml(r.name)}" aria-label="Repo ${escapeHtml(r.name)}">${REPO_ICON}</a>`;
 const entryHtml = (e: Entry) => `<span${e.cls ? ` class="${e.cls}"` : ""}>${e.head}${e.repos.map(repoIcon).join("")}</span>`;
 
+/** x of www.x */
+const bare = (hostname: string) => hostname.replace(/^www\./, "");
 /** Domains as shown: www.x and x together (two rows, or x sent on to www.x:
  *  its alias) as x; each live (to its live address, the main one first,
  *  else x before www.x) or pending */
 function domainGroups(ds: OverviewDomain[]): { label: string; href: string | null; main: boolean }[] {
   const groups = new Map<string, OverviewDomain[]>();
   for (const d of ds) {
-    const key = d.hostname.replace(/^www\./, "");
+    const key = bare(d.hostname);
     groups.set(key, [...(groups.get(key) || []), d]);
   }
   return [...groups]
@@ -346,6 +394,10 @@ function domainGroups(ds: OverviewDomain[]): { label: string; href: string | nul
     })
     .sort((a, b) => byText(a.label, b.label));
 }
+
+/** Its apps, the website first once deployed (overview.ts site; else its address says "Not live yet") */
+const appsOf = (c: OverviewCompany) => [...(c.site ? [c.site] : []), ...c.apps.filter((a) => a.name !== "site")];
+const prodDomains = (c: OverviewCompany) => c.domains.filter((d) => d.env === "production");
 
 /** A company's apps (the website first, once deployed), its repos without
  *  an app and its parked domains, as one list A to Z by what each shows,
@@ -361,9 +413,8 @@ function domainGroups(ds: OverviewDomain[]): { label: string; href: string | nul
  *    company's slug or "site" the website's) as a small icon after it;
  *    else it is its own entry. */
 function companyEntries(c: OverviewCompany): Entry[] {
-  // The website once deployed (overview.ts site; else its address says "Not live yet")
-  const apps = [...(c.site ? [c.site] : []), ...c.apps.filter((a) => a.name !== "site")];
-  const prod = c.domains.filter((d) => d.env === "production");
+  const apps = appsOf(c);
+  const prod = prodDomains(c);
   const domainsOf = (app: string) => prod.filter((d) => d.app === app);
   const entries = new Map<string, Entry>();
   for (const a of apps) {
@@ -428,6 +479,9 @@ function networkIcon(network: string): string {
 }
 
 const stroke = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+/** Apps (four tiles), an arrow (turned down when open: .tg) */
+const APPS_ICON = stroke(`<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>`);
+const ARROW_ICON = stroke(`<path d="m9 5 7 7-7 7"/>`);
 /** Visitors (an eye), forms sent (a sheet with lines), revenue (a line going up), cost (a card), a phone number (a handset) */
 const VISITORS_ICON = stroke(`<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>`);
 const FORMS_ICON = stroke(`<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>`);
@@ -454,6 +508,24 @@ export function sparkHtml(calls: number[] | undefined): string {
 /** USD micros as cents (rounded) */
 const cents = (micros: number) => Math.round(micros / 10_000);
 
+/** This month's visitors, forms sent, revenue and cost, each above zero */
+function monthItems(t: OverviewTraffic, money?: OverviewMoney): string[] {
+  const items: string[] = [];
+  if (t.visitors) {
+    const arrow = t.trend === "up" ? `<span class="up">↑</span>` : t.trend === "down" ? `<span class="down">↓</span>` : "";
+    const vs = t.trend ? `, ${t.trend} on the same days last month` : "";
+    items.push(`<span title="Visitors this month${vs}">${VISITORS_ICON}${t.visitors.toLocaleString("en-US")}${arrow}</span>`);
+  }
+  if (t.signups) items.push(`<span title="Forms sent this month, log-ins and spam included">${FORMS_ICON}${t.signups.toLocaleString("en-US")}</span>`);
+  for (const r of money?.revenue || []) if (r.amount > 0) items.push(`<span class="rev" title="Revenue this month">${REVENUE_ICON}${escapeHtml(moneyText(r.amount, r.currency))}</span>`);
+  const cost = cents(money?.costMicros || 0);
+  if (cost > 0) {
+    const parts = (money?.costParts || []).filter((p) => cents(p.micros) > 0).map((p) => `${p.what} ${moneyText(cents(p.micros), "usd")}`);
+    items.push(`<span title="${escapeHtml(`Cost this month${parts.length ? `: ${parts.join(" · ")}` : ""}`)}">${COST_ICON}${escapeHtml(moneyText(cost, "usd"))}</span>`);
+  }
+  return items;
+}
+
 /** One line under the company: its MCP calls this week (sparkHtml), this month's revenue and cost (the
  *  owner's), its phone numbers, its social accounts (the network's logo
  *  and the handle, else the account's name, each to its profile in a new
@@ -463,19 +535,7 @@ function extrasHtml(c: OverviewCompany): string {
   const items: string[] = [];
   const spark = sparkHtml(c.mcpCalls);
   if (spark) items.push(spark);
-  const t = c.traffic || {};
-  if (t.visitors) {
-    const arrow = t.trend === "up" ? `<span class="up">↑</span>` : t.trend === "down" ? `<span class="down">↓</span>` : "";
-    const vs = t.trend ? `, ${t.trend} on the same days last month` : "";
-    items.push(`<span title="Visitors this month${vs}">${VISITORS_ICON}${t.visitors.toLocaleString("en-US")}${arrow}</span>`);
-  }
-  if (t.signups) items.push(`<span title="Forms sent this month, log-ins and spam included">${FORMS_ICON}${t.signups.toLocaleString("en-US")}</span>`);
-  for (const r of c.money?.revenue || []) if (r.amount > 0) items.push(`<span class="rev" title="Revenue this month">${REVENUE_ICON}${escapeHtml(moneyText(r.amount, r.currency))}</span>`);
-  const cost = cents(c.money?.costMicros || 0);
-  if (cost > 0) {
-    const parts = (c.money?.costParts || []).filter((p) => cents(p.micros) > 0).map((p) => `${p.what} ${moneyText(cents(p.micros), "usd")}`);
-    items.push(`<span title="${escapeHtml(`Cost this month${parts.length ? `: ${parts.join(" · ")}` : ""}`)}">${COST_ICON}${escapeHtml(moneyText(cost, "usd"))}</span>`);
-  }
+  items.push(...monthItems(c.traffic || {}, c.money));
   for (const p of c.phones || []) items.push(`<span title="Phone">${PHONE_ICON}${escapeHtml(p.text)}</span>`);
   for (const s of c.socials || []) {
     const cls = s.stale ? ' class="dim"' : "";
@@ -490,19 +550,58 @@ function extrasHtml(c: OverviewCompany): string {
   return items.length ? `<span class="soc">${items.join("")}</span>` : "";
 }
 
+/** The line of a closed company: the companies under it, and for it and
+ *  them together what their rows show: domains, apps (the websites too),
+ *  repos, phone numbers and this month's numbers. */
+function totalsHtml(c: OverviewCompany, under: OverviewCompany[]): string {
+  const all = [c, ...under];
+  const sum = (of: (c: OverviewCompany) => number | undefined) => all.reduce((n, c) => n + (of(c) || 0), 0);
+  const revenue = new Map<string, number>();
+  const costs = new Map<string, number>();
+  for (const { money } of all) {
+    for (const r of money?.revenue || []) revenue.set(r.currency, (revenue.get(r.currency) || 0) + r.amount);
+    for (const p of money?.costParts || []) costs.set(p.what, (costs.get(p.what) || 0) + p.micros);
+  }
+  const count = (icon: string, n: number, one: string) => (n ? `<span role="img" title="${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}">${icon}${n.toLocaleString("en-US")}</span>` : "");
+  const items = [
+    `<span>${under.length} ${under.length === 1 ? "company" : "companies"}</span>`,
+    count(DOMAIN_ICON, sum((c) => new Set(prodDomains(c).map((d) => `${d.app} ${bare(d.hostname)}`)).size + c.parked.length), "domain"),
+    count(APPS_ICON, sum((c) => appsOf(c).length), "app"),
+    count(REPO_ICON, sum((c) => c.repos.length), "repo"),
+    count(PHONE_ICON, sum((c) => c.phones?.length), "phone number"),
+    ...monthItems(
+      { visitors: sum((c) => c.traffic?.visitors), signups: sum((c) => c.traffic?.signups) },
+      {
+        revenue: [...revenue].map(([currency, amount]) => ({ currency, amount })),
+        costMicros: sum((c) => c.money?.costMicros),
+        costParts: [...costs].map(([what, micros]) => ({ what, micros })).sort((a, b) => b.micros - a.micros)
+      }
+    )
+  ];
+  return `<span class="doms sum"><span class="soc">${items.join("")}</span></span>`;
+}
+
 const BIN_ICON = stroke(`<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>`);
 /** To the company's delete page, for its owner only */
 const bin = (c: OverviewCompany): string =>
   c.role === "owner" ? `<a class="bin" href="${companyPath(c.id)}/delete" title="Delete ${escapeHtml(c.name)}" aria-label="Delete ${escapeHtml(c.name)}">${BIN_ICON}</a>` : "";
 
+const depthOf = (c: OverviewCompany) => Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
+
 /** A company's row on /dashboard: its name, role and people, then its
  *  one list (companyEntries) and its social accounts; under another
- *  company (depth 1 to 3): indented one step per level. */
-function companyRow(c: OverviewCompany): string {
-  const depth = Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
-  return `<li${depth ? ` class="d${depth}"` : ""}><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
+ *  company (depth 1 to 3): indented one step per level. With others under
+ *  it (the deeper rows right after it): the arrow and its totals. */
+function companyRow(c: OverviewCompany, i: number, list: OverviewCompany[]): string {
+  const depth = depthOf(c);
+  const end = list.findIndex((o, k) => k > i && depthOf(o) <= depth);
+  const under = list.slice(i + 1, end < 0 ? undefined : end);
+  const arrow = under.length
+    ? `<button type="button" class="tg" hidden data-id="${escapeHtml(c.id)}" data-n="${under.length}" aria-expanded="true" aria-label="Companies under ${escapeHtml(c.name)}">${ARROW_ICON}</button>`
+    : "";
+  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
-    .join("")}${extrasHtml(c)}</span>${bin(c)}</li>`;
+    .join("")}${extrasHtml(c)}</span>${under.length ? totalsHtml(c, under) : ""}${bin(c)}</li>`;
 }
 
 function siteFooter(brand: Brand): string {
@@ -524,7 +623,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
     : "";
   const body = n
     ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addToClaude(brand)}</div></div>
-${i.routines ? ROUTINES_LINE : ""}<div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
+${i.routines ? ROUTINES_LINE : ""}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
 <div class="empty"><span class="muted">None yet.</span><a class="cta big" href="/start">Get started</a></div>${loose}`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n && i.routines ? ROUTINES_SCRIPT : ""] });
