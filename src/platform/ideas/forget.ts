@@ -6,5 +6,7 @@ export const forgetCompanyIdeas = (db: D1Database, companyId: string): Promise<u
     // An email about it that the mail provider didn't confirm isn't tried again
     db.prepare(`UPDATE ideas_email SET mail = NULL WHERE mail IS NOT NULL AND id IN (SELECT email_id FROM idea WHERE company_id = ?)`).bind(companyId),
     db.prepare(`DELETE FROM idea WHERE company_id = ?`).bind(companyId),
-    db.prepare(`DELETE FROM ideas_fact WHERE company_id = ?`).bind(companyId)
+    db.prepare(`DELETE FROM ideas_fact WHERE company_id = ?`).bind(companyId),
+    // An email that waits for its morning and is about it
+    db.prepare(`DELETE FROM ideas_taste WHERE email IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(email, '$.ideas') WHERE json_extract(value, '$.company') = ?)`).bind(companyId)
   ]);

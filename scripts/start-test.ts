@@ -33,7 +33,7 @@ import { en } from "../src/platform/strings/en";
 import { brandOfHost } from "../src/platform/brand";
 import { linkNext } from "../src/platform/sign-in";
 import { appOf, connectedClients, connectionApp, nameClient } from "../src/mcp/mcp-clients";
-import { routinesButton, routinesMessage } from "../src/platform/pages/routines-button";
+import { routinesButton, turnOnMessage, turnOnUrl } from "../src/platform/pages/routines-button";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -494,7 +494,7 @@ await test("they have a company: the answer makes the next one, once; then conne
   main.prepare(`DELETE FROM company_member WHERE company_id = 'c1'`).run();
 });
 
-// ---------- The dashboard's "Set up routines" (pages/routines-button.ts, mcp/mcp-clients.ts) ----------
+// ---------- The dashboard's "Turn on daily ideas" (pages/routines-button.ts, mcp/mcp-clients.ts) ----------
 
 const CLAUDE = { client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "Claude", redirect_uris: '["https://claude.ai/api/mcp/auth_callback"]' };
 const CODE = { client_id: "https://claude.ai/oauth/claude-code-client-metadata", client_name: "Claude Code", redirect_uris: '["http://localhost/callback","http://127.0.0.1/callback"]' };
@@ -544,7 +544,7 @@ await test("connected clients: the user's own live ones, the last used first, ea
   assert.deepEqual([await connectionApp(DB, q(`SELECT id FROM mcp_grant WHERE client_id = ?`, CURSOR.client_id)[0].id), await connectionApp(DB, "none"), await connectionApp(DB, undefined)], ["Cursor", "unknown", "unknown"]);
 });
 
-await test("/dashboard: Set up routines for the signed-in founder, in their language, on the brand they're on; on a phone Cursor is copied", async () => {
+await test("/dashboard: Turn on daily ideas for the signed-in founder, in their language, on the brand they're on; on a phone Cursor is copied", async () => {
   // What the list of companies reads besides them (overview.ts), empty
   main.exec(`CREATE TABLE company_repo (company_id TEXT, name TEXT, app TEXT); CREATE TABLE company_app (company_id TEXT, name TEXT, live INTEGER)`);
   main.prepare(`INSERT INTO company (id, user_id, name) VALUES ('c9', ?, 'Rita')`).run(userId("rita@example.com"));
@@ -553,29 +553,29 @@ await test("/dashboard: Set up routines for the signed-in founder, in their lang
   const page = async (h: Record<string, string> = {}) => (await b.req("/dashboard", { headers: h })).text();
   const en = await page();
   assert.ok(en.includes('<details class="rt">') && en.includes("<span>Claude</span>") && en.includes("https://cursor.com/link/prompt?text="), en.slice(en.indexOf('class="head"'), en.indexOf('class="head"') + 900));
-  assert.ok((await page({ "accept-language": "nl" })).includes(encodeURIComponent("Stel mijn OpenPolsia-routines in om mijn bedrijf op te bouwen.")));
+  assert.ok((await page({ "accept-language": "nl" })).includes(encodeURIComponent("Zet mijn dagelijkse ideeën van OpenPolsia aan.")));
   assert.ok(!(await page({ "user-agent": IPHONE })).includes("cursor.com"));
   main.prepare(`UPDATE mcp_grant SET revoked_at = 'x' WHERE user_id = ?`).run(userId("rita@example.com"));
-  assert.ok((await page()).includes('href="/start/ai">Set up routines</a>'));
+  assert.ok((await page()).includes('href="/start/ai">Turn on daily ideas</a>'));
   main.prepare(`DELETE FROM company WHERE id = 'c9'`).run();
 });
 
-await test("Set up routines: one app opens with the message in it, several a menu, none the choice of an AI; both brands, every language", () => {
+await test("Turn on daily ideas: one app opens with the message in it, several a menu, none the choice of an AI; both brands, every language", () => {
   const brand = (o: string) => brandOfHost(new URL(o).hostname);
-  const html = (list: (typeof CLAUDE)[], o: { companies?: number; lang?: Lang; phone?: boolean; on?: string } = {}) =>
-    routinesButton({ clients: list.map(nameClient), companies: o.companies ?? 3, lang: o.lang ?? "en", phone: o.phone ?? false }, brand(o.on ?? FIRMKIT));
-  const many = "Set up my Firmkit routines to build my business, for all my businesses.";
-  assert.equal(routinesMessage(brand(FIRMKIT), "en", 2), many);
-  assert.equal(routinesMessage(brand(ORIGIN), "en", 1), "Set up my OpenPolsia routines to build my business.");
+  const html = (list: (typeof CLAUDE)[], o: { lang?: Lang; phone?: boolean; on?: string } = {}) =>
+    routinesButton({ clients: list.map(nameClient), lang: o.lang ?? "en", phone: o.phone ?? false }, brand(o.on ?? FIRMKIT));
+  const many = "Turn on my daily ideas from Firmkit.";
+  assert.equal(turnOnMessage(brand(FIRMKIT), "en"), many);
+  assert.equal(turnOnMessage(brand(ORIGIN), "en"), "Turn on my daily ideas from OpenPolsia.");
   for (const lang of LANG_CODES) {
-    const [one, all] = [1, 2].map((n) => routinesMessage(brand(FIRMKIT), lang, n));
-    assert.ok(one.includes("Firmkit") && all.startsWith(one.slice(0, -1)) && all.length > one.length && !/[{}]|OpenPolsia/.test(one + all), lang);
+    const one = turnOnMessage(brand(FIRMKIT), lang);
+    assert.ok(one.includes("Firmkit") && !/[{}]|OpenPolsia/.test(one), lang);
   }
-  assert.equal(html([]), '<a class="cta sec" href="/start/ai">Set up routines</a>');
+  assert.equal(html([]), '<a class="cta sec" href="/start/ai">Turn on daily ideas</a>');
   const href = (h: string) => h.match(/href="([^"]*)"/)?.[1].replace(/&amp;/g, "&");
   const param = (h: string, k: string) => new URL(href(h)!).searchParams.get(k);
   const claude = html([CLAUDE]);
-  assert.ok(claude.startsWith('<a class="cta sec" href="https://claude.ai/new?q=') && claude.includes('>Set up routines<span class="in"> in Claude</span></a>') && !claude.includes("data-copy"));
+  assert.ok(claude.startsWith('<a class="cta sec" href="https://claude.ai/new?q=') && claude.includes('>Turn on daily ideas<span class="in"> in Claude</span></a>') && !claude.includes("data-copy"));
   assert.equal(param(claude, "q"), many);
   assert.equal(param(html([CURSOR]), "text"), many);
   // ChatGPT: never ?q=, which sends at once; copied too
@@ -593,6 +593,16 @@ await test("Set up routines: one app opens with the message in it, several a men
   assert.ok(menu.startsWith('<details class="rt">') && menu.includes("<span>Claude</span></a>") && menu.includes("<small>evil.example</small>") && menu.includes("<span>fake.example</span>") && !menu.includes("<img"));
   assert.equal((menu.match(/Claude/g) ?? []).length, 1);
   assert.ok(menu.includes("OpenPolsia") && !menu.includes("Firmkit"));
+  // On: one quiet line with the last run. Right after the first one: when they start
+  const at = Date.parse("2026-12-13T12:00:00Z");
+  const on = (state: "never" | "tried" | "on" | "stopped", lastRun: string | null, nextFrom: string | null = null, fresh = !!lastRun && at - Date.parse(lastRun) < 48 * 3600_000) => routinesButton({ clients: [CLAUDE].map(nameClient), ideas: { state, lastRun, nextFrom, fresh }, timeZone: "Europe/Amsterdam", lang: "en", phone: false }, brand(FIRMKIT), at);
+  assert.equal(on("on", "2026-12-12T08:00:00Z"), '<span class="ideas-on">Daily ideas on<small>last run yesterday</small></span>');
+  assert.equal(on("tried", "2026-12-13T08:00:00Z"), '<span class="ideas-on">Daily ideas start tomorrow</span>');
+  assert.ok(on("tried", "2026-12-13T11:30:00Z", "2026-12-14T07:30:00Z").includes("Daily ideas start in 2 days"));
+  for (const h of [on("never", null), on("tried", "2026-12-01T08:00:00Z"), on("stopped", "2026-12-13T08:00:00Z")]) assert.ok(h.includes("Turn on daily ideas") && h.includes("claude.ai"));
+  // One link, for an email: only where it is sure to fill the message in
+  assert.equal(param(`href="${turnOnUrl(brand(FIRMKIT), "en", "claude")}"`, "q"), many);
+  for (const app of ["chatgpt", "claude-code", "cursor", "x", null]) assert.equal(turnOnUrl(brand(FIRMKIT), "en", app), "https://firmkit.ai/dashboard");
 });
 
 // ---------- Which AI, its steps, connected ----------
@@ -695,6 +705,32 @@ await test("stopped halfway: /start goes on at the step, on another device too; 
   assert.equal((await other.go("/start")).path, "/start", "done here: \"Get started\" is another one");
   assert.equal((await other.go("/start/connect/chatgpt")).path, "/start/done");
   assert.ok((await other.go("/start/done")).html.includes("Use OpenPolsia to grow my company."));
+});
+
+await test("connected with something live already: /start/done and /dashboard turn daily ideas on, until they are on or stopped", async () => {
+  for (const m of ["0126_daily_ideas", "0128_daily_ideas_on"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  const b = new Browser();
+  await signIn(b, "vic@example.com", "/dashboard");
+  const id = userId("vic@example.com");
+  main.prepare(`INSERT INTO company (id, user_id, name) VALUES ('v1', ?, 'Vic')`).run(id);
+  main.prepare(`INSERT OR REPLACE INTO mcp_client (client_id, client_name, redirect_uris, kind, created_at) VALUES (?, 'Claude', ?, 'dcr', '')`).run(CLAUDE.client_id, CLAUDE.redirect_uris);
+  main.prepare(`UPDATE mcp_grant SET client_id = ? WHERE id = ?`).run(CLAUDE.client_id, grant("vic@example.com", "Claude"));
+  const done = async () => (await b.go("/start/done")).html.match(/href="([^"]*)"[^>]*>Turn on daily ideas</)?.[1];
+  const dashboard = async () => (await b.go("/dashboard")).html;
+  assert.equal(await done(), undefined, "nothing live");
+  main.exec(`INSERT INTO company_app (company_id, name, live) VALUES ('v1', 'site', 0)`);
+  assert.equal(await done(), undefined, "only a preview");
+  main.exec(`UPDATE company_app SET live = 1 WHERE company_id = 'v1'`);
+  assert.equal(new URL((await done())!).searchParams.get("q"), "Turn on my daily ideas from OpenPolsia.");
+  assert.ok((await dashboard()).includes('Turn on daily ideas<span class="in"> in Claude'));
+  const now = Date.now();
+  for (const at of [now - 86400_000, now]) main.prepare(`INSERT INTO ideas_run (user_id, day, asked, at, grant_id) VALUES (?, ?, 0, ?, 'g')`).run(id, new Date(at).toISOString().slice(0, 10), new Date(at).toISOString());
+  assert.equal(await done(), undefined, "on");
+  assert.ok((await dashboard()).includes("Daily ideas on<small>last run today</small>") && !(await dashboard()).includes("Turn on daily ideas"));
+  main.prepare(`INSERT INTO ideas_state (user_id, stopped_at) VALUES (?, 'x')`).run(id);
+  assert.equal(await done(), undefined, "stopped");
+  assert.ok((await dashboard()).includes("Turn on daily ideas"));
+  main.exec(`DELETE FROM company WHERE id = 'v1'; DELETE FROM company_app`);
 });
 
 // ---------- Languages ----------
