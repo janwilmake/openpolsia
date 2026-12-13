@@ -32,7 +32,7 @@ import type { AppHostStub } from "./app-host";
 import { hostOp } from "./app-host";
 import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER } from "./runtime-api";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS, type AccountSecrets } from "../../platform/secrets";
-import { addTrash, inTrash, trashDocuments } from "../../platform/trash";
+import { TRASH_DAYS, addTrash, inTrash, trashDocuments } from "../../platform/trash";
 import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
 
@@ -171,16 +171,14 @@ export interface MoveOutPlan {
   fingerprint: string;
 }
 
-/** An app that came in and is on, while its old copy isn't put away yet:
- *  where that is, and what this one was then (a copy changed since is never
- *  replaced; '': never, MoveIn.keep). Its crons and alarms wait (MoveIn.waits). Only for the app
- *  with this incarnation. */
+/** An app that came in and is on, while its old copy isn't put away yet,
+ *  and where that is. Its crons and alarms wait (MoveIn.waits). Only for the
+ *  app with this incarnation. */
 export const APP_MOVE_IN_SQL = `CREATE TABLE IF NOT EXISTS app_move_in (
   app TEXT PRIMARY KEY,
   incarnation TEXT NOT NULL,
   from_company TEXT NOT NULL,
   from_incarnation TEXT NOT NULL,
-  fingerprint TEXT NOT NULL,
   at INTEGER NOT NULL
 )`;
 /** SQL: from when the crons of app `a` may run (0: any time) */
@@ -521,12 +519,9 @@ async function objectRequest(p: MovePort, a: MoveAppRow, v: MoveVersionRow, o: {
 
 /** The target company's half. */
 export class MoveIn {
-  constructor(
-    private p: MovePort,
-    private out: MoveOut
-  ) {}
+  constructor(private p: MovePort) {}
 
-  private cameIn(a: MoveAppRow): { from_company: string; from_incarnation: string; fingerprint: string; at: number } | undefined {
+  private cameIn(a: MoveAppRow): { from_company: string; from_incarnation: string; at: number } | undefined {
     return [...this.p.sql.exec("SELECT * FROM app_move_in WHERE app = ? AND incarnation = ?", a.name, a.created_at)][0] as any;
   }
 
@@ -537,14 +532,6 @@ export class MoveIn {
     )
       .bind(await this.p.companyId(), name)
       .first());
-  }
-
-  /** The copy of a move that was cut off before its switch, with the same
-   *  app still in the old company: the next move may replace it. Not when
-   *  anything here changed since, or goes to it. */
-  private async unfinished(a: MoveAppRow, from: string, source: string): Promise<boolean> {
-    const m = this.cameIn(a);
-    return !!m && m.from_company === from && m.from_incarnation === source && m.fingerprint === this.out.fingerprint(a) && !(await this.inUse(a.name));
   }
 
   /** Whether the app's crons and alarms wait: it came in, and the old copy
@@ -582,13 +569,6 @@ export class MoveIn {
     return !!a && !!this.cameIn(a);
   }
 
-  /** The old copy is about to be put away: whatever comes back there later
-   *  (a restore from the trash), this one is the founder's, never replaced. */
-  keep(name: string): { ok: true } {
-    this.p.sql.exec("UPDATE app_move_in SET fingerprint = '' WHERE app = ?", name);
-    return { ok: true };
-  }
-
   /** The old copy is put away: the crons start at their next time. */
   done(name: string): { ok: true } {
     if ([...this.p.sql.exec("DELETE FROM app_move_in WHERE app = ? RETURNING app", name)].length && this.p.app(name)) this.p.afterEnable(name);
@@ -597,18 +577,20 @@ export class MoveIn {
 
   /** Whether the app can come here: a free name (no app, nothing in the
    *  trash under it, no documents in its folder), the plan and the limits,
-   *  and no secret of the same name with another value. An unfinished copy
-   *  of the same app doesn't count: begin clears it. */
-  async check(plan: MoveOutPlan, sealed: MoveSecret[], from: string): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | Err> {
+   *  and no secret of the same name with another value. */
+  async check(plan: MoveOutPlan, sealed: MoveSecret[]): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | (Err & { taken?: true })> {
     const name = plan.name;
     const there = this.p.app(name);
-    if (there && !this.stale(there) && !(await this.unfinished(there, from, plan.incarnation))) {
+    if (there && !this.stale(there)) {
       if (there.disabled_by === "move") {
         // Or a move that was cut off: cleared by the next one, from then on (stale)
         const until = new Date(Date.parse(there.created_at) + MOVE_LIMITS.staleMs).toISOString().slice(11, 16);
         return err(`"${name}" is being moved into the target company already. If that stopped half-way, try again after ${until} UTC.`);
       }
-      return err(`The target company already has an app named "${name}", and a move keeps the name: delete that one there first, or move to another company.`);
+      return {
+        ...err(`The target company already has an app named "${name}", maybe from a move that stopped halfway. Move to another company, or delete that one there first (it goes to the trash, and the name is free again after ${TRASH_DAYS} days).`),
+        taken: true
+      };
     }
     const t = inTrash(this.p.sql, "app", name);
     if (t) return err(`An app named "${name}" is in the target company's trash (until ${t.purge_at.slice(0, 10)}). Restore and delete it for good there, or wait until it is purged.`);
@@ -661,9 +643,9 @@ export class MoveIn {
     return a.disabled_by === "move" && Date.parse(a.created_at) < Date.now() - MOVE_LIMITS.staleMs;
   }
 
-  async begin(app: MoveAppRow, incarnation: string, from: string): Promise<{ ok: true } | Err> {
+  async begin(app: MoveAppRow, incarnation: string): Promise<{ ok: true } | Err> {
     const left = this.p.app(app.name);
-    if (left && (this.stale(left) || (await this.unfinished(left, from, app.created_at)))) {
+    if (left && this.stale(left)) {
       this.p.removeAppData(left);
       const prefix = left.folder + "/";
       this.p.sql.exec("DELETE FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix);
@@ -791,12 +773,11 @@ export class MoveIn {
     if (off) this.p.sql.exec("UPDATE app SET disabled_reason = NULL, disabled_by = 'founder' WHERE name = ?", name);
     else this.p.sql.exec("UPDATE app SET disabled_at = NULL, disabled_reason = NULL, disabled_by = NULL WHERE name = ?", name);
     this.p.sql.exec(
-      "INSERT OR REPLACE INTO app_move_in (app, incarnation, from_company, from_incarnation, fingerprint, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO app_move_in (app, incarnation, from_company, from_incarnation, at) VALUES (?, ?, ?, ?, ?)",
       name,
       a.created_at,
       source.company,
       source.incarnation,
-      this.out.fingerprint(this.p.app(name)!),
       Date.now()
     );
     this.p.afterEnable(name);

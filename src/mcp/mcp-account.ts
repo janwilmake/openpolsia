@@ -811,7 +811,7 @@ async function confirmDelete(
   if (!post) return form();
   if (!sameName(f.get("confirm") ?? "", company.name)) return form(400, { wrongName: true });
   const busy = (by: LockFor) =>
-    by === "delete" ? pageOf("Deleting", `${company.name} is being deleted already.`, 409) : pageOf("Not now", `Something is moving in or out of ${company.name}. Nothing was deleted. Try again in a minute.`, 409);
+    by === "delete" ? pageOf("Deleting", `${company.name} is being deleted already.`, 409) : pageOf("Not now", `Something is moving in or out of ${company.name}. Nothing was deleted. Try again in a few minutes.`, 409);
   const lock = await lockCompany(env.DB, company.id, "delete");
   if ("busy" in lock) return busy(lock.busy);
   const work = async () => {

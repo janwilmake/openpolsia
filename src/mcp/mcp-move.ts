@@ -14,8 +14,8 @@
 // source as it was. Neither company can be deleted meanwhile, and nothing
 // moves in or out of one that is being deleted (company-lock.ts). dryRun
 // says what would move and what would stay. Each move is recorded in both
-// companies' activity (members activity) and noted in their chats. Secret values never leave the company DOs (the
-// source seals them for the target).
+// companies' activity (members activity) and noted in their chats. Secret
+// values never leave the company DOs (the source seals them for the target).
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
@@ -80,6 +80,8 @@ interface Ctx {
   dryRun: boolean;
   /** The delete it runs for (company-lock.ts) */
   holder?: string;
+  /** The phone with its app: "The number … is safe" (movePhoneKind) */
+  numbers?: string;
 }
 
 /** Recorded in both companies' activity and chats (not for a dry run). */
@@ -270,8 +272,9 @@ async function movePhoneKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnsw
   const numbers = `${plan.numbers.length === 1 ? "the number" : plan.numbers.length ? "the numbers" : "the phone account"} ${plan.numbers.join(", ")}`.trim();
   const moves = [`${numbers}, with what is paid, the spend cap, recordings and paperwork`];
   const body = { kind: "phone", from: c.from.slug, to: c.to.slug };
+  const safe = `T${numbers.slice(1)} ${plan.numbers.length > 1 ? "are" : "is"} safe`;
   if (app && c.dryRun) {
-    const dry = await moveAppKind({ ...c, name: app }, true);
+    const dry = await moveAppKind({ ...c, name: app, numbers: safe }, true);
     const d = answered(dry.answer);
     return { ok: dry.ok, what, answer: dry.ok ? answer({ ...d, ...body, moves: [...moves, ...d.moves] }) : dry.answer };
   }
@@ -280,7 +283,7 @@ async function movePhoneKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnsw
     await chargeBeforeMove(c.env, c.from.id);
     const phone = { go: () => switchPhone(c.env, plan.accountSid, c.from, c.to), back: () => switchPhone(c.env, plan.accountSid, c.to, c.from, Date.now(), { holder: c.holder }) };
     if (app) {
-      const moved = await moveAppKind({ ...c, name: app }, true, phone);
+      const moved = await moveAppKind({ ...c, name: app, numbers: safe }, true, phone);
       if (!moved.ok) return { ...moved, what };
       const d = answered(moved.answer);
       moves.push(...(d.moves ?? []));
@@ -351,8 +354,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   }
   const sec = await src("outSecrets", { names: plan.secrets, to: c.to.id, name });
   if (isErr(sec)) return { ok: false, answer: fail(sec.error), what };
-  const check = await dst("inCheck", { plan, sealed: sec.sealed, from: c.from.id });
-  if (isErr(check)) return { ok: false, answer: fail(check.error), what };
+  const check = await dst("inCheck", { plan, sealed: sec.sealed });
+  if (isErr(check)) return { ok: false, answer: fail((check as { taken?: true }).taken && c.numbers ? `${check.error} ${c.numbers} in ${c.from.name}.` : check.error), what };
 
   // What moves and what stays, in words
   const regs = domains?.hostnames.length
@@ -432,7 +435,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       for (const g of page.rows) if (g.table === "static_signup") for (const r of g.rows) signupsAfter = Math.max(signupsAfter, Number(r.id) || 0);
       if (page.app) {
         began = true;
-        const b = await dst("inBegin", { app: page.app, incarnation, from: c.from.id });
+        const b = await dst("inBegin", { app: page.app, incarnation });
         if (isErr(b)) return abort(b.error);
       }
       const r = await dst("inRows", { name, text });
@@ -515,9 +518,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       const wait = MOVE_SWITCH.waitMs ?? EDGE_LIMITS.hostMs + EDGE_LIMITS.freshMs + 1_000;
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     }
-    // From here on the next move never replaces this copy (MoveIn.keep)
-    fin = await dst("inKeep", { name });
-    if (!isErr(fin)) fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter, fingerprint: plan.fingerprint });
+    fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter, fingerprint: plan.fingerprint });
   } catch (e) {
     fin = { error: String((e as Error)?.message || e).slice(0, 200) };
   }

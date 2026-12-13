@@ -31,7 +31,7 @@ import { twilioSignature } from "../src/capabilities/phone/twilio";
 import { switchPhone } from "../src/capabilities/phone/phone-move";
 import { lockCompany, type CompanyLock } from "../src/platform/company-lock";
 import { applyDomainMove, planDomainMove } from "../src/capabilities/domains/domain-manage";
-import { CompanyTrash } from "../src/platform/trash";
+import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
 import { completeTransfer } from "../src/platform/members";
 import { saveSecret, seal } from "../src/platform/secrets";
 import { domainSalesTick, runDomainRenewals } from "../src/capabilities/domains/domain-sales";
@@ -830,7 +830,7 @@ await test("the target can't be deleted while something moves into it; nothing m
   });
   assert.equal((await w.click({ with: "move", to: "c2" })).status, 303);
   assert.equal(other!.status, 409);
-  assert.match(textOf(other!.html), /Something is moving in or out of Beta\. Nothing was deleted\. Try again in a minute\./);
+  assert.match(textOf(other!.html), /Something is moving in or out of Beta\. Nothing was deleted\. Try again in a few minutes\./);
   assert.deepEqual(w.q(`SELECT company_id, released_at FROM phone_number`), [{ company_id: "c2", released_at: null }]);
   assert.deepEqual([w.destroyed, locks(w)], [["c1"], []]);
 }));
@@ -1069,12 +1069,11 @@ const specOf = (w: World, co: string) => {
   return w.cos[co].apps.hostSpec("phone", "production", "App", "main", a.created_at) as Promise<any>;
 };
 
-await test("cut off with the copy on, before the phone switched: its crons and alarms wait; the next click to the same company replaces it", using(undefined, async (w) => {
+await test("cut off with the copy on, before the phone switched: its crons and alarms wait; the same move again refuses and leaves the copy alone; to another company it goes", using(undefined, async (w) => {
   await w.account("c1", { app: "phone" });
   await w.phoneApp(true);
   await cutOff(w, "before the switch");
   assert.deepEqual(w.q(`SELECT company_id FROM phone_number`), [{ company_id: "c1" }]);
-  assert.equal(w.cos.c2.apps.list("beta").some((a: any) => a.name === "phone"), true);
   assert.match((await specOf(w, "c2")).wait, /still moving here/);
   assert.equal((await specOf(w, "c2")).ms, 60_000);
   assert.equal(await w.ticks("c2"), 0);
@@ -1084,28 +1083,32 @@ await test("cut off with the copy on, before the phone switched: its crons and a
     assert.match((await specOf(w, "c2")).wait, /still moving here/);
     assert.equal(await w.ticks("c1"), 1, "the old one's run");
   });
+  // The copy is on: someone signed up on it
+  const { sql } = w.cos.c2;
+  for (const q of STATIC_SIGNUP_SQL) sql.exec(q);
+  sql.exec("INSERT INTO static_signup (app, env, email, created_at) VALUES ('phone', 'production', 'ada@example.com', '2026-01-01')");
+  const copy = () => [[...sql.exec("SELECT * FROM app WHERE name = 'phone'")], [...sql.exec("SELECT * FROM app_version WHERE app = 'phone'")], [...sql.exec("SELECT * FROM app_object WHERE app = 'phone'")], [...sql.exec("SELECT * FROM static_signup")]];
+  const was = copy();
+  assert.equal(was[3].length, 1);
   await later(11, async () => {
-    // One call more in the old one's log
-    assert.match(await (await w.call("/api/phone/c1/phone/live/phone/done")).text(), /c1\/phone\/live 2</);
     const r = await w.click({ with: "move", to: "c2" });
-    assert.equal(r.status, 303, textOf(r.html));
-    assert.match(await (await w.call("/api/phone/c2/phone/live/phone/voice")).text(), /c2\/phone\/live 2</, "the old one's data, not the cut copy's");
-    assert.ok((await specOf(w, "c2")).spec);
-    assert.equal(await w.ticks("c2"), 1);
+    assert.equal(r.status, 409);
+    assert.match(
+      textOf(r.html),
+      /didn't move: Beta already has an app named "phone", maybe from a move that stopped halfway\. Move to another company, or delete that one there first \(it goes to the trash, and the name is free again after 7 days\)\. The number \+14155550100 is safe in Acme\. Nothing was deleted\./
+    );
+    assert.match((await w.tool({ kind: "phone", name: "phone" })).body.error, /The number \+14155550100 is safe in Acme\.$/);
+    assert.deepEqual(copy(), was);
+    assert.deepEqual([w.there(), w.q(`SELECT company_id, released_at FROM phone_number`)], [true, [{ company_id: "c1", released_at: null }]]);
+    const ok = await w.click({ with: "move", to: "c3" });
+    assert.equal(ok.status, 303, textOf(ok.html));
+    assert.match(await (await w.call("/api/phone/c3/phone/live/phone/voice")).text(), /c3\/phone\/live 1</);
+    assert.equal(await w.ticks("c3"), 1);
+    assert.deepEqual(copy(), was);
   });
 }));
 
-await test("a copy that was changed there since isn't replaced", using(undefined, async (w) => {
-  await w.account("c1", { app: "phone" });
-  await w.phoneApp();
-  await cutOff(w, "before the switch");
-  w.cos.c2.write("apps/phone/index.js", PHONE_APP + "// mine");
-  assert.equal((await w.cos.c2.apps.deploy({ name: "phone" }, "beta")).error, undefined);
-  await later(11, async () => assert.match(textOf((await w.click({ with: "move", to: "c2" })).html), /Beta already has an app named "phone"/));
-  assert.deepEqual([w.there(), w.q(`SELECT company_id FROM phone_number`)], [true, [{ company_id: "c1" }]]);
-}));
-
-await test("cut off after the phone switched: the app there is the one in use, never replaced, and its crons start within the hour", using(undefined, async (w) => {
+await test("cut off after the phone switched: the app there is the one in use, and its crons start within the hour", using(undefined, async (w) => {
   await w.account("c1", { app: "phone" });
   await w.phoneApp(true);
   await cutOff(w, "outFinish");
@@ -1117,7 +1120,7 @@ await test("cut off after the phone switched: the app there is the one in use, n
   });
 }));
 
-await test("the last word lost after the old app was put away: that one restored later never replaces the app that runs", using(undefined, async (w) => {
+await test("the last word lost after the old app was put away: the new one's crons start within the hour", using(undefined, async (w) => {
   // An app that nothing points at
   await w.account("c1", { app: "phone" });
   await w.phoneApp(true);
@@ -1125,10 +1128,11 @@ await test("the last word lost after the old app was put away: that one restored
   w.run(`DELETE FROM phone_account`);
   w.failing.set("inDone", 1);
   assert.equal((await w.tool({ kind: "app", name: "phone" })).error, false);
-  const trash = new CompanyTrash(w.cos.c1.sql, { app: w.cos.c1.apps.trashHandler(() => "acme") });
-  const id = (trash.list() as any[]).find((t) => t.kind === "app").id;
-  assert.equal((await trash.restore(id) as any).error, undefined);
-  assert.match((await w.tool({ kind: "app", name: "phone" })).body.error, /already has an app named "phone"/);
+  assert.equal(await w.ticks("c2"), 0);
+  await later(61, async () => {
+    assert.ok((await specOf(w, "c2")).spec);
+    assert.equal(await w.ticks("c2"), 1);
+  });
 }));
 
 await test("cut off right after the phone switched: the page lists only the rest, and the next click finishes", using(undefined, async (w) => {
@@ -1185,7 +1189,7 @@ await test("plain words: the agent's list leaves the domains to the choice; a ne
   await w.phoneApp();
   w.cos.c2.write("apps/phone/index.html", "<p>hi</p>");
   await w.cos.c2.apps.deploy({ name: "phone", goLive: true }, "beta");
-  assert.match(textOf((await w.click({ with: "move", to: "c2" }, link)).html), /didn't move: Beta already has an app named "phone", and a move keeps the name: delete that one there first, or move to another company\. Nothing was deleted\./);
+  assert.match(textOf((await w.click({ with: "move", to: "c2" }, link)).html), /didn't move: Beta already has an app named "phone", maybe from a move that stopped halfway\..* is safe in Acme\. Nothing was deleted\./);
 }));
 
 // ---------- The small ones ----------

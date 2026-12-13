@@ -43,9 +43,9 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
       return wrote(await apps.moveOut.finish(s(a.name), s(a.incarnation), { slug: s(a.toSlug), name: s(a.toName) }, Number(a.signupsAfter) || 0, s(a.fingerprint)));
     // An app comes in (app-move.ts MoveIn)
     case "inCheck":
-      return read(await apps.moveIn.check(a.plan, Array.isArray(a.sealed) ? a.sealed : [], s(a.from)));
+      return read(await apps.moveIn.check(a.plan, Array.isArray(a.sealed) ? a.sealed : []));
     case "inBegin":
-      return wrote(await apps.moveIn.begin(a.app, s(a.incarnation), s(a.from)));
+      return wrote(await apps.moveIn.begin(a.app, s(a.incarnation)));
     case "inRows":
       return read(apps.moveIn.rows(s(a.name), s(a.text), a.late === true));
     case "inSecrets":
@@ -61,8 +61,6 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
           { company: s(a.from), incarnation: s(a.source) }
         )
       );
-    case "inKeep":
-      return wrote(apps.moveIn.keep(s(a.name)));
     case "inDone":
       return wrote(apps.moveIn.done(s(a.name)));
     // Whether an app is still here (MoveIn.waits, asked by the company it went to)

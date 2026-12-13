@@ -1816,7 +1816,7 @@ export class CompanyApps {
     this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
     const port = this.movePort();
     this.moveOut = new MoveOut(port);
-    this.moveIn = new MoveIn(port, this.moveOut);
+    this.moveIn = new MoveIn(port);
     this.usage = new CompanyUsage(o.sql, (fn) => (o.state.storage?.transactionSync ? o.state.storage.transactionSync(fn) : fn()));
     // Usage above the included amount at cost + 10% from USAGE_MARKUP_FROM on
     this.usage.markupFrom = usageMarkupStart(o.env);
