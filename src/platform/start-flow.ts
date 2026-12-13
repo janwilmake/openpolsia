@@ -42,7 +42,7 @@ import type { Env } from "./types";
 import { DEFAULT_BRAND, brandOfHost, type Brand } from "./brand";
 import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
-import { ONBOARDING_TTL_MS, hasNoCompany, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, type Onboarding } from "./onboarding";
+import { ONBOARDING_TTL_MS, hasNoCompany, noOpenInvite, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, waitingChoice, type Onboarding } from "./onboarding";
 import { recordFunnel } from "./paywall";
 import { signInRedirect } from "./sign-in";
 import { withFirstTouch } from "./signup-source";
@@ -146,6 +146,35 @@ async function noteFlow(db: D1Database, userId: string, o: { method?: string; ai
 /** start_flow.method of someone who came by an invite */
 export const INVITED = "invite";
 
+/** Someone connects an AI (mcp-oauth.ts): are they asked first what they
+ *  want to do? Only who owns no company, is in none, has no open invite to
+ *  their own verified address, and didn't say it yet, here or when they
+ *  connected before. Null: not asked, also when the database fails (it is
+ *  never in the way of connecting). Else the language to ask it in. */
+export async function asksFirstCompany(db: D1Database, userId: string, request: Request): Promise<{ lang: Lang } | null> {
+  try {
+    const r = await db
+      .prepare(
+        `SELECT u.onboarding, f.lang FROM "user" u LEFT JOIN start_flow f ON f.user_id = u.id
+          WHERE u.id = ?1 AND COALESCE(f.method, ?3) = ?3
+            AND NOT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM company_member WHERE user_id = ?1)
+            AND ${noOpenInvite("?2")}`
+      )
+      .bind(userId, Date.now(), INVITED)
+      .first<{ onboarding: string | null; lang: string | null }>();
+    return r && !waitingChoice(r.onboarding) ? { lang: visitorLang(request, r.lang) } : null;
+  } catch (e) {
+    console.error("first company not asked", String(e).slice(0, 120));
+    return null;
+  }
+}
+
+/** The visitor's choice, else the language they had here before (another
+ *  device), else their browser's */
+const visitorLang = (request: Request, before: string | null | undefined): Lang =>
+  chosenLang(request) ?? (isLang(before) ? before : null) ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
+
 export const guideOf = (ref: string | null | undefined): ClientGuide | null => CLIENTS.find((c) => c.ref === ref) ?? null;
 
 interface Grant {
@@ -247,10 +276,8 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (api) return startApi(request, env, ctx, url, session?.user.id ?? null);
   const step = m![1] || (m![2] ? "connect" : "");
   const brand = brandOfHost(url.hostname);
-  // The visitor's choice, else the language they had here before (another
-  // device), else their browser's
   let flow = session ? await startFlowOf(env.DB, session.user.id) : null;
-  const lang = chosenLang(request) ?? flow?.lang ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
+  const lang = visitorLang(request, flow?.lang);
   const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
   const cookie = readStartCookie(request, url);
   // Who builds it (start-hooks.ts): on the two pages with a line
@@ -393,8 +420,9 @@ async function offerIdeasHere(db: D1Database, userId: string): Promise<boolean> 
   return state === "never" && (await somethingLive(db, userId));
 }
 
-/** The answer in a form of /start/new or /start/grow. */
-function answerOf(form: URLSearchParams, step: "new" | "grow"): { answer: Onboarding } | { error: "empty" | "long"; text: string } {
+/** The answer in a form of /start/new or /start/grow (also asked when
+ *  someone connects an AI first: mcp-oauth.ts). */
+export function answerOf(form: URLSearchParams, step: "new" | "grow"): { answer: Onboarding } | { error: "empty" | "long"; text: string } {
   const method = step === "grow" ? "existing" : form.get("onboarding") === "surprise" ? "surprise" : "idea";
   // "Surprise me" has no line: what was typed for an idea is left out
   const r = onboardingFromForm(new URLSearchParams({ onboarding: method, onboarding_text: method === "surprise" ? "" : form.get("onboarding_text") || "" }));

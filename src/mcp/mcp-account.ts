@@ -77,7 +77,7 @@ import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payment
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
-import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
+import { clearOnboarding, createCompanyArgs, onboardingStep, onboardingForAgent } from "../platform/onboarding";
 import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
 import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
@@ -468,7 +468,7 @@ export const noCompanyAnswer = (): McpCallAnswer =>
  *  when they connected (onboarding.ts), what to do now. */
 async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallAnswer> {
   const user = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(state.grant.user_id).first<{ email: string | null }>();
-  const chosen = await pendingOnboarding(env.DB, state.grant.user_id);
+  const chosen = await onboardingForAgent(env.DB, state.grant.user_id);
   return answer({
     company: null,
     founder: { email: user?.email ?? null },

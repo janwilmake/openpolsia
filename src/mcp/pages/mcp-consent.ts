@@ -1,20 +1,11 @@
-// The MCP consent page (/oauth/authorize, mcp-oauth.ts): an outside agent
-// (Claude Code, claude.ai, ...) asks to use the founder's companies. Shown
-// only to the signed-in founder, who just allows it or not: no company is
-// picked here (each MCP session works on one, see mcp-account.ts). There is
-// one access level (full, decision of 6 December 2026), said in one line.
-// A founder with no company yet also gets "Your first company" in the same
-// form (onboarding.ts): optional, stored only when they click Allow.
-// A company's delete page and its undo, and the confirm pages of a live Stripe request and of an app's live Stripe rule
-// (stripe-approval-link.ts) are here too. No script; the form
-// posts to /oauth/consent (same-origin only, see isCrossSiteWrite in
-// worker.ts). Everything from the client (its name, where it sends people
-// back) is escaped, and a name the app chose itself is marked as unchecked:
-// what the founder can trust is where the access goes (the redirect host).
+// The look of the confirm pages, and those that have no file of their own:
+// a company's delete page and its undo, the confirm pages of a live Stripe
+// request and of an app's live Stripe rule (stripe-approval-link.ts), the
+// sign-in page, the invite pages. No script. The consent page itself
+// (/oauth/authorize) is in connect-pages.ts.
 
 import { escapeHtml } from "../../platform/types";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
-import { ONBOARDING_TEXT_MAX, type OnboardingInput } from "../../platform/onboarding";
 import { MARK } from "../../platform/pages/site-kit";
 import { LANG_MENU_CSS, fill, langHref, langMenu, langTag, stringsOf, type Lang } from "../../platform/strings";
 
@@ -27,14 +18,8 @@ const STYLE = `
   h1 { font-family: Georgia, "Times New Roman", serif; font-size: 24px; margin: 0 0 4px; word-break: break-word; }
   .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; overflow-wrap: anywhere; }
   .can { font-size: 14px; margin: 0 0 20px; }
-  .can ul { margin: 8px 0 10px; padding-left: 18px; }
-  .can li { margin: 3px 0; }
-  .can .note { color: var(--muted); }
-  .to { font-size: 15px; margin: 0 0 16px; word-break: break-all; }
-  .to strong { font-size: 17px; }
   ul.gone { font-size: 14px; margin: 0 0 16px; padding-left: 20px; }
   .actions { display: flex; gap: 8px; }
-  .agree { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
   button { font: inherit; font-size: 14px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   label.type { display: block; font-size: 14px; margin: 0 0 12px; word-break: break-word; }
@@ -42,19 +27,6 @@ const STYLE = `
   .wrong { color: #c0392b; font-size: 14px; margin: 0 0 12px; }
   .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; }
   a { color: inherit; }
-  fieldset.start { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 12px; margin: 0 0 20px; }
-  fieldset.start legend { font-size: 14px; font-weight: 600; padding: 0 4px; }
-  .seg { position: relative; display: flex; flex-wrap: wrap; gap: 6px; }
-  .seg > input[type=radio] { position: absolute; opacity: 0; width: 1px; height: 1px; }
-  .seg > label.opt { font-size: 14px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; }
-  .seg > input:checked + label.opt { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-  .seg > input:focus-visible + label.opt { outline: 2px solid var(--warn-line); outline-offset: 2px; }
-  .seg > label.line { flex-basis: 100%; font-size: 14px; margin-top: 6px; }
-  .seg > input.text { flex-basis: 100%; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
-  .seg .l-surprise, .seg .l-existing { display: none; }
-  #ob-surprise:checked ~ label.line .l-idea, #ob-existing:checked ~ label.line .l-idea { display: none; }
-  #ob-surprise:checked ~ label.line .l-surprise, #ob-existing:checked ~ label.line .l-existing { display: inline; }
-  fieldset.start .note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
   .keep { border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px 10px; margin: 0 0 16px; font-size: 14px; min-width: 0; }
   .keep legend { font-weight: 600; padding: 0 4px; }
   .keep ul { list-style: none; margin: 0 0 8px; padding: 0 0 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -84,87 +56,6 @@ export const CONSENT_HEADERS = {
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer"
 };
-
-/** What a connected agent can do, as a short list. */
-export const ACCESS_INTRO = "For all your companies, it can:";
-export const ACCESS_ITEMS = [
-  "Start companies and switch between them",
-  "Build, deploy and run websites and apps, with databases and scheduled jobs",
-  "Read and send email from your company's address",
-  "Take payments with Stripe, and refund them",
-  "Put your sites and email on your own domain",
-  "Keep documents, files and Git repos",
-  "Store keys your apps use, without seeing them",
-  "Show your numbers and what waits for your approval"
-];
-export const ACCESS_NOTE = "Live payments and refunds wait for your approval. Paying OpenPolsia, changing your plan and deleting a company always take your click.";
-
-export interface ConsentView {
-  clientName: string;
-  /** Where the client sends the founder back (host, or the scheme of a native app) */
-  redirectHost: string;
-  /** The client's own address when it identified itself with a metadata document */
-  verifiedHost?: string;
-  /** It sends the founder back to claude.ai or claude.com */
-  known?: boolean;
-  /** It sends the founder back to a website (https, not this computer) */
-  webRedirect?: boolean;
-  /** The authorization request, signed (mcp-oauth.ts), as hidden fields */
-  hidden: Record<string, string>;
-  error?: string;
-  /** A user with no company yet: the first company, asked in the same form
-   *  (onboarding.ts), with what it had (after an error, or a stored choice) */
-  onboarding?: OnboardingInput | null;
-}
-
-/** The first company, for a founder with no company yet: three choices and
- *  one line, optional (left empty: skipped). No script: the line's caption
- *  follows the choice in CSS. */
-function onboardingHTML(o: OnboardingInput | null): string {
-  const method = o?.method ?? "idea";
-  const opt = (value: string, label: string) =>
-    `<input type="radio" name="onboarding" value="${value}" id="ob-${value}"${method === value ? " checked" : ""}><label class="opt" for="ob-${value}">${label}</label>`;
-  return `<fieldset class="start"><legend>Your first company</legend><div class="seg">
-${opt("idea", "New company")}${opt("surprise", "Surprise me")}${opt("existing", "I already run a business")}
-<label class="line" for="ob-text"><span class="l-idea">Your idea, in one line</span><span class="l-surprise">A page about you (optional)</span><span class="l-existing">Your business and its website</span></label>
-<input class="text" id="ob-text" name="onboarding_text" maxlength="${ONBOARDING_TEXT_MAX}" autocomplete="off" value="${escapeHtml(o?.text ?? "")}">
-</div><p class="note">Optional. Your agent starts with it: a live website with a sign-up form.</p></fieldset>`;
-}
-
-/** brand: the host's (brand.ts): only the fixed text is in it; the
- *  request (hidden fields, the client, where it goes back) never changes. */
-export function consentPageHTML(v: ConsentView, brand: Brand = DEFAULT_BRAND): string {
-  const name = escapeHtml(v.clientName);
-  const hidden = Object.entries(v.hidden)
-    .map(([k, val]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(val)}">`)
-    .join("");
-  const host = escapeHtml(v.redirectHost);
-  const sub = v.known
-    ? "Known app (Claude)"
-    : v.verifiedHost
-      ? `Name from ${escapeHtml(v.verifiedHost)}`
-      : "Name chosen by the app, not checked";
-  const head = `<h1>Connect ${name}</h1>
-<p class="muted">${sub}</p>
-<p class="to">Sends you back to <strong>${host}</strong></p>
-${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</strong>. Only allow it if you just connected an app on that site.</div>` : ""}`;
-  return page(
-    `Connect ${v.clientName}`,
-    `${head}
-${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
-<form method="post" action="/oauth/consent">${hidden}
-${v.onboarding !== undefined ? onboardingHTML(v.onboarding) : ""}
-<div class="can"><p>${escapeHtml(ACCESS_INTRO)}</p><ul>${ACCESS_ITEMS.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul><p class="note">${escapeHtml(brandText(ACCESS_NOTE, brand))}</p></div>
-<div class="actions"><button type="submit" name="decision" value="allow" class="primary">Allow</button><button type="submit" name="decision" value="deny">Cancel</button></div>
-<p class="agree">${CONSENT_AGREE_HTML}</p>
-</form>`
-  );
-}
-
-/** Under the consent form's buttons: the terms' own conditions (terms:
- *  18 or older; research/promises-check.md). Relative links: the page is
- *  on the brand's own site. */
-export const CONSENT_AGREE_HTML = 'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>, and confirm you are 18 or older.';
 
 /** What the company has that outlives it (delete-keeps.ts): one choice for
  *  all of it, nothing chosen yet; and a line about its Stripe account. */
