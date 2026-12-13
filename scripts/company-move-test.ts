@@ -741,8 +741,11 @@ await test("inside one company, as renames: data, files, domains, secrets, its r
     assert.equal(n(c1, "SELECT COUNT(*) AS n FROM document WHERE title LIKE 'apps/journal/%'"), 0);
     assert.ok(![...w.r2.objects.keys()].some((k) => k.startsWith("c1/apps/journal/")));
     assert.deepEqual(w.q(`SELECT company_id, app_name FROM custom_domain`), [{ company_id: "c1", app_name: "notes" }]);
+    // Also when the company sleeps while the move waits: the old name is held
+    for (const step of ["outFreeze", "outObject", "outFinish"]) w.asleep.add(step);
     const out = await w.move(go);
     assert.equal(out.error, false, out.text);
+    assert.equal(n(c1, "SELECT COUNT(*) AS n FROM app_move_out"), 0);
     assert.deepEqual((await w.req("c1", "journal", "/list")).json, before, "now journal");
     assert.deepEqual((await w.req("c1", "journal", "/add?t=c")).json, { ok: true });
     assert.deepEqual(w.q(`SELECT company_id, app_name FROM custom_domain`), [{ company_id: "c1", app_name: "journal" }]);

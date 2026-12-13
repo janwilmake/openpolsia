@@ -3307,15 +3307,8 @@ export class CompanyApps {
       return { error: `A new app's name is at most ${MAX_NEW_APP_NAME_LENGTH} characters (its preview address must fit in a host name). Pick a shorter name.` };
     }
 
-    if (!existing) {
-      const count = this.appCount();
-      const max = tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
-      if (count >= max) {
-        const names = ([...this.sql.exec("SELECT name FROM app ORDER BY created_at")] as any[]).map((r) => r.name);
-        const error = `This plan allows ${max} apps (existing: ${names.join(", ")}). Deploy a new version of an existing app instead${tier === "paid" ? "" : `, or add a card with auto-recharge (up to ${MAX_APPS_PAID} apps)`}.`;
-        return tier === "paid" ? { error } : { error, ...paywall("more_apps") };
-      }
-    }
+    const full = !existing && this.appsFull(tier, "Deploy a new version of an existing app instead");
+    if (full) return full;
 
     // The newest document per path wins (titles aren't unique)
     const prefix = folder + "/";
@@ -3962,8 +3955,13 @@ export class CompanyApps {
     return out;
   }
 
-  private appCount(): number {
-    return Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app")][0] as any).n);
+  /** Why the plan has no place for another app, or null. instead: what to do. */
+  private appsFull(tier: Tier, instead: string) {
+    const max = tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
+    const names = ([...this.sql.exec("SELECT name FROM app ORDER BY created_at")] as any[]).map((r) => r.name);
+    if (names.length < max) return null;
+    const error = `This plan allows ${max} apps (existing: ${names.join(", ")}). ${instead}${tier === "paid" ? "" : `, or add a card with auto-recharge (up to ${MAX_APPS_PAID} apps)`}.`;
+    return tier === "paid" ? { error } : { error, ...paywall("more_apps") };
   }
 
   /** Set an app aside for the trash: its row goes (the record, the edge and
@@ -4005,7 +4003,7 @@ export class CompanyApps {
     if (!row || typeof row.name !== "string" || !validAppName(row.name)) return { error: "This trash entry has no app." };
     const name = row.name;
     if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it. Delete or rename that one first.`, keep: true };
-    const max = (await this.tier()) === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
+    const tier = await this.tier();
     // Its custom domains (only released by the purge, unless the founder
     // removed one meanwhile)
     let domains: string[] = [];
@@ -4021,14 +4019,8 @@ export class CompanyApps {
     // From here on no await: the app row comes back and the trash row goes
     // in one step (one atomic write in the Durable Object)
     if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it. Delete or rename that one first.`, keep: true };
-    const count = this.appCount();
-    if (count >= max) {
-      return {
-        error: `Not restored: this plan allows ${max} apps, and there are ${count}. Delete one first${max === MAX_APPS_FREE ? `, or add a card with auto-recharge (up to ${MAX_APPS_PAID} apps)` : ""}.`,
-        keep: true,
-        ...(max === MAX_APPS_FREE ? paywall("more_apps") : {})
-      };
-    }
+    const full = this.appsFull(tier, "Delete one first");
+    if (full) return { ...full, keep: true };
     const have = new Set<string>(this.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
     // Moved to another company (the move tool): it comes back turned off,
     // so it never runs (crons, email) next to the copy there

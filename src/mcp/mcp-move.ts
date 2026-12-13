@@ -417,6 +417,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   ];
   const after = [
     ...(name === MAIN_APP ? [`${c.from.slug}'s short address says "Not live yet": it has no website then.`] : there === MAIN_APP ? [`It is ${c.to.slug}'s website: its short address serves it.`] : []),
+    ...(same && name !== MAIN_APP ? ["Its preview and live addresses have the new name: the old ones stop."] : []),
     ...(plan.auth ? [`Its users sign in again (sign-in is per ${same ? "app" : "company"}).`] : []),
     ...(plan.payments && !same ? [`Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); stripeRule settings are set again there.`] : []),
     ...(plan.email && !same ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
