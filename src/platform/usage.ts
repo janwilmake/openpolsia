@@ -1027,6 +1027,13 @@ export class CompanyUsage {
     }
   }
 
+  /** Storage counts again from now: the time before isn't counted. */
+  skipStorage(now: number) {
+    this.ensure();
+    this.accrued.clear();
+    this.sql.exec("UPDATE usage_storage SET at = ?", now);
+  }
+
   /** Every amount of a month. */
   rows(month: string): { app: string; metric: UsageMetric; amount: number }[] {
     this.ensure();

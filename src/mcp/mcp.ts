@@ -66,11 +66,13 @@ import {
   noCompanyAnswer,
   notFound,
   requestCompany,
+  restoreCompanyCall,
   runAccountTool,
   startSession,
   type McpCompany,
   type McpState
 } from "./mcp-account";
+import { COMPANY_TRASH_PREFIX } from "../platform/company-trash";
 import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
 import { FILES_EXTENSION, SAVE_FILE, fileTransfersOn, loggedFiles, saveFileCall, saveFileTool, showsSaveFile, type SaveFileOutcome, type SaveFileStub } from "./mcp-file-transfer";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillText, skillsRequest, type SkillsAnswer } from "./mcp-skills";
@@ -172,7 +174,7 @@ const CORS = {
 
 /** The account and the money (pricing v3, pricing.ts). */
 const ACCOUNT_LINE = (chatgpt: boolean) =>
-  `The founder's account: companies are free and unlimited (no plan, no slots). ${chatgpt ? "" : "The usage wallet (wallet: credit that pays usage above the free allowance, at cost + 10%; monthlyTopUp, topUpLink, autoRecharge, setWalletCap) and the founder's billing page (/billing: card, monthly top-up, auto-recharge, limits). "}listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks); exportAccount and deleteAccount (the founder's data, their whole account: links emailed to the founder only). members: the company's team (invite people by email as member or admin, remove them; invite with role owner hands the company over in one step; seats are free); the owner pays for what a company uses, unless someone in the team agreed to (members list). move: one domain, app, repo or the phone to another company the founder owns, with its data (dryRun first). Building it for a client: createCompany with parent (the founder's agency company) so it shows under that one in their list of companies (each person's own list; a handover doesn't pass it on; updateCompany parent moves one later), and put live payments (setupPayments for) and bought domains (the page's registrant choice) in the client's name from day 1, so they move with the handover.`;
+  `The founder's account: companies are free and unlimited (no plan, no slots). ${chatgpt ? "" : "The usage wallet (wallet: credit that pays usage above the free allowance, at cost + 10%; monthlyTopUp, topUpLink, autoRecharge, setWalletCap) and the founder's billing page (/billing: card, monthly top-up, auto-recharge, limits). "}listConnections and revokeConnection (the founder's connected agents) and deleteCompany (two calls: the first lists what goes, the second, with its code, deletes after the founder's yes in the chat; restoreFromTrash brings it back for 7 days); exportAccount and deleteAccount (the founder's data, their whole account: links emailed to the founder only). members: the company's team (invite people by email as member or admin, remove them; invite with role owner hands the company over in one step; seats are free); the owner pays for what a company uses, unless someone in the team agreed to (members list). move: one domain, app, repo or the phone to another company the founder owns, with its data (dryRun first). Building it for a client: createCompany with parent (the founder's agency company) so it shows under that one in their list of companies (each person's own list; a handover doesn't pass it on; updateCompany parent moves one later), and put live payments (setupPayments for) and bought domains (the page's registrant choice) in the client's name from day 1, so they move with the handover.`;
 const MONEY_LINE = (chatgpt: boolean) =>
   chatgpt
     ? "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's card with a monthly top-up or auto-recharge (a tool that needs it answers with paywall: tell the founder why in one line). A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall."
@@ -716,7 +718,9 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // protocol, or the request to send the files
       let files: Exclude<SaveFileOutcome, { answer: McpCallAnswer }> | null = null;
       try {
-        companyTool = APP_TOOL_NAMES.includes(name) || (savesFiles && name === SAVE_FILE) || (await mcpToolListWithoutCompany()).some((t) => t.name === name);
+        // A deleted company is in none of them: restored beside the company tools
+        const restores = name === "restoreFromTrash" && typeof args.id === "string" && args.id.startsWith(COMPANY_TRASH_PREFIX);
+        companyTool = !restores && (APP_TOOL_NAMES.includes(name) || (savesFiles && name === SAVE_FILE) || (await mcpToolListWithoutCompany()).some((t) => t.name === name));
         let callArgs: Record<string, unknown> = args;
         let refused: McpCallAnswer | null = null;
         if (companyTool && Object.prototype.hasOwnProperty.call(args, COMPANY_ARG)) {
@@ -783,7 +787,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           else if (!TRIAL_TOOLS.includes(name)) refused = companyTool || ACCOUNT_TOOL_NAMES.includes(name) ? await trialRefusal(env, issuer, trial, name) : { unknownTool: true };
           else if (problem) refused = await trialRefusal(env, issuer, trial, problem);
         }
-        const own = refused ?? (await runAccountTool(env, (p) => ctx.waitUntil(p), named ? { ...state, company: named } : state, name, callArgs));
+        const own = refused ?? (restores ? await restoreCompanyCall(env, grant, String(args.id)) : null) ?? (await runAccountTool(env, (p) => ctx.waitUntil(p), named ? { ...state, company: named } : state, name, callArgs));
         // Who acts (members.ts): for anyone but the owner, their email for
         // the company's log (attribution)
         acting = !own && target ? await actingAs(env.DB, grant.user_id, target) : null;

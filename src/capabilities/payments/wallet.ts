@@ -1038,9 +1038,11 @@ export class CompanyWallet {
    * amount the budget used then, never more than its hold.
    * A month that ended more than WALLET.closeDays ago is booked a last time
    * and closed. `final` (the company is deleted): every open month is booked
-   * now and closed, whatever the day.
+   * now and closed, whatever the day. `keepNotes` (it goes to the trash):
+   * booked only; it closes with the company's row (company-trash.ts), and
+   * opened again it goes on where it was.
    */
-  async book(now: number, costOf: (month: string, included: number) => number, includedNow: number, final = false): Promise<void> {
+  async book(now: number, costOf: (month: string, included: number) => number, includedNow: number, final = false, keepNotes = false): Promise<void> {
     const u = this.d.usage;
     const today = dayOf(now);
     if (!final && u.walletValue("booked_day") === today) return;
@@ -1070,6 +1072,7 @@ export class CompanyWallet {
         const day = ended ? dayOf(end - 1) : dayOf(now - 86400_000) < `${month}-01` ? `${month}-01` : dayOf(now - 86400_000);
         await bookSpend(db, { companyId, month, day, used: microsOf(Math.max(0, costOf(month, included) - included)) - this.skip(month), now });
         if (final || (ended && now >= end + WALLET.closeDays * 86400_000)) {
+          if (keepNotes) continue;
           await closeMonth(db, companyId, month);
           u.setWalletValue(`included:${month}`, null);
           for (const k of ["skip", "included_plan", "billed"]) if (u.walletValue(`${k}:${month}`) !== "") u.setWalletValue(`${k}:${month}`, null);

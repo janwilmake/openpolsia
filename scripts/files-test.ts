@@ -146,6 +146,7 @@ function d1(totals = true) {
     INSERT INTO company VALUES ('c1', 'acme', 'Acme', 'u1'), ('c2', 'other', 'Other', 'u2');
     INSERT INTO user_billing VALUES ('u1', 'active'), ('u2', 'canceled');`);
   raw.exec(readFileSync("migrations/0022_files.sql", "utf8"));
+  raw.exec(readFileSync("migrations/0132_company_trash.sql", "utf8").split("-- The confirm links")[0]);
   if (totals) raw.exec(TOTALS);
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
@@ -1062,6 +1063,10 @@ console.log("cleanup");
   await sweepFileCleanups(env);
   ok(c1Keys().length > 0, "the sweep doesn't delete them either");
   db.raw.prepare("DELETE FROM company WHERE id = 'c1'").run();
+  db.raw.prepare("INSERT INTO company_trash (company_id, user_id, name, company, deleted_at, purge_at) VALUES ('c1', 'u1', 'Acme', '{}', '', '')").run();
+  await cleanupFiles(env, cleanupPrefix("c1"));
+  ok(c1Keys().length > 0, "nor one in the trash");
+  db.raw.prepare("DELETE FROM company_trash").run();
   await cleanupFiles(env, cleanupPrefix("c1"));
   ok(c1Keys().length === 0 && r2.objects.has("c2/files/a.bin"), "deleting a company deletes everything under its prefix, nothing of others");
   ok(!db.raw.prepare("SELECT 1 FROM file_object WHERE company_id = 'c1'").get() && (await usedBytes(db, "c1")) === 0, "and its usage rows");

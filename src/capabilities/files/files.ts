@@ -1210,14 +1210,14 @@ export async function filesCleanupPending(db: D1Database | undefined, companyId:
 const cleanupBackoffMs = (attempts: number) => Math.min(15 * 60_000 * 2 ** Math.max(0, attempts), 24 * 3600_000);
 
 /** Delete a queued prefix now; done: the queue entry and the usage rows go.
- *  A whole company's prefix is only deleted once its company row is gone
- *  (a queue entry for a company that exists is dropped). */
+ *  A whole company's prefix is only deleted once its company row is gone,
+ *  also from the trash (a queue entry for a company that exists is dropped). */
 export async function runFilesCleanup(env: FilesBindings, prefix: string, opts: { maxBatches?: number } = {}): Promise<{ deleted: number; done: boolean; skipped?: boolean }> {
   const companyId = prefix.slice(0, prefix.indexOf("/"));
   if (prefix === `${companyId}/`) {
     let exists = true;
     try {
-      exists = !!(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(companyId).first());
+      exists = !!(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?1 UNION ALL SELECT 1 FROM company_trash WHERE company_id = ?1`).bind(companyId).first());
     } catch (e) {
       console.error("files: company check failed", String(e).slice(0, 200));
     }
