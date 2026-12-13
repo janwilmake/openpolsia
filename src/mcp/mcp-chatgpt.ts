@@ -22,8 +22,11 @@ export const CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
 /** The tools a ChatGPT connection doesn't have (stripeRequest: the old name
  *  of stripeRead and stripeWrite, still answered for cached tool lists; the
  *  wallet's money tools as billing; confirmAction moves money and takes a
- *  secret's value: its links stay, whatever the founder's switch says). */
-export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "confirmAction", "listInvites"];
+ *  secret's value: its links stay, whatever the founder's switch says).
+ *  Listed names (tool-surface.ts) whose every action is one of these:
+ *  walletSettings; wallet is both. A listed tool with some of them only
+ *  (team invites) is listed without those actions. */
+export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest", "wallet", "walletSettings", "topUpLink", "setWalletCap", "autoRecharge", "confirmAction", "listInvites"];
 
 /** What the request says about its client, besides the grant. */
 export interface ClientHints {

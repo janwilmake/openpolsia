@@ -362,14 +362,24 @@ await test("tools/list: claimLink and the trial's tools only", async () => {
   for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "editFile", "readFile", "listApps", "appLogs", "companyOverview", "listCompanies"]) assert.ok(names.includes(n), n);
   for (const n of ["promoteApp", "rollbackApp", "sendMail", "stripeWrite", "stripeRead", "setupPayments", "createCompany", "deleteCompany", "billing", "wallet", "uploadSecretLink", "deleteSecret", "connectSocial", "sendToList", "fileLink", "copyFile", "setupDomain", "assignDomain", "decideCard", "proposeCard", "pendingApprovals", "createRepo", "repoCloneLink", "setRoutineTrigger", "sendWeeklyUpdate", "uploadFiles", "listConnections", "revokeConnection", "activateCompany",
     // ... and what they are called now (tool-surface.ts)
-    "manageAccount", "manageTeam", "team", "walletStatus", "walletSettings", "manageSecret", "sendNewsletter", "domainStatus", "buyDomain", "setupEmail", "listApprovals", "requestApproval", "decideApproval", "listRepos", "manageRepo", "changeAppData", "setupPhone", "buyPhoneNumber", "adsStatus", "adBalance", "moveToCompany", "saveProfile"]) {
+    "account", "manageTeam", "team", "wallet", "walletSettings", "manageSecret", "sendNewsletter", "domainStatus", "buyDomain", "setupEmail", "listApprovals", "requestApproval", "decideApproval", "listRepos", "manageRepo", "changeAppData", "setupPhone", "buyPhoneNumber", "adsStatus", "adBalance", "moveToCompany", "saveProfile"]) {
     assert.ok(!names.includes(n), `${n} is locked`);
   }
   for (const n of names) {
     // Each of its actions is one of the trial's tools
     const t = r.body.result.tools.find((x: any) => x.name === n);
     const acts = t.inputSchema.properties?.show?.enum ?? t.inputSchema.properties?.action?.enum;
-    const work = acts && SURFACE.some((l) => l.name === n) ? acts.flatMap((a: string) => workingTools(`${n} ${a}`)) : workingTools(n).filter((w) => w !== "founderIntro");
+    const pick = SURFACE.find((l) => l.name === n && l.pick);
+    // A listed tool without an action argument: the actions the trial
+    // doesn't get are left out, so their text isn't in its description
+    if (pick) {
+      const all = await mcpToolListWithoutCompany();
+      for (const act of Object.values(pick.acts)) {
+        const own = all.find((x) => x.name === act.tool)?.description;
+        if (!TRIAL_TOOLS.includes(act.tool) && own) assert.ok(!t.description.includes(own.slice(0, 60)), `${n}: ${act.tool} isn't in it`);
+      }
+    }
+    const work = acts && SURFACE.some((l) => l.name === n) ? acts.flatMap((a: string) => workingTools(`${n} ${a}`)) : pick ? Object.values(pick.acts).map((a) => a.tool).filter((w) => TRIAL_TOOLS.includes(w)) : workingTools(n);
     assert.ok(n === "claimLink" || work.every((w: string) => TRIAL_TOOLS.includes(w)), `${n} is a trial tool (${work})`);
   }
   const claim = r.body.result.tools[0];

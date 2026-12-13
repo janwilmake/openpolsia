@@ -50,7 +50,7 @@ Only what was recorded is transcribed, never what was said before. Within half a
 
 - the document meetings/<date>-<title>.md (summary, then transcript, written by AI: "Speaker 1", "Speaker 2" instead of names; `readFile`), and a line in the company's timeline document when it keeps one;
 - a follow-up email draft to the guest who gave an address, in `listApprovals` (nothing is sent until the founder approves it);
-- the recording, transcript and summary in the company's files under meetings/<meeting id>/ (`listFiles`, `fileLink`); audio and video are deleted after 30 days.
+- the recording, transcript and summary in the company's files under meetings/<meeting id>/ (`listFiles`; with a path: a download link); audio and video are deleted after 30 days.
 
 Who joined: `queryAppDb` env production, `SELECT name, email, host, datetime(created_ms / 1000, 'unixepoch') AS at FROM joined ORDER BY created_ms DESC LIMIT 50`.
 

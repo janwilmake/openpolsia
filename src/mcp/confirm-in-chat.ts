@@ -281,7 +281,7 @@ async function topUp(x: X, a: Extract<Act, { k: "topup" }>, key: string): Promis
   // The link first: closed, it can't be paid too. Not closed: it may be paid
   if (!(await walletStripe.closeSession(env, a.session).catch(() => false))) {
     await notCharged();
-    return { ok: false, text: "The payment link was paid already, or it couldn't be closed. The card wasn't charged for this yes. Check with walletStatus whether the credit is in before you ask the founder again." };
+    return { ok: false, text: "The payment link was paid already, or it couldn't be closed. The card wasn't charged for this yes. Check with wallet whether the credit is in before you ask the founder again." };
   }
   // The other links of the last hour too; one that was paid, its credit
   // not in yet (the webhook), wasn't named when they said yes
@@ -290,12 +290,12 @@ async function topUp(x: X, a: Extract<Act, { k: "topup" }>, key: string): Promis
     await notCharged();
     return {
       ok: false,
-      text: `${other === "unknown" ? "Another top-up link of the last hour couldn't be checked or closed: it may be paid now." : `Another top-up of ${usdText(other)} was just paid on its link; its credit is on its way.`} The card wasn't charged for this yes. Check with walletStatus first; walletSettings topUp again if the founder still wants one more.`
+      text: `${other === "unknown" ? "Another top-up link of the last hour couldn't be checked or closed: it may be paid now." : `Another top-up of ${usdText(other)} was just paid on its link; its credit is on its way.`} The card wasn't charged for this yes. Check with wallet first; walletSettings topUp again if the founder still wants one more.`
     };
   }
   const out = await topUpOnCard(env, who.id, a.cents, `topup-${key}`);
   if (out === "charged") return { ok: true, text: `${usdText(a.cents)} of credit is in the wallet.` };
-  if (out === "pending") return { ok: true, pending: true, text: "Stripe is confirming the payment: walletStatus shows the credit when it is in. Don't ask for it again now." };
+  if (out === "pending") return { ok: true, pending: true, text: "Stripe is confirming the payment: wallet shows the credit when it is in. Don't ask for it again now." };
   await notCharged();
   if (out === "refused") return { ok: false, text: "Stripe refused the payment. Nothing was charged. walletSettings topUp gives a new link." };
   const customer = await walletStripe.customer(env, who.id, who.email);
@@ -327,10 +327,10 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
     case "topup": {
       // One at a time: two yeses at once would each miss the other's
       const release = await lockFor(env.DB, `topup:${who.id}`);
-      if (!release) return { ok: false, text: "Another top-up in the chat is running. The card wasn't charged for this yes. Check with walletStatus in a few minutes." };
+      if (!release) return { ok: false, text: "Another top-up in the chat is running. The card wasn't charged for this yes. Check with wallet in a few minutes." };
       let out: Done | null = null;
       try {
-        out = (await look(x, a))?.shown === seen.shown ? await topUp(x, a, key) : { ok: false, text: "Another top-up was just added. The card wasn't charged for this yes. Check with walletStatus first." };
+        out = (await look(x, a))?.shown === seen.shown ? await topUp(x, a, key) : { ok: false, text: "Another top-up was just added. The card wasn't charged for this yes. Check with wallet first." };
         return out;
       } finally {
         // (being confirmed: kept till it ends)

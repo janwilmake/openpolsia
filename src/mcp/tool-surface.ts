@@ -49,6 +49,8 @@ interface Act {
   also?: string;
   /** It only reads, though its tool also changes things */
   reads?: true;
+  /** It changes things (buys), though its tool mostly reads */
+  changes?: true;
 }
 
 interface Listed {
@@ -122,7 +124,7 @@ export const SURFACE: readonly Listed[] = [
     args: { email: "The person's email" }
   },
   {
-    name: "manageAccount",
+    name: "account",
     title: "Account: Access, Export, Delete",
     intro: "Disconnect an AI assistant from the founder's account, make an API token to connect another tool, download all their data, or delete their account.",
     acts: { disconnect: { tool: "revokeConnection" }, token: { tool: "connectionToken" }, export: { tool: "exportAccount" }, delete: { tool: "deleteAccount" } }
@@ -169,16 +171,40 @@ export const SURFACE: readonly Listed[] = [
     args: { app: APP, env: "Live (production) or preview" }
   },
   { name: "useAppAsFounder", title: "Use an App as the Founder", intro: "", ...one("callApp") },
+  {
+    name: "promoteApp",
+    title: "Put an App Live",
+    intro: "Put the website or an app live: its current preview, or the previous live version back when the live one is broken.",
+    pick: (a) => (yes(a.back) ? "back" : "preview"),
+    acts: { preview: { tool: "promoteApp" }, back: { tool: "rollbackApp" } },
+    extra: { back: { back: { type: "boolean", description: "true: put the previous live version back instead (a rollback)" } } }
+  },
+  {
+    name: "testAppWrite",
+    title: "Test a Form or Webhook",
+    intro: "",
+    pick: (a) => (given(a.type) || given(a.eventId) || yes(a.synthetic) ? "stripeEvent" : "request"),
+    acts: { request: { tool: "testAppWrite" }, stripeEvent: { tool: "stripeTestEvent" } },
+    args: { app: APP }
+  },
+  {
+    name: "listMail",
+    title: "Read Email",
+    intro: "Read the company's email: the inbox, the customer emails waiting for a reply, or one email in full.",
+    pick: (a) => (given(a.id) ? "one" : "list"),
+    acts: { list: { tool: "listMail" }, one: { tool: "readMail" } },
+    args: { id: "One email's id (from the list), for that email in full" }
+  },
 
   // ---------- Files and code ----------
   {
     name: "listFiles",
     title: "List Files and Trash",
     intro: "",
-    pick: (a) => (yes(a.trash) ? "trash" : "files"),
-    acts: { files: { tool: "listFiles" }, trash: { tool: "listTrash" } },
+    pick: (a) => (yes(a.trash) ? "trash" : given(a.path) ? "link" : "files"),
+    acts: { files: { tool: "listFiles" }, trash: { tool: "listTrash" }, link: { tool: "fileLink" } },
     extra: { trash: { trash: { type: "boolean", description: "true: what is in the trash instead" } } },
-    args: { skip: "trash: how many of the newest to leave out, for older ones" }
+    args: { skip: "trash: how many of the newest to leave out, for older ones", path: "One file, for a download link to it instead" }
   },
   {
     name: "deleteFile",
@@ -250,7 +276,7 @@ export const SURFACE: readonly Listed[] = [
     title: "Buy or Renew a Domain",
     intro: "Buy a domain name for the founder, turn its auto-renew on or off, or transfer it to another registrar.",
     acts: {
-      buy: { tool: "checkDomain", set: { buy: true }, only: ["domain", "years"], rename: { domain: "name" }, needs: ["domain"] },
+      buy: { tool: "checkDomain", set: { buy: true }, only: ["domain", "years"], rename: { domain: "name" }, needs: ["domain"], changes: true },
       autoRenew: { tool: "domains", set: { action: "autoRenew" }, only: ["domain", "on"], needs: ["domain", "on"] },
       transferOut: { tool: "domains", set: { action: "transferOut" }, only: ["domain"], needs: ["domain"] }
     },
@@ -302,7 +328,7 @@ export const SURFACE: readonly Listed[] = [
     first: "verify",
     acts: { verify: { tool: "setupPayments" }, branding: { tool: "stripeBranding" } }
   },
-  { name: "walletStatus", title: "Wallet and Credit", intro: "", pick: () => "it", acts: { it: { tool: "wallet", only: [], part: "status", reads: true } } },
+  { name: "wallet", title: "Wallet and Credit", intro: "", pick: () => "it", acts: { it: { tool: "wallet", only: [], part: "status", reads: true } } },
   {
     name: "walletSettings",
     title: "Credit, Card and Spending Limits",
@@ -573,7 +599,7 @@ function listed(l: Listed, acts: [string, Act][], defs: Map<string, McpToolDef>)
     .filter(Boolean)
     .join("\n");
 
-  const hints = acts.map(([, act]) => (act.reads ? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: hintsOf(act.tool, defs).openWorldHint } : hintsOf(act.tool, defs)));
+  const hints = acts.map(([, act]) => (act.reads ? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: hintsOf(act.tool, defs).openWorldHint } : act.changes ? { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } : hintsOf(act.tool, defs)));
   const annotations = {
     readOnlyHint: hints.every((h) => h.readOnlyHint),
     destructiveHint: hints.some((h) => h.destructiveHint),
@@ -631,6 +657,22 @@ export function resolveCall(asked: string, sent: Args, working: McpToolDef[]): R
   // Not for this connection (ChatGPT): mcp.ts refuses it by this name
   if (!def) return { name: act.tool, args: { ...act.set }, shown: shown(l, key) };
   const takes = argsOf(act, def);
+  // The old form of a tool with that name: an argument only it takes
+  // (wallet monthlyTopUp), so it goes through with all its own rules
+  if (old && act.tool === asked) {
+    const own = ((def.inputSchema as ArgsSchema).properties ?? {}) as Record<string, Prop>;
+    if (Object.keys(sent).some((k) => k !== by && has(own, k) && !has(takes, k))) return asIs;
+    // Without an action argument, its own action is the tool as it always
+    // was (promoteApp, listMail): its own checks, without the other
+    // actions' arguments (empty ones some AIs send) or the switch (back: false)
+    if (!by) {
+      const others = new Set([...Object.values(l.extra ?? {}).flatMap((x) => Object.keys(x)), ...Object.values(l.acts).flatMap((a) => {
+        const d = working.find((t) => t.name === a.tool);
+        return a === act || !d ? [] : Object.keys(argsOf(a, d));
+      })]);
+      return { name: asked, args: Object.fromEntries(Object.entries(sent).filter(([k]) => has(own, k) || !others.has(k))), shown: asked };
+    }
+  }
   const aliases = has(ARG_ALIASES, act.tool) ? ARG_ALIASES[act.tool] : {};
   const others = Object.values(l.acts).flatMap((a) => {
     const d = working.find((t) => t.name === a.tool);

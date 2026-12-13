@@ -374,7 +374,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
     version: 1,
     createdAt: nowIso(now),
     about:
-      "Your account and the companies you own. Left out: secret values and tokens, email bodies (readMail has them), who is on a newsletter list (a count only), registrant contacts. Download files with fileLink and repos with listRepos clone. Invoices: the links in invoices.",
+      "Your account and the companies you own. Left out: secret values and tokens, email bodies (listMail with an id has them), who is on a newsletter list (a count only), registrant contacts. Download files with listFiles path and repos with listRepos clone. Invoices: the links in invoices.",
     account: {
       user: clean(u as unknown as Record<string, unknown>),
       signIns: await rows(db, `SELECT "providerId" AS provider, "createdAt" AS created_at FROM "account" WHERE "userId" = ?`, userId),

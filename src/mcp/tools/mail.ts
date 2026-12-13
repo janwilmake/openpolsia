@@ -89,7 +89,7 @@ export function mailTools(ctx: ToolContext) {
 
     listMail: tool({
       description:
-        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; readMail has the text. outreach \"reply\": an answer to a first email the company sent them earlier; \"said_no\": they said no (never write to them again). copy \"received\" or \"sent\": a copy of mail to or from copy_of's own mailbox (not to the company): never answered from the company, never waits for a reply.",
+        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; with id it has the text. outreach \"reply\": an answer to a first email the company sent them earlier; \"said_no\": they said no (never write to them again). copy \"received\" or \"sent\": a copy of mail to or from copy_of's own mailbox (not to the company): never answered from the company, never waits for a reply.",
       inputSchema: z.object({
         limit: z.number().default(20).describe("Max emails to return"),
         needsReply: z.boolean().optional().describe("Only customer emails waiting for a reply (oldest first)")
@@ -174,7 +174,7 @@ export function mailTools(ctx: ToolContext) {
               })
               .optional()
               .describe(
-                "post on tiktok: TikTok's settings, each as the founder said: ask them first (TikTok requires their own choice). Before they approve, show them the video (fileLink) and tell them: By posting, you agree to TikTok's Music Usage Confirmation. Missing choices: decideApproval tiktok"
+                "post on tiktok: TikTok's settings, each as the founder said: ask them first (TikTok requires their own choice). Before they approve, show them the video (a link from listFiles with its path) and tell them: By posting, you agree to TikTok's Music Usage Confirmation. Missing choices: decideApproval tiktok"
               )
           })
           .passthrough()

@@ -142,7 +142,7 @@ export function treeReader(ctx: ToolContext, tree: Tree, log: ReadLog): ShellRea
       log.bytes += bytes.byteLength;
       return { ref, bytes };
     }
-    if (e.size > MAX_READ_FILE_BYTES) return { ref, error: `it is ${Math.round(e.size / MB)} MB; bash reads files up to ${MAX_READ_FILE_BYTES / MB} MB (cp, mv and rm work; fileLink downloads it)` };
+    if (e.size > MAX_READ_FILE_BYTES) return { ref, error: `it is ${Math.round(e.size / MB)} MB; bash reads files up to ${MAX_READ_FILE_BYTES / MB} MB (cp, mv and rm work; listFiles with its path gives a download link)` };
     if (++log.files > MAX_READ_FILES) return { ref, error: `bash reads at most ${MAX_READ_FILES} stored files (not documents) in one command` };
     try {
       const f = await scopedFiles(ctx, e.at.scope).get(e.at.path);

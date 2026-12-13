@@ -1035,7 +1035,7 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
 
 /** From the public internet: refused (the API is answered in-process only). */
 export function publicFilesResponse(): Response {
-  return json(401, { error: "The OpenPolsia files API isn't public. Apps use env.FILES; in Claude, use listFiles and fileLink." });
+  return json(401, { error: "The OpenPolsia files API isn't public. Apps use env.FILES; in Claude, use listFiles (with path: a download link)." });
 }
 
 // ---------- Trash (trash.ts) ----------

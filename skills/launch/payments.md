@@ -14,7 +14,7 @@ Checkout and payment links show iDEAL, Bancontact and other local methods by the
 
 Test card: 4242 4242 4242 4242, any future date, any CVC.
 
-Test data without a browser (mode "test" only): a payment: POST /v1/payment_intents {amount, currency, payment_method: "pm_card_visa", confirm: true, automatic_payment_methods: {enabled: true, allow_redirects: "never"}}; an open invoice paid: POST /v1/invoices/<in id>/pay {paid_out_of_band: true} (a send_invoice invoice has no card to charge). For an app's checkout: `stripeTestEvent`.
+Test data without a browser (mode "test" only): a payment: POST /v1/payment_intents {amount, currency, payment_method: "pm_card_visa", confirm: true, automatic_payment_methods: {enabled: true, allow_redirects: "never"}}; an open invoice paid: POST /v1/invoices/<in id>/pay {paid_out_of_band: true} (a send_invoice invoice has no card to charge). For an app's checkout: `testAppWrite` with type (a test event to its preview).
 
 ## A checkout in a worker app
 
@@ -32,7 +32,7 @@ return Response.redirect(session.url, 303);
 
 To get Stripe's events: {"stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed", "checkout.session.async_payment_succeeded"]}} in openpolsia.json. Deliver when payment_status isn't "unpaid": some methods are paid later, then checkout.session.async_payment_succeeded comes. Check each event's signature with env.STRIPE_WEBHOOK_SECRET (the stripe library from esm.sh: stripe.webhooks.constructEventAsync(body, request.headers.get("stripe-signature"), env.STRIPE_WEBHOOK_SECRET, undefined, Stripe.createSubtleCryptoProvider())).
 
-Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST form; a 303 to checkout.stripe.com is a working checkout), `stripeTestEvent` sends a test event to the preview's webhook, `appLogs webhooks` shows how events were delivered.
+Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST form; a 303 to checkout.stripe.com is a working checkout), `testAppWrite` with type sends a Stripe test event to the preview's webhook, `appLogs webhooks` shows how events were delivered.
 
 ## Live mode
 

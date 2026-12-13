@@ -93,7 +93,7 @@ export async function makeOwnRecord(env: Env, row: Row): Promise<OwnDns | null> 
 
 /** The domains tool's call that adds a record. */
 export const addRecordCall = (zone: string, type: string, name: string, content: string) =>
-  `domains {action: "addRecord", domain: "${zone}", type: "${type}", name: "${name}", content: "${content}"}`;
+  `setupDomain {action: "addRecord", domain: "${zone}", type: "${type}", name: "${name}", content: "${content}"}`;
 
 /** On top of a live version's steps when the DNS is here: where its records
  *  go in. `done`: nothing is left to do, so no steps below it (a record

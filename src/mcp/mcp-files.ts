@@ -164,7 +164,7 @@ export function mcpFileTools(ctx: ToolContext) {
     listFiles: tool({
       description:
         "List what is in a folder: its documents (text, and images uploaded as documents: path, id, kind, size; readFile reads one by id or path) and its files (larger or binary ones such as PDF, zip, video: path, size, type), with the subfolders; an app's files with apps/<app>/<env>/ (env preview or production); the bytes the company's files use (a limit only without a card; with one, storage is billed per MB per day). " +
-        "The paths work in payload.media, copyFile and deleteFile; fileLink downloads a file.",
+        "The paths work in payload.media, copyFile and deleteFile; listFiles with path gives a download link.",
       inputSchema: z.object({
         folder: z.string().default("").describe('A folder ending in "/", "" for the top, or apps/<app>/production/ for a live app\'s files'),
         cursor: z.string().optional().describe("From an earlier answer, for the next page of files")
@@ -402,14 +402,14 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   } catch {
     return fail(404, "This link doesn't work.");
   }
-  if (!d || typeof d.e !== "number" || d.e < Date.now()) return fail(410, "This link expired: ask for a new one (fileLink).");
+  if (!d || typeof d.e !== "number" || d.e < Date.now()) return fail(410, "This link expired: ask for a new one (listFiles with its path).");
   const grant = await liveGrant(env.DB, String(d.g));
   // Its maker still in the company (any role: members.ts); the plan is the owner's
   const owner = grant && (await companyWithRole<{ user_id: string }>(env.DB, String(d.c), grant.user_id, "member", "c.user_id"));
   if (!grant || !owner) return fail(404, "This link doesn't work any more.");
   // Downloads are counted per link, on the day it was made (a link that
   // crosses midnight keeps its count); HEAD only answers headers, uncounted
-  if (request.method === "GET" && !(await useFileLink(env.DB, m[2], d.e - FILE_LINK_TTL_MS))) return fail(410, "This link was used up: ask for a new one (fileLink).");
+  if (request.method === "GET" && !(await useFileLink(env.DB, m[2], d.e - FILE_LINK_TTL_MS))) return fail(410, "This link was used up: ask for a new one (listFiles with its path).");
   const t = parseFilesTarget(apiPath(String(d.p)));
   if ("error" in t || t.folder) return fail(404, "This link doesn't work.");
   if (!env.FILES) return fail(503, "Files aren't available right now.");
