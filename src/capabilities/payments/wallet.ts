@@ -317,6 +317,38 @@ export async function drawAllowance(db: D1Database, companyId: string, month: st
   return 0;
 }
 
+/** Take exactly `micros` of an account's allowance this month for something
+ *  that isn't a company's apps (a web search, search-pay.ts): all of it or
+ *  nothing, in one statement, so two at once never pass the allowance.
+ *  giveAllowance gives it back when the thing failed. */
+export async function takeAllowance(db: D1Database, userId: string, micros: number, now = Date.now()): Promise<boolean> {
+  const max = microsOf(FREE_ALLOWANCE_USD);
+  if (!(micros > 0) || micros > max) return false;
+  const r = await db
+    .prepare(
+      `INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES (?1, ?2, ?3, ?5)
+       ON CONFLICT(user_id, month) DO UPDATE SET used_micros = used_micros + ?3, updated_at = ?5 WHERE used_micros + ?3 <= ?4
+       RETURNING used_micros`
+    )
+    .bind(userId, monthOf(now), Math.ceil(micros), max, nowIso(now))
+    .first();
+  return !!r;
+}
+
+/** now: the time takeAllowance had (its month). ref: of what failed; given
+ *  back once for it, also when asked again because the first answer got lost
+ *  (the note of it is in daily_cap, pruned with the rest, caps.ts). */
+export async function giveAllowance(db: D1Database, userId: string, micros: number, now: number, ref: string): Promise<void> {
+  const kind = `given_back:${ref}`;
+  // (one transaction)
+  await db.batch([
+    db
+      .prepare(`UPDATE allowance_month SET used_micros = MAX(0, used_micros - ?3) WHERE user_id = ?1 AND month = ?2 AND NOT EXISTS (SELECT 1 FROM daily_cap WHERE kind = ?4)`)
+      .bind(userId, monthOf(now), Math.ceil(micros), kind),
+    db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, 1) ON CONFLICT(day, kind) DO NOTHING`).bind(nowIso().slice(0, 10), kind)
+  ]);
+}
+
 /** The account's allowance this month: used and left (USD). */
 export async function allowanceOf(db: D1Database, userId: string, now = Date.now()): Promise<{ usd: number; usedUsd: number; leftUsd: number }> {
   const r = await db
@@ -489,7 +521,7 @@ export async function creditDisputeWon(db: D1Database, o: { dispute: string; now
  */
 export async function chargeWallet(
   db: D1Database,
-  o: { userId: string; companyId: string; kind: string; micros: number; ref: string; note: string; day?: string; prepaid: boolean; now?: number }
+  o: { userId: string; companyId: string | null; kind: string; micros: number; ref: string; note: string; day?: string; prepaid: boolean; now?: number }
 ): Promise<"charged" | "dup" | "short"> {
   const micros = Math.round(o.micros);
   if (!micros) return "dup";
@@ -645,9 +677,16 @@ export interface LedgerRow {
   created_at: string;
 }
 
+/** The web searches of a month are one row, their sum, at the last one */
 export async function ledgerRows(db: D1Database, userId: string, limit = 10): Promise<LedgerRow[]> {
   const { results } = await db
-    .prepare(`SELECT * FROM wallet_ledger WHERE user_id = ? ORDER BY id DESC LIMIT ?`)
+    .prepare(
+      `SELECT id, kind, amount_micros, company_id, day, ref, stripe_id, note, actor, created_at FROM wallet_ledger WHERE user_id = ?1 AND kind != 'search'
+       UNION ALL
+       SELECT MAX(id), 'search', SUM(amount_micros), NULL, NULL, 'search:' || substr(created_at, 1, 7), NULL, 'web searches', NULL, MAX(created_at)
+         FROM wallet_ledger WHERE user_id = ?1 AND kind = 'search' GROUP BY substr(created_at, 1, 7) HAVING SUM(amount_micros) != 0
+       ORDER BY id DESC LIMIT ?2`
+    )
     .bind(userId, Math.max(1, Math.min(500, limit)))
     .all<LedgerRow>();
   return results ?? [];
@@ -661,7 +700,7 @@ export async function ledgerRows(db: D1Database, userId: string, limit = 10): Pr
 export async function walletView(db: D1Database, userId: string, o: { allowed: boolean; now?: number; ledger?: number; paidBy?: Map<string, string> }) {
   const now = o.now ?? Date.now();
   const month = monthOf(now);
-  const [nums, settings, recharged, plan, companies, ledger] = await Promise.all([
+  const [nums, settings, recharged, plan, companies, ledger, searched] = await Promise.all([
     walletNumbers(db, userId),
     walletSettings(db, userId),
     rechargedThisMonth(db, userId, now),
@@ -679,7 +718,11 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
       )
       .bind(userId, month)
       .all<{ id: string; slug: string; active: number | null; cap_cents: number | null; held: number | null; included: number | null; counted: number | null; cost: number | null; wallet: number | null }>(),
-    ledgerRows(db, userId, o.ledger ?? 10)
+    ledgerRows(db, userId, o.ledger ?? 10),
+    db
+      .prepare(`SELECT COALESCE(-SUM(amount_micros), 0) AS n FROM wallet_ledger WHERE user_id = ? AND kind = 'search' AND created_at >= ?`)
+      .bind(userId, nowIso(monthStart(now)))
+      .first<{ n: number }>()
   ]);
   const subscribed = plan?.subscription_status === "active";
   // A company without its usage row this month yet: the plan's own included amount (usage.ts includedForPrice: $50 on the old price)
@@ -721,6 +764,8 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
           : {})
       };
     }),
+    // This month's, above the free allowance (search-pay.ts)
+    ...(Number(searched?.n) > 0 ? { webSearchUsd: Math.round(usdOf(Number(searched!.n)) * 10000) / 10000 } : {}),
     autoRecharge: {
       on: settings.autoOn,
       belowUsd: settings.belowCents / 100,

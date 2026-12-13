@@ -103,7 +103,8 @@ import { loadSanctionLists, ofacStaleAlert, screenAll } from "./capabilities/ads
 import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 import { handleAccountRoutes } from "./platform/account-routes";
-import { introOf } from "./platform/founder-intro";
+import { introOf, introSkipped } from "./platform/founder-intro";
+import { exaAdded } from "./platform/exa";
 import { finishAccountDeletions, pruneAccountLinks } from "./platform/account";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -929,7 +930,7 @@ const worker = {
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
-      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id) }), {
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), canOptOut: exaAdded(env) !== null && !(await introSkipped(env.DB, session.user.id)) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }

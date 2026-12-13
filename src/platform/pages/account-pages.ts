@@ -638,23 +638,24 @@ export function agentsPageHTML(i: { email: string; me?: Me; grants: GrantListIte
 }
 
 /** Who the founder is (founder-intro.ts): their words and links, escaped;
- *  a link only as https (introLink) */
-function aboutCard(intro: FounderIntro | null): string {
+ *  a link only as https (introLink). canStop: nothing here yet, and they
+ *  didn't say no: we may look for their public page, now or soon (exa.ts). */
+function aboutCard(intro: FounderIntro | null, canStop: boolean): string {
   const links = intro?.links ?? [];
   const view = intro
     ? `${intro.text ? `<p>${escapeHtml(intro.text)}</p>` : ""}${links.length ? `<ul>${links.map((l) => `<li><a href="${escapeHtml(l)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(l.replace(/^https:\/\/(www\.)?|\/$/g, ""))}</a></li>`).join("")}</ul>` : ""}`
     : "";
   return `<div class="card"><h2>About you</h2>
-<div class="about" id="intro-view">${view}<div class="btns"><button type="button" onclick="introEdit(true)">Edit</button>${intro ? `<button type="button" onclick="if(confirm('Delete this?'))introSend(this,{delete:true})">Delete</button>` : ""}</div></div>
+<div class="about" id="intro-view">${view}<div class="btns"><button type="button" onclick="introEdit(true)">Edit</button>${intro ? `<button type="button" onclick="if(confirm('Delete this?'))introSend(this,{delete:true})">Delete</button>` : canStop ? `<button type="button" onclick="introSend(this,{delete:true})">Don't look me up</button>` : ""}</div></div>
 <form class="about" id="intro-form" hidden onsubmit="return introSave(this)"><label>Who you are<textarea id="intro-text" name="intro" rows="4" maxlength="${INTRO_MAX}">\n${escapeHtml(intro?.text ?? "")}</textarea></label><label>Links, one per line<textarea name="links" rows="${Math.max(2, links.length)}" spellcheck="false" autocapitalize="off" placeholder="linkedin.com/in/you">\n${escapeHtml(links.join("\n"))}</textarea></label><div class="btns"><button type="submit">Save</button><button type="button" onclick="introEdit(false)">Cancel</button></div></form><p class="hint" id="intro-line" role="status"></p></div>`;
 }
 
 /** /account: who the founder is, and their data. Export and Delete each
  *  email a link (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; canOptOut?: boolean }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
-${aboutCard(i.intro ?? null)}
+${aboutCard(i.intro ?? null, !!i.canOptOut)}
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
   return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT] });

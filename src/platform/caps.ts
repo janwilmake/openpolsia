@@ -76,7 +76,10 @@ export const DAILY_CAPS = {
    *  link, or which provider to use; also per IP, per address and IP, and
    *  per address). 80% alerts the owner; reached, the page says to use
    *  Google or Microsoft */
-  signin_email: 3000
+  signin_email: 3000,
+  /** Searches at Exa (search-pay.ts; also SEARCHES_PER_DAY per founder):
+   *  at most $35 a day of ours, what the allowance and wallets pay included */
+  web_search: 5000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

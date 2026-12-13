@@ -87,7 +87,7 @@ export interface Finances {
   paidFor?: FinCompany[];
 }
 
-export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone", domain: "Domains" };
+export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone", domain: "Domains", search: "Web search" };
 const PAYMENT_KINDS: Record<string, string> = {
   topup: "Wallet top-up",
   recharge: "Auto-recharge",
@@ -388,6 +388,6 @@ export function financesCsv(f: { companies: FinCompany[]; payments: Payment[]; u
   const name = (id: string | null) => (id === null ? "" : [...f.companies, ...(f.paidFor ?? [])].find((c) => c.id === id)?.name ?? "Other");
   const rows = [["date", "company", "type", "item", "amount", "currency"]];
   for (const p of f.payments) rows.push([p.at.slice(0, 10), name(p.companyId), "payment", p.what, decimals(p.amount, p.currency), p.currency.toUpperCase()]);
-  for (const u of f.uses) rows.push([u.month, u.companyId === null ? "Other" : name(u.companyId), "wallet use", USE_KINDS[u.kind] || u.kind, (u.usdMicros / MICROS).toFixed(4), "USD"]);
+  for (const u of f.uses) rows.push([u.month, u.kind === "search" ? "" : u.companyId === null ? "Other" : name(u.companyId), "wallet use", USE_KINDS[u.kind] || u.kind, (u.usdMicros / MICROS).toFixed(4), "USD"]);
   return rows.map((r, i) => r.map((c, j) => (i > 0 && j === 4 ? c : csvCell(c))).join(",")).join("\r\n") + "\r\n";
 }

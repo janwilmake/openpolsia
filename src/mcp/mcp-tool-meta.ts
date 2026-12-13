@@ -70,9 +70,13 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // One domain, app or repo to another company of the founder's (mcp-move.ts)
   move: destructive("Move", false, true),
   // Who they are, a few lines they approved (mcp-founder-intro.ts). Saving
-  // replaces the earlier ones
+  // replaces the earlier ones; finding searches the web, paid, once a month
   founderIntro: read("About the Founder"),
   saveFounderIntro: destructive("Save About the Founder", true),
+  findFounder: write("Find the Founder's Page", false, true),
+  // The public web (mcp-web.ts): reads that cost a little usage, as testApp's
+  webSearch: read("Find People and Companies", true),
+  webContent: read("Read a Public Page", true),
 
   // The daily ideas (platform/ideas/). Email only to the founder's own
   // address: not destructive, so a scheduled run doesn't stop to ask

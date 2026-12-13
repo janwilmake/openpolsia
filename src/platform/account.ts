@@ -384,7 +384,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       terms: cleanAll(await rows(db, `SELECT * FROM user_terms WHERE user_id = ? ORDER BY at`, userId)),
       notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId)),
       // Who they are, as they told us (founder-intro.ts)
-      intro: cleanAll(await rows(db, `SELECT intro, links, updated_at, skipped_at, asked_at FROM founder_intro WHERE user_id = ?`, userId)),
+      intro: cleanAll(await rows(db, `SELECT * FROM founder_intro WHERE user_id = ?`, userId)),
       // The daily ideas (ideas/): the days it ran, the emails, the ideas, their answers to them
       dailyIdeas: {
         runs: cleanAll(await rows(db, `SELECT day, asked, at FROM ideas_run WHERE user_id = ? ORDER BY day`, userId)),

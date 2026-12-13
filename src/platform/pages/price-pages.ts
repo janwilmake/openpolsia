@@ -19,6 +19,10 @@
 //   {{FREE_ALLOWANCE_USD}} is the free allowance a month ("$2");
 //   {{COST_LINE}} is what it costs in one sentence, for a FAQ answer (the
 //   FAQ's JSON-LD strips tags, so a block there would keep both texts);
+// - web search's price only while it is in use (exa.ts exaOn):
+//   <!--if:search-->...<!--/if:search-->, {{SEARCH_PRICE}} ("$0.008"), {{PAGE_PRICE}};
+// - Exa as a sub-processor from the day of its email, key or not (exaAdded):
+//   <!--if:exa-->...<!--/if:exa-->, else noexa; {{EXA_ADDED}} is that day;
 // - who an account is with (entity.ts): <!--if:bv-->...<!--/if:bv--> from
 //   BV_FROM, <!--if:w-->...<!--/if:w--> before (terms, privacy, DPA,
 //   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days.
@@ -27,8 +31,9 @@ import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
 import { usageMarkupOn } from "../usage";
+import { exaAdded, exaOn, exaPrice } from "../exa";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../pricing";
-import { bvSignsUp, entityTexts } from "../entity";
+import { bvSignsUp, day, entityTexts } from "../entity";
 import { CREDIT_VALID } from "../../capabilities/payments/credit-lots";
 
 /** The fee on sales in one line, before and after the switch */
@@ -47,6 +52,8 @@ export function priceTexts(o: { tax: boolean; flat?: boolean }): Record<string, 
     "{{FREE_ALLOWANCE_USD}}": `$${FREE_ALLOWANCE_USD}`,
     // How long credit stays valid (credit-lots.ts): 12 months from the notice's date (v3's billing part), 24 before
     "{{CREDIT_MONTHS}}": String(CREDIT_VALID.months),
+    "{{SEARCH_PRICE}}": `$${(exaPrice("search") / 1e6).toFixed(3)}`,
+    "{{PAGE_PRICE}}": `$${(exaPrice("contents") / 1e6).toFixed(3)}`,
     "{{FEE_SALES}}": o.flat ? FEE_SALES_FLAT : FEE_SALES_BRACKETS,
     "{{VAT_EXCL}}": o.tax ? ", excl. VAT" : "",
     "{{VAT_PLUS}}": o.tax ? " (plus VAT where applicable)" : "",
@@ -95,6 +102,8 @@ export async function renderPricePage(path: string, html: string, env: Env, now 
   const flat = flatFeeOn(env, now);
   // The terms change on the notice's date (v3's billing part)
   const picked = entityBlocks(v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env)), bvSignsUp(env, now));
-  const out = fillMarkers(picked, { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env) });
+  const added = exaAdded(env);
+  const blocks = pickBlocks(pickBlocks(picked, exaOn(env, now), "search", "nosearch"), added !== null, "exa", "noexa");
+  const out = fillMarkers(blocks, { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env), "{{EXA_ADDED}}": day(added ?? 0) });
   return path === "/terms" ? withFeeDates(out, env) : out;
 }

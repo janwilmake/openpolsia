@@ -152,6 +152,7 @@ import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
 import { mcpInstructions, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
 import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
+import { WEB_TOOL_NAMES } from "../src/mcp/mcp-web";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp/mcp-account";
 import { agentsPageHTML } from "../src/platform/pages/account-pages";
 import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp/mcp-upload";
@@ -7390,8 +7391,8 @@ await test("tool metadata: every tool in tools/list has a title and all four hin
   assert.equal(schemas.testApp.properties.body, undefined, "no body on a read");
   assert.deepEqual(schemas.testAppWrite.properties.method.enum, ["POST", "PUT", "PATCH", "DELETE"]);
   assert.ok(!listed.some((t) => t.name === "viewTest"), "no diagnostic tool in the listing");
-  // The table names no tool that doesn't exist
-  for (const n of Object.keys(TOOL_META)) assert.ok(ALL_TOOLS.includes(n), `TOOL_META: ${n} is a tool`);
+  // The table names no tool that doesn't exist (findFounder, webSearch, webContent: only with EXA_API_KEY)
+  for (const n of Object.keys(TOOL_META)) assert.ok(ALL_TOOLS.includes(n) || ["findFounder", ...WEB_TOOL_NAMES].includes(n), `TOOL_META: ${n} is a tool`);
 });
 
 await test("stage in the instructions: kept a minute per company (initialize doesn't ask the DO again), a whoami call refreshes it", async () => {

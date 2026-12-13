@@ -2,7 +2,9 @@
 // they give on purpose, for ideas that fit them. It comes only from their
 // answer to our one question (founderIntro, then saveFounderIntro:
 // mcp-founder-intro.ts) or the form on /account, and they approve the text
-// before it is saved.
+// before it is saved. Their AI may first look for their public page
+// (findFounder, founder-lookup.ts), to ask "Is this you?": that isn't kept,
+// and nothing is saved before their yes.
 // Nothing here is worked out from their chats or their use of the service.
 //
 // It is the person's, not a company's: read by user id only, never shown to
@@ -16,6 +18,8 @@ export const LINK_MAX = 300;
 /** Their AI gets the question at most this often, this far apart */
 export const ASKS_MAX = 2;
 export const ASK_AGAIN_MS = 7 * 86400_000;
+/** We look for their public page at most once in this time */
+export const LOOKUP_AGAIN_MS = 30 * 86400_000;
 
 export interface FounderIntro {
   /** Their own words, "" when there are only links */
@@ -105,7 +109,8 @@ export async function skipIntro(db: D1Database, userId: string, now = Date.now()
   await db.prepare(`INSERT INTO founder_intro (user_id, skipped_at) VALUES (?1, ?2) ON CONFLICT(user_id) DO UPDATE SET skipped_at = ?2`).bind(userId, iso(now)).run();
 }
 
-/** Delete on /account: the text and links go, and nobody asks again */
+/** Delete on /account, also without one (opting out beforehand): the text
+ *  and links go, nobody asks again and we look nothing up */
 export async function deleteIntro(db: D1Database, userId: string, now = Date.now()): Promise<void> {
   await db
     .prepare(
@@ -114,6 +119,13 @@ export async function deleteIntro(db: D1Database, userId: string, now = Date.now
     )
     .bind(userId, iso(now))
     .run();
+}
+
+/** Whether they said no (skipIntro, deleteIntro): /account then has nothing
+ *  more to turn off */
+export async function introSkipped(db: D1Database, userId: string): Promise<boolean> {
+  const r = await db.prepare(`SELECT skipped_at FROM founder_intro WHERE user_id = ?`).bind(userId).first<{ skipped_at: string | null }>().catch(() => null);
+  return !!r?.skipped_at;
 }
 
 // ---------- Asking, at most twice ----------
@@ -150,6 +162,26 @@ export async function takeAsk(db: D1Database, userId: string, now = Date.now()):
     )
     .bind(userId, iso(now), iso(now - ASK_AGAIN_MS))
     .first();
+  return !!r;
+}
+
+/** SQL: they may be looked up (?: 30 days ago). Only between the question
+ *  and an answer to it */
+const LOOKUP_OPEN = (monthAgo: string) => `asks > 0 AND intro IS NULL AND links = '[]' AND skipped_at IS NULL AND COALESCE(looked_at, '') <= ${monthAgo}`;
+
+export async function mayLookUp(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
+  // (before migration 0130: no)
+  return !!(await db.prepare(`SELECT 1 AS x FROM founder_intro WHERE user_id = ?1 AND ${LOOKUP_OPEN("?2")}`).bind(userId, iso(now - LOOKUP_AGAIN_MS)).first().catch(() => null));
+}
+
+/** Take the search for their public page: once in 30 days, also when it
+ *  finds nothing, and never after a no */
+export async function takeLookup(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
+  const r = await db
+    .prepare(`UPDATE founder_intro SET looked_at = ?2 WHERE user_id = ?1 AND ${LOOKUP_OPEN("?3")} RETURNING asks`)
+    .bind(userId, iso(now), iso(now - LOOKUP_AGAIN_MS))
+    .first()
+    .catch(() => null);
   return !!r;
 }
 
