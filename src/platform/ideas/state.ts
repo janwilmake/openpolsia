@@ -6,14 +6,19 @@
 // - on: ran on two or more days, the last within 48 hours, or until a
 //   day after a pause a run chose (the next run is that morning)
 // - stopped: they said no or stopped the emails, or it was on and ran no more
-// Offered by their own AI (the server's instructions say how): an answer has
-// offer: true after something went live and in whoami once something is live,
-// at most once a week, never after a no or a stop.
+// Offered by their own AI (the server's instructions say how), as early as
+// there is something to have ideas about: an answer has offer: true after a
+// first version was deployed or went live, and in whoami from then on. Only
+// while nothing shows that it was tried: never after any run (also one in
+// the chat), a no or a stop. Three times at most: an offer may get lost
+// while they build, so the second comes from the next day on, the last one
+// a week later.
 // No imports: the dashboard, whoami and the metrics use it.
 
 const DAY = 86400_000;
 export const ON_MS = 2 * DAY;
 export const AFTER_PAUSE_MS = DAY;
+export const OFFER_AGAIN_MS = DAY;
 export const OFFER_EVERY_MS = 7 * DAY;
 
 export type IdeasOn = "never" | "tried" | "on" | "stopped";
@@ -48,35 +53,38 @@ export async function ideasStatus(db: D1Database, userId: string, now = Date.now
 /** Ran once, and the second run is still to come */
 export const justOn = (s: IdeasStatus): boolean => s.state === "tried" && s.fresh;
 
-/** The status for an answer to the founder's AI; live: something of theirs
- *  is live, so it may be time to offer. Of two calls at once one offers. */
-export async function ideasForAnswer(db: D1Database, userId: string, live: boolean, now = Date.now()): Promise<{ state: IdeasOn; lastRun?: string; offer?: true }> {
+/** The status for an answer to the founder's AI; built: something of theirs
+ *  is there to look at, so it may be time to offer. Of two calls at once one offers.
+ *  (lang, skip_at: a run left them; the runs themselves are kept for half a year) */
+export async function ideasForAnswer(db: D1Database, userId: string, built: boolean, now = Date.now()): Promise<{ state: IdeasOn; lastRun?: string; offer?: true }> {
   const s = await ideasStatus(db, userId, now);
   const out = { state: s.state, ...(s.lastRun ? { lastRun: s.lastRun } : {}) };
-  if (!live || (s.state !== "never" && s.state !== "tried") || justOn(s)) return out;
-  const at = new Date(now).toISOString();
+  if (!built || s.state !== "never") return out;
   const mine = await db
     .prepare(
-      `INSERT INTO ideas_state (user_id, first_offered_at, offered_at) VALUES (?1, ?2, ?2)
+      `INSERT INTO ideas_state (user_id, first_offered_at, offered_at) SELECT ?1, ?2, ?2 WHERE NOT EXISTS (SELECT 1 FROM ideas_run WHERE user_id = ?1)
        ON CONFLICT(user_id) DO UPDATE SET first_offered_at = COALESCE(first_offered_at, ?2), offered_at = ?2
-       WHERE stopped_at IS NULL AND (offered_at IS NULL OR offered_at <= ?3) RETURNING user_id`
+       WHERE stopped_at IS NULL AND lang IS NULL AND skip_at IS NULL AND (offered_at IS NULL
+          OR (offered_at = first_offered_at AND offered_at <= ?3 AND NOT EXISTS (SELECT 1 FROM ideas_taste t WHERE t.user_id = ?1))
+          OR (offered_at <= ?4 AND julianday(offered_at) - julianday(first_offered_at) < 7)) RETURNING user_id`
     )
-    .bind(userId, at, new Date(now - OFFER_EVERY_MS).toISOString())
+    .bind(userId, new Date(now).toISOString(), new Date(now - OFFER_AGAIN_MS).toISOString(), new Date(now - OFFER_EVERY_MS).toISOString())
     .first();
   return mine ? { ...out, offer: true } : out;
 }
 
-/** Has this founder something live, in a company of their own? */
-export const somethingLive = async (db: D1Database, userId: string): Promise<boolean> =>
-  !!(await db.prepare(`SELECT 1 AS x FROM company_app a JOIN "company" c ON c.id = a.company_id WHERE c.user_id = ? AND a.live = 1 LIMIT 1`).bind(userId).first());
+/** Has this founder deployed something, also only a preview, in a company of their own?
+ *  (live -1: no website yet, git/repo-index.ts) */
+export const somethingBuilt = async (db: D1Database, userId: string): Promise<boolean> =>
+  !!(await db.prepare(`SELECT 1 AS x FROM company_app a JOIN "company" c ON c.id = a.company_id WHERE c.user_id = ? AND a.live >= 0 LIMIT 1`).bind(userId).first());
 
 /** May this founder get the one email to see what it is like? Not once any
  *  went out, the routine is on, or they stopped, and only with something
- *  live: asked when it is planned and again when it is sent */
+ *  built: asked when it is planned and again when it is sent */
 export async function mayTaste(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
   const s = await ideasStatus(db, userId, now);
   if (s.state === "on" || s.state === "stopped") return false;
-  return !(await db.prepare(`SELECT 1 AS x FROM ideas_email WHERE user_id = ?`).bind(userId).first()) && (await somethingLive(db, userId));
+  return !(await db.prepare(`SELECT 1 AS x FROM ideas_email WHERE user_id = ?`).bind(userId).first()) && (await somethingBuilt(db, userId));
 }
 
 /** What the clock in a time zone shows, as if it were UTC */
