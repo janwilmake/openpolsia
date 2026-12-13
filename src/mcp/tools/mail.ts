@@ -8,7 +8,7 @@ import { companyBrand } from "../../platform/brand";
 
 /** sendMail: the same email to the same address this soon is a retry */
 const DUPLICATE_MS = 10 * 60_000;
-import { blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
+import { ELSEWHERE_LIMITS, blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
@@ -24,15 +24,22 @@ export function mailTools(ctx: ToolContext) {
     sendMail: tool({
       description:
         "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address. " +
-        "Only to people who wrote to the company, signed up on its site, bought from it, or are in its team. No cold email: a first email or a follow-up to anyone else is refused; write it for the founder to send from their own mailbox, through their own Google or Microsoft connection in this chat (don't send it through an app's email instead). To a sign-up OpenPolsia adds a link to stop. " +
+        `Only to people who wrote to the company, signed up on its site, bought from it, are in its team, or contacted the founder elsewhere (contactedVia; at most ${ELSEWHERE_LIMITS.daily} a day). No cold email: a first email or a follow-up to anyone else is refused; write it for the founder to send from their own mailbox, through their own Google or Microsoft connection in this chat (don't send it through an app's email instead). To a sign-up or with contactedVia OpenPolsia adds a link to stop. ` +
         "A reply to a copy (listMail copy) is refused: OpenPolsia can't send as that mailbox.",
       inputSchema: z.object({
         to: z.string().describe("Recipient email address"),
         subject: z.string().describe("Email subject"),
         body: z.string().describe("Email body (plain text)"),
-        from: z.string().optional().describe("Address to send from, on a verified own email domain of the company; leave out for the default address")
+        from: z.string().optional().describe("Address to send from, on a verified own email domain of the company; leave out for the default address"),
+        contactedVia: z
+          .string()
+          .max(80)
+          .optional()
+          .describe(
+            'Only for someone who contacted the company or the founder elsewhere (WhatsApp, a call, in person, social media, the founder\'s own mailbox, an app): how, in a few words, e.g. "WhatsApp, 12 Dec, asked about prices". When you don\'t know, ask the founder; never guess or make it up, and never use it for a list or an address you found. Kept in the company\'s activity'
+          )
       }),
-      execute: async ({ to, subject, body, from }) => {
+      execute: async ({ to, subject, body, from, contactedVia }) => {
         // The same email again within 10 minutes: said so, not sent again
         // (a retry after a timeout); one Resend may have sent without us
         // seeing the answer goes once too (the idempotency key, same window)
@@ -55,7 +62,7 @@ export function mailTools(ctx: ToolContext) {
           : undefined;
         if (dup) return { duplicate: true, email_id: dup.id, note: `The same email went to ${recipient} at ${dup.created_at}; not sent again. Change the text to send another.` };
         const idempotencyKey = `mail-${ctx.companyId}-${bucket}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
-        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey });
+        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey, contactedVia });
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder
         // this way: it counts as set up too (weekly-review.ts)
