@@ -13,16 +13,17 @@ import { appTools } from "../src/mcp/mcp-apps";
 import { mcpToolListWithoutCompany, type McpToolDef } from "../src/mcp/mcp-tools";
 import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { withCompanyArg } from "../src/mcp/mcp";
+import { listedTools } from "../src/mcp/tool-surface";
 import { PROMPTS } from "./tool-search-prompts";
-import { ENGINES, score } from "./tool-search";
+import { ENGINES, rightNames, score } from "./tool-search";
 
 const saved = process.env.OP_TOOLS;
-const tools: McpToolDef[] = saved ? JSON.parse(readFileSync(saved, "utf8")) : [...accountTools(), ...[...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg)].map(withToolMeta);
+const tools: McpToolDef[] = saved ? JSON.parse(readFileSync(saved, "utf8")) : listedTools([...accountTools(), ...[...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg)]).map(withToolMeta);
 
 if (process.env.OP_SAVE) writeFileSync(process.env.OP_SAVE, JSON.stringify(tools, null, 1));
 
 const names = new Set(tools.map((t) => t.name));
-for (const p of PROMPTS) for (const t of p.tools) assert.ok(names.has(t), `tool-search-prompts.ts: "${p.query}" names ${t}, which isn't a tool`);
+for (const p of PROMPTS) assert.ok(rightNames(p, names).length, `tool-search-prompts.ts: "${p.query}" names no tool of the list (${p.tools})`);
 
 const size = JSON.stringify(tools).length;
 console.log(`${tools.length} tools, ${size} characters, ${tools.reduce((n, t) => n + t.description.length, 0)} of them descriptions`);

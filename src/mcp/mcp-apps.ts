@@ -323,7 +323,11 @@ const TOOLS: McpToolDef[] = [
     name: "decideCard",
     title: "Decide a card",
     description:
-      'Decide one card from pendingApprovals for the founder (the same checks and effects as their own click in the approvals view). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. tiktok: the founder\'s own choices for a post on TikTok (who can see it, comments, duets, stitches, promotional), asked, never assumed; youtube: who can see a YouTube video (and its title), the founder\'s choice; reddit: the subreddit the founder named. Approving can send email to customers, post publicly or move real money: only on the founder\'s clear word for this card.',
+      "One card from the founder's approvals.\n" +
+      "[approve] Does what the card says, with the same checks and effects as the founder's own click in the approvals view: sends the email, allows a kind of payment request for an app, opens Stripe's verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it. Except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule.\n" +
+      "[reject] Closes the card.\n" +
+      "[edit] Saves text without deciding.\n" +
+      "[rules] text: the card's editable text (an email reply's body, a post's text, a decision's note; cards that do something by themselves can't be edited). answer: the founder's answer to a decision or other card. tiktok: the founder's own choices for a post on TikTok (who can see it, comments, duets, stitches, promotional), asked, never assumed; youtube: who can see a YouTube video (and its title), the founder's choice; reddit: the subreddit the founder named. Approving can send email to customers, post publicly or move real money: only on the founder's clear word for this card.",
     inputSchema: {
       type: "object",
       properties: {
@@ -381,7 +385,9 @@ const TOOLS: McpToolDef[] = [
     name: "stripeRule",
     title: "Live Stripe rule",
     description:
-      'The kinds of live Stripe requests the founder allowed for apps, or refused (stripeStatus lists them under appApprovals, each with its stripeRule kind). action "revoke" with an allowed kind: that kind from that app needs approval again. action "allow" with a refused kind: nothing is allowed here; it makes a card and gives a confirm link (one use, 15 minutes) that the founder opens signed in and clicks Allow on; only then does that kind go through. Revoke is direct. Only on the founder\'s word.',
+      "The kinds of live Stripe requests the founder allowed for apps, or refused.\n" +
+      "[stopAllowing] Stop an app from charging or refunding customers on its own: a kind of live Stripe request the founder allowed for it (kind: stripeStatus lists them under appApprovals, each with its stripeRule kind) needs approval again. Direct. Only on the founder's word.\n" +
+      "[allowAgain] For a kind the founder refused: nothing is allowed here; it makes a card and gives a confirm link (one use, 15 minutes) that the founder opens signed in and clicks Allow on; only then does that kind go through. Only on the founder's word.",
     inputSchema: {
       type: "object",
       properties: {

@@ -48,7 +48,10 @@ const hashOf = walletLinkHash;
 export const WALLET_TOOLS: McpToolDef[] = [
   {
     name: "wallet",
-    description: `The founder's usage wallet: prepaid credit (USD, one for all their companies) for usage above the free allowance. Shows the balance, this month per company, auto-recharge, the monthly top-up, credit expiring soon, recent ledger. monthlyTopUp: "propose" (amount: a link; the founder confirms on Stripe's checkout to start it, or on their billing page to raise or resume it), "lower" (amount), "pause", "stop" (at once).`,
+    description:
+      `The founder's usage wallet.\n` +
+      `[status] See how much credit the founder has left and what they pay for: the usage wallet, prepaid credit (USD, one for all their companies) for usage above the free allowance. The balance, this month per company, auto-recharge, the monthly top-up, credit expiring soon, recent ledger.\n` +
+      `[monthlyTopUp] step "propose" (amount): a link; the founder confirms on Stripe's checkout to start it, or on their billing page to raise or resume it. "lower" (amount), "pause", "stop": at once.`,
     inputSchema: {
       type: "object",
       properties: {
