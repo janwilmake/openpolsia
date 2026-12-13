@@ -17,7 +17,7 @@ Everything below assumes Firmkit at `https://firmkit.cc/mcp`. On 6 Dec `firmkit.
 | 7 | MCP App screenshots: 3 to 5 PNG, at least 1000 px wide, cropped to the view, no prompt in the image | Claude | To make from a demo company (store-kit, Screenshots) |
 | 8 | "Test & launch": Jan confirms he has run every tool as a custom connector on `https://firmkit.cc/mcp` | Claude | After 1 |
 | 9 | A reviewer account with sample data. Sign-in is Google only. Claude asks for one only in a Verified review (by email); ChatGPT needs a login and password that work "without MFA approval, email or SMS codes, magic links" | ChatGPT now, Claude later | Jan: a demo company with sample data. For ChatGPT either a dedicated Google account (no code; Google may ask a new device to verify) or a reviewer password login (design in the `chatgpt-submission` PR) |
-| 10 | Money: Claude doesn't accept connectors that "transfer money"; ChatGPT prohibits "money transfers". Live refunds and charges go through `stripeWrite`, held for the founder's click (#135). That should count as a human-in-the-loop safeguard, but it is a judgement call by the reviewer | Claude (risk), ChatGPT | Claude: answer honestly in Compliance; see the Claude section. ChatGPT: **done**, a ChatGPT connection has no `stripeWrite` (`src/mcp-chatgpt.ts`) |
+| 10 | Money: Claude doesn't accept connectors that "transfer money"; ChatGPT prohibits "money transfers". Live refunds and charges go through `stripeWrite`, held for the founder's click (#135), or, with their own switch "Confirm in the chat" on (off by default, 13 Dec 2026), for their yes in the chat through `confirmAction`. That should count as a human-in-the-loop safeguard, but it is a judgement call by the reviewer | Claude (risk), ChatGPT | Claude: answer honestly in Compliance; see the Claude section. ChatGPT: **done**, a ChatGPT connection has no `stripeWrite` and no `confirmAction` (`src/mcp/mcp-chatgpt.ts`), whatever the switch says |
 | 11 | ChatGPT: "Do not use discovery, operation selection, or schema fetching with a generic executor" and no "pass-through intermediary layers". `stripeRead` and `stripeWrite` take any Stripe path | ChatGPT | **Done for ChatGPT only** (Jan, 6 Dec: for now): a ChatGPT connection doesn't get `stripeRead` and `stripeWrite` (`src/mcp-chatgpt.ts`); other clients keep them |
 | 12 | ChatGPT: plugins "must not display subscription plans, initiate new subscriptions, or promote upgrades" and may not "link directly to a checkout". `billing subscribe` makes a Stripe Checkout link for our own plan, and plan-limit answers point to it | ChatGPT | **Done for ChatGPT only**: a ChatGPT connection doesn't get `billing`; its instructions and plan-limit answers point to `https://<brand>/pricing`, no checkout link (`src/mcp-chatgpt.ts`) |
 | 13 | ChatGPT: the domain challenge, UI domain metadata, the plugin ZIP, an `outputSchema` on `overview` and `pendingApprovals` | ChatGPT | **Done** (outputSchema in #146; the rest in `chatgpt-submission`): `/.well-known/openai-apps-challenge` serves the `OPENAI_APPS_CHALLENGE` secret, the views carry `openai/widgetDomain`, the package is `store/chatgpt/`. Still open: the demo video |
@@ -120,7 +120,7 @@ Synced from the server. 77 tools since #141, each with a `title` and all four hi
 > - Build a website and apps (pages, sign-up forms, worker apps with a database and scheduled jobs). Each change goes to a preview first; you test it, then put it live. Roll back in one step.
 > - Use your own domain (www.yourbusiness.com, with SSL), or start on a free subdomain.
 > - Send and read the company's email, from the company's own address or your own domain. Draft replies to customers.
-> - Take payments with Stripe: checkouts, prices and subscriptions in your apps. Live Stripe changes run only after you confirm them in your browser.
+> - Take payments with Stripe: checkouts, prices and subscriptions in your apps. Live Stripe changes run only after you confirm them.
 > - Approve what needs you: reply drafts, payment rules and other decisions wait as cards you approve, edit or reject.
 > - See how it goes: visitors, sources, sign-ups, errors and revenue, and an overview of the whole company.
 > - Keep the code in Git repos, files and documents in one place, with a 7-day trash for anything deleted.
@@ -198,7 +198,7 @@ Check the box only after running every tool on `https://firmkit.cc/mcp` as a cus
 |---|---|
 | Directory guidelines | Every tool has a title and hints, names under 64 characters, descriptions describe the tool. Known gap: Not met yet 6 |
 | First-party API usage | Our own service; the MCP domain matches it (firmkit.cc) |
-| Financial transactions | Live Stripe writes wait for the founder's click on a one-use confirm link, signed in, in the browser; the model can't approve it (#135). Live refunds capped at 3 a day and about €500 a day per currency. Test mode runs at once. Risk: Not met yet 10 |
+| Financial transactions | Live Stripe writes wait for the founder's click on a one-use confirm link, signed in, in the browser; the model can't approve it (#135). A founder can turn on "Confirm in the chat" (their Account page only, off by default): then the tool's answer gives what would happen and a one-use code (15 minutes, this user, connection and action), the AI asks, and after the founder's yes `confirmAction` (destructive, so the client asks too) runs the same step with the same checks; an email each time. Live refunds capped at 3 a day and about €500 a day per currency. Test mode runs at once. Risk: Not met yet 10 |
 | AI media generation | None: the server generates no images, video or audio (`generateImage` removed, #148) |
 | Prompt injection | Outside text (email, app logs, database rows, downloaded documents) comes between untrusted markers. Descriptions don't send Claude to other servers |
 | Conversation data collection | Only tool arguments; the call log masks them and keeps them 30 days |
@@ -220,7 +220,7 @@ Look at the quality warnings the portal shows (very short answers), then submit.
 | Stripe | read and write the company's Stripe account (live writes wait for the founder's confirm link); status, events, test events, live set-up, branding, app payment rules |
 | Approvals | cards waiting for the founder (MCP App), decide, add |
 | Analytics | website analytics, company overview (MCP App) |
-| Secrets and trash | secrets by one-time link; 7-day trash with restore |
+| Secrets and trash | secrets by one-time link (with "Confirm in the chat" on, also a value through `confirmAction`; not in ChatGPT); 7-day trash with restore |
 | Routines | start Claude routines on company events |
 
 ## 3. ChatGPT apps (now "plugins")
@@ -230,6 +230,8 @@ Checked on 6 Dec 2026 against [plugin guidelines](https://developers.openai.com/
 The flow: verify the publisher in the OpenAI Platform organization settings; at [platform.openai.com/plugins](https://platform.openai.com/plugins), **Upload new or existing plugin**, pick the verified developer identity, upload the ZIP; under **MCPs**, **Connect**: the domain challenge, OAuth sign-in, the tool scan; then **Review details** (reviewer credentials), **Submit for review** with the policy attestations. One review at a time per plugin. A rejection comes by email with the reason; fix and submit a corrected ZIP (or reply to appeal). After approval Jan presses **Publish**. The MCP server is rescanned daily after that: tool changes need no new ZIP.
 
 ### What a ChatGPT connection doesn't get
+
+"Confirm in the chat" (13 Dec 2026): no `confirmAction` and no codes either; its links work as before.
 
 Jan's decision (6 Dec 2026, for now; maybe back later in another way): a ChatGPT connection doesn't get `stripeRead`, `stripeWrite` and `billing` (nor the old `stripeRequest`). `tools/list` leaves them out; a call answers "Not available in ChatGPT: manage payments and billing at https://<brand> (plans: https://<brand>/pricing)." The instructions name none of them, and every plan-limit answer (`createCompany` on a full plan, `activateCompany`, `switchCompany`, `listCompanies` on the free plan, `setupDomain` and `setupMailDomain` without the Company plan) points to `https://<brand>/pricing` instead of a billing link. Every other client (Claude, Cursor, ...) is unchanged; both brands have the same tools.
 
@@ -256,7 +258,7 @@ Which connection is ChatGPT's (`isChatGptClient`, `src/mcp-chatgpt.ts`): the gra
 | Reviewer login and password, no MFA, email/SMS codes or magic links; sample data | **Not met**: Google sign-in only | A demo company, plus a dedicated Google account (no code) or a reviewer password login (PR design) | **Jan** |
 | No generic executors, no pass-through layers | Met for ChatGPT connections: no `stripeRead`/`stripeWrite` (above). The Stripe tools it keeps are named ones (`stripeStatus`, `stripeEvents`, `setupPayments`, `stripeTestEvent`, `stripeBranding`, `stripeRule`) | | |
 | No plans, subscriptions, upgrade or checkout links | Met for ChatGPT connections: no `billing`; plan-limit answers name the pricing page only. Left: the `launch` skill (a `skill://` resource ChatGPT may read) still walks through `stripeWrite` for payment links | A ChatGPT variant of the skill, if review flags it | Decision |
-| No money transfers | Met for ChatGPT connections: no `stripeWrite`. Apps' Stripe calls (the proxy) refuse transfers, payouts, top-ups and money-routing parameters for every client; an app's money-moving live writes wait for the founder's approval (a card the founder confirms in the browser; `decideCard` and `stripeRule` only give confirm links) | | |
+| No money transfers | Met for ChatGPT connections: no `stripeWrite`. Apps' Stripe calls (the proxy) refuse transfers, payouts, top-ups and money-routing parameters for every client; an app's money-moving live writes wait for the founder's approval (a card the founder confirms in the browser; `decideCard` and `stripeRule` only give confirm links). `confirmAction` (the founder's switch, 13 Dec 2026) is never in a ChatGPT connection's list, its answers carry no code, and a call is refused: OpenAI allows no transfers, credits or keys and passwords through an app, whatever the user sets | | |
 | Results without unneeded internal ids or personal data | Risk: results carry company, card and app ids (needed for later calls) and the founder's own app logs | Answer in review if flagged | |
 | Tools that only work elsewhere | Risk: `setRoutineTrigger` and three more start Claude routines; `uploadLink` needs a shell | Mention in the description's limits (done for the shell) | |
 | OpenAI's egress not challenged by Cloudflare on `/mcp`, `/oauth/*`, `/.well-known/*` | Unclear | Check WAF and bot settings on `firmkit.cc` | **Jan** |

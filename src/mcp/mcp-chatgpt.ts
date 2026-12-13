@@ -21,8 +21,9 @@ export const CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
 
 /** The tools a ChatGPT connection doesn't have (stripeRequest: the old name
  *  of stripeRead and stripeWrite, still answered for cached tool lists; the
- *  wallet's money tools as billing). */
-export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest", "wallet", "topUpLink", "setWalletCap", "autoRecharge"];
+ *  wallet's money tools as billing; confirmAction moves money and takes a
+ *  secret's value: its links stay, whatever the founder's switch says). */
+export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "confirmAction"];
 
 /** What the request says about its client, besides the grant. */
 export interface ClientHints {

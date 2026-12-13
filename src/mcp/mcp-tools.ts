@@ -49,6 +49,9 @@ export interface McpCaller {
   build?: boolean;
   /** promoteApp only for this preview version (start-build.ts putLive) */
   seen?: string;
+  /** The founder said yes in the chat to this one purchase, at this price in
+   *  cents (confirm-in-chat.ts; never from a call's arguments) */
+  yes?: number;
   /** The caller's role on this company (members.ts; mcp.ts checked the
    *  tool against it), the owner (the plan is theirs), and the caller's
    *  email when they aren't the owner (the company's log names them) */
@@ -148,6 +151,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       trial: caller.trial,
       build: caller.build,
       seen: caller.seen,
+      yes: caller.yes,
       role: caller.role,
       ownerId: caller.ownerId,
       actor: caller.actor

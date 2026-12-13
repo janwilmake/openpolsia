@@ -88,7 +88,8 @@ const BODY_MAX = 16 * 1024;
 /** ... and how long it may take to arrive */
 const BODY_READ_MS = 30_000;
 const TOKEN = /^opsl_[A-Za-z0-9_-]{43}$/;
-const hashOf = (token: string) => sha256Hex("mcp-secret-link:" + token);
+export const secretLinkHash = (token: string) => sha256Hex("mcp-secret-link:" + token);
+const hashOf = secretLinkHash;
 const MINUTES = SECRET_LINK_TTL_MS / 60_000;
 
 // ---------- The tool ----------
@@ -310,6 +311,27 @@ async function linkOwner(db: D1Database, link: LinkRow): Promise<LinkOwner | nul
  *  collect another person's key on openpolsia.com. curl needs only the
  *  link, which only the agent that made it has. */
 export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
+  return secretLink(request, env, ctx, url, auth);
+}
+
+/** A value the founder let their AI save from the chat: as curl's PUT to
+ *  the link with this hash (confirm-in-chat.ts checked whose it is). */
+export function saveSecretFromChat(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, hash: string, value: string): Promise<Response> {
+  return secretLink(new Request(url, { method: "PUT", body: value }), env, ctx, url, null, hash);
+}
+
+/** What a link would save, or null when it can't be used now: unused, its
+ *  connection live and its user still in the company. */
+export async function secretLinkView(db: D1Database, hash: string): Promise<{ grantId: string; userId: string; companyId: string; companyName: string; name: string; level: string | null; replaces: boolean } | null> {
+  const link = await db.prepare(`SELECT * FROM mcp_secret_link WHERE token_hash = ?`).bind(hash).first<LinkRow>();
+  if (!link || link.routine_events || link.used_at || Number(link.expires_at) <= Date.now()) return null;
+  const o = await linkOwner(db, link);
+  return o && { grantId: o.grant.id, userId: o.ownerId, companyId: link.company_id, companyName: o.companyName, name: link.name, level: link.level ? levelText(link.level as SecretLevel) : null, replaces: link.replace === 1 };
+}
+
+/** auth and known: the link by its token in the address, or (no auth) by
+ *  its hash, a PUT from the chat. */
+async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth | null, known?: string): Promise<Response> {
   const method = request.method;
   const drop = () => request.body?.cancel().catch(() => {});
   const read = method === "GET" || method === "HEAD";
@@ -333,8 +355,9 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   }
 
   const token = url.pathname.slice(SECRET_LINK_PATH.length);
-  if (!TOKEN.test(token)) return refuse(404, "Unknown link", "This isn't a secret link. Ask your agent for a new one.");
-  const hash = await hashOf(token);
+  if (!known && !TOKEN.test(token)) return refuse(404, "Unknown link", "This isn't a secret link. Ask your agent for a new one.");
+  const hash = known ?? (await hashOf(token));
+  const via = known ? "chat" : isForm ? "page" : "curl";
   // (*: the level column, once migration 0100 is applied)
   const link = await env.DB.prepare(`SELECT * FROM mcp_secret_link WHERE token_hash = ?`)
     .bind(hash)
@@ -363,7 +386,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
 
   // The page and its form: the owner, signed in
   if (page) {
-    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    const session = (await auth?.api.getSession({ headers: request.headers }).catch(() => null)) ?? null;
     const isOwner = !!session && session.user.id === owner.ownerId;
     if (!isOwner) {
       drop();
@@ -450,7 +473,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
         grant.id,
         grant.client_name,
         routineEvents ? "routineLink" : "secretLink",
-        argsSummary(routineEvents ? { routine: link.name, events: routineEvents, via: isForm ? "page" : "curl" } : { name: link.name, ...(link.level ? { level: link.level } : {}), via: isForm ? "page" : "curl" }),
+        argsSummary(routineEvents ? { routine: link.name, events: routineEvents, via } : { name: link.name, ...(link.level ? { level: link.level } : {}), via }),
         out.ok ? 1 : 0,
         Date.now() - now
       )
@@ -461,7 +484,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   ctx.waitUntil(
     recordGrantAudit(env.DB, grant.id, {
       companyId: link.company_id,
-      via: "link",
+      via: known ? "chat" : "link",
       action: routineEvents ? "routineLink" : "secretLink",
       detail: argsSummary(routineEvents ? { routine: link.name, events: routineEvents } : { name: link.name }),
       ok: out.ok

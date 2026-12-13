@@ -42,7 +42,8 @@ const LINKS_PER_DAY = 50;
 const TOP_UP_LINKS_PER_DAY = 30;
 const TOKEN = /^opwl_[A-Za-z0-9_-]{43}$/;
 const MINUTES = WALLET_LINK_TTL_MS / 60_000;
-const hashOf = (token: string) => sha256Hex("wallet-link:" + token);
+export const walletLinkHash = (token: string) => sha256Hex("wallet-link:" + token);
+const hashOf = walletLinkHash;
 
 export const WALLET_TOOLS: McpToolDef[] = [
   {
@@ -340,8 +341,12 @@ export async function handleWalletLink(request: Request, env: Env, url: URL, aut
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
     return signInRedirect(request, url.pathname);
   }
-  const userId = session.user.id;
-  const hash = await hashOf(token);
+  return walletPage(request, env, url, await hashOf(token), session.user.id);
+}
+
+/** The page and its click for a link's hash, for the founder: signed in, or
+ *  by their yes in the chat (mcp/confirm-in-chat.ts, the only other caller). */
+export async function walletPage(request: Request, env: Env, url: URL, hash: string, userId: string): Promise<Response> {
   const now = Date.now();
   const why = async () => {
     const row = await env.DB.prepare(`SELECT user_id, used_at FROM wallet_confirm_link WHERE token_hash = ?`).bind(hash).first<{ user_id: string; used_at: number | null }>();

@@ -105,6 +105,7 @@ import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 import { handleAccountRoutes } from "./platform/account-routes";
 import { introOf } from "./platform/founder-intro";
+import { confirmInChatOn, pruneConfirmCodes } from "./platform/confirm-switch";
 import { finishAccountDeletions, pruneAccountLinks } from "./platform/account";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -306,6 +307,7 @@ const worker = {
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneConfirmCodes(env.DB).catch((e) => console.log("confirm code prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneDeleteUnlocks(env.DB).catch((e) => console.log("delete unlock prune failed", String(e).slice(0, 120))));
       // The usage wallet: old confirm links, and credit past its validity (wallet.ts, credit-lots.ts)
@@ -931,7 +933,7 @@ const worker = {
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
-      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id) }), {
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }

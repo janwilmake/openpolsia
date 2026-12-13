@@ -176,6 +176,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   connectionToken: "self",
   deleteCompany: "self",
   exportAccount: "self",
+  confirmAction: "self",
   deleteAccount: "self",
   wallet: "self",
   topUpLink: "self",

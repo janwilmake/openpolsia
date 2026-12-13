@@ -99,7 +99,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -265,6 +265,9 @@ stripe.payments.pi_new = { received: 3630, refunded: 0 };
 stripe.payments.pi_old = { received: 2000, refunded: 0 };
 
 run(`INSERT INTO founder_intro (user_id, intro) VALUES ('u1', 'Olive grows olives'), ('u2', 'Dave')`);
+
+run(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('u1', 'the risk', ?)`, nowIso);
+run(`INSERT INTO confirm_chat_code (code_hash, grant_id, user_id, action, shown, created_at, expires_at) VALUES ('hh', 'g', 'u1', '{}', 'x', ?, 1)`, nowIso);
 
 const olive = connect("u1");
 const dave = connect("u2");
@@ -448,7 +451,7 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   assert.deepEqual(forgotten, [{ company: "c3", email: "olive@example.com" }], "their cards there name them no more");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE email = 'olive@example.com'`)[0].n, 0);
   assert.deepEqual({ ...q(`SELECT email, why, task FROM company_invite WHERE id = 'inv_2'`)[0] }, { email: "", why: null, task: null });
-  for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `founder_intro WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `account_delete_link WHERE user_id = 'u1'`]) {
+  for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `confirm_in_chat WHERE user_id = 'u1'`, `confirm_chat_code WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `founder_intro WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `account_delete_link WHERE user_id = 'u1'`]) {
     assert.equal(q(`SELECT COUNT(*) AS n FROM ${t}`)[0].n, 0, t);
   }
   assert.ok(exportKeys.every((k) => !r2.has(k)), "the export files gone");

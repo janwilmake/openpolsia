@@ -694,7 +694,16 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
   const token = url.pathname.slice(INVITE_PATH.length);
   if (!INVITE_TOKEN.test(token)) return pageOf("Unknown link", "This invite doesn't exist.", 404);
-  const hash = await hashOf("invite", token);
+  return invitePage(request, env, ctx, url, auth, await hashOf("invite", token), token);
+}
+
+/** The people a page or a yes in the chat is for (confirm-in-chat.ts). */
+type Person = { id: string; email: string; name: string | null };
+
+/** The invite with this hash. chat: the founder's own AI, for the invited
+ *  person themselves (confirm-in-chat.ts, "Confirm in the chat" on): the
+ *  signed-in page and its button, with the same checks. */
+export async function invitePage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, hash: string, token: string, chat?: Person): Promise<Response> {
   type Row = { id: string; company_id: string; email: string; role: string; invited_by: string; expires_at: number; accepted_at: number | null; accepted_by: string | null; revoked_at: number | null; name: string; inviter: string | null };
   const read = () =>
     withMembers(
@@ -729,6 +738,7 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   const emailMe = { label: "Email me a sign-in link", intent: "email-link" };
   // Sign in with Microsoft, when it is on (auth.ts microsoftOn)
   const microsoft = microsoftOn(env) ? [{ label: "Sign in with Microsoft", intent: "microsoft" }] : [];
+  if (chat) return proceed(chat, request.method === "POST", "chat");
 
   // --- The emailed sign-in link: send it, show it, use it ---
   const link = request.method === "GET" ? url.searchParams.get("link") : intent === "email-signin" ? String(form?.get("link") || "") : null;
@@ -789,7 +799,7 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
 
   /** Signed in: the invite's own page for this user. act: the Join button
    *  (a POST without an intent), or the emailed link's button. */
-  async function proceed(user: { id: string; email: string; name: string | null }, act: boolean, signIn: "google" | "email-link"): Promise<Response> {
+  async function proceed(user: { id: string; email: string; name: string | null }, act: boolean, signIn: "google" | "email-link" | "chat"): Promise<Response> {
     const r = row!;
     const mine = await roleOf(env.DB, r.company_id, user.id);
     if (r.accepted_at) return r.accepted_by === user.id && mine ? (mine === "owner" ? pageOf(`You're in ${r.name}`, connect) : onward(user.id)) : pageOf("Link used", "This invite was used already.", 410);
@@ -823,7 +833,8 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
         from: r.inviter || "the owner",
         user,
         complete: () => completeOwnerInvite(env.DB, hash, user.id, Date.now()),
-        detail: { invite: true }
+        detail: { invite: true },
+        via: chat ? "chat" : "link"
       });
     }
     if (mine) return onward(user.id);
@@ -851,7 +862,7 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
     }
     ctx.waitUntil(teamNote(env, r.company_id, `${user.email} joined as ${article(role)} (invited by ${r.inviter || "the owner"}).`));
     ctx.waitUntil(
-      recordAudit(env.DB, { companyId: r.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role, invitedBy: r.inviter || null, signIn }) })
+      recordAudit(env.DB, { companyId: r.company_id, kind: "user", actorId: user.id, label: user.email, via: chat ? "chat" : "link", action: "invite.accept", detail: JSON.stringify({ role, invitedBy: r.inviter || null, signIn }) })
     );
     // Invited to pay for it too (the owner's invite): the right first, nothing
     // after it can lose it, then on to that page (it links to the steps)
@@ -919,7 +930,12 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
   if (!TRANSFER_TOKEN.test(token)) return pageOf("Unknown link", "This link doesn't exist.", 404);
   const user = await signedIn(request, url, auth);
   if (user instanceof Response) return user;
-  const hash = await hashOf("transfer", token);
+  return transferPage(request, env, ctx, url, await hashOf("transfer", token), user, "link");
+}
+
+/** The transfer with this hash, for this user: signed in, or by their yes
+ *  in the chat (confirm-in-chat.ts, the only other caller). */
+export async function transferPage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, hash: string, user: Person, via: "link" | "chat"): Promise<Response> {
   const t = await withMembers(
     () =>
       env.DB.prepare(`SELECT t.company_id, t.from_user, t.to_user, t.expires_at, c.name, c.user_id AS owner, u.email AS from_email FROM company_transfer t JOIN "company" c ON c.id = t.company_id LEFT JOIN "user" u ON u.id = t.from_user WHERE t.token_hash = ?`)
@@ -936,7 +952,8 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
     from: t.from_email || "the owner",
     user,
     complete: () => completeTransfer(env.DB, t.company_id, hash, user.id, Date.now()),
-    detail: {}
+    detail: {},
+    via
   });
 }
 
@@ -949,7 +966,7 @@ async function handoverPage(
   env: Env,
   ctx: Pick<ExecutionContext, "waitUntil">,
   url: URL,
-  v: { companyId: string; name: string; from: string; user: { id: string; email: string; name: string | null }; complete: () => Promise<{ fromUser: string } | null>; detail: Record<string, unknown> }
+  v: { companyId: string; name: string; from: string; user: { id: string; email: string; name: string | null }; complete: () => Promise<{ fromUser: string } | null>; detail: Record<string, unknown>; via: "link" | "chat" }
 ): Promise<Response> {
   const { companyId, name, from, user } = v;
   const blockers = await transferBlockers(env.DB, companyId, user.id);
@@ -959,7 +976,7 @@ async function handoverPage(
   // auto-recharge first (they pay from then on); until they accept, the
   // old owner pays
   if ((await usesPaidThings(env.DB, companyId)) && !(await autoChargeOf(env.DB, user.id)).ready) {
-    return pageOf(`Take over ${name}?`, `It uses paid things (${PAID_THINGS}). Once it's yours, you pay for them: add a card with auto-recharge first. Until you accept, ${from === "the owner" ? "the owner" : from} pays.`, 200, {
+    return pageOf(`Take over ${name}?`, `It uses paid things (${PAID_THINGS}). Once it's yours, you pay for them: add a card with auto-recharge first. Until you accept, ${from === "the owner" ? "the owner" : from} pays.`, request.method === "POST" ? 409 : 200, {
       box: `Add a card with auto-recharge at ${billingUrl(url.origin)}, then open this link again.`
     });
   }
@@ -983,7 +1000,7 @@ async function handoverPage(
   if (done === "error") return pageOf("Not done", "Something went wrong on our side and nothing moved. Try again in a minute.", 503);
   if (!done) return pageOf("Not done", "Something changed in the meantime: open the link again.", 409);
   ctx.waitUntil(afterTransfer(env, companyId, name, done.fromUser, user));
-  ctx.waitUntil(recordAudit(env.DB, { companyId, kind: "user", actorId: user.id, label: user.email, via: "link", action: "transfer.accept", detail: JSON.stringify({ from: done.fromUser, ...v.detail }) }));
+  ctx.waitUntil(recordAudit(env.DB, { companyId, kind: "user", actorId: user.id, label: user.email, via: v.via, action: "transfer.accept", detail: JSON.stringify({ from: done.fromUser, ...v.detail }) }));
   if (unfinished) {
     ctx.waitUntil(
       env.DB.prepare(`SELECT 1 AS x FROM stripe_account WHERE account_id = ?`)

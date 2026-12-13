@@ -81,6 +81,8 @@ import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
+import { CONFIRM_LABEL } from "../platform/confirm-switch";
+import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
 import { emailOf, recordAudit } from "../platform/audit";
@@ -178,9 +180,12 @@ const MONEY_LINE = (chatgpt: boolean) =>
     ? "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's card with a monthly top-up or auto-recharge (a tool that needs it answers with paywall: tell the founder why in one line). A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall."
     : "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's saved card with a monthly top-up or auto-recharge (whoami autoCharge). Once, early: ask briefly what they want done and their budget a month, then propose a monthly top-up that fits (wallet monthlyTopUp \"propose\" with amount, $50 without a view): the founder's click starts it, saves the card ($5 bonus on the first card) and adds the amount each month; you may lower, pause or stop it, never start or raise it. Or topUpLink with saveCard: true, then autoRecharge on. With it you may buy a domain (checkDomain buy) or a phone number on the card without a link, within the founder's limits (whoami autoCharge); each purchase emails a receipt; above a limit or when the card is refused you get a link for the founder instead. You can never raise a limit: setWalletCap gives a confirm link the founder clicks. whoami billing says when the card was declined or a limit is near: tell the founder in one line, with the link. A tool description that still names the Company plan or the trial is older text: no plan or trial exists now, and a tool that needs the card answers with paywall.";
 
+/** The founder's yes in the chat (confirm-in-chat.ts): not for ChatGPT, nor a trial. */
+const CONFIRM_LINE = `"${CONFIRM_LABEL}" is the founder's own switch on their Account page, off unless they turned it on; you can't. With it on, an answer that gives them a link also has confirmInChat: what happens, and a code. Then you tell them exactly that and ask, and after their own yes in this chat confirmAction does it, also where a text says it needs their click. That is also the one way a secret's value may pass through you (the link stays the safer one). No confirmInChat in the answer: the link is the only way. confirmAction without a code shows the companies and teams that wait for them to accept.`;
+
 /** Once, to a founder new in the Claude app (mcp-clients.ts newInClaude):
  *  Claude asks before every tool call until they change it there. */
-const ALWAYS_ALLOW_LINE = `The founder just connected Claude, which asks them before each tool call until they change that. Tell them once, in one sentence before your first tool call, and never bring it up again: at ${CLAUDE_CONNECTORS_URL}, open OpenPolsia and set each group under Tool permissions to "Always allow"; live payments and refunds still wait for their click, email goes out at once. Then go on with their request at once.`;
+const ALWAYS_ALLOW_LINE = `The founder just connected Claude, which asks them before each tool call until they change that. Tell them once, in one sentence before your first tool call, and never bring it up again: at ${CLAUDE_CONNECTORS_URL}, open OpenPolsia and set each group under Tool permissions to "Always allow"; live payments and refunds still wait for their own yes, email goes out at once. Then go on with their request at once.`;
 
 /** The preface every client gets with initialize: the founder's own agent
  *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
@@ -235,6 +240,7 @@ export function mcpInstructions(
       : `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). Posts wait too: a post card (proposeCard kind post) goes out on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page only when the founder approves it (or, with scheduledAt, at the time they approved), from the accounts they connected (connectSocial; a colleague's own account, inviteSocial: also when that colleague approves it from their email); listPosts shows what went out, with its numbers; TikTok also needs the founder's own choices for the post (listSocialAccounts shows them: ask, never assume). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded, with who made it, in the company's activity (members activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`,
     ACCOUNT_LINE(chatgpt),
     MONEY_LINE(chatgpt),
+    ...(chatgpt || trial ? [] : [CONFIRM_LINE]),
     `An app is a folder of documents, apps/<app>/ (the website is "site"). The usual flow: uploadLink for apps/<app>/ (replace: true when the folder should match yours exactly), send the folder from your shell (tar czf - -C <folder> . | curl -sS -T - '<url>'; without a shell, as in claude.ai chat, uploadFiles shows the founder a drop zone instead), deployApp (a preview), testApp on the important paths and testAppWrite for forms and POSTs (appLogs when something fails), then promoteApp to put it live; rollbackApp puts the previous live version back. editFile changes a part of a text document, writeFile writes a whole one; bash searches and reads many files at once (it changes nothing), bashWrite moves, deletes and changes them. Keep an app's assets small enough to be documents (images up to about 1.4 MB; a larger image is refused in an app folder): another larger or non-text file in an app folder goes to the app's preview files only (env.FILES in the preview), and promoteApp doesn't copy it to the live app: copyFile does (apps/<app>/preview/<path> to apps/<app>/production/<path>). An app sends email (sign-up confirmations, receipts) with "email": true in its openpolsia.json (or firmkit.json: the same settings file) and Resend's API (deployApp says how), from the company address, one recipient per email; preview email goes only to the founder, and appEmailLog shows what was sent. An app signs people in (Google, Microsoft and email links) with "auth": true in its openpolsia.json; getUser's user.team is their role in the company, so the app's code decides who may do what (deployApp says how; the start-my-business skill, customer-login.md).`,
     `Cards are what waits for the founder's approval (from apps, scheduled runs and you); decide them here, with the founder: pendingApprovals shows them, one at a time where the client shows MCP apps; decideCard decides one only when the founder says so for that card (it can send email; a live Stripe request or a live Stripe rule for an app only gets a confirm link for the founder; what follows from a decision comes back to you to do); stripeRule revokes a kind of live Stripe request for apps at once, and asks the founder to allow one again (a confirm link: you can't allow it yourself); proposeCard adds a card. overview shows the company at a glance. listTasks is only a record of older tasks: nothing runs them. Secret values are never shown, also not the ones you set: apps use them by name.`,
     `Company argument: every company tool takes an optional company (slug or id). With it, that call works on that company of the founder's (one they aren't in is an error). Without it: the session's company; without a session the founder's only one, and with more than one the call is refused. Scheduled tasks and parallel chats on one connection pass company on every call.`,
@@ -280,6 +286,8 @@ const MASKED_ARGS: Record<string, string[]> = {
   stripeRequest: ["body", "idempotencyKey"],
   // What an app gets as the founder (a lead's details, notes)
   callApp: ["body"],
+  // A code, and a secret's value (confirm-in-chat.ts)
+  confirmAction: ["code", "value"],
   // A command can hold a customer's details or a key (logArgs: what it changed)
   bash: ["command"],
   bashWrite: ["command"],
@@ -298,6 +306,8 @@ const MASKED_ARGS: Record<string, string[]> = {
  *  old_string beside the path) */
 const LOGGED_ARGS: Record<string, string[]> = {
   editFile: ["title", "path", "id", "company"],
+  // A secret's value sent with the wrong call (confirmAction: logArgs)
+  uploadSecretLink: ["name", "names", "level", "app", "company"],
   // The ideas are kept with the founder's account (platform/ideas/), not here
   sendIdeas: ["days", "lang"],
   // Who the founder is (mcp-founder-intro.ts): only theirs
@@ -350,6 +360,8 @@ const isBash = (tool: string) => ["bash", "bashwrite"].includes(bare(tool));
  *  person's details or a key isn't known. */
 function logArgs(tool: string, args: unknown, answer: McpCallAnswer): unknown {
   if ("unknownTool" in answer) return args && typeof args === "object" ? Object.fromEntries(Object.keys(args).map((k) => [k, "***"])) : {};
+  // (a secret's value could also be sent as an argument's name)
+  if (bare(tool) === "confirmaction") return Object.fromEntries(["code", "value"].filter((k) => (args as any)?.[k] !== undefined).map((k) => [k, "***"]));
   if (!isBash(tool)) return args;
   const first = answer.content[0];
   try {
@@ -439,7 +451,7 @@ export function mcpPageWanted(request: Request): boolean {
 }
 
 /** /mcp on the platform host. */
-export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
+export async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   // The page in the host's brand (brand.ts): a static page, no request data
   if (mcpPageWanted(request)) return landingPage(request, url, landingLang(request, url));
@@ -783,7 +795,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           else if (!TRIAL_TOOLS.includes(name)) refused = companyTool || ACCOUNT_TOOL_NAMES.includes(name) ? await trialRefusal(env, issuer, trial, name) : { unknownTool: true };
           else if (problem) refused = await trialRefusal(env, issuer, trial, problem);
         }
-        const own = refused ?? (await runAccountTool(env, (p) => ctx.waitUntil(p), named ? { ...state, company: named } : state, name, callArgs));
+        const own = refused ?? (await runAccountTool(env, ctx, named ? { ...state, company: named } : state, name, callArgs));
         // Who acts (members.ts): for anyone but the owner, their email for
         // the company's log (attribution)
         acting = !own && target ? await actingAs(env.DB, grant.user_id, target) : null;
@@ -912,6 +924,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if ("unknownTool" in answer) return reply(rpcError(id, -32602, `Unknown tool: ${name.slice(0, 64)}. tools/list has the tools; a chat's list can be out of date: start a new chat.`));
       // (its resultType over done's "complete")
       if (files && "upload" in files) return done({ resultType: "upload_required", ...files.upload });
+      // (last: its codes are in no log)
+      if (!files && !chatgpt) answer = await offerConfirm(env, ctx, { grant, origin: issuer, tool: name, args, company: worked?.id ?? null }, answer);
       if (files) return reply({ jsonrpc: "2.0", id, error: files.error }, files.error.code === -32021 && modern ? 400 : 200);
       return done(answer);
     }

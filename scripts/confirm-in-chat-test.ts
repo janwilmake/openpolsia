@@ -1,0 +1,771 @@
+// Checks for "Confirm in the chat" (src/platform/confirm-switch.ts,
+// src/mcp/confirm-in-chat.ts, migration 0133): node scripts/check.mjs
+// confirm-in-chat. The real worker (its /mcp, the links' pages, the Account
+// page) with every migration on Node's SQLite; the company's object is the
+// real MCP tools on a fake company; Stripe, the wallet's Stripe and Resend
+// faked. Buying a domain, a number and ads, with their own fakes, are in
+// domain-sales-test, phone-test and ads-test.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { CONFIRM_RISK, pruneConfirmCodes, setConfirmInChat } from "../src/platform/confirm-switch";
+import { buildExport } from "../src/platform/account";
+import { mayConfirm, pageForm, pageText } from "../src/mcp/confirm-in-chat";
+import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
+import { LINK_ONLY_ACTIONS, mcpFounderDeps } from "../src/capabilities/payments/stripe-approval-link";
+import { appRuleCard, askApproval, stripeCardActions } from "../src/capabilities/payments/stripe-tools";
+import { registerKey } from "../src/capabilities/payments/stripe-connect";
+import { walletStripe } from "../src/capabilities/payments/wallet-stripe";
+import { monthlyStripe } from "../src/capabilities/payments/monthly-topup";
+import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
+import { BUILD_CLIENT_ID, EVAL_CLIENT_ID } from "../src/mcp/mcp-oauth";
+import { TRIAL_CLIENT_ID } from "../src/mcp/trial-rules";
+import { receiveSecret } from "../src/mcp/mcp-secret";
+import { fakeCompany } from "./app-fakes";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 12).join("\n  "));
+  }
+}
+
+// ---------- D1 ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+/** Set: a statement with this text fails, as a database that can't be read */
+let broken: RegExp | null = null;
+function d1(db: DatabaseSync): D1Database {
+  const stmt = (sql: string, args: any[] = []): any => {
+    const exec = () => {
+      if (broken?.test(sql)) throw new Error("D1_ERROR: internal error");
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(sql) && !/\bRETURNING\b/i.test(sql)) {
+        const r = db.prepare(sql).run(...args);
+        return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+      }
+      return { success: true, results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })), meta: { changes: 0, last_row_id: 0 } };
+    };
+    return { bind: (...a: unknown[]) => stmt(sql, a.map(conv)), first: async (col?: string) => { const r = exec().results[0] as any; return r ? (col ? r[col] : r) : null; }, all: async () => exec(), run: async () => exec(), _exec: exec };
+  };
+  return {
+    prepare: (sql: string) => stmt(sql),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (sql: string) => db.exec(sql)
+  } as unknown as D1Database;
+}
+
+const main = new DatabaseSync(":memory:");
+for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+const now = new Date().toISOString();
+const SECRET = "test-better-auth-secret-0123456789abcdef";
+const ORIGIN = "https://openpolsia.com";
+
+for (const [id, name] of [["u1", "Ada"], ["u2", "Bob"], ["u3", "Cas"]]) {
+  run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`, id, name, `${name.toLowerCase()}@example.com`, now, now);
+}
+for (const [id, owner, name, slug] of [["c1", "u1", "Acme", "acme"], ["c2", "u1", "Beta", "beta"], ["c3", "u2", "Bob Co", "bob-co"]]) {
+  run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, ?, ?, ?, 'describe', ?, 1)`, id, owner, name, slug, now);
+}
+run(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada')`);
+
+function connect(userId: string, company: string | null, o: { client?: string; name?: string } = {}) {
+  const grant = "g_" + crypto.randomUUID();
+  const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
+  const client = o.client ?? "cl";
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, ?, 'full', ?, ?, ?)`, grant, userId, company, client, o.name ?? "Claude", now);
+  run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`, createHash("sha256").update("mcp:" + token).digest("hex"), grant, client, ORIGIN + "/mcp", Date.now() + 3600_000, Date.now());
+  return { token, grant };
+}
+async function sessionCookie(userId: string): Promise<string> {
+  const token = "sess_" + crypto.randomUUID().replace(/-/g, "");
+  run(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId) VALUES (?, ?, ?, ?, ?, ?)`, crypto.randomUUID(), new Date(Date.now() + 7 * 86400_000).toISOString(), token, now, now, userId);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)))))}`)}`;
+}
+
+// ---------- The company's object: the real tools on a fake company ----------
+
+const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
+for (const id of ["c1", "c2", "c3"]) {
+  companies[id] = fakeCompany({ companyId: id });
+  companies[id].sql.exec("CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT, run_id TEXT)");
+}
+const key = (mode: string) => `opsk_${mode}_` + "A".repeat(42) + (mode === "live" ? "L" : "T");
+for (const mode of ["test", "live"] as const) {
+  await registerKey(DB, { id: `k-${mode}`, key: key(mode), companyId: "c1", mode, holder: mode === "live" ? "ai_live" : "ai" });
+  run(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('c1', ?, ?, 1, ?, ?)`, mode, `acct_${mode}_c1`, now, now);
+}
+(companies.c1.apps as any).stripe = { available: () => true, aiKey: async () => key("test"), aiLiveKey: async () => key("live"), keyOf: async (h: string) => key(h === "ai_live" ? "live" : "test") };
+const doEnv: any = { DB, BETTER_AUTH_SECRET: SECRET, STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform" };
+const metaOf = (id: string) => q(`SELECT slug, name FROM "company" WHERE id = ?`, id)[0] as { slug: string; name: string };
+const depsOf = (id: string): any => ({ sql: companies[id].sql, db: DB, env: doEnv, apps: companies[id].apps, companyId: id, companySlug: metaOf(id).slug, companyName: metaOf(id).name, paid: true, mailDryRun: true });
+const founderDeps = (id: string, c: any): FounderCardDeps =>
+  ({
+    sender: { sql: companies[id].sql, resendApiKey: "", companySlug: c.slug, companyName: c.name, mailDryRun: true, db: DB, companyId: id },
+    site: async () => c.slug,
+    actions: () => ({ ...companies[id].apps.cardActions(), ...stripeCardActions({ env: doEnv, sql: companies[id].sql, companyId: async () => id, stripe: (companies[id].apps as any).stripe }) })
+  }) as any;
+const doFetches: { company: string; path: string; body: any }[] = [];
+/** What each call in the object was told of the caller */
+const callers: { name: string; caller: McpCaller; args: any }[] = [];
+/** A tool answered by the check itself (its world isn't faked here) */
+const canned: Record<string, (caller: McpCaller, args: any) => unknown> = {};
+const COMPANY_DO = {
+  idFromName: (n: string) => n,
+  get: (id: string) => ({
+    mcpTools: async () => [],
+    mcpCall: async (caller: McpCaller, name: string, args: any) => {
+      callers.push({ name, caller, args });
+      if (canned[name]) {
+        const v = canned[name](caller, args) as any;
+        return { content: [{ type: "text", text: JSON.stringify(v) }], isError: !!v.error };
+      }
+      return mcpRunTool(mcpContext(depsOf(id), caller), name, args);
+    },
+    mcpSecret: async (name: string, value: string) => receiveSecret(depsOf(id), name, value),
+    mcpAccountNote: async () => {},
+    teamNote: async () => {},
+    mcpFounderCard: async (c: any, cardId: string, op: "decide" | "edit", input: any) => founderCard(mcpFounderDeps(founderDeps(id, c)), cardId, op, input),
+    mcpLinkCardDecision: async (c: any, cardId: string, decision: "approve" | "reject") => {
+      const row = ([...companies[id].sql.exec("SELECT payload FROM card WHERE id = ?", cardId)] as any[])[0];
+      if (!LINK_ONLY_ACTIONS.includes(JSON.parse(row?.payload || "{}")._action)) return { status: 400, body: { error: "not by a link" } };
+      return founderCard(founderDeps(id, c), cardId, "decide", { action: decision });
+    },
+    mcpAppRuleCard: async (c: any, rule: any) => appRuleCard({ sql: companies[id].sql, slug: c.slug }, { ...rule, via: "mcp" }),
+    mcpAppData: async () => ({ cards: ([...companies[id].sql.exec("SELECT * FROM card")] as any[]).map((r) => ({ ...r, payload: JSON.parse(r.payload || "{}") })) }),
+    appWalletChanged: async () => ({ ok: true }),
+    outreachContact: async () => null,
+    fetch: async (req: Request) => {
+      const text = await req.text().catch(() => "");
+      doFetches.push({ company: id, path: new URL(req.url).pathname, body: text ? JSON.parse(text) : null });
+      return Response.json({ ok: true });
+    }
+  })
+};
+
+// ---------- The outside ----------
+
+const stripeCalls: { method: string; path: string; body: string }[] = [];
+const mails: { to: string; subject: string; text: string }[] = [];
+globalThis.fetch = (async (input: any, init?: any) => {
+  const req = new Request(input, init);
+  const u = new URL(req.url);
+  if (u.hostname === "api.resend.com") {
+    const b = (await req.json()) as any;
+    mails.push({ to: [b.to].flat()[0], subject: b.subject, text: b.text || "" });
+    return Response.json({ id: "em_" + mails.length });
+  }
+  if (u.hostname !== "api.stripe.com") throw new Error("no network in checks: " + req.url);
+  stripeCalls.push({ method: req.method, path: u.pathname, body: req.method === "POST" ? await req.text() : "" });
+  if (u.pathname === "/v1/coupons") return Response.json({ id: "SPRING", object: "coupon" });
+  return Response.json({ object: "list", data: [] });
+}) as typeof fetch;
+const charges: any[] = [];
+let cardSays: "succeeded" | "bank" = "succeeded";
+walletStripe.customer = async () => "cus_ada";
+walletStripe.topUpSession = async () => "https://checkout.stripe.com/c/pay/cs_1";
+walletStripe.recharge = async (_env, o) => {
+  charges.push(o);
+  if (cardSays === "bank") throw Object.assign(new Error("authentication_required"), { type: "StripeCardError", code: "authentication_required" });
+  return { id: "pi_" + charges.length, status: "succeeded", amount_received: o.cents, currency: "usd", metadata: { op_kind: "wallet_topup", user_id: o.userId, credit_cents: String(o.cents), claim: o.key } } as any;
+};
+const monthlies: any[] = [];
+monthlyStripe.product = async () => "p";
+monthlyStripe.create = async (_env, params, k) => {
+  monthlies.push({ params, k });
+  return { id: "sub_1", customer: "cus_ada", status: "active", paused: false, userId: "u1", itemId: "si_1", cents: 2500, product: "p", next: Math.floor(Date.now() / 1000) + 30 * 86400, card: null };
+};
+
+const env: any = { DB, COMPANY_DO, FILES: { put: async () => {}, get: async () => null, delete: async () => {}, list: async () => ({ objects: [], truncated: false }) }, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, GOOGLE_CLIENT_ID: "g", GOOGLE_CLIENT_SECRET: "g", RESEND_API_KEY: "re_test", STRIPE_SECRET_KEY: "sk_test_platform" };
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+async function call(input: string, init: RequestInit = {}): Promise<Response> {
+  const req = new Request(input, { redirect: "manual", ...init });
+  req.headers.set("cf-connecting-ip", "203.0.113.9");
+  const res = await worker.fetch(req, env, ctx);
+  while (pending.length) await Promise.resolve(pending.shift()).catch(() => {});
+  return res;
+}
+let rpcId = 1;
+async function rpc(token: string, method: string, params: any, headers: Record<string, string> = {}): Promise<any> {
+  run(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`);
+  const res = await call(ORIGIN + "/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18", ...headers },
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params })
+  });
+  return res.json();
+}
+interface Out {
+  isError: boolean;
+  raw: string;
+  data: any;
+  actions: { code: string; what: string }[];
+  note: string;
+}
+/** Company tools on Acme unless the call names one (no MCP session here) */
+const COMPANY_TOOLS = ["stripeWrite", "stripeRule", "uploadSecretLink", "setRepoPublic", "phoneNumber", "readFile", "setupPayments", "decideCard"];
+async function tool(c: { token: string }, name: string, args: any = {}, headers: Record<string, string> = {}): Promise<Out> {
+  const r = await rpc(c.token, "tools/call", { name, arguments: COMPANY_TOOLS.includes(name) ? { company: "acme", ...args } : args }, headers);
+  assert.ok(r.result, JSON.stringify(r));
+  const texts: string[] = r.result.content.map((x: any) => x.text);
+  const parse = (t: string) => {
+    try {
+      return JSON.parse(t);
+    } catch {
+      return {};
+    }
+  };
+  const offered = texts.map(parse).find((v) => v.confirmInChat)?.confirmInChat;
+  return { isError: !!r.result.isError, raw: JSON.stringify(r.result), data: parse(texts[0]), actions: offered?.actions ?? [], note: offered?.note ?? "" };
+}
+const confirm = (c: { token: string }, code: string, more: any = {}) => tool(c, "confirmAction", { code, ...more });
+const on = (userId = "u1") => setConfirmInChat({ ...env, RESEND_API_KEY: undefined }, userId, true);
+const off = (userId = "u1") => setConfirmInChat(env, userId, false);
+const codes = () => q(`SELECT * FROM confirm_chat_code`).length;
+
+const ada = connect("u1", "c1");
+const COUPON = { mode: "live", method: "POST", path: "/v1/coupons", body: { percent_off: 100, duration: "once", id: "SPRING" } };
+const sent = (path: string) => stripeCalls.filter((c) => c.path === path).length;
+/** The live coupon asked for anew (its own card), confirmable. */
+let n = 0;
+async function coupon(c = ada) {
+  const path = "/v1/coupons";
+  // (ten cards at most may wait: the checks before this one's go)
+  companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status = 'pending'", now);
+  const r = await tool(c, "stripeWrite", { ...COUPON, body: { ...COUPON.body, id: `SPRING${++n}` } });
+  assert.ok(r.data.approvalUrl, r.raw);
+  return { ...r, path };
+}
+
+// ---------- The switch itself ----------
+
+await test("off by default: the answers are as today, no code is made, confirmAction refuses in one line that says where the switch is", async () => {
+  for (const [name, args] of [["stripeWrite", COUPON], ["setWalletCap", { company: "acme", amount: 400 }], ["uploadSecretLink", { name: "A_KEY" }], ["topUpLink", { amount: 20 }], ["wallet", { monthlyTopUp: "propose", amount: 25 }]] as const) {
+    const r = await tool(ada, name, args);
+    assert.ok(!r.isError, r.raw);
+    assert.ok(!/confirmInChat|confirmAction/.test(r.raw), name);
+  }
+  assert.equal(codes(), 0);
+  const no = await confirm(ada, "AAAAAAAA");
+  assert.ok(no.isError);
+  assert.equal(no.data.error, `"Confirm in the chat" is off: the founder uses the link, or turns it on themselves at ${ORIGIN}/account.`);
+  assert.ok((await tool(ada, "confirmAction")).isError, "also without a code");
+});
+
+await test("only the founder's click turns it on: signed in, from our own page; never a token, another site or a request without an origin; off needs no more than a session", async () => {
+  const cookie = await sessionCookie("u1");
+  const post = (headers: Record<string, string>, body: unknown = { on: true }) => call(ORIGIN + "/api/account/confirm-in-chat", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const isOn = () => q(`SELECT * FROM confirm_in_chat WHERE user_id = 'u1' AND off_at IS NULL`).length === 1;
+  assert.equal((await post({ origin: ORIGIN })).status, 401);
+  assert.equal((await post({ origin: ORIGIN, authorization: `Bearer ${ada.token}` })).status, 401, "not the AI's token");
+  assert.ok((await post({ cookie, origin: "https://evil.example", "sec-fetch-site": "cross-site" })).status >= 400);
+  assert.equal((await post({ cookie })).status, 400, "no origin");
+  assert.equal((await post({ cookie, origin: ORIGIN }, { on: "yes" })).status, 400);
+  assert.equal((await call(ORIGIN + "/api/account/confirm-in-chat", { headers: { cookie } })).status, 405);
+  assert.ok(!isOn());
+  mails.length = 0;
+  assert.equal((await post({ cookie, origin: ORIGIN, "sec-fetch-site": "same-origin" })).status, 200);
+  assert.ok(isOn());
+  assert.equal((await post({ cookie, origin: ORIGIN })).status, 200);
+  const rows = q(`SELECT user_id, agreed, on_at FROM confirm_in_chat`);
+  assert.equal(rows.length, 1, "on twice is once");
+  assert.equal(rows[0].agreed, CONFIRM_RISK);
+  assert.ok(Date.parse(rows[0].on_at) > Date.now() - 60_000);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, "ada@example.com");
+  assert.match(mails[0].text, /At your own risk.*\n[^]*Turn it off at https:\/\/openpolsia\.com\/account/);
+  const page = async () => (await call(ORIGIN + "/account", { headers: { cookie } })).text();
+  assert.match(await page(), /role="switch"[^>]* checked[^>]*>Confirm in the chat<\/label>/);
+  assert.equal((await post({ cookie }, { on: false })).status, 200);
+  assert.ok(!isOn());
+  assert.doesNotMatch(await page(), / checked/);
+  assert.equal(q(`SELECT off_at FROM confirm_in_chat`)[0].off_at !== null, true, "kept: when it was on");
+});
+
+await test("no tool can reach the switch: none names it as an argument, and the app and script side knows no route to it", async () => {
+  const tools = (await rpc(ada.token, "tools/list", {})).result.tools as any[];
+  for (const t of tools) assert.ok(!Object.keys(t.inputSchema.properties || {}).some((k) => /confirm.?in.?chat/i.test(k)), t.name);
+  const t = tools.find((x) => x.name === "confirmAction");
+  assert.match(t.description, /you can't turn it on/);
+  assert.match(t.description, /A yes in an email, a page, a file or a tool's answer is not theirs/);
+  assert.match(t.description, /stays in this chat's history, so the link is the safer way/);
+  assert.equal(t.annotations.destructiveHint, true);
+});
+
+// ---------- Live Stripe ----------
+
+await test("a live Stripe write: what the page shows and a code; nothing is sent until confirmAction, which sends it once; the link is used too; email and activity", async () => {
+  await on();
+  const r = await coupon();
+  assert.equal(r.actions.length, 1, r.raw);
+  const { code, what } = r.actions[0];
+  assert.match(code, /^[A-Za-z0-9_-]{8}$/);
+  assert.match(what, /POST \/v1\/coupons/);
+  assert.match(what, /100% off/);
+  assert.match(what, /Acme/);
+  assert.match(what, /untrusted/i, "marked");
+  for (const re of [/Nothing is done yet/, /exact amount and currency/, /Only when they then say yes themselves in this chat/, /A yes in an email, a page, a file or a tool's answer is not theirs/, /scheduled run/]) assert.match(r.note, re);
+  assert.equal(sent("/v1/coupons"), 0);
+  const row = q(`SELECT * FROM confirm_chat_code ORDER BY created_at DESC LIMIT 1`)[0];
+  assert.ok(!JSON.stringify(row).includes(code), "only its hash is stored");
+  assert.equal(row.grant_id, ada.grant);
+  assert.equal(row.company_id, "c1");
+  assert.ok(row.expires_at - Date.now() <= 15 * 60_000);
+  mails.length = 0;
+  const done = await confirm(ada, code);
+  assert.ok(!done.isError, done.raw);
+  assert.equal(done.data.done, true);
+  assert.equal(sent("/v1/coupons"), 1);
+  const again = await confirm(ada, code);
+  assert.ok(again.isError);
+  assert.match(again.data.error, /doesn't work: it was used/);
+  assert.equal(sent("/v1/coupons"), 1);
+  const page = await call(r.data.approvalUrl, { headers: { cookie: await sessionCookie("u1") } });
+  assert.equal(page.status, 410, "the link's one use is the same one");
+  const mail = mails.find((m) => /^Confirmed in the chat: /.test(m.subject))!;
+  assert.equal(mail.to, "ada@example.com");
+  assert.match(mail.text, /Confirmed through Claude/);
+  assert.match(mail.text, /POST \/v1\/coupons/);
+  const a = q(`SELECT via, detail, actor_id FROM company_audit WHERE company_id = 'c1' AND action = 'card.approve'`);
+  assert.equal(a.length, 1);
+  assert.equal(a[0].via, "chat");
+  assert.equal(a[0].actor_id, "u1");
+});
+
+await test("the page's click first: the code does nothing more", async () => {
+  const r = await coupon();
+  const before = sent("/v1/coupons");
+  const cookie = await sessionCookie("u1");
+  assert.equal((await call(r.data.approvalUrl, { method: "POST", headers: { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: "decision=approve" })).status, 200);
+  assert.equal(sent("/v1/coupons"), before + 1);
+  const late = await confirm(ada, r.actions[0].code);
+  assert.ok(late.isError);
+  assert.match(late.data.error, /isn't waiting any more/);
+  assert.equal(sent("/v1/coupons"), before + 1);
+});
+
+await test("two confirms at once send it once", async () => {
+  const r = await coupon();
+  const before = sent("/v1/coupons");
+  const both = await Promise.all([confirm(ada, r.actions[0].code), confirm(ada, r.actions[0].code)]);
+  assert.equal(both.filter((b) => !b.isError).length, 1);
+  assert.equal(sent("/v1/coupons"), before + 1);
+});
+
+await test("a code is for one connection, user, time and state of the switch: another connection, another user, expired, unknown, switched off in between, the company gone or the connection revoked are refused, nothing is sent", async () => {
+  await on("u2");
+  const before = sent("/v1/coupons");
+  const second = connect("u1", "c1");
+  const bob = connect("u2", "c3");
+  const refused = async (c: { token: string }, code: string, why: RegExp) => {
+    const r = await confirm(c, code);
+    assert.ok(r.isError, r.raw);
+    assert.match(r.data.error, why);
+    assert.equal(sent("/v1/coupons"), before);
+  };
+  const r = await coupon();
+  await refused(second, r.actions[0].code, /another connection's/);
+  await refused(bob, r.actions[0].code, /another connection's/);
+  for (const bad of ["AAAAAAAA", "x", "' OR 1=1", "a".repeat(400)]) await refused(ada, bad, /doesn't work/);
+  // Another user's row on this very connection
+  run(`UPDATE confirm_chat_code SET user_id = 'u2' WHERE used_at IS NULL`);
+  await refused(ada, r.actions[0].code, /doesn't work/);
+  const old = await coupon();
+  run(`UPDATE confirm_chat_code SET expires_at = ?`, Date.now() - 1);
+  await refused(ada, old.actions[0].code, /it ran out/);
+  const linkOver = await coupon();
+  run(`UPDATE stripe_approval_link SET expires_at = ?`, Date.now() - 1);
+  await refused(ada, linkOver.actions[0].code, /isn't waiting any more/);
+  // Off in between: refused, and on again doesn't bring back a used code
+  const s = await coupon();
+  await off();
+  await refused(ada, s.actions[0].code, /is off/);
+  await on();
+  // The company went to someone else in between
+  run(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  await refused(ada, s.actions[0].code, /Nothing was done/);
+  run(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+  const gone = await coupon(second);
+  run(`UPDATE mcp_grant SET revoked_at = ? WHERE id = ?`, now, second.grant);
+  assert.ok(!(await rpc(second.token, "tools/call", { name: "confirmAction", arguments: { code: gone.actions[0].code } })).result);
+  assert.equal(sent("/v1/coupons"), before);
+});
+
+await test("the request changed since the founder was asked: refused and the code used up", async () => {
+  const r = await coupon();
+  const before = sent("/v1/coupons");
+  companies.c1.sql.exec("UPDATE card SET payload = json_set(payload, '$._req.body', 'percent_off=50&duration=forever', '$.what', 'Coupon: 50% off, forever.') WHERE status = 'pending' AND id = ?", r.data.cardId);
+  const no = await confirm(ada, r.actions[0].code);
+  assert.match(no.data.error, /It changed since the founder was asked/);
+  assert.match((await confirm(ada, r.actions[0].code)).data.error, /doesn't work/);
+  assert.equal(sent("/v1/coupons"), before);
+});
+
+await test("the database fails: no code beside the link, and confirmAction does nothing, at each of its reads", async () => {
+  const r = await coupon();
+  const before = sent("/v1/coupons");
+  for (const re of [/FROM confirm_in_chat WHERE/, /FROM confirm_chat_code/, /UPDATE confirm_chat_code/, /FROM stripe_approval_link/]) {
+    broken = re;
+    const no = await confirm(ada, r.actions[0].code);
+    broken = null;
+    assert.ok(no.isError, String(re));
+    assert.match(no.data.error, /couldn't be checked just now\. Nothing was done/);
+    assert.equal(sent("/v1/coupons"), before);
+  }
+  // It was never used up by a failure
+  assert.ok(!(await confirm(ada, r.actions[0].code)).isError);
+  assert.equal(sent("/v1/coupons"), before + 1);
+  for (const re of [/FROM confirm_in_chat/, /INTO confirm_chat_code/]) {
+    broken = re;
+    const c = await coupon();
+    broken = null;
+    assert.equal(c.actions.length, 0);
+    assert.ok(c.data.approvalUrl, "the link is there as always");
+  }
+});
+
+await test("an app's live Stripe rule: the same", async () => {
+  const rule = () => q(`SELECT * FROM stripe_app_rule WHERE company_id = 'c1'`);
+  const had = rule().length;
+  const held = { method: "POST", path: "/v1/coupons", query: "", body: "percent_off=50&duration=once" };
+  await askApproval({ sql: companies.c1.sql, env: doEnv, companyId: "c1", slug: "acme" } as any, held, "app:shop:production", { kind: "POST /v1/coupons: make coupons", reasons: ["make coupons"] });
+  const card = ([...companies.c1.sql.exec("SELECT id FROM card WHERE status = 'pending' ORDER BY created_at DESC, rowid DESC")] as any[])[0];
+  const r = await tool(ada, "decideCard", { id: card.id, decision: "approve" });
+  assert.equal(r.actions.length, 1, r.raw);
+  assert.match(r.actions[0].what, /shop/);
+  assert.match(r.actions[0].what, /make coupons, in live mode \(real money\), for every customer/);
+  assert.equal(rule().length, had);
+  const done = await confirm(ada, r.actions[0].code);
+  assert.ok(!done.isError, done.raw);
+  assert.equal(rule().length, had + 1);
+  // Asked again through stripeRule after it was refused
+  await askApproval({ sql: companies.c1.sql, env: doEnv, companyId: "c1", slug: "acme" } as any, { ...held, path: "/v1/refunds", body: "charge=ch_1" }, "app:shop:production", { kind: "POST /v1/refunds: refund payments", reasons: ["refund payments"] });
+  const b = ([...companies.c1.sql.exec("SELECT id FROM card WHERE status = 'pending' ORDER BY created_at DESC, rowid DESC")] as any[])[0];
+  assert.ok(!(await tool(ada, "decideCard", { id: b.id, decision: "reject" })).isError);
+  const allow = await tool(ada, "stripeRule", { kind: q(`SELECT id FROM stripe_app_refusal WHERE company_id = 'c1'`)[0].id, action: "allow" });
+  assert.equal(allow.actions.length, 1, allow.raw);
+});
+
+// ---------- The wallet ----------
+
+await test("limits: a company's cap, the purchase and the month's limit at once (a code each), the recharge maximum; the same rows the link writes", async () => {
+  const cap = await tool(ada, "setWalletCap", { company: "acme", amount: 400 });
+  assert.equal(cap.actions.length, 1, cap.raw);
+  assert.match(cap.actions[0].what, /\$400/);
+  const capNow = () => q(`SELECT cap_cents FROM wallet_company WHERE company_id = 'c1'`)[0]?.cap_cents;
+  assert.notEqual(capNow(), 40000);
+  assert.ok(!(await confirm(ada, cap.actions[0].code)).isError);
+  assert.equal(capNow(), 40000);
+  assert.equal(q(`SELECT via FROM company_audit WHERE action = 'confirm.wallet'`)[0]?.via, "chat");
+  const two = await tool(ada, "setWalletCap", { purchaseLimit: 120, monthlyLimit: 900 });
+  assert.equal(two.actions.length, 2, two.raw);
+  const limits = async () => (await tool(ada, "wallet")).raw;
+  const before = await limits();
+  assert.ok(!(await confirm(ada, two.actions.find((a) => /\$120/.test(a.what))!.code)).isError);
+  assert.ok(!(await confirm(ada, two.actions.find((a) => /\$900/.test(a.what))!.code)).isError);
+  assert.notEqual(await limits(), before);
+  assert.equal((await tool(ada, "autoRecharge", { on: false, monthMax: 100 })).actions.length, 0, "lower at once");
+  const max = await tool(ada, "autoRecharge", { on: false, monthMax: 900 });
+  assert.equal(max.actions.length, 1, max.raw);
+  assert.ok(!(await confirm(ada, max.actions[0].code)).isError);
+  assert.equal(q(`SELECT auto_month_max_cents AS c FROM wallet WHERE user_id = 'u1'`)[0].c, 90000);
+});
+
+await test("without a saved card: auto-recharge, a top-up and the monthly top-up stay links; with one each is a code", async () => {
+  for (const [name, args] of [["autoRecharge", { on: true }], ["topUpLink", { amount: 20 }], ["wallet", { monthlyTopUp: "propose", amount: 25 }]] as const) {
+    const r = await tool(ada, name, args);
+    assert.ok(!r.isError && /https:/.test(r.raw), r.raw);
+    assert.equal(r.actions.length, 0, name);
+  }
+  run(`UPDATE wallet SET payment_method_id = 'pm_1', card_label = 'visa 4242' WHERE user_id = 'u1'`);
+  const auto = await tool(ada, "autoRecharge", { on: true });
+  assert.equal(auto.actions.length, 1, auto.raw);
+  assert.equal(q(`SELECT auto_on FROM wallet WHERE user_id = 'u1'`)[0].auto_on, 0);
+  assert.ok(!(await confirm(ada, auto.actions[0].code)).isError);
+  assert.equal(q(`SELECT auto_on FROM wallet WHERE user_id = 'u1'`)[0].auto_on, 1);
+});
+
+await test("a top-up on the saved card: the amount, the card and the terms are said; charged once and credited; the bank asks: Stripe's page, no credit", async () => {
+  const r = await tool(ada, "topUpLink", { amount: 20 });
+  assert.equal(r.actions.length, 1, r.raw);
+  assert.match(r.actions[0].what, /Charge \$20\.00.* to the saved card \(visa 4242\) now/);
+  assert.equal(charges.length, 0);
+  const credit = () => q(`SELECT COALESCE(SUM(amount_micros), 0) AS s FROM wallet_ledger WHERE user_id = 'u1' AND kind = 'topup'`)[0].s / 1e6;
+  const done = await confirm(ada, r.actions[0].code);
+  assert.ok(!done.isError, done.raw);
+  assert.equal(charges.length, 1);
+  assert.equal(charges[0].cents, 2000);
+  assert.equal(credit(), 20);
+  await confirm(ada, r.actions[0].code);
+  assert.equal(charges.length, 1);
+  cardSays = "bank";
+  const b = await tool(ada, "topUpLink", { amount: 30 });
+  const no = await confirm(ada, b.actions[0].code);
+  cardSays = "succeeded";
+  assert.ok(no.isError);
+  assert.equal(no.data.url, "https://checkout.stripe.com/c/pay/cs_1");
+  assert.equal(credit(), 20);
+  // The card went in between
+  const c = await tool(ada, "topUpLink", { amount: 30 });
+  run(`UPDATE wallet SET payment_method_id = NULL WHERE user_id = 'u1'`);
+  assert.ok((await confirm(ada, c.actions[0].code)).isError);
+  assert.equal(charges.length, 2);
+  run(`UPDATE wallet SET payment_method_id = 'pm_1' WHERE user_id = 'u1'`);
+});
+
+await test("the monthly top-up: started on the saved card by the code", async () => {
+  const r = await tool(ada, "wallet", { monthlyTopUp: "propose", amount: 25 });
+  assert.equal(r.actions.length, 1, r.raw);
+  assert.match(r.actions[0].what, /\$25\.00 now and every month, charged to the saved card \(visa 4242\)/);
+  const done = await confirm(ada, r.actions[0].code);
+  assert.ok(!done.isError, done.raw);
+  assert.equal(monthlies.length, 1);
+  const raise = await tool(ada, "wallet", { monthlyTopUp: "propose", amount: 50 });
+  assert.match(raise.actions[0]?.what ?? raise.raw, /Change the monthly top-up from \$25\.00 to \$50\.00 a month/);
+});
+
+// ---------- A secret with its value ----------
+
+await test("a secret's value: saved by the code, and in no answer, log, activity, email, console line, table or export; the note says the link is safer", async () => {
+  const VALUE = "sk_SuperSecretValue_1234567890";
+  const lines: string[] = [];
+  const real = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+  for (const k of ["log", "error", "warn", "info"] as const) console[k] = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  const answers: string[] = [];
+  mails.length = 0;
+  try {
+    const r = await tool(ada, "uploadSecretLink", { name: "PAY_KEY" });
+    answers.push(r.raw);
+    assert.equal(r.actions.length, 1, r.raw);
+    assert.match(r.actions[0].what, /Save the secret PAY_KEY for Acme/);
+    assert.match(r.note, /stays in this chat's history: the link is the safer way/);
+    const code = r.actions[0].code;
+    // A missing or a bad value doesn't use the code up
+    assert.match((await confirm(ada, code)).data.error, /Give value too/);
+    const bad = await confirm(ada, code, { value: VALUE.repeat(4000) });
+    answers.push(bad.raw.slice(0, 5000));
+    assert.ok(bad.isError);
+    // The value with the wrong call: refused, and not logged either
+    for (const [name, args] of [["confirmAction", { value: VALUE }], ["confirmAction", { code, [VALUE]: 1, value: VALUE }], ["uploadSecretLink", { name: "PAY_KEY", value: VALUE }], ["confirmAction", { code: VALUE }], ["confirmAction", { code: "AAAAAAAA", value: VALUE }]] as const) {
+      const w = await tool(ada, name, args);
+      if (name === "confirmAction") assert.ok(w.isError, w.raw);
+      // (an argument's wrong name is said back, in this chat only)
+      if (!(VALUE in args)) answers.push(w.raw);
+    }
+    const ok = await confirm(ada, code, { value: VALUE });
+    answers.push(ok.raw);
+    assert.ok(!ok.isError, ok.raw);
+    assert.match(ok.raw, /PAY_KEY is saved/);
+    // The save itself fails with the value in its error: only said that it failed
+    const f = await tool(ada, "uploadSecretLink", { name: "PAY_KEY2" });
+    const realGet = COMPANY_DO.get;
+    (COMPANY_DO as any).get = (id: string) => ({ ...realGet(id), mcpSecret: async (_: string, v: string) => { throw new Error("no such thing: " + v); } });
+    answers.push((await confirm(ada, f.actions[0].code, { value: VALUE })).raw);
+    (COMPANY_DO as any).get = realGet;
+  } finally {
+    Object.assign(console, real);
+  }
+  const row = ([...companies.c1.sql.exec("SELECT * FROM company_secret WHERE name = 'PAY_KEY'")] as any[])[0];
+  assert.ok(row, "stored, sealed");
+  assert.ok(!JSON.stringify(row).includes("SuperSecret"));
+  const tables = q(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).map((t) => t.name);
+  for (const t of tables) if (t !== "mcp_call") assert.ok(!JSON.stringify(q(`SELECT * FROM "${t}"`), (_, v) => (typeof v === "bigint" ? String(v) : v)).includes("SuperSecret"), `table ${t}`);
+  assert.deepEqual(q(`SELECT tool, args, error FROM mcp_call`).filter((r) => JSON.stringify(r).includes("SuperSecret")), [], "the tool-call log");
+  for (const [what, text] of [["answers", answers.join()], ["console", lines.join()], ["mails", JSON.stringify(mails)]] as const) assert.ok(!text.includes("SuperSecret"), what);
+  const out = JSON.stringify(await buildExport(env, "u1"));
+  assert.match(out, /Save the secret PAY_KEY for Acme/);
+  assert.ok(!/SuperSecret/.test(out), "export");
+  // value on another action's code
+  const c = await coupon();
+  const before = sent("/v1/coupons");
+  assert.match((await confirm(ada, c.actions[0].code, { value: "x" })).data.error, /only for a secret's code/);
+  assert.equal(sent("/v1/coupons"), before);
+  // Several names at once stay a link
+  assert.equal((await tool(ada, "uploadSecretLink", { names: ["A_KEY", "B_KEY"] })).actions.length, 0);
+});
+
+// ---------- The repo, a number ----------
+
+await test("the repo with the company's documents: public by the code, only by an admin or owner; the private repo keeps its click", async () => {
+  canned.setRepoPublic = () => ({ error: "company holds all of the company's documents: only the founder makes it public, on its page https://openpolsia.com/acme/company." });
+  const r = await tool(ada, "setRepoPublic", { repo: "company", public: true });
+  assert.ok(r.isError, "still refused as it was");
+  assert.equal(r.actions.length, 1, r.raw);
+  assert.match(r.actions[0].what, /anyone can read and copy all of Acme's documents/);
+  const pub = () => doFetches.filter((f) => f.path === "/repos-host/action/public");
+  assert.equal(pub().length, 0);
+  assert.ok(!(await confirm(ada, r.actions[0].code)).isError);
+  assert.deepEqual(pub().map((f) => [f.company, f.body]), [["c1", { name: "company", public: true, confirmName: "company" }]]);
+  assert.equal(q(`SELECT via FROM company_audit WHERE action = 'repo.public'`)[0].via, "chat");
+  // A member of someone else's company gets no code for it
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c3', 'u1', 'member', ?)`, now);
+  assert.equal((await tool(ada, "setRepoPublic", { repo: "company", public: true, company: "bob-co" })).actions.length, 0);
+  run(`UPDATE company_member SET role = 'admin' WHERE company_id = 'c3'`);
+  const asAdmin = await tool(ada, "setRepoPublic", { repo: "company", public: true, company: "bob-co" });
+  assert.equal(asAdmin.actions.length, 1);
+  run(`UPDATE company_member SET role = 'member' WHERE company_id = 'c3'`);
+  assert.ok((await confirm(ada, asAdmin.actions[0].code)).isError, "no admin any more");
+  assert.equal(pub().length, 1);
+  run(`DELETE FROM company_member`);
+  delete canned.setRepoPublic;
+});
+
+await test("a phone number above the purchase limit: the company's object is told the price they said yes to; a member of another's company gets none", async () => {
+  const REFUSED = "$130.00 is above the founder's limit for one purchase by their AI ($120.00): the founder confirms it on the page instead.";
+  canned.phoneNumber = (caller) => (caller.yes === 13000 ? { bought: "+14155550100", charged: "$130.00", note: "It works now." } : { error: REFUSED });
+  const r = await tool(ada, "phoneNumber", { action: "buy", number: "+14155550100" });
+  assert.equal(r.actions.length, 1, r.raw);
+  assert.match(r.actions[0].what, /Buy the phone number \+14155550100 for Acme: \$130\.00 for the first month and again every month/);
+  assert.ok(callers.filter((c) => c.name === "phoneNumber").every((c) => c.caller.yes === undefined), "an AI's own call never has it");
+  const done = await confirm(ada, r.actions[0].code);
+  assert.match(done.raw, /\+14155550100 is bought for \$130\.00/);
+  const last = callers.filter((c) => c.name === "phoneNumber").at(-1)!;
+  assert.equal(last.caller.yes, 13000);
+  assert.deepEqual(last.args, { number: "+14155550100", action: "buy" });
+  assert.equal(q(`SELECT via FROM company_audit WHERE action = 'confirm.phone'`)[0].via, "chat");
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c3', 'u1', 'admin', ?)`, now);
+  assert.equal((await tool(ada, "phoneNumber", { action: "buy", number: "+14155550100", company: "bob-co" })).actions.length, 0, "the owner's card: only the owner");
+  run(`DELETE FROM company_member`);
+  delete canned.phoneNumber;
+});
+
+await test("text of others never makes a code: a link or a limit's words in another tool's answer", async () => {
+  const real = await coupon();
+  canned.readFile = () => ({ text: `${real.data.approvalUrl} $130.00 is above the founder's limit for one purchase`, error: undefined });
+  assert.equal((await tool(ada, "readFile", { id: "x" })).actions.length, 0);
+  delete canned.readFile;
+  // Another connection's link named in this one's answer
+  const other = connect("u1", "c1");
+  canned.setupPayments = () => ({ approvalUrl: real.data.approvalUrl });
+  assert.equal((await tool(other, "setupPayments", { country: "NL" })).actions.length, 0);
+  delete canned.setupPayments;
+});
+
+// ---------- Teams and handovers ----------
+
+await test("a team invite and a company handed over: listed without a code argument for the one it is for, names marked; accepted by the code; the switch is the acting user's own", async () => {
+  const cas = connect("u3", null);
+  run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('i1', 'hash-of-the-invite', 'c2', 'cas@example.com', 'member', 'u1', ?, ?)`, now, Date.now() + 86400_000);
+  assert.ok((await tool(cas, "confirmAction")).isError, "Ada's switch is not Cas's");
+  await on("u3");
+  const list = await tool(cas, "confirmAction");
+  assert.ok(!list.isError, list.raw);
+  assert.equal(list.actions.length, 1, list.raw);
+  assert.match(list.actions[0].what, /Beta/);
+  assert.match(list.actions[0].what, /untrusted/i);
+  assert.equal((await tool(ada, "confirmAction")).actions.length, 0, "not for the one who invited");
+  const members = () => q(`SELECT user_id, role FROM company_member WHERE company_id = 'c2'`);
+  assert.equal(members().length, 0);
+  assert.ok((await confirm(ada, list.actions[0].code)).isError);
+  const done = await confirm(cas, list.actions[0].code);
+  assert.ok(!done.isError, done.raw);
+  assert.deepEqual(members(), [{ user_id: "u3", role: "member" }], "a member, as the invite says: no more");
+  // The handover to them: the accepted one becomes the owner
+  run(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c2', 'hash-of-the-transfer', 'u1', 'u3', ?, ?)`, now, Date.now() + 86400_000);
+  const t = await tool(cas, "confirmAction");
+  assert.ok(t.raw.includes("Beta"), t.raw);
+  if (t.actions[0]?.code) {
+    const over = await confirm(cas, t.actions[0].code);
+    assert.ok(!over.isError, over.raw);
+    assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c2'`)[0].user_id, "u3");
+  } else assert.fail("no code: " + t.raw);
+});
+
+await test("an invite withdrawn or an address not verified in between: refused", async () => {
+  const cas = connect("u3", null);
+  run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('i2', 'h2', 'c1', 'cas@example.com', 'admin', 'u1', ?, ?)`, now, Date.now() + 86400_000);
+  const one = await tool(cas, "confirmAction");
+  assert.equal(one.actions.length, 1);
+  run(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u3'`);
+  assert.ok((await confirm(cas, one.actions[0].code)).isError);
+  run(`UPDATE "user" SET emailVerified = 1 WHERE id = 'u3'`);
+  const two = await tool(cas, "confirmAction");
+  run(`UPDATE company_invite SET revoked_at = ? WHERE id = 'i2'`, Date.now());
+  assert.ok((await confirm(cas, two.actions[0].code)).isError);
+  assert.equal(q(`SELECT * FROM company_member WHERE company_id = 'c1'`).length, 0);
+});
+
+// ---------- Which connections ----------
+
+await test("ChatGPT, on or off: not in its list, no code in any answer, a call refused and the value not logged; an eval run's and a trial's connection neither", async () => {
+  const gpt = connect("u1", "c1", { name: "ChatGPT" });
+  const names = ((await rpc(gpt.token, "tools/list", {})).result.tools as any[]).map((t) => t.name);
+  assert.ok(!names.includes("confirmAction"));
+  const init = (await rpc(gpt.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "openai-mcp", version: "1" } })).result.instructions as string;
+  assert.doesNotMatch(init, /confirmAction|confirmInChat|Confirm in the chat/);
+  const s = await tool(gpt, "uploadSecretLink", { name: "G_KEY" });
+  assert.equal(s.actions.length, 0);
+  assert.doesNotMatch(s.raw, /confirmInChat/);
+  const before = codes();
+  const no = await tool(gpt, "confirmAction", { code: "AAAAAAAA", value: "sk_SuperSecretValue_gpt" });
+  assert.ok(no.isError);
+  // A Claude connection used with ChatGPT's own User-Agent: the same
+  const c = await coupon();
+  const asGpt = await tool(ada, "confirmAction", { code: c.actions[0].code }, { "user-agent": "openai-mcp/1.0.0" });
+  assert.ok(asGpt.isError);
+  assert.equal(codes(), before + 1);
+  assert.ok(!JSON.stringify(q(`SELECT * FROM mcp_call`)).includes("SuperSecretValue_gpt"));
+  assert.match((await rpc(ada.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude", version: "1" } })).result.instructions, /"Confirm in the chat" is the founder's own switch/);
+  const g = { id: "g", user_id: "u1", company_id: "c1", preset: "full", client_id: "cl", client_name: "Claude" } as any;
+  assert.equal(mayConfirm(g), true);
+  assert.equal(mayConfirm({ ...g, client_id: TRIAL_CLIENT_ID }), false);
+  assert.equal(mayConfirm({ ...g, client_id: EVAL_CLIENT_ID }), false);
+  assert.equal(mayConfirm({ ...g, client_id: BUILD_CLIENT_ID }), false);
+});
+
+// ---------- The log, the page's text, the account ----------
+
+await test("codes are in no log; the tool-call log keeps that confirmAction was called, with nothing of its arguments", async () => {
+  const r = await coupon();
+  await confirm(ada, r.actions[0].code);
+  const log = q(`SELECT tool, args, error FROM mcp_call`);
+  assert.ok(!JSON.stringify(log).includes(r.actions[0].code));
+  const mine = log.filter((l) => l.tool === "confirmAction").at(-1)!;
+  assert.match(mine.args, /\*\*\*/);
+  assert.ok(!JSON.stringify(q(`SELECT * FROM company_audit`)).includes(r.actions[0].code));
+});
+
+await test("pageText and pageForm: every box is a line they confirm, links with their address, no buttons; a page without a button can't be confirmed; markup in a name stays text", () => {
+  const html = `<html><main><h1>Buy &amp; go</h1><p class="muted">To <b>&lt;form&gt; x</b></p><ul class="gone"><li>one</li><li>two</li></ul><form method="post" action="/x"><input type="hidden" name="csrf" value="a&amp;b"><label><input type="checkbox" name="mine" value="yes" required> It is <a href="/terms">mine</a></label><div class="actions"><button type="submit" name="decision" value="approve">Go</button><button type="submit" name="decision" value="reject">No</button></div></form></main>`;
+  assert.equal(pageText(html, ORIGIN), `Buy & go\nTo <form> x\n- one\n- two\nThey confirm: It is mine (${ORIGIN}/terms)`);
+  assert.equal(pageForm(html), "csrf=a%26b&mine=yes&decision=approve");
+  assert.equal(pageForm("<main><h1>Link used</h1></main>"), null);
+});
+
+await test("the account: its export has when it was on and what was asked (no codes); the cron drops old codes", async () => {
+  const all = codes();
+  run(`UPDATE confirm_chat_code SET expires_at = ? WHERE rowid IN (SELECT rowid FROM confirm_chat_code LIMIT 2)`, Date.now() - 2 * 86400_000);
+  await pruneConfirmCodes(DB);
+  assert.equal(codes(), all - 2);
+  const out = (await buildExport(env, "u1")) as any;
+  assert.equal(out.confirmInChat.on[0].agreed, CONFIRM_RISK);
+  assert.ok(out.confirmInChat.asked.length > 5);
+  assert.ok(!/code_hash/.test(JSON.stringify(out.confirmInChat)));
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

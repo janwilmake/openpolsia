@@ -109,7 +109,7 @@ export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<E
 /** A recharge's PaymentIntent: the credit, plus the VAT of a Stripe Tax
  *  calculation when there is one (linked, so Stripe records the tax
  *  transaction and reverses it on refunds). Pure. */
-export function rechargeParams(o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }, tax: TaxCalculation | null) {
+export function rechargeParams(o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand; topUp?: boolean }, tax: TaxCalculation | null) {
   return {
     amount: tax ? tax.amountTotal : o.cents,
     currency: "usd",
@@ -117,8 +117,8 @@ export function rechargeParams(o: { customer: string; paymentMethod: string; cen
     payment_method: o.paymentMethod,
     off_session: true,
     confirm: true,
-    description: `${o.brand.name} usage credit (auto-recharge)`,
-    metadata: { op_kind: RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key, ...(tax ? { tax_calculation: tax.id } : {}) },
+    description: `${o.brand.name} usage credit${o.topUp ? "" : " (auto-recharge)"}`,
+    metadata: { op_kind: o.topUp ? TOPUP_KIND : RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key, ...(tax ? { tax_calculation: tax.id } : {}) },
     ...(tax ? { hooks: { inputs: { tax: { calculation: tax.id } } } } : {})
   };
 }
@@ -159,7 +159,7 @@ export const walletStripe = {
     return typeof pm.card?.country === "string" && /^[A-Z]{2}$/.test(pm.card.country) ? pm.card.country : null;
   },
   /** An off-session charge of the saved card (auto-recharge). */
-  async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }, tax: TaxCalculation | null = null): Promise<WalletPayment> {
+  async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand; topUp?: boolean }, tax: TaxCalculation | null = null): Promise<WalletPayment> {
     const stripe = (await late()).getStripe(env as Env);
     const pi = await stripe.paymentIntents.create(rechargeParams(o, tax), { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
@@ -378,6 +378,38 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
   }
   await rechargeFailed(env, userId, claim, pi.status);
   return "failed";
+}
+
+/** A top-up on the saved card, by the founder's yes in the chat
+ *  (confirm-in-chat.ts): the recharge's own charge (VAT too), booked as a
+ *  top-up. key: one per yes. "page": the card or its VAT needs the founder
+ *  on Stripe's page; nothing was charged. "pending": Stripe settles it (the
+ *  webhook books it). */
+export async function topUpOnCard(env: WalletEnv, userId: string, cents: number, key: string): Promise<"charged" | "pending" | "page"> {
+  const w = await env.DB.prepare(`SELECT w.payment_method_id AS pm, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ?`).bind(userId).first<{ pm: string | null; customer: string | null }>();
+  if (!w?.pm || !w.customer || !env.STRIPE_SECRET_KEY) return "page";
+  const to = await owner(env.DB, userId);
+  const card = { customer: w.customer, paymentMethod: w.pm, cents, key };
+  let tax: TaxCalculation | null = null;
+  try {
+    tax = stripeTaxOn(env) ? await rechargeTax(env, card) : null;
+  } catch {
+    return "page";
+  }
+  let pi: WalletPayment;
+  try {
+    pi = await walletStripe.recharge(env, { ...card, userId, brand: to?.brand || brandOf(null), topUp: true }, tax);
+  } catch (e) {
+    if (cardUnusable(e as { type?: string })) return "page";
+    console.error("wallet: top-up on the card, no answer", String((e as Error)?.message || e).slice(0, 200));
+    return "pending";
+  }
+  if (pi.status === "succeeded") {
+    // (failed: the webhook books it)
+    await settlePayment(env, pi.id, pi).catch((e) => console.error("wallet: top-up paid, left to the webhook", String(e).slice(0, 160)));
+    return "charged";
+  }
+  return pi.status === "processing" ? "pending" : "page";
 }
 
 /** A recharge failed: auto-recharge off, nothing in flight, and one email

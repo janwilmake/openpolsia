@@ -842,11 +842,13 @@ async function numberUrls(env: PhoneEnv, companyId: string, app: string | null, 
 
 /** Buy a number: the first month is charged to the wallet first (only
  *  with enough available), then bought; given back when Twilio refuses.
- *  `app`: the app its calls and texts go to (its live version's "phone"). */
+ *  `app`: the app its calls and texts go to (its live version's "phone").
+ *  yes: the price (cents) the founder said yes to in the chat, above their
+ *  limit for one purchase (confirm-in-chat.ts). */
 export async function buyNumber(
   env: PhoneEnv,
   companyId: string,
-  o: { number?: unknown; type?: unknown; app?: string | null; routes?: PhoneAppSettings | null; addressSid?: unknown; bundleSid?: unknown },
+  o: { number?: unknown; type?: unknown; app?: string | null; routes?: PhoneAppSettings | null; addressSid?: unknown; bundleSid?: unknown; yes?: number },
   now = Date.now()
 ): Promise<{ ok: true; number: PhoneNumberRow } | { ok: false; error: string }> {
   const a = await activeAccount(env, companyId);
@@ -876,7 +878,8 @@ export async function buyNumber(
   // buys, and the wallet recharged from the saved card when it is short
   const cents = Math.ceil(price / 10_000);
   let spend: string | null = null;
-  const r = await reservePurchase(env.DB, { userId: a.row.user_id, companyId, kind: "phone_number", ref: `phone:buy:${buyId}`, what: `phone number ${number}, first month`, cents, now });
+  if (o.yes !== undefined && cents > o.yes) return { ok: false, error: `The price changed: now ${money(price / MICROS)}. Nothing was bought.` };
+  const r = await reservePurchase(env.DB, { userId: a.row.user_id, companyId, kind: "phone_number", ref: `phone:buy:${buyId}`, what: `phone number ${number}, first month`, cents, now, yes: o.yes !== undefined });
   // Not auto-charge ready (a subscriber still running, a card in its
   // grace): the wallet pays as before, without a recharge
   if (!r.ok && r.reason !== "not_ready") {

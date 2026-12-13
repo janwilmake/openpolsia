@@ -26,6 +26,10 @@ import { endCompanyAds } from "../src/capabilities/ads/ads";
 import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
+import { setSelfHandler } from "../src/platform/self-fetch";
+import { offerConfirm, runConfirmTool } from "../src/mcp/confirm-in-chat";
+import { setConfirmInChat } from "../src/platform/confirm-switch";
+import { makeApprovalLink } from "../src/capabilities/payments/stripe-approval-link";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 import { snapExchangeCode, snapUpload } from "../src/capabilities/ads/ads-snap";
 import { adProcessing } from "../src/capabilities/ads/ad-network";
@@ -2876,6 +2880,74 @@ await test("status: networks with why not, the fee, the switches; Microsoft and 
   assert.equal(googleCountryId("nl"), 2528);
   assert.equal(googleCountryId("XX"), null);
   assert.equal((await adsStatus(env(d, { ADS: "" }), company)).open, false);
+});
+
+// ---------- "Confirm in the chat" (confirm-in-chat.ts) ----------
+
+await test("a campaign confirmed in the chat: with the switch on, what the page says (the amount, each declaration) and a code; the yes stores the declarations as the click does; without a known country, or in a blocked one, it stays on the page", async () => {
+  reset();
+  emails.length = 0;
+  const d = fresh(500);
+  const row = await approved(env(d), { ...googleDraft, landingUrl: "https://acme.openpolsia.app/invoices" }, { click: false });
+  const card = { id: "card1", status: "pending", title: "Ad campaign: Invoices NL on Google Ads", payload: { network: "Google Ads", total_cap: "$110.00", _action: ADS_CAMPAIGN_ACTION, _campaign: row.id, _hash: row.spec_hash } };
+  const decided: any[] = [];
+  // The landing page is read through the worker with the request's own ctx (its exports serve the apps)
+  let served = 0;
+  setSelfHandler(async (_r, _e, c) => {
+    assert.ok((c as any).exports);
+    served++;
+    return new Response("<html><body><h1>Invoices</h1><p>Send invoices in a minute and get paid by card. Free to start, no card needed. Built for freelancers in the Netherlands.</p></body></html>", { headers: { "content-type": "text/html" } });
+  });
+  const e = {
+    ...env(d, { RESEND_API_KEY: "re_test" }),
+    COMPANY_DO: {
+      idFromName: (n: string) => n,
+      get: () => ({ mcpAppData: async () => ({ cards: [card] }), mcpLinkCardDecision: async (...a: any[]) => (decided.push(a), { status: 200, body: { card: { ...card, status: "approved", result: "Approved." } } }) })
+    }
+  } as any;
+  d.db.exec(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', 'x')`);
+  const grant = d.db.prepare(`SELECT * FROM mcp_grant`).get() as any;
+  const origin = "https://firmkit.cc";
+  const waits: Promise<unknown>[] = [];
+  const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p), exports: {} } as unknown as ExecutionContext;
+  const propose = async () => {
+    const l = (await makeApprovalLink(e.DB, { grantId: "g1", userId: "u1", origin, companyId: "c1", cardId: "card1" })) as any;
+    const out = (await offerConfirm(e, ctx, { grant, origin, tool: "adCampaign", args: { action: "propose" }, company: "c1" }, { content: [{ type: "text", text: JSON.stringify({ approvalUrl: l.url }) }], isError: false })) as any;
+    return out.content[1] ? JSON.parse(out.content[1].text).confirmInChat.actions[0] : null;
+  };
+  const country = (c: string | null) => d.db.prepare(`UPDATE "user" SET country = ? WHERE id = 'u1'`).run(c);
+  country("NL");
+  assert.equal(await propose(), null, "off");
+  await setConfirmInChat(e, "u1", true);
+  country(null);
+  assert.equal(await propose(), null, "only the link");
+  country("UA");
+  assert.equal(await propose(), null);
+  const confirm = async (code: string) => {
+    const a = (await runConfirmTool(e, ctx, { grant, origin }, { code })) as any;
+    while (waits.length) await waits.shift();
+    return { isError: a.isError, v: JSON.parse(a.content[0].text) };
+  };
+  for (const c of ["UA", "RU"]) {
+    country("NL");
+    const a = (await propose())!;
+    country(c);
+    assert.ok((await confirm(a.code)).isError, c);
+  }
+  assert.equal(decided.length, 0);
+  assert.equal(d.db.prepare(`SELECT COUNT(*) AS n FROM ad_approval WHERE campaign_id = ?`).get(row.id)!.n, 0);
+  country("NL");
+  const a = (await propose())!;
+  for (const re of [/\$110\.00/, /They confirm: /, /not political advertising/, /Start now/, /paid for by Wilmake B\.V\./]) assert.match(a.what, re);
+  const done = await confirm(a.code);
+  assert.equal(done.isError, false, JSON.stringify(done.v));
+  assert.equal(decided.length, 1);
+  assert.ok(served > 0);
+  const rec = d.db.prepare(`SELECT * FROM ad_approval WHERE campaign_id = ?`).get(row.id) as any;
+  assert.equal(rec.consumer, 1);
+  assert.match(rec.declarations, /not on a sanctions list/);
+  assert.equal(rec.ip, null, "not the AI's address");
+  assert.match(rec.user_agent, /^Confirmed in the chat/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

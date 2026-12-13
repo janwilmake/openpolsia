@@ -70,6 +70,8 @@ export interface ToolContext {
     build?: boolean;
     /** promoteApp only for this preview version (start-build.ts putLive) */
     seen?: string;
+    /** The founder's yes in the chat to one purchase, in cents (confirm-in-chat.ts) */
+    yes?: number;
     role?: Role;
     ownerId?: string;
     actor?: string;

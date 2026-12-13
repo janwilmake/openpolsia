@@ -166,7 +166,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Which Claude plans can add it?", "Every plan can add a custom connector; the Free plan allows one. On Team and Enterprise an Owner adds it for the organization first."],
       ["Does it work on my phone?", "Yes. A connector you add on claude.ai is there in the desktop and mobile apps too."],
-      ["Can Claude spend money or post without me?", "A live Stripe write waits for your click on a confirmation link. With a saved card and auto-recharge or a monthly top-up, Claude can buy a domain or a phone number within your limits. A post waits as a card, and Claude is told to approve it only when you say so."],
+      ["Can Claude spend money or post without me?", "A live Stripe write waits for your click on a confirmation link. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. With a saved card and auto-recharge or a monthly top-up, Claude can buy a domain or a phone number within your limits. A post waits as a card, and Claude is told to approve it only when you say so."],
       ["What does it cost?", 'Free to start. {{COST_LINE}} See <a href="/pricing">pricing</a>.']
     ]
   },
@@ -367,7 +367,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Is Grok Bot the same as Grok?", 'No. Grok is the chat on grok.com (<a href="/grok">its guide</a>). Grok Bot is an agent with its own computer that keeps working when you\'re away.'],
       ["Which plan has Grok Bot?", "Premium, Super or Ultra of The X Subscription. OpenPolsia itself is free to start."],
-      ["Can my Bot spend money or post without me?", "A live payment waits for your own click in OpenPolsia. With a saved card and auto-recharge or a monthly top-up, your Bot can buy a domain or a phone number within your limits. A post waits as a card, and your Bot is told to approve it only when you say so."]
+      ["Can my Bot spend money or post without me?", "A live payment waits for your own click in OpenPolsia. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. With a saved card and auto-recharge or a monthly top-up, your Bot can buy a domain or a phone number within your limits. A post waits as a card, and your Bot is told to approve it only when you say so."]
     ]
   },
   // ------------------------------------------------------- Dots (in ChatGPT)

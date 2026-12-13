@@ -301,6 +301,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0133_confirm_in_chat.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
@@ -633,7 +634,7 @@ const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
 const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "setReplyCopy", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
-const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains", "move", "dailyIdeas", "sendIdeas", "startIdea", "setDailyIdeas", "founderIntro", "saveFounderIntro"];
+const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains", "move", "dailyIdeas", "sendIdeas", "startIdea", "setDailyIdeas", "founderIntro", "saveFounderIntro", "confirmAction"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
 const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
@@ -4003,7 +4004,7 @@ await test("/billing: signed out to sign-in (a POST refused); signed in the card
 });
 
 await test("Always allow: told in the instructions to a founder new in the Claude app, until its first tool call; never to another client, or after a week", async () => {
-  const TIP = /at https:\/\/claude\.ai\/customize\/connectors\/yours, open OpenPolsia and set each group under Tool permissions to "Always allow"; live payments and refunds still wait for their click, email goes out at once/;
+  const TIP = /at https:\/\/claude\.ai\/customize\/connectors\/yours, open OpenPolsia and set each group under Tool permissions to "Always allow"; live payments and refunds still wait for their own yes, email goes out at once/;
   const said = async (token: string) => String((await initSession(token)).body.result.instructions);
   const CALLBACK = "https://claude.ai/api/mcp/auth_callback";
   const app = (await register("Claude", [CALLBACK, REDIRECT])).client_id;
@@ -4044,7 +4045,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(!isChatGptClient(grant, hints as any), grant.client_name);
   }
 
-  const HIDDEN = ["autoRecharge", "billing", "setWalletCap", "stripeRead", "stripeWrite", "topUpLink", "wallet"];
+  const HIDDEN = ["autoRecharge", "billing", "confirmAction", "setWalletCap", "stripeRead", "stripeWrite", "topUpLink", "wallet"];
   const MENTIONS = /\b(stripeRead|stripeWrite|stripeRequest|billing)\b|checkout\.stripe\.com|billing\.stripe\.com/;
   // Tool texts: testApp and testAppWrite may say what a working checkout in
   // the founder's own app answers (a 303 to checkout.stripe.com)

@@ -86,6 +86,8 @@ import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
+import { CONFIRM_TOOL } from "../platform/confirm-switch";
+import { runConfirmTool } from "./confirm-in-chat";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { choiceProblem, choiceView, doChoice, keepsOf, leftOver, readKeeps } from "./delete-keeps";
@@ -413,6 +415,8 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   // The usage wallet (wallet-tools.ts)
   ...WALLET_TOOLS,
+  // The founder's yes in the chat for what waits for them (confirm-in-chat.ts)
+  CONFIRM_TOOL,
   // The company's team: members, invites, ownership transfer (mcp-members.ts)
   MEMBERS_TOOL,
   // The domains bought or moved here, across the founder's companies (mcp-domains.ts)
@@ -517,7 +521,8 @@ async function v3Plan(env: Env, userId: string, subscribed: boolean): Promise<Re
 
 /** One of the account tools, or null when name isn't one (whoami without
  *  a company is answered here too). state.company follows a switch. */
-export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
+export async function runAccountTool(env: Env, ctx: ExecutionContext, state: McpState, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
+  const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
   const db = env.DB;
   const userId = state.grant.user_id;
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
@@ -536,6 +541,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     }
   }
   if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
+  if (name === CONFIRM_TOOL.name) return runConfirmTool(env, ctx, state, a);
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
   if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
   if (FOUNDER_TOOL_NAMES.includes(name)) return runFounderTool(db, { userId, origin: state.origin }, name, a);

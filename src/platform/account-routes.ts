@@ -8,12 +8,14 @@ import { signInRedirect } from "./sign-in";
 import type { Env } from "./types";
 import { brandOfHost } from "./brand";
 import { DELETE_PATH, EXPORT_PATH, deleteAccount, deletionPlan, handleExportDownload, liveDeleteLink, releaseDeleteLink, requestDeleteLink, requestExport, sameEmail, useDeleteLink } from "./account";
+import { setConfirmInChat } from "./confirm-switch";
 import { deleteIntro, introInput, saveIntro } from "./founder-intro";
 import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 
 export const ACCOUNT_EXPORT_API = "/api/account/export";
 export const ACCOUNT_DELETE_API = "/api/account/delete-link";
 export const ACCOUNT_INTRO_API = "/api/account/intro";
+export const ACCOUNT_CONFIRM_API = "/api/account/confirm-in-chat";
 
 const pageOf = (title: string, message: string, status = 200, headers: Record<string, string> = {}) =>
   new Response(deleteMessagePageHTML(title, message), { status, headers: { ...CONSENT_HEADERS, ...headers } });
@@ -65,6 +67,18 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
       if ("error" in v) return Response.json({ ok: false, error: v.error }, { status: 400 });
       await saveIntro(env.DB, session.user.id, v);
     }
+    return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  // "Confirm in the chat" (confirm-switch.ts): {on}. On: only from this
+  // page, a browser that says so (isCrossSiteWrite lets a missing header by)
+  if (p === ACCOUNT_CONFIRM_API) {
+    if (request.method !== "POST") return Response.json({ error: "POST only" }, { status: 405 });
+    const session = await auth.api.getSession({ headers: request.headers });
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const on = (await request.json<{ on?: unknown }>().catch(() => null))?.on;
+    if (typeof on !== "boolean" || (on && request.headers.get("origin") !== url.origin)) return Response.json({ ok: false, error: "Try again." }, { status: 400 });
+    await setConfirmInChat(env, session.user.id, on);
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   }
 

@@ -944,15 +944,15 @@ export class CompanyDO extends DurableObject<Env> {
    *  the worker checked the link, the founder's session, the grant and the
    *  owner: approving sends a live Stripe request once, or stores an app's
    *  rule (stripeCardActions). Only cards of the link-only actions. */
-  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string): Promise<FounderCardAnswer> {
+  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string, via: "link" | "chat" = "link"): Promise<FounderCardAnswer> {
     const { LINK_ONLY_ACTIONS, companyRequest, founderCard } = await late();
     await this.ensureInit();
     const row = [...this.ctx.storage.sql.exec("SELECT payload FROM card WHERE id = ?", String(id))][0] as { payload?: string } | undefined;
     if (!LINK_ONLY_ACTIONS.includes(cardActionOf(row))) return { status: 400, body: { error: "This card isn't approved by a confirm link." } };
     const deps = await this.founderCardDeps(companyRequest(company));
     const out = await founderCard(deps, String(id), "decide", { action: decision === "approve" ? "approve" : "reject" });
-    // Who decided it: the owner, on their confirm link (cards.ts)
-    if (out.status === 200 && typeof by === "string") markDecidedBy(this.ctx.storage.sql, String(id), by, "link");
+    // Who decided it: the owner, on their confirm link or in the chat (cards.ts)
+    if (out.status === 200 && typeof by === "string") markDecidedBy(this.ctx.storage.sql, String(id), by, via);
     return out;
   }
 

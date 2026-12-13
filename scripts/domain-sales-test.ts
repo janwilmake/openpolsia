@@ -65,6 +65,8 @@ import { companyInfoTools } from "../src/mcp/tools/company";
 import { toolNames, MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { trialArgsProblem } from "../src/mcp/trial-rules";
 import { argsSummary } from "../src/mcp/mcp";
+import { offerConfirm, runConfirmTool } from "../src/mcp/confirm-in-chat";
+import { setConfirmInChat } from "../src/platform/confirm-switch";
 import { handleDomainsAdmin } from "../src/capabilities/domains/domain-admin";
 import { DOMAINS_TOOL, runDomainsTool } from "../src/mcp/mcp-domains";
 import { runMoveTool } from "../src/mcp/mcp-move";
@@ -3806,6 +3808,70 @@ await test("the purchase's email and checkDomain name www only when it works", a
   assert.deepEqual(cnames(), []);
   assert.equal(alerts().length, 1);
   assert.doesNotMatch(yours()[0], /www/);
+});
+
+// ---------- "Confirm in the chat" (confirm-in-chat.ts) ----------
+
+await test("a domain above the limit for one purchase: with the founder's switch on, their yes buys that name at that price on the saved card, once; off, another price, over the month's limit or no card: the page", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  emails.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', ?)`).run(at);
+  db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, purchase_limit_cents, created_at, updated_at) VALUES ('u1', 1, 'pm_wallet', 'visa 4242', 1000, ?, ?)`).run(at, at);
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM }))!.status, 303);
+  for (const n of ["one.com", "two.com", "three.com"]) cf.prices.set(n, { registrable: true });
+  const grant = db.prepare(`SELECT * FROM mcp_grant`).get() as any;
+  const tool = companyInfoTools({ db: d1, env, companyId: "c1", companySlug: "acme", companyName: "Acme", userEmail: "ada@acme.example", sql: { exec: () => [] }, mcp: { origin: ORIGIN, userId: "u1", role: "owner", ownerId: "u1" } } as any).checkDomain as any;
+  const waits: Promise<unknown>[] = [];
+  const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as unknown as ExecutionContext;
+  const buy = async (name: string) => {
+    const args = { name, buy: true };
+    const r = await tool.execute(args);
+    const out = (await offerConfirm(env, ctx, { grant, origin: ORIGIN, tool: "checkDomain", args, company: "c1" }, { content: [{ type: "text", text: JSON.stringify(r) }], isError: false })) as any;
+    return { r, c: out.content[1] ? JSON.parse(out.content[1].text).confirmInChat.actions[0] : null };
+  };
+  const confirm = async (code: string) => {
+    const a = (await runConfirmTool(env, ctx, { grant, origin: ORIGIN }, { code })) as any;
+    while (waits.length) await waits.shift();
+    return { isError: a.isError, v: JSON.parse(a.content[0].text) };
+  };
+  const charged = () => stripeCalls.filter((c) => c.op === "charge");
+  const off = await buy("one.com");
+  assert.equal(off.r.bought, false, JSON.stringify(off.r));
+  assert.match(off.r.why, /above the founder's limit for one purchase/);
+  assert.equal(off.c, null, "off: only the page");
+  await setConfirmInChat(env, "u1", true);
+  const { c, r } = await buy("one.com");
+  assert.ok(c, JSON.stringify(r));
+  const price = r.why.match(/^\$(\d+\.\d\d)/)![1];
+  for (const s of [`Buy one.com for Acme, 1 year: $${price}`, "In the name of Ada Lovelace", "Not refundable", "renews every year", "They confirm: I agree to Cloudflare's Domain Registration Agreement", DRA_URL, REGISTRANT_RIGHTS_URL]) assert.ok(c.what.includes(s), s + c.what);
+  assert.equal(charged().length, 0);
+  const done = await confirm(c.code);
+  assert.equal(done.isError, false, JSON.stringify(done.v));
+  assert.equal(charged().length, 1);
+  assert.equal(charged()[0].args.cents, Math.round(Number(price) * 100));
+  assert.ok((await confirm(c.code)).isError);
+  assert.equal(charged().length, 1);
+  assert.ok(emails.some((m) => /^Confirmed in the chat: Buy one\.com/.test(m.subject)));
+  assert.equal(q(db, `SELECT via FROM company_audit WHERE action = 'confirm.domain'`)[0].via, "chat");
+  // The price went up since they were asked
+  const two = await buy("two.com");
+  cf.prices.set("two.com", { registrable: true, reg: "40.00", ren: "40.00" });
+  assert.ok((await confirm(two.c.code)).isError);
+  assert.equal(charged().length, 1);
+  // The month's limit still counts
+  const three = await buy("three.com");
+  db.prepare(`UPDATE wallet SET month_limit_cents = 1500`).run();
+  const over = await confirm(three.c.code);
+  assert.ok(over.isError, JSON.stringify(over.v));
+  assert.match(over.v.url, /^https:/, "the page");
+  assert.equal(charged().length, 1);
+  // Without a saved card: no code
+  db.prepare(`UPDATE wallet SET payment_method_id = NULL, month_limit_cents = NULL`).run();
+  assert.equal((await buy("three.com")).c, null);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

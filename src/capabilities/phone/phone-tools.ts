@@ -73,7 +73,7 @@ export function phoneTools(ctx: ToolContext) {
           const r = await assignNumber(e, ctx.companyId, { number: a.number, app, routes: routesOf(app) });
           return r.ok ? { number: r.number, app: r.app } : { error: r.error };
         }
-        const r = await buyNumber(e, ctx.companyId, { number: a.number, type: a.type, app, routes: routesOf(app), addressSid: a.addressSid, bundleSid: a.bundleSid });
+        const r = await buyNumber(e, ctx.companyId, { number: a.number, type: a.type, app, routes: routesOf(app), addressSid: a.addressSid, bundleSid: a.bundleSid, yes: ctx.mcp?.yes });
         if (!r.ok) return { error: r.error };
         ctx.onDataChange?.("phone");
         return {
