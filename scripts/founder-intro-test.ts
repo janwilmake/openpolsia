@@ -26,7 +26,7 @@ import { walletView } from "../src/capabilities/payments/wallet";
 import { statementOf } from "../src/capabilities/payments/billing-cycle";
 import { walletUses } from "../src/capabilities/payments/finances";
 import { fit, knownOf, pick, queryOf, searchable } from "../src/platform/founder-lookup";
-import { exaPrice, exaSearch } from "../src/platform/exa";
+import { EXA_ADDED, exaPrice, exaSearch } from "../src/platform/exa";
 import { introLink, introOf } from "../src/platform/founder-intro";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -826,9 +826,10 @@ await test("/account before anyone asked: Don't look me up, also before there is
 await test("the day Exa was added is one constant on the three pages", async () => {
   for (const f of ["privacy", "privacy-2027-02-01", "security"]) {
     const raw = readFileSync(join(ROOT, `public/${f}.html`), "utf8");
-    assert.equal(raw.match(/\{\{EXA_ADDED\}\}/g)?.length, 1, f);
+    // (the scheduled text is final: no markers)
+    assert.equal(raw.match(/\{\{EXA_ADDED\}\}/g)?.length ?? 0, f === "privacy-2027-02-01" ? 0 : 1, f);
     const html = await renderPricePage("/" + f, raw, env);
-    assert.match(html, /Exa(<\/strong>)? \(added \d+ \w+ 2026; used only from 30 days after we email you about it\)/, f);
+    assert.match(html.replace("</strong>", "").replace(/<\/strong> \(added/, " (added"), new RegExp(`Exa \\(added ${EXA_ADDED}; used only from 30 days after we email you about it\\)`), f);
   }
   for (const path of ["/privacy", "/security"]) assert.doesNotMatch(await (await call(ORIGIN + path)).text(), /EXA_ADDED/);
 });

@@ -7390,8 +7390,8 @@ await test("tool metadata: every tool in tools/list has a title and all four hin
   assert.equal(schemas.testApp.properties.body, undefined, "no body on a read");
   assert.deepEqual(schemas.testAppWrite.properties.method.enum, ["POST", "PUT", "PATCH", "DELETE"]);
   assert.ok(!listed.some((t) => t.name === "viewTest"), "no diagnostic tool in the listing");
-  // The table names no tool that doesn't exist
-  for (const n of Object.keys(TOOL_META)) assert.ok(ALL_TOOLS.includes(n), `TOOL_META: ${n} is a tool`);
+  // The table names no tool that doesn't exist (findFounder: only with EXA_API_KEY)
+  for (const n of Object.keys(TOOL_META)) assert.ok(ALL_TOOLS.includes(n) || n === "findFounder", `TOOL_META: ${n} is a tool`);
 });
 
 await test("stage in the instructions: kept a minute per company (initialize doesn't ask the DO again), a whoami call refreshes it", async () => {

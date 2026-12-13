@@ -11,7 +11,9 @@ import { USAGE_MARKUP_BPS } from "./usage";
 import type { Env } from "./types";
 
 /** The day founders are emailed that we add Exa, on the privacy pages and the
- *  security page ({{EXA_ADDED}}): set it to the day that email goes out */
+ *  security page ({{EXA_ADDED}}): set it to the day that email goes out.
+ *  privacy-2027-02-01.html is a final text without markers: change the day
+ *  there too (a check compares them) */
 export const EXA_ADDED = "13 December 2026";
 
 const API = "https://api.exa.ai";
