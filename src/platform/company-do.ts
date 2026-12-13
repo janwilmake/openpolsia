@@ -317,6 +317,11 @@ export class CompanyDO extends DurableObject<Env> {
     return (this.trashed ??= this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'company_trashed'").toArray().length > 0);
   }
 
+  /** An app in the trash stores no files any more (app-files.ts). */
+  async appTrashed(app: string): Promise<boolean> {
+    return this.hasApps() && this.apps.appTrashed(String(app));
+  }
+
   /** Into the trash (after appWalletFinal): crons, objects and alarms stop,
    *  the regions forget its apps, its repos' links end. Can run again. */
   async trashOn(): Promise<void> {

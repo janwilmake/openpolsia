@@ -261,6 +261,38 @@ try {
 } catch (e) {
   ok(!(e instanceof FilesError) && /path/i.test(String((e as Error).message)), "AppFiles errors reach the app as a plain Error with the reason", String(e));
 }
+// An app in the trash: an upload that was running doesn't end in a stored file
+{
+  let trashed = false;
+  let asked = 0;
+  const company = { appTrashed: async () => (asked++, trashed), usageAdd() {}, addFiles() {} };
+  const late = new AppFiles() as any;
+  Object.assign(late, { env: { ...env, COMPANY_DO: { idFromName: (x: string) => x, get: () => company } }, ctx: { props: { companyId: "c1", app: "late", env: "production", tier: "paid" } } });
+  const realNow = Date.now;
+  try {
+    await late.put("v.txt", "old");
+    await late.put("w.txt", "old");
+    ok(asked === 1, "the company is asked once in a while, not per file", asked);
+    const slow = new ReadableStream({
+      pull(c) {
+        c.enqueue(new TextEncoder().encode("new"));
+        c.close();
+        // Deleted two minutes ago when the last byte arrives
+        trashed = true;
+        Date.now = () => realNow() + 120_000;
+      }
+    }, { highWaterMark: 0 });
+    await throws(() => late.put("v.txt", slow, { size: 3 }), /app was deleted/, "an upload that ends after the delete is refused");
+    ok(r2.text("c1/apps/late/production/v.txt") === "old", "what was there stays, for a restore");
+    await throws(() => late.put("x.txt", "new"), /app was deleted/, "and one that starts after it");
+    ok(!r2.objects.has("c1/apps/late/production/x.txt"), "nothing is stored");
+    trashed = false;
+    await late.put("x.txt", "new");
+    ok(r2.text("c1/apps/late/production/x.txt") === "new", "restored, it stores again");
+  } finally {
+    Date.now = realNow;
+  }
+}
 const noProps = new AppFiles() as any;
 Object.assign(noProps, { env, ctx: { props: {} } });
 await throws(() => noProps.get("a.txt"), /aren't available for this app/i, "AppFiles without props does nothing");
@@ -952,7 +984,7 @@ console.log("files API");
   });
   const call = async (method: string, path: string, body?: BodyInit, headers: Record<string, string> = {}, who = caller("c1", "paid")) => {
     const len = body === undefined ? undefined : typeof body === "string" ? new TextEncoder().encode(body).byteLength : (body as Uint8Array).byteLength;
-    const res = await handleFilesApi(env, who, new Request(API + path, { method, body, headers: { ...(len !== undefined ? { "content-length": String(len) } : {}), ...headers } }));
+    const res = await handleFilesApi(env, who, new Request(API + path, { method, body, duplex: "half", headers: { ...(len !== undefined ? { "content-length": String(len) } : {}), ...headers } } as RequestInit));
     const bytes = new Uint8Array(await res.arrayBuffer());
     const text = new TextDecoder().decode(bytes);
     let json: any = null;
@@ -982,6 +1014,27 @@ console.log("files API");
   ok(r2.text("c1/apps/shop/preview/in/a.txt") === "hello files" && changed === changedBefore, "an app's files are reachable (no company change for those)", r.text);
   r = await call("PUT", "/apps/nope/preview/a.txt", "hello files");
   ok(/No app named/.test(r.text) && ![...r2.objects.keys()].some((k) => k.includes("/apps/nope/")), "an app that doesn't exist has no files", r.text);
+  // Left there without an app: seen and deleted, nothing new stored
+  await scoped({ kind: "app", app: "left", env: "production" }).put("old.txt", "left");
+  r = await call("GET", "/apps/left/production/");
+  ok(r.json?.files?.[0]?.path === "old.txt", "files under a name no app has are listed", r.text);
+  r = await call("PUT", "/apps/left/production/new.txt", "hello files");
+  ok(r.status === 404 && !r2.objects.has("c1/apps/left/production/new.txt"), "but none is stored there", r.text);
+  r = await call("DELETE", "/apps/left/production/old.txt");
+  ok(r.status === 200 && !r2.objects.has("c1/apps/left/production/old.txt"), "and they can be deleted", r.text);
+  r = await call("GET", "/apps/left/production/");
+  ok(/No app named/.test(r.text), "then the name has nothing", r.text);
+  // The app is deleted while the upload arrives
+  let there = true;
+  const late = new ReadableStream({
+    pull(c) {
+      c.enqueue(new TextEncoder().encode("late"));
+      c.close();
+      there = false;
+    }
+  }, { highWaterMark: 0 });
+  r = await call("PUT", "/apps/shop/preview/late.txt", late as any, { "content-length": "4" }, { ...caller("c1", "paid"), hasApp: () => there });
+  ok(r.status === 409 && !r2.objects.has("c1/apps/shop/preview/late.txt"), "an upload for an app that was deleted meanwhile isn't stored", r.text);
   for (const bad of ["apps/shop/staging/a.txt", "a/%2e%2e/b", "a%2Fb", "apps/shop/"]) {
     r = await call("GET", "/" + bad);
     ok(/"error"/.test(r.text), `refused: ${bad}`, r.text);

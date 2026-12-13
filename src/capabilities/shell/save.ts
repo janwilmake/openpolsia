@@ -329,8 +329,12 @@ export function commandTrashHandler(ctx: StoreCtx): TrashHandler {
     const lostFiles: EntryData["files"]["kept"] = [];
     // The files first: what is where now (an undo reads, then savePlan
     // reads again)
-    const app = (f: FilePlace) => f.scope.kind !== "app" || !!ctx.apps?.hasApp(f.scope.app) || !!inTrash(sql, "app", f.scope.app);
+    const app = (f: FilePlace) => f.scope.kind !== "app" || !!ctx.apps?.hasApp(f.scope.app);
     const { kept, moved, made } = d.files;
+    // A file put back now would outlive its app (files.ts fileTrashHandler)
+    for (const f of [...kept, ...moved.map((m) => m.from)]) {
+      if (f.scope.kind === "app" && !app(f) && inTrash(sql, "app", f.scope.app)) return { error: `The app ${f.scope.app} is in the trash: restore the app first, then this.` };
+    }
     if (kept.length + moved.length + made.length) {
       const bucket = ctx.env?.FILES;
       if (!bucket) return { error: "Files aren't available right now." };

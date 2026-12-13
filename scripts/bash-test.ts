@@ -198,6 +198,20 @@ await test("rm takes older documents at the same path along: the file doesn't co
   assert.deepEqual(c.all(), { "a.md": "old", "a.md (again)": "new" });
 });
 
+await test("an app in the trash: its files come back with a command's undo only once it is restored", async () => {
+  const c = await mixed();
+  const before = c.all();
+  const a = ok(await c.bashWrite("rm notes.md apps/shop/preview/book.bin"));
+  const now = c.all();
+  c.apps.length = 0;
+  c.sql.exec("INSERT INTO trash (id, kind, name, data, deleted_at, purge_at, deleted_by) VALUES ('t', 'app', 'shop', '{}', '2026-12-01', '2099-01-01', 'mcp')");
+  assert.match((await c.undo(a.trashed[0].id)).error, /shop is in the trash: restore the app first/);
+  assert.deepEqual(c.all(), now);
+  c.apps.push("shop");
+  ok(await c.undo(a.trashed[0].id));
+  assert.deepEqual(c.all(), before);
+});
+
 await test("older copies that go with a changed path are told, as writeFile does", async () => {
   for (const command of ["rm a.md", "mv a.md b.md", "echo 3 >> a.md"]) {
     const c = company();

@@ -35,7 +35,7 @@
 // download: never runs as a page).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { fileQuotaBytes, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
+import { appFilesSize, fileQuotaBytes, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
 import { addTrash, newDeleteBudget, spendDeletes, trashDocuments } from "../platform/trash";
 import { companyWithRole } from "../platform/members";
 import { markMcpDocuments, newTitleError } from "../platform/doc-store";
@@ -189,7 +189,8 @@ export function mcpFileTools(ctx: ToolContext) {
         });
         if (!ctx.env?.FILES) return withDocs({ files: [], note: "Files aren't available here: documents only." });
         if (docsOnly) {
-          return withDocs({ files: [], ...(app && ctx.apps?.hasApp(app) ? { note: `The app's files: apps/${app}/preview/ and apps/${app}/production/.` } : {}) });
+          const named = !!app && (ctx.apps?.hasApp(app) || (await appFilesSize(ctx.env, ctx.companyId, app).catch(() => null))?.files);
+          return withDocs({ files: [], ...(named ? { note: `The app's files: apps/${app}/preview/ and apps/${app}/production/.` } : {}) });
         }
         const res = await filesApi(ctx, "GET", apiPath(dir) + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
         const out = (await res.json()) as Record<string, unknown>;

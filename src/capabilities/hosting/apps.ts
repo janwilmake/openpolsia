@@ -2967,6 +2967,11 @@ export class CompanyApps {
     return `${a.facet_key || a.name}:${env}`;
   }
 
+  /** Deleted, and still in the trash (its name stays taken). */
+  appTrashed(name: string): boolean {
+    return !this.hasApp(name) && !!inTrash(this.sql, "app", name);
+  }
+
   hasApp(name: string): boolean {
     return !!this.app(name);
   }
@@ -4070,7 +4075,7 @@ export class CompanyApps {
       this.destroyHosts(row);
       return;
     }
-    this.removeAppData(row, deletedAt);
+    this.removeAppData(row, { before: deletedAt }); // (later ones are for the next app of the name)
     try {
       this.o.onAppDeleted?.(row.name, deletedAt);
     } catch (e) {
@@ -4104,9 +4109,9 @@ export class CompanyApps {
   }
 
   /** Everything an app has in this DO and its AppHosts, for good (a purge
-   *  from the trash, the company deleted). before: its secrets saved until
-   *  then (later ones are for the next app of the name). */
-  private removeAppData(a: AppRow, before?: string) {
+   *  from the trash, the company deleted, a move that failed). secrets:
+   *  which of the name's are its own (forgetAppSecrets; default all). */
+  private removeAppData(a: AppRow, secrets?: { before?: string; since?: string }) {
     const name = a.name;
     this.recordsChanged();
     // Its Durable Objects (AppHosts) and their data go, in the background
@@ -4118,7 +4123,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_import_page WHERE job IN (SELECT id FROM app_import_job WHERE app = ?)", name);
     this.sql.exec("DELETE FROM app_import_job WHERE app = ?", name);
     // Its own secrets (kept masked a while): a later app of the name never gets them
-    forgetAppSecrets(this.sql, name, before);
+    forgetAppSecrets(this.sql, name, secrets);
     this.maskCache = null;
     try {
       this.usage.noteStorage("sqlite", name, 0);
@@ -4977,8 +4982,9 @@ export class CompanyApps {
       objectsFull: (tier) => this.objectsFull(tier),
       objectLimit: (tier) => APP_OBJECT_LIMITS[tier].objects,
       takeOut: (a) => this.takeOut(a as unknown as AppRow),
+      // (a half copy: secrets saved before its move began are the founder's)
       removeAppData: (a) => {
-        this.removeAppData(a as unknown as AppRow);
+        this.removeAppData(a as unknown as AppRow, { since: a.created_at });
         this.changed();
       },
       afterEnable: (name) => {
@@ -7246,7 +7252,7 @@ export class CompanyApps {
       }
       if (from === "file") return { error: "From a file only KV namespaces are imported. Put R2 objects in the app's files at r2/<bucket>/<key> (uploadLink to apps/<app>/, then copyFile to production), or import them from Cloudflare." };
       if (!this.o.env.FILES) return { error: "Files aren't available right now." };
-      const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d) });
+      const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d), appGone: () => !this.hasApp(a.name) });
       const r = await importR2FromCloudflare({
         token,
         accountId: String(input.accountId),
@@ -7961,7 +7967,7 @@ export class CompanyApps {
           };
         }
         // Billed from the new size at once, and the storage guard sees it (#377)
-        const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d) });
+        const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d), appGone: () => !this.hasApp(a.name) });
         outcome = await r2Step({
           source,
           state,

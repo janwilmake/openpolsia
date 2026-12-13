@@ -403,6 +403,40 @@ await test("refused: the same name in the target (never renamed), a company the 
   }
 });
 
+await test("a failed move leaves the secrets the founder saved there before it; the ones it brought go", async () => {
+  const w = world();
+  try {
+    const { c1, c2 } = w.companies;
+    await notesApp(w);
+    for (const [sql, id, name, app] of [[c1.sql, "c1", "API_KEY", "notes"], [c2.sql, "c2", "OTHER_KEY", "site"]] as const) {
+      assert.ok(!("error" in (await saveSecret(sql, "test-auth-secret", id, { name, value: SECRET_VALUE }, `app:${app}`))));
+    }
+    const there = () => [...c2.sql.exec("SELECT name, value_enc FROM app_secret WHERE app = 'site'")];
+    const before = there();
+    assert.equal(before.length, 1);
+    for (const step of ["inSecrets", "outFreeze", "inEnable"]) {
+      w.failing.set(step, 1);
+      assert.match((await w.move({ name: "notes", as: "site" })).body.error, new RegExp(`step ${step} failed`));
+      assert.deepEqual(there(), before, step);
+    }
+    // One cut off halfway, cleared by the next
+    w.stubs.set("inAbort", () => ({ ok: true }));
+    w.failing.set("inEnable", 1);
+    assert.ok((await w.move({ name: "notes", as: "site" })).error);
+    w.stubs.clear();
+    assert.equal(there().length, 2);
+    const long = new Date(Date.now() - 2 * 3600_000).toISOString();
+    c2.sql.exec("UPDATE app SET created_at = ? WHERE name = 'site'", long);
+    c2.sql.exec("UPDATE app_secret SET created_at = ? WHERE app = 'site' AND name = 'API_KEY'", long);
+    c2.sql.exec("UPDATE app_secret SET created_at = '2020-01-01T00:00:00.000Z' WHERE app = 'site' AND name = 'OTHER_KEY'");
+    w.failing.set("inSecrets", 1);
+    assert.ok((await w.move({ name: "notes", as: "site" })).error);
+    assert.deepEqual(there(), before);
+  } finally {
+    w.cleanup();
+  }
+});
+
 await test("a failure on the way: the target's copy is deleted again (app, documents, secrets, files), the source runs and writes as before", async () => {
   const w = world();
   try {
