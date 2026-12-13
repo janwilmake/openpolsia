@@ -130,17 +130,17 @@ export const en = {
     confirm: "As {email}.",
     signsOut: "You're signed in as {email}: this signs you out."
   },
-  // What the dashboard's "Set up routines" hands to the founder's AI: theirs to edit
-  routines: {
-    one: "Set up my {brand} routines to build my business.",
-    many: "Set up my {brand} routines to build my business, for all my businesses."
-  },
   // The daily ideas (ideas/): the email the founder's own AI writes, its link's page, the stop link
   ideas: {
+    // turnOnMessage: what the button hands to the founder's AI, theirs to edit
+    turnOnMessage: "Turn on my daily ideas from {brand}.",
+    turnOn: "Turn on daily ideas",
+    everyDay: "Get this every day",
     active: "Last active {when}",
-    visitors: "visitors {n} (was {before})",
-    signups: "sign-ups {n} (was {before})",
-    revenue: "revenue {n} (was {before})",
+    visitors: "visitors {n}",
+    signups: "forms sent {n}",
+    revenue: "revenue {n}",
+    was: " (was {before})",
     week: "7 days: ",
     message: "Let's do this idea from {brand}: {title} ({code})",
     remove: "Delete {company}",

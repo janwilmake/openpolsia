@@ -15,6 +15,7 @@ import { trialMetrics } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
 import { START_STEPS, startFunnel, type StartFunnelReport, type StartStepName } from "../start-flow";
+import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
 import { startBuilds, type StartBuild } from "../start-build";
 import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
 import { retentionReport, type RetentionReport } from "../retention";
@@ -234,6 +235,23 @@ const START_WORDS: Record<StartStepName, [name: string, title: string]> = {
   firstCall: ["Asked", "Asked something: the AI's first tool call (kept 30 days)"],
   built: ["Built", "Built something: a company made or changed, files written, or a deploy (kept 30 days)"]
 };
+
+/** Daily ideas (ideas/funnel.ts): by the week of connecting, then by AI */
+export function ideasFunnelSection(r: IdeasFunnel | null): string {
+  const head = `<h2>Daily ideas</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0126 or 0128 not applied, or the query failed).</p>';
+  const ths = IDEAS_STEPS.map(([, label, title]) => `<th title="${esc(title)}">${label}</th>`).join("");
+  const table = (first: string, rows: IdeasFunnelRow[]) =>
+    `<div class="box"><table><thead><tr><th>${first}</th>${ths}</tr></thead><tbody>${
+      rows.map((w) => `<tr><td>${esc(w.name)}</td>${IDEAS_STEPS.map(([k]) => `<td>${w[k]}${k !== "connected" && w[k] ? ` <small>${Math.round((100 * w[k]) / w.connected)}%</small>` : ""}</td>`).join("")}</tr>`).join("") ||
+      `<tr><td colspan="${IDEAS_STEPS.length + 1}">None yet</td></tr>`
+    }</tbody></table></div>`;
+  return `${head}
+<div class="kpis"><div class="kpi">On today<b>${r.onToday}</b></div></div>
+<p class="note">Founders, by the week and the AI of their first connection, last ${FUNNEL_WEEKS} weeks. Only runs of the routine itself count, not ideas asked for in a chat.</p>
+${table("Week of", r.weeks)}
+${table("AI", r.byAi)}`;
+}
 
 /** The start flow, landing page to first tool call (start-flow.ts): in all
  *  and per day, then per AI. */
@@ -524,6 +542,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("start funnel failed", String(e).slice(0, 200));
     return null;
   });
+  const ideas = await ideasFunnel(db).catch((e) => {
+    console.error("ideas funnel failed", String(e).slice(0, 200));
+    return null;
+  });
   const funnelBySource = await sourceFunnel(env).catch((e) => {
     console.error("source funnel failed", String(e).slice(0, 200));
     return null;
@@ -631,6 +653,7 @@ ${mail ? `<div class="kpi"${mail.warn ? ' style="border-color:#b00020;color:#b00
 <p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and cost (marked est.) is estimated from each week's AI steps at the measured old-model rate.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Revenue</th><th>Cost</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>
 ${startFunnelSection(start)}
+${ideasFunnelSection(ideas)}
 ${startBuildsSection(builds)}
 ${sourceFunnelSection(funnelBySource)}
 ${trialFunnelSection(trialReport)}
