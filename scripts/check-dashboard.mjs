@@ -472,6 +472,12 @@ check("bare domain refused: www done, Cloudflare's words, Try again", bareFailed
 check("not cloudflare: no Try again", !render(atCf, { cf: true, notice: { code: "not_cloudflare" } }).includes("Try again"));
 check("bare domain added: one line with Stop using it", panels["pending, at Cloudflare"].includes("acme.example (without www): waiting for its record") && panels["pending, at Cloudflare"].includes("Stop using it"));
 
+// A domain bought here: the bare domain is the address, www goes to it
+const bareMain = { hostname: "acme.example", guide: m.buildGuide({ hostname: "acme.example", zone: "acme.example", provider: "cloudflare", www: true }) };
+const wwwOn = render(domain({ ...bareMain, bare: { possible: true, hostname: "www.acme.example", added: true, live: true, ok: true, mode: "www" } }));
+const wwwOff = render(domain({ ...bareMain, bare: { possible: true, hostname: "www.acme.example", added: false, live: false, ok: false, mode: "www" } }));
+check("bare address: www is the other one (Stop using it / Use it too), never called 'without www'", wwwOn.includes('<div class="dp-line">www.acme.example: ') && wwwOn.includes("Stop using it") && wwwOff.includes("www.acme.example is not used.") && wwwOff.includes("Use it too") && !/without www/.test(wwwOn + wwwOff));
+
 // The domain page: light and dark, back link, both sections, script parses
 const pageHtml = m.domainPageHTML({
   company: { id: "c1", name: "Acme </script><script>alert(1)</script>" },

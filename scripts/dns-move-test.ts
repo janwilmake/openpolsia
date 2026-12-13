@@ -744,8 +744,11 @@ await test("a live version in a zone that is here: we make no record; the usual 
   db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('bought.com', 'c1', ?)`).run(new Date().toISOString());
   const free = await t.setupDomain.execute({ ...setupArgs, domain: "bought.com" });
   assert.deepEqual(recs("bought.com"), []);
-  const w = free.addresses.find((x: any) => x.hostname === "www.bought.com");
+  const w = free.addresses.find((x: any) => x.hostname === "bought.com");
   assert.equal(w.dnsHere, true);
+  // A domain bought here: www goes to it, its record in the same steps
+  assert.deepEqual([w.wwwAddress.hostname, w.wwwAddress.added, w.bareDomain], ["www.bought.com", true, undefined]);
+  assert.match(w.steps, /CNAME \| [^\n]*www[^\n]*fallback\.openpolsia\.com/);
   assert.equal(w.connectWithCloudflare, undefined);
   assert.match(w.steps, /^bought\.com's DNS is here, not at a provider: put the records below in with the domains tool[\s\S]*leave the MX and TXT records that are there alone/);
   assert.match(w.steps, /TXT \| [^\n]*_openpolsia[^\n]*/, "the bare domain's proof");

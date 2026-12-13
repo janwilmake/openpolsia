@@ -147,8 +147,8 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
   // is a company's own domain, or unknown
   if (!isPlatformHost(hostname, env)) {
     const { domain, company, trial, own } = await ask("hostname", hostname.toLowerCase());
-    // A bare domain (example.com) of a www address: visitors go on to www
-    // (domain_alias, see domain-setup.ts)
+    // A bare domain of a www address, or www of a bare one: visitors go on
+    // to it (domain_alias, see domain-setup.ts)
     if (!domain || !isServable(domain)) {
       const redirect = await aliasRedirect(env, hostname, new URL(request.url));
       if (redirect) return redirect;
