@@ -3414,6 +3414,17 @@ await test("default company: the latest used wins (company.active, an old slot f
   const apps = await sessionTool(n.access_token, ns.sid, "listApps");
   assert.equal(apps.isError, true);
   assert.match(apps.json.error, /no company yet\. Create one with createCompany/);
+  // The skills need none: start-my-business is the guide to the first one
+  const guide = await sessionTool(n.access_token, ns.sid, "readSkill", { skill: "start-my-business" });
+  assert.equal(guide.isError, false);
+  assert.match(guide.json.text, /createCompany/);
+  assert.ok(guide.json.files.includes("landing-page.md"));
+  assert.ok((await sessionTool(n.access_token, ns.sid, "readSkill")).json.skills.length > 10);
+  const noSkill = await sessionTool(n.access_token, ns.sid, "readSkill", { skill: "nope" });
+  assert.equal(noSkill.isError, true);
+  assert.equal(noSkill.json.error, "No skill nope.");
+  // (not in the counts of the skill use test below)
+  main.prepare(`DELETE FROM mcp_skill_use WHERE grant_id = ?`).run(n.grant);
   assert.equal(q(`SELECT company_id FROM mcp_call WHERE grant_id = ? ORDER BY id DESC LIMIT 1`, n.grant)[0].company_id, "", "logged without a company");
   await revokeGrant(DB, g.grant);
   await revokeGrant(DB, n.grant);
