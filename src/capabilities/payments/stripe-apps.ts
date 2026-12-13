@@ -185,7 +185,7 @@ export async function syntheticTestEvent(env: Env, account: string, type: string
     if (type.endsWith(".updated")) previous = { status: obj.status };
   } else if (type === "charge.refunded") {
     obj = await latest("/v1/charges");
-    if (!obj) return { error: "There is no test payment yet: make one first (stripeTestEvent with payment_intent.succeeded), then send charge.refunded again." };
+    if (!obj) return { error: "There is no test payment yet: make one first (testAppWrite with type payment_intent.succeeded), then send charge.refunded again." };
     from = `the latest test payment (${obj.id})`;
     const paid = Number(obj.amount_captured ?? obj.amount) || 0;
     previous = { amount_refunded: Number(obj.amount_refunded) || 0, refunded: false };

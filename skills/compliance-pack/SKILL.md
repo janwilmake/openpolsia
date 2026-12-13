@@ -57,7 +57,7 @@ Tell the founder in a few lines: what is drafted, what you found that needs fixi
 
 ## When data leaked
 
-Don't start with paperwork. Stop the leak first (`setAppEnabled` turns an app off, `rollbackApp` puts an older version back, `manageSecret delete` and a new key at the provider). Keep the logs: `appLogs` goes back only days, so save what matters in the Breach log now. Then follow the steps on top of the Breach log. The founder decides and reports; you draft. Never write to customers or an authority without their yes.
+Don't start with paperwork. Stop the leak first (`setAppEnabled` turns an app off, `promoteApp` with back: true puts the older version back, `manageSecret delete` and a new key at the provider). Keep the logs: `appLogs` goes back only days, so save what matters in the Breach log now. Then follow the steps on top of the Breach log. The founder decides and reports; you draft. Never write to customers or an authority without their yes.
 
 ## Keep it true
 

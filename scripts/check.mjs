@@ -123,7 +123,7 @@ if (!TESTS[name]) {
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 // Inside node_modules, so the bundle finds its packages (stripe,
-// miniflare and esbuild stay external: Node loads them as they are)
+// miniflare, esbuild and typescript stay external: Node loads them as they are)
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
@@ -146,7 +146,7 @@ try {
       // Minified as it is deployed (wrangler.json), names kept as wrangler does
       minify: true,
       keepNames: true,
-      external: ["stripe", "miniflare", "esbuild", "sharp"],
+      external: ["stripe", "miniflare", "esbuild", "sharp", "typescript"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
       loader: { ".html": "text", ".md": "text", ".png": "binary" },

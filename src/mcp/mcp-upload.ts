@@ -774,7 +774,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
           appGone: trashedApp
         });
         const path = m ? m[2] : p.title;
-        const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app (copyFile to apps/${m[1]}/production/${m[2]} puts it there)` : `company files (${p.why}): listFiles, fileLink`;
+        const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app (copyFile to apps/${m[1]}/production/${m[2]} puts it there)` : `company files (${p.why}): listFiles (with path: a download link)`;
         const old = await files.head(path);
         if (old) {
           const got = old.size === p.data.byteLength ? await files.get(path) : null;

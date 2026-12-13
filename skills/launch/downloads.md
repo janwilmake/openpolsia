@@ -248,7 +248,7 @@ function page(status, body, refresh) {
 ## 4. Test in the preview
 
 1. `deployApp` "shop", then `testApp` "/" (the page) and `testAppWrite` POST /buy, contentType application/x-www-form-urlencoded: body waiver=yes gives a 303 to checkout.stripe.com; an empty body gives 400.
-2. `stripeTestEvent` {app: "shop", type: "checkout.session.completed", synthetic: true}: a paid event built from that checkout. Its answer names the session (cs_test_...).
+2. `testAppWrite` {app: "shop", type: "checkout.session.completed", synthetic: true}: a paid event built from that checkout. Its answer names the session (cs_test_...).
 3. `testApp` /thanks?session_id=<that id>: the page has the download link. `testApp` the link's path shows the Download button; `testAppWrite` POST to it sends the file (its content type, not HTML).
 4. The orders: `queryAppDb` `SELECT email, downloads, licence_key, emailed_at, created_at FROM orders ORDER BY created_at DESC LIMIT 20`.
 5. Show the founder the preview: they buy once with card 4242 4242 4242 4242 and get the file.

@@ -407,11 +407,11 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     ...(sec.account?.length ? [`secrets ${sec.account.join(", ")}: the owner's account secrets, not copied (they reach ${c.to.slug}'s apps only as account secrets do there: listSecrets)`] : []),
     ...plan.orphans.map((o) => `the data of ${o.cls} "${o.name}" (${o.env}): its class isn't in the app's version anymore, so it can't be read to copy (it stays with the old copy in ${c.from.slug}'s trash)`),
     ...(plan.subscribers && !same ? [`${plan.subscribers} newsletter subscriber${plan.subscribers === 1 ? "" : "s"} who joined on it: the list is ${c.from.slug}'s, the company they said yes to`] : []),
-    ...(same ? [] : regs).map((r) => `the registration of ${r.domain} (renewals) stays in ${c.from.slug}: move {kind: "domain", name: "${r.domain}", from: "${c.from.slug}", to: "${c.to.slug}"} to move it too`),
+    ...(same ? [] : regs).map((r) => `the registration of ${r.domain} (renewals) stays in ${c.from.slug}: moveToCompany {kind: "domain", name: "${r.domain}", from: "${c.from.slug}", to: "${c.to.slug}"} to move it too`),
     ...(same ? [] : plan.repos).map((r) =>
       c.as
         ? `repo ${r} stays in ${c.from.slug}: it mirrors ${plan.folder}/, and the app's folder is ${folder}/ there (createRepo makes one for it)`
-        : `repo ${r} (mirrors ${plan.folder}/) stays in ${c.from.slug}: move {kind: "repo", name: "${r}", from: "${c.from.slug}", to: "${c.to.slug}"} next`
+        : `repo ${r} (mirrors ${plan.folder}/) stays in ${c.from.slug}: moveToCompany {kind: "repo", name: "${r}", from: "${c.from.slug}", to: "${c.to.slug}"} next`
     )
   ];
   const after = [

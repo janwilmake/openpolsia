@@ -763,7 +763,7 @@ await test("a live version in a zone that is here: we make no record; the usual 
   // "*" alone: the calls, not a provider
   const s = boughtHereDb();
   const star = await s.t.setupDomain.execute({ ...setupArgs, www: false, bare: false, wildcard: true, domain: "bought.com" });
-  assert.match(star.wildcard[0].records.join(" "), /domains \{action: "addRecord", domain: "bought\.com"/);
+  assert.match(star.wildcard[0].records.join(" "), /setupDomain \{action: "addRecord", domain: "bought\.com"/);
   assert.doesNotMatch(star.note, /you can't/);
 });
 

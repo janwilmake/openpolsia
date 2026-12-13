@@ -1826,7 +1826,7 @@ async function tiktokOptions(env: Env, row: AccountRow): Promise<Record<string, 
     stitches: can(ci.stitchDisabled),
     maxVideoSeconds: ci.maxSeconds,
     ask:
-      "Before a TikTok post card, ask the founder: who can see it (one of whoCanSee; never choose it for them, there is no default), whether to allow comments, duets and stitches, and whether it promotes their own business (brand_organic) or is a paid partnership (brand_content, never private). Show them the video (fileLink) and say: By posting, you agree to TikTok's Music Usage Confirmation."
+      "Before a TikTok post card, ask the founder: who can see it (one of whoCanSee; never choose it for them, there is no default), whether to allow comments, duets and stitches, and whether it promotes their own business (brand_organic) or is a paid partnership (brand_content, never private). Show them the video (a link from listFiles with its path) and say: By posting, you agree to TikTok's Music Usage Confirmation."
   };
 }
 

@@ -20,7 +20,7 @@ Rules:
 ## Steps
 
 1. `listMail` with needsReply: true lists the customer emails waiting for a reply, oldest first. Each shows the address it was sent to (to_addr): the reply goes out from that address when it is on the company's own domain, so a mail to sales@ is answered from sales@.
-2. For each one, `readMail`, and look up what you need: the website's pages (apps/site/...) and the documents, by id from `whoami`.
+2. For each one, `listMail` with its id, and look up what you need: the website's pages (apps/site/...) and the documents, by id from `whoami`.
 3. Decide:
    - It needs no answer (spam, a newsletter, a receipt, a notification): `markNoReply`.
    - It needs an answer: `draftReply` with the full reply and a one-line note for the founder (e.g. "sales lead" or "needs your price"). It becomes a card and leaves the waiting list. At most 5 drafts can wait at once: stop when `draftReply` says so.
@@ -35,4 +35,4 @@ Then `listApprovals`: the founder approves (sends), edits or rejects each draft 
 
 Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats).
 
-Never `sendMail` to customers in this run, and decide no card. Draft each answer with `draftReply` as above; the founder decides the cards later in `listApprovals`. Use only `listMail`, `readMail`, `readFile`, `draftReply` and `markNoReply`. When nothing is waiting, end at once.
+Never `sendMail` to customers in this run, and decide no card. Draft each answer with `draftReply` as above; the founder decides the cards later in `listApprovals`. Use only `listMail`, `readFile`, `draftReply` and `markNoReply`. When nothing is waiting, end at once.

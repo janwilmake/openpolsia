@@ -11,10 +11,9 @@ import ts from "typescript";
 import { accountTools } from "../src/mcp/mcp-account";
 import { appTools } from "../src/mcp/mcp-apps";
 import { CHATGPT_HIDDEN_TOOLS } from "../src/mcp/mcp-chatgpt";
-import { TOOL_META, withToolMeta } from "../src/mcp/mcp-tool-meta";
+import { isAuditedCall, TOOL_META, withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpToolListWithoutCompany, type McpToolDef } from "../src/mcp/mcp-tools";
 import { withCompanyArg } from "../src/mcp/mcp";
-import { isAuditedCall } from "../src/platform/audit";
 import { toolRole } from "../src/platform/members";
 import { listedTools, OLD_NAMES, resolveCall, shownAction, shownAnswer, SURFACE, UNLISTED, workingTools } from "../src/mcp/tool-surface";
 
@@ -59,7 +58,7 @@ const CALLS: [string, Record<string, unknown>, string, Record<string, unknown>][
   ["whoami", {}, "whoami", {}],
   ["whoami", { founder: true }, "founderIntro", {}],
   ["companyOverview", { company: "c" }, "overview", { company: "c" }],
-  ["moveToCompany", { kind: "app", name: "x", to: "b", dryRun: true }, "move", { kind: "app", name: "x", to: "b", dryRun: true }],
+  ["moveToCompany", { kind: "app", name: "x", from: "a", to: "b", dryRun: true }, "move", { kind: "app", name: "x", from: "a", to: "b", dryRun: true }],
   ["saveProfile", { action: "about", intro: "A baker" }, "saveFounderIntro", { intro: "A baker" }],
   ["saveProfile", { action: "dailyIdeas", on: false }, "setDailyIdeas", { on: false }],
   ["team", { company: "c" }, "members", { action: "list", company: "c" }],
@@ -67,7 +66,7 @@ const CALLS: [string, Record<string, unknown>, string, Record<string, unknown>][
   ["team", { action: "invites" }, "listInvites", {}],
   ["manageTeam", { action: "invite", email: "a@b.co", role: "owner", company: "c" }, "members", { action: "invite", email: "a@b.co", role: "owner", company: "c" }],
   ["manageTeam", { action: "remove", email: "a@b.co" }, "members", { action: "remove", email: "a@b.co" }],
-  ["manageAccount", { action: "delete" }, "deleteAccount", {}],
+  ["account", { action: "delete" }, "deleteAccount", {}],
   ["listApprovals", {}, "pendingApprovals", {}],
   ["requestApproval", { kind: "post", title: "t", body: "b" }, "proposeCard", { kind: "post", title: "t", body: "b" }],
   ["decideApproval", { decision: "approve", id: "1" }, "decideCard", { decision: "approve", id: "1" }],
@@ -75,10 +74,17 @@ const CALLS: [string, Record<string, unknown>, string, Record<string, unknown>][
   ["decideApproval", { decision: "allowAgain", kind: "k" }, "stripeRule", { action: "allow", kind: "k" }],
   ["appLogs", { app: "site" }, "appLogs", { app: "site" }],
   ["appLogs", { show: "webhooks" }, "stripeEvents", {}],
-  ["changeAppData", { action: "deleteSignups", emails: ["a@b.co"] }, "deleteSignups", { emails: ["a@b.co"] }],
+  ["changeAppData", { action: "deleteSignups", app: "site", emails: ["a@b.co"] }, "deleteSignups", { app: "site", emails: ["a@b.co"] }],
   ["deleteFile", { path: "a/b.png" }, "deleteFile", { path: "a/b.png" }],
   ["deleteFile", { folder: "old/" }, "deleteDocuments", { folder: "old/" }],
   ["listFiles", { trash: true }, "listTrash", {}],
+  ["listFiles", { path: "reports/q3.pdf" }, "fileLink", { path: "reports/q3.pdf" }],
+  ["listMail", { needsReply: true }, "listMail", { needsReply: true }],
+  ["listMail", { id: "m1" }, "readMail", { id: "m1" }],
+  ["promoteApp", { app: "shop" }, "promoteApp", { app: "shop" }],
+  ["promoteApp", { app: "shop", back: true }, "rollbackApp", { app: "shop" }],
+  ["testAppWrite", { app: "shop", path: "/signup" }, "testAppWrite", { app: "shop", path: "/signup" }],
+  ["testAppWrite", { app: "shop", type: "checkout.session.completed", synthetic: true }, "stripeTestEvent", { app: "shop", type: "checkout.session.completed", synthetic: true }],
   ["listRepos", {}, "listRepos", {}],
   ["listRepos", { action: "clone", repo: "site" }, "repoCloneLink", { repo: "site" }],
   ["createRepo", { name: "x" }, "createRepo", { name: "x" }],
@@ -94,11 +100,11 @@ const CALLS: [string, Record<string, unknown>, string, Record<string, unknown>][
   ["setupDomain", { action: "deleteRecord", domain: "x.com", id: "r" }, "domains", { action: "deleteRecord", domain: "x.com", id: "r" }],
   ["buyDomain", { action: "buy", domain: "x.com", years: 2 }, "checkDomain", { name: "x.com", years: 2, buy: true }],
   ["buyDomain", { action: "transferOut", domain: "x.com" }, "domains", { action: "transferOut", domain: "x.com" }],
-  ["setupEmail", { action: "address", address: "info", goesTo: "inbox" }, "setMailRoute", { address: "info", action: "inbox" }],
+  ["setupEmail", { action: "address", domain: "x.com", address: "info", goesTo: "inbox" }, "setMailRoute", { domain: "x.com", address: "info", action: "inbox" }],
   ["sendNewsletter", { action: "test", id: "n" }, "sendToList", { id: "n", test: true }],
   ["sendNewsletter", { action: "send", id: "n" }, "sendToList", { id: "n" }],
   ["setupPayments", {}, "setupPayments", {}],
-  ["walletStatus", {}, "wallet", {}],
+  ["wallet", {}, "wallet", {}],
   ["walletSettings", { action: "topUp", amount: 25 }, "topUpLink", { amount: 25 }],
   ["walletSettings", { action: "monthlyTopUp", step: "propose", amount: 50 }, "wallet", { monthlyTopUp: "propose", amount: 50 }],
   ["walletSettings", { action: "billing" }, "billing", { action: "portal" }],
@@ -176,7 +182,11 @@ await test("an older name and its old arguments go through as they are", () => {
     ["adCampaign", { action: "launch", campaign: "adc_1" }],
     ["adBalance", {}],
     ["adBalance", { action: "status" }],
-    ["adBalance", { action: "refund" }]
+    ["adBalance", { action: "refund" }],
+    ["wallet", { monthlyTopUp: "propose", amount: 50 }],
+    ["listMail", { limit: 5 }],
+    ["promoteApp", { app: "shop" }],
+    ["testAppWrite", { app: "shop", path: "/x", method: "POST" }]
   ] as const) {
     const r = resolveCall(name, args, working);
     assert.equal(r.error, undefined, `${name} ${JSON.stringify(args)}: ${r.error}`);
@@ -184,20 +194,22 @@ await test("an older name and its old arguments go through as they are", () => {
   }
 });
 
+/** A tool's hints: its meta, or what its own definition sets (decideCard, stripeRule) */
+const ann = (tool: string): { readOnlyHint?: boolean; destructiveHint?: boolean } => ({ ...(TOOL_META as any)[tool]?.annotations, ...(working.find((t) => t.name === tool) as any)?.annotations });
 await test("reading and changing are never in one listed tool; what can't be undone, buys or sends says so", () => {
   // Actions that only read of a tool that also changes things: the argument
   // that makes it so is fixed
-  const READS = ["team people", "team activity", "team invites", "domainStatus check", "domainStatus price", "domainStatus list", "domainStatus records", "walletStatus it", "phoneStatus status", "phoneStatus search", "phoneStatus requirements", "adsStatus status", "adsStatus report", "adsStatus balance"];
+  const READS = ["team people", "team activity", "team invites", "domainStatus check", "domainStatus price", "domainStatus list", "domainStatus records", "wallet it", "phoneStatus status", "phoneStatus paperwork", "phoneStatus search", "phoneStatus requirements", "adsStatus status", "adsStatus report", "adsStatus balance"];
   assert.deepEqual(acts.filter((a) => a.act.reads).map((a) => `${a.l.name} ${a.key}`).sort(), [...READS].sort(), "a new one: check in its code that it changes nothing");
   for (const l of SURFACE) {
-    const reads = Object.values(l.acts).map((a) => !!a.reads || TOOL_META[a.tool].annotations.readOnlyHint === true);
+    const reads = Object.values(l.acts).map((a) => !!a.reads || (!a.changes && ann(a.tool).readOnlyHint === true));
     assert.equal(new Set(reads).size, 1, `${l.name} reads and changes`);
     const t = listed.find((x) => x.name === l.name)!;
     assert.equal(hints(t).readOnlyHint, reads[0], l.name);
-    assert.equal(hints(t).destructiveHint, !reads[0] && Object.values(l.acts).some((a) => TOOL_META[a.tool].annotations.destructiveHint !== false), `${l.name}: destructive where one of its actions was`);
+    assert.equal(hints(t).destructiveHint, !reads[0] && Object.values(l.acts).some((a) => a.changes || ann(a.tool).destructiveHint !== false), `${l.name}: destructive where one of its actions was`);
   }
-  // What reads is no change in the activity, and needs no more than a member
-  for (const { l, key, act } of acts) if (act.reads && act.tool !== "listInvites") assert.ok(!isAuditedCall(act.tool, act.set ?? {}), `${l.name} ${key} isn't a change`);
+  // What reads is no change in the company's activity (account tools are in none)
+  for (const { l, key, act } of acts) if (act.reads && (companyTools.some((t) => t.name === act.tool) || act.tool === "members")) assert.ok(!isAuditedCall(act.tool, act.set ?? {}), `${l.name} ${key} isn't a change`);
 });
 
 await test("roles go by the action: as each tool always had", () => {
@@ -220,7 +232,7 @@ await test("ChatGPT: what it doesn't get is in no list, and a call for it is ref
   const mine = [...accountTools(true), ...companyTools].filter((t) => !CHATGPT_HIDDEN_TOOLS.includes(t.name));
   const gpt = listedTools(mine);
   const names = gpt.map((t) => t.name);
-  for (const n of ["walletStatus", "walletSettings", "stripeRead", "stripeWrite", "confirmAction"]) assert.ok(!names.includes(n), n);
+  for (const n of ["wallet", "walletSettings", "stripeRead", "stripeWrite", "confirmAction"]) assert.ok(!names.includes(n), n);
   for (const { l, key, act } of acts) {
     if (!CHATGPT_HIDDEN_TOOLS.includes(act.tool)) continue;
     const t = gpt.find((x) => x.name === l.name);
@@ -244,7 +256,7 @@ await test("answers and the activity say the name an AI sees", () => {
 // ---------- Texts ----------
 
 /** Names that are no plain words of ours, so a text with one means the tool */
-const WORDS = new Set(["move", "members", "domains", "wallet", "billing", "phone", "ads", "overview"]);
+const WORDS = new Set(["move", "members", "domains", "billing", "phone", "ads", "overview"]);
 const GONE = [...WORKING].filter((n) => !LISTED.has(n) && !WORDS.has(n));
 const gone = new RegExp(`(?<![\\w.$/-])(${GONE.join("|")})(?![\\w(-])`, "g");
 // Plain words: only where the sentence is about a tool
@@ -270,7 +282,7 @@ function unlistedIn(text: string): string[] {
 const tracked = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 24 }).split("\n");
 /** Where a tool that isn't listed names itself or its neighbours, and code
  *  kept as it was */
-const OWN = [/^src\/mcp\/tool-surface\.ts$/, /^src\/capabilities\/hosting\/(app-runtime\.ts|runtimes\/)/];
+const OWN = [/^src\/mcp\/tool-surface\.ts$/, /^src\/mcp\/routine-trigger(s|-tools)\.ts$/, /^src\/capabilities\/hosting\/(app-runtime\.ts|runtimes\/)/];
 
 await test("no text names a tool that isn't listed: the server's texts, skills, pages, panels, the plugin, the evals", () => {
   const found: string[] = [];
@@ -298,7 +310,8 @@ await test("no text names a tool that isn't listed: the server's texts, skills, 
 await test("the tools' own texts name listed tools, and actions those tools have", () => {
   const text = listed.map((t) => `${t.name}: ${t.description} ${JSON.stringify(t.inputSchema)}`);
   for (const t of text) {
-    assert.deepEqual(unlistedIn(t), [], t.slice(0, 40));
+    const own = actionsOf.get(t.slice(0, t.indexOf(":"))) ?? [];
+    assert.deepEqual(unlistedIn(t).filter((x) => !own.includes(x.slice(0, x.indexOf(":")))), [], t.slice(0, 40));
     for (const [name, has] of actionsOf) for (const m of t.matchAll(new RegExp(`\\b${name} ([a-z]+[A-Z]\\w*)`, "g"))) assert.ok(has.includes(m[1]) || LISTED.has(m[1]), `"${m[0]}" in ${t.slice(0, 40)}`);
   }
 });

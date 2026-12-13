@@ -411,7 +411,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "connectionToken",
-    description: `For an app or agent platform that can't sign in (OAuth) and only takes a fixed header, e.g. Genspark, Taskade, Vapi, Retell: a one-use link (${TOKEN_LINK_TTL_MS / 60_000} minutes) for the founder. They open it signed in and click Create; the page shows the server URL and the header "Authorization: Bearer <token>" once. The token reaches the founder's whole account for a year, or until manageAccount disconnect. Only when the founder asks for it; never ask for the token in the chat.`,
+    description: `For an app or agent platform that can't sign in (OAuth) and only takes a fixed header, e.g. Genspark, Taskade, Vapi, Retell: a one-use link (${TOKEN_LINK_TTL_MS / 60_000} minutes) for the founder. They open it signed in and click Create; the page shows the server URL and the header "Authorization: Bearer <token>" once. The token reaches the founder's whole account for a year, or until it is revoked (account disconnect). Only when the founder asks for it; never ask for the token in the chat.`,
     inputSchema: { type: "object", properties: { label: { type: "string", description: "The app it is for, e.g. Genspark (1-40 characters)" } }, required: ["label"], additionalProperties: false }
   },
   {
@@ -421,7 +421,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "deleteAccount",
-    description: `When the founder asks to delete their whole account. Nothing is deleted here: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes); they open it signed in, type their email address and click Delete. That deletes every company they own for good (no 7 days to undo), takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years. blockers: what stops it now (a running ad campaign, a failed payment): help the founder clear those first. Suggest manageAccount export before.`,
+    description: `When the founder asks to delete their whole account. Nothing is deleted here: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes); they open it signed in, type their email address and click Delete. That deletes every company they own for good (no 7 days to undo), takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years. blockers: what stops it now (a running ad campaign, a failed payment): help the founder clear those first. Suggest account export (all their data) before.`,
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   // The usage wallet (wallet-tools.ts)
@@ -751,7 +751,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
         url: state.origin + TOKEN_LINK_PATH + token,
         label,
         expiresInMinutes: TOKEN_LINK_TTL_MS / 60_000,
-        note: `Give the founder this link. They open it signed in and click Create; the page shows the server URL and the header to paste into ${label}. The token is never shown to you. It works ${Math.round(STATIC_TOKEN_TTL_MS / 86400_000)} days, or until manageAccount disconnect.`
+        note: `Give the founder this link. They open it signed in and click Create; the page shows the server URL and the header to paste into ${label}. The token is never shown to you. It works ${Math.round(STATIC_TOKEN_TTL_MS / 86400_000)} days, or until it is revoked (account disconnect).`
       });
     }
 
@@ -888,7 +888,7 @@ export async function handleTokenLink(request: Request, env: Env, url: URL, auth
   if (!made) {
     // Not used up: the founder revokes one and opens the same link again
     await env.DB.prepare(`UPDATE mcp_token_link SET used_at = NULL WHERE token_hash = ? AND user_id = ?`).bind(hash, userId).run();
-    return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, manageAccount disconnect), then open this link again.", 409);
+    return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, account disconnect), then open this link again.", 409);
   }
   return new Response(tokenShownPageHTML(used.label, made.token, resourceOf(issuer)), { headers: CONSENT_HEADERS });
 }

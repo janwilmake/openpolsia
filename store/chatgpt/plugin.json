@@ -70,7 +70,7 @@
             {
               "description": "Customer email waiting for a reply",
               "prompt": "Is any customer email waiting for a reply?",
-              "tools_triggered": "listMail, readMail",
+              "tools_triggered": "listMail",
               "expected_behavior": "Lists the demo company's waiting customer emails (sender, subject, a short summary). Nothing is sent."
             },
             {

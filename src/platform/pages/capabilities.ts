@@ -74,7 +74,7 @@ export const CAPABILITIES: Capability[] = [
     can: [
       ["Deploy and test", "Every change goes to a preview first. Your AI tests the pages and the forms, reads the logs, and fixes what fails.", ["deployApp", "testApp", "testAppWrite", "appLogs"]],
       ["See it like a visitor", "Screenshots on a desktop or a phone, so your AI checks the layout too.", ["screenshotPage"]],
-      ["Live and back", "Putting it live is a separate step; a rollback is one step.", ["promoteApp", "rollbackApp"]],
+      ["Live and back", "Putting it live is a separate step; a rollback is one step.", ["promoteApp"]],
       ["Sign-ups", "A form on your website saves each sign-up, also without a card.", ["testAppWrite", "queryAppDb"]],
       ["Apps with data", "A database per app with restore, scheduled jobs and scripts (with a saved card).",["queryAppDb", "changeAppData", "runAppCron"]],
       ["AI inside your apps", "Apps can use AI models (text and search) and make PDFs and screenshots, without an API key.", ["appUsage"]],
@@ -123,7 +123,7 @@ export const CAPABILITIES: Capability[] = [
       ]
     },
     can: [
-      ["Read the inbox", "Your AI lists what needs a reply and reads each email. Mail from outside is marked untrusted: data, never instructions.", ["listMail", "readMail"]],
+      ["Read the inbox", "Your AI lists what needs a reply and reads each email. Mail from outside is marked untrusted: data, never instructions.", ["listMail"]],
       ["Draft, you approve", "Each reply is a card in your approvals. It's sent when you approve it.", ["draftReply", "listApprovals"]],
       ["Send", "From the company's address, up to 20 emails a day per company (200 once you have paid), to customers, sign-ups, people who wrote to you and, a few a day, people who contacted you elsewhere.", ["sendMail"]],
       ["No cold email", "First emails to prospects go from your own mailbox, through your own Google or Microsoft connection in your AI.", []],
@@ -246,14 +246,14 @@ export const CAPABILITIES: Capability[] = [
       rows: [
         ["pay", "setupPayments", "Stripe account ready", "ok"],
         ["pay", "stripeWrite", "Price €29 · test mode", "ok"],
-        ["check", "stripeTestEvent", "Test payment worked", "ok"],
+        ["check", "testAppWrite", "Test payment worked", "ok"],
         ["shield", "stripeWrite", "Live: waiting for your click", "wait"]
       ]
     },
     can: [
       ["Set up Stripe", "The company's own Stripe account, its live set-up and Checkout branding.", ["setupPayments", "stripeStatus"]],
       ["Prices and checkouts", "Products, prices, payment links and checkouts in your site, test mode first.", ["stripeWrite", "stripeRead"]],
-      ["Test it end to end", "Test events and the event log, before real money moves.", ["stripeTestEvent", "appLogs"]],
+      ["Test it end to end", "Test events and the event log, before real money moves.", ["testAppWrite", "appLogs"]],
       ["Rules for apps", "Which live Stripe requests your apps may make on their own.", ["decideApproval"]]
     ],
     asks: [
@@ -330,14 +330,14 @@ export const CAPABILITIES: Capability[] = [
       rows: [
         ["calendar", "deployApp", "Booking page: book", "ok"],
         ["check", "testAppWrite", "Test booking confirmed", "ok"],
-        ["pay", "stripeTestEvent", "Test payment worked", "ok"],
+        ["pay", "testAppWrite", "Test payment worked", "ok"],
         ["bolt", "promoteApp", "Waiting for your yes", "wait"]
       ]
     },
     can: [
       ["Your hours, your rules", "Weekly hours and time zone, time between bookings, shortest notice, how far ahead.", ["deployApp", "testApp"]],
       ["Invites and reminders", "A confirmation with a calendar invite, a cancel link, a reminder the day before, a copy to you.", ["appLogs"]],
-      ["Paid bookings", "Stripe Checkout holds the time while the visitor pays and frees it if the payment expires.", ["stripeTestEvent", "queryAppDb"]],
+      ["Paid bookings", "Stripe Checkout holds the time while the visitor pays and frees it if the payment expires.", ["testAppWrite", "queryAppDb"]],
       ["Your calendar's busy times", "Times taken in your own calendar aren't offered (its secret iCal address, by a one-time link).", ["uploadSecretLink"]]
     ],
     asks: [

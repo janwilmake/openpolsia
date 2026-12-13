@@ -29,7 +29,7 @@ export const DOMAINS_TOOL: McpToolDef = {
     `[records] The records are those of a domain bought here or whose DNS moved here (domainStatus records has them with ids, list says which: dnsHere); elsewhere the founder changes them at their provider. The ones the platform needs (neededFor) are never changed or deleted here. Records only on the founder's word. To buy a domain: buyDomain.\n` +
     `[autoRenew] on false: the founder cancels; the domain ends on its date and isn't renewed (website and email on it stop). on true needs a card saved for renewals (else the answer has the page where the founder adds one) and time before the charge (35 days before the end). Only on the founder's word.\n` +
     `[transferOut] To another registrar: the auth code is emailed within 5 days (not in the first 60 days). Only on the founder's word, and only for a domain bought or moved here (not one whose DNS alone moved here).\n` +
-    `[move] To another company of the founder's (company; app: the app there), as the move tool does with kind "domain".`,
+    `[move] To another company of the founder's (company; app: the app there), as moveToCompany does with kind "domain".`,
   inputSchema: {
     type: "object",
     properties: {

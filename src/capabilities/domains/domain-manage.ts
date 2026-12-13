@@ -274,7 +274,7 @@ export async function planDomainMove(
       const byAddress = rows
         .map((r) => (r.hostname === name ? www?.hostname : r.hostname))
         .filter(Boolean)
-        .map((h) => `move {kind: "domain", name: "${h}", from: "${o.from.slug}", to: "${o.to.slug}"}`);
+        .map((h) => `moveToCompany {kind: "domain", name: "${h}", from: "${o.from.slug}", to: "${o.to.slug}"}`);
       if (mail.length) {
         return {
           error:

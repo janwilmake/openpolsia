@@ -3802,7 +3802,7 @@ export class CompanyApps {
       ...(seo.length ? { seo } : {}),
       ...(sent ? { indexNow: `${sent} changed page${sent === 1 ? "" : "s"} offered to Bing and other IndexNow search engines` } : {}),
       ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
-      note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; rollbackApp brings the previous version back if something is wrong.`
+      note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; promoteApp with back: true brings the previous version back if something is wrong.`
     };
   }
 
@@ -6019,7 +6019,7 @@ export class CompanyApps {
           app: a.name,
           env,
           table: "signups",
-          note: `${a.name} is served as files${v.has_app_class ? " (its own database needs the Company plan)" : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; deleteSignups deletes some.`,
+          note: `${a.name} is served as files${v.has_app_class ? " (its own database needs the Company plan)" : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; changeAppData deleteSignups deletes some.`,
           total: s.total,
           ...(staticSignupCount(this.sql) >= cap ? { full: true } : {}),
           rows: s.rows
@@ -6047,7 +6047,7 @@ export class CompanyApps {
       // beside its own database, never moved into it
       const before = which.object ? { total: 0, rows: [] } : readStaticSignups(this.sql, a.name, env, 50);
       const saved = before.total
-        ? { savedWhileStatic: { note: "Sign-ups saved while this app was served as files (not in its own database), newest first. deleteSignups deletes them.", total: before.total, rows: before.rows } }
+        ? { savedWhileStatic: { note: "Sign-ups saved while this app was served as files (not in its own database), newest first. changeAppData deleteSignups deletes them.", total: before.total, rows: before.rows } }
         : {};
       return { app: a.name, env, ...which, ...(mapStrings(data, (t) => this.maskCutTail(mask(t))) as Record<string, unknown>), ...saved };
     } catch (e) {
