@@ -113,4 +113,4 @@ End every session the same way, in a few lines:
 
 1. What is live, with the links. Only a preview (`whoami` stage previewOnly)? Ask "Shall I put it live?" and `promoteApp` on their yes.
 2. The one next step, ready to do now: say it in one line and ask "Shall I do it now?". Pick it from where the business is: no sign-ups yet, the first post or outreach email (grow skill); sign-ups but nothing to buy, a pre-order offer (launch skill); an offer but live payments not finished (`stripeStatus`), the `setupPayments` card again (launch skill); else this week's actions (weekly-review skill).
-3. Coming back: when `whoami` weeklyReview has setUp false (not on ChatGPT), ask "Shall I email you every Monday with your visitors, sign-ups and what to do that week? One yes." On yes: the setup-routines skill, the weekly review. On no: give them one line to paste next time: "How is <company> doing, and what do I do this week?"
+3. Coming back: ask once "Shall I email you one to three next steps every morning, from what happened? One yes." On yes: the setup-routines skill. On no: give them one line to paste next time: "How is <company> doing, and what do I do now?"

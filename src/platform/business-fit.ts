@@ -210,7 +210,7 @@ export const COVERED: Record<string, string> = {
   posting: "Posts on LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord, on approval",
   ai: "AI models, PDFs and screenshots in apps",
   analytics: "Cookie-free analytics per channel, SEO basics",
-  routines: "Weekly review, routines, approval cards",
+  routines: "Daily ideas, approval cards",
   team: "Team: invite members and admins by email, roles, ownership transfer (members)",
   handover: "Start a company for a client, then hand it over in one step: members invite with role owner (the start-my-business skill, for-someone-else.md)"
 };

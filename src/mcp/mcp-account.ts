@@ -80,6 +80,7 @@ import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
+import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
@@ -213,7 +214,7 @@ const CHOICES_MAX = 20;
 export function chooseCompany(choices: McpCompany[], lost = false): McpCallAnswer {
   const more = choices.length - CHOICES_MAX;
   return fail(
-    `Nothing was done: ${lost ? "the company this connection worked on is gone, and " : ""}this call names no company. The founder has more than one and this chat has no MCP session, so make the same call again with company (an id from companies), and pass it on every call. Use the one the founder or the task names; if none is named, ask.`,
+    `Nothing was done: ${lost ? "the company this connection worked on is gone, and " : ""}this call names no company. The founder has more than one and this chat has no MCP session, so make the same call again with company (an id from companies), and pass it on every call. Use the one the founder or the task names; if none is named, ask; a scheduled run stops and says so.`,
     {
       companies: choices.slice(0, CHOICES_MAX).map((c) => ({ ...companyView(c), ...(c.role !== "owner" ? { role: c.role } : {}) })),
       ...(more > 0 ? { more: `${more} more: listCompanies shows them all.` } : {})
@@ -412,7 +413,9 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   // The domains bought or moved here, across the founder's companies (mcp-domains.ts)
   DOMAINS_TOOL,
   // One domain, app or repo to another company of the founder's (mcp-move.ts)
-  MOVE_TOOL
+  MOVE_TOOL,
+  // The daily ideas: what happened, the email, an idea's start (platform/ideas/)
+  ...IDEAS_TOOLS
 ];
 
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
@@ -529,6 +532,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
   if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
   if (name === MOVE_TOOL.name) return runMoveTool(env, state, a);
+  const ideas = await runIdeasTool(env, { userId, grant: state.grant, origin: state.origin }, name, a);
+  if (ideas) return ideas;
   if (WALLET_TOOL_NAMES.includes(name)) {
     return runWalletTool(
       env,

@@ -70,6 +70,14 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // One domain, app or repo to another company of the founder's (mcp-move.ts)
   move: destructive("Move", false, true),
 
+  // The daily ideas (platform/ideas/). Email only to the founder's own
+  // address: not destructive, so a scheduled run doesn't stop to ask
+  dailyIdeas: read("Daily Ideas"),
+  sendIdeas: write("Email Daily Ideas", false, true),
+  // The founder's own yes or no to these emails: never something to allow once and for all
+  setDailyIdeas: destructive("Daily Ideas On or Off", true),
+  startIdea: write("Start an Idea", true),
+
   // MCP apps (mcp-apps.ts): titles are set there; decideCard and stripeRule
   // set all four hints there too
   pendingApprovals: read("Pending Approvals"),
