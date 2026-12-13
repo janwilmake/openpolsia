@@ -8,10 +8,12 @@ import { signInRedirect } from "./sign-in";
 import type { Env } from "./types";
 import { brandOfHost } from "./brand";
 import { DELETE_PATH, EXPORT_PATH, deleteAccount, deletionPlan, handleExportDownload, liveDeleteLink, releaseDeleteLink, requestDeleteLink, requestExport, sameEmail, useDeleteLink } from "./account";
+import { deleteIntro, introInput, saveIntro } from "./founder-intro";
 import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 
 export const ACCOUNT_EXPORT_API = "/api/account/export";
 export const ACCOUNT_DELETE_API = "/api/account/delete-link";
+export const ACCOUNT_INTRO_API = "/api/account/intro";
 
 const pageOf = (title: string, message: string, status = 200, headers: Record<string, string> = {}) =>
   new Response(deleteMessagePageHTML(title, message), { status, headers: { ...CONSENT_HEADERS, ...headers } });
@@ -44,6 +46,26 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
     const r = p === ACCOUNT_EXPORT_API ? await requestExport(env, session.user.id, url.origin) : await requestDeleteLink(env, session.user.id, url.origin);
     return Response.json(r.ok ? { ok: true, email: r.email } : { ok: false, error: r.error }, { status: r.ok ? 200 : 429, headers: { "Cache-Control": "no-store" } });
+  }
+
+  // "About you" on the account page (founder-intro.ts): {intro, links} saves, {delete: true} deletes
+  if (p === ACCOUNT_INTRO_API) {
+    if (request.method !== "POST") return Response.json({ error: "POST only" }, { status: 405 });
+    const session = await auth.api.getSession({ headers: request.headers });
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const raw = await request.text().catch(() => "");
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = raw.length <= 10_000 ? JSON.parse(raw) : null;
+    } catch {}
+    if (!body || typeof body !== "object") return Response.json({ ok: false, error: "Try again." }, { status: 400 });
+    if (body.delete === true) await deleteIntro(env.DB, session.user.id);
+    else {
+      const v = introInput({ intro: body.intro ?? "", links: body.links ?? [] });
+      if ("error" in v) return Response.json({ ok: false, error: v.error }, { status: 400 });
+      await saveIntro(env.DB, session.user.id, v);
+    }
+    return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   }
 
   if (!p.startsWith(DELETE_PATH)) return null;

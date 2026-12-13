@@ -84,6 +84,7 @@ import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } fro
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
 import { emailOf, recordAudit } from "../platform/audit";
+import { introStep } from "../platform/founder-intro";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import {
@@ -288,7 +289,9 @@ const MASKED_ARGS: Record<string, string[]> = {
   // Why someone is invited: about a person (invite-why.ts)
   members: ["why", "task"],
   // Phone paperwork: the business's and its representative's details (phone-compliance.ts)
-  phoneCompliance: ["fields"]
+  phoneCompliance: ["fields"],
+  // Who the founder is (mcp-founder-intro.ts): only theirs
+  saveFounderIntro: ["intro", "links"]
 };
 /** Tools of which only these arguments are logged: the others hold a
  *  document's text, also in a call with other names for them (oldText or
@@ -296,7 +299,10 @@ const MASKED_ARGS: Record<string, string[]> = {
 const LOGGED_ARGS: Record<string, string[]> = {
   editFile: ["title", "path", "id", "company"],
   // The ideas are kept with the founder's account (platform/ideas/), not here
-  sendIdeas: ["days", "lang"]
+  sendIdeas: ["days", "lang"],
+  // Who the founder is (mcp-founder-intro.ts): only theirs
+  saveFounderIntro: ["skip"],
+  founderIntro: []
 };
 /** Tools whose path's query is masked: a Stripe path (stripeRequest: the
  *  old name), an app's (callApp) */
@@ -839,12 +845,18 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // says whether they are on; offer, once something is live
       const wentLive = name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true);
       if (ok && worked?.role === "owner" && !trial && !isBoundGrant(grant) && (wentLive || name === "whoami")) {
+        let offered = false;
         try {
           const ideas = await ideasForAnswer(env.DB, grant.user_id, wentLive || liveWebsiteOf(answer));
           if (ideas.offer || !wentLive) answer = withFields(answer, {}, { dailyIdeas: ideas });
+          offered = !!ideas.offer;
         } catch (e) {
           console.error("daily ideas state not read", String((e as Error)?.message || e).slice(0, 160));
         }
+        // Who the founder is (founder-intro.ts): their AI asks once something
+        // of their own is live. One question at a time: not beside that offer
+        const step = offered ? null : await introStep(env.DB, grant.user_id, { companyId, live: wentLive });
+        if (step) answer = withFields(answer, {}, { founderIntro: step });
       }
       // The funnel: an app put live (the first one is "first site live")
       if (ok && companyId && wentLive) {
