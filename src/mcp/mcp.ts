@@ -68,12 +68,13 @@ import {
   requestCompany,
   restoreCompanyCall,
   runAccountTool,
+  sessionShowsApps,
   startSession,
   type McpCompany,
   type McpState
 } from "./mcp-account";
 import { COMPANY_TRASH_PREFIX } from "../platform/company-trash";
-import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
+import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, showsApps, type McpAppStub } from "./mcp-apps";
 import { FILES_EXTENSION, SAVE_FILE, fileTransfersOn, loggedFiles, saveFileCall, saveFileTool, showsSaveFile, type SaveFileOutcome, type SaveFileStub } from "./mcp-file-transfer";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillText, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
@@ -587,7 +588,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     // user data), to see what hosts support (MCP Apps, skills)
     console.log(JSON.stringify({ mcp: "initialize", client: msg.params?.clientInfo?.name ?? null, version: asked ?? null, extensions: Object.keys(msg.params?.capabilities?.extensions ?? {}) }));
     skillUse("session", Object.prototype.hasOwnProperty.call(msg.params?.capabilities?.extensions ?? {}, SKILLS_EXTENSION));
-    const started = await startSession(env.DB, grant);
+    const started = await startSession(env.DB, grant, showsApps(msg.params?.capabilities));
     touch();
     const choose = await mustChoose(!!started.id);
     const next = started.company && !choose ? await stageOf(started.company.id, stubOf(started.company.id), callerOf(!!started.id)) : null;
@@ -641,6 +642,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
 
   // The company this request works on: the user must own it now
   const state: McpState = { grant, sessionHash: session?.hash ?? null, company: null, origin: issuer, chatgpt };
+  state.showsApps = session ? sessionShowsApps(sessionId!) : modern && showsApps(msg.params?._meta?.["io.modelcontextprotocol/clientCapabilities"]);
   const resolved = await requestCompany(env.DB, grant, session);
   state.company = resolved.company;
   state.lost = resolved.lost;
