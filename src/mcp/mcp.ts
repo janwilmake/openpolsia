@@ -85,6 +85,7 @@ import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
 import { emailOf, recordAudit } from "../platform/audit";
 import { introStep } from "../platform/founder-intro";
+import { exaOn } from "../platform/exa";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import {
@@ -655,7 +656,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones
-      const all = [...accountTools(chatgpt, payersOn(env)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      const all = [...accountTools(chatgpt, payersOn(env), exaOn(env)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all.filter((t) => !buildRefuses(grant, t.name));
       return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
@@ -669,7 +670,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // (stripeRequest: stripeRead or stripeWrite; testApp with a write method:
       // testAppWrite); the log keeps the name asked
       const { name, args: sentArgs, removed } = toolAlias(asked, askedArgs);
-      const def = [...accountTools(chatgpt, payersOn(env)), ...appTools(), ...(await mcpToolListWithoutCompany())].find((t) => t.name === name);
+      const def = [...accountTools(chatgpt, payersOn(env), exaOn(env)), ...appTools(), ...(await mcpToolListWithoutCompany())].find((t) => t.name === name);
       const args = textBooleans(def?.inputSchema, sentArgs);
       const minute = new Date().toISOString().slice(11, 16);
       if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, burstLimit(MCP_CALLS_PER_MINUTE, paid)))) {

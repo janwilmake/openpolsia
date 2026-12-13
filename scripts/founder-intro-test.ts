@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
+import { accountTools } from "../src/mcp/mcp-account";
 import { FOUNDER_INTRO_TOOL, INTRO_QUESTION } from "../src/mcp/mcp-founder-intro";
 import { buildExport } from "../src/platform/account";
 import { SEARCHES_PER_DAY, paidSearch } from "../src/capabilities/payments/search-pay";
@@ -372,8 +373,11 @@ await test("skip: never asked again, nothing searched; an intro given later is s
 });
 
 await test("the texts: nothing asks for what the AI knows from elsewhere", () => {
-  const text = JSON.stringify(FOUNDER_INTRO_TOOL);
-  assert.doesNotMatch(text, /memor|histor|earlier|previous|past chat|already know/i);
+  const of = (...a: boolean[]) => accountTools(...(a as [boolean])).find((t) => t.name === "founderIntro")!.description;
+  for (const text of [JSON.stringify(FOUNDER_INTRO_TOOL), of(false, false, true)]) assert.doesNotMatch(text, /memor|histor|earlier|previous|past chat|already know/i);
+  assert.doesNotMatch(of(), /search/, "web search off");
+  assert.match(of(false, false, true), /two web searches, about \$0\.008 each/);
+  assert.match(of(true, false, true), /may search for their public page, to ask if it's theirs\.$/, "ChatGPT: no price");
 });
 
 // ---------- Our search ----------

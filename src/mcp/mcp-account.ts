@@ -86,7 +86,8 @@ import { invitedFor } from "../platform/invite-why";
 import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
-import { FOUNDER_INTRO_TOOL, runFounderIntro } from "./mcp-founder-intro";
+import { exaOn } from "../platform/exa";
+import { FOUNDER_INTRO_TOOL, founderIntroTool, runFounderIntro } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
 import { planState } from "../platform/paywall";
@@ -423,10 +424,11 @@ export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
 
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). payers: the
- *  owner may let someone in the team pay (payer-of.ts payersOn). */
-export const accountTools = (chatgpt = false, payers = false): McpToolDef[] =>
+ *  owner may let someone in the team pay (payer-of.ts payersOn). search: web
+ *  search is on (exa.ts exaOn). */
+export const accountTools = (chatgpt = false, payers = false, search = false): McpToolDef[] =>
   ACCOUNT_TOOLS.map((t) =>
-    t.name !== MEMBERS_TOOL.name ? { ...t } : chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t }
+    t.name === FOUNDER_INTRO_TOOL.name ? founderIntroTool(search, chatgpt) : t.name !== MEMBERS_TOOL.name ? { ...t } : chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t }
   );
 
 /** Stripe for billing, replaced in the checks (no network there). */
@@ -517,7 +519,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const userId = state.grant.user_id;
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
-  const argSchema = accountTools(!!state.chatgpt, payersOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
+  const argSchema = accountTools(!!state.chatgpt, payersOn(env), exaOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
   if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
   // An eval run's grant stays on its eval company: a company made here
   // wouldn't be an eval company (its mail would really go out), and a

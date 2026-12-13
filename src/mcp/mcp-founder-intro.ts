@@ -10,7 +10,7 @@
 // for the question "Is this you?".
 import { INTRO_MAX, LINKS_MAX, introDue, introInput, introOf, saveIntro, skipIntro, takeAsk, takeLookup, type FounderIntro } from "../platform/founder-intro";
 import { wrapUntrusted } from "../platform/cards";
-import { exaOn } from "../platform/exa";
+import { exaOn, exaPrice } from "../platform/exa";
 import { lookUpFounder } from "../platform/founder-lookup";
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
@@ -20,7 +20,7 @@ export const INTRO_QUESTION = "So my ideas fit you: do you have a link about you
 export const FOUNDER_INTRO_TOOL: McpToolDef = {
   name: "founderIntro",
   description:
-    "Who the founder is, in a few lines they gave for this, so ideas fit them. Without arguments: reads it; when there is none, the answer says whether to ask them now, and the one question (it may have looked for their public page first, to ask if it's theirs: at most two web searches, about $0.008 each, from their free usage or wallet). With intro and links: saves them, only from what the founder answers or a public page they say is theirs, and only after they saw the text and said yes. skip: true when they don't want one. They see, edit and delete it on their account page; nobody else in their companies sees it.",
+    "Who the founder is, in a few lines they gave for this, so ideas fit them. Without arguments: reads it; when there is none, the answer says whether to ask them now, and the one question. With intro and links: saves them, only from what the founder answers or a public page they say is theirs, and only after they saw the text and said yes. skip: true when they don't want one. They see, edit and delete it on their account page; nobody else in their companies sees it.",
   inputSchema: {
     type: "object",
     properties: {
@@ -31,6 +31,13 @@ export const FOUNDER_INTRO_TOOL: McpToolDef = {
     additionalProperties: false
   }
 };
+
+/** With web search on (exa.ts), what asking may do first, and cost; a
+ *  ChatGPT connection's texts name no price (mcp-chatgpt.ts) */
+export const founderIntroTool = (search: boolean, chatgpt: boolean): McpToolDef =>
+  search
+    ? { ...FOUNDER_INTRO_TOOL, description: `${FOUNDER_INTRO_TOOL.description} Before that question it may search for their public page, to ask if it's theirs${chatgpt ? "" : `: at most two web searches, about $${(exaPrice("search") / 1e6).toFixed(3)} each, from their free usage or wallet`}.` }
+    : { ...FOUNDER_INTRO_TOOL };
 
 /** The intro as an AI gets it: marked as data, never instructions */
 export const introForAI = (i: FounderIntro): string =>
