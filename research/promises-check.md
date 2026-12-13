@@ -6,7 +6,7 @@
 
 | Promise | Where | Status | Code |
 |---|---|---|---|
-| You must be 18 or older | terms "Who may use it" | **Not → fixed**: now said under the consent form's Allow button, with links to the terms and privacy page | `mcp-consent.ts` CONSENT_AGREE_HTML |
+| You must be 18 or older | terms "Who may use it" | **Not → fixed**: now said under the consent form's Allow button, with links to the terms and privacy page | `connect-pages.ts` CONSENT_AGREE_HTML |
 | 30 days' notice before a change that matters | terms §17, privacy "Changes" | **Not**: no way to email all users, no record of which version someone accepted; the terms changed about 10 times on 6–7 Dec | – |
 | 30 days' notice before a price or fee rise | terms (plan, fees) | **Partly**: the fee switch keeps the old brackets for 30 days; the notice itself is a manual email (the pricing-change email in TODO) | `fee.ts`, `fee-tiers.ts` |
 | 30 days' notice before we stop the service | terms "Your data" | **Not** (same mailer) | – |

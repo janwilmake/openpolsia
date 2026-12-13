@@ -6,7 +6,8 @@
 // menu, or a landing page in that language), else what their browser asks
 // for (Accept-Language), else English. Each language's landing page has its
 // own address (/nl, /pt-br, ...); /start and /sign-in have one address and
-// follow the visitor. The consent page (OAuth) stays English: it is what
+// follow the visitor, and so do the questions before the consent page
+// (connect-pages.ts). The consent page (OAuth) stays English: it is what
 // people agree to.
 import { en, type Strings } from "./en";
 import { de } from "./de";
