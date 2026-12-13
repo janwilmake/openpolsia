@@ -226,11 +226,11 @@ ${choice?.error ? `<p class="wrong">${escapeHtml(choice.error)}</p>` : ""}${v.wr
 }
 
 /** The same address once it is deleted: the undo. */
-export function deletedPageHTML(companyName: string, until: string, action: string): string {
+export function deletedPageHTML(companyName: string, until: string, action: string, notBack: string[] = []): string {
   return page(
     `Deleted ${companyName}`,
     `<h1>Deleted ${escapeHtml(companyName)}</h1>
-<p class="muted">You can undo this until ${escapeHtml(until)}.</p>
+<p class="muted">You can undo this until ${escapeHtml(until)}.${notBack.length ? ` Not back then: ${escapeHtml(notBack.join("; "))}.` : ""}</p>
 <form method="post" action="${escapeHtml(action)}"><input type="hidden" name="undo" value="1"><div class="actions"><button type="submit">Undo</button></div></form>
 <p class="can"><a href="/dashboard">Dashboard</a></p>`
   );

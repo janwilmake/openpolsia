@@ -16,7 +16,8 @@
 // the domain of a deleted company. deleteCompany's two calls (the list, the
 // code, a change between them, the choice), and the 7 days in the trash
 // (company-trash.ts, on the real CompanyDO): nothing found or run, the
-// restore, a taken slug, a cut-off run, the purge.
+// restore, a taken slug, a cut-off run, the purge, no restore from then on;
+// the email to the owner.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -25,6 +26,7 @@ import { fakeCompany } from "./app-fakes";
 import "../src/late-part";
 import { handleDeletePage, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp-account";
 import { CompanyDO } from "../src/platform/company-do";
+import { deleteCompanyEverything } from "../src/platform/companies";
 import { COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { runDomainsTool } from "../src/mcp/mcp-domains";
@@ -379,7 +381,7 @@ await test("the page lists the domain and the number by name, the parent first a
     const { html } = await w.open(path);
     assert.equal(
       textOf(box(html)),
-      `Its domain and phone number acme.example.com +1 415 555 0100 Move to Gamma Beta With the app that answers the calls. Keep this page open while it moves. Delete them too The number is gone for good. acme.example.com isn't renewed and ends on ${end}. Until then your AI can get its transfer code.`
+      `Its domain and phone number acme.example.com +1 415 555 0100 Move to Gamma Beta With the app that answers the calls. Keep this page open while it moves. Delete them too The number is gone for good. acme.example.com isn't renewed and ends on ${end}. Until then your AI can get its transfer code. After an undo: turn auto-renew on again.`
     );
     assert.doesNotMatch(box(html), / checked| selected/);
     assert.equal((box(html).match(/<input type="radio"[^>]* required>/g) || []).length, 2, "the browser asks too");
@@ -1559,6 +1561,141 @@ await test("after 7 days: everything goes, and no restore; before that nothing",
   assert.deepEqual([w.destroyed, trashRow(w)], [["c1"], undefined]);
   for (const t of ["company_member", "company_audit"]) assert.equal(w.q(`SELECT 1 FROM ${t} WHERE company_id = 'c1'`).length, 0, t);
   assert.match((await w.restore()).error!, /No deleted company/);
+}));
+
+/** The way back is gone for the founder: the tool, the list, the page */
+const noWayBack = async (w: World, id = "c1") => {
+  assert.match((await w.restore(id)).error!, /No deleted company/);
+  assert.deepEqual((await trashedCompanies(w.env.DB, "u1")).filter((t) => t.id.endsWith(id)), []);
+  for (const f of [undefined, { undo: "1" }]) assert.equal((await w.open(`/dashboard/${id}/delete`, f)).status, 404);
+  assert.equal(w.there(id), false);
+};
+
+await test("past its 7 days it can't come back, also while another one is being wiped; deleted again meanwhile, it keeps its new days", using(undefined, async (w) => {
+  for (const id of ["c1", "c2"]) {
+    const { code } = (await w.del({ company: id })).body;
+    assert.equal((await w.del({ company: id, code })).error, null);
+  }
+  w.run(`UPDATE company_trash SET purge_at = '2026-01-01T00:00:00.000Z'`);
+  for (const id of ["c1", "c2"]) await noWayBack(w, id);
+  // The cron has read both; during the wipe of the first the other one gets new days
+  const later = new Date(Date.now() + 7 * DAY).toISOString();
+  const { get } = w.env.COMPANY_DO;
+  w.env.COMPANY_DO.get = (id: string) => {
+    const stub = get(id);
+    return {
+      ...stub,
+      fetch: async (r: Request) => {
+        if (new URL(r.url).pathname === "/destroy") {
+          const other = id === "c1" ? "c2" : "c1";
+          await noWayBack(w, other);
+          w.run(`UPDATE company_trash SET purge_at = ? WHERE company_id = ?`, later, other);
+        }
+        return stub.fetch(r);
+      }
+    };
+  };
+  assert.equal(await sweepCompanyTrash(w.env, () => {}), 1);
+  assert.equal(w.destroyed.length, 1);
+  const kept = w.destroyed[0] === "c1" ? "c2" : "c1";
+  assert.equal(trashRow(w, kept).purge_at, later);
+  assert.equal((await w.restore(kept)).error, null);
+}));
+
+await test("a wipe cut off half-way (the cron's, or a deleted account's): no way back any more, and the cron finishes it", using(undefined, async (w) => {
+  const prepare = w.env.DB.prepare;
+  const cutOff = async (fn: () => Promise<unknown>) => {
+    let n = 1;
+    w.env.DB.prepare = (sql: string) => {
+      if (/DELETE FROM company_identity/.test(sql) && n-- > 0) throw new Error("D1 down (test)");
+      return prepare(sql);
+    };
+    await fn();
+    w.env.DB.prepare = prepare;
+    assert.ok(n <= 0, "cut off there");
+  };
+  await w.click();
+  w.run(`UPDATE company_trash SET purge_at = '2026-01-01T00:00:00.000Z'`);
+  await cutOff(() => sweepCompanyTrash(w.env, () => {}));
+  assert.deepEqual([w.destroyed, !!trashRow(w)], [["c1"], true]);
+  await noWayBack(w);
+  assert.equal(await sweepCompanyTrash(w.env, () => {}), 1);
+  assert.equal(trashRow(w), undefined);
+  // With days left: a deleted account takes it along
+  const { code } = (await w.del({ company: "c2" })).body;
+  await w.del({ company: "c2", code });
+  await cutOff(() => assert.rejects(deleteCompanyEverything(w.env, () => {}, { id: "c2" }, "u1"), /D1 down/));
+  await noWayBack(w, "c2");
+  assert.equal(await sweepCompanyTrash(w.env, () => {}), 1);
+  assert.equal(trashRow(w, "c2"), undefined);
+}));
+
+await test("a bought domain deleted with it: its renewal is off, and every answer about an undo says so", using(undefined, async (w) => {
+  w.domain("acme.example.com");
+  w.domain("off.example.com", "c1", { auto_renew: 0, auto_renew_off_at: "2026-01-01T00:00:00.000Z" });
+  const line = "the renewal of acme.example.com: turn auto-renew on again";
+  const first = (await w.del()).body;
+  assert.match(first.boughtHere.delete.means, /After an undo: turn auto-renew on again\./);
+  const done = (await w.del({ code: first.code, boughtHere: "delete" })).body;
+  assert.deepEqual(done.notBack, [line]);
+  assert.ok(textOf((await w.open("/dashboard/c1/delete")).html).includes(`Not back then: ${line}.`));
+  assert.deepEqual((await trashedCompanies(w.env.DB, "u1"))[0].notBack, [line]);
+  const back = (await w.restore()).body;
+  assert.deepEqual(back.notBack, [line]);
+  assert.ok(back.note.includes(line));
+  // Moved instead: it renews as before
+  const two = (await w.del()).body;
+  assert.equal((await w.del({ code: two.code, boughtHere: "move", moveTo: "c2" })).body.notBack, undefined);
+}));
+
+await test("the owner gets an email of every delete: which, when, by whom, until when, the page with the undo; a failed one stops nothing", using({ c1: "Acme  & <b>Co</b>", c2: "Beta", c3: "Gamma" }, async (w) => {
+  const mails = () => sent(/api\.resend\.com/).map((c) => c.form as any);
+  const settled = () => Promise.all(w.waits);
+  const { code } = (await w.del()).body;
+  await settled();
+  assert.equal(mails().length, 0, "not for the question");
+  const until = (await w.del({ code })).body.restoreUntil.slice(0, 16).replace("T", " ");
+  await settled();
+  assert.equal(mails().length, 1);
+  const [m] = mails();
+  assert.deepEqual([m.to, m.subject, m.from], [["ada@acme.example"], "Acme & <b>Co</b> was deleted", "OpenPolsia <noreply@openpolsia.com>"]);
+  assert.match(m.text, /^Acme & <b>Co<\/b> was deleted on \d{4}-\d\d-\d\d \d\d:\d\d UTC, by Claude Code\.\n/);
+  assert.ok(m.text.includes(`Undo it until ${until} UTC:\nhttps://openpolsia.com/dashboard/c1/delete\n`));
+  assert.equal(m.text.match(/https?:/g).length, 1);
+  assert.equal(m.html, undefined);
+  // On the dashboard; the mail service down
+  calls = [];
+  down = /api\.resend\.com/;
+  assert.equal((await w.click({}, "/dashboard/c2/delete", "Beta")).status, 303);
+  await settled();
+  assert.equal(w.there("c2"), false);
+  assert.match(mails()[0].text, /^Beta was deleted on .*, on your dashboard\.\n/);
+  assert.equal(trashRow(w, "c2").name, "Beta");
+  // With the account, or after its days: none
+  calls = [];
+  down = null;
+  await deleteCompanyEverything(w.env, () => {}, { id: "c3" }, "u1");
+  w.run(`UPDATE company_trash SET purge_at = '2026-01-01T00:00:00.000Z'`);
+  assert.equal(await sweepCompanyTrash(w.env, () => {}), 2);
+  assert.equal(mails().length, 0);
+}));
+
+await test("cut off before the company's row moved: the wallet's month is still open, and a later delete and undo leave it open", using(undefined, async (w) => {
+  const month = new Date().toISOString().slice(0, 7);
+  w.run(`INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, base_micros, closed, updated_at) VALUES ('c1', ?, 'u1', 900, 400, 0, 0, '')`, month);
+  const closed = () => w.q(`SELECT closed FROM wallet_month WHERE company_id = 'c1'`)[0].closed;
+  const prepare = w.env.DB.prepare;
+  w.env.DB.prepare = (sql: string) => {
+    if (/INTO company_trash/.test(sql)) throw new Error("D1 down (test)");
+    return prepare(sql);
+  };
+  await assert.rejects(w.click(), /D1 down/);
+  w.env.DB.prepare = prepare;
+  assert.deepEqual([w.there(), closed()], [true, 0]);
+  assert.equal((await w.click()).status, 303);
+  assert.equal(closed(), 1);
+  assert.equal((await w.restore()).error, null);
+  assert.equal(closed(), 0);
 }));
 
 console.log(`\n${passed} passed, ${failed} failed`);

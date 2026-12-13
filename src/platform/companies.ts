@@ -151,7 +151,8 @@ export async function releaseOutside(env: Env, companyId: string): Promise<void>
   await removeCompanyStripe(env, companyId).catch((e) => console.log("stripe cleanup on company delete failed", String(e).slice(0, 120)));
 }
 
-/** Its ads stop, and the wallet pays nothing more for it. */
+/** Its ads stop, and the wallet pays nothing more for it (toTrash: what it
+ *  used is booked; its months close with its row, company-trash.ts). */
 export async function endMoney(env: Env, companyId: string, toTrash = false): Promise<void> {
   // Its ads stop; the rest of its ad balance is refunded to the owner's cards once they closed (ads-balance.ts)
   await endCompanyAds(env as any, companyId, "company deleted").catch((e) => console.log("ads end on company delete failed", String(e).slice(0, 120)));
@@ -164,7 +165,7 @@ export async function endMoney(env: Env, companyId: string, toTrash = false): Pr
   } catch (e) {
     console.log("wallet final booking on company delete failed", String(e).slice(0, 120));
   }
-  await closeCompanyWalletStatement(env.DB, companyId).run().catch((e: unknown) => console.log("wallet release on company delete failed", String(e).slice(0, 120)));
+  if (!toTrash) await closeCompanyWalletStatement(env.DB, companyId).run().catch((e: unknown) => console.log("wallet release on company delete failed", String(e).slice(0, 120)));
 }
 
 /**
@@ -175,6 +176,9 @@ export async function endMoney(env: Env, companyId: string, toTrash = false): Pr
  */
 export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<unknown>) => void, company: Pick<Company, "id">, userId: string): Promise<void> {
   const companyId = company.id;
+  // From here on no restore, also when this is cut off (the cron goes on)
+  const now = new Date().toISOString();
+  await env.DB.prepare(`UPDATE company_trash SET purge_at = ?1 WHERE company_id = ?2 AND purge_at > ?1`).bind(now, companyId).run();
   await endConnections(env, companyId);
   // ... and its weekly review reminders
   await forgetWeeklyReview(env.DB, companyId).catch((e) => console.log("weekly review forget on company delete failed", String(e).slice(0, 120)));

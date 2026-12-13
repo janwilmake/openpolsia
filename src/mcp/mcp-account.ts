@@ -795,7 +795,7 @@ export async function handleDeletePage(request: Request, env: Env, ctx: Pick<Exe
   if (!company) {
     const t = (await trashedCompanies(env.DB, userId)).find((x) => x.id === COMPANY_TRASH_PREFIX + companyId);
     if (!t) return gone();
-    if (!post || f.get("undo") !== "1") return new Response(deletedPageHTML(t.name, t.restoreUntil.slice(0, 10), url.pathname), { headers: CONSENT_HEADERS });
+    if (!post || f.get("undo") !== "1") return new Response(deletedPageHTML(t.name, t.restoreUntil.slice(0, 10), url.pathname, t.notBack), { headers: CONSENT_HEADERS });
     const back = await restoreCompany(env, companyId, userId, "page");
     if ("error" in back) return pageOf("Not now", back.error, 409);
     return pageOf(`${back.company.name} is back`, restoredText(back));

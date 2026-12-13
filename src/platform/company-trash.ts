@@ -13,7 +13,8 @@
 // - Restored: row first, then the object, then the trash row goes. Cut off
 //   in between, the next restore or the cron (sweepCompanyTrash) finishes.
 // - After TRASH_DAYS the cron deletes it for good (deleteCompanyEverything);
-//   deleting the account does that at once (account.ts).
+//   deleting the account does that at once (account.ts). No restore from
+//   purge_at on: what is inside may be half gone then.
 // Both take the company's lock (company-lock.ts).
 import { endPayer } from "../capabilities/payments/payer";
 import { LOST_COMPANY } from "../mcp/mcp-oauth";
@@ -50,11 +51,18 @@ export interface TrashedCompany {
   id: string;
   name: string;
   restoreUntil: string;
+  notBack?: string[];
 }
-/** The user's own companies in the trash, the last one first. */
-export async function trashedCompanies(db: D1Database, userId: string): Promise<TrashedCompany[]> {
-  const { results } = await db.prepare(`SELECT company_id, name, purge_at FROM company_trash WHERE user_id = ? ORDER BY deleted_at DESC`).bind(userId).all<TrashRow>();
-  return (results ?? []).map((r) => ({ id: COMPANY_TRASH_PREFIX + r.company_id, name: r.name, restoreUntil: r.purge_at }));
+/** The user's own companies that can come back, the last one first. */
+export async function trashedCompanies(db: D1Database, userId: string, now = Date.now()): Promise<TrashedCompany[]> {
+  const { results } = await db
+    .prepare(`SELECT company_id, name, again, purge_at FROM company_trash WHERE user_id = ? AND purge_at > ? ORDER BY deleted_at DESC`)
+    .bind(userId, new Date(now).toISOString())
+    .all<TrashRow>();
+  return (results ?? []).map((r) => {
+    const again = JSON.parse(r.again) as string[];
+    return { id: COMPANY_TRASH_PREFIX + r.company_id, name: r.name, restoreUntil: r.purge_at, ...(again.length ? { notBack: again } : {}) };
+  });
 }
 
 /** What a restore doesn't bring back, as far as this company has it. */
@@ -84,33 +92,37 @@ export async function notBack(db: D1Database, companyId: string): Promise<string
 
 /** A deleted company goes to the trash. The caller has the lock and has read
  *  the owner; gone: the second read, in the same statement, found another
- *  one. lost: what is gone for good already (its phone number). */
-export async function trashCompany(env: Env, o: { companyId: string; userId: string; lost?: string[]; via: string }, now = Date.now()): Promise<{ until: string } | { gone: true }> {
+ *  one. lost: what the founder's choice ended before (its phone number).
+ *  again: all that an undo doesn't bring back. */
+export async function trashCompany(env: Env, o: { companyId: string; userId: string; lost?: string[]; via: string }, now = Date.now()): Promise<{ name: string; until: string; again: string[] } | { gone: true }> {
   const { companyId, userId } = o;
   const db = env.DB;
   const again = [...(o.lost ?? []), ...(await notBack(db, companyId))];
-  const month = await db.prepare(`SELECT month FROM wallet_month WHERE company_id = ? AND month = ? AND closed = 0`).bind(companyId, monthOf(now)).first<{ month: string }>();
-  // The money first: it reads who pays from the company's row
+  // The money first: it reads who pays from the company's row. The wallet's
+  // month closes with the row below: cut off before that, nothing is closed
   await endMoney(env, companyId, true);
   await endPayer(env, companyId, "deleted", { tell: false }).catch((e) => console.log("payer end on company trash failed", String(e).slice(0, 120)));
   const row = await db.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).first<Record<string, unknown>>();
   if (!row) return { gone: true };
   const at = new Date(now).toISOString();
   const until = new Date(now + TRASH_DAYS * 86_400_000).toISOString();
-  const [, left] = await db.batch([
+  const [, , left] = await db.batch([
     db
       .prepare(
         `INSERT OR REPLACE INTO company_trash (company_id, user_id, name, company, again, wallet_month, deleted_at, purge_at)
-         SELECT id, user_id, name, ?3, ?4, ?5, ?6, ?7 FROM "company" WHERE id = ?1 AND user_id = ?2`
+         SELECT id, user_id, name, ?3, ?4, (SELECT month FROM wallet_month WHERE company_id = ?1 AND month = ?5 AND closed = 0), ?6, ?7 FROM "company" WHERE id = ?1 AND user_id = ?2`
       )
-      .bind(companyId, userId, JSON.stringify(row), JSON.stringify(again), month?.month ?? null, at, until),
+      .bind(companyId, userId, JSON.stringify(row), JSON.stringify(again), monthOf(now), at, until),
+    db
+      .prepare(`UPDATE wallet_month SET closed = 1, updated_at = ?2 WHERE company_id = ?1 AND closed = 0 AND EXISTS (SELECT 1 FROM "company" WHERE id = ?1 AND user_id = ?3)`)
+      .bind(companyId, at, userId),
     db.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId)
   ]);
   if (!left?.meta?.changes) return { gone: true };
   // From here on nobody finds it
   await recordAudit(db, { companyId, kind: "user", actorId: userId, via: o.via, action: "company.delete" });
   await endOutside(env, companyId).catch((e) => console.error("company trash: not all ended, the cron goes on", companyId, String(e).slice(0, 200)));
-  return { until };
+  return { name: String(row.name), until, again };
 }
 
 /** What still runs ends, the object failing or not. Can run again. */
@@ -124,9 +136,9 @@ async function endOutside(env: Env, companyId: string): Promise<void> {
 
 export type Restored = { company: { id: string; name: string; slug: string }; slugWas?: string; again: string[] } | { error: string };
 
-/** Put a deleted company back, for its owner. */
+/** Put a deleted company back, for its owner, until its days are over. */
 export async function restoreCompany(env: Env, companyId: string, userId: string, via: string, now = Date.now()): Promise<Restored> {
-  const read = () => env.DB.prepare(`SELECT * FROM company_trash WHERE company_id = ? AND user_id = ?`).bind(companyId, userId).first<TrashRow>();
+  const read = () => env.DB.prepare(`SELECT * FROM company_trash WHERE company_id = ? AND user_id = ? AND purge_at > ?`).bind(companyId, userId, new Date(now).toISOString()).first<TrashRow>();
   const none = { error: "No deleted company of yours has this id (a company can come back for 7 days)." };
   if (!(await read())) return none;
   const lock = await lockCompany(env.DB, companyId, "delete");
@@ -191,8 +203,11 @@ export async function sweepCompanyTrash(env: Env, waitUntil: WaitUntil, now = Da
     const lock = await lockCompany(env.DB, t.company_id, "delete");
     if ("busy" in lock) continue;
     try {
-      // (restored meanwhile)
-      const still = await env.DB.prepare(`SELECT c.id AS back FROM company_trash t LEFT JOIN "company" c ON c.id = t.company_id WHERE t.company_id = ?`).bind(t.company_id).first<{ back: string | null }>();
+      // As it is now: the ones before it took a while, and it can have been
+      // restored, and deleted again with new days
+      const still = await env.DB.prepare(`SELECT c.id AS back FROM company_trash t LEFT JOIN "company" c ON c.id = t.company_id WHERE t.company_id = ? AND t.purge_at = ?`)
+        .bind(t.company_id, t.purge_at)
+        .first<{ back: string | null }>();
       if (!still) continue;
       if (still.back) await putBack(env, t, "cron", now);
       else if (t.purge_at <= new Date(now).toISOString()) await deleteCompanyEverything(env, waitUntil, { id: t.company_id }, t.user_id);

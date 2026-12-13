@@ -2162,8 +2162,8 @@ export class CompanyApps {
 
   /** The company is being deleted: every open month's wallet use booked
    *  now, and the months closed (their holds go back). Throws when D1
-   *  fails (the caller releases the holds anyway). toTrash: what the month
-   *  booked until now stays known, for a restore. */
+   *  fails (the caller releases the holds anyway). toTrash: booked only,
+   *  the months close with the company's row (company-trash.ts). */
   async walletFinal(toTrash = false): Promise<void> {
     const now = Date.now();
     this.usage.markupFrom = usageMarkupStart(this.o.env);

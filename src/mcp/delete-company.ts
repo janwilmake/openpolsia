@@ -16,13 +16,16 @@ import { reserveDailyLimit } from "../platform/caps";
 import { COMPANY_TRASH_PREFIX, notBack, trashCompany } from "../platform/company-trash";
 import { TRASH_DAYS } from "../platform/trash";
 import { formatPhone } from "../capabilities/phone/phone-format";
-import { CHANGED, choiceProblem, choiceView, doChoice, keysOf, leftOver, readKeeps, type Keeps } from "./delete-keeps";
+import { sendPlatformEmail } from "../capabilities/email/mail";
+import { brandOf } from "../platform/brand";
+import { clientLabel } from "../platform/connect-welcome";
+import { CHANGED, choiceProblem, choiceView, doChoice, keysOf, leftOver, readKeeps, renewalPaid, type Keeps } from "./delete-keeps";
 
 type WaitUntil = (p: Promise<unknown>) => void;
 
 // ---------- The delete, for both ----------
 
-export type Deleted = { until: string } | { gone: true } | { busy: LockFor } | { error: string; did?: string };
+export type Deleted = { name: string; until: string; again: string[] } | { gone: true } | { busy: LockFor } | { error: string; did?: string };
 
 /** Delete it for its owner. f: the choice for what was bought here and the
  *  list it was made for (delete-keeps.ts). Under the lock and before
@@ -35,7 +38,7 @@ export type Deleted = { until: string } | { gone: true } | { busy: LockFor } | {
 export async function deleteForOwner(
   env: Env,
   waitUntil: WaitUntil,
-  o: { companyId: string; userId: string; origin: string; by: string; via: string; f: URLSearchParams; agreed?: () => Promise<string | null>; claim?: () => Promise<string | null> }
+  o: { companyId: string; userId: string; origin: string; by: string; via: string; connection?: string; f: URLSearchParams; agreed?: () => Promise<string | null>; claim?: () => Promise<string | null> }
 ): Promise<Deleted> {
   const { companyId, userId, f } = o;
   const owned = () => env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).first();
@@ -56,8 +59,14 @@ export async function deleteForOwner(
       if ("error" in out) return out;
       if (await leftOver(env, companyId, f)) return { error: CHANGED, did: out.did };
       if (!(await lock.renew())) return { busy: "delete" };
-      const numbers = f.get("with") === "delete" ? keeps.numbers.map((n) => formatPhone(n.number, n.country)) : [];
-      return await trashCompany(env, { companyId, userId, via: o.via, lost: numbers.length ? [`the phone number ${numbers.join(", ")}: gone for good`] : [] });
+      const gone = f.get("with") === "delete";
+      const numbers = gone ? keeps.numbers.map((n) => formatPhone(n.number, n.country)) : [];
+      // (doChoice turned their auto-renew off)
+      const ending = gone ? keeps.domains.filter((d) => d.auto_renew && !renewalPaid(d)).map((d) => d.domain) : [];
+      const lost = [numbers.length ? `the phone number ${numbers.join(", ")}: gone for good` : "", ending.length ? `the renewal of ${ending.join(", ")}: turn auto-renew on again` : ""].filter(Boolean);
+      const done = await trashCompany(env, { companyId, userId, via: o.via, lost });
+      if ("until" in done) waitUntil(tellOwner(env, { ...done, companyId, userId, connection: o.connection }).catch((e) => console.error("company delete: owner not emailed", companyId, String(e).slice(0, 120))));
+      return done;
     } finally {
       await lock.release();
     }
@@ -70,6 +79,33 @@ export async function deleteForOwner(
   const running = work();
   waitUntil(running.then(() => {}, () => {}));
   return running;
+}
+
+/** The owner hears of every delete, with the way back: nothing here can
+ *  prove that they said yes themselves. connection: the AI's name; none:
+ *  on the dashboard. The link is the delete page's own address. */
+async function tellOwner(env: Env, o: { companyId: string; userId: string; name: string; until: string; connection?: string }, now = Date.now()): Promise<void> {
+  const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(o.userId).first<{ email: string | null; brand: string | null }>();
+  if (!u?.email || !env.RESEND_API_KEY) return;
+  const brand = brandOf(u.brand);
+  const at = (t: string | number) => `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const name = o.name.replace(/\s+/g, " ").trim().slice(0, 80);
+  const mail = {
+    to: u.email,
+    brand,
+    textIsData: true,
+    subject: `${name} was deleted`,
+    text: [
+      `${name} was deleted on ${at(now)}, ${o.connection === undefined ? "on your dashboard" : `by ${clientLabel(o.connection)}`}.`,
+      "",
+      `Undo it until ${at(o.until)}:`,
+      `https://${brand.siteDomain}/dashboard/${o.companyId}/delete`,
+      "",
+      brand.name
+    ].join("\n")
+  };
+  const send = () => sendPlatformEmail(env.RESEND_API_KEY!, mail, `company-deleted:${o.companyId}:${o.until}`).catch(() => false);
+  if (!((await send()) || (await send()))) console.error("company delete: owner not emailed", o.companyId);
 }
 
 // ---------- deleteCompany ----------
@@ -187,6 +223,7 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
     origin: who.origin,
     by: who.client,
     via: who.client,
+    connection: who.client,
     f,
     agreed: async () => ((changed = (await whatGoes(env, c, who.userId)).mark !== asked.shown) ? CHANGED : null),
     // (a choice that is missing doesn't use it up)
@@ -206,6 +243,7 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
     company: { id: c.id, slug: c.slug, name: c.name },
     restoreUntil: out.until,
     trashId: id,
-    note: `Deleted: its apps, sites, email and team access stopped. Until ${out.until.slice(0, 10)} restoreFromTrash {id: "${id}"} brings it back. Tell the founder.`
+    ...(out.again.length ? { notBack: out.again } : {}),
+    note: `Deleted: its apps, sites, email and team access stopped. Until ${out.until.slice(0, 10)} restoreFromTrash {id: "${id}"} brings it back. We emailed the founder too. Tell them.`
   };
 }

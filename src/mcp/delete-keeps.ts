@@ -47,7 +47,7 @@ function endOf(d: RegRow): string | null {
   if (renewalPaid(d)) end.setUTCFullYear(end.getUTCFullYear() + 1);
   return end.toISOString().slice(0, 10);
 }
-const renewalPaid = (d: RegRow) => !!d.expires_at && d.renewal_paid_for === d.expires_at;
+export const renewalPaid = (d: RegRow) => !!d.expires_at && d.renewal_paid_for === d.expires_at;
 
 /** The company's bought domains (being registered too) and live numbers. */
 export async function keepsOf(db: D1Database, companyId: string): Promise<Pick<Keeps, "domains" | "numbers">> {
@@ -101,7 +101,8 @@ export function choiceView(k: Keeps, o: { f?: URLSearchParams; error?: string; d
     deleteHint: [
       n ? (n === 1 ? "The number is gone for good." : "The numbers are gone for good.") : "",
       ...ends.map((e) => `${e.domain} isn't renewed and ends on ${e.end ?? "its date"}.`),
-      d ? (free > now ? `Your AI can get ${code} from ${new Date(free).toISOString().slice(0, 10)} (${DOMAIN_SALES.transferLockDays} days after buying).` : `Until then your AI can get ${code}.`) : ""
+      d ? (free > now ? `Your AI can get ${code} from ${new Date(free).toISOString().slice(0, 10)} (${DOMAIN_SALES.transferLockDays} days after buying).` : `Until then your AI can get ${code}.`) : "",
+      k.domains.some((r) => r.auto_renew && !renewalPaid(r)) ? "After an undo: turn auto-renew on again." : ""
     ]
       .filter(Boolean)
       .join(" "),
