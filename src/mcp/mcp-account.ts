@@ -86,7 +86,7 @@ import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMember
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { choiceView, readKeeps } from "./delete-keeps";
-import { deleteCompanyCall, deleteForOwner } from "./delete-company";
+import { DELETE_META, DELETE_URI, deleteCompanyCall, deleteForOwner } from "./delete-company";
 import { COMPANY_TRASH_PREFIX, notBack, restoreCompany, trashedCompanies } from "../platform/company-trash";
 import { TRASH_DAYS } from "../platform/trash";
 import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder-intro";
@@ -99,7 +99,10 @@ export const SESSION_HEADER = "Mcp-Session-Id";
 export const DELETE_PAGE = /^\/dashboard\/([^/]+)\/delete$/;
 /** New sessions per grant and day (more: answered without a session) */
 const SESSIONS_PER_DAY = 500;
-const SESSION_ID = /^mcps_[A-Za-z0-9_-]{43}$/;
+/** ui_: its client said at initialize that it shows MCP apps (nothing is
+ *  allowed or refused by it) */
+const SESSION_ID = /^mcps_(ui_)?[A-Za-z0-9_-]{43}$/;
+export const sessionShowsApps = (id: string) => id.startsWith("mcps_ui_");
 /** connectionToken: the one-use link to make a connection token */
 export const TOKEN_LINK_PATH = "/mcp/token/";
 const TOKEN_LINK_TTL_MS = 15 * 60_000;
@@ -131,6 +134,8 @@ export interface McpState {
   /** A ChatGPT connection (mcp-chatgpt.ts): no billing tool, plan answers
    *  point to the pricing page */
   chatgpt?: boolean;
+  /** The client says it shows MCP apps (mcp-apps.ts) */
+  showsApps?: boolean;
   /** The company stored for this session (or connection) is gone
    *  (requestCompany): changes without company are refused */
   lost?: boolean;
@@ -236,12 +241,12 @@ export async function markCompanyUsed(db: D1Database, companyId: string, gapMs =
  *  and the company it starts on. The connection's company (requests
  *  without a session) stays as it is: other chats may work on it, and it is
  *  what a client without a session (over the day's limit) works on. */
-export async function startSession(db: D1Database, grant: Grant): Promise<{ id: string | null; company: McpCompany | null }> {
+export async function startSession(db: D1Database, grant: Grant, showsApps = false): Promise<{ id: string | null; company: McpCompany | null }> {
   if (!(await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY))) return { id: null, company: (await requestCompany(db, grant, null)).company };
   // A bound grant stays on its company (isBoundGrant)
   const company = isBoundGrant(grant) ? await boundCompany(db, grant) : await defaultCompany(db, grant.user_id);
   const now = new Date().toISOString();
-  const id = randomToken("mcps_");
+  const id = randomToken(showsApps ? "mcps_ui_" : "mcps_");
   await db
     .prepare(`INSERT INTO mcp_session (id_hash, grant_id, company_id, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)`)
     .bind(await hashOf("session", id), grant.id, company?.id ?? null, now, now)
@@ -398,7 +403,8 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
       },
       required: ["company"],
       additionalProperties: false
-    }
+    },
+    _meta: { ui: { resourceUri: DELETE_URI, visibility: ["model", "app"] }, "ui/resourceUri": DELETE_URI }
   },
   {
     name: "connectionToken",
@@ -756,8 +762,10 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "deleteCompany": {
       const c = await ownedOrRefusal(db, userId, a.company, "delete it");
       if (isAnswer(c)) return c;
-      const out = await deleteCompanyCall(env, waitUntil, { userId, grantId: state.grant.id, client: state.grant.client_name, origin: state.origin }, c, a);
-      return "error" in out ? fail(String(out.error)) : answer(out);
+      const out = await deleteCompanyCall(env, waitUntil, { userId, grantId: state.grant.id, client: state.grant.client_name, origin: state.origin, panel: state.showsApps }, c, a);
+      if ("error" in out) return fail(String(out.error));
+      // Until when the code works, for the panel only
+      return { ...answer(out), ...(out.code ? { _meta: { [DELETE_META]: { codeUntil: Date.now() + Number(out.codeMinutes) * 60_000 } } } : {}) };
     }
   }
   return null;

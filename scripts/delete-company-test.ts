@@ -17,13 +17,17 @@
 // code, a change between them, the choice), and the 7 days in the trash
 // (company-trash.ts, on the real CompanyDO): nothing found or run, the
 // restore, a taken slug, a cut-off run, the purge, no restore from then on;
-// the email to the owner.
+// the email to the owner. The panel (mcp-apps/delete-company.html) on the real
+// tools, in Node and in Chrome.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 import "../src/late-part";
+import { viewInChrome, viewInNode, type ViewPage } from "./mcp-app-view";
+import deletePanelHTML from "../src/mcp/mcp-apps/delete-company.html";
+import { DELETE_META } from "../src/mcp/delete-company";
 import { handleDeletePage, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp-account";
 import { CompanyDO } from "../src/platform/company-do";
 import { deleteCompanyEverything } from "../src/platform/companies";
@@ -1697,6 +1701,214 @@ await test("cut off before the company's row moved: the wallet's month is still 
   assert.equal((await w.restore()).error, null);
   assert.equal(closed(), 0);
 }));
+
+// ---------- The panel (mcp-apps/delete-company.html) ----------
+
+/** Its tools, on the real ones; used: the calls it made */
+const panelTools = (w: World) => {
+  const used: { name: string; args: any }[] = [];
+  const state = { grant: { id: "g1", user_id: "u1", client_name: "Claude", scopes: "", company_id: null }, sessionHash: null, company: null, origin: ORIGIN, showsApps: true } as any;
+  const raw = (name: string, args: any) => (name === "restoreFromTrash" ? restoreCompanyCall(w.env, state.grant, args.id) : runAccountTool(w.env, (p) => void w.waits.push(p), state, name, args)) as Promise<any>;
+  const tool = (name: string) => (args: any) => (used.push({ name, args: { ...args } }), raw(name, args));
+  return { used, raw, tools: Object.fromEntries(["deleteCompany", "listCompanies", "members", "restoreFromTrash"].map((n) => [n, tool(n)])) };
+};
+const until = async (what: string, ok: () => boolean) => {
+  for (let t = 0; t < 400 && !ok(); t++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(ok(), what);
+};
+const toldOf = (run: { sent: any[] }) => run.sent.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text as string);
+const enabled = (p: ViewPage) => p.buttons().filter((b) => !b.disabled).map((b) => b.label);
+/** Waits until these are the buttons that work */
+const shows = (p: ViewPage, ...labels: string[]) => until(`the buttons ${labels.join(", ") || "(none)"}; now ${JSON.stringify(p.buttons())}: ${p.text()}`, () => JSON.stringify(enabled(p)) === JSON.stringify(labels));
+const HOST_SQL = `INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('www.acme.example', 'c1', 'site', 'production', 'active', 't', 'cf1', '', '')`;
+const EVIL = `<img src=x onerror=alert(1)> ‮gnp.exe`;
+
+await test("panel: Delete is the same second call, once; then Undo; the model hears ids only; the old answer opened again shows what is true", using({ c1: EVIL, c2: "Beta", c3: "Gamma" }, async (w) => {
+  const { used, raw, tools } = panelTools(w);
+  const first = await raw("deleteCompany", { company: "c1" });
+  const code = JSON.parse(first.content[0].text).code;
+  assert.ok(Math.abs(first._meta[DELETE_META].codeUntil - Date.now() - 15 * 60_000) < 5000);
+  const run = await viewInNode(deletePanelHTML, first, {
+    tools,
+    act: async (p) => {
+      await shows(p, "Keep it", `Delete ${EVIL}`);
+      assert.ok(p.click(`Delete ${EVIL}`));
+      assert.deepEqual(enabled(p), [], "off while it runs");
+      assert.equal(p.click("Deleting…"), false);
+      await shows(p, "Undo");
+      assert.equal(w.there(), false);
+      assert.match(p.text(), /^Deleted/);
+      assert.match(p.text(), /Can come back until /);
+    }
+  });
+  assert.deepEqual(run.errors, []);
+  assert.deepEqual(used.filter((u) => u.name === "deleteCompany").map((u) => u.args), [{ company: "c1", code }], "one call, with the code of the list");
+  const told = toldOf(run);
+  assert.equal(told.length, 1);
+  assert.match(told[0], /the founder deleted the company c1\. It is done: don't call deleteCompany for it and don't ask again\./);
+  assert.ok(!told[0].includes("img"), "no name");
+  // The first answer, opened again: deleted; its Undo works
+  const again = await viewInNode(deletePanelHTML, first, {
+    tools,
+    act: async (p) => {
+      await shows(p, "Undo");
+      assert.ok(p.click("Undo"));
+      await until("back", () => /^Back/.test(p.text()));
+      assert.equal(w.there(), true);
+      await shows(p);
+    }
+  });
+  assert.deepEqual(again.errors, []);
+  assert.match(toldOf(again)[0], /the founder put the deleted company c1 back/);
+  // And once more: put back since, no Delete; also for the second answer
+  const second = { content: [{ type: "text", text: JSON.stringify({ company: { id: "c1", name: EVIL, slug: "x" }, deleted: true, restoreUntil: new Date().toISOString() }) }] };
+  for (const old of [first, second]) await viewInNode(deletePanelHTML, old, { tools, act: async (p) => (await until("back", () => /^Back/.test(p.text())), shows(p)) });
+  // Deleted again, and its days over: gone
+  const two = JSON.parse((await raw("deleteCompany", { company: "c1" })).content[0].text);
+  await raw("deleteCompany", { company: "c1", code: two.code });
+  w.run(`UPDATE company_trash SET purge_at = '2026-01-01T00:00:00.000Z'`);
+  for (const old of [first, second]) await viewInNode(deletePanelHTML, old, { tools, act: async (p) => (await until("gone", () => /^Gone/.test(p.text())), shows(p)) });
+}));
+
+await test("panel: Keep it; a code that ran out or was used gets a new list by itself; a change shows the new list; nothing is deleted by any of them", using(undefined, async (w) => {
+  const { used, raw, tools } = panelTools(w);
+  const kept = await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {
+    tools,
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Acme");
+      assert.ok(p.click("Keep it"));
+      assert.match(p.text(), /^Kept/);
+      await shows(p);
+    }
+  });
+  assert.match(toldOf(kept)[0], /chose Keep it for the company c1\. Nothing was deleted/);
+  // An answer of a while ago: no Delete before a new list
+  const old = await raw("deleteCompany", { company: "c1" });
+  old._meta[DELETE_META].codeUntil = Date.now() - 1000;
+  await viewInNode(deletePanelHTML, old, {
+    tools,
+    act: async (p) => {
+      await shows(p, "Delete…");
+      assert.match(p.text(), /^Not deleted/);
+      assert.ok(p.click("Delete…"));
+      await shows(p, "Keep it", "Delete Acme");
+    }
+  });
+  // It ran out while it was open
+  const soon = await raw("deleteCompany", { company: "c1" });
+  soon._meta[DELETE_META].codeUntil = Date.now() + 300;
+  await viewInNode(deletePanelHTML, soon, { tools, act: async (p) => void (await shows(p, "Delete…")) });
+  // Its code no longer works
+  const replaced = await raw("deleteCompany", { company: "c1" });
+  w.run(`UPDATE company_delete_code SET used_at = 1`);
+  await viewInNode(deletePanelHTML, replaced, {
+    tools,
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Acme");
+      p.click("Delete Acme");
+      await until("the new list", () => /The list was too old\. This is the new one\./.test(p.text()));
+      await shows(p, "Keep it", "Delete Acme");
+    }
+  });
+  assert.ok(w.there());
+  // Something new in it meanwhile
+  const before = await raw("deleteCompany", { company: "c1" });
+  w.domain("acme.example.com");
+  used.length = 0;
+  await viewInNode(deletePanelHTML, before, {
+    tools,
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Acme");
+      p.click("Delete Acme");
+      await until("the new list", () => /Something changed\. Nothing was deleted/.test(p.text()));
+      assert.match(p.text(), /Bought hereacme\.example\.com/);
+      assert.ok(w.there());
+      // Now the choice first
+      await shows(p, "Move to…", "Delete too", "Keep it");
+      p.click("Delete too");
+      assert.match(p.text(), /turn auto-renew on again/);
+      await shows(p, "Move to…", "Delete too", "Keep it", "Delete Acme");
+      p.click("Delete Acme");
+      await shows(p, "Undo");
+    }
+  });
+  assert.deepEqual(used.filter((u) => u.name === "deleteCompany").map((u) => u.args.boughtHere), [undefined, "delete"]);
+  assert.equal(w.there(), false);
+}));
+
+await test("panel: one other company: Move to it, then Delete; after Undo what must be connected again", using({ c1: "Acme", c2: "Beta" }, async (w) => {
+  const { used, raw, tools } = panelTools(w);
+  w.domain("acme.example.com");
+  w.run(HOST_SQL);
+  await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {
+    tools,
+    act: async (p) => {
+      await shows(p, "Move to Beta", "Delete too", "Keep it");
+      p.click("Move to Beta");
+      p.click("Delete Acme");
+      await shows(p, "Undo");
+      p.click("Undo");
+      await until("back", () => /^Back/.test(p.text()));
+      assert.match(p.text(), /To doown domains \(www\.acme\.example\): connect them again/);
+    }
+  });
+  assert.deepEqual(used.filter((u) => u.name === "deleteCompany").map((u) => [u.args.boughtHere, u.args.moveTo]), [["move", "c2"]]);
+  assert.equal(w.q(`SELECT company_id FROM domain_registration`)[0].company_id, "c2");
+}));
+
+await test("panel: no state known, no Delete; a connection lost in between, and the same click again", using(undefined, async (w) => {
+  const { raw, tools } = panelTools(w);
+  const fail = { isError: true, content: [{ type: "text", text: '{"error":"down"}' }] };
+  let broken = true;
+  await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {
+    tools: { ...tools, listCompanies: (a) => (broken ? fail : tools.listCompanies(a)) },
+    act: async (p) => {
+      await shows(p, "Try again");
+      assert.match(p.text(), /Couldn't check if it is still there\./);
+      broken = false;
+      p.click("Try again");
+      await shows(p, "Keep it", "Delete Acme");
+    }
+  });
+  const said = await viewInNode(deletePanelHTML, fail, { tools });
+  assert.deepEqual([said.buttons, said.text], [[], "down"]);
+}));
+
+await test("panel in Chrome: phone width and wide, light and dark, long and hostile names; nothing loaded, nothing wider than the panel; screenshots with OP_SHOTS", async () => {
+  const csp = { connectDomains: [], resourceDomains: [] };
+  const inside = `var w = d.documentElement; if (w.scrollWidth > w.clientWidth || [].some.call(d.querySelectorAll("button, h2, .v"), function (x) { return x.getBoundingClientRect().right > w.clientWidth + 1; })) throw new Error("wider than the panel"); if (d.querySelector("img")) throw new Error("a name as HTML");`;
+  const click = (label: string) => `click(${JSON.stringify(label)});`;
+  const shots = process.env.OP_SHOTS;
+  const pass = async (shot: string, names: Record<string, string>, setup: (w: World) => unknown, act: string[], text: RegExp) => {
+    for (const [look, width, theme] of [["light", 600, "light"], ["phone-dark", 390, "dark"]] as const) {
+      let ran = true;
+      await using(names, async (w) => {
+        const { raw, tools } = panelTools(w);
+        await setup(w);
+        const run = await viewInChrome(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), { width, theme, csp, tools, act: [...act, inside], ...(shots ? { screenshot: join(shots, `${shot}-${look}.png`) } : {}) });
+        if (!run) return void (ran = false);
+        assert.deepEqual([run.errors, run.blocked], [[], []], shot);
+        assert.match(run.text, text, shot);
+        assert.ok(run.sizes.at(-1)!.height > 60);
+      })();
+      if (!ran) return false;
+    }
+    return true;
+  };
+  const three = { c1: "Acme", c2: "Beta", c3: "Gamma" };
+  const full = async (w: World) => {
+    w.domain("acme.example.com");
+    await w.account("c1", {});
+    w.run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'member', 'u1', '')`);
+  };
+  const lost = (w: World) => w.run(HOST_SQL);
+  if (!(await pass("1-before", three, lost, [], /Goes/))) return console.log("     (no Chrome here: the panel's layout is not checked)");
+  await pass("2-bought-here", three, full, [click("Delete too")], /Bought here/);
+  await pass("3-deleted", three, lost, [click("Delete Acme")], /Can come back until/);
+  await pass("4-undone", three, lost, [click("Delete Acme"), click("Undo")], /BACK\s+Acme/i);
+  const long = EVIL + " " + "Averylongcompanyname".repeat(4);
+  await pass("5-hostile", { c1: long, c2: long.slice(5), c3: "Gamma" }, full, [click("Move to…")], /<img src=x onerror=alert\(1\)>/);
+});
 
 console.log(`\n${passed} passed, ${failed} failed`);
 // A run cut off on purpose still has its timer

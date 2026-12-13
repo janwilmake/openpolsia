@@ -11,7 +11,9 @@
 //   when no Chrome is found (OP_CHROME names one). With csp, the view gets
 //   the CSP a host makes from the resource's _meta.ui.csp (its violations
 //   are recorded); media answers the requests for its images and videos
-//   (none leave the machine); screenshot saves a PNG of the view.
+//   (none leave the machine); screenshot saves a PNG of the view. tools
+//   answers tools/call per tool here, as in Node; act: scripts run in the
+//   view one after the other (d: its document; click(label): its button).
 import vm from "node:vm";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -257,6 +259,8 @@ export async function viewInChrome(
     csp?: { resourceDomains?: string[]; connectDomains?: string[] };
     media?: (url: string) => { body: Uint8Array; contentType: string } | null;
     screenshot?: string;
+    tools?: Record<string, (args: any) => unknown>;
+    act?: string[];
   } = {}
 ): Promise<ViewRun | null> {
   const chrome = chromePath();
@@ -294,6 +298,7 @@ window.addEventListener("message", function (e) {
   if (m.method === "ui/initialize") reply({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "check", version: "1" }, hostCapabilities: {}, hostContext: CONTEXT } });
   else if (m.method === "ui/notifications/initialized") reply({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: RESULT });
   else if (m.method === "ui/notifications/size-changed") f.style.height = m.params.height + "px";
+  else if (m.method === "tools/call" && window.callTool) callTool(JSON.stringify(m));
   else if (m.method === "tools/call") reply({ jsonrpc: "2.0", id: m.id, result: RESULT });
   else if (m.id != null && m.method) reply({ jsonrpc: "2.0", id: m.id, result: {} });
   out();
@@ -333,6 +338,12 @@ setInterval(out, 100);
     sock.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
       if (m.id && waiting.has(m.id)) waiting.get(m.id)!(m);
+      // A tool the view calls, answered here
+      else if (m.method === "Runtime.bindingCalled" && m.params.name === "callTool") {
+        const call = JSON.parse(m.params.payload);
+        const tool = opts.tools?.[call.params.name];
+        Promise.resolve(tool ? tool(call.params.arguments) : toolResult).then((result) => cdp("Runtime.evaluate", { expression: `reply(${JSON.stringify({ jsonrpc: "2.0", id: call.id, result })})` }, m.sessionId));
+      }
       // The view's requests (only those its CSP lets through get here)
       else if (m.method === "Fetch.requestPaused") {
         const { requestId, request } = m.params;
@@ -365,20 +376,33 @@ setInterval(out, 100);
     // Nothing leaves the machine: media answered here, other http(s) requests fail
     if (opts.media) await cdp("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId);
     if (opts.screenshot) await cdp("Emulation.setDeviceMetricsOverride", { width: 800, height: 2000, deviceScaleFactor: 2, mobile: false }, sessionId);
+    if (opts.tools) {
+      await cdp("Runtime.enable", {}, sessionId);
+      await cdp("Runtime.addBinding", { name: "callTool" }, sessionId);
+    }
     await cdp("Page.navigate", { url: "file://" + file }, sessionId);
     const read = async () => JSON.parse((await cdp("Runtime.evaluate", { expression: 'document.getElementById("out") ? document.getElementById("out").textContent : "{}"', returnByValue: true }, sessionId)).result.value);
     // Until the view has been quiet for half a second (at most 8 seconds)
     let o: any = {};
-    let last = "";
-    let quiet = 0;
-    for (let t = 0; t < 80 && quiet < 5; t++) {
-      await new Promise((r) => setTimeout(r, 100));
-      o = await read();
-      const now = JSON.stringify(o.sent || []) + (o.errors || []).length;
-      // With media: until each video shows a frame (or failed)
-      const loading = opts.media && (o.media || []).some((x: any) => x.tag === "video" && x.readyState < 2 && x.error == null);
-      quiet = now === last && (o.sent || []).length && !loading ? quiet + 1 : 0;
-      last = now;
+    const settle = async () => {
+      let last = "";
+      let quiet = 0;
+      for (let t = 0; t < 80 && quiet < 5; t++) {
+        await new Promise((r) => setTimeout(r, 100));
+        o = await read();
+        const now = JSON.stringify(o.sent || []) + (o.errors || []).length;
+        // With media: until each video shows a frame (or failed)
+        const loading = opts.media && (o.media || []).some((x: any) => x.tag === "video" && x.readyState < 2 && x.error == null);
+        quiet = now === last && (o.sent || []).length && !loading ? quiet + 1 : 0;
+        last = now;
+      }
+    };
+    await settle();
+    for (const script of opts.act || []) {
+      const expression = `(function (d, click) { ${script} })(f.contentDocument, function (label) { var b = [].filter.call(f.contentDocument.querySelectorAll("button"), function (x) { return x.textContent === label; })[0]; if (!b || b.disabled) throw new Error("no button " + label); b.click(); })`;
+      const { exceptionDetails } = await cdp("Runtime.evaluate", { expression }, sessionId);
+      if (exceptionDetails) throw new Error(String(exceptionDetails.exception?.description || exceptionDetails.text));
+      await settle();
     }
     if (opts.screenshot) {
       const shot = await cdp("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: opts.width ?? 600, height: Math.ceil(o.frameHeight || 120), scale: 1 } }, sessionId);
